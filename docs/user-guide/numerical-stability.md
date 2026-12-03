@@ -14,7 +14,8 @@ Hyperbolic geometry presents unique numerical challenges due to the exponential 
 
     These challenges are specific to the Poincaré ball. The hyperboloid is covered [below](#the-hyperboloids-two-point-cancellation-failure-mode); Klein and the half-space model have their own limits, see [Klein](#klein-numerics) and [Half-Space](#halfspace-numerics).
 
-Each model's pairwise operations hold up to a scaled radius $a = \sqrt{c}\,d$ (at $c = 1$). Past it
+Each model's pairwise operations hold up to a scaled radius $a = \sqrt{c}\,d$ (at $c = 1$; the
+Poincaré and Klein ceilings are the same at every $c$). Past it
 the chart cannot represent the point; that is a property of the chart, not a bug. The hyperboloid
 has no such ceiling below $a \approx 45$, where computing its float32 time coordinate overflows;
 its float32 error grows with the radius instead, and its size depends on how the two points lie.
@@ -27,7 +28,7 @@ $a = 12$ (5e-5), and by $a = 16$ the difference is gone.
 |---|---|---|
 | Hyperboloid | float32 error $\propto \varepsilon\sinh a$: 5e-4 at 12, 6e-2 at 16.6 / much further | the storage floor $\varepsilon\sinh(a)/\sqrt{c}$ of a stored point, which reaches 1 at 16.6 |
 | Poincaré | 12.65 / 27.73 at every $c$ | the ball chart's ceiling, see [The Round-Trip Ceiling](#poincare-roundtrip-ceiling) |
-| Klein | 6.32 / 13.86 | half the Poincaré radius, and the floor $\varepsilon\cosh^2(a)$, see [Klein](#klein-chart-ceiling) |
+| Klein | 6.32 / 13.86 at every $c$ | half the Poincaré radius, and the floor $\varepsilon\cosh^2(a)$, see [Klein](#klein-chart-ceiling) |
 | HalfSpace | `inf`/NaN past 88.7 / 709.8 | a stored point's rounding, which grows with the distance to the vertical axis, see [Half-Space](#halfspace-numerics) |
 
 ## Float Precision: Float32 vs Float64
@@ -300,7 +301,7 @@ weights come out wrong while staying finite.
 
 The cheaper first remedy is a `HyperboloidGyroRMSNorm` in front of the layer, or a smaller `c`.
 `HyperbolicFullAttention(score_dtype=jnp.float64)` computes the scores as a float64 island
-(`LorentzMLA` has no such option): it casts the spatial parts of
+(`LorentzMLA(score_dtype=jnp.float64)` does the same for its two score einsums): it casts the spatial parts of
 the queries and keys, rebuilds both time coordinates from them in float64, and casts the scores
 back before the softmax. Its scores are those of a float64 layer fed the same float32 spatial
 coordinates; what remains is the rounding of the stored spatial part. Against a float64 layer on
@@ -329,6 +330,18 @@ takes about 9 min against 3 s. `HyperbolicFullAttention` at N = 512 takes 15 s a
 `LorentzMLA(score_precision=...)` sets the precision of its two score einsums only. The default keeps
 them at `HIGHEST`. A lower value (`DEFAULT` is TF32 on Ampere/Hopper) adds its own rounding to the
 cancellation above. The centroid GEMM always stays at `HIGHEST`.
+
+`LorentzMLA(score_dtype=...)` sets the dtype the scores are formed in (default `None`, the working
+dtype, bit-identical to earlier releases). It is meant for bfloat16 training. A bfloat16 forward
+rounds the stored time coordinates and both einsum outputs to bfloat16 before
+$-q_0 k_0 + \langle q_s, k_s\rangle$ cancels, so a score is off by about
+$2^{-8}\cosh(a_q)\cosh(a_k)/(c\,\tau)$. With `score_dtype=jnp.float32` the layer casts the spatial
+parts of the queries and keys to float32, rebuilds both time coordinates there, runs the two score
+einsums (at `score_precision`) and the scaling in float32, and casts the attention weights back to
+the working dtype, so the rest of the layer stays bfloat16. On bfloat16 query and key clouds at
+scaled radius $a = 2$ ($c = 1$), the largest score error against float64 drops from 5.3e-2 to
+7.0e-7; at $a = 4$, from 2.4 to 4.9e-5 (score spreads 5.5 and 310). A `score_dtype` narrower than
+the input dtype raises `ValueError`.
 
 The measurement is in float32, on one `LorentzMLA` with the weights of the trained HELM-MiCE 120M
 model (Zenodo record 18729608 with its trailing optimizer step undone; the released file gives the
@@ -451,8 +464,8 @@ the time coordinate) at the layer's input and bound the trunk that feeds it in y
 #### Where Float32 Overflow Still Collapses Silently {#silent-overflow-sites}
 
 The library lets non-finite values propagate so that a diverging model fails loudly. At the sites
-below, a float32 sum of squares or a clip still turns an absurdly large finite input (or, for the
-Poincaré lifts, an `inf` score) into a finite point. Each needs an input at or near the float32
+below, a float32 sum of squares or a clip still turns an absurdly large finite input into a
+finite point. Each needs an input at or near the float32
 coordinate ceiling `√FLT_MAX ≈ 1.84e19` (see [Norms](#safe-norms)), which only an already-diverging
 model reaches, so the code is left as it is.
 
@@ -465,8 +478,13 @@ model reaches, so the code is left as it is.
 - **`lorentz_residual` (`w_y ≤ 1`):** the `4h²/c` in its normalizer, `h = sinh(√c·d(x, y)/2)`, overflows once `h > √(min(c, 1)·FLT_MAX)/2` (9.2e18 at `c = 1`), and the output is the origin — e.g. two points at spatial radius 1.5e19, 120° apart.
 - **`lorentz_midpoint` with `c > 1`:** its normalizer, about `c·x₀²` times the weighted variance of the directions `x_s/x₀` (at most 1), overflows in a widely spread cloud from time coordinates of about `1.84e19/√c`, and the output is the origin. For `c ≤ 1` that is past the ceiling.
 - **FHCNN `normalize=True`:** a linear output whose spatial norm exceeds 1.84e19 gets spatial part 0 and a finite time slot — a finite point off the hyperboloid; its spatial part has zero gradient (the time slot's sigmoid gate still gets one).
-- **`HypLinearPoincarePP`:** an `inf` score is clipped by the `sinh` argument clip at `±0.99·ln FLT_MAX ≈ ±87.8` to a finite point at the ball's edge, where the hyperboloid lift above passes it through. (`HypLinearPoincareBusemann`'s `v_max` clip passes an `inf` logit through as a NaN row.)
-- **`HypConv2DPoincare`:** the same `sinh` clip; an `inf` score comes out as a finite tangent vector along its channel with `√c‖out‖ = 43.9`, half the clip.
+
+Up to 1.5.2 the list also held `HypLinearPoincarePP` and `HypConv2DPoincare`, whose `sinh` argument
+clip at `±0.99·ln FLT_MAX ≈ ±87.8` turned an `inf` score into a finite point at the ball's edge (or a
+finite tangent vector with `√c‖out‖ = 43.9`). They now compute the score and the lift without that
+clip (see [Tangent Inputs](#poincare-tangent-input)): a finite input gives a finite, accurate score,
+and a non-finite score gives a NaN output row. `HypLinearPoincareBusemann`'s `v_max` clip passes an
+`inf` logit through as a NaN row as well.
 
 ### The Hyperboloid Origin Chart {#hyperboloid-origin-chart}
 
@@ -484,7 +502,10 @@ $\lVert \log_0(y)\rVert = d_0(y)$ holds by construction at every radius, with fl
 relative error ≤ 1e-7 from radius 1e-6 to 40 ($c = 1$). The pairwise `dist` reads its radial gap
 off the spatial part too, so float32 `dist(origin, x)` agrees with `dist_0(x)` to 3.1e-7 at every
 radius from 1e-8 up; `dist_0` stays marginally cheaper and tighter. An `inf` spatial entry gives an
-infinite tangent vector from `logmap_0`, not NaN.
+infinite tangent vector from `logmap_0`, not NaN. A NaN entry or a NaN curvature gives NaN; up to
+1.5.2 the guards in `logmap_0` and the polar frame tested `isfinite` and turned such an input into
+`inf` or a finite value (a finite `logmap_0` for a NaN curvature). `dist` of one point with an `inf` time coordinate is
+`inf`, and of two such points NaN (1.5.2: `inf`).
 
 ### Norms: One Reduction, Gradient-Safe at Zero {#safe-norms}
 
@@ -642,10 +663,12 @@ gradient at a capped point changes at every $c$, $c = 1$ included: the old cap
 $\sqrt{c}\,\lVert x\rVert = 1 - \sqrt{c}\,\varepsilon^{0.75}$ moved with $c$, the new one does not, so
 $\partial d_0/\partial c$ of a capped Poincaré point is now $-\mathrm{atanh}(1 - \varepsilon^{0.75})/c^{1.5}$
 ($-13.86$ in float64 at $c = 1$, where 1.5.2 gave $-14.36$). A point that 1.5.2 capped at $c < 1$
-lies past the new cap; until `proj` maps it back, the floored divisor $1 - c\lVert x\rVert^2$ drops
-the radial term of its gradients (at $c = 0.1$, float32, the first component of the `dist`
-gradient is 1.18 where the stored point's exact value is $3.0\cdot10^5$). Pass such stored points
-through `proj` once after upgrading.
+lies past the new cap, with $1 - c\lVert x\rVert^2 \approx 2\sqrt{c}\,\varepsilon^{0.75}$. For
+$c \le 0.25$ that is below the divisor floor ($\approx \varepsilon^{0.75}$, see
+[Gradients at Capped Points](#poincare-divisor-floors)), and until `proj` maps the point back, the
+floored divisor drops the radial term of its gradients (at $c = 0.1$, float32, the first component
+of the `dist` gradient is 1.18 where the stored point's exact value is $3.0\cdot10^5$). Pass
+Poincaré and Klein points stored by 1.5 at $c \le 0.25$ through `proj` once after upgrading.
 
 Past the ceiling `expmap_0` saturates, and `logmap_0(expmap_0(v))` returns the ceiling instead of
 `v`.
@@ -736,6 +759,27 @@ error over max-abs value). `HypLinearPoincarePP` returns a ball point, so its ou
 at the chart ceiling: at $t = 8$ its float32 output sits at scaled radius 12.66 and its float64
 output at 27.73.
 
+**Large scores.** The HNN++ score is $\mathrm{asinh}(A)$ with
+$A = \sinh(T)\cos\theta\cosh(d) - \cosh(T)\sinh(d)$, where $T = 2t$ is the input's scaled radius,
+$d = 2\sqrt{c}\,r$ the scaled hyperplane offset and $\theta$ the angle between $v$ and the
+hyperplane normal. The factors overflow float32 once $T + \lvert d\rvert \gtrsim 89$, and so does
+$\sinh(u)$ of a score $u$ past about 89 in the lift. A wide layer reaches both at default init: a
+512-wide $N(0, 1)$ input gives scores up to about 100, and a 2048-wide one overflows the score
+itself. Since 1.6
+`HypLinearPoincarePP`, `HypRegressionPoincarePP`, `HypConv2DPoincare` and `HypVQMLRPoincare` carry
+each factor past a seam of 20 as an $e^{-m}$-scaled value and take the $\mathrm{asinh}$ in log
+space, element by element, with no branch that couples the rows of a batch. Below the seam
+($T \le 20$ and $\lvert d\rvert \le 20$) the scores are bit-identical to 1.5.2 at $c = 1$. In
+float32 a score stays within 2.6e-7 relative of a 50-digit reference at input widths 512 and 2048
+(1.5.2: 5e-2 at width 2048), and within about 1e-7 of the largest score up to $T = 400$,
+$\lvert d\rvert = 390$, where 1.5.2 returned NaN or `inf`. The lift of the scores onto the ball
+(`HypLinearPoincarePP`) and the tangent output of `HypConv2DPoincare` start from the score $u$ with
+a per-row $e^{-\max\lvert u\rvert}$ rescaling and never form $\sinh(u)$, so output directions are
+exact: at default init with $N(0, 1)$ tangent input of width 512 and 2048, the smallest row cosine
+between float32 and float64 outputs is 1.0000, where 1.5.2 gave 0.081 and 0.062. A non-finite
+score gives a NaN output row. At a row with $v = 0$ exactly, the Hessian of the score and its mixed
+derivative in $c$ and $v$ are exact.
+
 The Hyperboloid Busemann layers place $v = (0, v_s)$ at scaled radius $t = \sqrt{c}\,\lVert v_s\rVert$
 and score $\sqrt{c}\,B^\omega = \log(\cosh t - \sinh t\,\langle\omega, \hat v\rangle)$. For random $\omega$ their float32 outputs and gradients stay within 1.2e-6 of float64 from
 $t = 1$ to $t = 50$. One limit remains on every route: for $\omega$ within float32 rounding of
@@ -747,14 +791,66 @@ The Busemann layers check the manifold at construction and raise a `TypeError` f
 `HypRegressionPoincareBusemann` and `HypLinearPoincareBusemann` accept only a `Poincare`,
 `HypRegressionHyperboloidBusemann` and `HypLinearHyperboloidBusemann` only a `Hyperboloid`.
 
+### The Ganea MLR Head (`HypRegressionPoincare`) {#poincare-ganea-mlr}
+
+`HypRegressionPoincare` scores Ganea et al.'s Eq. 25, $\lambda_p\lVert a\rVert/\sqrt{c}\cdot
+\mathrm{asinh}\bigl(2\sqrt{c}\,\langle w, \hat a\rangle/(1 - c\lVert w\rVert^2)\bigr)$ with
+$w = (-p) \oplus x$. Up to 1.5.2 it formed $w$ for every pair of input and class, a $(B, P, D)$
+tensor whose float32 value cannot pass the ball's ceiling. For two points at scaled radius 7.5 on
+opposite sides it saturated, and the float32 input gradient had the wrong sign (its radial
+component 15.99 where the true value is $-7.7\cdot10^5$); a kernel row of norm below 1e-15 came back
+inflated about 14×. Since 1.6 the Möbius denominator cancels out of the ratio, and the argument is
+
+$$
+\sqrt{c}\,\lambda_x\Bigl(\langle x, \hat a\rangle - \tfrac{\lambda_p}{2}\bigl(1 + c\lVert x\rVert^2 - 2c\langle x, p\rangle\bigr)\langle p, \hat a\rangle\Bigr),
+$$
+
+two GEMMs ($x\hat a^\top$ and $xp^\top$, pinned to `HIGHEST`) and no $(B, P, D)$ tensor: at $B = 2048$,
+512 input dimensions and $P = 1000$ classes the compiled `value_and_grad` needs 80 MiB instead of
+24 GB, and at $P = 10$ it runs in 0.024 of the 1.5.2 time on CPU (forward 0.039). At small radius
+the scores change by rounding (at most 4.1e-7 relative to the largest entry).
+
+One regime is worse than before. For an input $x$ close to a far base point $p$, the factor
+$1 + c\lVert x\rVert^2 - 2c\langle x, p\rangle = B_p + c\lVert x - p\rVert^2$ is small but formed from
+GEMM terms of size one, so it cancels: the float32 error grows as $\varepsilon\lambda_p^2$, where the
+per-pair Möbius form had $\varepsilon\lambda_p$. With $p$ at scaled radius 7.5 the score error near
+$p$ rises from 8.7e-5 to 4.2e-3 and the gradient error from 1.4e-4 to 1.9e-2; float64 is unaffected.
+Measured against the largest score of a batch, the new form is still the more accurate one
+(4.4e-5 against 2.5e-4 with $p$ at scaled radius 5 and $x$ at distance 0.1 from it). An exactly
+zero kernel row scores 0 and keeps the gradient it had in 1.5.2, so a zero-initialized or pruned
+row can still train.
+
 ### `PoincareBatchNorm2D`'s Batch Mean at Large Radius {#poincare-batchnorm-mean}
 
-`PoincareBatchNorm2D` averages the batch in Klein coordinates, $\sum\lambda x/\sum(\lambda - 1)$,
-and projects that average with `proj`, so the batch mean cannot sit farther out than the Klein
-chart's ceiling: 6.32 at $c = 1$ and 6.90 at $c = 0.1$ in float32 (13.86 and 14.44 in float64).
-For a cluster at scaled radius 7 ($c = 1$), the float32 batch mean reads 6.31–6.33 and lies 0.68
-from the float64 one. In float32, keep this layer's inputs inside scaled radius ≈ 6, or run it in
-float64.
+`PoincareBatchNorm2D` takes the batch mean with `poincare_weighted_midpoint`, the weighted Einstein
+midpoint $\tfrac12 \otimes_c \bigl[\sum w\lambda x/\sum w(\lambda - 1)\bigr]$. Up to 1.5.2 it formed
+the bracket, a Klein point, and projected it with `proj`, so a batch mean could not sit farther out
+than the Klein chart's float32 ceiling of 6.32 and had a zero radial gradient there. For a cluster
+at scaled radius 7 ($c = 1$) the float32 batch mean read 6.31–6.33 and lay 0.68 from the float64
+one. Since 1.6 the midpoint is the Lorentz centroid of the lifted points, evaluated in closed form
+on the ball: with $\gamma = \lambda - 1$, $A = \sum w\lambda x$ and $D = \sum w\gamma$, the mean is
+$A/(D + S)$ with
+
+$$
+S^2 = D^2 - c\lVert A\rVert^2 = D \sum w\,\bigl(1/\gamma + c\,\gamma\,\lVert k - \bar k\rVert^2\bigr),
+$$
+
+$k = \lambda x/\gamma$ the Klein points and $\bar k = A/D$. The second form has only non-negative
+terms for non-negative weights, so nothing cancels. It has no Klein ceiling: in float32, four
+identical points at $a = 9$ return their own radius to within 2e-3, with radial derivative 2, and a
+64-point cluster at $a = 7$ (directions within about 1e-4) gives a mean at 6.991 that lies 1.3e-4
+from the float64 mean (1.0e-3 for the same cluster at $a = 9$). In float64 it agrees with
+`hyperboloid_to_poincare(lorentz_midpoint(...))` of the lifted points to 1e-12. The batch norm's
+train step costs 1.06× (forward) and 1.03× (`value_and_grad`) its 1.5.2 time on CPU.
+
+The variance form needs the deviations $k - \bar k$ of every point from every midpoint, an
+$(N, M, C)$ tensor for $N$ weight rows over $M$ points of dimension $C$, like `lorentz_midpoint`'s
+default form. `poincare_weighted_midpoint` builds it whole up to $2^{24}$ elements (64 MiB in
+float32), which covers the batch norm ($N = 1$), and in blocks of rows above that: at
+$N = 512$, $M = 8192$, $C = 64$ the compiled forward needs under 256 MiB of temporary memory instead
+of 1.1 GB. For one-hot weights (a codebook update) the VQ layer uses segment sums instead:
+`HypVQEmbeddingPoincare.ema_update` at $K = 512$ codes, $N = 8192$, $C = 64$ takes 18 MiB and 5.4 ms
+(1.5.2: 34 MiB and 28.6 ms, CPU).
 
 ## Init Scale vs. Depth
 
@@ -794,6 +890,20 @@ At the **conv → FC boundary** of a hyperboloid CNN, an `(B, H', W', C)` featur
 per pixel) must become one point per sample. `x.reshape(B, H' * W' * C)` concatenates `H'·W'`
 time coordinates as if they were features. `Hyperboloid.hcat`, which stacks only the spatial parts
 and rebuilds one time coordinate, stays on the manifold but inflates the radius.
+
+<a id="hcat-time-coordinate"></a>
+
+`hcat` builds that time coordinate from the concatenated spatial part, $\sqrt{1/c + \lVert y_s\rVert^2}$,
+as `proj` does. The papers' spelling $\sqrt{\sum_i x_{i,0}^2 - (N-1)/c}$ (Qu & Zou 2022, Bdeir et al.
+2023), which `hcat` used up to 1.5.2, has the same value on the sheet but cancels near the origin,
+where each $x_{i,0}^2$ is $1/c$ plus a term below float32 resolution: its float32 time coordinate was
+up to 70 eps off for $N = 64$ blocks, where the rebuilt one stays within about 1 eps (up to 3 eps for
+wide blocks far from the origin, where the old spelling had 1.2). The Riemannian gradient is the
+same for both. With the input points held fixed, the partial derivative in $c$ differs
+($-1/(2c^2 t)$ against $(N-1)/(2c^2 t)$, $t$ the time coordinate), which changes the curvature
+gradient only for inputs that do not depend on the trained $c$. `log_radius_concat` keeps its 1.5.2
+formula: its block scaling by about $1/\sqrt{N}$ damps the cancellation (at most 2.2 eps for up to 64
+blocks of up to 16 coordinates).
 
 The inflation is a dimension effect. For Gaussian-ish spatial parts
 $\|v\|^2 \sim \chi^2_k$, so
@@ -906,7 +1016,7 @@ To choose a manifold by use case, see [Choosing a manifold](manifolds.md#choosin
 | ProperVelocity | as the hyperboloid | the hyperboloid's storage floor |
 | Poincaré | 12.65 / 27.73 at every $c$ | the [ball chart's ceiling](#poincare-roundtrip-ceiling); float32 is fine to $a \approx 7$ ([table](#precision-requirements-by-distance)) |
 | κ-Stereographic, $c > 0$ | as Poincaré | plus the Taylor band near $c = 0$ ([below](#stereographic-near-zero-curvature)) |
-| Klein | 6.32 / 13.86 | half the Poincaré radius, and the floor $\varepsilon\cosh^2(a)$ ([below](#klein-numerics)) |
+| Klein | 6.32 / 13.86 at every $c$ | half the Poincaré radius, and the floor $\varepsilon\cosh^2(a)$ ([below](#klein-numerics)) |
 | HalfSpace | `inf`/NaN past 88.7 / 709.8 | the floor $\approx 0.4\,(\varepsilon/2)\cosh(\sqrt{c}\,\delta)/\sqrt{c}$ ([below](#halfspace-numerics)) |
 
 ## κ-Stereographic: Numerics Near Zero Curvature {#stereographic-near-zero-curvature}
@@ -1175,7 +1285,7 @@ For a model that needs float64 only in the score, use a float64 island: cast $\h
 directions to float64, run the one similarity GEMM there, compute
 $\mathrm{arg} = 1/(c(x_0+r)) + r(1-g)$, with $r = \lVert x_s\rVert$ and
 $g = \langle \hat x_s, v\rangle$, and its `log` in float64, then cast back. This is a pattern, not
-a library option; `HyperbolicFullAttention`'s `score_dtype` (see
+a library option; the `score_dtype` of `HyperbolicFullAttention` and `LorentzMLA` (see
 [above](#attention-score-floor)) is the library's version of the same idea for the Lorentzian
 score.
 
@@ -1266,13 +1376,38 @@ $\hat x_s + \hat y_s$, which is exactly zero on both degenerate rays, so `logmap
 PV `logmap`, `gyro_difference` and `ptransp` inherit this through their exact lifts (below). The
 tests check these derivatives against analytic or finite-difference references.
 
-Two float32 derivatives with respect to `c` are wrong while the values are right. The second
-derivative of `logmap_0`, `expmap_0` and `scalar_mul` at the exact origin is NaN, on the
-hyperboloid and in proper velocity (the first derivative is right). Forward-mode `jax.jacfwd` of
+<a id="smooth-origin-maps"></a>
+
+**Smooth origin maps.** The origin maps `expmap_0`, `logmap_0` and `scalar_mul` of the Poincaré,
+Klein, proper-velocity, hyperboloid and κ-stereographic models evaluate their scale factor
+$f(z)/z$ as a function of $z^2 = c\lVert v\rVert^2$ ($\lvert c\rvert\lVert v\rVert^2$ for
+`Stereographic`). Below $z^2 = 1/16$ they sum the Maclaurin series in $z^2$, with 5 to 10 terms in
+float32 and 8 to 17 in float64; above it they use the closed form, whose values equal 1.5.2's to
+rounding. Every derivative in $v$, $r$ and $c$ is therefore finite and exact at the origin,
+including the mixed and second derivatives in $c$ that a second-order method with a learnable
+curvature takes at a ReLU-zeroed row, at origin padding or at a zero-initialized branch. Up to
+1.5.2 these maps floored the norm at `MIN_NORM` $= 10^{-15}$, and in float32 the reverse-mode
+$\partial^2/\partial c\,\partial v$ and $\partial^2/\partial c^2$ at $v = 0$ were NaN for Poincaré,
+Klein (`expmap_0`, `scalar_mul`), proper velocity and the hyperboloid, the point Hessian at
+$\lVert v\rVert = 10^{-8}$ was off by a relative 3.6 to 16 in all five models, and a `hyp_relu`-zeroed
+row fed to `Hyperboloid.logmap_0` gave a NaN $\partial^2 L/\partial c^2$. Below the seam the float32
+values are also closer to float64 than before: within 0.7 to 1.8 eps, against 1.2 to 3.6 eps. At
+$c = 0$ the Poincaré, Klein and proper-velocity maps return the Euclidean limit with finite
+derivatives in $c$ (1.5.2 returned NaN values there, except Klein `logmap_0`, and its float32
+derivative in $c$ at the exact origin was already NaN at $c = 10^{-10}$); the hyperboloid has no
+finite map at $c = 0$. `scalar_mul` with a huge $r$ and a tiny $x$ is right ($r = 10^{20}$,
+$\lVert x\rVert = 10^{-25}$ in float32 gives 4.8e-6, the float64 value, where 1.5.2 gave 4.8e-11 on the
+Poincaré ball and `inf` in proper velocity).
+
+Some float32 derivatives remain wrong while the values are right. The ball projection inside
+Poincaré and Klein `scalar_mul` and Stereographic `expmap_0` and `scalar_mul` has NaN second
+derivatives for results of norm about 1e-15 to 1e-12. `HalfSpace`'s origin maps have no NaN, but
+their second derivatives at the origin are off in both dtypes (the Hessian of `expmap_0` at $v = 0$
+by 0.5 at $c = 1$). Away from the origin, $\partial^2/\partial c\,\partial v$ and
+$\partial^2/\partial c^2$ of `expmap(x, v)` at $v = 0$ are NaN for Poincaré, proper velocity and the
+hyperboloid, and so are those of Stereographic `logmap` at $y = x$. Forward-mode `jax.jacfwd` of
 `Hyperboloid.expmap` is `inf` at `c = 1e-3` for a base point at scaled radius 8 and a tangent of
-scaled length 30, where `jax.jacrev` is right. On the Poincaré ball the float32 first derivative
-with respect to `c` of the same three origin maps at the exact origin is NaN at `c = 1e-10` (true
-value 0); at `c = 1e-6` and in float64 it is right.
+scaled length 30, where `jax.jacrev` is right.
 
 ### ProperVelocity Through the Hyperboloid Lift {#pv-operation-lifts}
 

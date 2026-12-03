@@ -37,9 +37,10 @@ Example:
     ...     # Apply Riemannian operations via public methods...
 """
 
-from collections.abc import Callable
+from collections.abc import Sequence
 from typing import Any
 
+import jax
 from flax import nnx
 
 from hyperbolix.manifolds import Manifold
@@ -99,8 +100,10 @@ class ManifoldParam(nnx.Param):
         optimizer's parameter tree): the optimizer evaluates ``c`` from that
         tree before and after the step, takes the step at the old ``c`` and
         moves the result onto the manifold of the new one. Any other callable
-        raises ``TypeError``. Only a parameter the optimizer updates is moved:
-        one left out of it (by ``wrt``, a mask or a separate optimizer) stays
+        raises ``TypeError``. Only a parameter in the optimizer's tree is moved
+        (a frozen one with a ``None`` gradient too, which takes no step but is
+        carried onto the new ``c``): one left out of the tree (by ``wrt``, a
+        mask or a separate optimizer) stays
         where it is while ``c`` changes, without any error (off the sheet of
         the new ``c`` on the hyperboloid, outside the ball once a growing
         ``c`` shrinks it past the point); project it after each step
@@ -141,7 +144,7 @@ class ManifoldParam(nnx.Param):
         value: Any,
         *,
         manifold: Manifold,
-        curvature: float | Callable[[], Any],
+        curvature: float | jax.Array | Sequence[float] | LearnableCurvature,
         **metadata: Any,
     ) -> None:
         _check_curvature(curvature)
@@ -151,7 +154,7 @@ class ManifoldParam(nnx.Param):
 def mark_manifold_param(
     param: nnx.Param,
     manifold: Manifold,
-    curvature: float | Callable[[], Any],
+    curvature: float | jax.Array | Sequence[float] | LearnableCurvature,
 ) -> ManifoldParam:
     """Create a ``ManifoldParam`` from an existing ``nnx.Param``.
 

@@ -131,9 +131,12 @@ moment moved along). Two spellings are errors:
   optimizer is built. To hold `c` fixed, give the layer a float curvature.
 
 The reverse case, a point left out while its curvature is trained, raises
-nothing. The optimizer carries only the points it updates, so a `ManifoldParam`
-left out of it (by `wrt`, a mask, a separate optimizer, or because it is a
-frozen pretrained table) stays where it is while its `c` moves. On the
+nothing. The optimizer carries only the points in its own parameter tree. A
+frozen point that stays in that tree (a `None` gradient) takes no step but is
+still carried onto the new `c`. A `ManifoldParam` excluded from the tree (by
+`wrt`, by an `optax.masked` mask, by another `multi_transform` branch, or by a
+separate optimizer, as a frozen pretrained table often is) stays where it is
+while its `c` moves. On the
 hyperboloid it is off the sheet of the current `c` after the first change; on
 the Poincaré ball it is outside once a growing `c` shrinks the ball past it.
 Nothing warns about it. Keep such a point in the same Riemannian optimizer as

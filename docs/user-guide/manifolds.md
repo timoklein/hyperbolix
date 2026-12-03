@@ -365,7 +365,7 @@ the spatial part of `halfspace_to_hyperboloid`.
 
 !!! warning "Mapping into Klein halves the representable radius"
     Mapping into Klein halves the representable radius: a point past scaled radius 6.32
-    (float32) / 13.86 (float64), at $c = 1$, lands outside `Klein.proj`'s margin, and the
+    (float32) / 13.86 (float64), at every $c$, lands outside `Klein.proj`'s margin, and the
     maps into Klein do not project. Call `Klein.proj` after mapping far points in. Details:
     [Klein chart ceiling](numerical-stability.md#klein-chart-ceiling).
 

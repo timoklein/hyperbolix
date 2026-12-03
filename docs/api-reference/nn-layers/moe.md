@@ -7,6 +7,9 @@ merged by one weighted Lorentzian centroid. `LorentzMoE` returns the block outpu
 the routing statistics; the Lorentzian residual with the block input is left to the
 caller (see [`LorentzResidual`](positional-encoding.md#lorentzian-residual-connection)).
 Attention for the same architecture is [`LorentzMLA`](attention.md#latent-attention-helm).
+`routed_curvatures(dtype=...)` returns the experts' curvatures in a given dtype; fixed curvatures
+(`learnable_curvature=False`) are float64 for a float64 `param_dtype` and reach a float64 forward
+unrounded.
 
 Load balancing follows DeepSeek-V3: add `moe_sequence_balance_loss(stats, alpha)` to the
 training loss and call `update_bias(stats.mask, speed)` after each optimizer step. The

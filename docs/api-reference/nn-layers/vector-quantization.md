@@ -26,6 +26,10 @@ The codebook is the rows of an internal `HypRegressionPoincarePP`, trained by pl
 scores; putting the STE on the categorical weights (not on `z_q`) is what lets the
 gradient reach the MLR parameters. A `deterministic` flag (toggled by
 `model.eval()` / `model.train()`) switches to an argmax MAP estimate at inference.
+The layer scores its tangent input in closed form (the tangent path of
+`HypRegressionPoincarePP`), so long encoder features are not clipped at the ball's float32 ceiling.
+The Gumbel noise is drawn from the `rngs` stream `default` if there is one, else `gumbel`, else the
+first other stream, with `params` used only when it is the only stream.
 
 ::: hyperbolix.nn_layers.HypVQMLRPoincare
     options:
@@ -37,8 +41,9 @@ gradient reach the MLR parameters. A `deterministic` flag (toggled by
     options:
       heading_level: 3
 
-The GGBall weighted gyromidpoint that backs the EMA centroid is a reusable helper —
-see `poincare_weighted_midpoint` under [Primitives](primitives.md).
+The GGBall weighted gyromidpoint behind the EMA centroid is a reusable helper —
+see `poincare_weighted_midpoint` under [Primitives](primitives.md). `ema_update` computes the
+one-hot case with segment sums instead, which needs no `(codes, points, dim)` intermediate.
 
 ## Example
 
