@@ -1048,7 +1048,7 @@ def _tan_maclaurin(n_terms: int) -> list[Fraction]:
 
 
 def _even_ratio_coefficients() -> dict[str, tuple[float, ...]]:
-    """Maclaurin coefficients in ``z2`` of each ratio, ``f(z)/z = Σ a_n·z2^n``, each rounded once from its exact value."""
+    """Maclaurin coefficients in ``z2`` of each ratio ``f(z)/z = Σ a_n·z2^n`` and of ``cosh(z)``, each rounded once."""
     n = _ORIGIN_SERIES_MAX_TERMS
     t = _tan_maclaurin(n)
     exact = {
@@ -1057,6 +1057,7 @@ def _even_ratio_coefficients() -> dict[str, tuple[float, ...]]:
         "_artanhc": [Fraction(1, 2 * k + 1) for k in range(n)],
         "_arctanc": [Fraction((-1) ** k, 2 * k + 1) for k in range(n)],
         "_sinhc": [Fraction(1, math.factorial(2 * k + 1)) for k in range(n)],
+        "_cosh_sqrt": [Fraction(1, math.factorial(2 * k)) for k in range(n)],
         "_arsinhc": [Fraction((-1) ** k * math.comb(2 * k, k), 4**k * (2 * k + 1)) for k in range(n)],
     }
     return {name: tuple(float(a) for a in coeffs) for name, coeffs in exact.items()}
@@ -1226,6 +1227,24 @@ def _sinhc(z2: Float[Array, "..."], z: Float[Array, "..."] | None = None) -> Flo
         ``sinh(√z2)/√z2``, 1 at ``z2 = 0``
     """
     return _even_ratio("_sinhc", z2, z, lambda z_far: sinh(z_far) / z_far)
+
+
+@_jit
+def _cosh_sqrt(z2: Float[Array, "..."], z: Float[Array, "..."] | None = None) -> Float[Array, "..."]:
+    """``cosh(z)`` as a smooth function of ``z2 = z²``, with every derivative finite and exact at 0.
+
+    Not a ratio, but the same construction as the ``*c`` ratios above: ``cosh`` is even, so
+    ``cosh(√z2) = Σ z2^n/(2n)!`` is analytic in ``z2``. Spelled ``cosh(√z2)``, its derivatives in
+    ``z2`` run through ``sqrt``'s infinite ones at 0. The closed form is the clamped :func:`cosh`.
+
+    Args:
+        z2: Squared argument, ``z2 ≥ 0``
+        z: Optional ``√z2`` for the closed form (see :func:`_tanhc`)
+
+    Returns:
+        ``cosh(√z2)``, 1 at ``z2 = 0``
+    """
+    return _even_ratio("_cosh_sqrt", z2, z, cosh)
 
 
 @_jit

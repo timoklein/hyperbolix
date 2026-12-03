@@ -264,12 +264,8 @@ def _mobius_denominator(
 def _proj(x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
     """Project onto the manifold. A boundary exists only for ``c > 0`` (``‖x‖ < 1/√c``); for ``c ≤ 0``
     (Euclidean / spherical) the space is all of R^d and this is the identity."""
-    # One reduction: `safe_sqrt(sum(x**2))`, wrapped in the `floor_at`. This runs on every sample
-    # of every Poincare/stereographic forward, so it reads `x` once.
-    # `safe_sqrt`, not a plain `sqrt`: `x` can be exactly the origin, where `sqrt'(0) = inf` meets
-    # the *untaken* `where` branch's zero cotangent as 0*inf = NaN.
-    # The `floor_at` is deliberate and must stay *around* the sqrt: `norm` divides in the untaken
-    # branch too, and `floor_at` under the sqrt would not stop that branch's infinite derivative.
+    # One reduction, `sum(x**2)`: this runs on every sample of every Poincare/stereographic forward,
+    # so it reads `x` once; the clamp itself is :func:`_clamp_norm`.
     # `sum(x**2)` overflows float32 past coordinate 1.8e19 (`x` here is unprojected, so it is the
     # one site where an out-of-range input is conceivable); that is far outside the ball of any
     # curvature this library is used at, so a network feeding it is already diverging. There
@@ -281,10 +277,31 @@ def _proj(x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
     # is a shape-(1,) scalar and the result is bit-identical either way; it is the (B, dim) inputs
     # that several call sites and tests pass anyway that need it, and they get the per-row clamp
     # instead of the pre-sweep whole-array Frobenius one.
-    norm = floor_at(safe_sqrt(jnp.sum(x**2, axis=-1, keepdims=True)), MIN_NORM)
+    return _clamp_norm(x, jnp.sum(x**2, axis=-1, keepdims=True), c)
+
+
+def _clamp_norm(x: Float[Array, "... dim"], sq_norm: Float[Array, "... 1"], c: ScalarCurvature) -> Float[Array, "... dim"]:
+    """The clamp of :func:`_proj` and :func:`_proj_batch`, given ``sq_norm = sum(x**2)`` over the last axis.
+
+    The test ``norm > max_norm`` reads ``norm = floor_at(safe_sqrt(sq_norm), MIN_NORM)``, as before
+    1.6.0; no derivative flows through it. The division branch takes its norm from a second root, of
+    ``sq_norm`` sanitised to 1 wherever the branch is not selected (double ``where``). That is every
+    small norm, where the derivatives of ``sqrt`` and of ``max_norm/norm`` overflow float32 (the
+    second derivative of ``max_norm/norm`` is ``2·max_norm/norm³``) and would meet the ``where``'s
+    zero cotangent as ``0·inf = NaN``. Before 1.6.0 the branch divided by the tested ``norm``, which
+    made the float32 second derivatives (in ``x`` and ``c``) of ``proj`` and of the ops it closes
+    (Poincaré and Klein ``scalar_mul``, Stereographic ``expmap_0`` and ``scalar_mul``) NaN at norms
+    of about 1e-15 to 1e-13 (to 1e-12 for ``c ≤ 0``, whose ``max_norm`` is the ``1e15`` stand-in).
+    Where the branch is selected the two roots are the same number, and the ``MIN_NORM`` floor
+    (binding only if ``max_norm < MIN_NORM``, i.e. ``c > 1e30``) is the tested norm's, so projected
+    values are unchanged bit for bit.
+    """
+    # `safe_sqrt` and the floor outside it: the tested norm's value as before 1.6.0.
+    norm = floor_at(safe_sqrt(sq_norm), MIN_NORM)  # (..., 1)
     max_norm = _max_norm(x, c)
     cond = norm > max_norm
-    return jnp.where(cond, x * (max_norm / norm), x)
+    norm_clamped = floor_at(jnp.sqrt(jnp.where(cond, sq_norm, jnp.ones_like(sq_norm))), MIN_NORM)  # (..., 1)
+    return jnp.where(cond, x * (max_norm / norm_clamped), x)
 
 
 def _proj_batch(x: Float[Array, "... dim"], c: ScalarCurvature) -> Float[Array, "... dim"]:
@@ -298,13 +315,9 @@ def _proj_batch(x: Float[Array, "... dim"], c: ScalarCurvature) -> Float[Array, 
     it reads only ``x``'s dtype, so it is a scalar either way and the clamp is bit-identical (probed
     over a (64, 16) batch, both dtypes, ``c`` in {0.3, 1, 2.5}, rows inside and past the boundary).
     """
-    # One reduction, `floor_at(safe_sqrt(sum(x**2)), MIN_NORM)` over the last axis; see
-    # :func:`_proj` for why the sqrt is `safe_sqrt`, why the floor sits outside it, and what
-    # happens past float32 coordinate 1.8e19.
-    norm = floor_at(safe_sqrt(jnp.sum(x**2, axis=-1, keepdims=True)), MIN_NORM)  # (..., 1)
-    max_norm = _max_norm(x, c)
-    cond = norm > max_norm
-    return jnp.where(cond, x * (max_norm / norm), x)
+    # One reduction, `sum(x**2)` over the last axis; see :func:`_proj` for what happens past float32
+    # coordinate 1.8e19 and :func:`_clamp_norm` for the clamp.
+    return _clamp_norm(x, jnp.sum(x**2, axis=-1, keepdims=True), c)
 
 
 def _addition(

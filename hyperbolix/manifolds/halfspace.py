@@ -69,7 +69,7 @@ Ungar. "A Gyrovector Space Approach to Hyperbolic Geometry." 2009.
 import jax.numpy as jnp
 from jaxtyping import Array, Float
 
-from ..utils.math_utils import MIN_NORM, asinh, cosh, floor_at, safe_hypot, safe_sqrt, sinh
+from ..utils.math_utils import _cosh_sqrt, _sinhc, asinh, floor_at, safe_hypot, safe_sqrt
 from ..utils.precision import MATMUL_PRECISION
 from ._base import ManifoldBase
 from .hyperboloid import _asinhc
@@ -150,9 +150,16 @@ def _expmap(v: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) 
     float64. The strict ``p_n > 0`` keeps ``v = 0`` off the rearranged branch. Double ``where`` on the
     denominator ``θ + p_n``.
 
-    ``sc`` is evaluated from ``θ`` floored at ``MIN_NORM`` (value exactly 1 there), so ``v = 0``
-    returns ``x`` with Jacobian, on CPU, exactly ``I`` in reverse mode and ``I`` to one ulp in forward
-    mode (the tangent of ``p = v/x_n`` is ``fl(1/x_n)``, multiplied back by ``x_n``; the diagonal misses
+    ``sc`` and ``cosh θ`` are evaluated as smooth functions of ``θ²``, a polynomial in ``v`` and ``c``
+    (``_sinhc``, ``_cosh_sqrt``: the Maclaurin series in ``θ²`` below ``θ = 1/4``, the closed form
+    above), so every derivative is finite and right at and near ``v = 0``, the second ones included.
+    Before 1.6.0 they took ``θ = safe_sqrt(θ²)``, whose derivative at ``v = 0`` is 0: the second
+    derivatives of ``expmap_0`` at ``v = 0`` lost the quadratic term of ``cosh θ`` (``∂²/∂v²`` off by
+    0.5 at ``c = 1``), and for ``θ`` between about 1e-15 and 1e-13 the float32 ones overflowed to
+    inf/NaN. Values are the closed form's bit for bit above ``θ = 1/4`` and to rounding below it.
+
+    ``v = 0`` returns ``x`` with Jacobian, on CPU, exactly ``I`` in reverse mode and ``I`` to one ulp
+    in forward mode (the tangent of ``p = v/x_n`` is ``fl(1/x_n)``, multiplied back by ``x_n``; the diagonal misses
     1 by an ulp at about one height in eight). XLA:GPU emits the float32 divide as an approximation
     (``div.full.f32``), so there the float32 Jacobian is ``I`` only to rounding in both modes. The
     grouping ``(sc·p_s)/E`` matters: ``sc/E`` overflows float32 for an exactly vertical step from
@@ -168,12 +175,16 @@ def _expmap(v: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) 
     p_s = v_s / x_n
     p_n = v[..., -1:] / x_n
     ps2 = jnp.sum(p_s * p_s, axis=-1, keepdims=True)
-    theta = safe_sqrt(ps2 + p_n * p_n)
-    theta_f = floor_at(theta, MIN_NORM)
-    sc = sinh(theta_f) / theta_f
-    up = (p_n > 0) & (theta > 0.5)
-    den = jnp.where(up, theta + p_n, jnp.ones_like(theta))
-    e = jnp.where(up, jnp.exp(-theta) + sc * ps2 / den, cosh(theta) - sc * p_n)
+    theta_sq = ps2 + p_n * p_n
+    sc = _sinhc(theta_sq)
+    # `θ` itself only for the branch test (no derivative flows through a comparison).
+    up = (p_n > 0) & (jnp.sqrt(theta_sq) > 0.5)
+    # Double `where`: the rearranged branch's `θ` is the root of `θ²` sanitised to 1 where the branch
+    # is not selected, so `sqrt`'s derivatives (infinite at 0, overflowing float32 at θ ≈ 1e-13) are
+    # never formed there and cannot meet the `where`'s zero cotangent as 0·inf = NaN.
+    theta_up = jnp.sqrt(jnp.where(up, theta_sq, jnp.ones_like(theta_sq)))
+    den = jnp.where(up, theta_up + p_n, jnp.ones_like(theta_up))
+    e = jnp.where(up, jnp.exp(-theta_up) + sc * ps2 / den, _cosh_sqrt(theta_sq) - sc * p_n)
     y_s = x[..., :-1] + x_n * ((sc * p_s) / e)
     return jnp.concatenate([y_s, x_n / e], axis=-1)
 
