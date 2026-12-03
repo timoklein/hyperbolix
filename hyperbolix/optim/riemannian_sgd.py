@@ -106,6 +106,10 @@ def riemannian_sgd(
     -----
     - Compatible with Optax combinators (optax.chain, schedules, etc.)
     - Momentum is parallel transported for manifold parameters
+    - A ``ManifoldParam`` whose curvature is a ``LearnableCurvature`` takes its step at the curvature
+      before this update and is then carried onto the manifold of the updated curvature (see
+      :class:`~hyperbolix.optim.ManifoldParam`); the curvature's raw parameter must be updated by
+      this same optimizer
     - Works seamlessly with nnx.Optimizer wrapper
     - Parameters stay on manifold after updates (via expmap/retraction + projection)
     """
@@ -133,4 +137,5 @@ def riemannian_sgd(
         euclidean_leaf_fn=euclidean_leaf_fn,
         learning_rate=learning_rate,
         use_expmap=use_expmap,
+        tangent_moments=(0,) if momentum > 0.0 else (),
     )

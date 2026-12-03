@@ -12,7 +12,9 @@ Design rationale:
   accessible via attribute access (``param.manifold``, ``param.curvature``)
 - The manifold instance carries dtype control via ``_cast()``, so Riemannian
   optimizer operations automatically respect the layer's precision setting
-- Supports both static and callable curvature parameters
+- Supports a static curvature and a learnable one (a ``LearnableCurvature``
+  instance, which the Riemannian optimizers evaluate from the parameter tree
+  they update)
 
 Example:
     >>> import jax.numpy as jnp
@@ -41,6 +43,7 @@ from typing import Any
 from flax import nnx
 
 from hyperbolix.manifolds import Manifold
+from hyperbolix.utils.curvature import LearnableCurvature
 
 
 def _is_variable_leaf(x: Any) -> bool:
@@ -55,6 +58,27 @@ def _is_variable_leaf(x: Any) -> bool:
     return isinstance(x, nnx.Variable)
 
 
+def _check_curvature(curvature: Any) -> None:
+    """Raise ``TypeError`` unless ``curvature`` is a static value or a ``LearnableCurvature``.
+
+    Any other callable (a ``lambda``, a bound method, an ``nnx.Variable``) would be evaluated
+    through a Python closure. Under ``nnx.jit`` that closure reads the concrete value from trace
+    time, so the optimizer would keep stepping at a stale ``c`` without any error.
+    """
+    if isinstance(curvature, LearnableCurvature):
+        return
+    entries = curvature if isinstance(curvature, (tuple, list)) else (curvature,)
+    if any(callable(entry) for entry in entries):
+        raise TypeError(
+            "ManifoldParam curvature must be a float (or a scalar array) or a LearnableCurvature instance, "
+            f"got {type(curvature).__name__}. A callable such as `lambda: self.curvature()` is read through "
+            "a closure that nnx.jit traces as a constant, so the optimizer would keep the c from trace time. "
+            "For a learnable curvature pass the LearnableCurvature module itself "
+            "(`ManifoldParam(value, manifold=..., curvature=self.curvature)`) and let the same optimizer "
+            "update it (e.g. `wrt=nnx.Param`); the optimizer then reads c from its raw parameter."
+        )
+
+
 class ManifoldParam(nnx.Param):
     """``nnx.Param`` subclass for parameters living on a Riemannian manifold.
 
@@ -67,10 +91,15 @@ class ManifoldParam(nnx.Param):
         The parameter value (a JAX array).
     manifold : Manifold
         A manifold class instance (e.g., ``Poincare(dtype=jnp.float64)``).
-    curvature : float or callable
-        Either a static curvature value or a callable that returns the
-        current curvature.  Use a callable (e.g., ``lambda: self.c[...]``)
-        for learnable curvature.
+    curvature : float or LearnableCurvature
+        Either a static curvature value or the
+        :class:`~hyperbolix.LearnableCurvature` module that the forward pass
+        calls for this parameter's ``c``. A learnable curvature must be
+        updated by the same Riemannian optimizer (its ``raw`` parameter in the
+        optimizer's parameter tree): the optimizer evaluates ``c`` from that
+        tree before and after the step, takes the step at the old ``c`` and
+        moves the result onto the manifold of the new one. Any other callable
+        raises ``TypeError``.
 
     Example
     -------
@@ -89,14 +118,15 @@ class ManifoldParam(nnx.Param):
     ...     curvature=1.0,
     ... )
     >>>
-    >>> # Learnable curvature (callable)
+    >>> # Learnable curvature: pass the LearnableCurvature module itself
+    >>> from hyperbolix import LearnableCurvature
     >>> class MyLayer(nnx.Module):
     ...     def __init__(self, rngs):
-    ...         self.c = nnx.Param(jnp.array(1.0))
+    ...         self.curvature = LearnableCurvature(init_c=1.0)
     ...         self.bias = ManifoldParam(
     ...             jax.random.normal(rngs.params(), (10,)) * 0.01,
     ...             manifold=manifold,
-    ...             curvature=lambda: self.c[...],
+    ...             curvature=self.curvature,
     ...         )
     """
 
@@ -108,6 +138,7 @@ class ManifoldParam(nnx.Param):
         curvature: float | Callable[[], Any],
         **metadata: Any,
     ) -> None:
+        _check_curvature(curvature)
         super().__init__(value, manifold=manifold, curvature=curvature, **metadata)
 
 
@@ -127,8 +158,9 @@ def mark_manifold_param(
         The parameter whose value will be copied into a new ``ManifoldParam``.
     manifold : Manifold
         A manifold class instance.
-    curvature : float or callable
-        Static curvature value or callable returning current curvature.
+    curvature : float or LearnableCurvature
+        Static curvature value or the ``LearnableCurvature`` module the
+        forward pass uses (see :class:`ManifoldParam`).
 
     Returns
     -------
@@ -151,7 +183,8 @@ def get_manifold_info(param: nnx.Variable) -> tuple[Manifold, Any] | None:
     manifold_info : tuple of (Manifold, curvature) or None
         If the parameter is a ``ManifoldParam``:
             - manifold: The manifold class instance
-            - curvature: The current curvature value (evaluated if callable)
+            - curvature: The current curvature value (a ``LearnableCurvature``
+              is evaluated now, eagerly; the optimizers do not use this helper)
         Otherwise ``None``.
 
     Example
