@@ -22,6 +22,7 @@ Klis et al. "Fast and Geometrically Grounded Lorentz Neural Networks" (2026), Se
 Salimans & Kingma "Weight Normalization" (2016).
 """
 
+import jax
 import jax.numpy as jnp
 from flax import nnx
 from jax.typing import DTypeLike
@@ -538,10 +539,12 @@ class FGGMeanOnlyBatchNorm(nnx.Module):
                     # Update running mean (EMA), then cast explicitly to the stat's own dtype: NNX
                     # casts assignments back to the Variable's init dtype anyway, and doing it
                     # explicitly avoids an unsafe-scatter FutureWarning when a float64 network
-                    # feeds the default float32 stat.
+                    # feeds the default float32 stat. The running mean is state, not a function of
+                    # this step's input: without the stop_gradient, d(running_mean)/dx =
+                    # (1 - momentum)/N reached the gradient of any loss that also read it.
                     rm = self.running_mean[...]
                     new_rm = self.momentum * rm.astype(stat_dtype) + (1.0 - self.momentum) * batch_mean
-                    self.running_mean[...] = new_rm.astype(rm.dtype)
+                    self.running_mean[...] = jax.lax.stop_gradient(new_rm.astype(rm.dtype))
 
             return z - mean + bias
 
