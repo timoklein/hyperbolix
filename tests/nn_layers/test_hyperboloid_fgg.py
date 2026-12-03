@@ -1105,3 +1105,40 @@ def test_fgg_conv2d_origin_padding_preserves_float32():
 
     patches = extract_patches(x, conv.kernel_size, conv.stride, conv.padding, conv.pad_mode, c=1.0)
     assert patches.dtype == jnp.float32
+
+
+def test_fgg_mean_only_bn_running_mean_carries_no_gradient():
+    """The running-mean EMA is state: no gradient flows from it back to the input.
+
+    Without a stop_gradient on the update, d(running_mean)/dx was (1 - momentum)/N per entry
+    (0.005 at N = 2), which reached the parameters' gradients whenever the same loss also read the
+    running mean (an eval-mode call after a train-mode call of the same layer).
+    """
+    x = _make_hyperboloid_points(jax.random.PRNGKey(1), 2, 5)
+
+    def running_mean_after_train_step(x):
+        bn = FGGMeanOnlyBatchNorm(num_features=4)
+        bn(x, c_in=1.0, c_out=1.0)
+        return bn.running_mean[...]
+
+    jac = jax.jacobian(running_mean_after_train_step)(x)
+    assert np.array_equal(np.asarray(jac), np.zeros_like(np.asarray(jac)))
+    # The update itself is unchanged: one step from zero is (1 - momentum) * batch mean (stored in float32).
+    np.testing.assert_allclose(
+        np.asarray(running_mean_after_train_step(x)), 0.01 * np.mean(np.asarray(x)[:, 1:], axis=0), rtol=1e-6
+    )
+
+
+def test_fgg_mean_only_bn_eval_after_train_gradient_treats_running_mean_as_constant():
+    """A loss that reads the running mean after a train step differentiates it as a constant."""
+    x = _make_hyperboloid_points(jax.random.PRNGKey(2), 4, 5)
+
+    def loss(x):
+        bn = FGGMeanOnlyBatchNorm(num_features=4)
+        bn(x, c_in=1.0, c_out=1.0)
+        return jnp.sum(bn(x, c_in=1.0, c_out=1.0, use_running_average=True)[..., 1:])
+
+    # Eval output spatial part is x_s - running_mean + bias: with the mean constant, d/dx_s = 1.
+    grad = np.asarray(jax.grad(loss)(x))
+    np.testing.assert_array_equal(grad[:, 1:], np.ones_like(grad[:, 1:]))
+    np.testing.assert_array_equal(grad[:, 0], np.zeros_like(grad[:, 0]))

@@ -32,7 +32,7 @@ from jaxtyping import Array, Float
 from hyperbolix.manifolds import Manifold
 from hyperbolix.manifolds.hyperboloid import Hyperboloid
 from hyperbolix.manifolds.protocol import ScalarCurvature
-from hyperbolix.nn_layers._helpers import validate_hyperboloid_manifold
+from hyperbolix.nn_layers._helpers import quotient_in_input_dtype, validate_hyperboloid_manifold
 from hyperbolix.utils.math_utils import (
     MIN_NORM,
     clamp_to,
@@ -169,8 +169,16 @@ def extract_patches(
     Raises
     ------
     ValueError
-        If ``pad_mode="origin"`` is used without an explicit curvature ``c``.
+        If ``padding`` is not ``"SAME"`` or ``"VALID"``, if ``pad_mode`` is not ``"edge"`` or
+        ``"origin"``, or if ``pad_mode="origin"`` is used with ``"SAME"`` padding but without an
+        explicit curvature ``c``.
     """
+    # Unknown strings used to fall through silently: any padding but "SAME" ran as "VALID", any
+    # pad_mode but "origin" as "edge".
+    if padding not in ("SAME", "VALID"):
+        raise ValueError(f"padding must be 'SAME' or 'VALID', got {padding!r}")
+    if pad_mode not in ("edge", "origin"):
+        raise ValueError(f"pad_mode must be 'edge' or 'origin', got {pad_mode!r}")
     batch, height, width, in_channels = x.shape
     kernel_h, kernel_w = kernel_size
     stride_h, stride_w = stride
@@ -191,9 +199,10 @@ def extract_patches(
                 raise ValueError('hyp_pad2d: pad_mode="origin" needs an explicit curvature `c`.')
             # Pad with manifold origin: (√(1/c), 0, ..., 0).
             # Buffer and fill value follow x's dtype: a float64 `c` would otherwise promote under
-            # x64 (and the scatter below warns about the float64 -> float32 cast). `1/c` is cast,
-            # not `c`, so a Python-float `c` gives the same fill value as before, bit for bit.
-            inv_c = jnp.asarray(1.0 / c, dtype=x.dtype)
+            # x64 (and the scatter below warns about the float64 -> float32 cast). `1/c` runs in the
+            # wider of c's and x's dtypes, so a float32 `c` (a LearnableCurvature) does not cost a
+            # float64 input its digits, and a Python-float `c` gives the same fill value as before.
+            inv_c = quotient_in_input_dtype(1.0, c, x.dtype)
             padded_h = height + pad_h
             padded_w = width + pad_w
             padded = jnp.zeros((batch, padded_h, padded_w, in_channels), dtype=x.dtype)
@@ -268,9 +277,10 @@ def spatial_to_hyperboloid(
         Points on the hyperboloid with curvature ``c_out``.
     """
     # The input's dtype decides: a float64 curvature must not promote a float32 point under x64.
-    # The ratio is cast, not `c_in` and `c_out` one by one, so Python-float curvatures give the same
-    # scale as before, bit for bit (`c_out` is cast below).
-    scale = jnp.sqrt(jnp.asarray(c_in / c_out, dtype=spatial.dtype))
+    # The ratio runs in the wider of the curvatures' and the input's dtypes and is cast once, so a
+    # float32 curvature does not cost a float64 input its digits and Python-float curvatures give
+    # the same scale as before, bit for bit (`c_out` is cast below).
+    scale = jnp.sqrt(quotient_in_input_dtype(c_in, c_out, spatial.dtype))
     scaled_D = scale * spatial  # (..., D)
 
     # x0 = sqrt(sum(s**2) + 1/c_out) in ONE reduction over the spatial part. This is the hot path:
@@ -747,10 +757,11 @@ def lorentz_residual(
     # <x-y, x-y>_L is the polar form 4(P^2 + q^2)/c, not the literal -d_0^2 + ||d_s||^2, which is
     # itself a difference of two O(e^{2a}) squares and keeps no float32 bits for a radial pair
     # past a ~ 8 — the accuracy of the whole normalizer is the accuracy of this one term.
-    # The input's dtype decides, not a float64 `c`. The term `-(1 + w)^2/c` is formed from the
-    # caller's `c` and cast as a whole, so a Python-float `c` and `w_y` give the same value as
-    # before, bit for bit; everything after it uses `c` cast to x's dtype.
-    sheet_1 = jnp.asarray(-((1.0 + w_y) ** 2) / c, dtype=x.dtype)  # () or (..., 1)
+    # The input's dtype decides, not a float64 `c`. The term `-(1 + w)^2/c` is divided in the wider
+    # of c's and x's dtypes and cast as a whole, so a float32 `c` does not cost a float64 input its
+    # digits and a Python-float `c` and `w_y` give the same value as before, bit for bit; everything
+    # after it uses `c` cast to x's dtype.
+    sheet_1 = quotient_in_input_dtype(-((1.0 + w_y) ** 2), c, x.dtype)  # () or (..., 1)
     c = jnp.asarray(c, dtype=x.dtype)
     dd_1 = _lorentz_sqdist_polar(x, y, c)[..., None]  # (..., 1), >= 0 on-sheet
     mink_1 = sheet_1 - w_y * dd_1  # (..., 1)

@@ -465,3 +465,74 @@ def test_hypconv_hyperboloid_invalid_reset_params_errors():
             rngs=nnx.Rngs(0),
             reset_params="bogus",
         )
+
+
+# --------------------------------------------------------------------------- #
+# pad_mode on HypConv2DHyperboloid (default "edge", as before) and extract_patches validation
+# --------------------------------------------------------------------------- #
+def _feature_map(c, dtype=jnp.float64, shape=(2, 5, 6, 4), seed=0):
+    space = np.random.default_rng(seed).standard_normal((*shape[:-1], shape[-1] - 1)) * 0.4
+    time = np.sqrt(np.sum(space**2, axis=-1, keepdims=True) + 1.0 / c)
+    return jnp.asarray(np.concatenate([time, space], axis=-1), dtype=dtype)
+
+
+def _pad_by_hand(x, c, pad_mode, pad=1):
+    """Pad H and W by ``pad`` on each side: border replication or the origin (1/sqrt(c), 0, ...)."""
+    widths = ((0, 0), (pad, pad), (pad, pad), (0, 0))
+    if pad_mode == "edge":
+        return jnp.pad(x, widths, mode="edge")
+    origin = jnp.zeros(x.shape[-1], dtype=x.dtype).at[0].set(1.0 / np.sqrt(c))
+    padded = jnp.broadcast_to(origin, (x.shape[0], x.shape[1] + 2 * pad, x.shape[2] + 2 * pad, x.shape[3]))
+    return padded.at[:, pad:-pad, pad:-pad, :].set(x)
+
+
+@pytest.mark.parametrize("pad_mode", ["edge", "origin"])
+@pytest.mark.parametrize("c", [0.3, 1.0])
+def test_hypconv_hyperboloid_pad_mode_matches_padding_by_hand(pad_mode, c):
+    """SAME with ``pad_mode`` equals VALID on the input padded by hand, with the same weights."""
+    manifold = Hyperboloid(dtype=jnp.float64)
+    kwargs = {"param_dtype": jnp.float64}  # a fresh nnx.Rngs(0) per layer: the same weights
+    same = HypConv2DHyperboloid(manifold, 4, 5, 3, padding="SAME", pad_mode=pad_mode, rngs=nnx.Rngs(0), **kwargs)
+    valid = HypConv2DHyperboloid(manifold, 4, 5, 3, padding="VALID", rngs=nnx.Rngs(0), **kwargs)
+    x = _feature_map(c)
+    np.testing.assert_allclose(
+        np.asarray(same(x, c)), np.asarray(valid(_pad_by_hand(x, c, pad_mode), c)), rtol=1e-13, atol=1e-13
+    )
+
+
+def test_hypconv_hyperboloid_pad_mode_defaults_to_edge():
+    """The 1.6 default stays ``"edge"``: the default layer is the layer of earlier releases."""
+    manifold = Hyperboloid(dtype=jnp.float32)
+    x = _feature_map(1.0, dtype=jnp.float32)
+    default = HypConv2DHyperboloid(manifold, 4, 5, 3, rngs=nnx.Rngs(0))
+    edge = HypConv2DHyperboloid(manifold, 4, 5, 3, rngs=nnx.Rngs(0), pad_mode="edge")
+    origin = HypConv2DHyperboloid(manifold, 4, 5, 3, rngs=nnx.Rngs(0), pad_mode="origin")
+    assert default.pad_mode == "edge"
+    assert jnp.array_equal(default(x, 1.0), edge(x, 1.0))
+    y_origin = origin(x, 1.0)
+    # Only the border differs; the interior never reads a padded pixel.
+    assert jnp.array_equal(y_origin[:, 1:-1, 1:-1], edge(x, 1.0)[:, 1:-1, 1:-1])
+    assert not jnp.allclose(y_origin, edge(x, 1.0))
+
+
+def test_hypconv_hyperboloid_rejects_invalid_pad_mode():
+    with pytest.raises(ValueError, match="pad_mode"):
+        HypConv2DHyperboloid(Hyperboloid(), 4, 5, 3, rngs=nnx.Rngs(0), pad_mode="zeros")
+
+
+@pytest.mark.parametrize("padding", ["same", "FULL", "valid"])
+def test_extract_patches_rejects_invalid_padding(padding):
+    """An unknown padding string fell through to VALID without a word."""
+    from hyperbolix.nn_layers import extract_patches
+
+    with pytest.raises(ValueError, match="padding"):
+        extract_patches(_feature_map(1.0), (3, 3), (1, 1), padding)
+
+
+@pytest.mark.parametrize("pad_mode", ["zeros", "Origin", "reflect"])
+def test_extract_patches_rejects_invalid_pad_mode(pad_mode):
+    """An unknown pad_mode fell through to edge padding without a word."""
+    from hyperbolix.nn_layers import extract_patches
+
+    with pytest.raises(ValueError, match="pad_mode"):
+        extract_patches(_feature_map(1.0), (3, 3), (1, 1), "SAME", pad_mode, 1.0)

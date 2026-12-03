@@ -28,6 +28,8 @@ from flax import nnx
 from jax.typing import DTypeLike
 from jaxtyping import Array, Float
 
+from ._helpers import _cast_params_to_input_dtype
+
 """
 Dimension key:
   B: batch size
@@ -48,7 +50,8 @@ class HyperPPFeatureScaling(nnx.Module):
     activation : Callable or None, optional
         Lipschitz activation function. Default: jax.nn.tanh. None to skip.
     param_dtype : DTypeLike
-        Storage dtype of the trainable parameters (default: jnp.float32).
+        Storage dtype of the trainable parameters (default: jnp.float32). Compute follows the
+        input's dtype (the parameters are cast to it).
     rngs : nnx.Rngs
         Random number generators for sub-layers.
 
@@ -82,12 +85,17 @@ class HyperPPFeatureScaling(nnx.Module):
             self._atanh_alpha = math.atanh(alpha)
             # Layer weight GEMM: no `precision` kwarg, so it follows JAX's own
             # `jax_default_matmul_precision` (TF32 on Ampere/Hopper). See hyperbolix.utils.precision.
-            self.xi_theta = nnx.Linear(dim, 1, param_dtype=param_dtype, rngs=rngs)
+            # Its parameters are cast to the input's dtype, so float32 parameters keep a bfloat16
+            # forward in bfloat16 and float64 ones a float32 forward in float32 (Flax's default
+            # promoted both).
+            self.xi_theta = nnx.Linear(dim, 1, param_dtype=param_dtype, promote_dtype=_cast_params_to_input_dtype, rngs=rngs)
         else:
             self._atanh_alpha = None
             self.xi_theta = None
 
-        self.rms_norm = nnx.RMSNorm(dim, use_scale=False, param_dtype=param_dtype, rngs=rngs)
+        self.rms_norm = nnx.RMSNorm(
+            dim, use_scale=False, param_dtype=param_dtype, promote_dtype=_cast_params_to_input_dtype, rngs=rngs
+        )
         self._inv_sqrt_dim = 1.0 / math.sqrt(dim)
         self.activation = activation
 

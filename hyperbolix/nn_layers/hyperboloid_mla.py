@@ -136,7 +136,8 @@ class LorentzMLA(nnx.Module):
     O(1) near ``a ~ 8``. A bfloat16 input runs these GEMMs in bfloat16, whose ``eps`` is
     ``2^16`` times float32's; since the error grows as ``e^(2a)``, that moves the same error
     down by ``ln(2^16) / 2 ~ 5.5`` nats of radius. The weights stay
-    finite either way, just wrong. Keep the radius down, or run the layer in float32/float64.
+    finite either way, just wrong. Keep the radius down, form the scores in float32 with
+    ``score_dtype=jnp.float32`` (a bfloat16 forward), or run the layer in float32/float64.
     The two score GEMMs are pinned to HIGHEST by default; a lower
     ``score_precision`` (``DEFAULT``, which is TF32 on Ampere/Hopper) adds its own rounding on top
     of the cancellation described here. The measured trade-off is under ``score_precision``.
@@ -217,6 +218,27 @@ class LorentzMLA(nnx.Module):
         ``DEFAULT`` is a reasonable choice while queries and keys stay below about ``a = 4``;
         past that, keep the pin. Measurement and the growth with radius are in the docs:
         ``numerical-stability.md#attention-score-floor``.
+    score_dtype : DTypeLike or None, optional
+        Dtype the attention scores are formed in (default: None, the working dtype). When set,
+        the spatial parts of the queries and keys are cast to it, both time coordinates are
+        rebuilt from them in it, and the two score einsums and the ``(2/c + 2 <q, k>_L) / tau``
+        arithmetic run in it (promoted to at least float32); the scores are then cast to the
+        softmax dtype (the working dtype promoted to at least float32) and the attention weights
+        to the working dtype, so the rest of the layer is unchanged. Meant for bfloat16 training:
+        a bfloat16 forward rounds the stored time coordinates and both einsum outputs to bfloat16
+        before ``-q_0 k_0 + <q_s, k_s>`` cancels, so a score is off by about
+        ``2^-8 cosh(a_q) cosh(a_k) / (c tau)``; with ``score_dtype=jnp.float32`` it is off by the
+        float32 rounding of the same terms, about ``2^16`` times less. ``jnp.float64`` (with
+        ``jax_enable_x64``) is the float64 island of :class:`HyperbolicFullAttention` for a
+        float32 forward. A ``score_dtype`` equal to the working dtype changes nothing; a narrower
+        one (``jnp.bfloat16`` for a float32 input) raises ``ValueError`` at call time.
+
+        It combines with ``score_precision``: ``score_dtype`` sets the dtype the two score
+        einsums run in, ``score_precision`` their precision in that dtype. With
+        ``score_dtype=jnp.float32`` and the default ``HIGHEST`` they are full float32 products;
+        with ``DEFAULT`` on Ampere/Hopper they run as TF32 (inputs rounded to 10 mantissa bits,
+        float32 accumulation), which still keeps the time coordinates and the einsum outputs out
+        of bfloat16 but adds TF32's own error (see ``score_precision``).
 
     Attributes
     ----------
@@ -258,6 +280,7 @@ class LorentzMLA(nnx.Module):
         eps: float = 1e-7,
         centroid_form: Literal["gemm", "variance"] = "gemm",
         score_precision: jax.lax.PrecisionLike = MATMUL_PRECISION,
+        score_dtype: DTypeLike | None = None,
     ):
         if dim < 2:
             raise ValueError(f"dim is the ambient model width and must be >= 2, got {dim}")
@@ -289,6 +312,7 @@ class LorentzMLA(nnx.Module):
         self.eps = eps
         self.centroid_form: Literal["gemm", "variance"] = centroid_form
         self.score_precision: jax.lax.PrecisionLike = score_precision
+        self.score_dtype = score_dtype
 
         def projection(in_features: int, out_features: int) -> HTCLinear:
             bound = init_bound if init_bound is not None else _helm_xavier_bound(in_features, out_features)
@@ -336,6 +360,42 @@ class LorentzMLA(nnx.Module):
         if valid_BST is None:
             return None
         return jnp.broadcast_to(valid_BST, (batch, seq_len, seq_len))
+
+    def _attention_scores(
+        self,
+        query_space_BSHK: Float[Array, "B S H K"],
+        key_space_BTHK: Float[Array, "B T H K"],
+        c: float,
+    ) -> Float[Array, "B H S T"]:
+        """Unmasked scores ``(2/c + 2 <q, k>_L) / tau`` from the query and key spatial parts.
+
+        Both time coordinates are rebuilt from the spatial parts (HELM's "Lorentz concatenation")
+        in ``self.score_dtype``, or in the working dtype when it is None. The two einsums run in
+        that dtype at ``self.score_precision``; the constant, ``tau`` and the result are in that
+        dtype promoted to at least float32.
+        """
+        eps = self.eps
+        qk_dtype = query_space_BSHK.dtype if self.score_dtype is None else self.score_dtype
+        query_BSHL = spatial_to_hyperboloid(query_space_BSHK.astype(qk_dtype), c, c, eps)  # (B, S, H, L)
+        key_BTHL = spatial_to_hyperboloid(key_space_BTHK.astype(qk_dtype), c, c, eps)  # (B, T, H, L)
+        # Negative squared Lorentzian distance 2/c + 2<q, k>_L.
+        # The two GEMMs cancel at large radius (class docstring, "Float32 score floor"), so they default
+        # to HIGHEST as in HyperbolicFullAttention; `score_precision` can lower these two only. The
+        # centroid GEMM in step 6 stays HIGHEST, and the projection GEMMs follow JAX's default.
+        lorentz_inner_BHST = -jnp.einsum(
+            "bshl,bthl->bhst", query_BSHL[..., :1], key_BTHL[..., :1], precision=self.score_precision
+        ) + jnp.einsum(
+            "bshk,bthk->bhst", query_BSHL[..., 1:], key_BTHL[..., 1:], precision=self.score_precision
+        )  # (B, H, S, T)
+        # Scale and temperature in at least float32 (HELM: softmax(dtype=float32)); a float64
+        # forward or score_dtype keeps float64.
+        arith_dtype = jnp.promote_types(lorentz_inner_BHST.dtype, jnp.float32)
+        lorentz_inner_BHST = lorentz_inner_BHST.astype(arith_dtype)
+        inv_c = jnp.asarray(1.0, dtype=arith_dtype) / jnp.asarray(c, dtype=arith_dtype)
+        # tau = exp(log_tau) > 0 for any parameter value (HELM learns tau raw; class docstring).
+        tau = jnp.exp(self.log_tau[...].astype(arith_dtype))
+        # No score bias: HELM's `+ self.bias` is one scalar for every key and cancels in the softmax.
+        return (2.0 * inv_c + 2.0 * lorentz_inner_BHST) / tau  # (B, H, S, T)
 
     def __call__(
         self,
@@ -388,6 +448,13 @@ class LorentzMLA(nnx.Module):
         V = self.v_head_dim - 1
         eps = self.eps
         work_dtype = x_BSA.dtype
+        if self.score_dtype is not None and jnp.promote_types(self.score_dtype, work_dtype) != jnp.dtype(self.score_dtype):
+            # A narrower score dtype would cast the queries and keys down and run the cancelling
+            # score in it, less accurate than the default.
+            raise ValueError(
+                f"score_dtype={jnp.dtype(self.score_dtype)} is narrower than the input dtype {work_dtype}; "
+                f"pass a dtype at least as wide (e.g. jnp.float32 for a bfloat16 input), or None."
+            )
 
         if positions is None:
             positions = jnp.arange(S, dtype=jnp.int32)  # (S,)
@@ -407,44 +474,38 @@ class LorentzMLA(nnx.Module):
         key_rope_BSP = hope_rotate_space(latent_rope_BSY[..., R:], positions, self.rope_base)  # (B, S, P), one per token
 
         # 3. Normalize the latent into a point, then decompress keys and values for all heads.
-        # nnx.RMSNorm promotes a low-precision input to its float32 scale; cast back so a
-        # bfloat16 forward stays bfloat16 (HELM's F.rms_norm keeps the input dtype).
-        latent_point_BSZ = self.kv_norm(latent_BSR, c, c, space_only=True).astype(work_dtype)  # (B, S, Z) = (B, S, R+1)
+        # The latent is normalized and given its time coordinate in the promotion of the working
+        # dtype and the RMSNorm scale's dtype, then cast back so a bfloat16 forward stays bfloat16
+        # (HELM's F.rms_norm keeps the input dtype). That is the dtype Flax's RMSNorm promoted to
+        # before HRCRMSNorm cast its scale to the input's dtype, so every dtype combination gives
+        # the values of earlier releases: float32 for a bfloat16 forward with float32 parameters,
+        # bfloat16 for pure bfloat16, float64 for float64 parameters.
+        kv_norm_scale = self.kv_norm.rms.scale
+        assert kv_norm_scale is not None  # HRCRMSNorm keeps nnx.RMSNorm's default use_scale=True
+        norm_dtype = jnp.promote_types(work_dtype, kv_norm_scale[...].dtype)
+        latent_point_BSZ = self.kv_norm(latent_BSR.astype(norm_dtype), c, c, space_only=True).astype(
+            work_dtype
+        )  # (B, S, Z) = (B, S, R+1)
         key_value_BSG = self.wkv_b(latent_point_BSZ, c, c, return_space=True)  # (B, S, G) = (B, S, H*U)
         key_value_BSHU = key_value_BSG.reshape(B, S, H, N + V)  # (B, S, H, U)
         key_nope_BSHN = key_value_BSHU[..., :N]  # (B, S, H, N)
         value_space_BSHV = key_value_BSHU[..., N:]  # (B, S, H, V)
 
-        # 4. Lorentz concatenation: concatenate the spatial parts, rebuild the time coordinate.
-        query_BSHL = spatial_to_hyperboloid(
-            jnp.concatenate([query_nope_BSHN, query_rope_BSHP], axis=-1), c, c, eps
-        )  # (B, S, H, L)
+        # 4. Lorentz concatenation: concatenate the spatial parts; the time coordinates of the
+        # queries and keys are rebuilt in the scores (in `score_dtype` when set).
+        query_space_BSHK = jnp.concatenate([query_nope_BSHN, query_rope_BSHP], axis=-1)  # (B, S, H, K)
         key_rope_BSHP = jnp.broadcast_to(key_rope_BSP[:, :, None, :], (B, S, H, P))  # shared by all heads
-        key_BTHL = spatial_to_hyperboloid(jnp.concatenate([key_nope_BSHN, key_rope_BSHP], axis=-1), c, c, eps)
+        key_space_BTHK = jnp.concatenate([key_nope_BSHN, key_rope_BSHP], axis=-1)  # (B, T, H, K)
         value_BTHW = spatial_to_hyperboloid(value_space_BSHV, c, c, eps)  # (B, T, H, W)
 
-        # 5. Scores: negative squared Lorentzian distance 2/c + 2<q, k>_L.
-        # The two GEMMs cancel at large radius (class docstring, "Float32 score floor"), so they default
-        # to HIGHEST as in HyperbolicFullAttention; `score_precision` can lower these two only. The
-        # centroid GEMM in step 6 stays HIGHEST, and the projection GEMMs above follow JAX's default.
-        lorentz_inner_BHST = -jnp.einsum(
-            "bshl,bthl->bhst", query_BSHL[..., :1], key_BTHL[..., :1], precision=self.score_precision
-        ) + jnp.einsum(
-            "bshk,bthk->bhst", query_BSHL[..., 1:], key_BTHL[..., 1:], precision=self.score_precision
-        )  # (B, H, S, T)
-        # Scale, mask and softmax run in at least float32 (HELM: softmax(dtype=float32)); a
-        # float64 forward keeps float64.
-        softmax_dtype = jnp.promote_types(work_dtype, jnp.float32)
-        lorentz_inner_BHST = lorentz_inner_BHST.astype(softmax_dtype)
-        inv_c = jnp.asarray(1.0, dtype=softmax_dtype) / jnp.asarray(c, dtype=softmax_dtype)
-        # tau = exp(log_tau) > 0 for any parameter value (HELM learns tau raw; class docstring).
-        tau = jnp.exp(self.log_tau[...].astype(softmax_dtype))
-        # No score bias: HELM's `+ self.bias` is one scalar for every key and cancels in the softmax.
-        scores_BHST = (2.0 * inv_c + 2.0 * lorentz_inner_BHST) / tau  # (B, H, S, T)
+        # 5. Scores: negative squared Lorentzian distance over tau; mask and softmax in at least
+        # float32 (HELM: softmax(dtype=float32)), a float64 forward keeps float64.
+        scores_BHST = self._attention_scores(query_space_BSHK, key_space_BTHK, c)  # (B, H, S, T)
         valid_BST = self._valid_mask(B, S, causal, segment_ids, attention_mask)
         if valid_BST is not None:
-            scores_BHST = jnp.where(valid_BST[:, None], scores_BHST, jnp.asarray(_MASK_FILL, dtype=softmax_dtype))
-        weights_BHST = jax.nn.softmax(scores_BHST, axis=-1).astype(value_BTHW.dtype)  # (B, H, S, T)
+            scores_BHST = jnp.where(valid_BST[:, None], scores_BHST, jnp.asarray(_MASK_FILL, dtype=scores_BHST.dtype))
+        softmax_dtype = jnp.promote_types(work_dtype, jnp.float32)
+        weights_BHST = jax.nn.softmax(scores_BHST.astype(softmax_dtype), axis=-1).astype(value_BTHW.dtype)  # (B, H, S, T)
 
         # 6. Per-head weighted Lorentzian centroid of the values.
         value_BHTW = jnp.transpose(value_BTHW, (0, 2, 1, 3))  # (B, H, T, W)

@@ -225,24 +225,31 @@ class LorentzResidual(nnx.Module):
         Array, shape (..., d+1)
             Points on the hyperboloid with curvature ``c``.
         """
+
         # Recover w_y from its raw param when learnable (softplus > 0);
         # cast to the input dtype so a float32-pinned param does not silently downcast a float64
         # forward pass. A call-time `weight` overrides the module's own w_y.
+        # The softplus/exp of a raw parameter runs in the wider of the parameter and input dtypes and
+        # is rounded to the input dtype once: in float32 it cost a float64 forward ~9 digits, in
+        # bfloat16 it rounded a float32 forward's weight to bfloat16. A no-op for equal dtypes.
+        def widened(raw: jax.Array) -> jax.Array:
+            return raw.astype(jnp.promote_types(raw.dtype, x.dtype))
+
         if weight is not None:
             w_y = weight
         elif self.w_y_raw is None:
             w_y = self._w_y
         else:
-            w_y = jax.nn.softplus(self.w_y_raw[...])
+            w_y = jax.nn.softplus(widened(self.w_y_raw[...]))
         out = lorentz_residual(x, y, w_y=jnp.asarray(w_y, dtype=x.dtype), c=c, eps=self.eps)
 
         if self.use_scale:
             if self.gamma_raw is None:
                 gamma = self._gamma
             elif self.scale_parameterization == "softplus":
-                gamma = jax.nn.softplus(self.gamma_raw[...])
+                gamma = jax.nn.softplus(widened(self.gamma_raw[...]))
             else:
-                gamma = jnp.exp(self.gamma_raw[...])
+                gamma = jnp.exp(widened(self.gamma_raw[...]))
             out = lorentz_scale(out, gamma=jnp.asarray(gamma, dtype=x.dtype), c=c, eps=self.eps)
 
         return out

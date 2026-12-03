@@ -55,6 +55,7 @@ from hyperbolix.manifolds.protocol import ScalarCurvature
 from hyperbolix.utils.curvature import AUTO, Auto, LearnableCurvature, Parameterization
 from hyperbolix.utils.math_utils import floor_at
 
+from ._helpers import init_dtype
 from .hyperboloid_core import lorentz_midpoint, spatial_to_hyperboloid
 from .hyperboloid_linear import HTCLinear
 
@@ -128,7 +129,9 @@ class LorentzMoEGate(nnx.Module):
     route_scale : float, optional
         Positive factor on the routing weights (default: 1.0, HELM's config).
     param_dtype : DTypeLike, optional
-        Storage dtype of the kernel and bias (default: jnp.float32).
+        Storage dtype of the kernel (default: jnp.float32). The routing bias is stored in the same
+        dtype, and in float32 for half-precision parameters: its sign-rule steps of size ``speed``
+        round away in bfloat16 (at DeepSeek-V3's 0.001, a bfloat16 bias stops moving at 0.5).
 
     Attributes
     ----------
@@ -136,7 +139,7 @@ class LorentzMoEGate(nnx.Module):
         Gate vectors, shape ``(A - 1, E)`` (HELM's ``weight`` transposed to the Flax layout),
         Xavier-uniform with gain 1 as in HELM.
     bias : RoutingBias
-        Routing bias, shape ``(E,)``, init 0.
+        Routing bias, shape ``(E,)``, init 0, in ``param_dtype`` promoted to at least float32.
     """
 
     def __init__(
@@ -167,7 +170,9 @@ class LorentzMoEGate(nnx.Module):
         self.route_scale = route_scale
         # Xavier-uniform, gain 1: fan_in = A - 1, fan_out = E, as torch's xavier_uniform_ on HELM's (E, A - 1) weight.
         self.kernel = nnx.Param(nnx.initializers.xavier_uniform()(rngs.params(), (dim - 1, num_experts), param_dtype))
-        self.bias = RoutingBias(jnp.zeros((num_experts,), dtype=param_dtype))
+        # Routing state in at least float32 (as HRCBatchNorm's running statistics): a bfloat16 bias
+        # cannot take a +-speed step once half its spacing, about |b| * 2^-8, exceeds speed.
+        self.bias = RoutingBias(jnp.zeros((num_experts,), dtype=jnp.promote_types(param_dtype, jnp.float32)))
 
     def __call__(self, x_NA: Float[Array, "N A"]) -> tuple[Float[Array, "N K"], Int[Array, "N K"], MoERoutingStats]:
         """Route a batch of tokens.
@@ -578,6 +583,7 @@ class LorentzMoE(nnx.Module):
         self.num_shared = num_shared
         self.top_k = top_k
         self.eps = eps
+        self.param_dtype = param_dtype
         self.gate = LorentzMoEGate(
             dim, num_routed, top_k, rngs=rngs, score_func=score_func, route_scale=route_scale, param_dtype=param_dtype
         )
@@ -600,15 +606,26 @@ class LorentzMoE(nnx.Module):
         else:
             self.curvatures = None
 
-    def routed_curvatures(self) -> Float[Array, "E"]:
+    def routed_curvatures(self, dtype: DTypeLike | None = None) -> Float[Array, "E"]:
         """Current curvatures ``c_i`` of the routed experts, shape ``(E,)``.
 
         Calls each expert's ``LearnableCurvature`` once. Call this once per forward and reuse the
         result: the clamp masks each call's gradient separately.
+
+        Parameters
+        ----------
+        dtype : DTypeLike or None, optional
+            Dtype of the result; learnable curvatures are cast to it. Fixed curvatures
+            (``learnable_curvature=False``) are rounded from their Python values to float32, or to
+            float64 for a float64 ``dtype``, and then cast to it, so a float64 forward gets them
+            unrounded. None (the default) returns learnable curvatures in their own dtype and fixed
+            ones in float32, or in float64 for a float64 ``param_dtype``.
         """
         if self.curvatures is None:
-            return jnp.asarray(self.init_curvatures, dtype=jnp.float32)
-        return jnp.stack([curvature() for curvature in self.curvatures])
+            target_dtype = dtype if dtype is not None else init_dtype(self.param_dtype)
+            return jnp.asarray(self.init_curvatures, dtype=init_dtype(target_dtype)).astype(target_dtype)
+        c_E = jnp.stack([curvature() for curvature in self.curvatures])
+        return c_E if dtype is None else c_E.astype(dtype)
 
     def update_bias(self, mask: Float[Array, "... E"], speed: float) -> None:
         """Auxiliary-loss-free bias update of the gate; see :meth:`LorentzMoEGate.update_bias`."""
@@ -644,7 +661,8 @@ class LorentzMoE(nnx.Module):
         x_NA = x.reshape(-1, self.dim)  # (N, A)
         # Curvatures in the working dtype, so a float32 curvature does not promote a bfloat16 forward.
         c_work = jnp.asarray(c, dtype=work_dtype)
-        c_expert_E = self.routed_curvatures().astype(work_dtype)  # (E,)
+        # Fixed curvatures reach a float64 forward unrounded, not through float32.
+        c_expert_E = self.routed_curvatures(dtype=work_dtype)  # (E,)
 
         weights_NK, indices_NK, gate_stats = self.gate(x_NA)
         # Dense (N, E) gate weights: g_i for the selected experts, 0 for the rest.
