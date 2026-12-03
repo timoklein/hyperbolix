@@ -1973,10 +1973,11 @@ def _log_radius_concat(
 
         t' = sqrt( 1/c + s² · Σᵢ (tᵢ² - 1/c) ).
 
-    hyperbolix evaluates it from the scaled space part, ``t' = sqrt(1/c + ‖s·x_s‖²)``, which is the
-    same on the sheet and is what :func:`_proj` would rebuild. The reference spelling cancels near
-    the origin (``tᵢ² - 1/c``) as :func:`_hcat`'s does, but ``s² ≈ 1/N`` damps the lost digits: its
-    float32 time coordinate stayed within 2.2 eps of float64 where ``hcat``'s was off by up to 70 eps.
+    The ``tᵢ² - 1/c`` terms cancel near the origin as :func:`_hcat`'s did, but ``s² ≈ 1/N`` damps the
+    lost digits: the float32 time coordinate stays within 2.2 eps of float64, where ``hcat``'s was
+    off by up to 70 eps. So this keeps the reference spelling, which reads only the ``N`` time
+    coordinates: rebuilding the time from the scaled space part, as ``hcat`` now does, gave the same
+    ILNN conv outputs bit for bit and cost 1.3x the layer's forward (float32, CPU).
 
     When ``N = 1`` the scale is ``1`` and this reduces exactly to ``_hcat``.
 
@@ -1994,7 +1995,7 @@ def _log_radius_concat(
 
     Returns:
         Single point in (dN+1)-dimensional ambient space, shape (dN+1,).
-        - Time coordinate: sqrt(1/c + ‖y_s‖²) of the scaled, concatenated space part ``y_s``
+        - Time coordinate: sqrt(1/c + s² · Σ(tᵢ² - 1/c))
         - Space coordinates: each block's space part scaled by ``s``, then concatenated.
 
     References:
@@ -2013,18 +2014,16 @@ def _log_radius_concat(
     scale_dtype = jnp.float64 if points.dtype == jnp.float64 else jnp.float32
     half_d, half_n = jnp.asarray(d / 2.0, dtype=scale_dtype), jnp.asarray(n_total / 2.0, dtype=scale_dtype)
     scale_wide = jnp.exp(0.5 * (digamma(half_d) - digamma(half_n)))
-    scale = scale_wide.astype(points.dtype)
+    scale, scale_sq = scale_wide.astype(points.dtype), (scale_wide**2).astype(points.dtype)
 
     time_N = points[:, 0]  # (N,)
     space_ND = points[:, 1:]  # (N, d)
 
     space_scaled_flat = (scale * space_ND).reshape(-1)  # (N*d,)
 
-    # Time coordinate of the scaled point on the (dN)-dim hyperboloid, from its own space part:
-    # `1/c + s²·Σ(tᵢ² - 1/c)` cancels near the origin (see `_hcat`). The `0·Σtᵢ` term keeps an
-    # `inf`/NaN input time loud and is an exact zero otherwise, as in `_hcat`.
-    inv_c = jnp.asarray(1.0, dtype=points.dtype) / jnp.asarray(c, dtype=points.dtype)
-    time_new = _time_slot(space_scaled_flat, inv_c) + 0.0 * jnp.sum(time_N)  # scalar
+    # Recompute the time coordinate so the scaled point lies on the (dN)-dim hyperboloid.
+    time_sq = 1.0 / c + scale_sq * jnp.sum(time_N**2 - 1.0 / c)  # scalar
+    time_new = jnp.sqrt(floor_at(time_sq, MIN_NORM))  # scalar
 
     result_A = jnp.concatenate([time_new[None], space_scaled_flat])  # (1 + N*d,) = (dN+1,)
     return result_A

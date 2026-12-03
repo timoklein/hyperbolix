@@ -4,8 +4,9 @@ Audit B11: both formed the new time coordinate from the blocks' stored time coor
 ``sqrt(Σ tᵢ² - (N - 1)/c)`` and ``sqrt(1/c + s²·Σ(tᵢ² - 1/c))``. Near the origin each ``tᵢ²`` is
 ``1/c`` plus a spatial term below float32 resolution, so the subtraction returns the rounding of the
 ``tᵢ`` instead of the spatial terms: 64 blocks of four spatial coordinates 1e-4 gave a stored time of
-exactly 1.0 for a true ``1 + 1.28e-6`` (about 11 eps). The time is now rebuilt from the concatenated
-spatial part, ``sqrt(1/c + ‖x_s‖²)``, as ``proj`` builds it.
+exactly 1.0 for a true ``1 + 1.28e-6`` (about 11 eps). ``hcat`` now rebuilds the time from the
+concatenated spatial part, ``sqrt(1/c + ‖x_s‖²)``, as ``proj`` builds it; ``log_radius_concat``'s
+``s² ≈ 1/N`` keeps its error within 2.2 eps, and it keeps the reference spelling.
 
 Dimension key:
     N: number of concatenated blocks
@@ -42,8 +43,8 @@ def test_concat_time_near_origin_matches_float64(op: str, c: float, spatial_scal
     reference is the float64 op on float64 blocks. Before the fix the ``hcat`` time was 1/√c exactly
     for scale 1e-4 (error 1.28e-6 relative at c = 1, about 11 eps) and off by up to 70 eps at 1e-3
     (``logs/2026-12-03_gemini-audit/1d-gyro-core/probe_b11_old.out``). ``log_radius_concat``'s old
-    spelling cancelled too, but its ``s² ≈ 1/N`` factor kept the error within 2.2 eps; its rows
-    guard the new spelling.
+    spelling cancels too, but its ``s² ≈ 1/N`` factor keeps the error within 2.2 eps, so it keeps
+    that spelling (rebuilding from the space part cost 1.3x the ILNN conv forward); its rows guard it.
     """
     rng = np.random.default_rng(11)
     spatial_ND = (spatial_scale / np.sqrt(c) * rng.choice([-1.0, 1.0], size=(64, 4))).astype(np.float32)
