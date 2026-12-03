@@ -51,7 +51,8 @@ def scale_to_std(scale: Float[Array, "..."] | float, n: int, dtype) -> Float[Arr
 
     Args:
         scale: Standard deviations: a scalar (isotropic), or an array whose last axis has length ``n`` (one
-            standard deviation per coordinate) or 1 (isotropic per row). Leading axes are batch axes.
+            standard deviation per coordinate) or 1 (isotropic per row). Leading axes are batch axes. The sign is
+            irrelevant (the distribution is ``N(0, diag(scale²))``); a zero gives a degenerate density.
         n: Spatial dimension.
         dtype: Output dtype.
 
@@ -78,7 +79,10 @@ def check_cov(cov: Float[Array, "... n n"], n: int, dtype) -> Float[Array, "... 
 def diagonal_gaussian_log_prob(v: Float[Array, "... n"], std: Float[Array, "..."]) -> Float[Array, "..."]:
     """Log-density of a zero-mean Gaussian with independent coordinates, ``N(0, diag(std²))``.
 
-    log p(v) = -n/2·log(2π) - Σ_i log std_i - 1/2·Σ_i (v_i / std_i)²
+    log p(v) = -n/2·log(2π) - Σ_i log|std_i| - 1/2·Σ_i (v_i / std_i)²
+
+    The density depends on ``std²`` only, so a negative standard deviation means its absolute value, as in
+    sampling (``std·noise``) and as for the deprecated ``sigma`` (which is squared into a covariance).
 
     ``std`` is a scalar or broadcasts against ``v`` (``(..., n)`` or ``(..., 1)``); its batch axes and ``v``'s
     broadcast. O(n) per point, no Cholesky factorization.
@@ -92,7 +96,7 @@ def diagonal_gaussian_log_prob(v: Float[Array, "... n"], std: Float[Array, "..."
     """
     n = v.shape[-1]
     std_full_D = jnp.broadcast_to(std, jnp.broadcast_shapes(jnp.shape(std), (n,)))  # (..., n)
-    log_det_half = jnp.sum(jnp.log(std_full_D), axis=-1)  # Σ log std_i = 1/2·log|Σ|
+    log_det_half = jnp.sum(jnp.log(jnp.abs(std_full_D)), axis=-1)  # Σ log|std_i| = 1/2·log|Σ|
     mahalanobis = jnp.sum((v / std) ** 2, axis=-1)
     return -0.5 * mahalanobis - log_det_half - 0.5 * n * math.log(2.0 * math.pi)
 

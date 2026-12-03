@@ -1590,6 +1590,45 @@ def test_sigma_is_deprecated_and_keeps_its_meaning(module) -> None:
 
 
 @pytest.mark.parametrize("module", _MODULES, ids=_MODULE_IDS)
+def test_negative_scale_means_its_absolute_value_as_sigma_does(module) -> None:
+    """``scale=-s`` is the distribution N(0, diag(s²)) in ``log_prob`` as in ``sample``, and as ``sigma=-s`` was.
+
+    ``sample`` drew ``std·noise`` (a valid draw for either sign) while ``log_prob`` took ``log(std)`` and returned
+    NaN, so code moving a signed parameter from ``sigma`` (which squares it) to ``scale=`` sampled normally and got
+    NaN log-probabilities. The log-determinant now sums ``log|std|``. The gradient in ``scale`` is checked against
+    central finite differences at a negative value.
+    """
+    n, c = 3, 1.0
+    manifold, mu_BX, z_BX = _means_and_points(module, n, 2)
+    std_BD = jnp.asarray([[0.3, -0.4, 0.5], [-0.2, -0.3, 0.25]], dtype=_F64)
+
+    lp_neg_B = module.log_prob(z_BX, mu_BX, c=c, scale=std_BD, manifold_module=manifold)
+    lp_pos_B = module.log_prob(z_BX, mu_BX, c=c, scale=jnp.abs(std_BD), manifold_module=manifold)
+    np.testing.assert_array_equal(np.asarray(lp_neg_B), np.asarray(lp_pos_B))
+    for b in range(2):
+        with pytest.warns(DeprecationWarning):
+            via_sigma = module.log_prob(z_BX[b], mu_BX[b], std_BD[b], c, manifold_module=manifold)
+        np.testing.assert_allclose(float(lp_neg_B[b]), float(via_sigma), rtol=1e-12)
+    lp_scalar = module.log_prob(z_BX[0], mu_BX[0], c=c, scale=-0.3, manifold_module=manifold)
+    np.testing.assert_array_equal(
+        np.asarray(lp_scalar), np.asarray(module.log_prob(z_BX[0], mu_BX[0], c=c, scale=0.3, manifold_module=manifold))
+    )
+
+    def lp_of_scale(std_D):
+        return module.log_prob(z_BX[1], mu_BX[1], c=c, scale=std_D, manifold_module=manifold)
+
+    grad_D = np.asarray(jax.grad(lp_of_scale)(std_BD[1]))
+    h = 1e-6
+    fd_D = np.array(
+        [
+            (float(lp_of_scale(std_BD[1].at[i].add(h))) - float(lp_of_scale(std_BD[1].at[i].add(-h)))) / (2 * h)
+            for i in range(n)
+        ]
+    )
+    np.testing.assert_allclose(grad_D, fd_D, rtol=1e-7)
+
+
+@pytest.mark.parametrize("module", _MODULES, ids=_MODULE_IDS)
 def test_exactly_one_of_sigma_scale_and_cov(module) -> None:
     """None, or more than one, of ``sigma``/``scale=``/``cov=`` raises, as do a missing ``c`` and misshapen arrays."""
     n, c = 3, 1.0
