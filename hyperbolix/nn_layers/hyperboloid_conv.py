@@ -241,6 +241,12 @@ class HypConv2DHyperboloid(nnx.Module):
     param_dtype : DTypeLike
         Storage dtype of the trainable parameters (default: jnp.float32).
         Compute precision of manifold operations is set by ``manifold.dtype``.
+    pad_mode : str
+        How ``"SAME"`` padding fills the border pixels: ``"edge"`` replicates the border
+        points (default, the behaviour of earlier releases), ``"origin"`` fills them with
+        the manifold origin ``(1/sqrt(c), 0, ..., 0)``, as :class:`FGGConv2D` and
+        :class:`HypConv2DHyperboloidILNN` do by default. Version 2.0 makes ``"origin"``
+        the default; pass ``pad_mode="edge"`` to keep the current behaviour then.
 
     Notes
     -----
@@ -267,9 +273,12 @@ class HypConv2DHyperboloid(nnx.Module):
         input_space: str = "manifold",
         reset_params: str = "fan_in",
         param_dtype: DTypeLike = jnp.float32,
+        pad_mode: str = "edge",
     ):
         if padding not in ["SAME", "VALID"]:
             raise ValueError(f"padding must be either 'SAME' or 'VALID', got '{padding}'")
+        if pad_mode not in ("edge", "origin"):
+            raise ValueError(f"pad_mode must be 'edge' or 'origin', got '{pad_mode}'")
         if input_space not in ["tangent", "manifold"]:
             raise ValueError(f"input_space must be either 'tangent' or 'manifold', got '{input_space}'")
         if reset_params not in ("fan_in", "uniform", "default"):
@@ -284,6 +293,7 @@ class HypConv2DHyperboloid(nnx.Module):
         self.out_channels = out_channels
         self.input_space = input_space
         self.padding = padding
+        self.pad_mode = pad_mode
 
         self.kernel_size = as_pair(kernel_size)
         self.stride = as_pair(stride)
@@ -328,7 +338,7 @@ class HypConv2DHyperboloid(nnx.Module):
         x = _map_input_to_manifold(x, self.manifold, self.input_space, c)
 
         # Extract patches: (B, H, W, kh, kw, C)
-        patches_BHWkhkwC = extract_patches(x, self.kernel_size, self.stride, self.padding, pad_mode="edge")
+        patches_BHWkhkwC = extract_patches(x, self.kernel_size, self.stride, self.padding, self.pad_mode, c)
         batch, out_h, out_w, kh, kw, in_c = patches_BHWkhkwC.shape
 
         # Flatten batch+spatial for parallel processing: (B*H*W, K, C)
@@ -404,6 +414,11 @@ class HypConv2DHyperboloidFHNN(nnx.Module):
     param_dtype : DTypeLike
         Storage dtype of the trainable parameters (default: jnp.float32).
         Compute precision of manifold operations is set by ``manifold.dtype``.
+    pad_mode : str
+        How ``"SAME"`` padding fills the border pixels: ``"edge"`` replicates the border
+        points (default, the behaviour of earlier releases), ``"origin"`` fills them with
+        the manifold origin ``(1/sqrt(c), 0, ..., 0)``. Version 2.0 makes ``"origin"`` the
+        default; pass ``pad_mode="edge"`` to keep the current behaviour then.
 
     Notes
     -----
@@ -439,9 +454,12 @@ class HypConv2DHyperboloidFHNN(nnx.Module):
         dropout_rate: float | None = None,
         deterministic: bool = True,
         param_dtype: DTypeLike = jnp.float32,
+        pad_mode: str = "edge",
     ):
         if padding not in ["SAME", "VALID"]:
             raise ValueError(f"padding must be either 'SAME' or 'VALID', got '{padding}'")
+        if pad_mode not in ("edge", "origin"):
+            raise ValueError(f"pad_mode must be 'edge' or 'origin', got '{pad_mode}'")
         if input_space not in ["tangent", "manifold"]:
             raise ValueError(f"input_space must be either 'tangent' or 'manifold', got '{input_space}'")
 
@@ -452,6 +470,7 @@ class HypConv2DHyperboloidFHNN(nnx.Module):
         self.out_channels = out_channels
         self.input_space = input_space
         self.padding = padding
+        self.pad_mode = pad_mode
         self.eps = eps
         self.activation = activation
 
@@ -507,7 +526,7 @@ class HypConv2DHyperboloidFHNN(nnx.Module):
         x = _map_input_to_manifold(x, self.manifold, self.input_space, c)
 
         # Extract patches: (B, H, W, kh, kw, C)
-        patches_BHWkhkwC = extract_patches(x, self.kernel_size, self.stride, self.padding, pad_mode="edge")
+        patches_BHWkhkwC = extract_patches(x, self.kernel_size, self.stride, self.padding, self.pad_mode, c)
         batch, out_h, out_w, kh, kw, in_c = patches_BHWkhkwC.shape
 
         # Flatten batch+spatial for parallel processing: (B*H*W, K, C)

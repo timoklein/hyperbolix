@@ -169,8 +169,16 @@ def extract_patches(
     Raises
     ------
     ValueError
-        If ``pad_mode="origin"`` is used without an explicit curvature ``c``.
+        If ``padding`` is not ``"SAME"`` or ``"VALID"``, if ``pad_mode`` is not ``"edge"`` or
+        ``"origin"``, or if ``pad_mode="origin"`` is used with ``"SAME"`` padding but without an
+        explicit curvature ``c``.
     """
+    # Unknown strings used to fall through silently: any padding but "SAME" ran as "VALID", any
+    # pad_mode but "origin" as "edge".
+    if padding not in ("SAME", "VALID"):
+        raise ValueError(f"padding must be 'SAME' or 'VALID', got {padding!r}")
+    if pad_mode not in ("edge", "origin"):
+        raise ValueError(f"pad_mode must be 'edge' or 'origin', got {pad_mode!r}")
     batch, height, width, in_channels = x.shape
     kernel_h, kernel_w = kernel_size
     stride_h, stride_w = stride
