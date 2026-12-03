@@ -63,7 +63,8 @@ module-root = ""
 
 [tool.ruff]
 # See https://beta.ruff.rs/docs/rules/
-lint.select = ["E", "F", "B", "UP", "C90", "RUF"]
+# I: import sorting (replaces the standalone isort pre-commit hook, which used `--profile black`).
+lint.select = ["E", "F", "B", "UP", "C90", "RUF", "I"]
 # B028: Ignore explicit stacklevel`
 # RUF013: Too many false positives (implicit optional)
 # F722: jaxtyping multi-axis shape strings (`Float[Array, "batch dim"]`) parse as syntax errors
@@ -83,6 +84,13 @@ lint.ignore = ["B028", "RUF013", "F722"]
 lint.dummy-variable-rgx = "^(_+|(_+[a-zA-Z0-9_]*[a-zA-Z0-9]+?))$"
 
 lint.mccabe.max-complexity = 15
+
+# Import order matches what isort `--profile black` produced: hyperbolix is first-party in
+# hyperbolix/ and tests/ alike, and `from x import a as b` stays a separate statement. The one
+# difference from isort: ruff puts such an `as` statement after the plain `from x import ...` of
+# the same module, where isort sorted it in by name (and so could split the plain import in two).
+lint.isort.known-first-party = ["hyperbolix"]
+lint.isort.combine-as-imports = false
 
 # Exclude a variety of commonly ignored directories.
 exclude = [

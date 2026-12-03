@@ -3,17 +3,8 @@
 # Run manually: uv run pre-commit run --all-files
 
 repos:
-  # isort - import sorting
-  - repo: https://github.com/pycqa/isort
-    rev: 7.0.0
-    hooks:
-      - id: isort
-        name: isort (python)
-        stages: [pre-commit]
-        files: ^(hyperbolix/|tests/)
-        args: [--profile, black, --line-length, "127"]
-
-  # Ruff - fast Python linter and formatter
+  # Ruff - fast Python linter and formatter. The linter also sorts imports (rule "I",
+  # configured in pyproject.toml), which replaced the standalone isort hook.
   - repo: https://github.com/astral-sh/ruff-pre-commit
     rev: v0.13.2
     hooks:
