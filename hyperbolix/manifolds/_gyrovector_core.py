@@ -201,14 +201,17 @@ def _mobius_denominator(
     there it is at least ``(1 - |t|)² > 1/2`` and its terms are at most ``1 + 2|t| + t²``, so it
     cannot cancel, and as a polynomial it has exact derivatives of every order. The factored form
     does not: its second derivative in an operand is a difference of terms of order
-    ``|c|·r_x/r_y`` that cancel to ``O(c²r_x²)``, so before 1.6.0 float32 ``∂²(x ⊕ y)/∂y²`` next to
-    ``‖x‖ = 0.3`` (any ``c < 0``) was 0.2 % off at ``‖y‖ = 1e-6``, 11 % at ``1e-8``, off by 16 times
-    its size at ``1e-10`` and NaN from about ``1e-13`` down (where the ``1/r³`` terms overflow); the
-    ``MIN_NORM`` floors also gave its first derivatives an error for operands of norm below 1e-15.
-    Values move by rounding only: at most 2.3 (float32) and 4 (float64) eps of the largest entry,
-    except next to an operand at ``1e3/√|c|`` or beyond, where the polynomial is the more accurate
-    one. Both forms give the literal slope ``∂D/∂c = 2·sign·⟨x,y⟩`` at ``c = 0``. A small operand
-    paired with one at ``1/(4|c|·r_y)`` or farther still goes through the factored form.
+    ``|c|·r_x/r_y`` that cancel to ``O(c²r_x²)``, a relative error of about ``eps·r_x/r_y``. Before
+    1.6.0 the float32 Hessian of ``x ⊕ y`` in ``y`` next to ``‖x‖ = 0.3`` (``c = -1``, ``y`` along
+    ``x``, error relative to the Hessian's largest entry) was 3 % off at ``‖y‖ = 1e-6``, 2.7 times its
+    size at ``1e-8``, 240 times at ``1e-10`` and NaN from about ``1e-13`` down (where the ``1/r³``
+    terms overflow); the ``MIN_NORM`` floors also gave its first derivatives an error for operands
+    of norm below 1e-15. Values move by rounding only: at most 2.3 (float32) and 4 (float64) eps of
+    the largest entry, except next to an operand at ``1e3/√|c|`` or beyond, where the polynomial is
+    the more accurate one. Both forms give the literal slope ``∂D/∂c = 2·sign·⟨x,y⟩`` at ``c = 0``.
+    A small operand reaches the factored form only next to one at ``1/(4|c|·r_y)`` or farther, that
+    is near the spherical pole, where float32 second derivatives are poor under either form (23 %
+    off at ``‖x‖ = 1e3``, ``|t| = 0.24``, literal form; NaN at ``‖x‖ = 1e6``).
 
     Measured on a radial pair 0.1 apart at ``c = 1``
     (``logs/2026-09-08_hyperboloid_tangent_primitives/step3_equivalence.py``): at geodesic radius 10
@@ -275,8 +278,12 @@ def _mobius_denominator(
     negative_w_D = x_D / r_x - sign * (y_D / r_y)
     # One reduction serves both forms: `‖w‖²` where the factored form is used, `⟨x,y⟩` elsewhere. A
     # separate `⟨x,y⟩` reduction would cost one more pass, and it changed how XLA fused the other
-    # reductions, moving c > 0 `dist` values by an ulp.
-    gram = jnp.sum(jnp.where(use_factored, negative_w_D, x_D) * jnp.where(use_factored, negative_w_D, y_D))
+    # reductions, moving c > 0 `dist` values by an ulp. The `where` picks between the two products, not
+    # between their factors: the backward pass then keeps `w` (as the factored form always did) and the
+    # inputs, where `where(·, w, x) * where(·, w, y)` kept both selected vectors as well. That spelling
+    # had the same values but `value_and_grad` of Poincaré `ptransp` and Stereographic `addition` used
+    # 1.18-1.29x the compiled temp memory of 1.5.2 (float32, B = 2048, d16 and d512); this one 1.00-1.02x.
+    gram = jnp.sum(jnp.where(use_factored, negative_w_D * negative_w_D, x_D * y_D))
     factored_denom = negative_gap * negative_gap - signed_t * gram
     literal_denom = 1.0 + (2.0 * sign) * (c_nonpos * gram) + t_sq
     negative_denom = jnp.where(use_factored, factored_denom, literal_denom)
@@ -409,12 +416,19 @@ def _addition(
     # feeds the test. Dividing by it made the float32 second derivatives (in the points and in `c`)
     # NaN for a result of norm about 1e-15 to 1e-13: `max_norm/norm` and `sqrt` have second
     # derivatives of order `1/norm³` there, which overflow and meet the `where`'s zero cotangent as
-    # `0·inf`. Where the row is clamped the two norms are the same number, so values are unchanged.
+    # `0·inf`. Where the row is clamped the two norms are the same number, so eager values are
+    # unchanged bit for bit. Under `jit`, XLA:CPU fuses this clamp differently from 1.5.2's and 1 to
+    # 10 of about 2400 capped rows in 4096 round differently, by at most 2 eps of the row's largest
+    # entry (expmap, addition, `HypLinearPoincare`); 1.5.2's own jitted values differ from eager in
+    # most rows and change with the number of cores XLA:CPU splits a fusion over.
     # The floor at 0 never binds (a root is non-negative). It keeps XLA dividing by the root, as it
     # did by the tested norm's, instead of rewriting `max_norm·denom / sqrt(·)` into
-    # `max_norm·denom·rsqrt(·)`, which rounds differently (capped rows moved by 1 ulp) and was slower
-    # inside `HypLinearPoincare`. A second use of the root instead kept the bits but cost the layer's
-    # forward 1.17x at width 16 (CPU).
+    # `max_norm·denom·rsqrt(·)`, which rounds differently: without it about half the capped rows
+    # moved by up to 3 eps. Testing the cap in squared form (`norm2_safe > (max_norm·denom)²`) would
+    # save this second root but flips the decision for rows on the cap, whose gradients then change
+    # outright. The `HypLinearPoincare` forward at width 16 on tangent input takes about 1.17x as
+    # long on a multi-core CPU as in 1.5.2, with or without this second root: XLA:CPU splits its
+    # fusions over threads differently. On one core the two take the same time.
     root_clamped = floor_at(jnp.sqrt(jnp.where(cond, norm2_safe, jnp.ones_like(norm2_safe))), 0.0)
     # Rows that are not clamped are multiplied by an exact 1.0, i.e. they are exactly `num_D/denom`.
     scale = jnp.where(cond, max_norm / (root_clamped / denom), jnp.ones_like(norm))
