@@ -1172,3 +1172,27 @@ def test_safe_hypot_norm_is_overflow_free_and_zero_gradient_safe():
 
     # Non-finite entries propagate as inf rather than becoming NaN (the family's convention).
     assert np.isinf(float(safe_hypot_norm(jnp.asarray([1.0, jnp.inf, 0.0], jnp.float32), jnp.float32(1.0))))
+
+
+# ---------------------------------------------------------------------------------------------------
+# D8: `tanh` keeps a bfloat16 input in bfloat16
+# ---------------------------------------------------------------------------------------------------
+
+
+def test_tanh_keeps_bfloat16():
+    """``tanh(bfloat16)`` returns bfloat16 (its clamp, a float32 scalar, promoted the result to float32).
+
+    The promotion happened with ``jax_enable_x64`` on, as in this suite. The values are unchanged: the
+    output clip ``±(1 - 10·eps)`` already used the input's bfloat16 eps, so the result saturates at
+    ``1 - 10·2^-7 ≈ 0.922`` for ``|x| ≳ 1.6``, before and after. The other wrappers already kept
+    bfloat16; pinned here with it.
+    """
+    x = jnp.asarray([-20.0, -3.0, -0.5, -1e-3, 0.0, 0.1, 0.7, 4.0, 20.0], dtype=jnp.bfloat16)
+    out = tanh(x)
+    assert out.dtype == jnp.bfloat16
+    max_out = 1.0 - 10.0 * float(jnp.finfo(jnp.bfloat16).eps)
+    want = np.clip(np.tanh(np.asarray(x, dtype=np.float64)), -max_out, max_out)
+    np.testing.assert_allclose(np.asarray(out, dtype=np.float64), want, atol=8e-3, rtol=8e-3)
+    assert np.all(np.abs(np.asarray(out, dtype=np.float64)) < 1.0)
+    for fn in (sinh, cosh, capped_exp, asinh, atanh):
+        assert fn(jnp.asarray([0.5], dtype=jnp.bfloat16)).dtype == jnp.bfloat16, fn.__name__

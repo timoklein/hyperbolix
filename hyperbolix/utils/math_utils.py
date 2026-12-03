@@ -4,6 +4,7 @@ Direct JAX port of PyTorch math_utils.py with type annotations using jaxtyping.
 """
 
 import functools
+import math
 from collections.abc import Callable
 
 import jax
@@ -920,7 +921,10 @@ def tanh(x: Float[Array, "..."]) -> Float[Array, "..."]:
         tanh(x) clamped strictly inside (-1, 1)
     """
     # 1 - tanh(x) ≈ 2*exp(-2x); require it ≥ eps ⇒ x ≤ 0.5*log(2/eps) is the analytic bound.
-    clamp = 0.5 * jnp.log(2.0 / jnp.finfo(x.dtype).eps)
+    # A Python float, not `jnp.log(2.0 / finfo.eps)`: for bfloat16 `2.0 / finfo.eps` is a NumPy
+    # float32 scalar, and under `jax_enable_x64` the strong float32 clamp promoted the whole bfloat16
+    # result to float32. The Python value rounds to the same float32 and float64 constant bit for bit.
+    clamp = 0.5 * math.log(2.0 / float(jnp.finfo(x.dtype).eps))
     # This clip is also the sanitised argument the expm1 branch needs. jnp.where evaluates BOTH
     # branches and their gradients, and expm1(2x) overflows to inf for x > 44 (f32) / 355 (f64),
     # where inf/inf = NaN would leak into the *selected* branch's cotangent. Clipping first bounds
