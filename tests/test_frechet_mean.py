@@ -37,7 +37,9 @@ def _hyp_points(seed: int, n: int, dim: int, c: float, sigma: float, dtype) -> j
     """Wrapped-normal samples on the hyperboloid, shape (n, dim+1)."""
     H = Hyperboloid(dtype=dtype)
     mu0 = H.create_origin(c, dim)
-    return wn.sample(jax.random.PRNGKey(seed), mu0, jnp.asarray(sigma, dtype=dtype), c, sample_shape=(n,), manifold_module=H)
+    return wn.sample(
+        jax.random.PRNGKey(seed), mu0, c=c, scale=jnp.asarray(sigma, dtype=dtype), sample_shape=(n,), manifold_module=H
+    )
 
 
 def _stationarity_residual(x_NR, manifold, mean_R, c) -> float:
@@ -253,6 +255,32 @@ def test_frechet_mean_product_is_the_product_of_factor_means():
     )
     assert mean_R.shape == (7,)
     assert jnp.allclose(mean_R, factor_means_R, atol=1e-6)
+
+
+def test_frechet_mean_product_steps_each_factor_with_its_own_curvature():
+    """Hyperboloid (c = 100) times Euclidean: each factor ends where its own single-manifold mean does (audit B17).
+
+    One global step ``η = step_size / mean(a·coth a)`` with ``a = √c_max·d_product`` shrank the Euclidean
+    factor's step by the hyperboloid factor's ``a·coth a`` (about 10 here): after the default 100 iterations
+    the Euclidean factor was 80 off the arithmetic mean. The mean now runs factor by factor, each with its own
+    ``c`` and step, so the Euclidean factor is exact after one step. ``init_D`` is split the same way.
+    """
+    dtype, c_hyp = jnp.float64, 100.0
+    H, E = Hyperboloid(dtype=dtype), Euclidean(dtype=dtype)
+    product = ProductManifold((H, 3), (E, 2), dtype=dtype)
+    x_hyp = _hyp_points(12, 20, 2, c_hyp, 0.5, dtype)
+    x_euc = 100.0 + 50.0 * jax.random.normal(jax.random.PRNGKey(13), (20, 2), dtype=dtype)
+    x_NR = jnp.concatenate([x_hyp, x_euc], axis=-1)  # (20, 3 + 2)
+
+    mean_R = frechet_mean(x_NR, product, (c_hyp, 0.0))
+    np.testing.assert_allclose(np.asarray(mean_R[3:]), np.asarray(jnp.mean(x_euc, axis=0)), rtol=1e-13)
+    np.testing.assert_array_equal(np.asarray(mean_R[:3]), np.asarray(frechet_mean(x_hyp, H, c_hyp)))
+
+    # An explicit init is split per factor too.
+    init_R = x_NR[0]
+    mean_init_R = frechet_mean(x_NR, product, (c_hyp, 0.0), init_D=init_R)
+    np.testing.assert_array_equal(np.asarray(mean_init_R[:3]), np.asarray(frechet_mean(x_hyp, H, c_hyp, init_D=init_R[:3])))
+    np.testing.assert_allclose(np.asarray(mean_init_R[3:]), np.asarray(jnp.mean(x_euc, axis=0)), rtol=1e-13)
 
 
 # =============================================================================================
