@@ -438,8 +438,10 @@ class FGGMeanOnlyBatchNorm(nnx.Module):
     eps : float, optional
         Numerical stability floor for HRC time reconstruction (default: 1e-7).
     param_dtype : DTypeLike
-        Storage dtype of the learnable bias and running mean (default:
-        jnp.float32).
+        Storage dtype of the learnable bias and the running mean (default: jnp.float32). The
+        running mean is stored in float32 for half-precision parameters: its EMA steps
+        ``(1 - momentum) * (batch_mean - running_mean)`` round away in bfloat16 (at the default
+        momentum, a bfloat16 running mean stops near 0.84 on its way to 1).
 
     References
     ----------
@@ -469,8 +471,9 @@ class FGGMeanOnlyBatchNorm(nnx.Module):
         # param_dtype=jnp.float64 for a fully float64 network.
         # Learnable bias (shift after centering)
         self.bias = nnx.Param(jnp.zeros((num_features,), dtype=param_dtype))
-        # Running mean for eval mode
-        self.running_mean = nnx.BatchStat(jnp.zeros((num_features,), dtype=param_dtype))
+        # Running mean for eval mode, never below float32 (as HRCBatchNorm's statistics): float32 and
+        # float64 parameters keep their dtype.
+        self.running_mean = nnx.BatchStat(jnp.zeros((num_features,), dtype=jnp.promote_types(param_dtype, jnp.float32)))
 
     def __call__(
         self,
@@ -524,16 +527,20 @@ class FGGMeanOnlyBatchNorm(nnx.Module):
                 # Compute mean over all dims except the last (feature) dim
                 # Flatten leading dims for mean computation
                 z_flat = z.reshape(-1, z.shape[-1])  # (N, D)
-                mean = jnp.mean(z_flat, axis=0)  # (D,)
+                # The batch mean and the EMA run in the working dtype promoted to at least float32:
+                # float32 and float64 inputs keep their own dtype, as before; in bfloat16 the
+                # EMA's small steps would round away. The centering uses the mean in z's dtype.
+                stat_dtype = jnp.promote_types(z.dtype, jnp.float32)
+                batch_mean = jnp.mean(z_flat, axis=0, dtype=stat_dtype)  # (D,)
+                mean = batch_mean.astype(z.dtype)
 
                 if update_running_mean:
-                    # Update running mean (EMA). Compute in the working dtype, then
-                    # cast explicitly to the stat's own dtype: NNX casts assignments
-                    # back to the Variable's init dtype anyway, and doing it
-                    # explicitly avoids an unsafe-scatter FutureWarning when a float64
-                    # network feeds the default float32 stat.
+                    # Update running mean (EMA), then cast explicitly to the stat's own dtype: NNX
+                    # casts assignments back to the Variable's init dtype anyway, and doing it
+                    # explicitly avoids an unsafe-scatter FutureWarning when a float64 network
+                    # feeds the default float32 stat.
                     rm = self.running_mean[...]
-                    new_rm = self.momentum * rm.astype(z.dtype) + (1.0 - self.momentum) * mean
+                    new_rm = self.momentum * rm.astype(stat_dtype) + (1.0 - self.momentum) * batch_mean
                     self.running_mean[...] = new_rm.astype(rm.dtype)
 
             return z - mean + bias

@@ -34,6 +34,7 @@ from hyperbolix.nn_layers import (
     FGGConv2D,
     FGGLinear,
     FGGLorentzMLR,
+    FGGMeanOnlyBatchNorm,
     HRCBatchNorm,
     HRCLayerNorm,
     HRCRMSNorm,
@@ -46,6 +47,8 @@ from hyperbolix.nn_layers import (
     lorentz_residual,
     spatial_to_hyperboloid,
 )
+from hyperbolix.nn_layers.hyperboloid_moe import LorentzMoE, LorentzMoEGate
+from hyperbolix.utils.curvature import LearnableCurvature
 
 jax.config.update("jax_enable_x64", True)
 
@@ -297,3 +300,91 @@ def test_lorentz_residual_sheet_term_in_float64():
     ref = lorentz_residual(x, y, 0.5, C32_AS_PY)
     assert out.dtype == F64
     np.testing.assert_allclose(np.asarray(out), np.asarray(ref), rtol=1e-15, atol=0)
+
+
+# ---------------------------------------------------------------------------
+# No hard-coded float32
+# ---------------------------------------------------------------------------
+
+
+def test_moe_fixed_curvatures_are_exact_in_a_float64_forward():
+    """Fixed expert curvatures enter a float64 forward unrounded, as float64 LearnableCurvatures do."""
+    curvatures = (0.1, 0.7, 1.3, 1.9)  # none of them is a float32 number
+    fixed = LorentzMoE(9, 6, 4, 1, 2, rngs=nnx.Rngs(0), expert_curvatures=curvatures, learnable_curvature=False)
+    reference = LorentzMoE(9, 6, 4, 1, 2, rngs=nnx.Rngs(0), expert_curvatures=curvatures)
+    reference.curvatures = nnx.List(
+        [LearnableCurvature(ci, parameterization="identity", c_min=None, c_max=None, param_dtype=F64) for ci in curvatures]
+    )
+    x = _points((2, 4, 9), dtype=F64)
+    out, _ = fixed(x, C_VAL)
+    ref, _ = reference(x, C_VAL)
+    assert out.dtype == F64
+    # Before: the fixed curvatures were rounded to float32 first (relative error ~1e-8).
+    np.testing.assert_allclose(np.asarray(out), np.asarray(ref), rtol=1e-14, atol=0)
+
+
+def test_moe_routed_curvatures_follow_float64_param_dtype():
+    moe = LorentzMoE(9, 6, 4, 1, 2, rngs=nnx.Rngs(0), learnable_curvature=False, param_dtype=F64)
+    c_E = moe.routed_curvatures()
+    assert c_E.dtype == F64
+    np.testing.assert_array_equal(np.asarray(c_E), np.linspace(0.1, 2.0, 4))
+
+
+def test_fgg_mlr_default_init_bound_in_float64_for_float64_params():
+    """``reset_params="default"`` draws from ``U(-1/sqrt(in), 1/sqrt(in))`` with the bound in float64."""
+    in_features = 7  # 1/sqrt(7) is not a float32 number
+    layer = FGGLorentzMLR(in_features, 3, rngs=nnx.Rngs(0), reset_params="default", param_dtype=F64)
+    bound = 1.0 / np.sqrt(in_features)
+    expected = jax.random.uniform(nnx.Rngs(0).params(), (in_features - 1, 3), dtype=F64, minval=-bound, maxval=bound)
+    np.testing.assert_array_equal(np.asarray(layer.kernel[...]), np.asarray(expected))
+
+
+# ---------------------------------------------------------------------------
+# bfloat16 running statistics and routing state are stored in float32
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("input_dtype", [BF16, F32])
+def test_fgg_mean_only_bn_bfloat16_running_mean_does_not_stall(input_dtype):
+    """With bfloat16 parameters the EMA keeps moving: 300 steps toward a batch mean of 1 reach 1 - 0.99**300.
+
+    A bfloat16 running mean stalled near 0.84, where the per-step increment ``0.01 * (1 - m)``
+    falls below half a bfloat16 spacing.
+    """
+    bn = FGGMeanOnlyBatchNorm(4, param_dtype=BF16)
+    space = jnp.ones((8, 4), dtype=F32)
+    x = jnp.concatenate([jnp.sqrt(jnp.sum(space**2, -1, keepdims=True) + 1.0 / C_VAL), space], -1).astype(input_dtype)
+
+    @nnx.jit
+    def step(bn, x):
+        bn(x, C_VAL)
+
+    for _ in range(300):
+        step(bn, x)
+    assert bn.running_mean[...].dtype == F32
+    assert bn.bias[...].dtype == BF16
+    np.testing.assert_allclose(np.asarray(bn.running_mean[...]), 1.0 - 0.99**300, rtol=1e-3)
+
+
+def test_fgg_mean_only_bn_float32_and_float64_state_dtypes_unchanged():
+    assert FGGMeanOnlyBatchNorm(4).running_mean[...].dtype == F32
+    assert FGGMeanOnlyBatchNorm(4, param_dtype=F64).running_mean[...].dtype == F64
+
+
+def test_moe_gate_bfloat16_routing_bias_keeps_moving():
+    """700 sign-rule updates at DeepSeek-V3's speed 0.001 move the bias by 0.7; bfloat16 stalled at 0.5."""
+    gate = LorentzMoEGate(9, 4, 2, rngs=nnx.Rngs(0), param_dtype=BF16)
+    mask_NE = jnp.asarray([[1.0, 1.0, 0.0, 0.0]] * 4)  # experts 0, 1 overloaded; 2, 3 underloaded
+
+    @nnx.jit
+    def step(gate, mask):
+        gate.update_bias(mask, 0.001)
+
+    for _ in range(700):
+        step(gate, mask_NE)
+    assert gate.bias[...].dtype == F32
+    assert gate.kernel[...].dtype == BF16
+    np.testing.assert_allclose(np.asarray(gate.bias[...]), [-0.7, -0.7, 0.7, 0.7], rtol=1e-4)
+    # The gate still routes a bfloat16 input.
+    weights_NK, _, _ = gate(_points((5, 9), dtype=BF16))
+    assert weights_NK.dtype == F32

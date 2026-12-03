@@ -186,7 +186,9 @@ class FGGLorentzMLR(nnx.Module):
             std = jnp.sqrt(jnp.asarray(5.0 / in_features, dtype=init_dtype(param_dtype))).astype(param_dtype)
             self.kernel = nnx.Param(jax.random.normal(key, (in_spatial, num_classes), dtype=param_dtype) * std)
         else:  # default
-            stdv = 1.0 / jnp.sqrt(jnp.array(in_features, dtype=jnp.float32))
+            # The bound in float32, or float64 for float64 parameters (`init_dtype`), not always
+            # float32: the same weights as before for every other `param_dtype`.
+            stdv = 1.0 / jnp.sqrt(jnp.asarray(in_features, dtype=init_dtype(param_dtype)))
             self.kernel = nnx.Param(
                 jax.random.uniform(key, (in_spatial, num_classes), dtype=param_dtype, minval=-stdv, maxval=stdv)
             )
