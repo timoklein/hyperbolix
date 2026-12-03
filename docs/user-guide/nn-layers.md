@@ -58,6 +58,11 @@ tables below collapse this into per-task decisions.
 | `HypConv2DHyperboloidFHNN` | Hyperboloid | HCat conv following the FHNN paper formulation; reach for it when reproducing that paper |
 | `FGGConv2D` | Hyperboloid | Advanced — HCat expressiveness with FGG's speed, but inherits FGG's init sensitivity |
 | `HypConv2DPoincare` | Poincaré | Standard for Poincaré CNNs (no faster variant exists) |
+
+With `padding="SAME"`, `HypConv2DHyperboloid` and `HypConv2DHyperboloidFHNN` replicate the border
+pixels by default (`pad_mode="edge"`, the behaviour of earlier releases). `pad_mode="origin"` fills
+the border with the manifold origin instead, as `HypConv2DHyperboloidILNN` and `FGGConv2D` do.
+Version 2.0 makes `"origin"` the default; pass `pad_mode="edge"` to keep the current behaviour then.
 | `HypConv2DPV` | Proper Velocity | PV CNNs — raw Euclidean patch concatenation, no β-scaling |
 | `LorentzConv2D` | Hyperboloid | Legacy / benchmarking only — HRC-based hack kept for comparing against older code. Not recommended for new work |
 
@@ -77,7 +82,7 @@ tables below collapse this into per-task decisions.
 | Layer | When to pick |
 |---|---|
 | `HypVQEmbeddingPoincare` | Explicit on-ball codebook with a geometric **EMA** update (GGBall, Bu et al. 2026). No Riemannian optimizer — the codebook is a buffer moved by `ema_update` (called after `optimizer.update`); only the commitment loss trains the encoder. Optional dead-code revival |
-| `HypVQMLRPoincare` | Codebook-free — quantization as Poincaré-MLR classification with Gumbel-Softmax. Plain `optax.adam`, reconstruction-only loss, deterministic argmax at eval (`model.eval()`) |
+| `HypVQMLRPoincare` | Codebook-free — quantization as Poincaré-MLR classification with Gumbel-Softmax. Plain `optax.adam`, reconstruction-only loss, deterministic argmax at eval (`model.eval()`). Scores the tangent input in closed form, so it is not bound by the ball's float32 ceiling. The Gumbel noise comes from the `rngs` stream `default`, else `gumbel`, else the first other stream (`params` last) |
 
 Both are quantizer *bottlenecks*: feed them encoder tangent features, add `output.loss` to your reconstruction loss, and decode `output.quantized` (returned as float32). See the [VQ API reference](../api-reference/nn-layers/vector-quantization.md).
 

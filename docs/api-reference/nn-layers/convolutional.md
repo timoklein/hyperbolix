@@ -15,7 +15,9 @@ Velocity models. For **which** conv to pick see the
 ## Hyperboloid
 
 `HypConv2DHyperboloid` (the robust default) uses HCat patch extraction + Lorentz FC
-(Bdeir et al. 2023). `HypConv2DHyperboloidILNN` is the intrinsic Lorentz conv (Shi
+(Bdeir et al. 2023). It and `HypConv2DHyperboloidFHNN` pad `"SAME"` borders by replicating the
+edge pixels (`pad_mode="edge"`, the default until 2.0) or with the origin (`pad_mode="origin"`).
+`HypConv2DHyperboloidILNN` is the intrinsic Lorentz conv (Shi
 et al. 2026): LogCat (log-radius-preserving concatenation) + PLFC, with origin
 padding. `LorentzConv2D` is the HRC-based variant (Euclidean conv on the spatial part; faster,
 lower accuracy — legacy/benchmarking).

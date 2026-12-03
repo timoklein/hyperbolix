@@ -255,7 +255,7 @@ The gyrovector structure is Ungar's Einstein gyrovector space (Ungar 2009): `add
     - `einstein_midpoint(x_ND, weights_N, c)`: $\sum_i w_i \gamma_i x_i / \sum_i w_i \gamma_i$ (`weights_N=None` for uniform weights), equal to the normalized weighted Lorentz centroid mapped to the Klein ball
 
 !!! warning "Half the Poincaré ball's radius range"
-    `proj` uses the Poincaré ball's `eps**0.75` boundary margin, but a Klein point sits at $\tanh(a)$ rather than $\tanh(a/2)$ ($a = \sqrt{c}\,d_0$, the scaled radius), so the projection ceiling at $c = 1$ is $a = \operatorname{atanh}(1 - \varepsilon^{0.75})$ = **6.32** in float32 and **13.86** in float64, half of Poincaré's 12.65 / 27.7. The maps into Klein (`poincare_to_klein`, `hyperboloid_to_klein`, `pv_to_klein`) do not project; call `proj` after mapping far points in. See [the chart ceiling and floor](../user-guide/numerical-stability.md#klein-chart-ceiling).
+    `proj` uses the Poincaré ball's `eps**0.75` boundary margin, but a Klein point sits at $\tanh(a)$ rather than $\tanh(a/2)$ ($a = \sqrt{c}\,d_0$, the scaled radius), so the projection ceiling at every $c$ is $a = \operatorname{atanh}(1 - \varepsilon^{0.75})$ = **6.32** in float32 and **13.86** in float64, half of Poincaré's 12.65 / 27.7. The maps into Klein (`poincare_to_klein`, `hyperboloid_to_klein`, `pv_to_klein`) do not project; call `proj` after mapping far points in. See [the chart ceiling and floor](../user-guide/numerical-stability.md#klein-chart-ceiling).
 
 ::: hyperbolix.manifolds.klein.Klein
     options:
@@ -573,6 +573,6 @@ x_hyperboloid_recovered = isometry_mappings.poincare_to_hyperboloid(x_poincare, 
 ## Numerical Considerations
 
 !!! warning "Float32 Precision"
-    The Poincaré and Klein charts hold pairwise ops to a fixed scaled radius $\sqrt{c}\,d$ in float32 (Poincaré 12.6, Klein 6.32 at $c = 1$). The hyperboloid has no fixed radius: its float32 error grows as $\varepsilon\sinh(\sqrt{c}\,d)$ and loses its last digit between about 16.6 and 18. Past these, use float64 (`jax_enable_x64` plus `dtype=jnp.float64`).
+    The Poincaré and Klein charts hold pairwise ops to a fixed scaled radius $\sqrt{c}\,d$ in float32 (Poincaré 12.65, Klein 6.32, at every $c$). The hyperboloid has no fixed radius: its float32 error grows as $\varepsilon\sinh(\sqrt{c}\,d)$ and loses its last digit between about 16.6 and 18. Past these, use float64 (`jax_enable_x64` plus `dtype=jnp.float64`).
 
 See the [Numerical Stability](../user-guide/numerical-stability.md) guide for details.
