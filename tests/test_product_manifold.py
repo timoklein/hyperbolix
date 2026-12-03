@@ -924,3 +924,17 @@ def test_combine_returns_the_product_dtype(product_dtype):
         np.testing.assert_allclose(np.asarray(out, np.float64), [0.1, -0.2, *part_h], rtol=1e-6)
     # Round trip with split stays in the product's dtype.
     assert all(part.dtype == jnp.dtype(product_dtype) for part in product.split(out))
+
+
+@pytest.mark.parametrize("product_dtype", [jnp.float32, jnp.float64, jnp.bfloat16], ids=["f32", "f64", "bf16"])
+def test_combine_casts_integer_parts_to_the_product_dtype(product_dtype):
+    """Integer parts (a hand-written origin such as ``[0, 0]``) give a point of the product's dtype.
+
+    ``combine`` sent each part through ``_cast``, which passes integer arrays through unchanged, so
+    all-integer parts returned an integer point (int64 under x64) for every product dtype.
+    """
+    product = ProductManifold((Poincare(dtype=product_dtype), 2), (Hyperboloid(dtype=product_dtype), 3), dtype=product_dtype)
+    for parts in (([0, 0], [1, 0, 0]), (np.zeros(2, np.int32), jnp.asarray([1, 0, 0])), ([0, 0], [1.0, 0.0, 0.0])):
+        out = product.combine(*parts)
+        assert out.dtype == jnp.dtype(product_dtype), f"{[type(p).__name__ for p in parts]} -> {out.dtype}"
+        np.testing.assert_array_equal(np.asarray(out, np.float64), [0.0, 0.0, 1.0, 0.0, 0.0])
