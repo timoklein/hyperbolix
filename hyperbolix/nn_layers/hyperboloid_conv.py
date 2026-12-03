@@ -707,12 +707,14 @@ class FGGConv2D(nnx.Module):
         # Unwrap the nnx.Param to a raw array before the helper (matching FGGLinear):
         # _get_effective_kernel is annotated Array | None and only worked here because
         # nnx.Param proxies array ops.
+        # Computed in the wider of the parameter and input dtypes, as V in `_fgg_linear_forward`.
         U_IO = _get_effective_kernel(
             self.kernel[...] if not self.use_weight_norm else None,
             self.kernel_dir[...] if self.use_weight_norm else None,
             self.kernel_scale[...] if self.use_weight_norm else None,
             self.use_weight_norm,
             self.eps,
+            dtype=jnp.promote_types(self.bias[...].dtype, hcat_out_NA.dtype),
         )
         linear_out_NC = _fgg_linear_forward(hcat_out_NA, U_IO, self.bias[...], c, self.activation, self.eps)
 

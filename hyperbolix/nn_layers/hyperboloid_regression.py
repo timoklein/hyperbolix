@@ -212,9 +212,10 @@ class FGGLorentzMLR(nnx.Module):
             Euclidean logits (signed scaled distances to hyperplanes).
         """
         c = jnp.asarray(c, dtype=x_BAi.dtype)  # the input's dtype decides, not a float64 `c`
-        # 1. Build V_mink from (z, a)
-        V_AiK = build_spacelike_V(self.kernel[...], self.bias[...], c, self.eps)  # (Ai, K)
-        # Cast V to match input dtype (avoids float32/float64 scatter warnings)
+        # 1. Build V_mink from (z, a) in the wider of the parameter and input dtypes, then round it
+        # to the input dtype once (see `_fgg_linear_forward`); a no-op for equal dtypes.
+        v_dtype = jnp.promote_types(self.kernel[...].dtype, x_BAi.dtype)
+        V_AiK = build_spacelike_V(self.kernel[...].astype(v_dtype), self.bias[...].astype(v_dtype), c, self.eps)  # (Ai, K)
         V_AiK = V_AiK.astype(x_BAi.dtype)
 
         # 2. Minkowski inner products, pinned HIGHEST: the metric is absorbed into V, so the

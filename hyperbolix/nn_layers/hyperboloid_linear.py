@@ -372,8 +372,16 @@ def _get_effective_kernel(
     kernel_scale: Array | None,
     use_weight_norm: bool,
     eps: float,
+    dtype: DTypeLike | None = None,
 ) -> Array:
-    """Compute effective weight matrix, handling weight normalization."""
+    """Compute effective weight matrix, handling weight normalization.
+
+    ``dtype``, when given, is the dtype the parameters are cast to before anything is computed
+    from them (the FGG layers pass the wider of the parameter and input dtypes); None computes in
+    the parameters' own dtype.
+    """
+    if dtype is not None:
+        kernel, kernel_dir, kernel_scale = (None if p is None else p.astype(dtype) for p in (kernel, kernel_dir, kernel_scale))
     if use_weight_norm:
         assert kernel_scale is not None and kernel_dir is not None
         g_pos_O = jax.nn.softplus(kernel_scale)  # (O,) force positive magnitudes
@@ -395,9 +403,14 @@ def _fgg_linear_forward(
     eps: float,
 ) -> Float[Array, "batch out_features"]:
     """Pure-function FGG forward: build_spacelike_V -> matmul -> activation -> time reconstruct."""
-    # Build V_mink from (kernel, bias) -- Minkowski metric absorbed
-    V_AiO = build_spacelike_V(U_IO, bias_O, c, eps)  # (Ai, O)
-    # Cast V to match input dtype (avoids float32/float64 scatter warnings)
+    # Build V_mink from (kernel, bias) -- Minkowski metric absorbed -- in the wider of the parameter
+    # and input dtypes, then round it to the input dtype once. In the parameters' own dtype, float32
+    # parameters cost a float64 input ~9 digits of V (relative error ~5e-8) and bfloat16 parameters
+    # rounded a float32 forward's V to bfloat16; formed in the input dtype, a bfloat16 forward with
+    # float32 parameters (the usual mixed precision) would run the sinh/cosh in bfloat16. For equal
+    # dtypes the casts are no-ops and V is the same bit for bit.
+    v_dtype = jnp.promote_types(U_IO.dtype, x_BAi.dtype)
+    V_AiO = build_spacelike_V(U_IO.astype(v_dtype), bias_O.astype(v_dtype), c, eps)  # (Ai, O)
     V_AiO = V_AiO.astype(x_BAi.dtype)
 
     # Minkowski inner products via matmul (metric in V), pinned HIGHEST. The Minkowski metric is
@@ -1175,14 +1188,18 @@ class FGGLinear(nnx.Module):
         # Bias: init to init_bias
         self.bias = nnx.Param(jnp.full((out_spatial,), init_bias, dtype=param_dtype))  # (O,)
 
-    def _get_kernel(self) -> jax.Array:
-        """Return the effective weight matrix, handling weight normalization."""
+    def _get_kernel(self, dtype: DTypeLike | None = None) -> jax.Array:
+        """Return the effective weight matrix, handling weight normalization.
+
+        ``dtype``: compute (and return) it in this dtype instead of the parameters' own.
+        """
         return _get_effective_kernel(
             self.kernel[...] if not self.use_weight_norm else None,
             self.kernel_dir[...] if self.use_weight_norm else None,
             self.kernel_scale[...] if self.use_weight_norm else None,
             self.use_weight_norm,
             self.eps,
+            dtype=dtype,
         )
 
     def __call__(
@@ -1206,5 +1223,7 @@ class FGGLinear(nnx.Module):
             Output points on the hyperboloid with curvature ``c``.
             Ao = out_features (ambient dimension).
         """
-        U_IO = self._get_kernel()  # (I, O)
+        # The weight-norm kernel (softplus, column norms) in the wider of the parameter and input
+        # dtypes, like V in `_fgg_linear_forward`; a no-op for equal dtypes.
+        U_IO = self._get_kernel(dtype=jnp.promote_types(self.bias[...].dtype, x_BAi.dtype))  # (I, O)
         return _fgg_linear_forward(x_BAi, U_IO, self.bias[...], c, self.activation, self.eps)
