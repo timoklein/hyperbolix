@@ -16,6 +16,14 @@ both be finite and match it (float32 to 4e-3, float64 to 1e-6, relative to 1 + |
    term. Before 1.6.0 the second derivatives of ``expmap_0`` and ``scalar_mul`` at the origin were off by 0.16 to
    19 in both dtypes, those of ``expmap`` and ``addition`` at a zero step likewise, and at tiny steps float32 gave
    inf/NaN (1e-15 to 1e-13) or errors up to 1e5. ``logmap_0`` was already right and stays as coverage.
+3. ``_gyrovector_core._addition``'s clamp: the same pattern as ``_proj``'s, for a result of norm 1e-15 to 1e-13 (``x``
+   tiny, ``y`` zero or tiny). Before 1.6.0 all float32 second derivatives of Poincaré and Stereographic ``addition``
+   were NaN there.
+4. ``_gyrovector_core._mobius_denominator``'s ``c ≤ 0`` branch: built from the unit directions ``x/‖x‖``, ``y/‖y‖``,
+   so its second derivative in a small operand is a difference of ``O(|c|·‖x‖/‖y‖)`` terms. For ``c > 0`` it is not
+   selected and its overflow (operand norms 1e-15 to 1e-13) met the ``where``'s zero cotangent as NaN; for ``c ≤ 0``
+   it is selected and float32 ``∂²(x ⊕ y)/∂y²`` next to ``‖x‖ = 0.3`` was 4 % (of ``1 + |H|``) off at ``‖y‖ = 1e-8``,
+   5.7 at ``1e-10`` and NaN from 1e-13 down. Stereographic ``addition`` with a tiny second operand, every ``c``.
 
 Dimension key: D point dimension (3), B rows of a batch
 """
@@ -55,6 +63,23 @@ _PROJ_RADII = (0.0, 1e-15, 1e-14, 1e-13, 1e-12)
 _HS_OPS = ("expmap_0", "scalar_mul", "logmap_0", "expmap", "addition")
 _HS_CURVATURES = (1.0, 0.1, 2.5)
 _HS_RADII = (0.0, 1e-15, 1e-14, 1e-13, 1e-12, 1e-8)
+_X_FAR_D = np.array([0.0, 0.6, 0.8]) * 0.3  # the fixed first operand of `addition_far`
+_Y_TINY_D = np.array([0.0, 0.6, 0.8]) * 1e-14  # the fixed second operand of `addition_tiny`
+# (model, op, curvatures): `addition` whose result is tiny (the clamp), and with a tiny second operand next to a
+# far first one (the denominator)
+_ADD_CLAMP_CASES = [
+    ("poincare", "addition_zero", (1.0, 0.1)),
+    ("poincare", "addition_tiny", (1.0, 0.1)),
+    ("stereographic", "addition_zero", (1.0, 0.0, -1.0)),
+    ("stereographic", "addition_tiny", (1.0, 0.1, 0.0, -1.0)),
+]
+_ADD_DENOM_CASES = [
+    ("stereographic", "addition_far", (1.0, 0.1, 0.0, -0.1, -1.0)),
+]
+_ADD_CLAMP_RADII = (0.0, 1e-15, 1e-14, 1e-13, 1e-12)
+# 0.2 and 0.9 are coverage of the two forms of the c ≤ 0 denominator: |t| = |c|·0.3·r is below 1/4 (the literal
+# polynomial) except at r = 0.9, c = -1 (the factored form)
+_ADD_DENOM_RADII = (0.0, 1e-15, 1e-14, 1e-13, 1e-12, 1e-10, 1e-8, 0.2, 0.9)
 
 _MANIFOLDS = {
     "poincare": hj.manifolds.Poincare,
@@ -79,6 +104,12 @@ def _library_op(model: str, op: str, dtype) -> Callable:
         return lambda p_D, c: m.expmap(p_D, jnp.asarray(_X_HS_D, dtype), c)
     if op == "addition":  # x ⊕ y with y = p near the origin: an expmap at a zero step from x
         return lambda p_D, c: m.addition(jnp.asarray(_X_HS_D, dtype), p_D, c)
+    if op == "addition_zero":  # p ⊕ 0
+        return lambda p_D, c: m.addition(p_D, jnp.zeros_like(p_D), c)
+    if op == "addition_tiny":  # p ⊕ y with ‖y‖ = 1e-14
+        return lambda p_D, c: m.addition(p_D, jnp.asarray(_Y_TINY_D, dtype), c)
+    if op == "addition_far":  # x ⊕ p with ‖x‖ = 0.3
+        return lambda p_D, c: m.addition(jnp.asarray(_X_FAR_D, dtype), p_D, c)
     raise ValueError(op)
 
 
@@ -265,3 +296,30 @@ def test_halfspace_expmap_jacobian_at_zero_step_float32():
                 diag = np.eye(5, dtype=bool)
                 assert np.all(err_BDD[:, ~diag] <= atol), f"{what} {name} c={c}: off-diagonal {err_BDD[:, ~diag].max()}"
                 assert np.all(err_BDD[:, diag] <= diag_atol), f"{what} {name} c={c}: diagonal {err_BDD[:, diag].max()}"
+
+
+# --------------------------------------------------------------------------------------------------
+# 3. and 4. Möbius addition: the clamp of a tiny result, and the denominator with a tiny operand
+# --------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("dtype", _DTYPES, ids=_DTYPE_IDS)
+@pytest.mark.parametrize("radius", _ADD_CLAMP_RADII)
+@pytest.mark.parametrize(
+    ("model", "op", "c"),
+    [(model, op, c) for model, op, cs in _ADD_CLAMP_CASES for c in cs],
+    ids=[f"{model}-{op}-c{c}" for model, op, cs in _ADD_CLAMP_CASES for c in cs],
+)
+def test_addition_clamp_window_second_derivatives(model, op, c, radius, dtype):
+    _check_against_oracle(model, op, radius, c, dtype)
+
+
+@pytest.mark.parametrize("dtype", _DTYPES, ids=_DTYPE_IDS)
+@pytest.mark.parametrize("radius", _ADD_DENOM_RADII)
+@pytest.mark.parametrize(
+    ("model", "op", "c"),
+    [(model, op, c) for model, op, cs in _ADD_DENOM_CASES for c in cs],
+    ids=[f"{model}-{op}-c{c}" for model, op, cs in _ADD_DENOM_CASES for c in cs],
+)
+def test_addition_denominator_small_operand_second_derivatives(model, op, c, radius, dtype):
+    _check_against_oracle(model, op, radius, c, dtype)

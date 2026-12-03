@@ -190,16 +190,25 @@ def _mobius_denominator(
     the factored ``(1 - c‖x‖‖y‖)²`` had, and ``x + sign·y`` is exact for nearly coincident (``-``)
     and nearly antipodal (``+``) pairs, where it is small.
 
-    **c ≤ 0: the factored form, unchanged.** With ``r_x = ‖x‖``, ``r_y = ‖y‖``, ``x̂``, ``ŷ`` the unit
-    directions and ``t = c·r_x r_y``::
+    **c ≤ 0: the factored form near the antipode, the literal polynomial elsewhere.** With
+    ``r_x = ‖x‖``, ``r_y = ‖y‖``, ``x̂``, ``ŷ`` the unit directions and ``t = c·r_x r_y``::
 
         1 + sign·2c⟨x,y⟩ + c²r_x²r_y² = (1 + t)² - t·‖x̂ - sign·ŷ‖²
 
-    Every term is non-negative for ``t ≤ 0``, so the spherical antipode, where the denominator is
-    legitimately 0, comes out without cancellation; ``B_x·B_y + c‖·‖²`` would cancel there. The
-    ``MIN_NORM`` floors on ``r_x``, ``r_y`` keep this branch's gradient error for operands of norm
-    below 1e-15 (stereographic ``c < 0`` only). Both branches are written in signed ``c`` and give
-    the literal slope ``∂D/∂c = 2·sign·⟨x,y⟩`` at ``c = 0``.
+    Every term on the right is non-negative for ``t ≤ 0``, so the spherical antipode (``t = -1``),
+    where the denominator is legitimately 0, comes out without cancellation; ``B_x·B_y + c‖·‖²``
+    would cancel there. That form is used where ``|t| ≥ 1/4``. Below, the literal left side is used:
+    there it is at least ``(1 - |t|)² > 1/2`` and its terms are at most ``1 + 2|t| + t²``, so it
+    cannot cancel, and as a polynomial it has exact derivatives of every order. The factored form
+    does not: its second derivative in an operand is a difference of terms of order
+    ``|c|·r_x/r_y`` that cancel to ``O(c²r_x²)``, so before 1.6.0 float32 ``∂²(x ⊕ y)/∂y²`` next to
+    ``‖x‖ = 0.3`` (any ``c < 0``) was 0.2 % off at ``‖y‖ = 1e-6``, 11 % at ``1e-8``, off by 16 times
+    its size at ``1e-10`` and NaN from about ``1e-13`` down (where the ``1/r³`` terms overflow); the
+    ``MIN_NORM`` floors also gave its first derivatives an error for operands of norm below 1e-15.
+    Values move by rounding only: at most 2.3 (float32) and 4 (float64) eps of the largest entry,
+    except next to an operand at ``1e3/√|c|`` or beyond, where the polynomial is the more accurate
+    one. Both forms give the literal slope ``∂D/∂c = 2·sign·⟨x,y⟩`` at ``c = 0``. A small operand
+    paired with one at ``1/(4|c|·r_y)`` or farther still goes through the factored form.
 
     Measured on a radial pair 0.1 apart at ``c = 1``
     (``logs/2026-09-08_hyperboloid_tangent_primitives/step3_equivalence.py``): at geodesic radius 10
@@ -244,19 +253,33 @@ def _mobius_denominator(
     if positive_c:
         return floor_at(positive_denom, _boundary_divisor_floor(x_D, c) ** 2)
 
-    # c ≤ 0, as it was. `floor_at(safe_sqrt(·), MIN_NORM)`, the `_proj` idiom: the floor sits
-    # *outside* the sqrt because `r_x` divides below, and `safe_sqrt` supplies the finite derivative
-    # at an exact 0 that the floor alone would not. The floored value is deliberately used for the
-    # product `t` as well: at `x = 0` the 1e-15 in `t` cancels the 1e15 the normalization puts into
-    # `d‖x̂ - sign·ŷ‖²/dx`, so the gradient at the origin stays the exact `2·sign·c·y`.
+    # c ≤ 0 and |t| < 1/4: the literal polynomial. `t² = (c‖x‖²)(c‖y‖²)` needs no root, is 0 at c = 0
+    # even for norms whose product overflows, and commutes, so the form stays bitwise symmetric in x
+    # and y (`dist`). It reads `c` through `where(c > 0, 0, c)`, the same value wherever it is used,
+    # with exact derivatives at c = 0. Reading `c` itself would let XLA merge `c·‖x‖²` here with the
+    # one in the c > 0 form above and round that form's `1 - c‖x‖²` without its fused multiply-add,
+    # which moved c > 0 values by ulps.
+    c_nonpos = jnp.where(c_arr > 0, jnp.zeros_like(c_arr), c_arr)
+    t_sq = (c_nonpos * x_sqnorm) * (c_nonpos * y_sqnorm)
+    # c ≤ 0 and |t| ≥ 1/4: the factored form, as it was. Wherever it is not selected (c > 0, or
+    # |t| < 1/4) it reads squared norms sanitised to 1 (double `where`), so its derivatives stay
+    # finite there and no `0·inf` reaches the `where`s below. `floor_at(safe_sqrt(·), MIN_NORM)`, the
+    # `_proj` idiom: the floor sits *outside* the sqrt because `r_x` divides below.
     # `(r_x * r_y)` keeps its parentheses: `c_arr * r_x * r_y` associates as `(c_arr * r_x) * r_y`,
     # which is not invariant under swapping x and y.
-    r_x = floor_at(safe_sqrt(x_sqnorm), MIN_NORM)
-    r_y = floor_at(safe_sqrt(y_sqnorm), MIN_NORM)
+    use_factored = (c_arr <= 0) & (t_sq >= 0.0625)
+    r_x = floor_at(safe_sqrt(jnp.where(use_factored, x_sqnorm, jnp.ones_like(x_sqnorm))), MIN_NORM)
+    r_y = floor_at(safe_sqrt(jnp.where(use_factored, y_sqnorm, jnp.ones_like(y_sqnorm))), MIN_NORM)
     signed_t = c_arr * (r_x * r_y)
     negative_gap = 1.0 + signed_t
     negative_w_D = x_D / r_x - sign * (y_D / r_y)
-    negative_denom = negative_gap * negative_gap - signed_t * jnp.sum(negative_w_D**2)
+    # One reduction serves both forms: `‖w‖²` where the factored form is used, `⟨x,y⟩` elsewhere. A
+    # separate `⟨x,y⟩` reduction would cost one more pass, and it changed how XLA fused the other
+    # reductions, moving c > 0 `dist` values by an ulp.
+    gram = jnp.sum(jnp.where(use_factored, negative_w_D, x_D) * jnp.where(use_factored, negative_w_D, y_D))
+    factored_denom = negative_gap * negative_gap - signed_t * gram
+    literal_denom = 1.0 + (2.0 * sign) * (c_nonpos * gram) + t_sq
+    negative_denom = jnp.where(use_factored, factored_denom, literal_denom)
 
     denom = jnp.where(c_arr > 0, positive_denom, negative_denom)
     return floor_at(denom, jnp.where(c_arr > 0, _boundary_divisor_floor(x_D, c) ** 2, MIN_NORM))
@@ -380,8 +403,21 @@ def _addition(
     norm = jnp.sqrt(norm2_safe) / denom
     max_norm = _max_norm(num_D, c)
     cond = jnp.logical_not(degenerate) & (norm > max_norm)
+    # The clamp branch divides by its own norm, from `norm2_safe` sanitised to 1 wherever the row is
+    # not clamped (double `where`, as in :func:`_clamp_norm`, which does not fit here: its norm is a
+    # floored root of the vector's own square, this one is `√norm2_safe/denom`). `norm` above only
+    # feeds the test. Dividing by it made the float32 second derivatives (in the points and in `c`)
+    # NaN for a result of norm about 1e-15 to 1e-13: `max_norm/norm` and `sqrt` have second
+    # derivatives of order `1/norm³` there, which overflow and meet the `where`'s zero cotangent as
+    # `0·inf`. Where the row is clamped the two norms are the same number, so values are unchanged.
+    # The floor at 0 never binds (a root is non-negative). It keeps XLA dividing by the root, as it
+    # did by the tested norm's, instead of rewriting `max_norm·denom / sqrt(·)` into
+    # `max_norm·denom·rsqrt(·)`, which rounds differently (capped rows moved by 1 ulp) and was slower
+    # inside `HypLinearPoincare`. A second use of the root instead kept the bits but cost the layer's
+    # forward 1.17x at width 16 (CPU).
+    root_clamped = floor_at(jnp.sqrt(jnp.where(cond, norm2_safe, jnp.ones_like(norm2_safe))), 0.0)
     # Rows that are not clamped are multiplied by an exact 1.0, i.e. they are exactly `num_D/denom`.
-    scale = jnp.where(cond, max_norm / norm, jnp.ones_like(norm))
+    scale = jnp.where(cond, max_norm / (root_clamped / denom), jnp.ones_like(norm))
     return scale * (num_D / denom)
 
 
