@@ -47,6 +47,7 @@ from hyperbolix.nn_layers import (
     lorentz_residual,
     spatial_to_hyperboloid,
 )
+from hyperbolix.nn_layers._helpers import quotient_in_input_dtype
 from hyperbolix.nn_layers.hyperboloid_moe import LorentzMoE, LorentzMoEGate
 from hyperbolix.utils.curvature import LearnableCurvature
 
@@ -254,6 +255,20 @@ def test_wrapped_flax_modules_keep_a_float32_input_in_float32(name, full_float32
     assert _max_rel_err(out, ref) < 1e-6, name
 
 
+@pytest.mark.parametrize("name", sorted(D4_CASES))
+def test_wrapped_flax_modules_promote_an_integer_input_as_flax_does(name):
+    """An integer input is promoted to the float32 parameters (Flax's rule), not the parameters truncated to int."""
+    build, call = D4_CASES[name]
+    layer = build(F32)
+    # Non-integer parameters (the default unit scale and zero bias survive truncation to int).
+    nnx.update(layer, jax.tree.map(lambda a: a * 0.6 + 0.35, nnx.state(layer, nnx.Param)))
+    x_int = jnp.round(_points((16, 7), dtype=F32, seed=1) * 4.0).astype(jnp.int32)
+    out = call(layer, x_int)
+    ref = call(layer, x_int.astype(F32))
+    assert out.dtype == F32, name
+    np.testing.assert_array_equal(np.asarray(out), np.asarray(ref))
+
+
 def test_hrc_batchnorm_bfloat16_eval_normalizes_with_float32_statistics():
     """In eval mode the float32 running statistics are not rounded to bfloat16 before use.
 
@@ -300,6 +315,56 @@ def test_lorentz_residual_sheet_term_in_float64():
     ref = lorentz_residual(x, y, 0.5, C32_AS_PY)
     assert out.dtype == F64
     np.testing.assert_allclose(np.asarray(out), np.asarray(ref), rtol=1e-15, atol=0)
+
+
+def test_quotient_of_numpy_curvatures_divides_in_double_without_x64():
+    """A NumPy float64 ``c`` (scalar or 0-d array) is divided on the host, as ``jnp.asarray(1/c, dtype)`` was.
+
+    Without x64, JAX would canonicalize it to float32 before the division, and ``1/c`` changed by
+    one float32 ulp for about a quarter of the curvatures.
+    """
+    c_N = np.random.default_rng(0).uniform(0.05, 5.0, 2000)
+    with jax.enable_x64(False):
+        old_N = np.asarray([jnp.asarray(1.0 / ci, dtype=F32) for ci in c_N])  # the 1.5.2 spelling
+        for to_host in (np.float64, np.asarray):
+            new_N = np.asarray([quotient_in_input_dtype(1.0, to_host(ci), F32) for ci in c_N])
+            np.testing.assert_array_equal(new_N, old_N)
+        ratio_old_N = np.asarray([jnp.asarray(ci / 0.7, dtype=F32) for ci in c_N])
+        ratio_new_N = np.asarray([quotient_in_input_dtype(np.float64(ci), np.float64(0.7), F32) for ci in c_N])
+        np.testing.assert_array_equal(ratio_new_N, ratio_old_N)
+
+
+def test_quotient_of_a_numpy_float32_curvature_runs_in_float64_for_a_float64_input():
+    """A host float32 ``c`` with a float64 input is divided in float64 (D5), not in float32."""
+    out = quotient_in_input_dtype(1.0, C32, F64)
+    assert out.dtype == F64
+    assert float(out) == 1.0 / C32_AS_PY
+
+
+@pytest.mark.parametrize("site", ["extract_patches", "spatial_to_hyperboloid", "lorentz_residual", "FHCNN[normalize]"])
+def test_numpy_float64_curvature_matches_python_float_without_x64(site):
+    """Without x64, a NumPy float64 curvature gives the Python float's output, bit for bit, at every 1/c site.
+
+    Each site rounds the quotient differently, so several curvatures are tried; on the code before
+    the fix every site differed for at least one of them.
+    """
+    with jax.enable_x64(False):
+        x = _points((2, 3, 3, 5), dtype=F32)
+        if site == "extract_patches":
+            run = lambda c: extract_patches(x, (3, 3), (1, 1), "SAME", "origin", c)  # noqa: E731
+        elif site == "spatial_to_hyperboloid":
+            run = lambda c: spatial_to_hyperboloid(x[..., 1:], c, 0.7)  # noqa: E731
+        elif site == "lorentz_residual":
+            run = lambda c: lorentz_residual(x[0, 0], x[1, 1], 0.5, c)  # noqa: E731
+        else:
+            # Zero weights send every row to the origin, whose time coordinate is sqrt(1/c).
+            layer = HypLinearHyperboloidFHCNN(Hyperboloid(dtype=F32), 5, 4, rngs=nnx.Rngs(0), normalize=True)
+            nnx.update(layer, jax.tree.map(jnp.zeros_like, nnx.state(layer, nnx.Param)))
+            run = lambda c: layer(x[0, 0], c)  # noqa: E731
+        for c in (0.12, 0.13, 0.91):
+            out, ref = run(np.float64(c)), run(c)
+            assert out.dtype == F32
+            np.testing.assert_array_equal(np.asarray(out), np.asarray(ref), err_msg=f"c={c}")
 
 
 # ---------------------------------------------------------------------------
