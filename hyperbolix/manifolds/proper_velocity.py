@@ -49,7 +49,7 @@ Ungar. "A Gyrovector Space Approach to Hyperbolic Geometry." 2022.
 import jax.numpy as jnp
 from jaxtyping import Array, Float
 
-from ..utils.math_utils import MIN_NORM  # noqa: F401 (kept as a module constant, tests/test_precision.py)
+from ..utils.math_utils import MIN_NORM as MIN_NORM  # re-exported module constant (tests/test_precision.py)
 from ..utils.math_utils import (
     _arsinhc,
     _safe_sq_norm_and_norm,
