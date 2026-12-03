@@ -12,6 +12,7 @@ would be no-ops here and only obscure intent.
 
 from typing import Any, cast
 
+import jax
 import jax.numpy as jnp
 from flax.typing import TupleArg
 from jax.typing import DTypeLike
@@ -61,6 +62,22 @@ def _cast_batchnorm_args_to_input_dtype(args: TupleArg, /, *, dtype: Any = None,
         to(bias, target_dtype),
     )
     return cast(TupleArg, cast_args)
+
+
+def quotient_in_input_dtype(numerator: Any, denominator: Any, dtype: DTypeLike) -> jax.Array:
+    """``numerator / denominator`` (curvature arithmetic such as ``1/c``) returned in ``dtype``.
+
+    The division runs in the wider of ``dtype`` and the dtype JAX gives the plain quotient, and is
+    rounded to ``dtype`` once. Dividing first and casting after ran ``1/c`` in a float32
+    curvature's dtype for a float64 input (off by ~1e-8); casting ``c`` first would round a float64
+    ``c`` twice for a float32 input. Two Python numbers divide in Python (double precision), as
+    ``jnp.asarray(1.0 / c, dtype)`` did, so every case whose quotient dtype was not narrower than
+    ``dtype`` gives the value it gave before, bit for bit.
+    """
+    if not hasattr(numerator, "dtype") and not hasattr(denominator, "dtype"):
+        return jnp.asarray(numerator / denominator, dtype=dtype)
+    wide_dtype = jnp.promote_types(jnp.result_type(numerator, denominator), dtype)
+    return (jnp.asarray(numerator, dtype=wide_dtype) / jnp.asarray(denominator, dtype=wide_dtype)).astype(dtype)
 
 
 def init_dtype(param_dtype: DTypeLike) -> jnp.dtype:

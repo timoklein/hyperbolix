@@ -42,6 +42,9 @@ from hyperbolix.nn_layers import (
     HypLinearHyperboloidFHNN,
     LorentzConv2D,
     LorentzResidual,
+    extract_patches,
+    lorentz_residual,
+    spatial_to_hyperboloid,
 )
 
 jax.config.update("jax_enable_x64", True)
@@ -260,3 +263,37 @@ def test_hrc_batchnorm_bfloat16_eval_normalizes_with_float32_statistics():
     ref = bn(x.astype(F32), C_VAL, use_running_average=True)
     assert out.dtype == BF16
     np.testing.assert_array_equal(np.asarray(out[..., 1:], np.float32), np.asarray(ref[..., 1:].astype(BF16), np.float32))
+
+
+# ---------------------------------------------------------------------------
+# 1/c in the input's dtype (a float32 curvature with a float64 input)
+# ---------------------------------------------------------------------------
+
+C32 = np.float32(C_VAL)  # a float32 curvature, e.g. a LearnableCurvature's output
+C32_AS_PY = float(C32)  # the same value as a Python float, which runs in float64
+
+
+def test_extract_patches_origin_fill_uses_float64_for_a_float32_curvature():
+    x = _points((2, 3, 3, 5), dtype=F64)
+    out = extract_patches(x, (3, 3), (1, 1), "SAME", "origin", jnp.asarray(C32))
+    ref = extract_patches(x, (3, 3), (1, 1), "SAME", "origin", C32_AS_PY)
+    assert out.dtype == F64
+    # Before: 1/c ran in float32 (relative error 1.45e-8 on the fill's time coordinate).
+    np.testing.assert_array_equal(np.asarray(out), np.asarray(ref))
+
+
+def test_spatial_to_hyperboloid_curvature_ratio_in_float64():
+    space = _points((5, 7), dtype=F64)[..., 1:]
+    c_in, c_out = np.float32(0.3), np.float32(0.7)
+    out = spatial_to_hyperboloid(space, jnp.asarray(c_in), jnp.asarray(c_out))
+    ref = spatial_to_hyperboloid(space, float(c_in), float(c_out))
+    assert out.dtype == F64
+    np.testing.assert_allclose(np.asarray(out), np.asarray(ref), rtol=1e-15, atol=0)
+
+
+def test_lorentz_residual_sheet_term_in_float64():
+    x, y = _points((5, 7), dtype=F64, seed=1), _points((5, 7), dtype=F64, seed=2)
+    out = lorentz_residual(x, y, 0.5, jnp.asarray(C32))
+    ref = lorentz_residual(x, y, 0.5, C32_AS_PY)
+    assert out.dtype == F64
+    np.testing.assert_allclose(np.asarray(out), np.asarray(ref), rtol=1e-15, atol=0)
