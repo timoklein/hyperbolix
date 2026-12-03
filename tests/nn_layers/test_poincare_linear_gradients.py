@@ -464,8 +464,16 @@ def test_ganea_layers_curvature_tag_matches_call_time_c():
     _, tag_c = get_manifold_info(regression.bias)
     assert tag_c == c
 
-    # Callable curvature (learnable-c pattern) is resolved at read time.
-    curv = nnx.Param(jnp.array(0.5))
-    linear_learnable = HypLinearPoincare(manifold, 4, 3, rngs=nnx.Rngs(0), curvature=lambda: curv[...])
+    # Learnable curvature: the tag holds the LearnableCurvature module and is resolved at read time.
+    # A bare callable raises since 1.6 (under nnx.jit its closure was traced as a constant).
+    from hyperbolix import LearnableCurvature
+
+    curv = LearnableCurvature(init_c=0.5)
+    linear_learnable = HypLinearPoincare(manifold, 4, 3, rngs=nnx.Rngs(0), curvature=curv)
     _, tag_c = get_manifold_info(linear_learnable.bias)
     assert jnp.allclose(tag_c, 0.5)
+    curv.raw[...] = jnp.log(jnp.asarray(0.25, dtype=curv.raw[...].dtype))
+    _, tag_c = get_manifold_info(linear_learnable.bias)
+    assert jnp.allclose(tag_c, 0.25)
+    with pytest.raises(TypeError, match="LearnableCurvature"):
+        HypLinearPoincare(manifold, 4, 3, rngs=nnx.Rngs(0), curvature=lambda: curv())
