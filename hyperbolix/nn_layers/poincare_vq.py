@@ -26,6 +26,7 @@ Dimension key:
   K: num_codes                            M: points to average
 """
 
+import copy
 from typing import NamedTuple
 
 import jax
@@ -137,7 +138,7 @@ class HypVQEmbeddingPoincare(nnx.Module):
         Init draw dtype and storage dtype of the codebook and cluster-size
         buffers, never below float32 for storage (default: jnp.float32).
         Compute precision of manifold operations (forward and EMA update) is
-        set by ``manifold.dtype``.
+        set by ``manifold.dtype`` (the EMA update never below float32).
     """
 
     def __init__(
@@ -263,12 +264,15 @@ class HypVQEmbeddingPoincare(nnx.Module):
         """
         # A bfloat16 manifold runs the EMA on a float32 copy of itself: in bfloat16 the blend's
         # steps (1 - decay) * (mu - code) round away and the codebook stops short of the cluster
-        # midpoints, float32 buffers or not. Float32 and float64 manifolds are used as they are.
+        # midpoints, float32 buffers or not (the usage counts behind dead-code revival round too).
+        # The copy is shallow and changes only the dtype, so a user subclass keeps every attribute
+        # it stores. Float32 and float64 manifolds are used as they are.
         ema_dtype = jnp.promote_types(self.manifold.dtype, jnp.float32)
         if ema_dtype == jnp.dtype(self.manifold.dtype):
             manifold = self.manifold
         else:
-            manifold = type(self.manifold)(ema_dtype, c=self.manifold.c)
+            manifold = copy.copy(self.manifold)
+            manifold.dtype = ema_dtype
         K = self.num_codes
         dtype = manifold.dtype
         decay = self.ema_decay
