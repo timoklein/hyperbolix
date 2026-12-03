@@ -99,7 +99,13 @@ class ManifoldParam(nnx.Param):
         optimizer's parameter tree): the optimizer evaluates ``c`` from that
         tree before and after the step, takes the step at the old ``c`` and
         moves the result onto the manifold of the new one. Any other callable
-        raises ``TypeError``.
+        raises ``TypeError``. Only a parameter the optimizer updates is moved:
+        one left out of it (by ``wrt``, a mask or a separate optimizer) stays
+        where it is while ``c`` changes, without any error (off the sheet of
+        the new ``c`` on the hyperboloid, outside the ball once a growing
+        ``c`` shrinks it past the point); project it after each step
+        (``manifold.proj_batch(param[...], c)``) or keep it in the same
+        optimizer.
 
     Example
     -------

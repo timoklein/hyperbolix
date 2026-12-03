@@ -130,8 +130,28 @@ moment moved along). Two spellings are errors:
   `optax.multi_transform`) raises `ValueError` naming the parameter when the
   optimizer is built. To hold `c` fixed, give the layer a float curvature.
 
+The reverse case, a point left out while its curvature is trained, raises
+nothing. The optimizer carries only the points it updates, so a `ManifoldParam`
+left out of it (by `wrt`, a mask, a separate optimizer, or because it is a
+frozen pretrained table) stays where it is while its `c` moves. On the
+hyperboloid it is off the sheet of the current `c` after the first change; on
+the Poincaré ball it is outside once a growing `c` shrinks the ball past it.
+Nothing warns about it. Keep such a point in the same Riemannian optimizer as
+its curvature (with `optax.multi_transform`, in the same branch), or project it
+yourself after each step:
+
+```python
+optimizer.update(model, grads)
+model.table[...] = poincare.proj_batch(model.table[...], model.curvature())
+```
+
 Put the Riemannian optimizer last in an `optax.chain`: its manifold updates are
 exact moves on the manifold, which a later rescaling or clipping would undo.
+To split the parameters between optimizers, use `optax.multi_transform`, for
+example the manifold parameters and their curvature to `riemannian_adam` and
+everything else to `optax.adam`. `optax.masked` works too, but it passes the
+parameters outside its mask through unchanged (the raw gradient becomes their
+update), so give those their own transform.
 
 No manual tagging step is required for these built-in layers. The same holds
 for `LorentzEmbedding`: its default table is a `ManifoldParam` on the
