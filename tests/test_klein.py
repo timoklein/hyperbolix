@@ -168,7 +168,7 @@ def _batch_in_manifold(manifold: Klein, pts_BD: jnp.ndarray, c: float) -> bool:
 
 
 def _margin(dtype) -> float:
-    """The ``proj`` margin ``eps**0.75`` of the dtype: max norm ``1/√c - eps**0.75``."""
+    """The ``proj`` margin ``eps**0.75`` of the dtype, relative: max norm ``(1 - eps**0.75)/√c``."""
     return float(jnp.finfo(dtype).eps) ** 0.75
 
 
@@ -190,7 +190,7 @@ def test_proj_outside_points_land_on_margin(manifold, c, dim, rng, dtype):
     raw_BD = jnp.asarray((dirs_BD * scales_B1).astype(_np_dtype(dtype)))
     out_BD = jax.vmap(manifold.proj, in_axes=(0, None))(raw_BD, c)
     eps = float(jnp.finfo(dtype).eps)
-    expected_norm = 1.0 / math.sqrt(c) - _margin(dtype)
+    expected_norm = (1.0 - _margin(dtype)) / math.sqrt(c)
     np.testing.assert_allclose(np.linalg.norm(np.asarray(out_BD, np.float64), axis=-1), expected_norm, rtol=8 * eps)
     # Direction preserved: out is a positive multiple of raw.
     cos_B = jnp.sum(out_BD * raw_BD, -1) / (jnp.linalg.norm(out_BD, axis=-1) * jnp.linalg.norm(raw_BD, axis=-1))
@@ -203,7 +203,7 @@ def test_is_in_manifold_accepts_and_rejects(manifold, points, c, dim, dtype):
     unit_D = jnp.ones((dim,), dtype=dtype) / math.sqrt(dim)
     assert not bool(manifold.is_in_manifold(unit_D * (1.01 / math.sqrt(c)), c))
     assert not bool(manifold.is_in_manifold(unit_D * (10.0 / math.sqrt(c)), c))
-    assert bool(manifold.is_in_manifold(unit_D * (1.0 / math.sqrt(c) - _margin(dtype)), c))
+    assert bool(manifold.is_in_manifold(unit_D * ((1.0 - _margin(dtype)) / math.sqrt(c)), c))
 
 
 def test_proj_batch_matches_vmap_proj(manifold, points, c, dtype):
@@ -846,14 +846,14 @@ def test_expmap_outward_and_switch_grads_match_central_differences(c, theta, phi
 
 
 def test_expmap0_huge_vector_saturates_at_margin(manifold, c, dim, rng, dtype):
-    """A huge tangent vector lands on the proj margin √c‖x‖ = 1 - √c·m (m = eps**0.75), finite.
+    """A huge tangent vector lands on the proj margin √c‖x‖ = 1 - m (m = eps**0.75), finite.
 
-    There ``dist_0 = artanh(z)/√c`` with ``z = √c‖x‖ = 1 - √c·m``. The stored ``z`` and the computed gap
-    ``1 - z² ≈ 2√c·m`` each carry absolute rounding ~eps, i.e. relative eps/(√c·m) = eps**0.25/√c on the
-    gap (``m`` is an absolute margin, so the gap shrinks with √c), which moves
-    ``dist_0 ≈ ½·ln(2/gap)/√c`` by ≈ eps**0.25/(2c) per eps of rounding. Measured: 6.1e-4 in float64 at
-    c = 0.1 (= 1.0 x eps**0.25/(2c)). Tolerance: ``2·eps**0.25/c`` (4 eps of rounding) — 3.7e-2/c in
-    float32, 2.4e-4/c in float64, against dist_0 ≈ 20/√c resp. 45/√c there.
+    There ``dist_0 = artanh(z)/√c`` with ``z = √c‖x‖ = 1 - m``. The stored ``z`` and the computed gap
+    ``1 - z² ≈ 2m`` each carry absolute rounding ~eps, i.e. relative eps/m = eps**0.25 on the gap (the
+    margin is relative, so the gap is the same at every c), which moves ``dist_0 ≈ ½·ln(2/gap)/√c`` by
+    ≈ eps**0.25/(2√c) per eps of rounding. Tolerance: ``2·eps**0.25/√c`` (4 eps of rounding) —
+    3.7e-2/√c in float32, 2.4e-4/√c in float64, against dist_0 = 6.3/√c resp. 13.9/√c there. Under the
+    absolute margin ``1/√c - m`` (before 1.6.0) the gap was ``2√c·m`` and the tolerance ``2·eps**0.25/c``.
     """
     eps = float(jnp.finfo(dtype).eps)
     sqrt_c = math.sqrt(c)
@@ -861,9 +861,9 @@ def test_expmap0_huge_vector_saturates_at_margin(manifold, c, dim, rng, dtype):
     v_D = jnp.asarray((1e3 / sqrt_c * d_D / np.linalg.norm(d_D)).astype(_np_dtype(dtype)))
     x_D = manifold.expmap_0(v_D, c)
     assert bool(jnp.all(jnp.isfinite(x_D))) and bool(manifold.is_in_manifold(x_D, c))
-    np.testing.assert_allclose(float(jnp.linalg.norm(x_D)), 1.0 / sqrt_c - _margin(dtype), rtol=8 * eps)
-    expected_d0 = math.atanh(1.0 - sqrt_c * _margin(dtype)) / sqrt_c
-    atol = 2.0 * eps**0.25 / c
+    np.testing.assert_allclose(float(jnp.linalg.norm(x_D)), (1.0 - _margin(dtype)) / sqrt_c, rtol=8 * eps)
+    expected_d0 = math.atanh(1.0 - _margin(dtype)) / sqrt_c
+    atol = 2.0 * eps**0.25 / sqrt_c
     np.testing.assert_allclose(float(manifold.dist_0(x_D, c)), expected_d0, atol=atol, rtol=0)
     log_D = manifold.logmap_0(x_D, c)
     assert bool(jnp.all(jnp.isfinite(log_D)))

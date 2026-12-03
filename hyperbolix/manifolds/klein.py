@@ -422,7 +422,7 @@ class Klein(ManifoldBase):
     Precision: the chart shares Poincaré's ``eps**0.75`` boundary margin, but a Klein point at
     scaled radius ``a = √c·d`` has ``√c‖x‖ = tanh(a)`` where a Poincaré point has ``tanh(a/2)``,
     so the projection ceiling is **half** Poincaré's: ``a ≈ 6.3`` in float32 and ``≈ 13.9`` in
-    float64 (at ``c = 1``). Inside it the pairwise ops (``dist``, ``logmap``, ``ptransp``,
+    float64, at every ``c``. Inside it the pairwise ops (``dist``, ``logmap``, ``ptransp``,
     ``gyro_difference``) are cancellation-free; what remains is the storage floor of the gap,
     ``1 - c‖x‖²`` known to relative ``eps·cosh²(a)``.
 
