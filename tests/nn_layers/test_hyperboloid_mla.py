@@ -641,3 +641,114 @@ def test_score_precision_default_matches_highest_on_cpu():
     highest = _make_layer(seed=3)(x, c)
     default = _make_layer(seed=3, score_precision=jax.lax.Precision.DEFAULT)(x, c)
     np.testing.assert_allclose(np.asarray(default), np.asarray(highest), rtol=1e-6, atol=1e-6)
+
+
+# ---------------------------------------------------------------------------
+# score_dtype: the two score einsums (and the time rebuild of q and k) in a wider dtype
+# ---------------------------------------------------------------------------
+
+
+def _qk_space(key, dtype, radius, spread=0.3, batch=BATCH, seq=SEQ):
+    """Query and key spatial parts, (B, S, H, K), at scaled radius ~``radius`` (c = 1) along close directions."""
+    k_dim = QK_NOPE + QK_ROPE - 1
+    key_dir, key_q, key_k = jax.random.split(key, 3)
+    base_K = jax.random.normal(key_dir, (k_dim,), dtype=jnp.float64)
+    base_K = base_K / jnp.linalg.norm(base_K)
+
+    def cloud(k):
+        dirs = base_K + spread * jax.random.normal(k, (batch, seq, HEADS, k_dim), dtype=jnp.float64)
+        dirs = dirs / jnp.linalg.norm(dirs, axis=-1, keepdims=True)
+        return (math.sinh(radius) * dirs).astype(dtype)
+
+    return cloud(key_q), cloud(key_k)
+
+
+def _ref_scores(layer, query_space, key_space, c):
+    """Float64 NumPy scores (2/c + 2<q, k>_L)/tau from the stored spatial parts, (B, H, S, T)."""
+    q = np.asarray(query_space, dtype=np.float64)
+    k = np.asarray(key_space, dtype=np.float64)
+    q_time = np.sqrt(np.sum(q**2, -1) + 1.0 / c)  # (B, S, H)
+    k_time = np.sqrt(np.sum(k**2, -1) + 1.0 / c)  # (B, T, H)
+    inner = -np.einsum("bsh,bth->bhst", q_time, k_time) + np.einsum("bshk,bthk->bhst", q, k)
+    tau = np.exp(np.float64(np.asarray(layer.log_tau[...], dtype=np.float32)))
+    return (2.0 / c + 2.0 * inner) / tau
+
+
+@pytest.mark.parametrize("radius", [2.0, 3.0])
+def test_score_dtype_float32_removes_the_bfloat16_score_error(radius):
+    """A bfloat16 forward's scores, formed in float32, match a float64 evaluation to float32 rounding.
+
+    In bfloat16 the stored time coordinates and both einsum outputs are rounded to bfloat16 before
+    ``-q_0 k_0 + <q_s, k_s>`` cancels, so the score is off by about ``2^-8 cosh(a)^2 / tau``.
+    """
+    c = 1.0
+    query_space, key_space = _qk_space(jax.random.key(0), jnp.bfloat16, radius)
+    ref = _ref_scores(_make_layer(), query_space, key_space, c)
+    errors = {}
+    for score_dtype in (None, jnp.float32):
+        layer = _make_layer(score_dtype=score_dtype)
+        scores = layer._attention_scores(query_space, key_space, c)
+        assert scores.dtype == jnp.float32
+        errors[score_dtype] = float(np.max(np.abs(np.asarray(scores, dtype=np.float64) - ref)))
+    score_spread = float(np.max(ref) - np.min(ref))
+    assert errors[jnp.float32] < 1e-5 * max(score_spread, 1.0), errors
+    assert errors[None] > 100 * errors[jnp.float32], errors
+
+
+def test_score_dtype_none_is_the_default_and_keeps_the_working_dtype():
+    layer = _make_layer()
+    assert layer.score_dtype is None
+    query_space, key_space = _qk_space(jax.random.key(1), jnp.float32, 1.0)
+    scores = layer._attention_scores(query_space, key_space, 1.0)
+    assert scores.dtype == jnp.float32
+
+
+def _score_einsum_operand_dtypes(layer, x, c):
+    """Operand dtypes and precision of the two score einsums (the first two pinned dot_generals)."""
+
+    def walk(jaxpr):
+        for eqn in jaxpr.eqns:
+            yield eqn
+            for value in eqn.params.values():
+                for sub in value if isinstance(value, (list, tuple)) else [value]:
+                    inner = getattr(sub, "jaxpr", sub)
+                    if hasattr(inner, "eqns"):
+                        yield from walk(inner)
+
+    jaxpr = jax.make_jaxpr(lambda points: layer(points, c))(x).jaxpr
+    dots = [e for e in walk(jaxpr) if e.primitive.name == "dot_general" and e.params["precision"] is not None]
+    return [(e.invars[0].aval.dtype, e.invars[1].aval.dtype, e.params["precision"]) for e in dots[:2]]
+
+
+@pytest.mark.parametrize("score_precision", [jax.lax.Precision.HIGHEST, jax.lax.Precision.DEFAULT])
+def test_score_dtype_sets_the_einsum_dtype_and_score_precision_its_precision(score_precision):
+    """``score_dtype`` decides the dtype the two score einsums run in, ``score_precision`` their precision."""
+    c = 1.0
+    x = _make_points(jax.random.key(0), c).astype(jnp.bfloat16)
+    layer = _make_layer(score_dtype=jnp.float32, score_precision=score_precision)
+    expected = (jnp.float32, jnp.float32, (score_precision, score_precision))
+    assert _score_einsum_operand_dtypes(layer, x, c) == [expected, expected]
+    default = _make_layer(score_precision=score_precision)
+    expected_bf16 = (jnp.bfloat16, jnp.bfloat16, (score_precision, score_precision))
+    assert _score_einsum_operand_dtypes(default, x, c) == [expected_bf16, expected_bf16]
+
+
+def test_score_dtype_float32_bfloat16_forward_stays_bfloat16_and_follows_the_float32_layer():
+    """Only the scores widen: the output is bfloat16 and stays near the float32 layer on the same input."""
+    c = 1.0
+    x16 = _make_points(jax.random.key(2), c, scale=1.5).astype(jnp.bfloat16)
+    ref = np.asarray(_make_layer()(x16.astype(jnp.float32), c), dtype=np.float64)
+    out = _make_layer(score_dtype=jnp.float32)(x16, c)
+    assert out.dtype == jnp.bfloat16
+    assert bool(jnp.all(jnp.isfinite(out.astype(jnp.float32))))
+    # The projections still round to bfloat16, so compare per point relative to its norm.
+    err_BS = np.linalg.norm(np.asarray(out, dtype=np.float64) - ref, axis=-1) / np.linalg.norm(ref, axis=-1)
+    assert float(np.max(err_BS)) < 3e-2
+
+
+def test_score_dtype_equal_to_the_working_dtype_changes_nothing():
+    c = 0.7
+    x = _make_points(jax.random.key(3), c)
+    default = _make_layer(seed=4)(x, c)
+    same = _make_layer(seed=4, score_dtype=jnp.float32)(x, c)
+    assert jnp.array_equal(default, same)
