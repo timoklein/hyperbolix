@@ -82,6 +82,7 @@ from ..utils.math_utils import (
     MIN_NORM,
     _artanhc,
     _origin_series_mask,
+    _safe_sq_norm_and_norm,
     _scalar_mul_ratio,
     _tanhc,
     asinh,
@@ -463,8 +464,9 @@ def _expmap_0(v: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]
     # reduction here, unlike the ball-point sites. `[..., None]` keeps the per-row scalars
     # broadcastable against the `(..., dim)` operand (see _gyrovector_core._proj).
     sqrt_c = jnp.sqrt(c)
-    z_sq = c * jnp.sum(v * v, axis=-1, keepdims=True)
-    z = sqrt_c * safe_norm(v)[..., None]
+    v_sq, v_norm = _safe_sq_norm_and_norm(v)
+    z_sq = c * v_sq[..., None]
+    z = sqrt_c * v_norm[..., None]
     # Boundary clamp applied to the *scalar* instead of via _proj on the (dim,) result: the closed
     # form is min(tanh(z), √c·max_norm)/z, so ‖res‖ ≤ max_norm — exactly _proj's postcondition —
     # while a trailing _proj(res, c) would re-reduce ‖res‖ over the op's own output, i.e. one extra

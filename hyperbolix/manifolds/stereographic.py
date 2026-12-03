@@ -78,6 +78,7 @@ from ..utils.math_utils import (
     _arctanc,
     _artanhc,
     _origin_series_mask,
+    _safe_sq_norm_and_norm,
     _scalar_mul_ratio,
     _tanc,
     _tanhc,
@@ -304,11 +305,13 @@ def _origin_norms(v: Float[Array, "... dim"], c: ScalarCurvature) -> tuple[Float
     (a tangent vector, or a point of the ``c < 0`` chart, whose radius diverges near the antipode)
     and ``‖v‖²`` overflows float32 past coordinate 1.8e19 while the norm does not. ``|c|`` is set to
     1 wherever the series is selected, so the root never differentiates ``√|c|`` at ``c = 0``.
-    Both keep the last axis (``keepdims``), so a ``(B, dim)`` input gets per-row scalars.
+    Both come from one rescaled reduction (:func:`~hyperbolix.utils.math_utils._safe_sq_norm_and_norm`)
+    and keep the last axis, so a ``(B, dim)`` input gets per-row scalars.
     """
-    z_sq = c * jnp.sum(v * v, axis=-1, keepdims=True)
+    v_sq, v_norm = _safe_sq_norm_and_norm(v)
+    z_sq = c * v_sq[..., None]
     abs_c = jnp.where(_origin_series_mask(z_sq), jnp.ones_like(z_sq), jnp.abs(c))
-    return z_sq, jnp.sqrt(abs_c) * safe_norm(v)[..., None]
+    return z_sq, jnp.sqrt(abs_c) * v_norm[..., None]
 
 
 def _signed_origin_ratio(

@@ -64,6 +64,7 @@ from ..utils.math_utils import (
     MIN_NORM,
     _arsinhc,
     _origin_series_mask,
+    _safe_sq_norm_and_norm,
     _sinhc,
     asinh,
     cosh,
@@ -1394,8 +1395,9 @@ def _logmap_0(y: Float[Array, "dim_plus_1"], c: ScalarCurvature) -> Float[Array,
     # about 1.05x inside a step that charts an HTC stack through `logmap_0`. The point can sit at any
     # radius the sheet allows, so the full-range guarantee stays. Past the seam the value is
     # bit-identical to the floored spelling.
-    u_sq = c * jnp.sum(y_rest * y_rest)
-    u = jnp.sqrt(c) * safe_norm(y_rest)
+    y_rest_sq, y_rest_norm = _safe_sq_norm_and_norm(y_rest)
+    u_sq = c * y_rest_sq
+    u = jnp.sqrt(c) * y_rest_norm
     # The `where` fires only on an infinite `u`, where the quotient would be inf/inf = NaN; the
     # scale 1 there hands the ±inf spatial entries straight through. It tests `isinf`, not
     # `~isfinite`: a NaN `u` (a NaN entry, or c = NaN) must give NaN, not the finite [0, y_s].

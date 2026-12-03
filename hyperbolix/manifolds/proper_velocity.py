@@ -52,6 +52,7 @@ from jaxtyping import Array, Float
 from ..utils.math_utils import MIN_NORM  # noqa: F401 (kept as a module constant, tests/test_precision.py)
 from ..utils.math_utils import (
     _arsinhc,
+    _safe_sq_norm_and_norm,
     _scalar_mul_ratio,
     _sinhc,
     asinh,
@@ -223,8 +224,9 @@ def _scalar_mul(t: Float[Array, ""] | float, x: Float[Array, "dim"], c: ScalarCu
     series seam it is the closed form below on ``z = √c·safe_norm(x)`` (``x`` is unbounded),
     bit-identical to the floored spelling this replaced.
     """
-    z_sq = c * jnp.sum(x * x, axis=-1, keepdims=True)
-    z = jnp.sqrt(c) * safe_norm(x)[..., None]
+    x_sq, x_norm = _safe_sq_norm_and_norm(x)
+    z_sq = c * x_sq[..., None]
+    z = jnp.sqrt(c) * x_norm[..., None]
 
     # sinh is the overflow-protected variant; asinh is stable on all of R.
     def closed_form(t_, z_):
@@ -313,8 +315,9 @@ def _expmap_0(v: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]
     ``‖v‖²`` overflows float32 past coordinate 1.8e19 while the max-scaled norm does not. Past the
     series seam (``c‖v‖² ≥ 1/16``) the value is bit-identical to the floored spelling.
     """
-    z_sq = c * jnp.sum(v * v, axis=-1, keepdims=True)
-    z = jnp.sqrt(c) * safe_norm(v)[..., None]
+    v_sq, v_norm = _safe_sq_norm_and_norm(v)
+    z_sq = c * v_sq[..., None]
+    z = jnp.sqrt(c) * v_norm[..., None]
     return _sinhc(z_sq, z) * v
 
 
@@ -328,8 +331,9 @@ def _logmap_0(y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]
     ``√c‖y‖ = sinh(a)``, so ``c‖y‖²`` overflows float32 at ``a ≈ 44.4`` while the root stays finite
     up to the documented ``a ≈ 45`` ceiling.
     """
-    z_sq = c * jnp.sum(y * y, axis=-1, keepdims=True)
-    z = jnp.sqrt(c) * safe_norm(y)[..., None]
+    y_sq, y_norm = _safe_sq_norm_and_norm(y)
+    z_sq = c * y_sq[..., None]
+    z = jnp.sqrt(c) * y_norm[..., None]
     return _arsinhc(z_sq, z) * y
 
 

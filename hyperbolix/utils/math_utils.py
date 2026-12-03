@@ -367,6 +367,26 @@ def safe_norm(v: Float[Array, "... n"]) -> Float[Array, "..."]:
     Returns:
         ``‖v‖₂`` over the last axis, shape ``v.shape[:-1]``
     """
+    return _safe_sq_norm_and_norm(v)[1]
+
+
+def _safe_sq_norm_and_norm(v: Float[Array, "... n"]) -> tuple[Float[Array, "..."], Float[Array, "..."]]:
+    """``(‖v‖², ‖v‖)`` over the last axis from one rescaled reduction: the norm is :func:`safe_norm`'s.
+
+    The squared norm is ``divisor²·Σ(v/divisor)²`` with the same power-of-two ``divisor``, a
+    constant under differentiation, so it is the polynomial ``Σv²`` in every derivative (``2v``,
+    ``2I``, …, finite and exact at ``v = 0``) and bit-identical to ``sum(v**2)`` wherever that
+    neither overflows nor underflows. The origin maps take it as their series argument next to the
+    overflow-free norm; reading ``v`` once for both keeps them at the cost of :func:`safe_norm`
+    alone (a second ``sum(v*v)`` reduction cost up to 1.7x on the ``expmap_0`` forward on CPU).
+
+    Args:
+        v: Input array, reduced over the last axis
+
+    Returns:
+        ``(‖v‖², ‖v‖)``, each of shape ``v.shape[:-1]``; ``‖v‖²`` overflows to ``inf`` past
+        ``sum(v**2)``'s own range while ``‖v‖`` does not
+    """
     scale = jax.lax.stop_gradient(jnp.max(jnp.abs(v), axis=-1))
     is_zero = scale == 0.0
     divisor = _pow2_divisor(scale)
@@ -374,7 +394,8 @@ def safe_norm(v: Float[Array, "... n"]) -> Float[Array, "..."]:
     # Double-where, first half: sqrt'(0) = inf would become 0*inf = NaN in the VJP below.
     sq_safe = jnp.where(is_zero, jnp.ones_like(sq), sq)
     # Double-where, second half: exact 0 forward, exactly-zero VJP at v = 0.
-    return jnp.where(is_zero, jnp.zeros_like(sq), divisor * jnp.sqrt(sq_safe))
+    norm = jnp.where(is_zero, jnp.zeros_like(sq), divisor * jnp.sqrt(sq_safe))
+    return (divisor * divisor) * sq, norm
 
 
 @_jit
