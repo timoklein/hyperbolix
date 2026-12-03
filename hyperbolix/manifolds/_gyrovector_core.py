@@ -59,9 +59,13 @@ def _max_norm(x: Float[Array, "..."], c: ScalarCurvature) -> Float[Array, ""]:
     14.33 while the point lay farther out. The ceiling moved with ``-ln√c`` (13.80 at ``c = 0.1``,
     10.35 at ``c = 100``).
 
-    At ``c = 1`` the two forms are the same expression and agree bit for bit: the spelling below,
+    At ``c = 1`` the two forms have the same value bit for bit: the spelling below,
     ``1/√c - eps**0.75·(1/√c)``, rounds exactly as the old ``1/√c - eps**0.75`` there, for an array
-    ``c`` of the manifold's dtype and for a weakly typed Python float alike.
+    ``c`` of the manifold's dtype and for a weakly typed Python float alike. Their derivatives in
+    ``c`` differ, also at ``c = 1``: a capped point now sits at a ``c``-independent scaled radius, so
+    ``d dist_0/dc`` of a capped Poincaré point is ``-atanh(1 - eps**0.75)/c**1.5``, where the
+    absolute cap added ``-1/(2c**1.5)`` (-13.86 against -14.36 in float64, -6.33 against -6.83 in
+    float32, at ``c = 1``). A learnable curvature with points on the cap gets that gradient.
 
     Factored out of :func:`_proj` so a caller that already knows the norm it is about to produce can
     apply the same bound *on the scalar* instead of re-reducing over a ``(…, dim)`` result — see
@@ -120,8 +124,10 @@ def _boundary_divisor_floor(x: Float[Array, "dim"], c: ScalarCurvature) -> Float
     Half the analytic floor sits ``eps**0.75`` below the cap value, 54 eps (float32) / 8192 eps
     (float64), at every ``c`` since the margin is relative (:func:`_max_norm`). No projected point
     reaches it: with this floor the float64 ``dist`` gradient at capped points is bit-identical to
-    the unfloored one. Only a point outside the ball, one that was never projected, still meets the
-    floor, which keeps the divisor positive for it. With the absolute margin the distance shrank
+    the unfloored one. Only a point that was never projected still meets the floor: one outside the
+    ball, for which it keeps the divisor positive, or one past the cap, such as a point that 1.5.2
+    capped at ``c < 1`` (gap ``2√c·eps**0.75``). The floor drops the radial term of such a point's
+    gradients until ``proj`` maps it back. With the absolute margin the distance shrank
     with ``√c`` and the float32 one exceeded the measured band only for c ≳ 0.013.
     """
     return 0.5 * _boundary_floor(x, c)

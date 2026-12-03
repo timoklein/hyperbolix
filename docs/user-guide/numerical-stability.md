@@ -626,8 +626,9 @@ $$
 a_{\max} = \sqrt{c}\,d_0 = 2\,\mathrm{atanh}\bigl(1 - \varepsilon^{0.75}\bigr),
 $$
 
-12.65 in float32 and 27.73 in float64 at every curvature. A stored float32 point at the cap reads
-as 12.67 (`proj`, `expmap_0` and the round trip below alike), because of its own rounding.
+12.65 in float32 and 27.73 in float64 at every curvature. Because of its own rounding, a stored
+float32 point at the cap reads anywhere from 12.62 to 12.68, depending on its direction (`proj`,
+`expmap_0` and the round trip below alike; 64 directions, $c$ from $10^{-6}$ to 100).
 
 Until 1.5.2 the margin was absolute, $1/\sqrt{c} - \varepsilon^{0.75}$, and the ceiling moved with
 the curvature as $a_{\max}(1) - \ln\sqrt{c}$: 13.80 / 28.88 at $c = 0.1$ and 10.35 / 25.42 at
@@ -635,8 +636,16 @@ $c = 100$. In float32 that margin fell below the `tanh`/`atanh` wrappers' clip a
 $1 - 10\varepsilon$ for $c \lesssim 0.035$, where `logmap_0` and `dist_0` of a capped point stopped
 at 14.33 with a wrong radial gradient (relative error 1.0) while the point lay farther out, and for
 $c \lesssim 2\cdot10^{-5}$ it rounded away, leaving capped points on the boundary itself. The two
-margins are the same at $c = 1$, bit for bit. For $c < 1$ the relative one lowers the ceiling by
-$\ln(1/\sqrt{c})$, 1.15 at $c = 0.1$; for $c > 1$ it raises it.
+margins give the same values at $c = 1$, bit for bit. For $c < 1$ the relative one lowers the
+ceiling by $\ln(1/\sqrt{c})$, 1.15 at $c = 0.1$; for $c > 1$ it raises it. The curvature
+gradient at a capped point changes at every $c$, $c = 1$ included: the old cap
+$\sqrt{c}\,\lVert x\rVert = 1 - \sqrt{c}\,\varepsilon^{0.75}$ moved with $c$, the new one does not, so
+$\partial d_0/\partial c$ of a capped Poincaré point is now $-\mathrm{atanh}(1 - \varepsilon^{0.75})/c^{1.5}$
+($-13.86$ in float64 at $c = 1$, where 1.5.2 gave $-14.36$). A point that 1.5.2 capped at $c < 1$
+lies past the new cap; until `proj` maps it back, the floored divisor $1 - c\lVert x\rVert^2$ drops
+the radial term of its gradients (at $c = 0.1$, float32, the first component of the `dist`
+gradient is 1.18 where the stored point's exact value is $3.0\cdot10^5$). Pass such stored points
+through `proj` once after upgrading.
 
 Past the ceiling `expmap_0` saturates, and `logmap_0(expmap_0(v))` returns the ceiling instead of
 `v`.
@@ -664,19 +673,23 @@ cannot store the point.
     $(-x) \oplus y$, a point at the full pair distance, and saturates at the ceiling: 12.637 for a
     true 14.4, with gradient relative error 1.0.
 - **Möbius denominator.** `logmap`, `addition` and `gyr` divide by
-  $1 + 2sc\langle x, y\rangle + c^2\lVert x\rVert^2\lVert y\rVert^2$. `_mobius_denominator`
-  rewrites $1 + t^2$ as $(1 - t)^2 + 2t$ with $t = c\,r_x r_y$, so the subtraction $1 - t$ happens
-  before the square. `logmap` takes its length from the same `arcsinh` argument as `dist`.
-  `_mobius_denominator` floors both norms at `MIN_NORM` $= 10^{-15}$, so for an operand whose
-  norm lies strictly between 0 and 1e-15 (an exact zero is fine) the values stay right but the
-  Jacobians do not: that of `addition` with respect to such an operand is off by a relative
-  error that grows with the operand's norm, from about 5e-2 at norm 1e-16 to order 1 just below
-  1e-15, and that of `expmap` with respect to a tangent of norm 1e-20 at a base point at scaled
-  radius 8 by 4 to 8 (relative; dimensions 8 and 2). Second derivatives are wrong at the exact
-  zero as well, where the first derivative is right: the Hessian of `addition` in an operand
-  that is exactly zero is wrong by up to order $c\lVert x\rVert/$`MIN_NORM` (6e14 in one
-  direction where the true entry is $-0.98$, at $\lVert x\rVert = 0.5$, $c = 1$, both dtypes), and
-  `expmap` inherits this at a zero tangent. In float32 the Hessian of `expmap` in a small tangent
+  $D = 1 + 2sc\langle x, y\rangle + c^2\lVert x\rVert^2\lVert y\rVert^2$. For $c > 0$
+  `_mobius_denominator` evaluates it as $B_x B_y + c\lVert x + s\,y\rVert^2$, with
+  $B_x = 1 - c\lVert x\rVert^2$: inside the ball a sum of two non-negative terms, so nothing
+  cancels near the boundary, and a polynomial in $x$, $y$ and $c$, so its derivatives of every
+  order are exact, at tiny and exactly zero operands too. `logmap` takes its length from the same
+  `arcsinh` argument as `dist`. For $c \le 0$ (`Stereographic`) it keeps the factored form
+  $(1 + t)^2 - t\,\lVert\hat x - s\,\hat y\rVert^2$ with $t = c\,r_x r_y$ and both norms floored at
+  `MIN_NORM` $= 10^{-15}$. There, for an operand whose norm lies strictly between 0 and 1e-15, the
+  values stay right but the Jacobians do not: that of `addition` with respect to such an operand
+  is off by a relative error that grows with the operand's norm, 3e-2 at norm 1e-16 and 0.26 at
+  9e-16 ($c = -1$, float64). Second derivatives are wrong at the exact zero, where the first
+  derivative is right: the Hessian of `addition` in an operand that is exactly zero is off by up
+  to order $\lvert c\rvert\lVert x\rVert/$`MIN_NORM` (3e14 where the true entries are at most 1,
+  $\lVert x\rVert = 0.5$, $c = -1$), and `expmap` inherits this at a zero tangent (2e14). Until
+  1.5.2 the same held for $c > 0$, the Poincaré ball included (`addition` Jacobian 0.42 off at
+  norm 9e-16, the same 3e14 Hessian error, and an `expmap` Jacobian 7.9 off at a tangent of norm
+  1e-20 at a base point at scaled radius 8). In float32 the Hessian of `expmap` in a small tangent
   is unreliable in general: NaN for norms of 1e-15 to 1e-13, wrong by orders of magnitude at
   1e-10, off by up to order 1 at 1e-6 (0.003 to 1.4, depending on direction and model) and by up
   to a few 1e-4 at 1e-3 (float64 at norm 1e-10: 2e-6 on the Poincaré ball, 5e-5 for

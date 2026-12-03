@@ -10,7 +10,8 @@ Two defects, both from the 2026-12-03 audit:
 - **B6a**, the ball margin. ``proj`` capped the norm at ``1/√c - eps**0.75``, an absolute margin: in
   float32 it rounded back to ``1/√c`` for ``c ≤ 2e-5`` and fell below the ``atanh`` clip
   ``1 - 10·eps`` for ``c ≤ 0.035``. The cap is now ``(1 - eps**0.75)/√c``, one scaled-radius ceiling
-  for every ``c``, bit-identical at ``c = 1``.
+  for every ``c``. Its value is bit-identical at ``c = 1``; its ``c``-derivative at capped points is
+  not, since the old cap moved with ``c``.
 
 The oracles never call the library: the literal polynomial and its derivatives in NumPy float64, and
 central finite differences of the float64 manifold at the input under test.
@@ -341,6 +342,8 @@ def test_poincare_and_klein_ceiling_is_one_scaled_radius_for_every_curvature(dty
 def test_margin_helpers_bit_identical_at_unit_curvature(dtype, c_kind: str) -> None:
     """At ``c = 1`` the relative cap and its gap equal the old absolute expressions bit for bit.
 
+    Values only: their ``c``-derivatives differ (``test_capped_point_curvature_gradient``).
+
     The old spellings, ``1/√c - m`` and ``2√c·m - c·m²``, are restated literally; the comparison is
     bitwise, for ``c`` given as a manifold-dtype array (what every public method passes) and as a
     Python float (what the private functions accept).
@@ -356,3 +359,40 @@ def test_margin_helpers_bit_identical_at_unit_curvature(dtype, c_kind: str) -> N
     assert new_max_norm.dtype == old_max_norm.dtype and new_floor.dtype == old_floor.dtype
     assert np.asarray(new_max_norm).tobytes() == np.asarray(old_max_norm).tobytes()
     assert np.asarray(new_floor).tobytes() == np.asarray(old_floor).tobytes()
+
+
+@pytest.mark.parametrize("c", [0.1, 1.0, 3.0])
+def test_capped_point_curvature_gradient(dtype, c: float) -> None:
+    """``d/dc`` of ``dist_0(proj(x, c), c)`` at a capped point is ``-atanh(1 - m)/c**1.5`` (Poincaré).
+
+    The relative cap holds every capped point at ``√c‖x‖ = 1 - m``, so ``√c·dist_0`` is the constant
+    ``2·atanh(1 - m)`` and the ``c``-derivative is ``-atanh(1 - m)/c**1.5`` (Klein: half of it). At
+    ``c = 1`` the value is unchanged from the absolute margin but this derivative is not: the old cap
+    ``√c‖x‖ = 1 - √c·m`` moved with ``c`` and added ``-1/(2c**1.5)``, -14.363 for -13.863 in float64.
+
+    Oracles: the closed form, and in float64 central differences of the float64 manifold. The step
+    ``h = 1e-2·c`` keeps the rounding of ``1 - m`` (``eps/m`` relative in ``atanh'``) below 1e-3 of the
+    derivative. The AD chain cancels ``d(√c)/dc·‖x‖`` against ``√c·d‖x‖/dc`` under
+    ``atanh' ≈ 1/(2m)``, so it carries a relative error of order ``eps/m``: up to 1e-2 in float32 and
+    7e-6 in float64. The old derivative was off by ``1/(2·atanh(1 - m))``: 7.9 % / 3.6 %.
+    """
+    m = _margin(dtype)
+    far_ND = _far_points(dtype, c, n=4)
+    for manifold, half in ((Poincare(dtype=dtype), 1.0), (Klein(dtype=dtype), 0.5)):
+        manifold_64 = type(manifold)(dtype=jnp.float64)
+
+        def dist_0_capped(x_D, c_, manifold=manifold):
+            return manifold.dist_0(manifold.proj(x_D, c_), c_)
+
+        grad_N = np.asarray(jax.vmap(jax.grad(dist_0_capped, argnums=1), in_axes=(0, None))(far_ND, jnp.asarray(c, dtype)))
+        expected = -half * math.atanh(1 - m) / c**1.5
+        rtol = 2e-2 if dtype == jnp.float32 else 1e-4
+        np.testing.assert_allclose(grad_N, expected, rtol=rtol, err_msg=f"{type(manifold).__name__}, c={c}")
+        if dtype == jnp.float64:
+
+            def fd(x_D, manifold_64=manifold_64, h=1e-2 * c):
+                f = lambda c_: manifold_64.dist_0(manifold_64.proj(x_D, c_), c_)  # noqa: E731
+                return (f(c + h) - f(c - h)) / (2 * h)
+
+            fd_N = np.asarray(jax.vmap(fd)(far_ND))
+            np.testing.assert_allclose(grad_N, fd_N, rtol=1e-3, err_msg=f"{type(manifold).__name__}, c={c}: vs central FD")

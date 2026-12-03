@@ -684,7 +684,7 @@ def _is_in_manifold(x: Float[Array, "dim"], c: ScalarCurvature, atol: float | No
 
     Notes:
         The slack is what makes the check agree with ``_proj``: projection clamps the norm to
-        ``1/√c - eps**0.75``, and re-squaring that in float32 can land a hair above ``1/c``.
+        ``(1 - eps**0.75)/√c``, and re-squaring that in float32 can land a hair above ``1/c``.
         A point genuinely outside the ball misses by far more than ``atol``.
     """
     x_sqnorm = jnp.dot(x, x, precision=MATMUL_PRECISION)

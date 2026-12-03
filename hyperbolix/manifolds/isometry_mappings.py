@@ -35,7 +35,7 @@ Provided maps (all exact, distance-preserving, mutually consistent):
 Klein chart precision: with scaled radius ``a = √c·d(0, ·)`` a Klein point has
 ``√c·||k|| = tanh(a)`` where a Poincaré point has ``tanh(a/2)``, so ``1 - c·||k||²``
 reaches the ``_boundary_floor`` value at half the Poincaré radius — scaled radius
-≈ 6.3 in float32 and ≈ 13.9 in float64 at c = 1 (Poincaré: 12.6 / 27.7). The maps
+≈ 6.3 in float32 and ≈ 13.9 in float64 at every c (Poincaré: 12.6 / 27.7). The maps
 into Klein (``poincare_to_klein``, ``hyperboloid_to_klein``, ``pv_to_klein``) do not
 project. A point farther out than that lands between the ``proj`` margin and the
 boundary (float32, c = 1: ``||k|| = 0.9999983`` at a = 7 against the margin
@@ -682,7 +682,7 @@ def halfspace_to_poincare(
     so no floor is needed. ``q`` is written as a product so it does not cancel
     near the sphere ``c·||x||² = 1`` (the ball's equatorial plane ``p_n = 0``). The
     result is not projected: past the ball chart's ceiling (scaled radius
-    ``a ≈ 12.6`` float32 / ``27.7`` float64 at c = 1) ``||p||`` lands beyond the
+    ``a ≈ 12.6`` float32 / ``27.7`` float64 at every c) ``||p||`` lands beyond the
     ``proj`` margin, and in float32 from ``a ≈ 18`` on at ``1/√c`` up to rounding,
     as for every map into the ball — call ``Poincare.proj`` for such points. Past
     float32 ``|s| ≈ 1.8e19`` the squares overflow and the output is NaN, not a
@@ -744,12 +744,12 @@ def poincare_to_halfspace(
     At the minimum itself the floor bound for 12-76 % of the capped points and
     zeroed ``∂x_n/∂p = -2c·p/(√c·den) + …`` there (relative error 1.0).
     The ball chart ends at the ``proj`` margin, scaled radius ``a ≈ 12.6``
-    (float32) / ``27.7`` (float64) at c = 1; a point past it is wherever
+    (float32) / ``27.7`` (float64) at every c; a point past it is wherever
     ``Poincare.proj`` put it, and its image is the half-space point at that
     capped radius. ``den`` is not floored: it vanishes only at the north pole,
     a point the half-space cannot hold, so the output there is ``inf``/NaN —
     loud, not a clamped finite point. On a projected point
-    ``den ≥ (1 - ||s||)²``, about ``c·eps**1.5`` at the margin (``√c·eps**0.75``
+    ``den ≥ (1 - ||s||)²``, about ``eps**1.5`` at the margin (``eps**0.75``
     in the scaled ``s``, squared), so the division is finite everywhere the
     ball is.
 
