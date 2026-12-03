@@ -1904,9 +1904,10 @@ def _hcat(
     manifold (living in (dN+1)-dimensional ambient space).
 
     The formula is:
-    y = [sqrt(sum(x_i[0]^2) - (N-1)/c), x_1[1:], ..., x_N[1:]]
+    y = [sqrt(1/c + ‖y_s‖²), y_s],   y_s = [x_1[1:], ..., x_N[1:]]
 
-    where x_i[0] is the time component and x_i[1:] are the space components.
+    where x_i[1:] are the space components. On the sheet ``1/c + ‖y_s‖² = Σ x_i[0]² - (N-1)/c``,
+    the time coordinate of Qu & Zou (2022) and Bdeir et al. (2023).
 
     Args:
         points: N points in (d+1)-dimensional ambient space, shape (N, d+1).
@@ -1915,7 +1916,7 @@ def _hcat(
 
     Returns:
         Single point in (dN+1)-dimensional ambient space, shape (dN+1,).
-        - Time coordinate: sqrt(sum(x_i[0]^2) - (N-1)/c)
+        - Time coordinate: sqrt(1/c + ‖y_s‖²), from the concatenated space part
         - Space coordinates: concatenation of all input space components
 
     References:
@@ -1924,21 +1925,28 @@ def _hcat(
             arXiv preprint arXiv:2303.15919 (2023).
 
     Notes:
-        The operation preserves the manifold structure: the output satisfies the Lorentz
-        constraint for the (dN)-dimensional manifold.
+        The output satisfies the Lorentz constraint for the (dN)-dimensional manifold by
+        construction: its time coordinate is rebuilt from its own space part, as :func:`_proj`
+        builds it, and the input time coordinates are not read. The papers' spelling
+        ``sqrt(Σ x_i[0]² - (N-1)/c)`` cancels near the origin, where each ``x_i[0]²`` is ``1/c``
+        plus a spatial term below float32 resolution: 64 blocks of four spatial coordinates 1e-4
+        (``c = 1``) gave a time coordinate of exactly 1.0 for a true ``1 + 1.28e-6`` (11 eps).
+        Off the sheet the two spellings differ by the inputs' constraint residuals; the ambient
+        gradient then flows through the space parts only, which leaves the Riemannian gradient
+        unchanged.
+
+        The input time coordinates still reach the output through ``0·Σ x_i[0]``: zero for finite
+        inputs (the value is bit-identical to the space-only form), NaN when a block's time
+        coordinate is ``inf`` or NaN. A diverged block thus stays loud instead of being rebuilt
+        into a finite, plausible point (CLAUDE.md, loud divergence).
     """
-    N, _ambient_dim = points.shape
+    time_N = points[:, 0]  # (N,)
+    space_flat = points[:, 1:].reshape(-1)  # (N*d,)
+    inv_c = jnp.asarray(1.0, dtype=points.dtype) / jnp.asarray(c, dtype=points.dtype)
+    # sqrt(1/c + ‖space_flat‖²), plus 0·Σtᵢ, which only carries a non-finite input time through.
+    time_new = _time_slot(space_flat, inv_c) + 0.0 * jnp.sum(time_N)  # scalar
 
-    time_N = points[:, 0]
-    space_ND = points[:, 1:]
-
-    # New time: sqrt(sum(x_i[0]^2) - (N-1)/c)
-    time_sq_sum = jnp.sum(time_N**2) - (N - 1) / c
-    time_new = jnp.sqrt(floor_at(time_sq_sum, MIN_NORM))  # scalar
-
-    space_flat_ND = space_ND.reshape(-1)  # (N*d,)
-
-    result_A = jnp.concatenate([time_new[None], space_flat_ND])  # (1 + N*d,) = (dN+1,)
+    result_A = jnp.concatenate([time_new[None], space_flat])  # (1 + N*d,) = (dN+1,)
 
     return result_A
 
@@ -1965,6 +1973,11 @@ def _log_radius_concat(
 
         t' = sqrt( 1/c + s² · Σᵢ (tᵢ² - 1/c) ).
 
+    hyperbolix evaluates it from the scaled space part, ``t' = sqrt(1/c + ‖s·x_s‖²)``, which is the
+    same on the sheet and is what :func:`_proj` would rebuild. The reference spelling cancels near
+    the origin (``tᵢ² - 1/c``) as :func:`_hcat`'s does, but ``s² ≈ 1/N`` damps the lost digits: its
+    float32 time coordinate stayed within 2.2 eps of float64 where ``hcat``'s was off by up to 70 eps.
+
     When ``N = 1`` the scale is ``1`` and this reduces exactly to ``_hcat``.
 
     .. note::
@@ -1981,7 +1994,7 @@ def _log_radius_concat(
 
     Returns:
         Single point in (dN+1)-dimensional ambient space, shape (dN+1,).
-        - Time coordinate: sqrt(1/c + s² · Σ(tᵢ² - 1/c))
+        - Time coordinate: sqrt(1/c + ‖y_s‖²) of the scaled, concatenated space part ``y_s``
         - Space coordinates: each block's space part scaled by ``s``, then concatenated.
 
     References:
@@ -2000,16 +2013,18 @@ def _log_radius_concat(
     scale_dtype = jnp.float64 if points.dtype == jnp.float64 else jnp.float32
     half_d, half_n = jnp.asarray(d / 2.0, dtype=scale_dtype), jnp.asarray(n_total / 2.0, dtype=scale_dtype)
     scale_wide = jnp.exp(0.5 * (digamma(half_d) - digamma(half_n)))
-    scale, scale_sq = scale_wide.astype(points.dtype), (scale_wide**2).astype(points.dtype)
+    scale = scale_wide.astype(points.dtype)
 
     time_N = points[:, 0]  # (N,)
     space_ND = points[:, 1:]  # (N, d)
 
     space_scaled_flat = (scale * space_ND).reshape(-1)  # (N*d,)
 
-    # Recompute the time coordinate so the scaled point lies on the (dN)-dim hyperboloid.
-    time_sq = 1.0 / c + scale_sq * jnp.sum(time_N**2 - 1.0 / c)  # scalar
-    time_new = jnp.sqrt(floor_at(time_sq, MIN_NORM))  # scalar
+    # Time coordinate of the scaled point on the (dN)-dim hyperboloid, from its own space part:
+    # `1/c + s²·Σ(tᵢ² - 1/c)` cancels near the origin (see `_hcat`). The `0·Σtᵢ` term keeps an
+    # `inf`/NaN input time loud and is an exact zero otherwise, as in `_hcat`.
+    inv_c = jnp.asarray(1.0, dtype=points.dtype) / jnp.asarray(c, dtype=points.dtype)
+    time_new = _time_slot(space_scaled_flat, inv_c) + 0.0 * jnp.sum(time_N)  # scalar
 
     result_A = jnp.concatenate([time_new[None], space_scaled_flat])  # (1 + N*d,) = (dN+1,)
     return result_A
