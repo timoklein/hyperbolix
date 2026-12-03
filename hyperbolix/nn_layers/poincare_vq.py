@@ -320,12 +320,18 @@ class HypVQEmbeddingPoincare(nnx.Module):
 
 
 def _gumbel_key(rngs: nnx.Rngs) -> Array:
-    """Key for the Gumbel draw: the ``default`` stream (as v1.5.2's ``rngs()``), else ``gumbel``, else the first stream."""
+    """Key for the Gumbel draw: the ``default`` stream (as v1.5.2's ``rngs()``), else ``gumbel``, else the
+    first other stream that is not ``params``, else ``params``.
+
+    ``params`` comes last because drawing from it advances its counter, and a later initialization
+    from the same ``Rngs`` would then draw different weights. A ``params``-only ``Rngs`` is still
+    accepted and is advanced by each training call.
+    """
     if "default" in rngs:
         return rngs()
     if "gumbel" in rngs:
         return rngs["gumbel"]()  # item access: `rngs.gumbel` is the Rngs sampling method
-    names = list(rngs)
+    names = sorted(list(rngs), key=lambda name: name == "params")  # stable: `params` moves last
     if not names:
         raise ValueError("rngs has no RNG stream to draw the Gumbel noise from")
     return rngs[names[0]]()
@@ -419,7 +425,7 @@ class HypVQMLRPoincare(nnx.Module):
         ``rngs`` supplies the Gumbel noise and is required while training; it is
         unused (and may be ``None``) at eval (``deterministic=True``). The noise is drawn
         from its ``default`` stream; an ``Rngs`` without one uses its ``gumbel`` stream,
-        else its first stream.
+        else its first stream other than ``params``, else ``params`` (which then advances).
         """
         manifold = self.manifold
 
@@ -450,8 +456,9 @@ class HypVQMLRPoincare(nnx.Module):
 
         # Implicit codebook = bias · kernel; (K,1)·(K,C) → (K,C). The matmul keeps
         # the op differentiable w.r.t. the MLR parameters. Computed in the manifold's dtype, as
-        # the scores are (float64 parameters must not promote a float32 layer).
-        codes_KC = manifold._cast(self.mlr.bias[...] * self.mlr.kernel[...])  # (K, C)
+        # the scores are (float64 parameters must not promote a float32 layer): each factor is
+        # cast before the product, as the scores cast kernel and bias.
+        codes_KC = manifold._cast(self.mlr.bias[...]) * manifold._cast(self.mlr.kernel[...])  # (K, C)
         # Layer weight GEMM: no `precision` kwarg, so it follows JAX's own
         # `jax_default_matmul_precision` (TF32 on Ampere/Hopper). See hyperbolix.utils.precision.
         z_q_NC = jnp.matmul(st_weights_NK, codes_KC)  # (N, C) — gradient flows to the MLR

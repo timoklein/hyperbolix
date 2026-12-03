@@ -236,6 +236,59 @@ def test_ema_update_memory_is_linear_in_points():
     assert analysis.temp_size_in_bytes < 32 * 2**20, analysis.temp_size_in_bytes
 
 
+def test_weighted_midpoint_memory_is_bounded_for_many_rows():
+    """``poincare_weighted_midpoint`` with many weight rows (the docstring's (num_codes, M) one-hot
+    use): the Klein deviations are taken in row blocks, so the compiled temporary memory stays far
+    below the (N, M, C) tensor, which is 1 GiB at N = 512, M = 8192, C = 64 in float32 (v1.5.2's
+    GEMM form needed 2 MiB). Forward and gradient."""
+    manifold = Poincare(dtype=jnp.float32)
+    N, M, C = 512, 8192, 64
+    points_MC = jax.ShapeDtypeStruct((M, C), jnp.float32)
+    weights_NM = jax.ShapeDtypeStruct((N, M), jnp.float32)
+
+    def fwd(p, w):
+        return poincare_weighted_midpoint(p, w, manifold, 1.0)
+
+    def grad(p, w):
+        return jax.grad(lambda p, w: jnp.sum(fwd(p, w)), argnums=(0, 1))(p, w)
+
+    for fn in (fwd, grad):
+        analysis = jax.jit(fn).lower(points_MC, weights_NM).compile().memory_analysis()
+        if analysis is None:
+            pytest.skip("backend reports no memory analysis")
+        assert analysis.temp_size_in_bytes < 256 * 2**20, (fn.__name__, analysis.temp_size_in_bytes)
+
+
+@pytest.mark.parametrize("dtype", DTYPES, ids=["f32", "f64"])
+def test_weighted_midpoint_row_blocks_match_the_dense_form(dtype, monkeypatch):
+    """Row blocks (forced by a tiny element budget, block size 3 with a remainder row) give the
+    dense form's midpoints and gradients to rounding."""
+    from hyperbolix.nn_layers import poincare_batchnorm
+
+    c = 1.0
+    manifold = Poincare(dtype=dtype)
+    rng = np.random.default_rng(5)
+    points_MC = jnp.stack([_ball_point_at(a, rng.standard_normal(4), c, dtype) for a in (0.5, 2.0, 5.0, 8.0, 9.0, 3.0)])
+    weights_NM = jnp.asarray(rng.uniform(0.0, 1.0, (7, 6)), dtype).at[2].set(0.0)
+
+    def run(p, w):
+        return poincare_weighted_midpoint(p, w, manifold, c)
+
+    def loss(p, w):
+        return jnp.sum(jnp.sin(run(p, w)))
+
+    dense_NC = run(points_MC, weights_NM)
+    dense_grads = jax.grad(loss, argnums=(0, 1))(points_MC, weights_NM)
+    monkeypatch.setattr(poincare_batchnorm, "_MIDPOINT_DEVIATION_BUDGET", 3 * 6 * 4)
+    block_NC = run(points_MC, weights_NM)
+    block_grads = jax.grad(loss, argnums=(0, 1))(points_MC, weights_NM)
+    tol = 2e-6 if dtype == jnp.float32 else 1e-13
+    assert jnp.allclose(block_NC, dense_NC, rtol=tol, atol=tol), jnp.max(jnp.abs(block_NC - dense_NC))
+    for gb, gd in zip(block_grads, dense_grads, strict=True):
+        scale = float(jnp.max(jnp.abs(gd)))
+        assert jnp.allclose(gb, gd, rtol=0.0, atol=tol * max(1.0, scale)), jnp.max(jnp.abs(gb - gd))
+
+
 def _assert_matches_central_differences(f, x, h=1e-6, atol=1e-7):
     """jacrev of a float64 function against central differences in every input coordinate."""
     jac = np.asarray(jax.jacrev(f)(x))
@@ -827,3 +880,33 @@ def test_mlr_codebook_matmul_computes_in_the_manifold_dtype():
         layer.train()
         outs.append(layer(x, 1.0, rngs=nnx.Rngs(4)).quantized)
     assert jnp.array_equal(outs[0], outs[1])
+
+
+def test_mlr_codebook_is_the_manifold_dtype_product_of_the_parameters():
+    """float32 parameters on a float64 manifold: the implicit codes are the float64 product
+    bias·kernel (exact for float32 factors), as the comment promises, not its float32 rounding
+    (the product was formed in the parameter dtype and cast afterwards)."""
+    manifold = Poincare(dtype=jnp.float64)
+    layer = HypVQMLRPoincare(manifold, 8, 4, rngs=nnx.Rngs(0), out_dtype=jnp.float64, param_dtype=jnp.float32)
+    layer.mlr.bias[...] = layer.mlr.bias[...] + 0.3
+    layer.eval()
+    out = layer(_inputs(15, 16, 4, jnp.float64), 1.0)
+    codes_KC = np.asarray(layer.mlr.bias[...], np.float64) * np.asarray(layer.mlr.kernel[...], np.float64)
+    assert codes_KC.dtype == np.float64
+    assert np.array_equal(np.asarray(out.quantized), codes_KC[np.asarray(out.indices)])
+
+
+def test_mlr_gumbel_draw_leaves_the_params_stream_alone():
+    """An Rngs without ``default``/``gumbel`` streams: the Gumbel draw takes a stream other than
+    ``params`` when there is one, so a later init from the same Rngs draws the weights it would
+    have drawn without the VQ call. A ``params``-only Rngs still works (and advances ``params``)."""
+    _manifold, layer = _mlr(jnp.float32, 4)
+    layer.train()
+    x = _inputs(14, 8, 4, jnp.float32)
+    rngs = nnx.Rngs(params=1, zeta=2)  # iteration order: params, zeta
+    layer(x, 1.0, rngs=rngs)
+    assert int(rngs["params"].count[...]) == 0
+    assert int(rngs["zeta"].count[...]) == 1
+    params_only = nnx.Rngs(params=3)
+    assert jnp.isfinite(layer(x, 1.0, rngs=params_only).quantized).all()
+    assert int(params_only["params"].count[...]) == 1

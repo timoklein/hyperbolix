@@ -36,6 +36,10 @@ from hyperbolix.utils.precision import MATMUL_PRECISION
 
 from ._helpers import validate_poincare_manifold
 
+# Largest (rows, M, C) Klein-deviation block `poincare_weighted_midpoint` forms at once, in elements
+# (64 MiB in float32). Below it the deviations are one dense tensor; above it they go in row blocks.
+_MIDPOINT_DEVIATION_BUDGET = 1 << 24
+
 
 def poincare_midpoint(
     x_NC: Float[Array, "N C"],
@@ -110,7 +114,9 @@ def poincare_weighted_midpoint(
     :func:`~hyperbolix.nn_layers.lorentz_midpoint`) has only non-negative terms for
     non-negative weights, so nothing cancels; ``D_n + S_n`` adds two positive numbers.
     Its cost is one ``(N, M, C)`` elementwise reduction on top of the two contractions,
-    as in ``lorentz_midpoint``'s default form.
+    as in ``lorentz_midpoint``'s default form. Past ``2^24`` elements (64 MiB in float32) it
+    is taken in blocks of rows, so many weight rows (the one-hot use below) keep the
+    temporary memory near ``O(N·C + M·C)``.
 
     This is the codebook-centroid operator of the hyperbolic-EMA VQ update
     (GGBall, Bu et al. 2026): pass the assigned encoder points as ``points`` and
@@ -156,8 +162,20 @@ def poincare_weighted_midpoint(
     klein_mean_NC = numerator_NC / denom_safe_N[:, None]  # (N, C), Einstein midpoint k̄_n in Klein
 
     # Σ_m w_nm (1/gamma_m + c·gamma_m·‖k_m - k̄_n‖²), the differences taken directly (no expanded squares).
-    sq_dev_NM = jnp.sum((klein_MC[None, :, :] - klein_mean_NC[:, None, :]) ** 2, axis=-1)  # (N, M)
-    var_N = jnp.sum(weights_NM * (inv_gamma_M[None, :] + c_arr * gamma_M[None, :] * sq_dev_NM), axis=-1)  # (N,)
+    num_rows, num_points, dim = weights_NM.shape[0], points_MC.shape[0], points_MC.shape[1]
+    rows_per_block = max(1, _MIDPOINT_DEVIATION_BUDGET // max(1, num_points * dim))
+    if num_rows <= rows_per_block:
+        sq_dev_NM = jnp.sum((klein_MC[None, :, :] - klein_mean_NC[:, None, :]) ** 2, axis=-1)  # (N, M)
+        var_N = jnp.sum(weights_NM * (inv_gamma_M[None, :] + c_arr * gamma_M[None, :] * sq_dev_NM), axis=-1)  # (N,)
+    else:
+        # Many rows (e.g. (num_codes, M) one-hot weights): the (N, M, C) deviations would not fit, so take
+        # them in blocks of rows. `checkpoint` keeps the backward from storing every block's deviations.
+        def row_variance(mean_and_weights: tuple[Array, Array]) -> Array:
+            mean_C, w_M = mean_and_weights
+            sq_dev_M = jnp.sum((klein_MC - mean_C[None, :]) ** 2, axis=-1)  # (M,)
+            return jnp.sum(w_M * (inv_gamma_M + c_arr * gamma_M * sq_dev_M))  # scalar
+
+        var_N = jax.lax.map(jax.checkpoint(row_variance), (klein_mean_NC, weights_NM), batch_size=rows_per_block)  # (N,)
     return _midpoint_from_moments(numerator_NC, denom_safe_N, var_N, manifold, c_arr)
 
 
