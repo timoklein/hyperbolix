@@ -208,6 +208,47 @@ def test_bn_running_stats_update(cfg, dtype):
     assert jnp.array_equal(bn.running_var[...], frozen_var)
 
 
+def test_bn_bfloat16_running_stats_keep_moving(cfg):
+    """``param_dtype=bfloat16``: the running statistics are stored in float32, so a momentum-0.999
+    EMA keeps moving (bfloat16 storage froze it once the update fell under bfloat16's resolution);
+    float32 parameters keep float32 statistics."""
+    manifold = cfg["make"](jnp.float32)
+    bn = cfg["bn"](manifold, num_features=6, momentum=0.999, param_dtype=jnp.bfloat16)
+    assert bn.running_mean[...].dtype == jnp.float32 and bn.running_var[...].dtype == jnp.float32
+    assert bn.gamma[...].dtype == jnp.bfloat16
+    x = cfg["points"](jax.random.PRNGKey(2), (16, 6), 1.0, jnp.float32) * 5.0
+    x = jax.vmap(manifold.proj, in_axes=(0, None))(x, 1.0)
+    for _ in range(3):
+        bn(x, c=1.0, use_running_average=False)
+    assert float(jnp.max(jnp.abs(bn.running_mean[...]))) > 0.0
+    assert float(bn.running_var[...]) != 1.0
+    f32 = cfg["bn"](manifold, num_features=6)
+    assert f32.running_mean[...].dtype == jnp.float32
+
+
+def test_bn_computes_in_the_manifold_dtype(cfg):
+    """float64 inputs and float64 parameters on a float32 manifold: train and eval mode return
+    float32, equal to float32 inputs and parameters holding the same values. The batch mean and the
+    eval-mode scale used to run in the input/parameter dtype."""
+    manifold = cfg["make"](jnp.float32)
+    x32 = cfg["points"](jax.random.PRNGKey(3), (16, 6), 1.0, jnp.float32)
+    bn64 = cfg["bn"](manifold, num_features=6, param_dtype=jnp.float64)
+    bn32 = cfg["bn"](manifold, num_features=6, param_dtype=jnp.float32)
+    for bn in (bn64, bn32):
+        bn.gamma[...] = jnp.asarray(0.8, bn.gamma[...].dtype)
+    out64 = bn64(x32.astype(jnp.float64), c=1.0, use_running_average=False)
+    out32 = bn32(x32, c=1.0, use_running_average=False)
+    assert out64.dtype == jnp.float32
+    assert jnp.array_equal(out64, out32)
+    for bn in (bn64, bn32):
+        bn.running_var[...] = jnp.asarray(0.37, bn.running_var[...].dtype)
+        bn.running_mean[...] = jnp.asarray([-0.2, -0.1, 0.0, 0.1, 0.2, 0.3], jnp.float32).astype(bn.running_mean[...].dtype)
+    eval64 = bn64(x32.astype(jnp.float64), c=1.0, use_running_average=True)
+    eval32 = bn32(x32, c=1.0, use_running_average=True)
+    assert eval64.dtype == jnp.float32
+    assert jnp.array_equal(eval64, eval32)
+
+
 @pytest.mark.parametrize("dtype", DTYPES)
 def test_bn_train_vs_eval(cfg, dtype):
     """Train and eval outputs differ after running stats diverge from the batch."""
