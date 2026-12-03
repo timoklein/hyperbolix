@@ -85,8 +85,8 @@ def _fhcnn_forward(
         # One reduction: `safe_sqrt(sum(x_rem**2))` inside the `floor_at`. `safe_sqrt`, not a plain
         # `sqrt`: the spatial part is exactly zero at the origin, where `sqrt'(0) = inf` would meet
         # a zero cotangent as NaN. The floor is deliberate and stays *around* the sqrt
-        # (`x_rem_norm_B1` is a divisor two lines down); the origin mask below still fires (the
-        # floored norm is 1e-15 <= eps for any eps >= 1e-15). `sum(x_rem**2)` overflows float32 past spatial coordinate
+        # (`x_rem_norm_B1` is a divisor two lines down); the origin mask below still fires (its
+        # threshold is at least the 1e-15 floor). `sum(x_rem**2)` overflows float32 past spatial coordinate
         # 1.8e19 -- geodesic radius ~45 at c = 1, ~139 at c = 0.1. Not loud here: the inf norm only
         # divides, so `res_rem` becomes 0 while the time slot `hypot(scale, 1/√c)` stays finite -- a
         # finite point off the hyperboloid; its spatial part has zero gradient (the time slot's
@@ -116,7 +116,9 @@ def _fhcnn_forward(
         origin_time_B1 = jnp.sqrt(inv_c) * jnp.ones_like(res0_B1)
         origin_BA = jnp.concatenate([origin_time_B1, jnp.zeros_like(res_rem_BD)], axis=-1)
 
-        mask_B1 = x_rem_norm_B1 <= eps
+        # The threshold is at least the norm floor: the floored norm of an exactly zero spatial part
+        # is MIN_NORM, which a smaller eps (eps = 0) would not catch.
+        mask_B1 = x_rem_norm_B1 <= max(eps, MIN_NORM)
         res_BA = jnp.where(mask_B1, origin_BA, res_BA)
     else:
         # Reconstruct time from space in ONE reduction: x0 = sqrt(sum(x_rem**2) + 1/c). Same
@@ -491,8 +493,8 @@ class HypLinearHyperboloidFHCNN(nnx.Module):
         Whether the scale parameter should be learnable (default: False)
     eps : float
         Origin threshold of the ``normalize=True`` branch: a row whose linear output has a spatial
-        part of norm at most ``eps`` maps to the hyperboloid origin (default: 1e-5). Unused when
-        ``normalize=False``.
+        part of norm at most ``max(eps, 1e-15)`` (the norm floor) maps to the hyperboloid origin
+        (default: 1e-5). Unused when ``normalize=False``.
     activation : callable or None
         Activation function to apply before the linear transformation (default: None).
         Note: This is a static configuration - changing it after initialization requires recompilation.

@@ -436,6 +436,25 @@ def test_fhcnn_normalize_origin_threshold_is_eps(dtype):
     np.testing.assert_allclose(np.asarray(y, dtype=np.float64), origin, rtol=1e-6, atol=0)
 
 
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+@pytest.mark.parametrize("eps", [0.0, 1e-20])
+def test_fhcnn_normalize_zero_output_maps_to_the_origin_for_eps_below_the_norm_floor(dtype, eps):
+    """An exactly zero linear output still maps to the origin when eps is below the 1e-15 norm floor.
+
+    The floored norm is 1e-15, so a mask ``norm <= eps`` missed it for eps = 0 and returned
+    ``(hypot(scale, 1/sqrt(c)), 0, ...)``, a point off the hyperboloid (relative residual 0.96).
+    """
+    c = 1.0
+    layer = _fhcnn_normalize_layer(dtype, c, eps=eps)
+    layer.kernel[...] = jnp.zeros((7, 6), dtype=dtype)
+    layer.bias[...] = jnp.zeros((1, 7), dtype=dtype)
+    x = _hyperboloid_points(jax.random.PRNGKey(0), 3, 6, c, dtype)
+    y = layer(x, c=c)
+    origin = np.zeros((3, 7))
+    origin[:, 0] = 1.0 / np.sqrt(c)
+    np.testing.assert_array_equal(np.asarray(y, dtype=np.float64), origin)
+
+
 @pytest.mark.parametrize("normalize", [False, True])
 def test_fhcnn_inverse_curvature_in_float64(normalize):
     """A float32 curvature (a LearnableCurvature's output) does not cost a float64 forward its digits.
