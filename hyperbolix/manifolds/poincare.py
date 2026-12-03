@@ -476,9 +476,9 @@ def _expmap_0(v: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]
     # while a trailing _proj(res, c) would re-reduce ‖res‖ over the op's own output, i.e. one extra
     # XLA reduction kernel over (B, dim)-sized data under jit(vmap). The cap only binds far above
     # the series seam (tanh(1/4) = 0.245). `tanh` is the clamped wrapper (input clip at
-    # ±0.5·log(2/eps), output clip at 1 - 10·eps). At c ≈ 1 that output bound sits *above*
-    # √c·max_norm = 1 - √c·eps**0.75, so the cap is what binds; where it does not (very small c)
-    # the wrapper only shrinks tanh further, which can never break the ‖res‖ ≤ max_norm bound.
+    # ±0.5·log(2/eps), output clip at 1 - 10·eps). At every c that output bound sits *above*
+    # √c·max_norm = 1 - eps**0.75 (the margin is relative: 54 eps in float32, 8192 eps in float64),
+    # so the cap is what binds.
     # _max_norm takes `z` only for its dtype — the dtype the removed _proj would have seen on `res`.
     # Above the seam it is the floored spelling's closed form, equal to it to rounding.
     res = _tanhc(z_sq, z, cap=sqrt_c * _max_norm(z, c_far)) * v

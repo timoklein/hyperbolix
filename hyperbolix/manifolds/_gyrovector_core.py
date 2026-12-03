@@ -126,8 +126,9 @@ def _boundary_divisor_floor(x: Float[Array, "dim"], c: ScalarCurvature) -> Float
     reaches it: with this floor the float64 ``dist`` gradient at capped points is bit-identical to
     the unfloored one. Only a point that was never projected still meets the floor: one outside the
     ball, for which it keeps the divisor positive, or one past the cap, such as a point that 1.5.2
-    capped at ``c < 1`` (gap ``2√c·eps**0.75``). The floor drops the radial term of such a point's
-    gradients until ``proj`` maps it back. With the absolute margin the distance shrank
+    capped at ``c < 1`` (gap ``2√c·eps**0.75``, below this floor for ``c < 1/4``). There the floor
+    drops the radial term of the point's gradients until ``proj`` maps it back. With the absolute
+    margin the distance shrank
     with ``√c`` and the float32 one exceeded the measured band only for c ≳ 0.013.
     """
     return 0.5 * _boundary_floor(x, c)

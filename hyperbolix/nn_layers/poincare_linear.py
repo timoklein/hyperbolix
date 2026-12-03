@@ -5,9 +5,6 @@ Dimension key:
   O: output dimension
 """
 
-from collections.abc import Callable
-from typing import Any
-
 import jax
 import jax.numpy as jnp
 from flax import nnx
@@ -19,6 +16,7 @@ from hyperbolix.manifolds.hyperboloid import _asinhc
 from hyperbolix.manifolds.poincare import Poincare
 
 from ..optim import ManifoldParam
+from ..utils.curvature import LearnableCurvature
 from ..utils.math_utils import _pow2_divisor, floor_at, safe_hypot_norm, safe_sqrt
 from ._helpers import init_dtype, validate_poincare_manifold
 
@@ -51,13 +49,15 @@ class HypLinearPoincare(nnx.Module):
     input_space : str
         Type of the input tensor, either 'tangent' or 'manifold' (default: 'manifold').
         Note: This is a static configuration - changing it after initialization requires recompilation.
-    curvature : float or callable
+    curvature : float or LearnableCurvature
         Curvature tag for the manifold-valued ``bias`` parameter (default: 1.0).
         The Riemannian optimizer uses this value for the bias update
         (egrad2rgrad, expmap, parallel transport), so it MUST match the ``c``
         passed at ``__call__`` time — a mismatch silently applies the wrong
-        Riemannian correction. For learnable curvature, pass a callable
-        returning the current value (e.g. ``lambda: model.curvature()``).
+        Riemannian correction. For learnable curvature, pass the
+        ``LearnableCurvature`` module itself (``curvature=self.curvature``); the
+        same Riemannian optimizer must update its raw parameter. Any other
+        callable raises ``TypeError``.
     param_dtype : DTypeLike
         Storage dtype of the trainable parameters (default: jnp.float32).
         Compute precision of manifold operations is set by ``manifold.dtype``.
@@ -82,7 +82,7 @@ class HypLinearPoincare(nnx.Module):
         *,
         rngs: nnx.Rngs,
         input_space: str = "manifold",
-        curvature: float | Callable[[], Any] = 1.0,
+        curvature: float | jax.Array | LearnableCurvature = 1.0,
         param_dtype: DTypeLike = jnp.float32,
     ):
         if input_space not in ["tangent", "manifold"]:

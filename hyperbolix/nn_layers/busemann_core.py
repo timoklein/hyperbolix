@@ -158,10 +158,10 @@ def _busemann_score(
 
 
 def busemann_fc_poincare_output(
-    u_BO: Float[Array, "batch out_spatial"],
+    u_BO: Float[Array, "*batch out_spatial"],
     c: float,
     v_max: float,
-) -> Float[Array, "batch out_spatial"]:
+) -> Float[Array, "*batch out_spatial"]:
     """Poincaré BFC output map (Chen et al. 2026, Thm. 4.1).
 
     Maps the (activated) Busemann logits to a Poincaré ball point::
@@ -184,8 +184,9 @@ def busemann_fc_poincare_output(
 
     Parameters
     ----------
-    u_BO : Array, shape (B, O)
-        Activated Busemann logits. ``O = out_spatial = out_dim`` (Poincaré has no time coord).
+    u_BO : Array, shape (..., O)
+        Activated Busemann logits, with any leading shape (``(B, O)`` in the layers).
+        ``O = out_spatial = out_dim`` (Poincaré has no time coord).
     c : float
         Curvature (positive).
     v_max : float
@@ -193,8 +194,9 @@ def busemann_fc_poincare_output(
 
     Returns
     -------
-    Array, shape (B, O)
-        Points in the Poincaré ball with curvature ``c``, before the caller's ``proj``.
+    Array, shape (..., O)
+        Points in the Poincaré ball with curvature ``c``, before the caller's ``proj``; one per
+        row of ``u_BO``, with its leading shape.
     """
     sqrt_c = jnp.sqrt(jnp.asarray(c, dtype=u_BO.dtype))
     arg_BO = sqrt_c * u_BO  # (B, O)
