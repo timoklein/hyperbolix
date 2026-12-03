@@ -1,0 +1,309 @@
+"""First and second derivatives of the origin maps, against finite-difference oracles.
+
+``expmap_0``, ``logmap_0`` and ``scalar_mul`` of Poincare, Klein, ProperVelocity, Hyperboloid and
+Stereographic, differentiated in the point, the scalar ``r`` and the curvature ``c`` (first
+derivatives, the mixed ``∂²/∂c∂p``, ``∂²/∂p²``, ``∂²/∂c²``) at the exact origin, at ``r = 0``, at
+small radii and through ``hyp_relu``-zeroed rows. The oracle is central finite differences
+(Richardson-extrapolated) of an independent float64 NumPy closed form, never the library itself.
+
+Before the smooth ratios of ``math_utils`` (``_tanhc``, ``_arsinhc``, ...), the origin maps divided by
+``√c·max(‖v‖, MIN_NORM)``: in float32 the mixed and second ``c``-derivatives at the origin were NaN
+(``(1/MIN_NORM)³`` overflows) and the point Hessian at ``‖v‖ = 1e-8`` was off by O(1).
+
+Dimension key: D spatial dimension, A ambient dimension (D + 1), B rows of a batch
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+import hyperbolix as hj
+from hyperbolix.nn_layers import hyp_relu
+
+_DIR_D = np.array([0.48, -0.6, 0.64])  # unit direction of the small-radius points
+_W_D = np.array([0.3, -0.7, 0.5])  # weights of the scalar loss <w, f(p)>
+_DTYPES = [jnp.float32, jnp.float64]
+_DTYPE_IDS = ["f32", "f64"]
+_MODELS = ["poincare", "klein", "pv", "hyperboloid", "stereographic"]
+
+
+# --------------------------------------------------------------------------------------------------
+# Independent float64 references: f(z)/z as a function of z² (signed: z² < 0 is the spherical form)
+# --------------------------------------------------------------------------------------------------
+
+
+def _poly(z2: float, coeffs: list[float]) -> float:
+    out = 0.0
+    for a in reversed(coeffs):
+        out = out * z2 + a
+    return out
+
+
+def _ref_tanhc(z2: float) -> float:
+    if abs(z2) < 1e-4:
+        return _poly(z2, [1.0, -1 / 3, 2 / 15, -17 / 315, 62 / 2835])
+    z = np.sqrt(abs(z2))
+    return float(np.tanh(z) / z if z2 > 0 else np.tan(z) / z)
+
+
+def _ref_artanhc(z2: float) -> float:
+    if abs(z2) < 1e-4:
+        return _poly(z2, [1.0, 1 / 3, 1 / 5, 1 / 7, 1 / 9])
+    z = np.sqrt(abs(z2))
+    return float(np.arctanh(z) / z if z2 > 0 else np.arctan(z) / z)
+
+
+def _ref_sinhc(z2: float) -> float:
+    if abs(z2) < 1e-4:
+        return _poly(z2, [1.0, 1 / 6, 1 / 120, 1 / 5040, 1 / 362880])
+    z = np.sqrt(z2)
+    return float(np.sinh(z) / z)
+
+
+def _ref_arsinhc(z2: float) -> float:
+    if abs(z2) < 1e-4:
+        return _poly(z2, [1.0, -1 / 6, 3 / 40, -5 / 112, 35 / 1152])
+    z = np.sqrt(z2)
+    return float(np.arcsinh(z) / z)
+
+
+def _reference(model: str, op: str, p_D: np.ndarray, c: float, r: float) -> np.ndarray:
+    """Spatial output of the op at spatial input ``p_D`` (the hyperboloid's lifted point's spatial part)."""
+    z2 = c * float(p_D @ p_D)
+    forward, inverse = (_ref_sinhc, _ref_arsinhc) if model in ("pv", "hyperboloid") else (_ref_tanhc, _ref_artanhc)
+    if op == "expmap_0":
+        return forward(z2) * p_D
+    if op == "logmap_0":
+        return inverse(z2) * p_D
+    g = inverse(z2)
+    return r * g * forward(r * r * z2 * g * g) * p_D
+
+
+# --------------------------------------------------------------------------------------------------
+# Finite differences (central, Richardson-extrapolated from h and h/2)
+# --------------------------------------------------------------------------------------------------
+
+
+def _richardson(fn: Callable[[float], np.ndarray], t: float, h: float) -> np.ndarray:
+    def central(step: float) -> np.ndarray:
+        return (np.asarray(fn(t + step)) - np.asarray(fn(t - step))) / (2.0 * step)
+
+    return (4.0 * central(h / 2.0) - central(h)) / 3.0
+
+
+def _fd_gradient(fn: Callable[[np.ndarray], np.ndarray], p_D: np.ndarray, h: float) -> np.ndarray:
+    columns = []
+    for i in range(p_D.size):
+        e_D = np.zeros_like(p_D)
+        e_D[i] = 1.0
+        columns.append(_richardson(lambda t, e_D=e_D: fn(p_D + t * e_D), 0.0, h))
+    return np.stack(columns, axis=-1)
+
+
+def _fd_suite(model: str, op: str, p_D: np.ndarray, c: float, r: float) -> dict[str, np.ndarray]:
+    hp, hr, hc = 1e-3, 1e-3, 1e-3 * max(abs(c), 0.1)
+
+    def f(p_D, c, r):
+        return _reference(model, op, p_D, c, r)
+
+    def loss(p_D, c, r):
+        return float(_W_D @ f(p_D, c, r))
+
+    def grad_p(p_D, c, r):
+        return _fd_gradient(lambda q_D: np.asarray(loss(q_D, c, r)), p_D, hp)
+
+    return {
+        "value": f(p_D, c, r),
+        "d_p": _fd_gradient(lambda q_D: f(q_D, c, r), p_D, hp),
+        "d_c": _richardson(lambda t: f(p_D, t, r), c, hc),
+        "d_r": _richardson(lambda t: f(p_D, c, t), r, hr),
+        "d2_cp": _richardson(lambda t: grad_p(p_D, t, r), c, hc),
+        "d2_pp": _fd_gradient(lambda q_D: grad_p(q_D, c, r), p_D, hp),
+        "d2_cc": _richardson(lambda t: _richardson(lambda s: loss(p_D, s, r), t, hc), c, hc),
+        "d2_rp": _richardson(lambda t: grad_p(p_D, c, t), r, hr),
+        "d2_rc": _richardson(lambda t: _richardson(lambda s: loss(p_D, s, t), c, hc), r, hr),
+    }
+
+
+# --------------------------------------------------------------------------------------------------
+# Library side
+# --------------------------------------------------------------------------------------------------
+
+
+def _library_op(model: str, op: str, dtype) -> Callable:
+    """``f(p_D, c, r) -> spatial output``; the hyperboloid input is lifted onto the sheet of ``c``."""
+    if model == "hyperboloid":
+        manifold = hj.manifolds.Hyperboloid(dtype=dtype)
+
+        def lift(p_D, c):
+            return jnp.concatenate([jnp.sqrt(1.0 / c + jnp.sum(p_D * p_D))[None], p_D])
+
+        if op == "expmap_0":
+            return lambda p_D, c, r: manifold.expmap_0(jnp.concatenate([jnp.zeros((1,), p_D.dtype), p_D]), c)[1:]
+        if op == "logmap_0":
+            return lambda p_D, c, r: manifold.logmap_0(lift(p_D, c), c)[1:]
+        return lambda p_D, c, r: manifold.scalar_mul(r, lift(p_D, c), c)[1:]
+
+    manifold = {
+        "poincare": hj.manifolds.Poincare,
+        "klein": hj.manifolds.Klein,
+        "pv": hj.manifolds.ProperVelocity,
+        "stereographic": hj.manifolds.Stereographic,
+    }[model](dtype=dtype)
+    if op == "expmap_0":
+        return lambda p_D, c, r: manifold.expmap_0(p_D, c)
+    if op == "logmap_0":
+        return lambda p_D, c, r: manifold.logmap_0(p_D, c)
+    return lambda p_D, c, r: manifold.scalar_mul(r, p_D, c)
+
+
+def _ad_suite(fn: Callable) -> Callable:
+    """Jitted ``(p_D, c, r) -> dict`` of the derivatives `_fd_suite` takes, in forward and reverse mode."""
+
+    def suite(p_D, c, r):
+        w_D = jnp.asarray(_W_D, dtype=p_D.dtype)
+
+        def loss(p_D, c, r):
+            return jnp.dot(w_D, fn(p_D, c, r))
+
+        return {
+            "value": fn(p_D, c, r),
+            "d_p": jax.jacfwd(fn, argnums=0)(p_D, c, r),
+            "d_p_rev": jax.jacrev(fn, argnums=0)(p_D, c, r),
+            "d_c": jax.jacfwd(fn, argnums=1)(p_D, c, r),
+            "d_r": jax.jacfwd(fn, argnums=2)(p_D, c, r),
+            "d2_cp": jax.jacfwd(jax.grad(loss, argnums=0), argnums=1)(p_D, c, r),
+            "d2_cp_rev": jax.jacrev(jax.grad(loss, argnums=0), argnums=1)(p_D, c, r),
+            "d2_pp": jax.hessian(loss, argnums=0)(p_D, c, r),
+            "d2_cc": jax.hessian(loss, argnums=1)(p_D, c, r),
+            "d2_rp": jax.jacfwd(jax.grad(loss, argnums=0), argnums=2)(p_D, c, r),
+            "d2_rc": jax.jacfwd(jax.grad(loss, argnums=1), argnums=2)(p_D, c, r),
+        }
+
+    return jax.jit(suite)
+
+
+def _check(model: str, op: str, dtype, p_D: np.ndarray, c: float, r: float, label: str) -> None:
+    suite = _ad_suite(_library_op(model, op, dtype))
+    actual = suite(jnp.asarray(p_D, dtype=dtype), jnp.asarray(c, dtype=dtype), jnp.asarray(r, dtype=dtype))
+    expected = _fd_suite(model, op, np.asarray(p_D, dtype=np.float64), c, r)
+    expected["d_p_rev"] = expected["d_p"]
+    expected["d2_cp_rev"] = expected["d2_cp"]
+    rtol = 3e-4 if dtype == jnp.float32 else 1e-7
+    keys = list(expected) if op == "scalar_mul" else [k for k in expected if k not in ("d_r", "d2_rp", "d2_rc")]
+    failures = []
+    for key in keys:
+        got = np.asarray(actual[key], dtype=np.float64)
+        want = np.asarray(expected[key], dtype=np.float64)
+        scale = max(1.0, float(np.max(np.abs(want))))
+        if not np.all(np.isfinite(got)):
+            failures.append(f"{key}: non-finite {got}")
+        elif np.max(np.abs(got - want)) > rtol * scale:
+            failures.append(f"{key}: max error {np.max(np.abs(got - want)):.2e} (scale {scale:.2e})")
+    assert not failures, f"{model}.{op} {label}, c={c}, r={r}: " + "; ".join(failures)
+
+
+def _curvatures(model: str) -> list[float]:
+    return [1.0, 0.1, 0.0, -0.1, -1.0] if model == "stereographic" else [1.0, 0.1]
+
+
+_ORIGIN_CASES = [(m, c) for m in _MODELS for c in _curvatures(m)]
+
+
+@pytest.mark.parametrize("dtype", _DTYPES, ids=_DTYPE_IDS)
+@pytest.mark.parametrize("op", ["expmap_0", "logmap_0"])
+@pytest.mark.parametrize(("model", "c"), _ORIGIN_CASES)
+def test_origin_map_derivatives_at_the_origin_match_finite_differences(model, c, op, dtype) -> None:
+    """Value, ∂/∂p, ∂/∂c, ∂²/∂c∂p (both modes), ∂²/∂p² and ∂²/∂c² at p = 0 match the FD oracle.
+
+    Before the fix, float32 gave NaN for the reverse-over-reverse ∂²/∂c∂p and for ∂²/∂c² at the origin
+    in every model (Stereographic too at c ≠ 0).
+    """
+    _check(model, op, dtype, np.zeros(3), c, 1.0, "at p = 0")
+
+
+@pytest.mark.parametrize("dtype", _DTYPES, ids=_DTYPE_IDS)
+@pytest.mark.parametrize(("model", "c"), _ORIGIN_CASES)
+def test_scalar_mul_derivatives_at_the_origin_and_at_zero_scalar_match_finite_differences(model, c, dtype) -> None:
+    """``r ⊗ x`` at ``x = 0`` (r = 0.7, -2.5) and at ``r = 0`` (x ≠ 0): all derivatives in x, r and c.
+
+    Before the fix, float32 gave NaN mixed and second c-derivatives at x = 0.
+    """
+    for r in (0.7, -2.5):
+        _check(model, "scalar_mul", dtype, np.zeros(3), c, r, "at x = 0")
+    radius = 0.3 if c >= 0 else 0.5
+    _check(model, "scalar_mul", dtype, radius * _DIR_D, c, 0.0, "at r = 0")
+
+
+_SMALL_RADIUS_CASES = [(m, c) for m in _MODELS for c in ([1.0, 0.0, -1.0] if m == "stereographic" else [1.0])]
+
+
+@pytest.mark.parametrize("dtype", _DTYPES, ids=_DTYPE_IDS)
+@pytest.mark.parametrize("op", ["expmap_0", "logmap_0", "scalar_mul"])
+@pytest.mark.parametrize(("model", "c"), _SMALL_RADIUS_CASES)
+def test_origin_map_derivatives_at_small_radii_match_finite_differences(model, c, op, dtype) -> None:
+    """Every derivative at ‖p‖ = 1e-20, 1e-8, 1e-3 and 0.3 (past the series seam at c = 1).
+
+    Before the fix, the float32 point Hessian at ‖p‖ = 1e-8 was off by O(1) in every model (the closed
+    form's second derivative cancels there), and ∂²/∂c² at 1e-20 was NaN.
+    """
+    for radius in (1e-20, 1e-8, 1e-3, 0.3):
+        _check(model, op, dtype, radius * _DIR_D, c, 0.7, f"at |p| = {radius:g}")
+
+
+def _relu_rows_loss(dtype) -> Callable:
+    """``L(x_BA, c) = Σ_B <w, log_0(hyp_relu(x_B))>`` on the hyperboloid; spatial parts are given, lifted at c."""
+    manifold = hj.manifolds.Hyperboloid(dtype=dtype)
+
+    def loss(s_BD, c):
+        x_BA = jnp.concatenate([jnp.sqrt(1.0 / c + jnp.sum(s_BD * s_BD, axis=-1, keepdims=True)), s_BD], axis=-1)
+        y_BA = hyp_relu(x_BA, c)
+        v_BA = jax.vmap(manifold.logmap_0, in_axes=(0, None))(y_BA, c)
+        return jnp.sum(v_BA[:, 1:] @ jnp.asarray(_W_D, dtype=dtype))
+
+    return loss
+
+
+def _relu_rows_reference(s_BD: np.ndarray, c: float) -> float:
+    total = 0.0
+    for s_D in np.maximum(s_BD, 0.0):
+        total += float(_W_D @ (_ref_arsinhc(c * float(s_D @ s_D)) * s_D))
+    return total
+
+
+@pytest.mark.parametrize("dtype", _DTYPES, ids=_DTYPE_IDS)
+@pytest.mark.parametrize("c", [1.0, 0.1])
+def test_hyp_relu_zeroed_rows_into_logmap_0_have_finite_correct_curvature_derivatives(c, dtype) -> None:
+    """A row that ``hyp_relu`` zeroes is the exact origin; ∂L/∂c, ∂²L/∂c² and ∂²L/∂c∂x stay right.
+
+    The second row is all negative (zeroed), the third mixed. Before the fix float32 gave NaN ∂²L/∂c².
+    """
+    s_BD = np.array([[0.4, 0.2, 0.1], [-0.3, -0.5, -0.2], [0.6, -0.4, 0.3]])
+    loss = _relu_rows_loss(dtype)
+    s = jnp.asarray(s_BD, dtype=dtype)
+    c_arr = jnp.asarray(c, dtype=dtype)
+    d_c = jax.jit(jax.grad(loss, argnums=1))(s, c_arr)
+    d2_cc = jax.jit(jax.hessian(loss, argnums=1))(s, c_arr)
+    d2_cx = jax.jit(jax.jacrev(jax.grad(loss, argnums=0), argnums=1))(s, c_arr)
+
+    hc = 1e-3 * c
+    want_c = _richardson(lambda t: _relu_rows_reference(s_BD, t), c, hc)
+    want_cc = _richardson(lambda t: _richardson(lambda u: _relu_rows_reference(s_BD, u), t, hc), c, hc)
+
+    def grad_s(t):
+        flat = _fd_gradient(lambda q: np.asarray(_relu_rows_reference(q.reshape(s_BD.shape), t)), s_BD.ravel(), 1e-4)
+        return flat.reshape(s_BD.shape)
+
+    want_cx = _richardson(grad_s, c, hc)
+    rtol = 3e-4 if dtype == jnp.float32 else 1e-7
+    for got, want, name in ((d_c, want_c, "dL/dc"), (d2_cc, want_cc, "d2L/dc2"), (d2_cx, want_cx, "d2L/dc dx")):
+        got = np.asarray(got, dtype=np.float64)
+        assert np.all(np.isfinite(got)), f"{name} is not finite: {got}"
+        np.testing.assert_allclose(got, want, rtol=rtol, atol=rtol, err_msg=name)
+    # The zeroed row contributes nothing to the x-gradient's c-derivative, exactly.
+    assert np.all(np.asarray(d2_cx)[1] == 0.0)

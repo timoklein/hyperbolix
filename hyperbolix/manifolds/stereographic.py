@@ -73,7 +73,21 @@ References:
 import jax.numpy as jnp
 from jaxtyping import Array, Float
 
-from ..utils.math_utils import MIN_NORM, asinh, atanh, clamp_to, floor_at, safe_norm, tanh
+from ..utils.math_utils import (
+    MIN_NORM,
+    _arctanc,
+    _artanhc,
+    _origin_series_mask,
+    _scalar_mul_ratio,
+    _tanc,
+    _tanhc,
+    asinh,
+    atanh,
+    clamp_to,
+    floor_at,
+    safe_norm,
+    tanh,
+)
 from ..utils.precision import MATMUL_PRECISION
 from ._base import ManifoldBase, default_atol
 from ._gyrovector_core import (
@@ -281,15 +295,65 @@ def _sin_k_half_dist(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCu
 # ---------------------------------------------------------------------------
 
 
+def _origin_norms(v: Float[Array, "... dim"], c: ScalarCurvature) -> tuple[Float[Array, "..."], Float[Array, "..."]]:
+    """``(c‖v‖², √|c|·‖v‖)`` for the origin maps: the signed series argument and the closed-form root.
+
+    ``c‖v‖²`` is a polynomial in ``v`` and ``c``, which is what makes the ratios of
+    :func:`~hyperbolix.utils.math_utils._tanhc` and its siblings smooth at ``v = 0`` and across
+    ``c = 0``. The root is ``√|c|`` times the max-scaled ``safe_norm``, because ``v`` is unbounded
+    (a tangent vector, or a point of the ``c < 0`` chart, whose radius diverges near the antipode)
+    and ``‖v‖²`` overflows float32 past coordinate 1.8e19 while the norm does not. ``|c|`` is set to
+    1 wherever the series is selected, so the root never differentiates ``√|c|`` at ``c = 0``.
+    Both keep the last axis (``keepdims``), so a ``(B, dim)`` input gets per-row scalars.
+    """
+    z_sq = c * jnp.sum(v * v, axis=-1, keepdims=True)
+    abs_c = jnp.where(_origin_series_mask(z_sq), jnp.ones_like(z_sq), jnp.abs(c))
+    return z_sq, jnp.sqrt(abs_c) * safe_norm(v)[..., None]
+
+
+def _signed_origin_ratio(
+    z_sq: Float[Array, "..."], z: Float[Array, "..."], c: ScalarCurvature, hyperbolic, spherical
+) -> Float[Array, "..."]:
+    """``hyperbolic(c‖v‖²)`` for ``c > 0``, ``spherical(-c‖v‖²)`` for ``c ≤ 0``: one ratio smooth across ``c = 0``.
+
+    The two series in ``c‖v‖²`` are each other's reflection (``_tanc(w) = _tanhc(-w)``), so the
+    selected value and every derivative agree from both sides of ``c = 0``. Each branch is handed 0
+    where the other is selected, so it never sees an argument of the wrong sign.
+    """
+    hyp = jnp.asarray(c) > 0
+    zero = jnp.zeros_like(z_sq)
+    return jnp.where(hyp, hyperbolic(jnp.where(hyp, z_sq, zero), z), spherical(jnp.where(hyp, zero, -z_sq), z))
+
+
 def _scalar_mul(r: float | Float[Array, ""], x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
-    """κ-scalar multiplication ``r ⊗_κ x = tan_κ(r·tan_κ⁻¹(‖x‖))·x/‖x‖`` (paper Eq. 3, ``κ = -c``)."""
-    k = -c
-    # `safe_norm` + `floor_at`: the floor is deliberate (`x_norm` divides on the next line), the
-    # max-scaling replaces `sqrt(sum(x**2) + MIN_NORM**2)`, which overflows float32 past
-    # coordinate 1.8e19 and floors every radius below 1e-15.
-    x_norm = floor_at(safe_norm(x)[..., None], MIN_NORM)
-    res = _tan_k(r * _artan_k(x_norm, k), k) * (x / x_norm)
-    return _proj(res, c)
+    """κ-scalar multiplication ``r ⊗_κ x = tan_κ(r·tan_κ⁻¹(‖x‖))·x/‖x‖`` (paper Eq. 3, ``κ = -c``).
+
+    Near ``x = 0`` the factor is the smooth ``r·g(z²)·f(r²·z²·g(z²)²)`` of ``r`` and the signed
+    ``z² = c‖x‖²`` (``f``/``g`` = ``_tanhc``/``_artanhc`` for ``c > 0``, ``_tanc``/``_arctanc`` for ``c ≤ 0``;
+    :func:`~hyperbolix.utils.math_utils._scalar_mul_ratio`), so every derivative in ``x``, ``r`` and ``c``
+    is finite and right at ``x = 0``, at ``r = 0`` and across ``c = 0``. Past the series seam it is the
+    closed form ``tan_κ(r·tan_κ⁻¹(‖x‖))/‖x‖`` (to rounding the value of the floored spelling this replaced).
+    """
+    z_sq, z = _origin_norms(x, c)
+    r = jnp.asarray(r, dtype=x.dtype)
+
+    def hyperbolic(w_sq, w):
+        return _scalar_mul_ratio(r, w_sq, w, ratio=_tanhc, inverse_ratio=_artanhc, closed_form=_hyperbolic_scale)
+
+    def spherical(w_sq, w):
+        return _scalar_mul_ratio(r, w_sq, w, ratio=_tanc, inverse_ratio=_arctanc, closed_form=_spherical_scale)
+
+    return _proj(_signed_origin_ratio(z_sq, z, c, hyperbolic, spherical) * x, c)
+
+
+def _hyperbolic_scale(r: Float[Array, "..."], z: Float[Array, "..."]) -> Float[Array, "..."]:
+    """``tanh(r·artanh(z))/z``, the ``c > 0`` scalar-multiplication factor at ``z = √c‖x‖``."""
+    return tanh(r * atanh(z)) / z
+
+
+def _spherical_scale(r: Float[Array, "..."], z: Float[Array, "..."]) -> Float[Array, "..."]:
+    """``tan(r·arctan(z))/z``, the ``c < 0`` factor at ``z = √|c|‖x‖`` (``tan`` argument clamped as in :func:`_tan_k`)."""
+    return jnp.tan(clamp_to(r * jnp.arctan(z), -_TAN_ARG_CLAMP, _TAN_ARG_CLAMP)) / z
 
 
 def _dist(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
@@ -345,14 +409,19 @@ def _expmap(v: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) 
 
 
 def _expmap_0(v: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
-    """Exponential map at the origin ``exp^κ_0(v) = tan_κ(‖v‖)·v/‖v‖``. Reduces to ``v`` as ``c → 0``."""
-    k = -c
-    # `safe_norm` + `floor_at`: `v` is a tangent vector (unbounded), and `v_norm` divides on the
-    # same line, so both halves are needed. Unlike Poincare this module takes a *signed* curvature
-    # -- for c < 0 the chart is the sphere minus a point, whose radius diverges near the antipode,
-    # so no site here can assume a bounded input.
-    v_norm = floor_at(safe_norm(v)[..., None], MIN_NORM)
-    return _proj(_tan_k(v_norm, k) * (v / v_norm), c)
+    """Exponential map at the origin ``exp^κ_0(v) = tan_κ(‖v‖)·v/‖v‖``. Reduces to ``v`` as ``c → 0``.
+
+    Evaluated as ``_tanhc(c‖v‖²)·v`` for ``c > 0`` and ``_tanc(-c‖v‖²)·v`` for ``c ≤ 0``
+    (:func:`_signed_origin_ratio`), smooth in every derivative at ``v = 0`` and across ``c = 0``.
+    The κ→0 Taylor band of :func:`_tan_k` is subsumed: the series in ``c‖v‖²`` is used wherever
+    ``|c|‖v‖² < 1/16``, whatever ``c``.
+    """
+    # `v` is a tangent vector (unbounded): the closed form's root is max-scaled (see _origin_norms).
+    # Unlike Poincare this module takes a *signed* curvature -- for c < 0 the chart is the sphere
+    # minus a point, whose radius diverges near the antipode, so no site here can assume a bounded
+    # input.
+    z_sq, z = _origin_norms(v, c)
+    return _proj(_signed_origin_ratio(z_sq, z, c, _tanhc, _tanc) * v, c)
 
 
 def _retraction(v: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
@@ -380,12 +449,13 @@ def _logmap(y: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) 
 
 
 def _logmap_0(y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
-    """Logarithmic map at the origin ``log^κ_0(y) = tan_κ⁻¹(‖y‖)·y/‖y‖``. Reduces to ``y`` as ``c → 0``."""
-    k = -c
-    # `safe_norm` + `floor_at`: divisor on the same line, and the chart radius is unbounded for
-    # c < 0 (see _expmap_0).
-    y_norm = floor_at(safe_norm(y)[..., None], MIN_NORM)
-    return _artan_k(y_norm, k) * (y / y_norm)
+    """Logarithmic map at the origin ``log^κ_0(y) = tan_κ⁻¹(‖y‖)·y/‖y‖``. Reduces to ``y`` as ``c → 0``.
+
+    ``_artanhc(c‖y‖²)·y`` for ``c > 0``, ``_arctanc(-c‖y‖²)·y`` for ``c ≤ 0``; smooth as :func:`_expmap_0`.
+    """
+    # The chart radius is unbounded for c < 0, so the root is max-scaled (see _origin_norms).
+    z_sq, z = _origin_norms(y, c)
+    return _signed_origin_ratio(z_sq, z, c, _artanhc, _arctanc) * y
 
 
 def _ptransp(

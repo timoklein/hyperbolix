@@ -5,13 +5,14 @@ Direct JAX port of PyTorch math_utils.py with type annotations using jaxtyping.
 
 import functools
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from fractions import Fraction
 
 import jax
 import jax.nn as nn
 import jax.numpy as jnp
 from jax.typing import ArrayLike
-from jaxtyping import Array, Float
+from jaxtyping import Array, Bool, Float
 
 from .precision import MATMUL_PRECISION
 
@@ -954,3 +955,291 @@ def tanh(x: Float[Array, "..."]) -> Float[Array, "..."]:
     # Also clamp the output: XLA's float32 tanh reaches exactly 1.0 before the input bound bites.
     max_out = 1.0 - 10.0 * float(jnp.finfo(x.dtype).eps)
     return clamp_to(out, -max_out, max_out)
+
+
+# ---------------------------------------------------------------------------------------------------
+# Smooth even ratios at the origin: f(z)/z as a function of z2 = z**2
+# ---------------------------------------------------------------------------------------------------
+#
+# The origin maps (`expmap_0`, `logmap_0`, `scalar_mul`) scale their argument by a ratio f(z)/z with
+# z = √c·‖v‖: tanh(z)/z, artanh(z)/z, sinh(z)/z, arsinh(z)/z, and tan/arctan in the spherical
+# chart. Each ratio is an even analytic function of z, hence an analytic function of z2 = c·‖v‖²,
+# which is a polynomial in v and c. Spelled f(z)/z with z = √c·max(‖v‖, MIN_NORM), the ratio has
+# the right value and first derivative at v = 0, but not the higher derivatives: the floored norm's
+# derivative there is 0 instead of the analytic value, and the c-derivative chain runs through
+# (1/MIN_NORM)**3 = 1e45, which is inf in float32 and reaches the result as 0·inf = NaN. A
+# second-order method with a learnable c (MAML) hits that at every exact-origin input: a
+# ReLU-zeroed row, origin padding, a zero-initialised branch.
+#
+# The functions below take z2 itself. Below the seam |z2| < 1/16 they evaluate the Maclaurin series
+# in z2, a polynomial, so every derivative is finite and exact at 0. Above it they evaluate the
+# closed form f(z)/z. The series keeps as many terms as the dtype needs for its value, first and
+# second derivative to be accurate to eps/4 at the seam (`_series_terms`): 8 to 10 terms in
+# float32, 8 to 17 in float64. The seam sits at z = 1/4 because the closed form's own derivatives
+# cancel near 0 (d/dz of tanh(z)/z is two O(1/z) terms whose difference is O(z)): at z2 = 1/16
+# their relative error is about 1.5·eps/z2 in the first derivative and eps/z2**2 in the second,
+# 3e-6 and 3e-5 in float32.
+#
+# Both branches are evaluated and one is selected with a double `where`: the series sees 0 where
+# the closed form is selected and the closed form sees z = 1 where the series is selected, so
+# neither branch forms a 0/0 or an overflowing polynomial whose infinite derivative would meet the
+# `where`'s zero cotangent as 0·inf = NaN.
+#
+# The closed form takes its root z from the optional argument `z` when the caller passes one, else
+# from sqrt(|z2|). A caller passes `z` when z2 can overflow while z cannot (a `safe_norm`-based
+# root of an unbounded tangent vector), or to keep its existing closed-form bits. `z` is
+# differentiated everywhere, with a zero cotangent below the seam, so its own derivatives must stay
+# finite as z → 0: build it from `safe_norm`, or from the sqrt of an argument that cannot be 0
+# there, never from the sqrt of a value that can be 0.
+
+_ORIGIN_SERIES_SEAM = 0.0625
+_ORIGIN_SERIES_MAX_TERMS = 40
+
+
+def _tan_maclaurin(n_terms: int) -> list[Fraction]:
+    """Coefficients ``t_n`` of ``tan(z) = Σ t_n z^(2n+1)``, exact.
+
+    ``tan' = 1 + tan²`` gives ``(2n + 1)·t_n = Σ_{i+j=n-1} t_i·t_j`` with ``t_0 = 1``; ``tanh`` has
+    ``(-1)^n·t_n``.
+    """
+    t = [Fraction(1)]
+    for n in range(1, n_terms):
+        t.append(sum((t[i] * t[n - 1 - i] for i in range(n)), Fraction(0)) / (2 * n + 1))
+    return t
+
+
+def _even_ratio_coefficients() -> dict[str, tuple[float, ...]]:
+    """Maclaurin coefficients in ``z2`` of each ratio, ``f(z)/z = Σ a_n·z2^n``, each rounded once from its exact value."""
+    n = _ORIGIN_SERIES_MAX_TERMS
+    t = _tan_maclaurin(n)
+    exact = {
+        "_tanc": t,
+        "_tanhc": [(-1) ** k * t[k] for k in range(n)],
+        "_artanhc": [Fraction(1, 2 * k + 1) for k in range(n)],
+        "_arctanc": [Fraction((-1) ** k, 2 * k + 1) for k in range(n)],
+        "_sinhc": [Fraction(1, math.factorial(2 * k + 1)) for k in range(n)],
+        "_arsinhc": [Fraction((-1) ** k * math.comb(2 * k, k), 4**k * (2 * k + 1)) for k in range(n)],
+    }
+    return {name: tuple(float(a) for a in coeffs) for name, coeffs in exact.items()}
+
+
+_EVEN_RATIO_COEFFS = _even_ratio_coefficients()
+
+
+@functools.cache
+def _series_terms(name: str, eps: float) -> int:
+    """Fewest terms whose dropped tail at the seam is below ``eps/4`` in value, first and second derivative.
+
+    The bound for derivative order ``j`` is ``Σ_{k ≥ N} k!/(k-j)!·|a_k|·U^(k-j) ≤ (eps/4)·j!·|a_j|``
+    with ``U`` the seam, i.e. relative to the derivative's own value at 0. Static: ``eps`` comes from
+    the dtype at trace time.
+    """
+    coeffs = _EVEN_RATIO_COEFFS[name]
+    seam = _ORIGIN_SERIES_SEAM
+    for n_terms in range(1, len(coeffs)):
+        fits = True
+        for order in range(3):
+            tail = sum(
+                abs(coeffs[k]) * math.perm(k, order) * seam ** (k - order) for k in range(max(n_terms, order), len(coeffs))
+            )
+            fits = fits and tail <= 0.25 * eps * math.factorial(order) * abs(coeffs[order])
+        if fits:
+            return n_terms
+    return len(coeffs)
+
+
+def _horner(z2: Float[Array, "..."], coeffs: Sequence[float]) -> Float[Array, "..."]:
+    """``Σ coeffs[n]·z2^n`` by Horner's rule; the Python-float coefficients keep ``z2``'s dtype."""
+    out = jnp.full_like(z2, coeffs[-1])
+    for a in reversed(coeffs[:-1]):
+        out = out * z2 + a
+    return out
+
+
+def _origin_series_mask(z2: Float[Array, "..."]) -> Bool[Array, "..."]:
+    """True where the ``*c`` ratios below evaluate their series (``|z2| < 1/16``), False elsewhere and on NaN.
+
+    For a caller that computes its own closed-form root ``z``: it sanitises the argument of its
+    ``sqrt`` with this mask (``sqrt(where(mask, 1, s))``), so the root's derivative stays finite
+    where the series is selected.
+    """
+    return jnp.abs(z2) < _ORIGIN_SERIES_SEAM
+
+
+def _even_ratio(
+    name: str,
+    z2: Float[Array, "..."],
+    z: Float[Array, "..."] | None,
+    closed_form: Callable[[Float[Array, "..."]], Float[Array, "..."]],
+) -> Float[Array, "..."]:
+    """Shared body of the ``*c`` ratios: series in ``z2`` below the seam, ``closed_form(z)`` above it."""
+    z2 = jnp.asarray(z2)
+    coeffs = _EVEN_RATIO_COEFFS[name][: _series_terms(name, float(jnp.finfo(z2.dtype).eps))]
+    near = _origin_series_mask(z2)
+    # The series of the sanitised argument: far from 0 its polynomial (and derivative) could overflow.
+    series = _horner(jnp.where(near, z2, jnp.zeros_like(z2)), coeffs)
+    if z is None:
+        # The root of the sanitised argument: `sqrt`'s infinite derivative at 0 is never formed.
+        z_far = jnp.sqrt(jnp.abs(jnp.where(near, jnp.ones_like(z2), z2)))
+    else:
+        z_far = jnp.where(near, jnp.ones_like(z), z)
+    return jnp.where(near, series, closed_form(z_far))
+
+
+@_jit
+def _tanhc(z2: Float[Array, "..."], z: Float[Array, "..."] | None = None, cap: ArrayLike | None = None) -> Float[Array, "..."]:
+    """``tanh(z)/z`` as a smooth function of ``z2 = z²``, with every derivative finite and exact at 0.
+
+    Maclaurin series in ``z2`` below ``z2 = 1/16``, the clamped :func:`tanh` over ``z`` above it.
+    The section comment above this function gives the seam, the term counts and the rules for ``z``.
+
+    Args:
+        z2: Squared argument, ``z2 ≥ 0``
+        z: Optional ``√z2`` for the closed form: an overflow-free root, or a call site's existing
+            spelling. Its derivatives must stay finite as ``z → 0``.
+        cap: Optional upper bound on ``tanh(z)`` in the closed form, which then returns
+            ``min(tanh(z), cap)/z``: the Poincaré ball's radius cap. It must not bind below the seam
+            (``tanh(1/4) ≈ 0.245``).
+
+    Returns:
+        ``tanh(√z2)/√z2``, 1 at ``z2 = 0``
+    """
+    if cap is None:
+        return _even_ratio("_tanhc", z2, z, lambda z_far: tanh(z_far) / z_far)
+    return _even_ratio("_tanhc", z2, z, lambda z_far: cap_at(tanh(z_far), cap) / z_far)
+
+
+@_jit
+def _tanc(z2: Float[Array, "..."], z: Float[Array, "..."] | None = None) -> Float[Array, "..."]:
+    """``tan(z)/z`` as a smooth function of ``z2 = z²``, with every derivative finite and exact at 0.
+
+    The spherical counterpart of :func:`_tanhc`: their series are reflections of each other,
+    ``_tanc(w) = _tanhc(-w)``, so ``where(c > 0, _tanhc(c·r²), _tanc(-c·r²))`` is smooth across
+    ``c = 0``. The closed form caps the ``tan`` argument at ``1e30``, as the κ-stereographic
+    ``tan_κ`` does, so an infinite ``z`` stays out of ``tan``; past ``π/2`` it wraps through the
+    poles, as the spherical chart requires.
+
+    Args:
+        z2: Squared argument, ``z2 ≥ 0``
+        z: Optional ``√z2`` for the closed form (see :func:`_tanhc`)
+
+    Returns:
+        ``tan(√z2)/√z2``, 1 at ``z2 = 0``
+    """
+    return _even_ratio("_tanc", z2, z, lambda z_far: jnp.tan(cap_at(z_far, 1e30)) / z_far)
+
+
+@_jit
+def _artanhc(z2: Float[Array, "..."], z: Float[Array, "..."] | None = None) -> Float[Array, "..."]:
+    """``artanh(z)/z`` as a smooth function of ``z2 = z²``, with every derivative finite and exact at 0.
+
+    The closed form is the clamped :func:`atanh`, so ``z ≥ 1`` returns the clamped value, as
+    ``atanh(z)/z`` does.
+
+    Args:
+        z2: Squared argument, ``0 ≤ z2 < 1``
+        z: Optional ``√z2`` for the closed form (see :func:`_tanhc`)
+
+    Returns:
+        ``artanh(√z2)/√z2``, 1 at ``z2 = 0``
+    """
+    return _even_ratio("_artanhc", z2, z, lambda z_far: atanh(z_far) / z_far)
+
+
+@_jit
+def _arctanc(z2: Float[Array, "..."], z: Float[Array, "..."] | None = None) -> Float[Array, "..."]:
+    """``arctan(z)/z`` as a smooth function of ``z2 = z²``; the reflection of :func:`_artanhc`, ``_arctanc(w) = _artanhc(-w)``.
+
+    Args:
+        z2: Squared argument, ``z2 ≥ 0``
+        z: Optional ``√z2`` for the closed form (see :func:`_tanhc`)
+
+    Returns:
+        ``arctan(√z2)/√z2``, 1 at ``z2 = 0``
+    """
+    return _even_ratio("_arctanc", z2, z, lambda z_far: jnp.arctan(z_far) / z_far)
+
+
+@_jit
+def _sinhc(z2: Float[Array, "..."], z: Float[Array, "..."] | None = None) -> Float[Array, "..."]:
+    """``sinh(z)/z`` as a smooth function of ``z2 = z²``, with every derivative finite and exact at 0.
+
+    The closed form is the clamped :func:`sinh` (input clip at ``±0.99·log(finfo.max)``).
+
+    Args:
+        z2: Squared argument, ``z2 ≥ 0``
+        z: Optional ``√z2`` for the closed form (see :func:`_tanhc`)
+
+    Returns:
+        ``sinh(√z2)/√z2``, 1 at ``z2 = 0``
+    """
+    return _even_ratio("_sinhc", z2, z, lambda z_far: sinh(z_far) / z_far)
+
+
+@_jit
+def _arsinhc(z2: Float[Array, "..."], z: Float[Array, "..."] | None = None) -> Float[Array, "..."]:
+    """``arsinh(z)/z`` as a smooth function of ``z2 = z²``, with every derivative finite and exact at 0.
+
+    The closed form is :func:`asinh`, whose derivative does not overflow.
+
+    Args:
+        z2: Squared argument, ``z2 ≥ 0``
+        z: Optional ``√z2`` for the closed form (see :func:`_tanhc`)
+
+    Returns:
+        ``arsinh(√z2)/√z2``, 1 at ``z2 = 0``
+    """
+    return _even_ratio("_arsinhc", z2, z, lambda z_far: asinh(z_far) / z_far)
+
+
+_RatioFn = Callable[..., Float[Array, "..."]]
+
+
+def _scalar_mul_ratio(
+    r: ArrayLike,
+    z_sq: Float[Array, "..."],
+    z: Float[Array, "..."],
+    *,
+    ratio: _RatioFn,
+    inverse_ratio: _RatioFn,
+    closed_form: Callable[[Float[Array, "..."], Float[Array, "..."]], Float[Array, "..."]],
+) -> Float[Array, "..."]:
+    """The factor ``(r ⊗ x)/x = F(r·G(z))/z`` of a gyrovector scalar multiplication, smooth at ``x = 0`` and ``r = 0``.
+
+    ``F`` is the model's forward function and ``G`` its inverse (``tanh``/``artanh`` on the
+    Poincaré ball, ``sinh``/``arsinh`` for proper velocity, ``tan``/``arctan`` on the sphere), and
+    ``z = √c·‖x‖``. With ``ratio(w²) = F(w)/w`` and ``inverse_ratio(z²) = G(z)/z`` the factor is::
+
+        F(r·G(z))/z = r·g·ratio(r²·z²·g²),      g = inverse_ratio(z²)
+
+    a composition of smooth functions of ``r`` and ``z²``. That form is used below the seam in
+    ``z²``; above it ``closed_form(r, z)``, the caller's existing ``F(r·G(z))/z``, keeps its bits.
+    ``ratio``'s own closed form takes the root ``|w| = |r|·g·√(z²)`` (the ``sqrt`` sanitised to 1
+    wherever ``ratio`` uses its series), not ``√(w²)``, so a large ``|r|`` does not overflow ``w²``
+    into a zero factor.
+
+    Args:
+        r: Scalar factor, broadcast against ``z_sq``
+        z_sq: ``c·‖x‖²``
+        z: ``√c·‖x‖`` for ``closed_form``. It is replaced by 1 wherever ``z_sq`` is below the seam, so
+            ``closed_form`` never divides by a zero or tiny root there; its own derivatives must stay
+            finite as ``z → 0`` (see the section comment above :func:`_tanhc`)
+        ratio: Forward ratio ``(w2, w) -> F(w)/w`` (e.g. :func:`_tanhc`)
+        inverse_ratio: Inverse ratio ``z2 -> G(z)/z`` (e.g. :func:`_artanhc`)
+        closed_form: ``(r, z) -> F(r·G(z))/z``, evaluated on ``z`` only where ``z²`` is past the seam
+
+    Returns:
+        ``F(r·G(z))/z``, equal to ``r`` at ``x = 0``
+    """
+    r = jnp.asarray(r, dtype=z_sq.dtype)
+    near = _origin_series_mask(z_sq)
+    # The closed form sees z = 1 below the seam: at z = 0 its value is 0/0, and at a tiny z its
+    # derivatives (~1/z²) overflow, either of which meets the `where`'s zero cotangent as 0·NaN.
+    far = closed_form(r, jnp.where(near, jnp.ones_like(z), z))
+    # The composite only ever sees z² below the seam (0 elsewhere), so an overflowed or NaN z² of
+    # the closed-form rows cannot reach its derivatives as 0·NaN.
+    z_sq_near = jnp.where(near, z_sq, jnp.zeros_like(z_sq))
+    g = inverse_ratio(z_sq_near)
+    w_sq = (r * r) * z_sq_near * (g * g)
+    w_root = jnp.abs(r) * g * jnp.sqrt(jnp.where(_origin_series_mask(w_sq), jnp.ones_like(z_sq), z_sq_near))
+    return jnp.where(near, r * g * ratio(w_sq, w_root), far)

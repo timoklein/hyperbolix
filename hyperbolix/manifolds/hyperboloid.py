@@ -62,6 +62,9 @@ from jaxtyping import Array, Float
 
 from ..utils.math_utils import (
     MIN_NORM,
+    _arsinhc,
+    _origin_series_mask,
+    _sinhc,
     asinh,
     cosh,
     floor_at,
@@ -1022,28 +1025,22 @@ def _expmap_0(v: Float[Array, "dim_plus_1"], c: ScalarCurvature) -> Float[Array,
     References:
         Ganea et al. "Hyperbolic neural networks." NeurIPS 2018.
     """
-    sqrt_c = jnp.sqrt(c)
     v_sqnorm = floor_at(_minkowski_inner(v, v), 0.0)
-    # `safe_sqrt` + `floor_at`, see _expmap: the floor stays but it is multiplicative now, so a
-    # tangent vector of Minkowski norm 1e-20 is no longer reported as 1e-15. The floor sits on
-    # `v_norm` alone, which already gives `c_norm_prod >= sqrt(c)*MIN_NORM > 0`; the sinhc below
-    # divides by that same quantity, since a second floor on the divisor alone made the ratio
-    # sqrt(c) rather than 1 at v = 0 for every c < 1 (spatial Jacobian sqrt(c)·I, e.g. 0.32·I at
-    # c = 0.1), attenuating the first gradient of a zero-initialised gyro-bias. Pinned by
+    # The spatial part is _sinhc(c·‖v‖²_L)·v_s with _sinhc(z²) = sinh(z)/z (`math_utils._sinhc`), a
+    # smooth function of the polynomial z² = c·‖v‖²_L, so every derivative in v and c is finite and
+    # right at v = 0; the floored spelling z = √c·max(√‖v‖²_L, MIN_NORM) gave NaN mixed and second
+    # c-derivatives there in float32. The ratio is 1 at v = 0 for every c, so the spatial Jacobian
+    # there is the identity, pinned by
     # test_manifold_oracles.py::test_hyperboloid_expmap_at_the_origin_has_the_identity_jacobian
     # and ::test_hyperboloid_gyro_bias_at_the_origin_has_a_nonzero_jacobian.
-    v_norm = floor_at(safe_sqrt(v_sqnorm), MIN_NORM)
-    c_norm_prod = sqrt_c * v_norm
-
-    sinh_scale = sinh(c_norm_prod) / c_norm_prod
-
-    v0 = v[0]
-    v_rest = v[1:]
-
-    res0 = cosh(c_norm_prod) / sqrt_c + sinh_scale * v0
-    res_rest = sinh_scale * v_rest
-
-    res = jnp.concatenate([res0[None], res_rest])
+    # The closed form, used from z² = 1/16 up, takes the root √c·√‖v‖²_L the floored spelling used
+    # (bit-identical there), with the `sqrt` argument set to 1 where the series is selected.
+    z_sq = c * v_sqnorm
+    z = jnp.sqrt(c) * jnp.sqrt(jnp.where(_origin_series_mask(z_sq), jnp.ones_like(v_sqnorm), v_sqnorm))
+    res_rest = _sinhc(z_sq, z) * v[1:]
+    # The time slot is rebuilt from the spatial part by `_proj`, so no time value is formed here (the
+    # `cosh(z)/√c + _sinhc·v₀` this used to compute was discarded by `_proj`).
+    res = jnp.concatenate([jnp.zeros((1,), dtype=res_rest.dtype), res_rest])
     res = _proj(res, c)
     return res
 
@@ -1341,9 +1338,9 @@ def _logmap_0(y: Float[Array, "dim_plus_1"], c: ScalarCurvature) -> Float[Array,
     ``d₀(y)/‖y_s‖``, so ``‖log_0(y)‖ = d₀(y)`` holds by construction rather than by cancelling a
     floored numerator against an un-floored denominator — the arrangement this replaced, which
     returned an exactly-zero radial Jacobian entry below float32 radius 1.5e-3 (the ``acosh``
-    clamp) and one ~1500 times too large at 1e-6 (the floored 1.5e-3 divided by 1e-6). Because
-    ``arcsinh(u)/u → 1`` as ``u → 0`` and the
-    ``MIN_NORM`` floor keeps ``u ≥ √c·1e-15``, the ratio is never 0/0.
+    clamp) and one ~1500 times too large at 1e-6 (the floored 1.5e-3 divided by 1e-6). The ratio
+    ``arcsinh(u)/u`` is evaluated as :func:`~hyperbolix.utils.math_utils._arsinhc` of ``u²``, whose
+    series below ``u² = 1/16`` is never 0/0 and is smooth in every derivative at the origin.
 
     ``version_idx`` is intentionally not threaded through: there is nothing to switch on any more.
 
@@ -1369,13 +1366,7 @@ def _logmap_0(y: Float[Array, "dim_plus_1"], c: ScalarCurvature) -> Float[Array,
 
     The guard is a ``where`` on the *scalar* ``u``, so the finite path is unchanged: ``where``
     selects ``arcsinh(u)/u`` untouched, and its cotangent routes to that branch while the constant
-    branch contributes nothing. Verified over 2000 log-spaced magnitudes 1e-20…1e10 in both dtypes.
-    The **forward** value is bit-identical on both backends (0 of 18000 bit patterns). The
-    **gradient** is bit-identical on XLA:CPU, and on XLA:GPU moves by at most 2 ulps on 614 (float32)
-    / 626 (float64) of 18000 entries — the extra ``where`` changes how XLA:GPU fuses the VJP. That is
-    below the 4-ulp spread the *unchanged* code already shows between the two backends (4294 of 18000
-    float32 gradient entries differ CPU-vs-GPU before this change), and each backend is deterministic
-    run to run.
+    branch contributes nothing.
 
     Args:
         y: Hyperboloid point in ambient representation, shape (dim+1,)
@@ -1388,27 +1379,27 @@ def _logmap_0(y: Float[Array, "dim_plus_1"], c: ScalarCurvature) -> Float[Array,
     References:
         Ganea et al. "Hyperbolic neural networks." NeurIPS 2018.
     """
-    sqrt_c = jnp.sqrt(c)
     y_rest = y[1:]
-    # ``safe_norm``, not the file's older ``sqrt(sum(y_s²) + MIN_NORM²)``: the spatial part of a
-    # float32 point at radius 45 is 1.75e19, whose sum of squares overflows to inf while the norm
-    # itself is perfectly representable (the old expression then returned an all-zero tangent
-    # vector there, and the arcsinh form would return NaN). ``safe_norm`` gives an exact 0 with an
-    # exactly-zero VJP at the origin, so the ``MIN_NORM`` floor below is forward-only — it just
-    # stops ``arcsinh(u)/u`` from evaluating 0/0; the Jacobian at y = origin is the identity either
-    # way. That matters for the gyro-bias path of the PLFC / Busemann FC layers, whose bias point
-    # is the origin at zero init. This site keeps the max-scaled two-pass norm. It is not free: in
-    # isolation it costs about 1.2-1.35x the one-pass form (float32 forward, A100, jax 0.9.1; no
-    # controlled H100 A/B of this site exists), about 1.05x inside a step that charts an HTC stack
-    # through `logmap_0`. The point can sit at any radius the sheet allows, so the full-range
-    # guarantee stays.
-    y_rest_norm = floor_at(safe_norm(y_rest), MIN_NORM)
-
-    u = sqrt_c * y_rest_norm
-    # = d₀(y)/‖y_s‖, → 1 as u → 0. The `where` only fires on an infinite `u`, where the quotient
-    # would be inf/inf = NaN; the scale 1 there hands the ±inf spatial entries straight through. A
-    # NaN `u` (a NaN entry or curvature) takes the quotient and stays NaN.
-    scale = jnp.where(jnp.isinf(u), 1.0, asinh(u) / u)
+    # The scale arcsinh(u)/u = d₀(y)/‖y_s‖, u = √c‖y_s‖, is `_arsinhc(u²)` (`math_utils._arsinhc`), a
+    # smooth function of the polynomial u² = c‖y_s‖², so every derivative in y and c is finite and
+    # right at the origin, including the mixed c-derivatives a second-order method with a learnable
+    # c takes at an origin input (a ReLU-zeroed row); the floored u = √c·max(‖y_s‖, MIN_NORM) gave
+    # NaN there in float32. The Jacobian at y = origin is the identity, which matters for the
+    # gyro-bias path of the PLFC / Busemann FC layers, whose bias point is the origin at zero init.
+    # The closed form, used from u² = 1/16 up, takes its root from ``safe_norm``, not from u²: the
+    # spatial part of a float32 point at radius 45 is 1.75e19, whose sum of squares overflows to inf
+    # while the norm itself is representable, so u² = inf there still selects the closed form on
+    # the finite root. The two-pass norm is not free: in isolation it costs about 1.2-1.35x the
+    # one-pass form (float32 forward, A100, jax 0.9.1; no controlled H100 A/B of this site exists),
+    # about 1.05x inside a step that charts an HTC stack through `logmap_0`. The point can sit at any
+    # radius the sheet allows, so the full-range guarantee stays. Past the seam the value is
+    # bit-identical to the floored spelling.
+    u_sq = c * jnp.sum(y_rest * y_rest)
+    u = jnp.sqrt(c) * safe_norm(y_rest)
+    # The `where` fires only on an infinite `u`, where the quotient would be inf/inf = NaN; the
+    # scale 1 there hands the ±inf spatial entries straight through. It tests `isinf`, not
+    # `~isfinite`: a NaN `u` (a NaN entry, or c = NaN) must give NaN, not the finite [0, y_s].
+    scale = jnp.where(jnp.isinf(u), 1.0, _arsinhc(u_sq, u))
 
     v0 = jnp.zeros(1, dtype=y.dtype)
     v_rest = scale * y_rest

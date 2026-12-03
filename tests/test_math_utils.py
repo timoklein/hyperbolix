@@ -7,7 +7,13 @@ import pytest
 
 from hyperbolix.utils.math_utils import (
     MIN_NORM,
+    _arctanc,
+    _arsinhc,
+    _artanhc,
     _pow2_divisor,
+    _sinhc,
+    _tanc,
+    _tanhc,
     acosh,
     asinh,
     atanh,
@@ -1196,3 +1202,116 @@ def test_tanh_keeps_bfloat16():
     assert np.all(np.abs(np.asarray(out, dtype=np.float64)) < 1.0)
     for fn in (sinh, cosh, capped_exp, asinh, atanh):
         assert fn(jnp.asarray([0.5], dtype=jnp.bfloat16)).dtype == jnp.bfloat16, fn.__name__
+
+
+# ---------------------------------------------------------------------------------------------------
+# Smooth even ratios f(z)/z of z2 = z² (origin maps)
+# ---------------------------------------------------------------------------------------------------
+
+_LD = np.longdouble
+# name -> (function, longdouble reference of z, domain cap on z2, d/dz2 and d²/dz2² at 0)
+_RATIOS = {
+    "_tanhc": (_tanhc, lambda z: np.tanh(z) / z, 30.0, -1.0 / 3.0, 4.0 / 15.0),
+    "_tanc": (_tanc, lambda z: np.tan(z) / z, 2.0, 1.0 / 3.0, 4.0 / 15.0),
+    "_artanhc": (_artanhc, lambda z: np.arctanh(z) / z, 0.8, 1.0 / 3.0, 2.0 / 5.0),
+    "_arctanc": (_arctanc, lambda z: np.arctan(z) / z, 30.0, -1.0 / 3.0, 2.0 / 5.0),
+    "_sinhc": (_sinhc, lambda z: np.sinh(z) / z, 30.0, 1.0 / 6.0, 1.0 / 60.0),
+    "_arsinhc": (_arsinhc, lambda z: np.arcsinh(z) / z, 30.0, -1.0 / 6.0, 3.0 / 20.0),
+}
+_RATIO_NAMES = list(_RATIOS)
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64], ids=["f32", "f64"])
+@pytest.mark.parametrize("name", _RATIO_NAMES)
+def test_even_ratios_match_a_longdouble_reference(name, dtype):
+    """Within 3 eps of ``f(z)/z`` in longdouble on z2 from 1e-30 to the domain cap, seam included."""
+    fn, ref, cap, _, _ = _RATIOS[name]
+    z2 = np.concatenate([np.logspace(-30, np.log10(cap), 3000), [0.0625 * (1 - 1e-6), 0.0625, 0.0625 * (1 + 1e-6)]])
+    z2 = np.asarray(jnp.asarray(z2, dtype=dtype))  # the rounded inputs are the reference's inputs
+    got = np.asarray(jax.jit(fn)(jnp.asarray(z2)), dtype=_LD)
+    z = np.sqrt(z2.astype(_LD))
+    want = ref(z)
+    rel = np.abs(got - want) / np.abs(want)
+    assert float(np.max(rel)) <= 3.0 * float(jnp.finfo(dtype).eps), f"max rel err {float(np.max(rel)):.3e}"
+    assert float(fn(jnp.asarray(0.0, dtype=dtype))) == 1.0
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64], ids=["f32", "f64"])
+@pytest.mark.parametrize("name", _RATIO_NAMES)
+def test_even_ratios_have_exact_derivatives_at_zero(name, dtype):
+    """First and second derivative in z2 at 0 are the Maclaurin coefficients a1 and 2·a2, in both AD modes."""
+    fn, _, _, d1, d2 = _RATIOS[name]
+    zero = jnp.asarray(0.0, dtype=dtype)
+    tol = 4 * float(jnp.finfo(dtype).eps)
+    assert float(jax.grad(fn)(zero)) == pytest.approx(d1, rel=tol)
+    assert float(jax.jacfwd(fn)(zero)) == pytest.approx(d1, rel=tol)
+    assert float(jax.grad(jax.grad(fn))(zero)) == pytest.approx(d2, rel=tol)
+    assert float(jax.jacfwd(jax.jacrev(fn))(zero)) == pytest.approx(d2, rel=tol)
+    third = jax.grad(jax.grad(jax.grad(fn)))(zero)
+    assert np.isfinite(float(third))
+
+
+@pytest.mark.parametrize("name", _RATIO_NAMES)
+def test_even_ratio_derivatives_match_finite_differences_across_the_seam(name):
+    """float64 first and second derivatives vs Richardson-extrapolated central differences of the longdouble reference."""
+    fn, ref, cap, _, _ = _RATIOS[name]
+
+    def f_ref(t):
+        t = _LD(t)
+        return ref(np.sqrt(t)) if t != 0 else _LD(1.0)
+
+    def d1_fd(t, h):
+        def central(s):
+            return (f_ref(t + s) - f_ref(t - s)) / (2 * _LD(s))
+
+        return (4 * central(h / 2) - central(h)) / 3
+
+    def d2_fd(t, h):
+        def central(s):
+            return (f_ref(t + s) - 2 * f_ref(t) + f_ref(t - s)) / (_LD(s) ** 2)
+
+        return (4 * central(h / 2) - central(h)) / 3
+
+    g1 = jax.jit(jax.grad(fn))
+    g2 = jax.jit(jax.grad(jax.grad(fn)))
+    for t in (0.01, 0.0625 * (1 - 1e-9), 0.0625, 0.0625 * (1 + 1e-9), 0.3, min(cap, 4.0) * 0.5):
+        x = jnp.asarray(t, dtype=jnp.float64)
+        want1 = float(d1_fd(t, 1e-4 * t))
+        want2 = float(d2_fd(t, 1e-3 * t))
+        assert float(g1(x)) == pytest.approx(want1, rel=1e-9, abs=1e-12), f"d/dz2 at {t}"
+        assert float(g2(x)) == pytest.approx(want2, rel=1e-6, abs=1e-9), f"d2/dz2^2 at {t}"
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64], ids=["f32", "f64"])
+def test_even_ratio_explicit_root_matches_the_default_and_survives_an_overflowed_square(dtype):
+    """``z`` passed by the caller gives the default's value; with ``z2 = inf`` it still gives the closed form."""
+    z2 = jnp.asarray([0.0, 1e-6, 0.05, 0.07, 2.0, 9.0], dtype=dtype)
+    z = jnp.sqrt(z2)
+    for fn in (_tanhc, _tanc, _artanhc, _arctanc, _sinhc, _arsinhc):
+        np.testing.assert_array_equal(np.asarray(fn(z2, z)), np.asarray(fn(z2)))
+    # A root of 1e20 whose square overflows float32: the closed form on the root, not 0 or NaN.
+    big = jnp.asarray(1e20, dtype=dtype)
+    huge_sq = big * big if dtype == jnp.float64 else jnp.asarray(jnp.inf, dtype=dtype)
+    assert float(_arsinhc(huge_sq, big)) == pytest.approx(float(np.arcsinh(1e20) / 1e20), rel=1e-6)
+    assert float(_tanhc(huge_sq, big)) == pytest.approx(1e-20, rel=1e-6)
+    # NaN in gives NaN out.
+    nan = jnp.asarray(jnp.nan, dtype=dtype)
+    for fn in (_tanhc, _tanc, _artanhc, _arctanc, _sinhc, _arsinhc):
+        assert np.isnan(float(fn(nan)))
+
+
+def test_tanhc_cap_bounds_the_closed_form_only():
+    """``cap`` gives ``min(tanh(z), cap)/z`` above the seam and leaves the series untouched."""
+    z2 = jnp.asarray([0.01, 1.0, 100.0], dtype=jnp.float32)
+    cap = jnp.asarray(0.5, dtype=jnp.float32)
+    out = np.asarray(_tanhc(z2, cap=cap))
+    np.testing.assert_array_equal(out[0], np.asarray(_tanhc(z2))[0])
+    assert out[1] == pytest.approx(0.5, rel=1e-6)
+    assert out[2] == pytest.approx(0.05, rel=1e-6)
+
+
+def test_even_ratios_keep_the_input_dtype():
+    for dtype in (jnp.bfloat16, jnp.float32, jnp.float64):
+        z2 = jnp.asarray([0.0, 0.01, 1.0], dtype=dtype)
+        for fn in (_tanhc, _tanc, _artanhc, _arctanc, _sinhc, _arsinhc):
+            assert fn(z2 * 0.5).dtype == dtype, (fn.__name__, dtype)
