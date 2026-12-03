@@ -334,6 +334,20 @@ def test_both_versions(version: str):
     assert delta >= 0.0
 
 
+@pytest.mark.parametrize("version", ["avg", "max", "Average", ""])
+def test_unknown_delta_version_raises(hyperboloid, version: str):
+    """A ``version`` other than "average" or "smallest" raises; it used to fall through to the maximum.
+
+    ``get_delta`` checks before it computes the distance matrix.
+    """
+    distmat = jnp.array([[0.0, 1.0, 2.0, 3.0], [1.0, 0.0, 1.5, 2.5], [2.0, 1.5, 0.0, 1.0], [3.0, 2.5, 1.0, 0.0]])
+    with pytest.raises(ValueError, match="version"):
+        compute_hyperbolic_delta(distmat, version=version)
+    points = jax.vmap(hyperboloid.proj, in_axes=(0, None))(jax.random.normal(jax.random.PRNGKey(0), (6, 3)), 1.0)
+    with pytest.raises(ValueError, match="version"):
+        get_delta(points, hyperboloid, 1.0, version=version)
+
+
 def test_real_hyperbolic_points(hyperboloid):
     """Test with actual hyperbolic points."""
     key = jax.random.PRNGKey(42)
