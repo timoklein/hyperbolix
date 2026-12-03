@@ -6,6 +6,8 @@ Dimension key:
   A, B: the two leading axes of a rank-3 log_prob input
 """
 
+import math
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -578,3 +580,97 @@ def test_rejection_sampler_radii_outside_its_float32_range(scaled_R: float) -> N
     if R > 0.0:
         statistic = scipy.stats.kstest(radii_N, lambda r: _radial_cdf_reference(r, c, R, n)).statistic
         assert statistic < _KS_MAX_D, f"KS statistic {statistic:.4f} against p(r) ∝ sinh²(√c·r)"
+
+
+# =============================================================================================
+# n = 1, large n, large (n-1)·√c·R and negative R (audit B14)
+# =============================================================================================
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+@pytest.mark.parametrize("R", [3.0, 50.0])
+def test_n1_radius_is_uniform_on_0_R(R: float, dtype) -> None:
+    """For n = 1 the radial law p(r) ∝ sinh⁰(√c·r) = 1 is uniform on [0, R].
+
+    n = 1 used to fall into the rejection sampler, whose acceptance exponent (n-2)/2 = -1/2 accepts every
+    proposal: u = cosh(√c·r) - 1 came out uniform instead of r (mean radius 2.23 at R = 3 against 1.5), and
+    in float32 at R = 50 the exponential-tail branch divided by n - 1 = 0 (radii -inf).
+    """
+    c = 1.0
+    radii_N = np.asarray(_sample_radial(jax.random.PRNGKey(30), c, 1, R, (_KS_N,), dtype), np.float64)
+    assert np.all((radii_N >= 0.0) & (radii_N <= R)), f"radii in [{radii_N.min()}, {radii_N.max()}]"
+    statistic = scipy.stats.kstest(radii_N, scipy.stats.uniform(loc=0.0, scale=R).cdf).statistic
+    assert statistic < _KS_MAX_D, f"KS statistic {statistic:.4f} against U(0, R)"
+
+
+def test_n1_sample_is_uniform_in_geodesic_distance() -> None:
+    """``sample`` for n = 1: the geodesic distance to the center is U(0, R), with both signs equally likely."""
+    c, R = 0.5, 3.0
+    manifold = Poincare(dtype=_F64)
+    samples_N1 = uniform_poincare.sample(jax.random.PRNGKey(31), n=1, c=c, R=R, sample_shape=(_KS_N,), dtype=_F64)
+    radii_N = np.asarray(jax.vmap(lambda x_D: manifold.dist_0(x_D, c))(samples_N1))
+    statistic = scipy.stats.kstest(radii_N, scipy.stats.uniform(loc=0.0, scale=R).cdf).statistic
+    assert statistic < _KS_MAX_D, f"KS statistic {statistic:.4f} against U(0, R)"
+    assert abs(float(np.mean(np.sign(np.asarray(samples_N1[:, 0]))))) < 0.05
+
+
+@pytest.mark.parametrize(("n", "R"), [(72, 1.0), (90, 1.0), (72, 2.0)])
+def test_volume_float32_tracks_float64_where_the_sphere_area_factor_overflows(n: int, R: float) -> None:
+    """``volume`` in float32 matches float64 for n ≥ 71, where Γ(n/2) passes the float32 maximum.
+
+    The sphere area ``2π^{n/2}/exp(lgamma(n/2))`` divided by an overflowed Γ(n/2) and returned 0 from n = 71
+    on (n = 72: Γ(36) ≈ 1.0e40), although the volume itself is a normal float32 number. ``volume`` is now
+    ``exp(_log_volume)``, whose float32 error grows like ``eps·|log volume|``.
+    """
+    v32 = float(uniform_poincare.volume(1.0, n, R, dtype=jnp.float32))
+    v64 = float(uniform_poincare.volume(1.0, n, R, dtype=_F64))
+    assert np.finfo(np.float32).tiny < v64 < np.finfo(np.float32).max, "case is outside float32's normal range"
+    np.testing.assert_allclose(v32, v64, rtol=2e-5)
+
+
+# log ∫_0^X sinh^{n-1}(x) dx at X = √c·R, from mpmath (exact binomial series at 3000 digits where it converges,
+# else the exponential-shift integral; the two agree to 2.3e-12 where both exist).
+# logs/2026-12-03_gemini-audit/1b-distributions/probe_b14c_test_references.out
+_LOG_RADIAL_INTEGRAL = {
+    (256, 10.0): 2367.706204882306451035072,
+    (64, 30.0): 1842.188592898331912818819,
+    (1024, 0.01): -4722.608725549334129287514,
+    (4096, 0.001): -28302.48270671066842474365,
+    (5, 3.0): 7.82153900152623405745362,
+}
+
+
+@pytest.mark.parametrize(("n", "scaled_R"), list(_LOG_RADIAL_INTEGRAL))
+def test_log_volume_matches_the_mpmath_reference_where_the_integrand_concentrates(n: int, scaled_R: float) -> None:
+    """``_log_volume`` matches an mpmath reference where sinh^{n-1}(√c·r) is a spike at the boundary.
+
+    64-point Gauss-Legendre on [0, R] cannot resolve an integrand that falls by e^{-40} within a fraction of
+    the interval: the float64 log-volume was 1.29e-2 low at n = 256, √c·R = 10, 1.55e-3 at n = 64, √c·R = 30,
+    and in high dimension also at small radius, where sinh^{n-1} is a polynomial of degree n - 1 past the rule's
+    exact degree 127 (1.2e-6 at n = 1024, √c·R = 0.01; 0.12 at n = 4096, √c·R = 0.001). The quadrature now runs
+    on the exponential shift r = R - u/((n-1)·√c) over the part of u ∈ [0, (n-1)·√c·R] where the integrand is
+    above e^{-40} of its peak. The n = 5 row stays on the old rule and pins it. float32 is held to float64.
+    """
+    c = 0.5
+    R = scaled_R / np.sqrt(c)
+    log_omega = np.log(2.0) + 0.5 * n * np.log(np.pi) - math.lgamma(0.5 * n)
+    # Vol = ω_{n-1}/c^{(n-1)/2} · ∫_0^R sinh^{n-1}(√c·r) dr = ω_{n-1} · c^{-n/2} · ∫_0^{√c·R} sinh^{n-1}(x) dx
+    expected = log_omega - 0.5 * n * np.log(c) + _LOG_RADIAL_INTEGRAL[(n, scaled_R)]
+    got64 = float(uniform_poincare._log_volume(c, n, R, _F64))
+    got32 = float(uniform_poincare._log_volume(c, n, R, jnp.float32))
+    assert got64 == pytest.approx(expected, rel=1e-13, abs=1e-9)
+    assert got32 == pytest.approx(got64, rel=2e-6)
+
+
+def test_negative_radius_is_rejected() -> None:
+    """A geodesic ball has R ≥ 0; ``volume``, ``sample`` and ``log_prob`` used to accept R < 0 (volume -5.1 at R = -1)."""
+    x_D = jnp.zeros(3, dtype=_F64)
+    with pytest.raises(ValueError, match="R must be"):
+        uniform_poincare.volume(1.0, 3, -1.0)
+    with pytest.raises(ValueError, match="R must be"):
+        uniform_poincare.sample(jax.random.PRNGKey(0), n=3, c=1.0, R=-1.0)
+    with pytest.raises(ValueError, match="R must be"):
+        uniform_poincare.log_prob(x_D, c=1.0, R=jnp.asarray(-0.5, dtype=_F64))
+    # R = 0 stays valid (the radius-zero ball), and a traced R is not inspected.
+    assert float(uniform_poincare.volume(1.0, 3, 0.0)) == 0.0
+    assert jax.jit(lambda R: uniform_poincare.log_prob(x_D, c=1.0, R=R))(jnp.asarray(1.0, dtype=_F64)).shape == ()

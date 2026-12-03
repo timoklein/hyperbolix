@@ -8,6 +8,7 @@ hyperbolic radial density, form a tangent vector, and map to the ball.
 The radial density is p(r) ∝ sinh^{n-1}(√c·r) on [0, R].  A substitution
 u = cosh(√c·r) - 1 = 2·sinh²(√c·r/2) (evaluated in the half-angle form, and inverted as
 r = 2·asinh(√(u/2))/√c, so small radii do not round away) simplifies sampling:
+  - n = 1: no sinh factor, r is uniform on [0, R]
   - n = 2: u is uniform on [0, cosh(√c·R) - 1]  (closed-form)
   - n ≥ 3: rejection sampling with acceptance ∝ (u·(u+2))^{(n-2)/2}. Where the loop cannot accept
     a draw (u_max is not a normal float, or u_max·(u_max+2) overflows), the radius is drawn in
@@ -22,6 +23,7 @@ Dimension key:
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 from jaxtyping import Array, Float, PRNGKeyArray
 
 from hyperbolix.manifolds import Manifold
@@ -89,6 +91,24 @@ def _default_float_dtype() -> jnp.dtype:
     return jnp.dtype(jnp.result_type(float))
 
 
+def _check_radius(R) -> None:
+    """Raise ``ValueError`` for a concrete radius that is negative or NaN.
+
+    A traced ``R`` (inside ``jit``, ``vmap`` or ``grad``) has no value to inspect and passes unchecked.
+    """
+    try:
+        R_np = np.asarray(R)
+    except jax.errors.TracerArrayConversionError:
+        return
+    if not np.all(R_np >= 0):  # `not >=` also rejects NaN
+        raise ValueError(f"R must be a non-negative geodesic radius, got {R!r}")
+
+
+# Below e^{-_SHIFT_DECAY} of its peak, the shifted radial integrand (see `_log_volume`) is dropped:
+# e^{-40} = 4.2e-18, under float64's relative precision.
+_SHIFT_DECAY = 40.0
+
+
 # ---------------------------------------------------------------------------
 # Volume of geodesic ball
 # ---------------------------------------------------------------------------
@@ -99,47 +119,47 @@ def volume(c: float, n: int, R: float, dtype=None) -> Float[Array, ""]:
 
     where ω_{n-1} is the surface area of the unit (n-1)-sphere.
 
-    Computed via 64-point Gauss-Legendre quadrature.
+    Computed as ``exp(_log_volume(...))``, the 64-point Gauss-Legendre quadrature in log space. The
+    direct product overflowed in its factors although the volume itself is representable: in float32
+    ``Γ(n/2)`` passes the float32 maximum at n = 71 and the volume came out 0 from there on. The cost is
+    a relative error of ``eps·|log Vol|`` (in float32 about 6e-8 per unit of log-volume).
 
     Args:
         c: Positive curvature parameter.
         n: Ambient dimension of the Poincaré ball.
-        R: Geodesic radius of the ball.
+        R: Geodesic radius of the ball (non-negative; a concrete negative ``R`` raises ``ValueError``).
         dtype: Working/output dtype. Default: JAX's default float dtype.
 
     Returns:
         Scalar volume, of dtype ``dtype``.
     """
+    _check_radius(R)
     working_dtype = jnp.dtype(dtype) if dtype is not None else _default_float_dtype()
-
-    # ω_{n-1} = 2 π^{n/2} / Γ(n/2)
-    half_n = jnp.asarray(n / 2.0, dtype=working_dtype)
-    omega = 2.0 * jnp.asarray(jnp.pi, dtype=working_dtype) ** half_n / jnp.exp(jax.lax.lgamma(half_n))
-
-    sqrt_c = jnp.sqrt(jnp.asarray(c, dtype=working_dtype))
-    R_arr = jnp.asarray(R, dtype=working_dtype)
-
-    # Map GL nodes from [-1, 1] to [0, R]: r = R/2 · (t + 1)
-    nodes_Q = jnp.asarray(_GL_NODES, dtype=working_dtype)
-    weights_Q = jnp.asarray(_GL_WEIGHTS, dtype=working_dtype)
-    r_nodes_Q = (R_arr / 2.0) * (nodes_Q + 1.0)
-    # safe_sinh: expm1-form accuracy fix over XLA's CPU jnp.sinh (up to ~17-496 ulps off for
-    # |x| >= 16), plus its overflow clip for free.
-    integrand_Q = safe_sinh(sqrt_c * r_nodes_Q) ** (n - 1)
-    integral = (R_arr / 2.0) * jnp.sum(weights_Q * integrand_Q)
-
-    vol = omega / sqrt_c ** (n - 1) * integral
-    return vol
+    return jnp.exp(_log_volume(c, n, R, working_dtype))
 
 
 def _log_volume(c: float, n: int, R: float, dtype) -> Float[Array, ""]:
     """``log(volume(c, n, R))`` computed in log space, so it stays finite where the volume overflows.
 
-    The same 64-point Gauss-Legendre quadrature as :func:`volume`, summed with ``logsumexp`` over
-    ``log(w_q) + (n-1)·log(sinh(√c·r_q))``. In float32 the volume itself passes the float32 maximum
-    at n = 11, R = 10 (log-volume 93.8), and ``log(volume)`` was ``inf`` there. ``log(sinh(x))``
-    is formed as ``x + log(-expm1(-2x)) - log 2``, which neither overflows for large ``x`` nor
-    cancels for small ``x``.
+    64-point Gauss-Legendre quadrature of the radial integral, summed with ``logsumexp`` over
+    ``log(w_q) + log f(node_q)``. In float32 the volume itself passes the float32 maximum at n = 11,
+    R = 10 (log-volume 93.8), and ``log(volume)`` was ``inf`` there. ``log(sinh(x))`` is formed as
+    ``x + log(-expm1(-2x)) - log 2``, which neither overflows for large ``x`` nor cancels for small ``x``.
+
+    The rule runs on one of two variables:
+
+    * ``r ∈ [0, R]``, the plain rule, where the integrand ``sinh^{n-1}(√c·r)`` is smooth on that scale.
+    * The exponential shift ``r = R - u/k``, ``k = (n-1)·√c``, where it is a spike at ``r = R``. With
+      ``x = √c·r``, ``sinh^{n-1}(x) = e^{kR - u}·(1 - e^{-2x})^{n-1}/2^{n-1}``, so
+
+          ∫₀ᴿ sinh^{n-1}(√c·r) dr = e^{kR}/(2^{n-1}·k) · ∫₀^{kR} e^{-u}·(1 - e^{-2x(u)})^{n-1} du.
+
+      The log-slope of the new integrand is ``-coth(x(u)) ≤ -coth(√c·R)``, so it has fallen below
+      e^{-40} of its value at u = 0 by ``u_cap = 40·tanh(√c·R)``; the rule runs on ``[0, u_cap]``. The
+      shift is taken where it truncates, ``kR > u_cap``. On the plain rule the spike was missed: the
+      float64 log-volume was 1.29e-2 low at n = 256, √c·R = 10, and in high dimension also at small
+      radius, where ``sinh^{n-1}`` is a polynomial of degree n - 1 past the rule's exact degree 127
+      (0.12 at n = 4096, √c·R = 0.001). Where ``kR ≤ u_cap`` the plain rule is unchanged.
 
     Args:
         c: Positive curvature parameter.
@@ -151,14 +171,11 @@ def _log_volume(c: float, n: int, R: float, dtype) -> Float[Array, ""]:
         Scalar log-volume, of dtype ``dtype``.
     """
     working_dtype = jnp.dtype(dtype)
+    log_2 = jnp.log(jnp.asarray(2.0, dtype=working_dtype))
 
     # log ω_{n-1} = log 2 + (n/2)·log π - log Γ(n/2)
     half_n = jnp.asarray(n / 2.0, dtype=working_dtype)
-    log_omega = (
-        jnp.log(jnp.asarray(2.0, dtype=working_dtype))
-        + half_n * jnp.log(jnp.asarray(jnp.pi, dtype=working_dtype))
-        - jax.lax.lgamma(half_n)
-    )
+    log_omega = log_2 + half_n * jnp.log(jnp.asarray(jnp.pi, dtype=working_dtype)) - jax.lax.lgamma(half_n)
 
     c_arr = jnp.asarray(c, dtype=working_dtype)
     sqrt_c = jnp.sqrt(c_arr)
@@ -168,11 +185,31 @@ def _log_volume(c: float, n: int, R: float, dtype) -> Float[Array, ""]:
     nodes_Q = jnp.asarray(_GL_NODES, dtype=working_dtype)
     weights_Q = jnp.asarray(_GL_WEIGHTS, dtype=working_dtype)
     x_Q = sqrt_c * (R_arr / 2.0) * (nodes_Q + 1.0)
-    log_sinh_Q = x_Q + jnp.log(-jnp.expm1(-2.0 * x_Q)) - jnp.log(jnp.asarray(2.0, dtype=working_dtype))
+    log_sinh_Q = x_Q + jnp.log(-jnp.expm1(-2.0 * x_Q)) - log_2
     # n == 1 has no sinh factor. Skipping it (instead of multiplying by zero) keeps a radius-zero
     # ball at log-volume -inf: there log_sinh_Q is -inf, and 0 * -inf would be NaN.
     log_integrand_Q = jnp.log(weights_Q) + (n - 1) * log_sinh_Q if n > 1 else jnp.log(weights_Q)
     log_integral = jnp.log(R_arr / 2.0) + jax.nn.logsumexp(log_integrand_Q)
+
+    if n > 1:
+        # Exponential shift (docstring). k·R = (n-1)·√c·R.
+        x_R = sqrt_c * R_arr
+        u_cap = _SHIFT_DECAY * jnp.tanh(x_R)
+        shifted = (n - 1) * x_R > u_cap
+        # Double-where: the unselected side gets x_R = 2 and u ∈ [0, 1], where x(u) ≥ 1 and every term is finite,
+        # so its zero cotangent cannot meet an inf or NaN (R = 0 would give log(0) here).
+        x_R_shift = jnp.where(shifted, x_R, 2.0)
+        u_max = jnp.where(shifted, u_cap, 1.0)
+        u_Q = 0.5 * u_max * (nodes_Q + 1.0)
+        x_u_Q = x_R_shift - u_Q / (n - 1)
+        log_f_Q = -u_Q + (n - 1) * jnp.log(-jnp.expm1(-2.0 * x_u_Q))
+        log_integral_shift = (
+            (n - 1) * (x_R_shift - log_2)
+            - jnp.log((n - 1) * sqrt_c)
+            + jnp.log(0.5 * u_max)
+            + jax.nn.logsumexp(jnp.log(weights_Q) + log_f_Q)
+        )
+        log_integral = jnp.where(shifted, log_integral_shift, log_integral)
 
     return log_omega - (n - 1) / 2.0 * jnp.log(c_arr) + log_integral
 
@@ -320,6 +357,11 @@ def _sample_radial(
     dtype,
 ) -> Float[Array, "..."]:
     """Sample geodesic radii from p(r) ∝ sinh^{n-1}(√c·r) on [0, R]."""
+    if n == 1:
+        # sinh⁰ = 1: the radius is uniform on [0, R]. The rejection sampler's exponent (n-2)/2 = -1/2
+        # accepted every proposal and made u = cosh(√c·r) - 1 uniform instead (mean radius 2.23 at
+        # R = 3, not 1.5), and its exponential tail divided by n - 1 = 0 (radii -inf in float32 at R = 50).
+        return jnp.asarray(R, dtype=dtype) * jax.random.uniform(key, shape=shape, dtype=dtype)
     if n == 2:
         return _sample_radial_n2(key, c, R, shape, dtype)
     else:
@@ -354,7 +396,7 @@ def sample(
         key: JAX PRNG key.
         n: Dimension of the Poincaré ball.
         c: Positive curvature parameter.
-        R: Geodesic radius of the ball.
+        R: Geodesic radius of the ball (non-negative; a concrete negative ``R`` raises ``ValueError``).
         sample_shape: Batch shape of samples. Default: () → single sample.
         center: Center of the geodesic ball, shape (n,). Default: origin.
         dtype: Output dtype. Default: inferred, in order of preference, from ``center``,
@@ -379,6 +421,7 @@ def sample(
     # ``mu`` there). Only when the caller supplies neither does a default apply — the manifold's
     # dtype if one was passed, else JAX's default float dtype. Hardcoding float64 here silently
     # upcast float32 pipelines and warned whenever ``jax_enable_x64`` was off.
+    _check_radius(R)
     if dtype is not None:
         dtype = jnp.dtype(dtype)
     elif center is not None:
@@ -437,13 +480,14 @@ def log_prob(
     Args:
         x: Point(s) on the Poincaré ball, shape (..., n).
         c: Positive curvature parameter.
-        R: Geodesic radius of the ball.
+        R: Geodesic radius of the ball (non-negative; a concrete negative ``R`` raises ``ValueError``).
         center: Center of the geodesic ball, shape (n,). Default: origin.
         manifold_module: Optional Manifold instance. Default: Poincare(x.dtype).
 
     Returns:
         Log-probability, shape (...), in ``x``'s dtype.
     """
+    _check_radius(R)
     if manifold_module is not None:
         manifold = manifold_module
     else:
