@@ -27,6 +27,7 @@ from flax import nnx
 from jax.typing import DTypeLike
 from jaxtyping import Array, Float
 
+from ._helpers import _cast_batchnorm_args_to_input_dtype, _cast_params_to_input_dtype
 from .hyperboloid_core import hrc, spatial_to_hyperboloid
 
 # Flax NNX Modules
@@ -123,7 +124,8 @@ class HRCLayerNorm(nnx.Module):
     eps : float, optional
         Small value for numerical stability in HRC (default: 1e-7).
     param_dtype : DTypeLike
-        Storage dtype of the trainable parameters (default: jnp.float32).
+        Storage dtype of the trainable parameters (default: jnp.float32). Compute follows the
+        input's dtype (the parameters are cast to it; the statistics run in at least float32).
 
     Attributes
     ----------
@@ -150,7 +152,12 @@ class HRCLayerNorm(nnx.Module):
         eps: float = 1e-7,
         param_dtype: DTypeLike = jnp.float32,
     ):
-        self.ln = nnx.LayerNorm(num_features, epsilon=epsilon, param_dtype=param_dtype, rngs=rngs)
+        # The scale and bias are cast to the input's dtype, so float32 parameters keep a bfloat16
+        # forward in bfloat16 and float64 ones a float32 forward in float32 (Flax's default promoted
+        # both). The statistics are computed in at least float32 either way.
+        self.ln = nnx.LayerNorm(
+            num_features, epsilon=epsilon, param_dtype=param_dtype, promote_dtype=_cast_params_to_input_dtype, rngs=rngs
+        )
         self.eps = eps
 
     def __call__(
@@ -200,7 +207,8 @@ class HRCRMSNorm(nnx.Module):
     eps : float, optional
         Small value for numerical stability in HRC (default: 1e-7).
     param_dtype : DTypeLike
-        Storage dtype of the trainable parameters (default: jnp.float32).
+        Storage dtype of the trainable parameters (default: jnp.float32). Compute follows the
+        input's dtype (the scale is cast to it; the statistic runs in at least float32).
 
     Attributes
     ----------
@@ -235,7 +243,10 @@ class HRCRMSNorm(nnx.Module):
         eps: float = 1e-7,
         param_dtype: DTypeLike = jnp.float32,
     ):
-        self.rms = nnx.RMSNorm(num_features, epsilon=epsilon, param_dtype=param_dtype, rngs=rngs)
+        # The scale is cast to the input's dtype (see HRCLayerNorm).
+        self.rms = nnx.RMSNorm(
+            num_features, epsilon=epsilon, param_dtype=param_dtype, promote_dtype=_cast_params_to_input_dtype, rngs=rngs
+        )
         self.eps = eps
 
     def __call__(
@@ -298,6 +309,8 @@ class HRCBatchNorm(nnx.Module):
     param_dtype : DTypeLike
         Storage dtype of the trainable parameters (default: jnp.float32). The running mean and
         variance are stored in the same dtype, and in float32 for half-precision parameters.
+        Compute follows the input's dtype (scale and bias are cast to it); the batch and running
+        statistics enter in at least float32.
 
     Attributes
     ----------
@@ -343,6 +356,9 @@ class HRCBatchNorm(nnx.Module):
             momentum=momentum,
             epsilon=epsilon,
             param_dtype=param_dtype,
+            # Scale and bias in the input's dtype (see HRCLayerNorm), the running statistics in at
+            # least float32, so an eval step normalizes with the float32 statistics.
+            promote_dtype=_cast_batchnorm_args_to_input_dtype,
             rngs=rngs,
         )
         # nnx.BatchNorm creates its running statistics in float32 whatever `param_dtype` says, and

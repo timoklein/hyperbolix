@@ -407,8 +407,8 @@ class LorentzMLA(nnx.Module):
         key_rope_BSP = hope_rotate_space(latent_rope_BSY[..., R:], positions, self.rope_base)  # (B, S, P), one per token
 
         # 3. Normalize the latent into a point, then decompress keys and values for all heads.
-        # nnx.RMSNorm promotes a low-precision input to its float32 scale; cast back so a
-        # bfloat16 forward stays bfloat16 (HELM's F.rms_norm keeps the input dtype).
+        # HRCRMSNorm casts its scale to the input's dtype, so a bfloat16 forward stays bfloat16
+        # (HELM's F.rms_norm keeps the input dtype); the cast below only restates that.
         latent_point_BSZ = self.kv_norm(latent_BSR, c, c, space_only=True).astype(work_dtype)  # (B, S, Z) = (B, S, R+1)
         key_value_BSG = self.wkv_b(latent_point_BSZ, c, c, return_space=True)  # (B, S, G) = (B, S, H*U)
         key_value_BSHU = key_value_BSG.reshape(B, S, H, N + V)  # (B, S, H, U)

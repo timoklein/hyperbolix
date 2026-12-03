@@ -34,6 +34,13 @@ from hyperbolix.nn_layers import (
     FGGConv2D,
     FGGLinear,
     FGGLorentzMLR,
+    HRCBatchNorm,
+    HRCLayerNorm,
+    HRCRMSNorm,
+    HyperPPFeatureScaling,
+    HypLinearHyperboloidFHCNN,
+    HypLinearHyperboloidFHNN,
+    LorentzConv2D,
     LorentzResidual,
 )
 
@@ -158,3 +165,98 @@ def test_float32_params_with_bfloat16_input_keep_float32_parameter_arithmetic(na
     assert out.dtype == BF16
     ref = call(layer, x.astype(F32)).astype(BF16)
     assert _max_rel_err(out, ref) < 3e-2
+
+
+# ---------------------------------------------------------------------------
+# FHCNN/FHNN on manifold input compute in the manifold's dtype
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        lambda m: HypLinearHyperboloidFHCNN(m, 7, 5, rngs=nnx.Rngs(0)),
+        lambda m: HypLinearHyperboloidFHCNN(m, 7, 5, rngs=nnx.Rngs(0), normalize=True),
+        lambda m: HypLinearHyperboloidFHNN(m, 7, 5, rngs=nnx.Rngs(0)),
+    ],
+    ids=["FHCNN", "FHCNN[normalize]", "FHNN"],
+)
+def test_fhcnn_fhnn_manifold_input_follow_the_manifold_dtype(build):
+    """A float64 input on a float32 manifold is cast to float32, as with ``input_space="tangent"``."""
+    layer = build(Hyperboloid(dtype=F32))
+    x = _points((6, 7), dtype=F64)
+    out = layer(x, C_VAL)
+    assert out.dtype == F32
+    assert jnp.array_equal(out, layer(x.astype(F32), C_VAL))
+
+
+# ---------------------------------------------------------------------------
+# Wrapped Flax modules cast their parameters to the input dtype
+# ---------------------------------------------------------------------------
+
+
+def _hrc_bn_eval(pd):
+    bn = HRCBatchNorm(6, rngs=nnx.Rngs(0), param_dtype=pd)
+    bn(_points((16, 7), dtype=F32, seed=3), C_VAL, use_running_average=False)  # move the running stats off init
+    return bn
+
+
+D4_CASES = {
+    "HRCLayerNorm": (lambda pd: HRCLayerNorm(6, rngs=nnx.Rngs(0), param_dtype=pd), lambda layer, x: layer(x, C_VAL)),
+    "HRCRMSNorm": (lambda pd: HRCRMSNorm(6, rngs=nnx.Rngs(0), param_dtype=pd), lambda layer, x: layer(x, C_VAL)),
+    "HRCRMSNorm[space_only]": (
+        lambda pd: HRCRMSNorm(6, rngs=nnx.Rngs(0), param_dtype=pd),
+        lambda layer, x: layer(x[..., 1:], C_VAL, space_only=True),
+    ),
+    "HRCBatchNorm[train]": (
+        lambda pd: HRCBatchNorm(6, rngs=nnx.Rngs(0), param_dtype=pd),
+        lambda layer, x: layer(x, C_VAL, use_running_average=False),
+    ),
+    "HRCBatchNorm[eval]": (_hrc_bn_eval, lambda layer, x: layer(x, C_VAL, use_running_average=True)),
+    "LorentzConv2D": (
+        lambda pd: LorentzConv2D(Hyperboloid(), 7, 5, 3, rngs=nnx.Rngs(0), param_dtype=pd),
+        lambda layer, x: layer(x.reshape(2, 2, 4, 7), C_VAL),
+    ),
+    "HyperPPFeatureScaling[alpha]": (
+        lambda pd: HyperPPFeatureScaling(7, alpha=0.9, rngs=nnx.Rngs(0), param_dtype=pd),
+        lambda layer, x: layer(x, C_VAL),
+    ),
+}
+
+
+@pytest.mark.parametrize("name", sorted(D4_CASES))
+def test_wrapped_flax_modules_keep_a_bfloat16_input_in_bfloat16(name):
+    """Float32 parameters no longer promote a bfloat16 forward to float32."""
+    build, call = D4_CASES[name]
+    layer = build(F32)
+    x = _points((16, 7), dtype=F32, seed=1)
+    out = call(layer, x.astype(BF16))
+    assert out.dtype == BF16, name
+    ref = call(layer, x.astype(BF16).astype(F32))
+    assert _max_rel_err(out, ref) < 3e-2, name
+
+
+@pytest.mark.parametrize("name", sorted(D4_CASES))
+def test_wrapped_flax_modules_keep_a_float32_input_in_float32(name, full_float32_matmul):
+    """Float64 parameters no longer promote a float32 forward to float64."""
+    build, call = D4_CASES[name]
+    layer = build(F64)
+    x = _points((16, 7), dtype=F32, seed=1)
+    out = call(layer, x)
+    assert out.dtype == F32, name
+    ref = call(_cast_state(layer, F32), x)
+    assert _max_rel_err(out, ref) < 1e-6, name
+
+
+def test_hrc_batchnorm_bfloat16_eval_normalizes_with_float32_statistics():
+    """In eval mode the float32 running statistics are not rounded to bfloat16 before use.
+
+    A bfloat16 eval forward equals the float32 eval forward on the same bfloat16 input, rounded
+    to bfloat16 once (the batch statistics of train mode are float32 as well).
+    """
+    bn = _hrc_bn_eval(F32)
+    x = _points((16, 7), dtype=BF16, seed=1)
+    out = bn(x, C_VAL, use_running_average=True)
+    ref = bn(x.astype(F32), C_VAL, use_running_average=True)
+    assert out.dtype == BF16
+    np.testing.assert_array_equal(np.asarray(out[..., 1:], np.float32), np.asarray(ref[..., 1:].astype(BF16), np.float32))

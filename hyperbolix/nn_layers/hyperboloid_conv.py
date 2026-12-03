@@ -18,7 +18,7 @@ from jaxtyping import Array, Float
 from hyperbolix.manifolds.hyperboloid import Hyperboloid
 from hyperbolix.utils.curvature import _inv_softplus
 
-from ._helpers import as_pair, init_dtype, validate_hyperboloid_manifold
+from ._helpers import _cast_params_to_input_dtype, as_pair, init_dtype, validate_hyperboloid_manifold
 from .hyperboloid_core import extract_patches, hcat_ambient_dim, hrc
 from .hyperboloid_linear import (
     _assert_v_max_safe,
@@ -82,9 +82,9 @@ class LorentzConv2D(nnx.Module):
         Padding mode: 'SAME', 'VALID', or explicit padding (default: 'SAME')
     param_dtype : DTypeLike
         Storage dtype of the trainable parameters (default: jnp.float32).
-        Compute precision follows Flax's promotion of the input's and the
-        parameters' dtypes; ``manifold_module`` is used only to validate the
-        input family, its ``dtype`` is not consulted.
+        Compute precision follows the input array's dtype (the parameters are
+        cast to it); ``manifold_module`` is used only to validate the input
+        family, its ``dtype`` is not consulted.
 
     Notes
     -----
@@ -135,6 +135,9 @@ class LorentzConv2D(nnx.Module):
             strides=stride,
             padding=padding,
             param_dtype=param_dtype,
+            # Kernel and bias cast to the input's dtype: Flax's default promoted a bfloat16 input to
+            # float32 parameters and a float32 input to float64 ones.
+            promote_dtype=_cast_params_to_input_dtype,
             rngs=rngs,
         )
 

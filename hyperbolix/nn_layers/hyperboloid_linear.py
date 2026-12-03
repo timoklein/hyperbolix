@@ -52,6 +52,9 @@ def _fhcnn_forward(
 
     Used by both HypLinearHyperboloidFHCNN and HypConv2DHyperboloid.
     """
+    # The manifold's dtype decides: a manifold-space input is cast to it, as `expmap_0` casts a
+    # tangent one (a no-op for an input already in that dtype).
+    x_BI = manifold._cast(x_BI)
     # Map to manifold if needed (static branch - JIT friendly)
     if input_space == "tangent":
         x_BI = jax.vmap(manifold.expmap_0, in_axes=(0, None), out_axes=0)(x_BI, c)
@@ -143,6 +146,8 @@ def _fhnn_forward(
     sigmoid with an additive floor at 1/sqrt(c), and spatial coordinates are
     rescaled so the output lies on the hyperboloid.
     """
+    # The manifold's dtype decides (see `_fhcnn_forward`).
+    x_BI = manifold._cast(x_BI)
     # Map to manifold if needed (static branch - JIT friendly)
     if input_space == "tangent":
         x_BI = jax.vmap(manifold.expmap_0, in_axes=(0, None), out_axes=0)(x_BI, c)

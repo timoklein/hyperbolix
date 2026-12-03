@@ -10,10 +10,57 @@ wrap the assignment in ``nnx.data(...)`` or ``object.__setattr__``; both
 would be no-ops here and only obscure intent.
 """
 
+from typing import Any, cast
+
 import jax.numpy as jnp
+from flax.typing import TupleArg
 from jax.typing import DTypeLike
 
 from hyperbolix.manifolds import Hyperboloid, Manifold, Poincare, ProperVelocity, Stereographic
+
+
+def _cast_params_to_input_dtype(args: TupleArg, /, *, dtype: Any = None, inexact: bool = True) -> TupleArg:
+    """``promote_dtype`` hook for a wrapped Flax module: cast its parameters to the input's dtype.
+
+    Flax's default promotes the input and the parameters to a common dtype, so float32
+    parameters would lift a bfloat16/float16 input to float32, and float64 parameters a float32
+    input to float64. Casting the parameters to the input's dtype at use, as :class:`HTCLinear`
+    does, keeps compute in the input dtype. For a float32 or float64 input with float32
+    parameters it is the cast Flax does.
+    """
+    del inexact
+    inputs, *params = args
+    target_dtype = inputs.dtype if dtype is None else dtype
+    cast_args = (jnp.asarray(inputs, target_dtype), *(p if p is None else jnp.asarray(p, target_dtype) for p in params))
+    return cast(TupleArg, cast_args)
+
+
+def _cast_batchnorm_args_to_input_dtype(args: TupleArg, /, *, dtype: Any = None, inexact: bool = True) -> TupleArg:
+    """``promote_dtype`` hook for a wrapped ``nnx.BatchNorm``: the input's dtype, statistics at least float32.
+
+    ``nnx.BatchNorm`` passes ``(x, running_mean, running_var, scale, bias)``. The input, scale and
+    bias go to the input's dtype as in :func:`_cast_params_to_input_dtype`. The running statistics
+    go to the input's dtype promoted to at least float32: the batch statistics of a training step
+    are computed in at least float32 anyway, and an eval step then normalizes with the same
+    float32 statistics instead of bfloat16-rounded ones. The output is still the input's dtype.
+    For float32 and float64 inputs every argument gets the input's dtype.
+    """
+    del inexact
+    inputs, mean, var, scale, bias = args
+    target_dtype = inputs.dtype if dtype is None else dtype
+    stats_dtype = jnp.promote_types(target_dtype, jnp.float32)
+
+    def to(p, d):
+        return p if p is None else jnp.asarray(p, d)
+
+    cast_args = (
+        to(inputs, target_dtype),
+        to(mean, stats_dtype),
+        to(var, stats_dtype),
+        to(scale, target_dtype),
+        to(bias, target_dtype),
+    )
+    return cast(TupleArg, cast_args)
 
 
 def init_dtype(param_dtype: DTypeLike) -> jnp.dtype:
