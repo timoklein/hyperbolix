@@ -157,6 +157,7 @@ def _mobius_denominator(
     x_sqnorm: Float[Array, ""] | None = None,
     y_sqnorm: Float[Array, ""] | None = None,
     signed_sum_sqnorm: Float[Array, ""] | None = None,
+    positive_c: bool = False,
 ) -> Float[Array, ""]:
     """The Möbius denominator ``1 + sign·2c⟨x,y⟩ + c²‖x‖²‖y‖²``, formed without cancellation.
 
@@ -210,8 +211,16 @@ def _mobius_denominator(
 
     ``x_sqnorm``/``y_sqnorm``/``signed_sum_sqnorm`` (``‖x + sign·y‖²``) let a caller that already
     reduced them for its numerator hand them over. ``_addition`` and ``_gyration`` reduce all three,
-    so the ``c > 0`` form costs them no reduction; the ``c ≤ 0`` branch still costs one, because
-    ``c`` is traced and both branches run.
+    so the ``c > 0`` form costs them no reduction.
+
+    ``positive_c`` (static) is for a caller whose curvature is positive by contract, the Poincaré
+    ball: it returns the ``c > 0`` form alone. ``c`` is traced, so otherwise both branches run under
+    a ``where``, and the ``c ≤ 0`` one costs a reduction and the unit-direction temporaries; dropping
+    it made Poincaré ``logmap``'s ``value_and_grad`` 0.55-0.74x as long (float32, B = 2048, CPU).
+    ``_gyration`` does not take it: there the static path made the forward slower.
+    The value is the same either way for ``c > 0``. The closed form is the same polynomial at every
+    ``c``, so a non-positive ``c`` under ``positive_c`` is not wrong, only exposed to cancellation
+    at the spherical antipode.
     """
     c_arr = jnp.asarray(c)
     if x_sqnorm is None:
@@ -225,6 +234,8 @@ def _mobius_denominator(
     # d(y, x)` holds bitwise as it must (test_dist_properties); `‖x - y‖²` is symmetric too, since
     # `x - y` is the exact negation of `y - x`.
     positive_denom = (1.0 - c_arr * x_sqnorm) * (1.0 - c_arr * y_sqnorm) + c_arr * signed_sum_sqnorm
+    if positive_c:
+        return floor_at(positive_denom, _boundary_divisor_floor(x_D, c) ** 2)
 
     # c ≤ 0, as it was. `floor_at(safe_sqrt(·), MIN_NORM)`, the `_proj` idiom: the floor sits
     # *outside* the sqrt because `r_x` divides below, and `safe_sqrt` supplies the finite derivative
@@ -290,11 +301,14 @@ def _proj_batch(x: Float[Array, "... dim"], c: ScalarCurvature) -> Float[Array, 
     return jnp.where(cond, x * (max_norm / norm), x)
 
 
-def _addition(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
+def _addition(
+    x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature, positive_c: bool = False
+) -> Float[Array, "dim"]:
     """Möbius gyrovector addition ``x ⊕ y`` (curvature-generic; non-commutative, non-associative).
 
     Result is kept on the manifold by the same boundary clamp :func:`_proj` applies, but computed
-    from reductions over the *inputs* — see the implementation notes below.
+    from reductions over the *inputs* — see the implementation notes below. ``positive_c`` (static)
+    promises ``c > 0`` and is passed on to :func:`_mobius_denominator`.
 
     References:
         Ungar. "A gyrovector space approach to hyperbolic geometry." 2022.
@@ -321,7 +335,7 @@ def _addition(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature
     # that an O(ε²) difference of O(1) terms, which float32 cannot resolve at all (the whole value
     # is rounding noise from geodesic radius ≈ 8). For c > 0 it is `B_x·B_y + c·s2` from `x2`, `y2`
     # and `s2` above; the c ≤ 0 branch adds one reduction, so the op costs five over the inputs.
-    denom = _mobius_denominator(x, y, c, sign=1, x_sqnorm=x2, y_sqnorm=y2, signed_sum_sqnorm=s2)
+    denom = _mobius_denominator(x, y, c, sign=1, x_sqnorm=x2, y_sqnorm=y2, signed_sum_sqnorm=s2, positive_c=positive_c)
 
     # ‖num‖² expanded in the same two coefficients that built `num_D`, so the clamp decision is
     # consistent with the vector it is applied to (an independently derived norm, e.g. the equally
@@ -389,7 +403,9 @@ def _gyration(
     # Same denominator, and the same cancellation, as `_addition`; see `_mobius_denominator`. The
     # five reductions above replace ‖x‖², ‖y‖², ⟨x,y⟩, ⟨x,z⟩, ⟨y,z⟩ one for one; the c > 0
     # denominator reuses ‖x‖², ‖y‖², ‖s‖², and its c ≤ 0 branch adds one reduction.
-    denom = _mobius_denominator(x, y, c, sign=1, x_sqnorm=x_sqnorm, y_sqnorm=y_sqnorm, signed_sum_sqnorm=s_sqnorm)  # scalar
+    # Always the signed `where` dispatch: Poincaré's static `positive_c` path made `ptransp`'s
+    # forward 1.09-1.15x as long at D = 512-2048 (float32, B = 2048, CPU), against 0.85-0.95x here.
+    denom = _mobius_denominator(x, y, c, sign=1, x_sqnorm=x_sqnorm, y_sqnorm=y_sqnorm, signed_sum_sqnorm=s_sqnorm)
 
     return z + num_D / denom
 

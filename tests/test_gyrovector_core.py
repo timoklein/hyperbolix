@@ -203,6 +203,34 @@ def test_poincare_addition_hessian_at_zero_operand(dtype) -> None:
     np.testing.assert_allclose(np.asarray(hess_KDD, np.float64), fd_KDD, rtol=tol, atol=tol)
 
 
+@pytest.mark.parametrize("sign", _SIGNS)
+def test_mobius_denominator_positive_c_path_matches_the_signed_dispatch(dtype, sign: int) -> None:
+    """``positive_c=True`` (Poincaré's static path) returns the ``where`` dispatch's bits for ``c > 0``.
+
+    Values and gradients in ``(x, y, c)``, bitwise, on random pairs out to scaled radius 12 and at the
+    origin. The static path only drops the ``c ≤ 0`` branch the ``where`` discards.
+    """
+    rng = np.random.default_rng(8)
+    dirs_ND = rng.normal(size=(64, 5))
+    dirs_ND /= np.linalg.norm(dirs_ND, axis=1, keepdims=True)
+    c = 0.4
+    radii_N1 = np.tanh(rng.uniform(0, 6, size=(64, 1))) / math.sqrt(c)
+    x_ND = jnp.asarray(dirs_ND * radii_N1, dtype=dtype).at[0].set(0.0)
+    y_ND = jnp.asarray(np.roll(dirs_ND, 1, axis=0) * radii_N1[::-1], dtype=dtype)
+    c_arr = jnp.asarray(c, dtype=dtype)
+
+    def both(positive_c):
+        def f(x_D, y_D, c_val):
+            return core._mobius_denominator(x_D, y_D, c_val, sign, positive_c=positive_c)
+
+        value_N = jax.vmap(f, in_axes=(0, 0, None))(x_ND, y_ND, c_arr)
+        grads = jax.vmap(jax.grad(f, argnums=(0, 1, 2)), in_axes=(0, 0, None))(x_ND, y_ND, c_arr)
+        return [value_N, *grads]
+
+    for static, dispatched in zip(both(True), both(False), strict=True):
+        assert np.asarray(static).tobytes() == np.asarray(dispatched).tobytes()
+
+
 @pytest.mark.parametrize("a", [2.0, 6.0, 10.0, 12.0])
 @pytest.mark.parametrize("sign", _SIGNS)
 def test_mobius_denominator_float32_accuracy_near_its_minimum(sign: int, a: float) -> None:

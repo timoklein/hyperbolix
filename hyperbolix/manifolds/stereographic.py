@@ -319,9 +319,10 @@ def _dist(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) ->
     num = safe_norm(y - x)
     x_sqnorm = jnp.dot(x, x, precision=MATMUL_PRECISION)
     y_sqnorm = jnp.dot(y, y, precision=MATMUL_PRECISION)
-    # G from the factored denominator: no cancellation at either sign of c (for c < 0 it is 0 at the
+    # G from `_mobius_denominator`: no cancellation at either sign of c (for c < 0 it is 0 at the
     # antipode, where B_x·B_y + c‖x - y‖² would cancel), and the literal slope dG²/dc = -2⟨x,y⟩ at c = 0.
-    denom = jnp.sqrt(_mobius_denominator(x, y, c, sign=-1, x_sqnorm=x_sqnorm, y_sqnorm=y_sqnorm))
+    # Its c > 0 closed form takes ‖x - y‖² from `num`, a scalar square instead of another reduction.
+    denom = jnp.sqrt(_mobius_denominator(x, y, c, sign=-1, x_sqnorm=x_sqnorm, y_sqnorm=y_sqnorm, signed_sum_sqnorm=num * num))
     sqrt_bb = jnp.sqrt(_one_minus_c_sqnorm(x_sqnorm, x, c) * _one_minus_c_sqnorm(y_sqnorm, x, c))
     return 2.0 * _artan_k_pair(num / denom, num / sqrt_bb, -c)
 

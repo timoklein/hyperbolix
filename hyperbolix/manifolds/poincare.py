@@ -202,7 +202,7 @@ def _dist_mobius_direct(x: Float[Array, "dim"], y: Float[Array, "dim"], c: Scala
 def _dist_mobius(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
     """Möbius distance via addition."""
     sqrt_c = jnp.sqrt(c)
-    diff = _addition(-x, y, c)
+    diff = _addition(-x, y, c, positive_c=True)
     # `safe_sqrt`, not `safe_norm`: the argument is a **ball point** (or a difference of two),
     # so `sum(.**2) <= 4/c` and the max-scaling `safe_norm` pays a second reduction for is
     # unreachable here. `safe_sqrt`'s double-`where` supplies the same finite (zero) derivative
@@ -408,7 +408,7 @@ def _expmap(v: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) 
     # than XLA's kernel (expm1 form above the dtype seam, odd Maclaurin series below it in float32)
     # and its ±(1 - 10·eps) output clip only tightens the strict inequality above.
     second_term = tanh(c_norm_prod * lambda_x / 2) / c_norm_prod * v
-    res = _addition(x, second_term, c)
+    res = _addition(x, second_term, c, positive_c=True)
     return res
 
 
@@ -488,16 +488,21 @@ def _logmap(y: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) 
     References:
         Ganea et al. "Hyperbolic neural networks." NeurIPS 2018.
     """
-    sub = _addition(-x, y, c)
+    sub = _addition(-x, y, c, positive_c=True)
     # `safe_sqrt`: exact 0 and exactly-zero VJP at x == y. Identical quantity and form to
     # _dist_mobius_direct's num -- keep the two consistent. No floor here: `c_norm_prod` below
     # already carries the explicit divisor floor.
-    num = safe_sqrt(jnp.sum((y - x) ** 2))
+    diff_sqnorm = jnp.sum((y - x) ** 2)
+    num = safe_sqrt(diff_sqnorm)
     x_sqnorm = jnp.dot(x, x, precision=MATMUL_PRECISION)
     y_sqnorm = jnp.dot(y, y, precision=MATMUL_PRECISION)
-    # ‖(-x) ⊕ y‖ = ‖y - x‖/√D₋ with the factored denominator: the normalization of `sub`. The
-    # norms are reduced once and shared with it and with B_x, B_y below.
-    denom = jnp.sqrt(_mobius_denominator(x, y, c, sign=-1, x_sqnorm=x_sqnorm, y_sqnorm=y_sqnorm))
+    # ‖(-x) ⊕ y‖ = ‖y - x‖/√D₋, D₋ = B_x·B_y + c‖x - y‖²: the normalization of `sub`. The norms
+    # are reduced once and shared with it and with B_x, B_y below.
+    denom = jnp.sqrt(
+        _mobius_denominator(
+            x, y, c, sign=-1, x_sqnorm=x_sqnorm, y_sqnorm=y_sqnorm, signed_sum_sqnorm=diff_sqnorm, positive_c=True
+        )
+    )
     sub_norm = num / denom
     c_norm_prod = floor_at(jnp.sqrt(c) * sub_norm, MIN_NORM)
     # B_x = 1 - c‖x‖² = 2/λ_x and B_y, floored below the cap's rounding band as in
@@ -1070,7 +1075,7 @@ class Poincare(ManifoldBase):
 
     def addition(self, x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
         """Möbius gyrovector addition x ⊕ y."""
-        return _addition(self._cast(x), self._cast(y), self._cast_c(c))
+        return _addition(self._cast(x), self._cast(y), self._cast_c(c), positive_c=True)
 
     def scalar_mul(self, r: float | Float[Array, ""], x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
         """Scalar multiplication r ⊗ x on Poincaré ball."""
