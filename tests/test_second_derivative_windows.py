@@ -16,7 +16,9 @@ both be finite and match it (float32 to 4e-3, float64 to 1e-6, relative to 1 + |
 2. HalfSpace ``_expmap``: ``θ = safe_sqrt(‖p‖²)`` has derivative 0 at ``v = 0``, so ``cosh θ`` lost its quadratic
    term. Before 1.6.0 the second derivatives of ``expmap_0`` and ``scalar_mul`` at the origin were off by 0.16 to
    19 in both dtypes, those of ``expmap`` and ``addition`` at a zero step likewise, and at tiny steps float32 gave
-   inf/NaN (1e-15 to 1e-13) or errors up to 1e5. ``logmap_0`` was already right and stays as coverage.
+   inf/NaN (1e-15 to 1e-13) or errors up to 1e5. ``logmap_0`` was already right and stays as coverage. The steps
+   also run vertically up and down and horizontally, either side of the series seam (θ = 1/4) and of the switch
+   to the upward rearrangement (θ = 1/2), and in bfloat16 (finite, to a few bfloat16 eps).
 
 Dimension key: D point dimension (3), B rows of a batch
 """
@@ -34,6 +36,7 @@ import pytest
 import hyperbolix as hj
 
 _DIR_D = np.array([0.48, -0.6, 0.64])  # unit direction of the small-radius points
+_DIR = tuple(float(a) for a in _DIR_D)  # the same, hashable for the cached oracle
 _W_D = np.array([0.3, -0.7, 0.5])  # weights of the scalar loss <w, f(p, c)>
 _X_HS_D = np.array([0.3, -0.2, 1.4])  # HalfSpace base point of the expmap / addition cases
 _R = 0.7  # scalar_mul factor
@@ -83,9 +86,9 @@ def _library_op(model: str, op: str, dtype) -> Callable:
     raise ValueError(op)
 
 
-def _point(model: str, op: str, radius: float, c: float) -> np.ndarray:
-    """``radius·dir`` from the origin of the op's argument: the zero vector, or ``o = e_n/√c`` for HalfSpace points."""
-    p_D = radius * _DIR_D
+def _point(model: str, op: str, radius: float, c: float, direction: tuple[float, ...] = _DIR) -> np.ndarray:
+    """``radius·direction`` from the origin of the op's argument: the zero vector, or ``o = e_n/√c`` for HalfSpace points."""
+    p_D = radius * np.asarray(direction)
     if model == "halfspace" and op in ("scalar_mul", "logmap_0", "addition"):
         p_D = p_D + np.array([0.0, 0.0, 1.0 / np.sqrt(c)])
     return p_D
@@ -113,9 +116,9 @@ def _loss64(model: str, op: str) -> Callable:
 
 
 @functools.cache
-def _oracle(model: str, op: str, radius: float, c: float, dtype) -> dict[str, np.ndarray]:
+def _oracle(model: str, op: str, radius: float, c: float, dtype, direction: tuple[float, ...] = _DIR) -> dict[str, np.ndarray]:
     """Finite-difference derivatives at the point and curvature rounded to ``dtype`` (what the AD side sees)."""
-    p0_D = _point(model, op, radius, c).astype(dtype).astype(np.float64)
+    p0_D = _point(model, op, radius, c, direction).astype(dtype).astype(np.float64)
     c0 = float(np.asarray(c, dtype=dtype))
     loss64 = _loss64(model, op)
     hp, hc = 1e-3, 1e-3 * max(abs(c0), 0.1)
@@ -171,16 +174,19 @@ def _ad_suite(model: str, op: str, dtype) -> Callable:
     return jax.jit(suite)
 
 
-def _check_against_oracle(model: str, op: str, radius: float, c: float, dtype) -> None:
-    p_D = jnp.asarray(_point(model, op, radius, c), dtype=dtype)
+def _check_against_oracle(
+    model: str, op: str, radius: float, c: float, dtype, direction: tuple[float, ...] = _DIR, tol: float | None = None
+) -> None:
+    p_D = jnp.asarray(_point(model, op, radius, c, direction), dtype=dtype)
     got = _ad_suite(model, op, dtype)(p_D, jnp.asarray(c, dtype=dtype))
-    want = _oracle(model, op, radius, c, dtype)
-    tol = _TOL[dtype]
+    want = _oracle(model, op, radius, c, dtype, direction)
+    tol = _TOL[dtype] if tol is None else tol
+    where = f"|p| = {radius}, c = {c}, direction {direction}"
     for key in _KEYS:
         got_k = np.asarray(got[key], dtype=np.float64)
-        assert np.all(np.isfinite(got_k)), f"{model}.{op} {key} not finite at |p| = {radius}, c = {c}: {got_k}"
+        assert np.all(np.isfinite(got_k)), f"{model}.{op} {key} not finite at {where}: {got_k}"
         err = np.max(np.abs(got_k - want[key]) / (1.0 + np.abs(want[key])))
-        assert err <= tol, f"{model}.{op} {key} off by {err:.2e} (> {tol}) at |p| = {radius}, c = {c}"
+        assert err <= tol, f"{model}.{op} {key} off by {err:.2e} (> {tol}) at {where}"
 
 
 # --------------------------------------------------------------------------------------------------
@@ -268,6 +274,41 @@ def test_proj_derivatives_where_the_cap_is_below_the_norm_floor(radius, dtype):
 @pytest.mark.parametrize("op", _HS_OPS)
 def test_halfspace_origin_second_derivatives(op, c, radius, dtype):
     _check_against_oracle("halfspace", op, radius, c, dtype)
+
+
+# Step directions in the chart: the oblique one above, vertical up and down, horizontal.
+_HS_DIRECTIONS = {"oblique": _DIR, "up": (0.0, 0.0, 1.0), "down": (0.0, 0.0, -1.0), "horizontal": (0.6, 0.8, 0.0)}
+# Step lengths θ = ‖v‖/x_n: tiny, small, and either side of the series/closed-form seam of `_sinhc`/`_cosh_sqrt`
+# (θ = 1/4) and of the switch to the upward rearrangement (θ = 1/2, taken only by steps with v_n > 0).
+_HS_THETAS = (1e-14, 1e-4, 0.25 * (1 - 1e-3), 0.25 * (1 + 1e-3), 0.5 * (1 - 1e-4), 0.5 * (1 + 1e-4))
+# (op, c): expmap_0 at o = e_n/√c (x_n = 1/√c) and expmap at `_X_HS_D`, which ignores c
+_HS_STEP_CASES = (("expmap_0", 1.0), ("expmap_0", 2.5), ("expmap", 1.0))
+
+
+def _hs_step_radius(op: str, c: float, theta: float) -> float:
+    """``‖v‖`` of the step whose scaled length ``‖v‖/x_n`` is ``theta``."""
+    return theta / np.sqrt(c) if op == "expmap_0" else theta * float(_X_HS_D[-1])
+
+
+@pytest.mark.parametrize("dtype", _DTYPES, ids=_DTYPE_IDS)
+@pytest.mark.parametrize("theta", _HS_THETAS)
+@pytest.mark.parametrize("direction", list(_HS_DIRECTIONS))
+@pytest.mark.parametrize(("op", "c"), _HS_STEP_CASES, ids=[f"{op}-c{c}" for op, c in _HS_STEP_CASES])
+def test_halfspace_expmap_second_derivatives_by_direction_and_seam(op, c, direction, theta, dtype):
+    """Every step direction, tiny steps, and both sides of the series seam and of the upward-branch switch."""
+    _check_against_oracle("halfspace", op, _hs_step_radius(op, c, theta), c, dtype, _HS_DIRECTIONS[direction])
+
+
+@pytest.mark.parametrize("theta", (0.0, 1e-4, 0.25 * (1 - 1e-2), 0.25 * (1 + 1e-2), 0.5 * (1 + 1e-2)))
+@pytest.mark.parametrize("direction", list(_HS_DIRECTIONS))
+def test_halfspace_expmap_second_derivatives_in_bfloat16(direction, theta):
+    """bfloat16: ``_sinhc``/``_cosh_sqrt`` take their bfloat16 term counts; every derivative is finite and close.
+
+    The oracle is the float64 finite differences at the bfloat16-rounded point; the tolerance (relative to
+    ``1 + |oracle|``) is a few bfloat16 eps (``2^-7``).
+    """
+    op, c = "expmap_0", 1.0
+    _check_against_oracle("halfspace", op, _hs_step_radius(op, c, theta), c, jnp.bfloat16, _HS_DIRECTIONS[direction], tol=4e-2)
 
 
 def test_halfspace_expmap_jacobian_at_zero_step_float32():

@@ -10,6 +10,7 @@ from hyperbolix.utils.math_utils import (
     _arctanc,
     _arsinhc,
     _artanhc,
+    _cosh_sqrt,
     _pow2_divisor,
     _safe_sq_norm_and_norm,
     _sinhc,
@@ -1219,6 +1220,8 @@ _RATIOS = {
     "_arctanc": (_arctanc, lambda z: np.arctan(z) / z, 30.0, -1.0 / 3.0, 2.0 / 5.0),
     "_sinhc": (_sinhc, lambda z: np.sinh(z) / z, 30.0, 1.0 / 6.0, 1.0 / 60.0),
     "_arsinhc": (_arsinhc, lambda z: np.arcsinh(z) / z, 30.0, -1.0 / 6.0, 3.0 / 20.0),
+    # not a ratio: cosh(√z2) = Σ z2^n/(2n)!, built the same way (HalfSpace exp map)
+    "_cosh_sqrt": (_cosh_sqrt, lambda z: np.cosh(z), 30.0, 1.0 / 2.0, 1.0 / 12.0),
 }
 _RATIO_NAMES = list(_RATIOS)
 
@@ -1334,7 +1337,7 @@ def test_even_ratio_explicit_root_matches_the_default_and_survives_an_overflowed
     """``z`` passed by the caller gives the default's value; with ``z2 = inf`` it still gives the closed form."""
     z2 = jnp.asarray([0.0, 1e-6, 0.05, 0.07, 2.0, 9.0], dtype=dtype)
     z = jnp.sqrt(z2)
-    for fn in (_tanhc, _tanc, _artanhc, _arctanc, _sinhc, _arsinhc):
+    for fn in (_tanhc, _tanc, _artanhc, _arctanc, _sinhc, _arsinhc, _cosh_sqrt):
         np.testing.assert_array_equal(np.asarray(fn(z2, z)), np.asarray(fn(z2)))
     # A root of 1e20 whose square overflows float32: the closed form on the root, not 0 or NaN.
     big = jnp.asarray(1e20, dtype=dtype)
@@ -1343,7 +1346,7 @@ def test_even_ratio_explicit_root_matches_the_default_and_survives_an_overflowed
     assert float(_tanhc(huge_sq, big)) == pytest.approx(1e-20, rel=1e-6)
     # NaN in gives NaN out.
     nan = jnp.asarray(jnp.nan, dtype=dtype)
-    for fn in (_tanhc, _tanc, _artanhc, _arctanc, _sinhc, _arsinhc):
+    for fn in (_tanhc, _tanc, _artanhc, _arctanc, _sinhc, _arsinhc, _cosh_sqrt):
         assert np.isnan(float(fn(nan)))
 
 
@@ -1360,5 +1363,27 @@ def test_tanhc_cap_bounds_the_closed_form_only():
 def test_even_ratios_keep_the_input_dtype():
     for dtype in (jnp.bfloat16, jnp.float32, jnp.float64):
         z2 = jnp.asarray([0.0, 0.01, 1.0], dtype=dtype)
-        for fn in (_tanhc, _tanc, _artanhc, _arctanc, _sinhc, _arsinhc):
+        for fn in (_tanhc, _tanc, _artanhc, _arctanc, _sinhc, _arsinhc, _cosh_sqrt):
             assert fn(z2 * 0.5).dtype == dtype, (fn.__name__, dtype)
+
+
+def test_cosh_sqrt_in_bfloat16_matches_float64_across_the_seam():
+    """bfloat16 ``cosh(√z2)`` (its own, shorter series below ``z2 = 1/16``) within one bfloat16 eps of float64.
+
+    On ``z2 ≤ 1``, both sides of the seam, its two bfloat16 neighbours included, with finite first and second
+    derivatives there. Further out the closed form's error is the bfloat16 rounding of the root ``z``, amplified
+    by ``z·tanh z`` (2 % at ``z2 = 30``), the same as :func:`cosh`'s on a bfloat16 argument.
+    """
+    bf16 = jnp.bfloat16
+    seam = np.asarray(0.0625, dtype=bf16)
+    neighbours = [np.nextafter(seam, np.asarray(0.0, bf16)), seam, np.nextafter(seam, np.asarray(1.0, bf16))]
+    z2 = jnp.asarray(np.concatenate([[0.0], np.logspace(-6, 0, 400), np.asarray(neighbours, np.float64)]), bf16)
+    got = np.asarray(jax.jit(_cosh_sqrt)(z2), dtype=np.float64)
+    want = np.cosh(np.sqrt(np.asarray(z2, dtype=np.float64)))
+    assert float(np.max(np.abs(got - want) / want)) <= float(jnp.finfo(bf16).eps)
+    g1, g2 = jax.jit(jax.grad(_cosh_sqrt)), jax.jit(jax.grad(jax.grad(_cosh_sqrt)))
+    for t in neighbours:
+        x = jnp.asarray(t, dtype=bf16)
+        z = np.sqrt(float(x))
+        assert float(g1(x)) == pytest.approx(np.sinh(z) / (2 * z), rel=4 * float(jnp.finfo(bf16).eps))
+        assert np.isfinite(float(g2(x)))
