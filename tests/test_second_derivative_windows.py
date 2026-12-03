@@ -11,7 +11,8 @@ both be finite and match it (float32 to 4e-3, float64 to 1e-6, relative to 1 + |
    float32 derivatives (``sqrt``'s and ``max_norm/norm``'s) overflow at small norms and met the ``where``'s zero
    cotangent as ``0·inf``. Before 1.6.0 the float32 second derivatives of Poincaré/Klein/Stereographic ``proj``,
    Poincaré/Klein ``scalar_mul`` and Stereographic ``expmap_0``/``scalar_mul`` were NaN at norms of about 1e-15 to
-   1e-13 (to 1e-12 for ``c ≤ 0``); the exact origin and 1e-12 (``c > 0``) passed and stay as coverage.
+   1e-13 (to 1e-12 for ``c ≤ 0``); the exact origin and 1e-12 (``c > 0``) passed and stay as coverage. At
+   ``c = 1e31``, where the cap lies below the norm floor, the branch is selected at the origin: a closed-form check.
 2. HalfSpace ``_expmap``: ``θ = safe_sqrt(‖p‖²)`` has derivative 0 at ``v = 0``, so ``cosh θ`` lost its quadratic
    term. Before 1.6.0 the second derivatives of ``expmap_0`` and ``scalar_mul`` at the origin were off by 0.16 to
    19 in both dtypes, those of ``expmap`` and ``addition`` at a zero step likewise, and at tiny steps float32 gave
@@ -226,6 +227,34 @@ def test_proj_batch_window_second_derivatives(model, dtype):
         for got_k, want_k in ((hess_BDBD[b, :, b, :], want["d2_pp"]), (d2_cx_BD[b], want["d2_cp"])):
             err = np.max(np.abs(got_k - want_k) / (1.0 + np.abs(want_k)))
             assert err <= tol, f"{model}.proj_batch row {b} (|x| = {radius}) off by {err:.2e}"
+
+
+@pytest.mark.parametrize("dtype", _DTYPES, ids=_DTYPE_IDS)
+@pytest.mark.parametrize("radius", (0.0, 1e-30, 1e-20, 1e-17))
+def test_proj_derivatives_where_the_cap_is_below_the_norm_floor(radius, dtype):
+    """At ``c = 1e31`` the cap ``max_norm ≈ 3.2e-16`` lies below the ``MIN_NORM`` floor of the tested norm.
+
+    The clamp branch is then selected at every point of norm below ``MIN_NORM``, the origin included, and is linear
+    there: ``proj(x) = k·x`` with ``k = max_norm/MIN_NORM``, ``max_norm = (1 - eps^0.75)/√c``. Closed-form oracle:
+    gradient ``k·w``, Hessian 0, ``∂²/∂c∂x = -k/(2c)·w``. A plain ``sqrt`` in the branch's divisor made all of them
+    NaN at the origin (both dtypes) and, in float32, at norms whose square underflows. Float32's ``c``-derivatives
+    underflow at this ``c`` (``c^-1.5 ≈ 3e-47``), so only their finiteness is checked there.
+    """
+    c = 1e31
+    eps = float(np.finfo(dtype).eps)
+    k = (1.0 - eps**0.75) / np.sqrt(float(np.asarray(c, dtype=dtype))) / hj.utils.math_utils.MIN_NORM
+    p_D = jnp.asarray(radius * _DIR_D, dtype=dtype)
+    got = {key: np.asarray(val, np.float64) for key, val in _ad_suite("poincare", "proj", dtype)(p_D, c).items()}
+    for key, val in got.items():
+        assert np.all(np.isfinite(val)), f"{key} not finite at |x| = {radius}: {val}"
+    tol = _TOL[dtype]
+    for key in ("d_p",):
+        np.testing.assert_allclose(got[key], k * _W_D, rtol=tol, err_msg=key)
+    for key in ("d2_pp", "d2_pp_rev"):
+        assert np.max(np.abs(got[key])) <= tol * k, key
+    if dtype == jnp.float64:
+        for key in ("d2_cp", "d2_cp_rev"):
+            np.testing.assert_allclose(got[key], -k / (2.0 * c) * _W_D, rtol=tol, err_msg=key)
 
 
 # --------------------------------------------------------------------------------------------------
