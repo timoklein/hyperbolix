@@ -49,8 +49,13 @@ Ungar. "A Gyrovector Space Approach to Hyperbolic Geometry." 2022.
 import jax.numpy as jnp
 from jaxtyping import Array, Float
 
+from ..utils.math_utils import MIN_NORM as MIN_NORM  # re-exported module constant (tests/test_precision.py)
 from ..utils.math_utils import (
-    MIN_NORM,
+    _arsinhc,
+    _origin_far_c,
+    _safe_sq_norm_and_norm,
+    _scalar_mul_ratio,
+    _sinhc,
     asinh,
     cosh,
     floor_at,
@@ -112,25 +117,6 @@ def _beta_inv(x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
     """
     sqrt_c = jnp.sqrt(jnp.asarray(c, dtype=x.dtype))
     return safe_hypot_norm(sqrt_c * x, jnp.asarray(1.0, dtype=x.dtype))
-
-
-def _safe_norm(x: Float[Array, "dim"]) -> Float[Array, ""]:
-    """Euclidean norm floored at ``MIN_NORM``, for the sites that divide by it.
-
-    ``floor_at(safe_norm(x), MIN_NORM)``, not the old ``sqrt(sum(x**2) + MIN_NORM**2)``. The floor
-    is what the callers need -- ``_scalar_mul``, ``_expmap_0`` and ``_logmap_0`` all form an
-    ``f(arg)/arg`` whose limit is 1 only while the two are the same floored quantity --
-    but making it multiplicative removes the old spelling's two defects: ``sum(x**2)`` overflowed
-    float32 above coordinate 1.8e19, and the additive ``1e-30`` perturbed every value between
-    ``MIN_NORM`` and ``10·MIN_NORM``. ``_dist_0`` does not divide by the norm and uses the
-    unfloored ``safe_norm`` directly; ``_dist`` and ``_logmap`` take no norm of their own at all
-    (they defer to the hyperboloid polar frame, see there).
-
-    Returns the norm with the last axis **reduced away**. The callers that divide a ``(..., dim)``
-    vector by it re-add the axis with ``[..., None]``, which is a no-op in value for the single
-    point this module is contracted for and keeps a ``(B, dim)`` input on its per-row scale.
-    """
-    return floor_at(safe_norm(x), MIN_NORM)
 
 
 def _dpi_x(x: Float[Array, "dim"], v: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
@@ -232,12 +218,25 @@ def _scalar_mul(t: Float[Array, ""] | float, x: Float[Array, "dim"], c: ScalarCu
     """PV scalar multiplication t ⊗_U x (paper Eq. 3 with K = -c).
 
     t ⊗ x = sinh(t · asinh(√c·||x||)) · x / (√c·||x||),     t ⊗ 0 = 0
+
+    Near ``x = 0`` the factor is the smooth ``t·_arsinhc(z²)·_sinhc(t²·z²·_arsinhc(z²)²)`` of ``t``
+    and ``z² = c‖x‖²`` (:func:`~hyperbolix.utils.math_utils._scalar_mul_ratio`), so every
+    derivative in ``x``, ``t`` and ``c`` is finite and right at ``x = 0`` and at ``t = 0``. Past the
+    series seam it is the closed form below on ``z = √c·safe_norm(x)`` (``x`` is unbounded), equal to
+    the floored spelling this replaced to rounding (it is the same formula; XLA fuses the shared
+    reduction differently, which moves about 4 % of the entries by up to 7 ulp, with the same error
+    against a longdouble reference). ``c`` inside the root is set to 1 where the series is selected
+    (:func:`~hyperbolix.utils.math_utils._origin_far_c`), so ``c = 0`` has a finite ``c``-gradient.
     """
-    sqrt_c = jnp.sqrt(c)
-    x_norm = _safe_norm(x)[..., None]
-    arg = sqrt_c * x_norm  # √c·||x||, never exactly zero
-    # sinh is the overflow-protected variant; jnp.asinh is stable on all of R.
-    scale = sinh(t * asinh(arg)) / arg
+    x_sq, x_norm = _safe_sq_norm_and_norm(x)
+    z_sq = c * x_sq[..., None]
+    z = jnp.sqrt(_origin_far_c(z_sq, c)) * x_norm[..., None]
+
+    # sinh is the overflow-protected variant; asinh is stable on all of R.
+    def closed_form(t_, z_):
+        return sinh(t_ * asinh(z_)) / z_
+
+    scale = _scalar_mul_ratio(t, z_sq, z, ratio=_sinhc, inverse_ratio=_arsinhc, closed_form=closed_form)
     return scale * x
 
 
@@ -294,8 +293,8 @@ def _dist_0(x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
 
     Uses ``safe_norm`` for the same reason as :func:`_dist`: ``jnp.linalg.norm``'s VJP at
     ``x = 0`` is ``0/0 = NaN``, and the origin is exactly where this function is most often
-    differentiated (it is the PV analogue of the wrapped-normal NaN-at-the-mean bug). Not the
-    floored ``_safe_norm``: the norm is not a divisor here, so ``d(0, 0)`` is exactly 0 and a
+    differentiated (it is the PV analogue of the wrapped-normal NaN-at-the-mean bug). Not a
+    norm floored at ``MIN_NORM``: the norm is not a divisor here, so ``d(0, 0)`` is exactly 0 and a
     small radius is reported exactly rather than floored at ``1e-15``.
     """
     sqrt_c = jnp.sqrt(c)
@@ -313,27 +312,34 @@ def _expmap_0(v: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]
 
     exp_0(v) = sinh(√c·||v||) · v / (√c·||v||)
 
-    Written via sinh/arg with a safe-norm substitution so the v=0 case gives 0.
+    Evaluated as ``_sinhc(c‖v‖²)·v`` (:func:`~hyperbolix.utils.math_utils._sinhc`), a smooth function
+    of the polynomial ``c‖v‖²``, so every derivative in ``v`` and ``c`` is finite and right at
+    ``v = 0``; the floored ``√c·max(‖v‖, MIN_NORM)`` spelling gave NaN second ``c``-derivatives
+    there in float32. The closed form takes its root from ``safe_norm``: ``v`` is unbounded, and
+    ``‖v‖²`` overflows float32 past coordinate 1.8e19 while the max-scaled norm does not. Past the
+    series seam (``c‖v‖² ≥ 1/16``) the value is the floored spelling's closed form, equal to it to
+    rounding. ``c`` inside the root is set to 1 where the series is selected (``_origin_far_c``).
     """
-    sqrt_c = jnp.sqrt(c)
-    v_norm = _safe_norm(v)[..., None]
-    arg = sqrt_c * v_norm
-    # sinh(arg)/arg has limit 1 as arg → 0, which the safe_norm preserves.
-    scale = sinh(arg) / arg
-    return scale * v
+    v_sq, v_norm = _safe_sq_norm_and_norm(v)
+    z_sq = c * v_sq[..., None]
+    z = jnp.sqrt(_origin_far_c(z_sq, c)) * v_norm[..., None]
+    return _sinhc(z_sq, z) * v
 
 
 def _logmap_0(y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
     """Logarithmic map to the origin (paper Thm 4.3 simplified).
 
     log_0(y) = asinh(√c·||y||) · y / (√c·||y||)
+
+    Evaluated as ``_arsinhc(c‖y‖²)·y``, smooth at ``y = 0`` in every derivative, with the closed
+    form's root from ``safe_norm``, as in :func:`_expmap_0`. A PV point at scaled radius ``a`` has
+    ``√c‖y‖ = sinh(a)``, so ``c‖y‖²`` overflows float32 at ``a ≈ 44.4`` while the root stays finite
+    up to the documented ``a ≈ 45`` ceiling.
     """
-    sqrt_c = jnp.sqrt(c)
-    y_norm = _safe_norm(y)[..., None]
-    arg = sqrt_c * y_norm
-    # asinh(arg)/arg has limit 1 as arg → 0.
-    scale = asinh(arg) / arg
-    return scale * y
+    y_sq, y_norm = _safe_sq_norm_and_norm(y)
+    z_sq = c * y_sq[..., None]
+    z = jnp.sqrt(_origin_far_c(z_sq, c)) * y_norm[..., None]
+    return _arsinhc(z_sq, z) * y
 
 
 def _expmap(v: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:

@@ -78,7 +78,23 @@ import jax.lax as lax
 import jax.numpy as jnp
 from jaxtyping import Array, Float
 
-from ..utils.math_utils import MIN_NORM, asinh, atanh, cap_at, cosh, floor_at, safe_norm, safe_sqrt, sinh, tanh
+from ..utils.math_utils import (
+    MIN_NORM,
+    _artanhc,
+    _origin_far_c,
+    _origin_series_mask,
+    _safe_sq_norm_and_norm,
+    _scalar_mul_ratio,
+    _tanhc,
+    asinh,
+    atanh,
+    cosh,
+    floor_at,
+    safe_norm,
+    safe_sqrt,
+    sinh,
+    tanh,
+)
 from ..utils.precision import MATMUL_PRECISION
 from ._base import ManifoldBase, default_atol
 from ._gyrovector_core import (
@@ -114,23 +130,33 @@ def _scalar_mul(r: float | Float[Array, ""], x: Float[Array, "dim"], c: ScalarCu
     References:
         Ganea et al. "Hyperbolic neural networks." NeurIPS 2018.
     """
-    # `safe_sqrt`, not `safe_norm`: the argument is a **ball point** (or a difference of two),
-    # so `sum(.**2) <= 4/c` and the max-scaling `safe_norm` pays a second reduction for is
-    # unreachable here. `safe_sqrt`'s double-`where` supplies the same finite (zero) derivative
-    # at 0 that the old `+ MIN_NORM**2` did, without its 1e-15 floor on the value.
-    # The `floor_at` is the deliberate part -- `x_norm` is a *divisor* two lines down, so it must
-    # stay bounded away from 0; above ~1e-14 the two forms agree to rounding.
+    # r ⊗ x = tanh(r·artanh(z))/z · x with z = √c‖x‖. Near x = 0 the factor is evaluated as the
+    # smooth function r·_artanhc(z²)·_tanhc(r²·z²·_artanhc(z²)²) of r and the polynomial
+    # z² = c‖x‖² (`_scalar_mul_ratio`), so every derivative in x, r and c is finite and right at
+    # x = 0 and at r = 0. The floored spelling z = √c·max(‖x‖, MIN_NORM) gave NaN mixed and second
+    # c-derivatives at x = 0 in float32, and wrong x-Hessians at ‖x‖ ~ 1e-8.
+    # Past the series seam (z² ≥ 1/16) the factor is the closed form below, the floored spelling's own
+    # formula, so it equals that spelling to rounding. One plain sum of squares: `x` is a **ball point** (or a difference
+    # of two), so `sum(x**2) <= 4/c` and the max-scaled `safe_norm` would pay a second reduction for an
+    # overflow that cannot happen. The root's arguments, ‖x‖² and c, are set to 1 where the series is
+    # selected (`_origin_far_c`), so the closed form never differentiates `sqrt` at 0, ‖x‖ = 0 or c = 0.
     # `axis=-1, keepdims=True` rather than the whole-array reduction: for the single point this
     # function is contracted for it is the same value in a shape-(1,) box (bit-identical, same
-    # kernel), but it makes the `/ c_norm_prod * x` below a *per-row* scale for the (B, dim)
-    # inputs callers pass anyway, instead of one whole-array Frobenius norm.
-    x_norm = floor_at(safe_sqrt(jnp.sum(x**2, axis=-1, keepdims=True)), MIN_NORM)
-    c_norm_prod = jnp.sqrt(c) * x_norm
+    # kernel), but it makes the factor a *per-row* scale for the (B, dim) inputs callers pass
+    # anyway, instead of one whole-array Frobenius norm.
+    x_sq = jnp.sum(x**2, axis=-1, keepdims=True)
+    z_sq = c * x_sq
+    z = jnp.sqrt(_origin_far_c(z_sq, c)) * jnp.sqrt(jnp.where(_origin_series_mask(z_sq), jnp.ones_like(x_sq), x_sq))
+
     # `tanh` is the math_utils wrapper (matching _expmap_0 and _expmap), not XLA's kernel: more
     # accurate in float32, and its ±(1 - 10·eps) output clip pairs with `atanh`'s own domain guard
     # so a round trip through the two cannot reach the pole. The trailing _proj still bounds the
     # result, so the clip is at worst redundant here.
-    res = tanh(r * atanh(c_norm_prod)) / c_norm_prod * x
+    def closed_form(r_, z_):
+        return tanh(r_ * atanh(z_)) / z_
+
+    ratio = _scalar_mul_ratio(r, z_sq, z, ratio=_tanhc, inverse_ratio=_artanhc, closed_form=closed_form)
+    res = ratio * x
     res = _proj(res, c)
     return res
 
@@ -425,33 +451,37 @@ def _expmap_0(v: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]
     References:
         Ganea et al. "Hyperbolic neural networks." NeurIPS 2018.
     """
-    # `safe_norm` + `floor_at`. `v` is a *tangent* vector, so unlike the ball-point sites in this
-    # module its magnitude is unbounded and the max-scaling earns its second reduction: the old
-    # `sum(v**2)` overflowed float32 above coordinate 1.8e19. The floor is deliberate --
-    # `c_norm_prod` divides three lines down, and `tanh(t)/t -> 1` needs numerator and denominator
-    # to be the same floored quantity. `[..., None]` keeps the norm broadcastable against the
-    # `(..., dim)` operand it divides below (see _gyrovector_core._proj). The two-pass form is not
-    # free: in isolation the max-scaled `safe_norm` costs about 1.2-1.35x the one-pass
-    # `safe_sqrt(sum(v**2))` (forward, float32, measured on an A100 with jax 0.9.1; no controlled
-    # H100 A/B of this site exists), and at most ~1 % inside a training step for this site. It
-    # stays because `v` is a tangent vector of unbounded magnitude, so the full-range guarantee is
-    # worth a second reduction here, unlike the ball-point sites. `_expmap` is the one that
-    # regressed and is converted.
-    v_norm = floor_at(safe_norm(v)[..., None], MIN_NORM)
-    sqrt_c = jnp.sqrt(c)
-    c_norm_prod = sqrt_c * v_norm
-    # Boundary clamp applied to the *scalar* instead of via _proj on the (dim,) result. The result
-    # is ‖res‖ = (t/c_norm_prod)·‖v‖ ≤ t/√c because v_norm ≥ ‖v‖, so capping t at √c·max_norm
-    # already guarantees ‖res‖ ≤ max_norm — exactly _proj's postcondition — while a trailing
-    # _proj(res, c) would re-reduce ‖res‖ over the op's own output, i.e. one extra XLA reduction
-    # kernel over (B, dim)-sized data under jit(vmap).
-    # `tanh` is the clamped wrapper (input clip at ±0.5·log(2/eps), output clip at 1 - 10·eps). At
-    # c ≈ 1 that output bound sits *above* √c·max_norm = 1 - √c·eps**0.75, so the `minimum` is what
-    # binds; where it does not (very small c) the wrapper only shrinks t further, which can never
-    # break the ‖res‖ ≤ max_norm bound. _max_norm takes c_norm_prod only for its dtype — the dtype
-    # the removed _proj would have seen on `res`.
-    t = cap_at(tanh(c_norm_prod), sqrt_c * _max_norm(c_norm_prod, c))
-    res = t / c_norm_prod * v
+    # exp_0(v) = _tanhc(c‖v‖²)·v with _tanhc(z²) = tanh(z)/z (`math_utils._tanhc`): a smooth function
+    # of the polynomial z² = c·‖v‖², so every derivative in v and c is finite and right at v = 0
+    # (the floored-norm spelling `tanh(z)/z, z = √c·max(‖v‖, MIN_NORM)` gave NaN mixed and second
+    # c-derivatives there in float32, and wrong v-Hessians at ‖v‖ ~ 1e-8).
+    # The closed form, used from z² = 1/16 up, takes its root from `safe_norm`, not from z²: `v` is
+    # a *tangent* vector of unbounded magnitude, and `sum(v**2)` overflows float32 above
+    # coordinate 1.8e19 while the max-scaled norm does not (so a huge `v` still lands on the cap,
+    # not at the origin). The two-pass form is not free: in isolation the max-scaled `safe_norm`
+    # costs about 1.2-1.35x the one-pass `safe_sqrt(sum(v**2))` (forward, float32, measured on an
+    # A100 with jax 0.9.1; no controlled H100 A/B of this site exists), and at most ~1 % inside a
+    # training step for this site. It stays because the full-range guarantee is worth a second
+    # reduction here, unlike the ball-point sites. `[..., None]` keeps the per-row scalars
+    # broadcastable against the `(..., dim)` operand (see _gyrovector_core._proj).
+    v_sq, v_norm = _safe_sq_norm_and_norm(v)
+    z_sq = c * v_sq[..., None]
+    # c is set to 1 where the series is selected (`_origin_far_c`): √c's derivative at c = 0 would
+    # reach the c-gradient as 0·inf = NaN through the unselected closed form and its cap.
+    c_far = _origin_far_c(z_sq, c)
+    sqrt_c = jnp.sqrt(c_far)
+    z = sqrt_c * v_norm[..., None]
+    # Boundary clamp applied to the *scalar* instead of via _proj on the (dim,) result: the closed
+    # form is min(tanh(z), √c·max_norm)/z, so ‖res‖ ≤ max_norm — exactly _proj's postcondition —
+    # while a trailing _proj(res, c) would re-reduce ‖res‖ over the op's own output, i.e. one extra
+    # XLA reduction kernel over (B, dim)-sized data under jit(vmap). The cap only binds far above
+    # the series seam (tanh(1/4) = 0.245). `tanh` is the clamped wrapper (input clip at
+    # ±0.5·log(2/eps), output clip at 1 - 10·eps). At c ≈ 1 that output bound sits *above*
+    # √c·max_norm = 1 - √c·eps**0.75, so the cap is what binds; where it does not (very small c)
+    # the wrapper only shrinks tanh further, which can never break the ‖res‖ ≤ max_norm bound.
+    # _max_norm takes `z` only for its dtype — the dtype the removed _proj would have seen on `res`.
+    # Above the seam it is the floored spelling's closed form, equal to it to rounding.
+    res = _tanhc(z_sq, z, cap=sqrt_c * _max_norm(z, c_far)) * v
     return res
 
 
@@ -533,14 +563,17 @@ def _logmap_0(y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]
     References:
         Ganea et al. "Hyperbolic neural networks." NeurIPS 2018.
     """
-    # `safe_sqrt` + `floor_at`: `y` is a ball point (`sum(y**2) <= 1/c`), so the max-scaling
-    # `safe_norm` would pay a second reduction for an overflow that cannot happen. The floor is
-    # deliberate -- `c_norm_prod` divides on the next line, and `atanh(t)/t -> 1` needs numerator
-    # and denominator to be the same floored quantity. `axis=-1, keepdims=True` keeps the norm
-    # per-row and broadcastable against `y`; see _scalar_mul.
-    y_norm = floor_at(safe_sqrt(jnp.sum(y**2, axis=-1, keepdims=True)), MIN_NORM)
-    c_norm_prod = jnp.sqrt(c) * y_norm
-    res = atanh(c_norm_prod) / c_norm_prod * y
+    # log_0(y) = _artanhc(c‖y‖²)·y with _artanhc(z²) = artanh(z)/z (`math_utils._artanhc`), a smooth
+    # function of the polynomial z² = c‖y‖², so every derivative in y and c is finite and right at
+    # y = 0 (see _expmap_0). One plain sum of squares: `y` is a ball point (`sum(y**2) <= 1/c`), so
+    # the max-scaled `safe_norm` would pay a second reduction for an overflow that cannot happen.
+    # The closed form's root √c·√‖y‖² is the spelling this replaced, so past the series seam the
+    # value equals it to rounding; its `sqrt` arguments are set to 1 where the series is selected.
+    # `axis=-1, keepdims=True` keeps the factor per-row and broadcastable against `y`; see _scalar_mul.
+    y_sq = jnp.sum(y**2, axis=-1, keepdims=True)
+    z_sq = c * y_sq
+    z = jnp.sqrt(_origin_far_c(z_sq, c)) * jnp.sqrt(jnp.where(_origin_series_mask(z_sq), jnp.ones_like(y_sq), y_sq))
+    res = _artanhc(z_sq, z) * y
     return res
 
 

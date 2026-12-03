@@ -1,0 +1,65 @@
+"""NaN in gives NaN out on the hyperboloid's polar frame and ``logmap_0`` (B8).
+
+``_polar_frame`` and ``_logmap_0`` keep their out-of-range guards (one overflowed time coordinate
+gives an infinite distance; an infinite spatial entry gives an infinite tangent entry), but those
+guards used to test ``~isfinite``, which also caught NaN and turned it into a plausible value:
+``dist([nan, 0, 0], o) = inf`` and ``logmap_0(y, c = nan) = [0, y_s]``. They now test ``isinf``.
+
+Dimension key: A ambient dimension (D + 1)
+"""
+
+from __future__ import annotations
+
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+from hyperbolix.manifolds import Hyperboloid, ProperVelocity
+
+_DTYPES = [jnp.float32, jnp.float64]
+_IDS = ["f32", "f64"]
+
+
+@pytest.mark.parametrize("dtype", _DTYPES, ids=_IDS)
+def test_dist_of_a_nan_point_is_nan(dtype) -> None:
+    manifold = Hyperboloid(dtype=dtype)
+    origin_A = jnp.asarray([1.0, 0.0, 0.0], dtype=dtype)
+    y_A = manifold.expmap_0(jnp.asarray([0.0, 0.3, -0.4], dtype=dtype), 1.0)
+    for bad_A in (jnp.asarray([jnp.nan, 0.0, 0.0], dtype=dtype), jnp.asarray([1.0, jnp.nan, 0.0], dtype=dtype)):
+        for x_A, z_A in ((bad_A, origin_A), (origin_A, bad_A), (bad_A, y_A)):
+            assert np.isnan(float(manifold.dist(x_A, z_A, 1.0))), f"dist({x_A}, {z_A}) is not NaN"
+    assert np.isnan(float(manifold.dist(y_A, y_A, jnp.nan)))
+
+
+@pytest.mark.parametrize("dtype", _DTYPES, ids=_IDS)
+def test_dist_keeps_inf_for_one_overflowed_point_and_is_nan_for_two(dtype) -> None:
+    """One infinite time coordinate is an infinitely far point (inf); two leave the gap unknown (NaN, was inf)."""
+    manifold = Hyperboloid(dtype=dtype)
+    y_A = manifold.expmap_0(jnp.asarray([0.0, 0.3, -0.4], dtype=dtype), 1.0)
+    far_A = jnp.asarray([jnp.inf, 2.0, 1.0], dtype=dtype)
+    assert float(manifold.dist(far_A, y_A, 1.0)) == np.inf
+    assert float(manifold.dist(y_A, far_A, 1.0)) == np.inf
+    assert np.isnan(float(manifold.dist(far_A, far_A, 1.0)))
+
+
+@pytest.mark.parametrize("dtype", _DTYPES, ids=_IDS)
+def test_logmap_0_with_a_nan_curvature_or_entry_is_nan(dtype) -> None:
+    manifold = Hyperboloid(dtype=dtype)
+    y_A = manifold.expmap_0(jnp.asarray([0.0, 0.3, -0.4], dtype=dtype), 1.0)
+    v_A = manifold.logmap_0(y_A, jnp.nan)
+    assert np.all(np.isnan(np.asarray(v_A[1:]))), f"logmap_0(y, c=nan) = {v_A}"
+    v_A = manifold.logmap_0(y_A.at[1].set(jnp.nan), 1.0)
+    assert np.all(np.isnan(np.asarray(v_A[1:])))
+    # The infinite-point convention is unchanged: inf entries stay ±inf, finite ones finite.
+    v_A = manifold.logmap_0(jnp.asarray([jnp.inf, jnp.inf, 0.3], dtype=dtype), 1.0)
+    assert v_A[1] == jnp.inf and np.isfinite(float(v_A[2])) and v_A[0] == 0.0
+
+
+@pytest.mark.parametrize("dtype", _DTYPES, ids=_IDS)
+def test_proper_velocity_logmap_0_and_dist_propagate_nan(dtype) -> None:
+    """A regression guard, not a B8 test: PV has its own ``_dist`` and ``_logmap_0``, which never had the
+    ``~isfinite`` guards, and propagated NaN already before the fix."""
+    manifold = ProperVelocity(dtype=dtype)
+    y_D = jnp.asarray([0.3, -0.4], dtype=dtype)
+    assert np.isnan(float(manifold.dist(jnp.asarray([jnp.nan, 0.0], dtype=dtype), y_D, 1.0)))
+    assert np.all(np.isnan(np.asarray(manifold.logmap_0(y_D, jnp.nan))))
