@@ -1360,10 +1360,11 @@ def _logmap_0(y: Float[Array, "dim_plus_1"], c: ScalarCurvature) -> Float[Array,
     1, arcsinh(u)/u)``, so an ``inf`` spatial entry comes back as ``±inf`` with its sign, the finite
     entries keep their own values, and the time slot stays exactly 0. That is the right limit — the
     tangent vector toward an infinitely far point has infinite norm, and its direction is the unit
-    vector along the infinite coordinate, so the infinite entries are what carry the answer. NaN in
-    gives NaN out, a NaN curvature included: the guard tests ``isinf``, so a NaN ``u`` takes the
-    quotient (the earlier ``isfinite`` test sent it to the scale 1 and returned a finite
-    ``[0, y_s]`` for ``c = NaN``).
+    vector along the infinite coordinate, so the infinite entries are what carry the answer. A NaN
+    spatial entry or a NaN curvature gives NaN out: the guard tests ``isinf``, so a NaN ``u`` takes
+    the quotient (the earlier ``isfinite`` test sent it to the scale 1 and returned a finite
+    ``[0, y_s]`` for ``c = NaN``). The time coordinate is never read, so a NaN there still gives a
+    finite result.
 
     The guard is a ``where`` on the *scalar* ``u``, so the finite path is unchanged: ``where``
     selects ``arcsinh(u)/u`` untouched, and its cotangent routes to that branch while the constant

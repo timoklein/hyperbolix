@@ -334,7 +334,7 @@ cancellation above. The centroid GEMM always stays at `HIGHEST`.
 `LorentzMLA(score_dtype=...)` sets the dtype the scores are formed in (default `None`, the working
 dtype, bit-identical to earlier releases). It is meant for bfloat16 training. A bfloat16 forward
 rounds the stored time coordinates and both einsum outputs to bfloat16 before
-$-q_0 k_0 + \langle q_s, k_s\rangle$ cancels, so a score is off by about
+$-q_0 k_0 + \langle q_s, k_s\rangle$ cancels, so a score is off by up to a few times
 $2^{-8}\cosh(a_q)\cosh(a_k)/(c\,\tau)$. With `score_dtype=jnp.float32` the layer casts the spatial
 parts of the queries and keys to float32, rebuilds both time coordinates there, runs the two score
 einsums (at `score_precision`) and the scaling in float32, and casts the attention weights back to
@@ -502,9 +502,11 @@ $\lVert \log_0(y)\rVert = d_0(y)$ holds by construction at every radius, with fl
 relative error ≤ 1e-7 from radius 1e-6 to 40 ($c = 1$). The pairwise `dist` reads its radial gap
 off the spatial part too, so float32 `dist(origin, x)` agrees with `dist_0(x)` to 3.1e-7 at every
 radius from 1e-8 up; `dist_0` stays marginally cheaper and tighter. An `inf` spatial entry gives an
-infinite tangent vector from `logmap_0`, not NaN. A NaN entry or a NaN curvature gives NaN; up to
-1.5.2 the guards in `logmap_0` and the polar frame tested `isfinite` and turned such an input into
-`inf` or a finite value (a finite `logmap_0` for a NaN curvature). `dist` of one point with an `inf` time coordinate is
+infinite tangent vector from `logmap_0`, not NaN. A NaN spatial entry or a NaN curvature gives NaN.
+`logmap_0` never reads the time coordinate, so a NaN there still gives a finite result. Up to 1.5.2
+the guards in `logmap_0` and the polar frame tested `isfinite`: `logmap_0` passed the other entries
+of a point with a NaN spatial entry through unscaled and gave a finite result for a NaN curvature,
+and `dist` of a NaN point was `inf`. `dist` of one point with an `inf` time coordinate is
 `inf`, and of two such points NaN (1.5.2: `inf`).
 
 ### Norms: One Reduction, Gradient-Safe at Zero {#safe-norms}
@@ -656,7 +658,8 @@ the curvature as $a_{\max}(1) - \ln\sqrt{c}$: 13.80 / 28.88 at $c = 0.1$ and 10.
 $c = 100$. In float32 that margin fell below the `tanh`/`atanh` wrappers' clip at
 $1 - 10\varepsilon$ for $c \lesssim 0.035$, where `logmap_0` and `dist_0` of a capped point stopped
 at 14.33 with a wrong radial gradient (relative error 1.0) while the point lay farther out, and for
-$c \lesssim 2\cdot10^{-5}$ it rounded away, leaving capped points on the boundary itself. The two
+$c \lesssim 6\cdot10^{-5}$ it rounded away, leaving capped points on the boundary itself (from
+$c \approx 10^{-4}$ the stored coordinates' own rounding already put some there). The two
 margins give the same values at $c = 1$, bit for bit. For $c < 1$ the relative one lowers the
 ceiling by $\ln(1/\sqrt{c})$, 1.15 at $c = 0.1$; for $c > 1$ it raises it. The curvature
 gradient at a capped point changes at every $c$, $c = 1$ included: the old cap
@@ -709,11 +712,11 @@ cannot store the point.
   factored form served every $c \le 0$ pair, and its derivatives run through the unit directions
   $\hat x$, $\hat y$ ($c = -1$, float64, $\lVert x\rVert = 0.5$): the Jacobian of `addition` with
   respect to an operand of norm 1e-16 was 2e-2 off and at 9e-16 0.18, the Hessian at an exactly
-  zero operand up to 1e13 and that of `expmap` at a zero tangent 6e12; all now agree with finite
+  zero operand up to about 4e14 and that of `expmap` at a zero tangent 2e14; all now agree with finite
   differences to 1e-10. In float32 its second derivative in a small operand $y$ has a relative
   error of about $\varepsilon\,r_x/r_y$ (the Hessian of $x \oplus y$ in $y$, $y$ along $x$,
-  relative to its largest entry, $c = -1$, $\lVert x\rVert = 0.3$: 3 % at $\lVert y\rVert = 10^{-6}$,
-  2.7 times its size at $10^{-8}$, 240 times at $10^{-10}$, NaN below about 1e-13). A small operand
+  relative to its largest entry, $c = -1$, $\lVert x\rVert = 0.3$: 3 to 6 % at $\lVert y\rVert = 10^{-6}$,
+  3 to 6 times its size at $10^{-8}$, 240 to 470 times at $10^{-10}$, NaN below about 1e-13). A small operand
   now reaches the factored form only next to one at $1/(4\lvert c\rvert r_y)$ or farther, that is
   near the spherical pole, where float32 second derivatives are poor under either form (the same
   Hessian 23 % off at $\lVert x\rVert = 10^3$, $\lvert t\rvert = 0.24$, under the polynomial; NaN at
@@ -778,13 +781,16 @@ itself. Since 1.6
 each factor past a seam of 20 as an $e^{-m}$-scaled value and take the $\mathrm{asinh}$ in log
 space, element by element, with no branch that couples the rows of a batch. Below the seam
 ($T \le 20$ and $\lvert d\rvert \le 20$) the scores are bit-identical to 1.5.2 at $c = 1$. In
-float32 a score stays within 2.6e-7 relative of a 50-digit reference at input widths 512 and 2048
-(1.5.2: 5e-2 at width 2048), and within about 1e-7 of the largest score up to $T = 400$,
-$\lvert d\rvert = 390$, where 1.5.2 returned NaN or `inf`. The lift of the scores onto the ball
+float32 at input width 2048, the score error as a fraction of the largest score has median 4e-8
+and 99th percentile 2.5e-7 (64 × 2048 scores against float64; 1.5.2: 5e-2), and up to $T = 400$,
+$\lvert d\rvert = 390$, where 1.5.2 returned NaN or `inf`, the scores stay within about 1e-7 of the
+largest score. The error left is the float32 rounding of $\langle v, \hat z\rangle$: a few 1e-6 of
+the largest score at width 512, the same as in 1.5.2, and up to 3e-3 for an input almost on a
+hyperplane ($\lvert\cos\theta\rvert \lesssim 10^{-5}$). The lift of the scores onto the ball
 (`HypLinearPoincarePP`) and the tangent output of `HypConv2DPoincare` start from the score $u$ with
 a per-row $e^{-\max\lvert u\rvert}$ rescaling and never form $\sinh(u)$, so output directions are
 exact: at default init with $N(0, 1)$ tangent input of width 512 and 2048, the smallest row cosine
-between float32 and float64 outputs is 1.0000, where 1.5.2 gave 0.081 and 0.062. A non-finite
+between float32 and float64 outputs is 1.0000, where 1.5.2 gave row cosines as low as 0.06. A non-finite
 score gives a NaN output row. At a row with $v = 0$ exactly, the Hessian of the score and its mixed
 derivative in $c$ and $v$ are exact.
 
@@ -806,8 +812,9 @@ The Busemann layers check the manifold at construction and raise a `TypeError` f
 $w = (-p) \oplus x$. Up to 1.5.2 it formed $w$ for every pair of input and class, a $(B, P, D)$
 tensor whose float32 value cannot pass the ball's ceiling. For two points at scaled radius 7.5 on
 opposite sides it saturated, and the float32 input gradient had the wrong sign (its radial
-component 15.99 where the true value is $-7.7\cdot10^5$); a kernel row of norm below 1e-15 came back
-inflated about 14×. Since 1.6 the Möbius denominator cancels out of the ratio, and the argument is
+component −463 where the true value is +59); a kernel row of norm below 1e-15 came back inflated,
+in both dtypes, by a factor that depends on the input and the base point (1.1× near the origin, up
+to 33× with base points at scaled radius 2.8). Since 1.6 the Möbius denominator cancels out of the ratio, and the argument is
 
 $$
 \sqrt{c}\,\lambda_x\Bigl(\langle x, \hat a\rangle - \tfrac{\lambda_p}{2}\bigl(1 + c\lVert x\rVert^2 - 2c\langle x, p\rangle\bigr)\langle p, \hat a\rangle\Bigr),
@@ -815,18 +822,23 @@ $$
 
 two GEMMs ($x\hat a^\top$ and $xp^\top$, pinned to `HIGHEST`) and no $(B, P, D)$ tensor: at $B = 2048$,
 512 input dimensions and $P = 1000$ classes the compiled `value_and_grad` needs 80 MiB instead of
-24 GB, and at $P = 10$ it runs in 0.024 of the 1.5.2 time on CPU (forward 0.039). At small radius
+24 GiB, and at $P = 10$ it runs in 0.024 of the 1.5.2 time on CPU (forward 0.039). At small radius
 the scores change by rounding (at most 4.1e-7 relative to the largest entry).
 
 One regime is worse than before. For an input $x$ close to a far base point $p$, the factor
 $1 + c\lVert x\rVert^2 - 2c\langle x, p\rangle = B_p + c\lVert x - p\rVert^2$ is small but formed from
-GEMM terms of size one, so it cancels: the float32 error grows as $\varepsilon\lambda_p^2$, where the
-per-pair Möbius form had $\varepsilon\lambda_p$. With $p$ at scaled radius 7.5 the score error near
-$p$ rises from 8.7e-5 to 4.2e-3 and the gradient error from 1.4e-4 to 1.9e-2; float64 is unaffected.
-Measured against the largest score of a batch, the new form is still the more accurate one
-(4.4e-5 against 2.5e-4 with $p$ at scaled radius 5 and $x$ at distance 0.1 from it). An exactly
-zero kernel row scores 0 and keeps the gradient it had in 1.5.2, so a zero-initialized or pruned
-row can still train.
+GEMM terms of size one, so it cancels: the float32 error grows as $\varepsilon\lambda_p^2$, with
+$\lambda_p = 2/(1 - c\lVert p\rVert^2)$, where the per-pair Möbius form had $\varepsilon\lambda_p$.
+For inputs at distance 0.1 from $p$ (dimension 16, the worst of 5 seeds), the float32 score error
+as a fraction of the largest of their scores is 1.3e-5, 3.3e-4, 7e-3 and 1.1 with $p$ at scaled
+radius 1.8, 3.5, 5 and 7.5, against 4e-7, 2e-6, 6e-6 and 1.3e-4 in 1.5.2. With $p$ at 7.5 the error
+is as large as the scores themselves, and the input gradient is off by 8e-2 of its largest entry
+(1.5.2: 1.8e-4). Float64 is unaffected. Measured against the largest score of a batch, the new
+form is still the more accurate one: over 8 classes whose base points lie at the same scaled
+radius, with the inputs at distance 0.1 from one of them, its largest error is 7.7e-6 of the
+batch's largest score against 1.5.2's 2.6e-4 at radius 5, and 4.8e-4 against 1.2e-1 at radius 7.5.
+An exactly zero kernel row scores 0 and keeps the gradient it had in 1.5.2, so a zero-initialized
+or pruned row can still train.
 
 ### `PoincareBatchNorm2D`'s Batch Mean at Large Radius {#poincare-batchnorm-mean}
 
@@ -845,7 +857,8 @@ $$
 
 $k = \lambda x/\gamma$ the Klein points and $\bar k = A/D$. The second form has only non-negative
 terms for non-negative weights, so nothing cancels. It has no Klein ceiling: in float32, four
-identical points at $a = 9$ return their own radius to within 2e-3, with radial derivative 2, and a
+identical points at $a = 9$ return their own radius to within 2e-3, with the correct radial
+derivative (2 per unit of tangent norm), and a
 64-point cluster at $a = 7$ (directions within about 1e-4) gives a mean at 6.991 that lies 1.3e-4
 from the float64 mean (1.0e-3 for the same cluster at $a = 9$). In float64 it agrees with
 `hyperboloid_to_poincare(lorentz_midpoint(...))` of the lifted points to 1e-12. The batch norm's
@@ -855,8 +868,8 @@ The variance form needs the deviations $k - \bar k$ of every point from every mi
 $(N, M, C)$ tensor for $N$ weight rows over $M$ points of dimension $C$, like `lorentz_midpoint`'s
 default form. `poincare_weighted_midpoint` builds it whole up to $2^{24}$ elements (64 MiB in
 float32), which covers the batch norm ($N = 1$), and in blocks of rows above that: at
-$N = 512$, $M = 8192$, $C = 64$ the compiled forward needs under 256 MiB of temporary memory instead
-of 1.1 GB. For one-hot weights (a codebook update) the VQ layer uses segment sums instead:
+$N = 512$, $M = 8192$, $C = 64$ the compiled forward needs 68 MiB of temporary memory, where 1.5.2's
+Klein average, which formed no such tensor, needed 2.1 MiB. For one-hot weights (a codebook update) the VQ layer uses segment sums instead:
 `HypVQEmbeddingPoincare.ema_update` at $K = 512$ codes, $N = 8192$, $C = 64$ takes 18 MiB and 5.4 ms
 (1.5.2: 34 MiB and 28.6 ms, CPU).
 
@@ -1391,21 +1404,24 @@ Klein, proper-velocity, hyperboloid and κ-stereographic models evaluate their s
 $f(z)/z$ as a function of $z^2 = c\lVert v\rVert^2$ ($\lvert c\rvert\lVert v\rVert^2$ for
 `Stereographic`). Below $z^2 = 1/16$ they sum the Maclaurin series in $z^2$, with 5 to 10 terms in
 float32 and 8 to 17 in float64; above it they use the closed form, whose values equal 1.5.2's to
-rounding. Every derivative in $v$, $r$ and $c$ is therefore finite and exact at the origin,
+rounding (for `Stereographic`, rounding amplified by the map's conditioning near the boundary and
+the pole). Every derivative in $v$, $r$ and $c$ is therefore finite and exact at the origin,
 including the mixed and second derivatives in $c$ that a second-order method with a learnable
 curvature takes at a ReLU-zeroed row, at origin padding or at a zero-initialized branch. Up to
 1.5.2 these maps floored the norm at `MIN_NORM` $= 10^{-15}$, and in float32 the reverse-mode
 $\partial^2/\partial c\,\partial v$ and $\partial^2/\partial c^2$ at $v = 0$ were NaN for Poincaré,
 Klein (`expmap_0`, `scalar_mul`), proper velocity and the hyperboloid, the point Hessian at
-$\lVert v\rVert = 10^{-8}$ was off by a relative 3.6 to 16 in all five models, and a `hyp_relu`-zeroed
-row fed to `Hyperboloid.logmap_0` gave a NaN $\partial^2 L/\partial c^2$. Below the seam the float32
-values are also closer to float64 than before: within 0.7 to 1.8 eps, against 1.2 to 3.6 eps. At
+$\lVert v\rVert = 10^{-8}$ was wrong by orders of magnitude in all five models (errors of order 1 to
+10 where most true entries are of order 1e-8; even in float64 up to about 20 times its size), and a
+`hyp_relu`-zeroed row fed to `Hyperboloid.logmap_0` gave a NaN $\partial^2 L/\partial c^2$. Below the
+seam the float32 values are also closer to float64 than before: within 0.7 to 1.8 eps, against 1.2
+to 3.8 eps. At
 $c = 0$ the Poincaré, Klein and proper-velocity maps return the Euclidean limit with finite
 derivatives in $c$ (1.5.2 returned NaN values there, except Klein `logmap_0`, and its float32
 derivative in $c$ at the exact origin was already NaN at $c = 10^{-10}$); the hyperboloid has no
 finite map at $c = 0$. `scalar_mul` with a huge $r$ and a tiny $x$ is right ($r = 10^{20}$,
 $\lVert x\rVert = 10^{-25}$ in float32 gives 4.8e-6, the float64 value, where 1.5.2 gave 4.8e-11 on the
-Poincaré ball and `inf` in proper velocity).
+Poincaré ball and `inf` or NaN in proper velocity).
 
 Some float32 second derivatives remain NaN while the values and first derivatives are right. All
 sit at a zero or tiny tangent or difference vector away from the origin, where the maps still

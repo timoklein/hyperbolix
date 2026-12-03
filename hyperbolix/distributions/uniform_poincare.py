@@ -121,8 +121,8 @@ def volume(c: float, n: int, R: float, dtype=None) -> Float[Array, ""]:
 
     Computed as ``exp(_log_volume(...))``, the 64-point Gauss-Legendre quadrature in log space. The
     direct product overflowed in its factors although the volume itself is representable: in float32
-    ``Γ(n/2)`` passes the float32 maximum at n = 71 and the volume came out 0 from there on. The cost is
-    a relative error of ``eps·|log Vol|`` (in float32 about 6e-8 per unit of log-volume).
+    ``Γ(n/2)`` passes the float32 maximum at n = 71 and the volume came out 0 (or NaN) from there on.
+    The cost is a relative error of ``eps·|log Vol|`` (in float32 about 6e-8 per unit of log-volume).
 
     Args:
         c: Positive curvature parameter.

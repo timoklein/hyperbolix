@@ -442,7 +442,8 @@ class FGGMeanOnlyBatchNorm(nnx.Module):
         Storage dtype of the learnable bias and the running mean (default: jnp.float32). The
         running mean is stored in float32 for half-precision parameters: its EMA steps
         ``(1 - momentum) * (batch_mean - running_mean)`` round away in bfloat16 (at the default
-        momentum, a bfloat16 running mean stops near 0.84 on its way to 1).
+        momentum, a bfloat16 running mean stops at about 0.72 to 0.84 of a constant batch
+        statistic, depending on the statistic's magnitude).
 
     References
     ----------

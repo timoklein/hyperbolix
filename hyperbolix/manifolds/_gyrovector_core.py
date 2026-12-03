@@ -53,7 +53,7 @@ def _max_norm(x: Float[Array, "..."], c: ScalarCurvature) -> Float[Array, ""]:
     The margin is **relative**: a capped point sits at ``√c‖x‖ = 1 - eps**0.75``, scaled radius
     ``2·atanh(1 - eps**0.75)`` = 12.65 (float32) / 27.73 (float64) at every ``c``. It used to be the
     absolute ``1/√c - eps**0.75``, i.e. ``√c‖x‖ = 1 - √c·eps**0.75``, whose margin shrank with
-    ``√c``: in float32 it rounded away entirely for ``c ≤ 2e-5`` (the cap evaluated to ``1/√c``, a
+    ``√c``: in float32 it rounded away entirely for ``c ≲ 6e-5`` (the cap evaluated to ``1/√c``, a
     point on the boundary with a zero radial gradient), and for ``c ≤ 0.035`` it fell below the
     ``atanh`` wrapper's ``1 - 10·eps`` clip, so ``logmap_0``/``dist_0`` of a capped point stopped at
     14.33 while the point lay farther out. The ceiling moved with ``-ln√c`` (13.80 at ``c = 0.1``,
@@ -203,12 +203,13 @@ def _mobius_denominator(
     does not: its second derivative in an operand is a difference of terms of order
     ``|c|·r_x/r_y`` that cancel to ``O(c²r_x²)``, a relative error of about ``eps·r_x/r_y``. Before
     1.6.0 the float32 Hessian of ``x ⊕ y`` in ``y`` next to ``‖x‖ = 0.3`` (``c = -1``, ``y`` along
-    ``x``, error relative to the Hessian's largest entry) was 3 % off at ``‖y‖ = 1e-6``, 2.7 times its
-    size at ``1e-8``, 240 times at ``1e-10`` and NaN from about ``1e-13`` down (where the ``1/r³``
-    terms overflow); the ``MIN_NORM`` floors also gave its first derivatives an error for operands
-    of norm below 1e-15. Values move by rounding only: at most 2.3 (float32) and 4 (float64) eps of
-    the largest entry, except next to an operand at ``1e3/√|c|`` or beyond, where the polynomial is
-    the more accurate one. Both forms give the literal slope ``∂D/∂c = 2·sign·⟨x,y⟩`` at ``c = 0``.
+    ``x``, error relative to the Hessian's largest entry) was 3 to 6 % off at ``‖y‖ = 1e-6``, 3 to 6
+    times its size at ``1e-8``, 240 to 470 times at ``1e-10`` and NaN from about ``1e-13`` down (where
+    the ``1/r³`` terms overflow); the ``MIN_NORM`` floors also gave its first derivatives an error for
+    operands of norm below 1e-15. Values move by rounding only (at most 4.5 float32 eps of the largest
+    entry), except float64 ``0 ⊕ x`` with a zero or tiny first operand, where the polynomial is the
+    more accurate one: the old form was off by about ``4.5·r`` eps for ``x`` at radius ``r/√|c|``
+    through the norm floor. Both forms give the literal slope ``∂D/∂c = 2·sign·⟨x,y⟩`` at ``c = 0``.
     A small operand reaches the factored form only next to one at ``1/(4|c|·r_y)`` or farther, that
     is near the spherical pole, where float32 second derivatives are poor under either form (23 %
     off at ``‖x‖ = 1e3``, ``|t| = 0.24``, literal form; NaN at ``‖x‖ = 1e6``).

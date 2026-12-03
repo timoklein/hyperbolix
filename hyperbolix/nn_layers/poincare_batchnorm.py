@@ -116,7 +116,8 @@ def poincare_weighted_midpoint(
     Its cost is one ``(N, M, C)`` elementwise reduction on top of the two contractions,
     as in ``lorentz_midpoint``'s default form. Past ``2^24`` elements (64 MiB in float32) it
     is taken in blocks of rows, so many weight rows (the one-hot use below) keep the
-    temporary memory near ``O(N·C + M·C)``.
+    temporary memory near that cap plus ``O(N·C + M·C)`` (68 MiB at N = 512, M = 8192,
+    C = 64 in float32, where 1.5.2's Klein average needed 2.1 MiB).
 
     This is the codebook-centroid operator of the hyperbolic-EMA VQ update
     (GGBall, Bu et al. 2026): pass the assigned encoder points as ``points`` and
