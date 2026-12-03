@@ -195,10 +195,15 @@ class ProductManifold:
         return tuple(x[s] for s in self._slices)
 
     def combine(self, *parts: Array) -> Float[Array, "total_dim"]:
-        """Combine per-factor components into a product point."""
+        """Combine per-factor components into a product point, in the product's dtype.
+
+        Each part is cast with ``_cast`` like every method's inputs, so float64 parts under x64 give
+        a float32 product a float32 point (they used to promote the result). Lists and NumPy arrays
+        are accepted as parts.
+        """
         if len(parts) != len(self._factors):
             raise ValueError(f"Expected {len(self._factors)} parts, got {len(parts)}")
-        return jnp.concatenate(list(parts))
+        return jnp.concatenate([self._cast(jnp.asarray(part)) for part in parts])
 
     # -- Origin ------------------------------------------------------------
 
