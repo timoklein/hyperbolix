@@ -295,13 +295,17 @@ def _clamp_norm(x: Float[Array, "... dim"], sq_norm: Float[Array, "... 1"], c: S
     of about 1e-15 to 1e-13 (to 1e-12 for ``c ≤ 0``, whose ``max_norm`` is the ``1e15`` stand-in).
     Where the branch is selected the two roots are the same number, and the ``MIN_NORM`` floor
     (binding only if ``max_norm < MIN_NORM``, i.e. ``c > 1e30``) is the tested norm's, so projected
-    values are unchanged bit for bit.
+    values are unchanged bit for bit. The second root is a ``safe_sqrt`` too: past ``c ≈ 1e30`` the
+    floored tested norm selects the branch at the origin itself, where a plain ``sqrt``'s infinite
+    derivative would meet the floor's zero cotangent as NaN. First derivatives past the cap equal
+    the pre-1.6.0 ones when run eagerly; under ``jit`` XLA rounds them differently, by a few ulps
+    of the row's gradient scale at most.
     """
     # `safe_sqrt` and the floor outside it: the tested norm's value as before 1.6.0.
     norm = floor_at(safe_sqrt(sq_norm), MIN_NORM)  # (..., 1)
     max_norm = _max_norm(x, c)
     cond = norm > max_norm
-    norm_clamped = floor_at(jnp.sqrt(jnp.where(cond, sq_norm, jnp.ones_like(sq_norm))), MIN_NORM)  # (..., 1)
+    norm_clamped = floor_at(safe_sqrt(jnp.where(cond, sq_norm, jnp.ones_like(sq_norm))), MIN_NORM)  # (..., 1)
     return jnp.where(cond, x * (max_norm / norm_clamped), x)
 
 

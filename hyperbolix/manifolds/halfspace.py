@@ -156,9 +156,15 @@ def _expmap(v: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) 
     Before 1.6.0 they took ``θ = safe_sqrt(θ²)``, whose derivative at ``v = 0`` is 0: the second
     derivatives of ``expmap_0`` at ``v = 0`` lost the quadratic term of ``cosh θ`` (``∂²/∂v²`` off by
     0.5 at ``c = 1``), and for ``θ`` between about 1e-15 and 1e-13 the float32 ones overflowed to
-    inf/NaN. Values are the closed form's bit for bit above ``θ = 1/4`` and to rounding below it.
+    inf/NaN. Values equal the pre-1.6.0 ones to rounding: run eagerly, bit for bit above ``θ = 1/4``
+    and within 3 ulps of the row scale below it. Under ``jit`` XLA fuses the restructured direct
+    branch (``cosh θ - sc·p_n``) differently, so there values move by rounding at any ``θ`` (CPU, ``θ``
+    in [0.26, 30]: at most 2.4 ulps of the row scale in float32 and 3.8 in float64, in about one row
+    in sixteen; the upward branch unchanged).
 
-    ``v = 0`` returns ``x`` with Jacobian, on CPU, exactly ``I`` in reverse mode and ``I`` to one ulp
+    ``v = 0`` returns ``x`` with Jacobian, on CPU, ``I`` in reverse mode with an exactly zero
+    off-diagonal and a diagonal within one ulp of 1 (exactly 1 with jax 0.9, eager or jitted; jax 0.12
+    rounds the returning cotangent ``(1·x_n)/x_n`` one ulp below 1 at a few heights), and ``I`` to one ulp
     in forward mode (the tangent of ``p = v/x_n`` is ``fl(1/x_n)``, multiplied back by ``x_n``; the diagonal misses
     1 by an ulp at about one height in eight). XLA:GPU emits the float32 divide as an approximation
     (``div.full.f32``), so there the float32 Jacobian is ``I`` only to rounding in both modes. The
