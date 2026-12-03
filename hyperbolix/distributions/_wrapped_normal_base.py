@@ -8,12 +8,13 @@ Dimension key:
   B: batch dimensions (from mu batch shape)
 """
 
+import math
+
 import jax
 import jax.numpy as jnp
 from jaxtyping import Array, Float
 
 from hyperbolix.manifolds.protocol import ScalarCurvature
-from hyperbolix.utils.math_utils import sinh as safe_sinh
 
 # Taylor gate for ``log(sinh(x)/x)``: the switch point is set where the two branches' error
 # curves cross, which depends on the working precision, so it is derived from the dtype's eps
@@ -54,14 +55,20 @@ def _log_det_jacobian_from_r(
 
     Formula: log det = (n-1) * log(sinh(sqrt(c)*r) / (sqrt(c)*r))
 
-    For small x = sqrt(c)*r the direct form ``log(sinh(x)) - log(x)`` differences two
-    O(|log x|) terms down to an O(x^2/6) result and loses every significant digit, so a
-    two-term Taylor expansion takes over below a dtype-dependent threshold:
+    Above the Taylor gate the ratio is formed as ``x + log(-expm1(-2x)) - log 2 - log x``
+    (x = sqrt(c)*r), which neither overflows for large x nor needs a clip. The earlier
+    ``log(sinh(x)) - log(x)`` went through the clipped ``math_utils.sinh``: past its clip
+    (x = 87.8 in float32, 702.7 in float64) the value froze and the gradient became
+    ``-(n-1)/x`` instead of ``(n-1)·(coth x - 1/x)``.
+
+    For small x the direct form differences two O(|log x|) terms down to an O(x^2/6) result and
+    loses every significant digit, so a two-term Taylor expansion takes over below a
+    dtype-dependent threshold:
         log(sinh(x)/x) = x^2/6 - x^4/180 + O(x^6)
 
     Args:
         r: Riemannian norm of tangent vector, shape (...)
-        c: Curvature (positive scalar)
+        c: Curvature (non-negative scalar)
         n: Spatial/manifold dimension
         r_sq: Optional ``r**2`` formed without a square root (``sum(v**2)``), shape (...). The Taylor
             branch then reads it instead of squaring ``r``. A norm has no second derivative at zero
@@ -69,29 +76,32 @@ def _log_det_jacobian_from_r(
             ``r = 0`` came out as 0 instead of ``(n-1)·c/3``.
 
     Returns:
-        Log determinant of Jacobian, shape (...)
+        Log determinant of Jacobian, shape (...). Exactly zero for ``n == 1``, where the projection
+        is an isometry (``(n-1)·log_ratio`` was ``0·inf = NaN`` at ``r = inf``).
     """
-    sqrt_c = jnp.sqrt(c)
-    sqrt_c_r = sqrt_c * r
+    if n == 1:
+        return jnp.zeros_like(r)
+
+    sqrt_c_r = jnp.sqrt(c) * r
 
     # Static in dtype, so the comparison against the traced array stays jit-friendly.
     threshold = _taylor_gate_threshold(sqrt_c_r.dtype)
     small = sqrt_c_r < threshold
 
-    # Standard: log(sinh(x)/x) = log(sinh(x)) - log(x).
-    # Double-where: at r = 0 the standard branch is log(0) - log(0) = NaN, and reverse-mode AD
-    # propagates that NaN through the *unselected* side of a single jnp.where. Feeding the
-    # standard branch a dummy x = 1 wherever the Taylor branch wins keeps the values identical
-    # (the branch is discarded there) while making the gradient finite.
-    sqrt_c_r_safe = jnp.where(small, jnp.ones_like(sqrt_c_r), sqrt_c_r)
-    # safe_sinh: expm1-form accuracy fix over XLA's CPU jnp.sinh (up to ~17-496 ulps off for
-    # |x| >= 16), and gains its overflow clip for free.
-    log_ratio_standard = jnp.log(safe_sinh(sqrt_c_r_safe)) - jnp.log(sqrt_c_r_safe)
+    # Direct branch, fed dummy inputs c = r = 1 wherever the Taylor branch wins (double-where):
+    # reverse-mode AD multiplies the *unselected* side of a jnp.where by a zero cotangent, and at
+    # r = 0 that side is log(0) - log(0) = NaN, at c = 0 the derivative of sqrt(c) is infinite;
+    # either way 0·NaN or 0·inf = NaN. Where the direct branch is selected, c > 0 and r > 0.
+    c_direct = jnp.where(small, jnp.ones_like(sqrt_c_r), c)
+    r_direct = jnp.where(small, jnp.ones_like(sqrt_c_r), r)
+    x_direct = jnp.sqrt(c_direct) * r_direct
+    log_ratio_standard = x_direct + jnp.log(-jnp.expm1(-2.0 * x_direct)) - math.log(2.0) - jnp.log(x_direct)
 
-    # Taylor: log(sinh(x)/x) = x^2/6 - x^4/180 + O(x^6). A plain polynomial in x^2, so this
-    # branch is NaN-free for every finite r and its gradient is exactly 0 at r = 0.
+    # Taylor: log(sinh(x)/x) = x^2/6 - x^4/180 + O(x^6). A plain polynomial in x^2 = c·r^2 (formed
+    # without sqrt(c), so its c-derivative is finite at c = 0), NaN-free for every finite r, and its
+    # r-gradient is exactly 0 at r = 0.
     if r_sq is None:
-        x2 = sqrt_c_r * sqrt_c_r
+        x2 = c * jnp.where(small, r, jnp.zeros_like(r)) ** 2
     else:
         # Zero where the standard branch wins: `sum(v**2)` overflows float32 past ||v|| = 1.8e19, and
         # the polynomial's derivative would turn that inf into a NaN under the unselected `where`.

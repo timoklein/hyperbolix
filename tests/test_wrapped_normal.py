@@ -7,6 +7,8 @@ Dimension key:
   Q: radial quadrature nodes                T: angular quadrature nodes
 """
 
+import warnings
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -19,6 +21,10 @@ from hyperbolix.distributions._wrapped_normal_base import _log_det_jacobian_from
 from hyperbolix.manifolds import Hyperboloid, Poincare
 from hyperbolix.manifolds import isometry_mappings as iso
 from hyperbolix.manifolds.hyperboloid import VERSION_DEFAULT
+
+# Most tests here pass the deprecated ``sigma`` on purpose: it keeps its meaning until 2.0, so its path stays
+# under test. The tests of the deprecation itself record the warning with ``pytest.warns``.
+pytestmark = pytest.mark.filterwarnings("ignore:`sigma` is deprecated:DeprecationWarning")
 
 # ---------------------------------------------------------------------------
 # Helper functions
@@ -978,6 +984,115 @@ def test_taylor_gate_threshold_scales_with_dtype_precision() -> None:
 
 
 # =============================================================================================
+# Log-det past the sinh clip, at n = 1 and at c = 0 (audit B13)
+# =============================================================================================
+
+
+@pytest.mark.parametrize("x", [88.0, 150.0, 400.0])
+def test_log_det_jacobian_float32_tracks_float64_past_the_sinh_clip(x: float) -> None:
+    """Value and d/dr of the log-det in float32 match float64 (and the oracle) past √c·r = 87.8.
+
+    The direct branch was ``log(sinh x) - log x`` with the clipped ``math_utils.sinh``. Past the
+    float32 clip at x ≈ 87.8 the first term froze, so the value stopped growing and the gradient
+    read ``-(n-1)/x`` (-0.0455 at x = 88, n = 5) where the true one is ``(n-1)·(coth x - 1/x)`` =
+    +3.9545. float64 clips only at 702.7, so it is the reference at these radii.
+    """
+    n, c = 5, 1.0
+    value_32 = float(_log_det_jacobian_from_r(jnp.asarray(x, dtype=jnp.float32), c, n))
+    grad_32 = float(jax.grad(lambda r: _log_det_jacobian_from_r(r, c, n))(jnp.asarray(x, dtype=jnp.float32)))
+    value_64 = float(_log_det_jacobian_from_r(jnp.asarray(x, dtype=_F64), c, n))
+    grad_64 = float(jax.grad(lambda r: _log_det_jacobian_from_r(r, c, n))(jnp.asarray(x, dtype=_F64)))
+    expected_value, expected_grad = _log_ratio_oracle(x, n)
+
+    assert value_32 == pytest.approx(value_64, rel=1e-6)
+    assert grad_32 == pytest.approx(grad_64, rel=1e-6)
+    assert value_64 == pytest.approx(expected_value, rel=1e-13)
+    assert grad_64 == pytest.approx(expected_grad, rel=1e-13)
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+@pytest.mark.parametrize("x", [705.0, 1e4])
+def test_log_det_jacobian_matches_the_oracle_past_the_float64_clip(dtype, x: float) -> None:
+    """Past the float64 clip (√c·r = 702.7) both dtypes still follow the extended-precision oracle.
+
+    Before the fix both dtypes returned a frozen value and a gradient of ``-(n-1)/x`` here (float64:
+    -0.0057 at x = 703 where the true gradient is +3.994).
+    """
+    n, c = 5, 1.0
+    rel = 1e-6 if dtype == jnp.float32 else 1e-13
+    expected_value, expected_grad = _log_ratio_oracle(x, n)
+    value = float(_log_det_jacobian_from_r(jnp.asarray(x, dtype=dtype), c, n))
+    grad = float(jax.grad(lambda r: _log_det_jacobian_from_r(r, c, n))(jnp.asarray(x, dtype=dtype)))
+    assert value == pytest.approx(expected_value, rel=rel)
+    assert grad == pytest.approx(expected_grad, rel=rel)
+
+
+@pytest.mark.parametrize("a", [88.0, 89.0])
+def test_hyperboloid_log_prob_float32_tracks_float64_past_the_sinh_clip(a: float) -> None:
+    """Where the public API reaches the clipped regime: float32 ``log_prob`` for two points ``a`` apart.
+
+    float32 stores hyperboloid points to a scaled radius of about 45, so a mean and a point on opposite
+    sides of the origin can be 88-89.5 apart, past the float32 ``sinh`` clip at 87.8. There the frozen
+    log-det put the float32 ``log_prob`` 0.66 (a = 88) and 4.7 (a = 89) nats above float64. The float64
+    leg stays below its own clip at 702.7 (its points end at a scaled radius of about 355).
+    """
+    c, sigma = 1.0, 30.0
+    direction = np.asarray([0.4, -0.4, 0.4, 0.4, 0.6])  # unit length, n = 5
+    lp = {}
+    for dtype in (jnp.float32, _F64):
+        hyperboloid = Hyperboloid(dtype=dtype)
+        mu_A = hyperboloid.expmap_0(hyperboloid.embed_spatial_0(jnp.asarray(0.5 * a * direction, dtype=dtype)), c)
+        z_A = hyperboloid.expmap_0(hyperboloid.embed_spatial_0(jnp.asarray(-0.5 * a * direction, dtype=dtype)), c)
+        assert float(hyperboloid.dist(mu_A, z_A, c)) == pytest.approx(a, rel=1e-6)
+        lp[dtype] = float(wrapped_normal_hyperboloid.log_prob(z_A, mu_A, sigma, c, manifold_module=hyperboloid))
+    assert lp[jnp.float32] == pytest.approx(lp[_F64], rel=1e-6)
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_log_det_jacobian_is_exactly_zero_for_n_1(dtype) -> None:
+    """For n = 1 the projection is an isometry: log-det 0 with zero gradient at every radius, r = inf included.
+
+    ``(n - 1)·log_ratio`` gave ``0·inf = NaN`` at r = inf.
+    """
+    for r in (0.0, 0.5, 100.0, 1e30, np.inf):
+        r_arr = jnp.asarray(r, dtype=dtype)
+        value = _log_det_jacobian_from_r(r_arr, 1.0, 1)
+        grad = jax.grad(lambda rr: _log_det_jacobian_from_r(rr, 1.0, 1))(r_arr)
+        assert float(value) == 0.0, f"value {value} at r = {r}"
+        assert float(grad) == 0.0, f"gradient {grad} at r = {r}"
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+@pytest.mark.parametrize("r_sq_given", [False, True], ids=["r-only", "with-r_sq"])
+@pytest.mark.parametrize("r", [0.0, 0.3, 2.0, 90.0])
+def test_log_det_jacobian_curvature_derivative_at_c_0_matches_finite_differences(dtype, r_sq_given: bool, r: float) -> None:
+    """d/dc of the log-det at c = 0 matches a one-sided finite difference and the closed form (n-1)·r²/6.
+
+    ``sqrt(c)`` has an infinite derivative at 0. The direct branch is unselected there, but its zero
+    cotangent times that infinity gave NaN at every r. ``LearnableCurvature(init_c=0.0,
+    parameterization="identity")`` starts a Poincaré ``log_prob`` exactly there.
+    """
+    n = 5
+    r_arr = jnp.asarray(r, dtype=dtype)
+
+    def log_det(c):
+        return _log_det_jacobian_from_r(r_arr, c, n, r_sq=r_arr**2 if r_sq_given else None)
+
+    grad = float(jax.grad(log_det)(jnp.asarray(0.0, dtype=dtype)))
+    # Second-order one-sided difference in float64 (c < 0 is outside the domain).
+    h = 1e-6 / max(r, 1.0) ** 2
+    f64 = [float(_log_det_jacobian_from_r(jnp.asarray(r, dtype=_F64), ci, n)) for ci in (0.0, h, 2 * h)]
+    fd = (-3.0 * f64[0] + 4.0 * f64[1] - f64[2]) / (2.0 * h)
+    expected = (n - 1) * r**2 / 6.0
+    rel = 1e-5 if dtype == jnp.float32 else 1e-9
+    assert grad == pytest.approx(expected, rel=rel, abs=1e-12)
+    assert fd == pytest.approx(expected, rel=1e-5, abs=1e-9)
+    # d/dr at c = 0 is 0: the log-det is identically 0 there.
+    grad_r = jax.grad(lambda rr: _log_det_jacobian_from_r(rr, 0.0, n, r_sq=rr**2 if r_sq_given else None))(r_arr)
+    assert float(grad_r) == 0.0
+
+
+# =============================================================================================
 # _common building blocks (audit M2-09)
 # =============================================================================================
 
@@ -1350,3 +1465,218 @@ def test_stack_of_covariances_works_in_log_prob_and_is_rejected_in_sample(module
 
     with pytest.raises(ValueError, match="sampling takes one covariance"):
         module.sample(jax.random.PRNGKey(1), mu_BD[0], cov_BDD, c, manifold_module=manifold)
+
+
+# =============================================================================================
+# scale= and cov= keywords, sigma deprecated (audit B15); log_prob in the manifold's dtype (D3)
+# =============================================================================================
+
+_MODULES = [wrapped_normal_hyperboloid, wrapped_normal_poincare]
+_MODULE_IDS = ["hyperboloid", "poincare"]
+_STD_ROWS = [[0.1, 0.2, 0.3], [0.4, 0.5, 0.6], [0.7, 0.8, 0.9], [0.25, 0.35, 0.45]]
+
+
+def _means_and_points(module, n: int, n_rows: int, dtype=_F64):
+    """(manifold, mu_BX, z_BX): ``n_rows`` means near the origin and one point per mean, in the module's model.
+
+    ``X`` is the point dimension: ambient ``n + 1`` on the hyperboloid, ``n`` on the ball.
+    """
+    key_mu, key_z = jax.random.split(jax.random.PRNGKey(5))
+    v_mu_BD = 0.3 * jax.random.normal(key_mu, (n_rows, n), dtype=_F64)
+    v_z_BD = 0.4 * jax.random.normal(key_z, (n_rows, n), dtype=_F64)
+    if module is wrapped_normal_hyperboloid:
+        manifold = Hyperboloid(dtype=dtype)
+
+        def lift(v_D):
+            return manifold.expmap_0(manifold.embed_spatial_0(v_D), 1.0)
+    else:
+        manifold = Poincare(dtype=dtype)
+
+        def lift(v_D):
+            return manifold.expmap_0(v_D, 1.0)
+
+    return manifold, jax.vmap(lift)(v_mu_BD.astype(dtype)), jax.vmap(lift)(v_z_BD.astype(dtype))
+
+
+def _origin_tangents(module, manifold, z_NX, mu_X, c: float):
+    """Invert ``sample`` for one mean: the origin-tangent noise behind each draw, shape (N, n)."""
+    if module is wrapped_normal_hyperboloid:
+        origin_X = manifold.create_origin(c, mu_X.shape[-1] - 1)
+        u_NX = jax.vmap(manifold.logmap, in_axes=(0, None, None))(z_NX, mu_X, c)
+        return jax.vmap(manifold.ptransp, in_axes=(0, None, None, None))(u_NX, mu_X, origin_X, c)[:, 1:]
+    z0_NX = jax.vmap(manifold.addition, in_axes=(None, 0, None))(-mu_X, z_NX, c)
+    return 2.0 * jax.vmap(manifold.logmap_0, in_axes=(0, None))(z0_NX, c)
+
+
+@pytest.mark.parametrize("n_rows", [3, 4])
+@pytest.mark.parametrize("module", _MODULES, ids=_MODULE_IDS)
+def test_scale_takes_a_batch_of_standard_deviations_per_row(module, n_rows: int) -> None:
+    """``scale=`` with a (B, n) batch gives each (mean, point) row its own diagonal standard deviations.
+
+    ``sigma`` reads every 2-D array as a covariance: a (3, 3) batch of standard deviations against (3, 3)
+    means came back NaN (the batch was taken as one non-SPD covariance), and a (4, 3) batch raised. Oracles:
+    the row-by-row call with that row's standard deviations, and the deprecated 1-D ``sigma``, which means
+    the same thing.
+    """
+    n, c = 3, 1.0
+    manifold, mu_BX, z_BX = _means_and_points(module, n, n_rows)
+    std_BD = jnp.asarray(_STD_ROWS[:n_rows], dtype=_F64)
+
+    batched_B = module.log_prob(z_BX, mu_BX, c=c, scale=std_BD, manifold_module=manifold)
+    assert batched_B.shape == (n_rows,)
+    for b in range(n_rows):
+        row = module.log_prob(z_BX[b], mu_BX[b], c=c, scale=std_BD[b], manifold_module=manifold)
+        with pytest.warns(DeprecationWarning):
+            via_sigma = module.log_prob(z_BX[b], mu_BX[b], std_BD[b], c, manifold_module=manifold)
+        np.testing.assert_allclose(float(batched_B[b]), float(row), rtol=1e-13)
+        np.testing.assert_allclose(float(batched_B[b]), float(via_sigma), rtol=1e-12)
+
+
+@pytest.mark.parametrize("kind", ["scale", "cov"])
+@pytest.mark.parametrize("module", _MODULES, ids=_MODULE_IDS)
+def test_sample_with_a_batch_of_scales_or_covariances_spreads_each_mean_by_its_own(module, kind: str) -> None:
+    """``sample`` pairs a (B, n) ``scale`` or a (B, n, n) ``cov`` with the B means, row by row.
+
+    ``sigma`` takes one covariance only (a stack raises in ``sample``; see the test above). The recovered
+    origin-tangent noise of each mean must have that row's covariance.
+    """
+    n, c, n_rows = 3, 1.0, 3
+    manifold, mu_BX, _ = _means_and_points(module, n, n_rows)
+    std_BD = jnp.asarray(_STD_ROWS[:n_rows], dtype=_F64)
+    if kind == "scale":
+        keyword = {"scale": std_BD}
+        cov_BDD = jax.vmap(jnp.diag)(std_BD**2)
+    else:
+        chol_DD = jnp.asarray([[1.0, 0.0, 0.0], [0.4, 0.9, 0.0], [-0.2, 0.3, 0.8]], dtype=_F64)
+        cov_BDD = std_BD[:, :, None] * (chol_DD @ chol_DD.T)[None] * std_BD[:, None, :]
+        keyword = {"cov": cov_BDD}
+
+    z_NBX = module.sample(jax.random.PRNGKey(4), mu_BX, c=c, sample_shape=(_DIST_N,), manifold_module=manifold, **keyword)
+    assert z_NBX.shape == (_DIST_N, n_rows, mu_BX.shape[-1])
+    for b in range(n_rows):
+        _assert_tangent_moments(_origin_tangents(module, manifold, z_NBX[:, b], mu_BX[b], c), cov_BDD[b])
+
+
+@pytest.mark.parametrize("module", _MODULES, ids=_MODULE_IDS)
+def test_sigma_is_deprecated_and_keeps_its_meaning(module) -> None:
+    """``sigma`` warns (naming ``scale=`` and ``cov=``) and means what it meant; the keywords give the same numbers.
+
+    A scalar or 1-D ``sigma`` is a standard deviation (``scale=``), a matrix is a covariance (``cov=``). The
+    draws are bit-identical (the diagonal path multiplies the same normal draws by the standard deviations,
+    which is what the Cholesky factor of a diagonal covariance does), and ``log_prob`` agrees to rounding.
+    """
+    n, c = 3, 1.0
+    manifold, mu_BX, z_BX = _means_and_points(module, n, 1)
+    mu_X, z_X = mu_BX[0], z_BX[0]
+    key = jax.random.PRNGKey(2)
+    chol_DD = jnp.asarray([[0.30, 0.0, 0.0], [0.12, 0.25, 0.0], [0.05, 0.08, 0.20]], dtype=_F64)
+    cases = [
+        (jnp.asarray(0.3, dtype=_F64), "scale"),
+        (jnp.asarray([0.2, 0.3, 0.4], dtype=_F64), "scale"),
+        (chol_DD @ chol_DD.T, "cov"),
+        (jnp.asarray(_STD_ROWS[:3], dtype=_F64) ** 2 + 0.5 * jnp.eye(3), "cov"),  # a (3, 3) is a covariance
+    ]
+    for sigma, name in cases:
+        with pytest.warns(DeprecationWarning, match=r"`sigma` is deprecated.*scale=.*cov="):
+            z_old_SX = module.sample(key, mu_X, sigma, c, sample_shape=(6,), manifold_module=manifold)
+        with pytest.warns(DeprecationWarning, match=r"`sigma` is deprecated.*scale=.*cov="):
+            lp_old = module.log_prob(z_X, mu_X, sigma, c, manifold_module=manifold)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", DeprecationWarning)
+            z_new_SX = module.sample(key, mu_X, c=c, sample_shape=(6,), manifold_module=manifold, **{name: sigma})
+            lp_new = module.log_prob(z_X, mu_X, c=c, manifold_module=manifold, **{name: sigma})
+        np.testing.assert_array_equal(np.asarray(z_new_SX), np.asarray(z_old_SX))
+        np.testing.assert_allclose(float(lp_new), float(lp_old), rtol=1e-13)
+
+
+@pytest.mark.parametrize("module", _MODULES, ids=_MODULE_IDS)
+def test_negative_scale_means_its_absolute_value_as_sigma_does(module) -> None:
+    """``scale=-s`` is the distribution N(0, diag(s²)) in ``log_prob`` as in ``sample``, and as ``sigma=-s`` was.
+
+    ``sample`` drew ``std·noise`` (a valid draw for either sign) while ``log_prob`` took ``log(std)`` and returned
+    NaN, so code moving a signed parameter from ``sigma`` (which squares it) to ``scale=`` sampled normally and got
+    NaN log-probabilities. The log-determinant now sums ``log|std|``. The gradient in ``scale`` is checked against
+    central finite differences at a negative value.
+    """
+    n, c = 3, 1.0
+    manifold, mu_BX, z_BX = _means_and_points(module, n, 2)
+    std_BD = jnp.asarray([[0.3, -0.4, 0.5], [-0.2, -0.3, 0.25]], dtype=_F64)
+
+    lp_neg_B = module.log_prob(z_BX, mu_BX, c=c, scale=std_BD, manifold_module=manifold)
+    lp_pos_B = module.log_prob(z_BX, mu_BX, c=c, scale=jnp.abs(std_BD), manifold_module=manifold)
+    np.testing.assert_array_equal(np.asarray(lp_neg_B), np.asarray(lp_pos_B))
+    for b in range(2):
+        with pytest.warns(DeprecationWarning):
+            via_sigma = module.log_prob(z_BX[b], mu_BX[b], std_BD[b], c, manifold_module=manifold)
+        np.testing.assert_allclose(float(lp_neg_B[b]), float(via_sigma), rtol=1e-12)
+    lp_scalar = module.log_prob(z_BX[0], mu_BX[0], c=c, scale=-0.3, manifold_module=manifold)
+    np.testing.assert_array_equal(
+        np.asarray(lp_scalar), np.asarray(module.log_prob(z_BX[0], mu_BX[0], c=c, scale=0.3, manifold_module=manifold))
+    )
+
+    def lp_of_scale(std_D):
+        return module.log_prob(z_BX[1], mu_BX[1], c=c, scale=std_D, manifold_module=manifold)
+
+    grad_D = np.asarray(jax.grad(lp_of_scale)(std_BD[1]))
+    h = 1e-6
+    fd_D = np.array(
+        [
+            (float(lp_of_scale(std_BD[1].at[i].add(h))) - float(lp_of_scale(std_BD[1].at[i].add(-h)))) / (2 * h)
+            for i in range(n)
+        ]
+    )
+    np.testing.assert_allclose(grad_D, fd_D, rtol=1e-7)
+
+
+@pytest.mark.parametrize("module", _MODULES, ids=_MODULE_IDS)
+def test_exactly_one_of_sigma_scale_and_cov(module) -> None:
+    """None, or more than one, of ``sigma``/``scale=``/``cov=`` raises, as do a missing ``c`` and misshapen arrays."""
+    n, c = 3, 1.0
+    manifold, mu_BX, z_BX = _means_and_points(module, n, 1)
+    mu_X, z_X = mu_BX[0], z_BX[0]
+    key = jax.random.PRNGKey(0)
+    eye_DD = jnp.eye(n, dtype=_F64)
+    with pytest.raises(TypeError, match="exactly one of"):
+        module.log_prob(z_X, mu_X, c=c, manifold_module=manifold)
+    with pytest.raises(TypeError, match="exactly one of"):
+        module.log_prob(z_X, mu_X, 0.3, c, scale=0.3, manifold_module=manifold)
+    with pytest.raises(TypeError, match="exactly one of"):
+        module.sample(key, mu_X, c=c, scale=0.3, cov=eye_DD, manifold_module=manifold)
+    with pytest.raises(TypeError, match="'c'"):
+        module.sample(key, mu_X, scale=0.3, manifold_module=manifold)
+    with pytest.raises(TypeError, match="'c'"):
+        module.log_prob(z_X, mu_X, scale=0.3, manifold_module=manifold)
+    with pytest.raises(ValueError, match="scale"):
+        module.log_prob(z_X, mu_X, c=c, scale=jnp.ones(n - 1, dtype=_F64), manifold_module=manifold)
+    with pytest.raises(ValueError, match="cov"):
+        module.sample(key, mu_X, c=c, cov=jnp.ones(n, dtype=_F64), manifold_module=manifold)
+    with pytest.raises(ValueError, match="cov"):
+        module.log_prob(z_X, mu_X, c=c, cov=jnp.eye(n + 1, dtype=_F64), manifold_module=manifold)
+
+
+@pytest.mark.parametrize(("manifold_dtype", "input_dtype"), [(jnp.float32, _F64), (_F64, jnp.float32)])
+@pytest.mark.parametrize("module", _MODULES, ids=_MODULE_IDS)
+def test_log_prob_computes_in_the_manifold_dtype(module, manifold_dtype, input_dtype) -> None:
+    """``log_prob`` casts ``z``, ``mu`` and the noise parameters to the manifold's dtype and returns that dtype.
+
+    It used to compute the Gaussian term in ``z``'s dtype: with a float32 manifold, float64 inputs promoted the
+    result to float64, and with a float64 manifold, float32 inputs ran the Gaussian term in float32. Oracle: the
+    same call with every input cast to the manifold's dtype beforehand.
+    """
+    n, c = 3, 1.0
+    manifold, mu_BX, z_BX = _means_and_points(module, n, 2, dtype=manifold_dtype)
+    z_in, mu_in = z_BX.astype(input_dtype), mu_BX.astype(input_dtype)
+    z_cast, mu_cast = z_in.astype(manifold_dtype), mu_in.astype(manifold_dtype)
+
+    sigma_in = jnp.asarray(0.4, dtype=input_dtype)
+    lp = module.log_prob(z_in, mu_in, sigma_in, c, manifold_module=manifold)
+    expected = module.log_prob(z_cast, mu_cast, sigma_in.astype(manifold_dtype), c, manifold_module=manifold)
+    assert lp.dtype == manifold_dtype
+    np.testing.assert_array_equal(np.asarray(lp), np.asarray(expected))
+
+    for keyword in ({"scale": jnp.asarray([0.3, 0.4, 0.5], dtype=input_dtype)}, {"cov": 0.16 * jnp.eye(n, dtype=input_dtype)}):
+        lp = module.log_prob(z_in, mu_in, c=c, manifold_module=manifold, **keyword)
+        cast = {name: value.astype(manifold_dtype) for name, value in keyword.items()}
+        expected = module.log_prob(z_cast, mu_cast, c=c, manifold_module=manifold, **cast)
+        assert lp.dtype == manifold_dtype
+        np.testing.assert_array_equal(np.asarray(lp), np.asarray(expected))

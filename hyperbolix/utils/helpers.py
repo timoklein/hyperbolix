@@ -91,6 +91,15 @@ def compute_pairwise_distances(
     return distmat
 
 
+_DELTA_VERSIONS = ("average", "smallest")
+
+
+def _check_delta_version(version: str) -> None:
+    """Raise ``ValueError`` unless ``version`` is ``"average"`` or ``"smallest"``."""
+    if version not in _DELTA_VERSIONS:
+        raise ValueError(f"version must be one of {_DELTA_VERSIONS}, got {version!r}.")
+
+
 def compute_hyperbolic_delta(distmat: Float[Array, "n_points n_points"], version: str = "average") -> Float[Array, ""]:
     """Compute the delta-hyperbolicity value from a distance matrix.
 
@@ -111,7 +120,7 @@ def compute_hyperbolic_delta(distmat: Float[Array, "n_points n_points"], version
 
     Args:
         distmat: Symmetric distance matrix, shape (n_points, n_points)
-        version: Which delta statistic to compute (default: "average")
+        version: Which delta statistic to compute (default: "average"); any other value raises ``ValueError``
             - "average": Mean of delta values over all point quadruples
             - "smallest": Maximum delta (worst-case over all quadruples)
 
@@ -143,6 +152,7 @@ def compute_hyperbolic_delta(distmat: Float[Array, "n_points n_points"], version
         - Lower delta values indicate more hyperbolic (tree-like) structure
         - Euclidean spaces have unbounded delta; hyperbolic spaces have bounded delta
     """
+    _check_delta_version(version)
     # Set the first point as reference and compute pairwise Gromov products
     # Gromov product: (x|y)_w = [d(w,x) + d(w,y) - d(x,y)] / 2
     # We use point 0 as reference: (i|j)_0 = [d(0,i) + d(0,j) - d(i,j)] / 2
@@ -181,7 +191,7 @@ def compute_hyperbolic_delta(distmat: Float[Array, "n_points n_points"], version
     # Compute the requested statistic
     if version == "average":
         delta = jnp.mean(delta_matrix)
-    else:  # "smallest" (which is actually the maximum delta value)
+    else:  # "smallest" (which is actually the maximum delta value; checked above)
         delta = jnp.max(delta_matrix)
 
     # Rescale delta since a reference point was fixed
@@ -213,7 +223,7 @@ def get_delta(
         version_idx: Distance version index (manifold-specific, default: 0)
         sample_size: Maximum number of points to use for delta computation
             (default: 1500). If n_points > sample_size, randomly subsample.
-        version: Which delta statistic to compute (default: "average")
+        version: Which delta statistic to compute (default: "average"); any other value raises ``ValueError``
             - "average": Mean of delta values
             - "smallest": Maximum delta (worst-case)
         key: JAX random key for subsampling (required if n_points > sample_size)
@@ -248,6 +258,7 @@ def get_delta(
         - For reproducibility, always provide the same random key
         - The PyTorch version used torch.randperm; we use jax.random.permutation
     """
+    _check_delta_version(version)  # before the O(n²) distance matrix
     n_points = points.shape[0]
 
     # Subsample points if necessary
