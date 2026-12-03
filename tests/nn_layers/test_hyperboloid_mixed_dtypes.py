@@ -44,12 +44,16 @@ from hyperbolix.nn_layers import (
     LorentzConv2D,
     LorentzResidual,
     extract_patches,
+    build_spacelike_V,
     lorentz_residual,
+    lorentz_scale,
     spatial_to_hyperboloid,
 )
 from hyperbolix.nn_layers._helpers import quotient_in_input_dtype
+from hyperbolix.nn_layers.hyperboloid_core import MATMUL_PRECISION
 from hyperbolix.nn_layers.hyperboloid_moe import LorentzMoE, LorentzMoEGate
 from hyperbolix.utils.curvature import LearnableCurvature
+from hyperbolix.utils.math_utils import asinh
 
 jax.config.update("jax_enable_x64", True)
 
@@ -158,20 +162,52 @@ def test_bfloat16_params_with_float32_input_compute_in_float32(name, full_float3
     assert _max_rel_err(out, ref) < 1e-5, name
 
 
-@pytest.mark.parametrize("name", ["FGGLinear", "FGGLorentzMLR", "LorentzResidual[softplus]"])
+def _fgg_linear_float32_v_oracle(layer, x):
+    """FGGLinear's forward with V formed from the float32 parameters and rounded to ``x.dtype`` once."""
+    V_AiO = build_spacelike_V(layer.kernel[...], layer.bias[...], C_VAL, layer.eps).astype(x.dtype)  # (Ai, O)
+    z_BO = jnp.matmul(x, V_AiO, precision=MATMUL_PRECISION)  # (B, O)
+    inv_c = jnp.asarray(1.0, dtype=x.dtype) / jnp.asarray(C_VAL, dtype=x.dtype)
+    return jnp.concatenate([jnp.sqrt(jnp.sum(z_BO**2, axis=-1, keepdims=True) + inv_c), z_BO], axis=-1)
+
+
+def _fgg_mlr_float32_v_oracle(layer, x):
+    """FGGLorentzMLR's forward with V formed from the float32 parameters and rounded to ``x.dtype`` once."""
+    c = jnp.asarray(C_VAL, dtype=x.dtype)
+    V_AiK = build_spacelike_V(layer.kernel[...], layer.bias[...], c, layer.eps).astype(x.dtype)  # (Ai, K)
+    mink_BK = jnp.matmul(x, V_AiK, precision=MATMUL_PRECISION)  # (B, K)
+    return asinh(jnp.sqrt(c) * mink_BK) / jnp.sqrt(c)
+
+
+def _residual_float32_weight_oracle(layer, x, y):
+    """LorentzResidual's forward with the softplus weights formed in float32 and rounded to ``x.dtype`` once."""
+    w_y = jax.nn.softplus(layer.w_y_raw[...]).astype(x.dtype)
+    gamma = jax.nn.softplus(layer.gamma_raw[...]).astype(x.dtype)
+    return lorentz_scale(lorentz_residual(x, y, w_y=w_y, c=C_VAL, eps=layer.eps), gamma=gamma, c=C_VAL, eps=layer.eps)
+
+
+FLOAT32_PARAM_ORACLES = {
+    "FGGLinear": lambda layer, x: _fgg_linear_float32_v_oracle(layer, x[:, 0, 0]),
+    "FGGLorentzMLR": lambda layer, x: _fgg_mlr_float32_v_oracle(layer, x[:, 0, 0]),
+    "LorentzResidual[softplus]": lambda layer, x: _residual_float32_weight_oracle(layer, x[:, 0, 0], x[:, 1, 1]),
+}
+
+
+@pytest.mark.parametrize("name", sorted(FLOAT32_PARAM_ORACLES))
 def test_float32_params_with_bfloat16_input_keep_float32_parameter_arithmetic(name):
     """The usual mixed-precision setup (float32 parameters, bfloat16 activations) is unchanged.
 
-    The parameter-derived quantity is still formed in float32 and rounded to bfloat16 once, so
-    the output equals the one computed from the float32-formed quantity.
+    The parameter-derived quantity (V, the softplus weights) is formed in float32 and rounded to
+    bfloat16 once, so the output equals, bit for bit, the forward spelled out with that quantity.
+    Forming it in bfloat16 instead changes 37-80 % of the output elements.
     """
     build, call = D2_CASES[name]
     layer = build(F32, BF16)
     x = _d2_input(BF16)
     out = call(layer, x)
     assert out.dtype == BF16
-    ref = call(layer, x.astype(F32)).astype(BF16)
-    assert _max_rel_err(out, ref) < 3e-2
+    expected = FLOAT32_PARAM_ORACLES[name](layer, x)
+    assert expected.dtype == BF16
+    np.testing.assert_array_equal(np.asarray(out, np.float32), np.asarray(expected, np.float32))
 
 
 # ---------------------------------------------------------------------------
