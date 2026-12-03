@@ -70,12 +70,21 @@ class _LeafInfo(NamedTuple):
 
 
 def _is_leaf(x: Any) -> bool:
-    """Variables and ``None`` are leaves.
+    """Variables and ``None`` are leaves; a Variable that wraps an ``optax.MaskedNode`` is not.
 
     ``None`` must be a leaf, not an empty subtree: a frozen parameter has a ``None`` update, and
     flattening it away shifts every later gradient against its parameter, moments and manifold.
+
+    A masked-out position must flatten to nothing at init exactly as at update. ``nnx.Optimizer``
+    initializes with the model's Variables, so ``optax.masked`` (and ``optax.multi_transform``,
+    built on it) hands ``init`` a Variable wrapping a ``MaskedNode`` there, while the pure-array
+    trees seen at update hold a bare ``MaskedNode``, an empty subtree. Descending into the Variable
+    makes both empty; the moment trees then keep the ``MaskedNode`` in place, as optax's own
+    transforms do.
     """
-    return x is None or _is_variable_leaf(x)
+    if x is None:
+        return True
+    return _is_variable_leaf(x) and not isinstance(x.get_raw_value(), optax.MaskedNode)
 
 
 def _resolve_lr(learning_rate: float | optax.Schedule, count: jnp.ndarray) -> jnp.ndarray:

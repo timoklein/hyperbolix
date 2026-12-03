@@ -1386,9 +1386,17 @@ def _mask_out_curvature(params):
     [
         lambda model: nnx.Optimizer(model, riemannian_adam(0.05), wrt=ManifoldParam),
         lambda model: nnx.Optimizer(model, optax.masked(riemannian_adam(0.05), _mask_out_curvature), wrt=nnx.Param),
+        lambda model: nnx.Optimizer(
+            model,
+            optax.multi_transform(
+                {"riemannian": riemannian_adam(0.05), "adam": optax.adam(0.05)},
+                lambda p: jax.tree.map(lambda keep: "riemannian" if keep else "adam", _mask_out_curvature(p)),
+            ),
+            wrt=nnx.Param,
+        ),
         lambda model: riemannian_adam(0.05).init({"point": model.point}),
     ],
-    ids=["wrt", "mask", "direct"],
+    ids=["wrt", "mask", "multi_transform", "direct"],
 )
 def test_learnable_curvature_outside_the_optimized_tree_raises(make_optimizer):
     """The optimizer reads c from the tree it updates; a curvature it cannot see is an error naming the point.
@@ -1398,6 +1406,101 @@ def test_learnable_curvature_outside_the_optimized_tree_raises(make_optimizer):
     model = _CurvedPoint(poincare, jnp.array([0.3, -0.2]))
     with pytest.raises(ValueError, match=r"point.*LearnableCurvature"):
         make_optimizer(model)
+
+
+# ---------------------------------------------------------------------------
+# Partial masks: optax.masked and optax.multi_transform under nnx.Optimizer
+#
+# nnx.Optimizer initializes the transform with the model's Variables, so optax.masked hands its
+# inner transform Variables that wrap an optax.MaskedNode where the mask is False. At update time
+# the same positions are bare MaskedNodes (empty subtrees). Up to the 1.6 review, the Riemannian
+# init treated the wrapped MaskedNode as a parameter and crashed on it (TypeError), with a static
+# curvature as well as a learnable one.
+# ---------------------------------------------------------------------------
+
+
+def _is_riemannian_leaf(path) -> bool:
+    key = jax.tree_util.keystr(path)
+    return "point" in key or "curv" in key
+
+
+def _riemannian_labels(params):
+    return jax.tree_util.tree_map_with_path(lambda path, _: "riemannian" if _is_riemannian_leaf(path) else "adam", params)
+
+
+def _riemannian_mask(params):
+    return jax.tree_util.tree_map_with_path(lambda path, _: _is_riemannian_leaf(path), params)
+
+
+def _euclidean_mask(params):
+    return jax.tree_util.tree_map_with_path(lambda path, _: not _is_riemannian_leaf(path), params)
+
+
+_PARTIAL_MASK_TRANSFORMS = {
+    "multi_transform": lambda: optax.multi_transform(
+        {"riemannian": riemannian_adam(0.05), "adam": optax.adam(0.05)}, _riemannian_labels
+    ),
+    "masked": lambda: optax.chain(
+        optax.masked(riemannian_adam(0.05), _riemannian_mask), optax.masked(optax.adam(0.05), _euclidean_mask)
+    ),
+}
+
+
+class _StaticPoint(nnx.Module):
+    """A manifold-valued point at a fixed c = 1 next to a Euclidean weight."""
+
+    def __init__(self, manifold, x0):
+        self.point = ManifoldParam(x0, manifold=manifold, curvature=1.0)
+        self.w = nnx.Param(jnp.array([0.5, -1.0]))
+
+
+@pytest.mark.parametrize("jit", [False, True], ids=["eager", "jit"])
+@pytest.mark.parametrize("transform", list(_PARTIAL_MASK_TRANSFORMS))
+@pytest.mark.parametrize("curvature", ["learnable", "static"])
+@pytest.mark.parametrize("name", ["poincare", "hyperboloid"])
+def test_partial_mask_sends_each_leaf_to_its_own_transform(name, curvature, transform, jit):
+    """A Riemannian optimizer behind a partial mask updates its leaves as it would without the mask.
+
+    The point (and its LearnableCurvature) go to riemannian_adam, the Euclidean weight to
+    optax.adam. The point and c must end where riemannian_adam over the whole model puts them, and
+    the weight where optax.adam over the whole model puts it (the loss is separable, so each leaf's
+    trajectory depends only on its own transform).
+    """
+    manifold, x0, target = _learnable_c_case(name)
+    learnable = curvature == "learnable"
+
+    def make_model():
+        return _CurvedPoint(manifold, x0) if learnable else _StaticPoint(manifold, x0)
+
+    def loss_fn(model):
+        c = model.curv() if learnable else 1.0
+        loss = manifold.dist(model.point[...], target, c) ** 2 + jnp.sum(model.w[...] ** 2)
+        return loss + (c - 2.0) ** 2 if learnable else loss
+
+    def step(model, optimizer):
+        optimizer.update(model, nnx.grad(loss_fn)(model))
+
+    run_step = nnx.jit(step) if jit else step
+    model, model_riemannian, model_adam = make_model(), make_model(), make_model()
+    optimizer = nnx.Optimizer(model, _PARTIAL_MASK_TRANSFORMS[transform](), wrt=nnx.Param)
+    opt_riemannian = nnx.Optimizer(model_riemannian, riemannian_adam(0.05), wrt=nnx.Param)
+    opt_adam = nnx.Optimizer(model_adam, optax.adam(0.05), wrt=nnx.Param)
+
+    for _ in range(5):
+        run_step(model, optimizer)
+        step(model_riemannian, opt_riemannian)
+        step(model_adam, opt_adam)
+
+    assert jnp.allclose(model.point[...], model_riemannian.point[...], rtol=0, atol=1e-12)
+    assert jnp.allclose(model.w[...], model_adam.w[...], rtol=0, atol=1e-12)
+    c = model.curv() if learnable else 1.0
+    assert manifold.is_in_manifold(model.point[...], c, atol=1e-12)
+    # Non-vacuous: the point and the weight moved.
+    assert not jnp.allclose(model.point[...], x0, atol=1e-3)
+    assert not jnp.allclose(model.w[...], jnp.array([0.5, -1.0]), atol=1e-2)
+    if learnable:
+        assert jnp.allclose(model.curv.raw[...], model_riemannian.curv.raw[...], rtol=0, atol=1e-12)
+        assert float(model.curv()) > 1.05
 
 
 # ---------------------------------------------------------------------------
