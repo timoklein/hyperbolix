@@ -1,0 +1,267 @@
+"""Second derivatives near the origin in the two windows the smooth origin ratios left, against finite differences.
+
+First derivatives, the mixed ``∂²/∂c∂p``, ``∂²/∂p²`` and ``∂²/∂c²`` of a scalar loss ``<w, f(p, c)>``, at the exact
+origin and at points of norm 1e-15 to 1e-12 (and 1e-8 for HalfSpace), at ``c = 0`` where the model allows it
+(Stereographic). Second-order methods with a learnable curvature (MAML) reach these points through ReLU-zeroed rows,
+origin padding and zero-initialised branches. The oracle is central finite differences (Richardson-extrapolated from
+steps h and h/2) of the library's own float64 function values, independent of autodiff. Float32 and float64 must
+both be finite and match it (float32 to 4e-3, float64 to 1e-6, relative to 1 + |oracle|).
+
+1. ``_gyrovector_core._proj``: its clamp branch, not selected inside the ball, divided by the tested norm, whose
+   float32 derivatives (``sqrt``'s and ``max_norm/norm``'s) overflow at small norms and met the ``where``'s zero
+   cotangent as ``0·inf``. Before 1.6.0 the float32 second derivatives of Poincaré/Klein/Stereographic ``proj``,
+   Poincaré/Klein ``scalar_mul`` and Stereographic ``expmap_0``/``scalar_mul`` were NaN at norms of about 1e-15 to
+   1e-13 (to 1e-12 for ``c ≤ 0``); the exact origin and 1e-12 (``c > 0``) passed and stay as coverage.
+2. HalfSpace ``_expmap``: ``θ = safe_sqrt(‖p‖²)`` has derivative 0 at ``v = 0``, so ``cosh θ`` lost its quadratic
+   term. Before 1.6.0 the second derivatives of ``expmap_0`` and ``scalar_mul`` at the origin were off by 0.16 to
+   19 in both dtypes, those of ``expmap`` and ``addition`` at a zero step likewise, and at tiny steps float32 gave
+   inf/NaN (1e-15 to 1e-13) or errors up to 1e5. ``logmap_0`` was already right and stays as coverage.
+
+Dimension key: D point dimension (3), B rows of a batch
+"""
+
+from __future__ import annotations
+
+import functools
+from collections.abc import Callable
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+import hyperbolix as hj
+
+_DIR_D = np.array([0.48, -0.6, 0.64])  # unit direction of the small-radius points
+_W_D = np.array([0.3, -0.7, 0.5])  # weights of the scalar loss <w, f(p, c)>
+_X_HS_D = np.array([0.3, -0.2, 1.4])  # HalfSpace base point of the expmap / addition cases
+_R = 0.7  # scalar_mul factor
+_DTYPES = [jnp.float32, jnp.float64]
+_DTYPE_IDS = ["f32", "f64"]
+_KEYS = ("d_p", "d_c", "d2_pp", "d2_pp_rev", "d2_cp", "d2_cp_rev", "d2_cc")
+_TOL = {jnp.float32: 4e-3, jnp.float64: 1e-6}
+
+# (model, op, curvatures): the ops whose result passes through `_proj` at a small norm
+_PROJ_CASES = [
+    ("poincare", "proj", (1.0, 0.1)),
+    ("klein", "proj", (1.0,)),
+    ("poincare", "scalar_mul", (1.0, 0.1)),
+    ("klein", "scalar_mul", (1.0, 0.1)),
+    ("stereographic", "proj", (1.0, 0.0, -1.0)),
+    ("stereographic", "expmap_0", (1.0, 0.0, -1.0)),
+    ("stereographic", "scalar_mul", (1.0, 0.0, -1.0)),
+]
+_PROJ_RADII = (0.0, 1e-15, 1e-14, 1e-13, 1e-12)
+_HS_OPS = ("expmap_0", "scalar_mul", "logmap_0", "expmap", "addition")
+_HS_CURVATURES = (1.0, 0.1, 2.5)
+_HS_RADII = (0.0, 1e-15, 1e-14, 1e-13, 1e-12, 1e-8)
+
+_MANIFOLDS = {
+    "poincare": hj.manifolds.Poincare,
+    "klein": hj.manifolds.Klein,
+    "stereographic": hj.manifolds.Stereographic,
+    "halfspace": hj.manifolds.HalfSpace,
+}
+
+
+def _library_op(model: str, op: str, dtype) -> Callable:
+    """``f(p_D, c) -> (D,)``; ``p_D`` is the point (or tangent vector) being differentiated."""
+    m = _MANIFOLDS[model](dtype=dtype)
+    if op == "proj":
+        return m.proj
+    if op == "expmap_0":
+        return m.expmap_0
+    if op == "logmap_0":
+        return m.logmap_0
+    if op == "scalar_mul":
+        return lambda p_D, c: m.scalar_mul(_R, p_D, c)
+    if op == "expmap":  # step v = p at a fixed base point
+        return lambda p_D, c: m.expmap(p_D, jnp.asarray(_X_HS_D, dtype), c)
+    if op == "addition":  # x ⊕ y with y = p near the origin: an expmap at a zero step from x
+        return lambda p_D, c: m.addition(jnp.asarray(_X_HS_D, dtype), p_D, c)
+    raise ValueError(op)
+
+
+def _point(model: str, op: str, radius: float, c: float) -> np.ndarray:
+    """``radius·dir`` from the origin of the op's argument: the zero vector, or ``o = e_n/√c`` for HalfSpace points."""
+    p_D = radius * _DIR_D
+    if model == "halfspace" and op in ("scalar_mul", "logmap_0", "addition"):
+        p_D = p_D + np.array([0.0, 0.0, 1.0 / np.sqrt(c)])
+    return p_D
+
+
+# --------------------------------------------------------------------------------------------------
+# Oracle: central finite differences of the library's float64 function values
+# --------------------------------------------------------------------------------------------------
+
+
+def _richardson(fn: Callable[[float], float | np.ndarray], h: float) -> float | np.ndarray:
+    """``d/dt fn(t)`` at ``t = 0``, Richardson-extrapolated from central differences with steps ``h`` and ``h/2``."""
+
+    def central(step: float):
+        return (np.asarray(fn(step)) - np.asarray(fn(-step))) / (2.0 * step)
+
+    return (4.0 * central(h / 2.0) - central(h)) / 3.0
+
+
+@functools.cache
+def _loss64(model: str, op: str) -> Callable:
+    fn = _library_op(model, op, jnp.float64)
+    w_D = jnp.asarray(_W_D, dtype=jnp.float64)
+    return jax.jit(lambda p_D, c: jnp.dot(w_D, fn(p_D, c)))
+
+
+@functools.cache
+def _oracle(model: str, op: str, radius: float, c: float, dtype) -> dict[str, np.ndarray]:
+    """Finite-difference derivatives at the point and curvature rounded to ``dtype`` (what the AD side sees)."""
+    p0_D = _point(model, op, radius, c).astype(dtype).astype(np.float64)
+    c0 = float(np.asarray(c, dtype=dtype))
+    loss64 = _loss64(model, op)
+    hp, hc = 1e-3, 1e-3 * max(abs(c0), 0.1)
+    e_DD = np.eye(p0_D.size)
+
+    def loss(p_D, c):
+        return float(loss64(jnp.asarray(p_D), jnp.asarray(c, dtype=jnp.float64)))
+
+    def d_dp(i, p_D, c):
+        return _richardson(lambda t: loss(p_D + t * e_DD[i], c), hp)
+
+    dims = range(p0_D.size)
+    d2_pp = np.array([[_richardson(lambda t, i=i, j=j: d_dp(j, p0_D + t * e_DD[i], c0), hp) for j in dims] for i in dims])
+    d2_cp = np.array([_richardson(lambda t, i=i: d_dp(i, p0_D, c0 + t), hc) for i in dims])
+    return {
+        "d_p": np.array([d_dp(i, p0_D, c0) for i in dims]),
+        "d_c": _richardson(lambda t: loss(p0_D, c0 + t), hc),
+        "d2_pp": d2_pp,
+        "d2_pp_rev": d2_pp,
+        "d2_cp": d2_cp,
+        "d2_cp_rev": d2_cp,
+        "d2_cc": _richardson(lambda t: _richardson(lambda s: loss(p0_D, c0 + t + s), hc), hc),
+    }
+
+
+# --------------------------------------------------------------------------------------------------
+# Library side
+# --------------------------------------------------------------------------------------------------
+
+
+@functools.cache
+def _ad_suite(model: str, op: str, dtype) -> Callable:
+    """Jitted ``(p_D, c) -> dict`` of the derivatives `_oracle` takes, forward-over-reverse and reverse-over-reverse."""
+    fn = _library_op(model, op, dtype)
+
+    def suite(p_D, c):
+        w_D = jnp.asarray(_W_D, dtype=p_D.dtype)
+
+        def loss(p_D, c):
+            return jnp.dot(w_D, fn(p_D, c))
+
+        grad_p = jax.grad(loss, argnums=0)
+        return {
+            "d_p": grad_p(p_D, c),
+            "d_c": jax.grad(loss, argnums=1)(p_D, c),
+            "d2_pp": jax.hessian(loss, argnums=0)(p_D, c),
+            "d2_pp_rev": jax.jacrev(grad_p, argnums=0)(p_D, c),
+            "d2_cp": jax.jacfwd(grad_p, argnums=1)(p_D, c),
+            "d2_cp_rev": jax.jacrev(grad_p, argnums=1)(p_D, c),
+            "d2_cc": jax.hessian(loss, argnums=1)(p_D, c),
+        }
+
+    return jax.jit(suite)
+
+
+def _check_against_oracle(model: str, op: str, radius: float, c: float, dtype) -> None:
+    p_D = jnp.asarray(_point(model, op, radius, c), dtype=dtype)
+    got = _ad_suite(model, op, dtype)(p_D, jnp.asarray(c, dtype=dtype))
+    want = _oracle(model, op, radius, c, dtype)
+    tol = _TOL[dtype]
+    for key in _KEYS:
+        got_k = np.asarray(got[key], dtype=np.float64)
+        assert np.all(np.isfinite(got_k)), f"{model}.{op} {key} not finite at |p| = {radius}, c = {c}: {got_k}"
+        err = np.max(np.abs(got_k - want[key]) / (1.0 + np.abs(want[key])))
+        assert err <= tol, f"{model}.{op} {key} off by {err:.2e} (> {tol}) at |p| = {radius}, c = {c}"
+
+
+# --------------------------------------------------------------------------------------------------
+# 1. The `_proj` clamp branch at small norms
+# --------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("dtype", _DTYPES, ids=_DTYPE_IDS)
+@pytest.mark.parametrize("radius", _PROJ_RADII)
+@pytest.mark.parametrize(
+    ("model", "op", "c"),
+    [(model, op, c) for model, op, cs in _PROJ_CASES for c in cs],
+    ids=[f"{model}-{op}-c{c}" for model, op, cs in _PROJ_CASES for c in cs],
+)
+def test_proj_window_second_derivatives(model, op, c, radius, dtype):
+    _check_against_oracle(model, op, radius, c, dtype)
+
+
+@pytest.mark.parametrize("dtype", _DTYPES, ids=_DTYPE_IDS)
+@pytest.mark.parametrize("model", ["poincare", "klein"])
+def test_proj_batch_window_second_derivatives(model, dtype):
+    """``proj_batch`` over rows at the origin, at small norms, inside and past the boundary (c = 1).
+
+    The Hessian of ``Σ_b <w, proj_batch(X)_b>`` in ``X`` is block-diagonal: each diagonal block is checked against the
+    finite differences of that row's own map, every off-diagonal block must be exactly zero.
+    """
+    c = 1.0
+    m = _MANIFOLDS[model](dtype=dtype)
+    radii_B = np.array([0.0, 1e-15, 1e-14, 1e-13, 1e-12, 0.5, 2.0])
+    x_BD = jnp.asarray(radii_B[:, None] * _DIR_D, dtype=dtype)
+    w_D = jnp.asarray(_W_D, dtype=dtype)
+
+    def loss(x_BD, c):
+        return jnp.sum(m.proj_batch(x_BD, c) @ w_D)
+
+    hess_BDBD = np.asarray(jax.jit(jax.hessian(loss))(x_BD, jnp.asarray(c, dtype)), dtype=np.float64)
+    d2_cx_BD = np.asarray(jax.jit(jax.jacfwd(jax.grad(loss), argnums=1))(x_BD, jnp.asarray(c, dtype)), dtype=np.float64)
+    assert np.all(np.isfinite(hess_BDBD)) and np.all(np.isfinite(d2_cx_BD))
+    tol = _TOL[dtype]
+    for b, radius in enumerate(radii_B):
+        want = _oracle(model, "proj", float(radius), c, dtype)
+        off_diag = np.delete(hess_BDBD[b], b, axis=1)
+        assert np.all(off_diag == 0.0), f"row {b}: Hessian couples rows"
+        for got_k, want_k in ((hess_BDBD[b, :, b, :], want["d2_pp"]), (d2_cx_BD[b], want["d2_cp"])):
+            err = np.max(np.abs(got_k - want_k) / (1.0 + np.abs(want_k)))
+            assert err <= tol, f"{model}.proj_batch row {b} (|x| = {radius}) off by {err:.2e}"
+
+
+# --------------------------------------------------------------------------------------------------
+# 2. HalfSpace exp map at a zero or tiny step
+# --------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("dtype", _DTYPES, ids=_DTYPE_IDS)
+@pytest.mark.parametrize("radius", _HS_RADII)
+@pytest.mark.parametrize("c", _HS_CURVATURES)
+@pytest.mark.parametrize("op", _HS_OPS)
+def test_halfspace_origin_second_derivatives(op, c, radius, dtype):
+    _check_against_oracle("halfspace", op, radius, c, dtype)
+
+
+def test_halfspace_expmap_jacobian_at_zero_step_float32():
+    """Float32 counterpart of ``test_halfspace.py``'s float64 check: ``d exp_x(v)/dv`` at ``v = 0`` is ``I`` on CPU.
+
+    Reverse mode: off-diagonal exactly 0 and diagonal within one ulp of 1 (the tolerance that test documents).
+    Forward mode: within one ulp everywhere. At ``o`` and at sampled bases of several heights.
+    """
+    if jax.default_backend() != "cpu":
+        pytest.skip("float32 bit-exact equality is CPU-only (XLA:GPU's float32 divide is approximate)")
+    m = hj.manifolds.HalfSpace(dtype=jnp.float32)
+    ulp = float(np.finfo(np.float32).eps)
+    rng = np.random.default_rng(3)
+    for c in _HS_CURVATURES:
+        o_D = np.array([0.0, 0.0, 0.0, 0.0, 1.0 / np.sqrt(c)])
+        sampled_BD = np.concatenate([rng.standard_normal((24, 4)), np.exp(rng.uniform(-3, 3, (24, 1)))], axis=1)
+        bases_BD = jnp.asarray(np.concatenate([o_D[None], sampled_BD]), dtype=jnp.float32)
+        zero_D = jnp.zeros(5, jnp.float32)
+        for name, jac_fn, atol, diag_atol in (("jacfwd", jax.jacfwd, ulp, ulp), ("jacrev", jax.jacrev, 0.0, ulp)):
+            jac_BDD = np.asarray(jax.vmap(jac_fn(m.expmap, argnums=0), in_axes=(None, 0, None))(zero_D, bases_BD, c))
+            jac0_DD = np.asarray(jac_fn(lambda v, c=c: m.expmap_0(v, c))(zero_D))
+            for what, got_BDD in (("expmap", jac_BDD), ("expmap_0", jac0_DD[None])):
+                err_BDD = np.abs(got_BDD - np.eye(5))
+                diag = np.eye(5, dtype=bool)
+                assert np.all(err_BDD[:, ~diag] <= atol), f"{what} {name} c={c}: off-diagonal {err_BDD[:, ~diag].max()}"
+                assert np.all(err_BDD[:, diag] <= diag_atol), f"{what} {name} c={c}: diagonal {err_BDD[:, diag].max()}"
