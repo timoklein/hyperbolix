@@ -37,7 +37,7 @@ from jaxtyping import Array, Float
 from hyperbolix.manifolds.poincare import Poincare
 
 from ._helpers import validate_poincare_manifold
-from .poincare_batchnorm import poincare_weighted_midpoint
+from .poincare_batchnorm import _poincare_segment_midpoint, poincare_weighted_midpoint
 from .poincare_regression import HypRegressionPoincarePP
 
 
@@ -134,9 +134,10 @@ class HypVQEmbeddingPoincare(nnx.Module):
         Dtype of ``output.quantized`` (default: float32) — the manifold→decoder
         boundary cast that prevents silent float64 promotion of the decoder.
     param_dtype : DTypeLike
-        Storage dtype of the codebook and cluster-size buffers (default:
-        jnp.float32). Compute precision of manifold operations (forward and
-        EMA update) is set by ``manifold.dtype``.
+        Init draw dtype and storage dtype of the codebook and cluster-size
+        buffers, never below float32 for storage (default: jnp.float32).
+        Compute precision of manifold operations (forward and EMA update) is
+        set by ``manifold.dtype``.
     """
 
     def __init__(
@@ -174,15 +175,18 @@ class HypVQEmbeddingPoincare(nnx.Module):
         # this proj uses a nominal c = 1.0; the forward and ema_update project the
         # codebook again at the call-time c, so a larger init_scale or c > 1 cannot
         # leave a code off the ball. With the default init_scale every proj is a
-        # no-op. Stored in param_dtype; the proj runs in manifold.dtype, so cast
-        # back at the storage boundary.
+        # no-op. Drawn in param_dtype and stored in param_dtype but never below float32: both
+        # buffers move only by EMA, and a bfloat16 EMA with decay 0.99 stops moving once the update
+        # falls under its resolution (as HRCBatchNorm's running statistics). Float32 and float64
+        # are unchanged. The proj runs in manifold.dtype, so cast back at the storage boundary.
+        stats_dtype = jnp.promote_types(param_dtype, jnp.float32)
         init_KC = jax.random.normal(rngs.params(), (num_codes, code_dim), dtype=param_dtype) * init_scale
         init_KC = jax.vmap(manifold_module.proj, in_axes=(0, None))(init_KC, 1.0)
-        self.codebook = nnx.Variable(init_KC.astype(param_dtype))
+        self.codebook = nnx.Variable(init_KC.astype(stats_dtype))
 
         # Per-code EMA usage count for dead-code revival. Init to 2·threshold so a
         # never-used code survives a grace window before its first revival.
-        self.cluster_size = nnx.Variable(jnp.full((num_codes,), 2.0 * dead_code_threshold, dtype=param_dtype))
+        self.cluster_size = nnx.Variable(jnp.full((num_codes,), 2.0 * dead_code_threshold, dtype=stats_dtype))
 
     def __call__(self, x_NC: Float[Array, "N C"], c: float = 1.0) -> PoincareVQOutput:
         """Quantize encoder tangent vectors ``x_NC`` at curvature ``c``.
@@ -270,9 +274,9 @@ class HypVQEmbeddingPoincare(nnx.Module):
         counts_K = jnp.sum(A_NK, axis=0)  # (K,) points assigned to each code
         has_pts_K = counts_K > 0  # (K,) codes touched this batch
 
-        # Eq. 41: per-code gyromidpoint of the assigned points. weights = Aᵀ maps
-        # the N points to one midpoint per code → (K, C).
-        mu_KC = poincare_weighted_midpoint(z_NC, A_NK.T, manifold, c)  # (K, C)
+        # Eq. 41: per-code gyromidpoint of the assigned points, i.e. the weighted midpoint with
+        # weights Aᵀ, evaluated from segment sums: no (K, N, C) deviation tensor.
+        mu_KC = _poincare_segment_midpoint(z_NC, indices_N, K, manifold, c)  # (K, C)
 
         # Eq. 42: c_j^{t+1} = gyromidpoint of {c_j^t, μ_j} with weights (β, 1-β).
         # The bracket sum [c^t, β]_c ⊕ [μ, 1-β]_c is defined *atomically* as the
@@ -313,6 +317,18 @@ class HypVQEmbeddingPoincare(nnx.Module):
         self.codebook[...] = updated_KC.astype(self.codebook[...].dtype)
         self.cluster_size[...] = new_cluster_size_K.astype(self.cluster_size[...].dtype)
         return n_dead
+
+
+def _gumbel_key(rngs: nnx.Rngs) -> Array:
+    """Key for the Gumbel draw: the ``default`` stream (as v1.5.2's ``rngs()``), else ``gumbel``, else the first stream."""
+    if "default" in rngs:
+        return rngs()
+    if "gumbel" in rngs:
+        return rngs["gumbel"]()  # item access: `rngs.gumbel` is the Rngs sampling method
+    names = list(rngs)
+    if not names:
+        raise ValueError("rngs has no RNG stream to draw the Gumbel noise from")
+    return rngs[names[0]]()
 
 
 class HypVQMLRPoincare(nnx.Module):
@@ -361,7 +377,7 @@ class HypVQMLRPoincare(nnx.Module):
         out_dtype: jnp.dtype = jnp.float32,  # type: ignore[assignment]
         param_dtype: DTypeLike = jnp.float32,
     ) -> None:
-        validate_poincare_manifold(manifold_module, required_methods=("expmap_0",))
+        validate_poincare_manifold(manifold_module, required_methods=("expmap_0", "_compute_mlr_pp_tangent"))
         self.manifold = manifold_module
         self.num_codes = num_codes
         self.code_dim = code_dim
@@ -369,8 +385,9 @@ class HypVQMLRPoincare(nnx.Module):
         # Toggled by model.eval()/model.train(): noisy Gumbel sample while training,
         # deterministic argmax MAP at eval.
         self.deterministic = False
-        # Input already lifted onto the ball by this layer → keep MLR default
-        # input_space="manifold" so it does not double-lift.
+        # Holds the hyperplane parameters. `__call__` scores the tangent input with the manifold's
+        # tangent-input MLR on these parameters directly; the submodule keeps its default
+        # input_space="manifold", so calling `self.mlr` on ball points still works.
         self.mlr = HypRegressionPoincarePP(
             manifold_module,
             in_dim=code_dim,
@@ -400,13 +417,19 @@ class HypVQMLRPoincare(nnx.Module):
         """Quantize encoder tangent vectors ``x_NC`` at curvature ``c``.
 
         ``rngs`` supplies the Gumbel noise and is required while training; it is
-        unused (and may be ``None``) at eval (``deterministic=True``).
+        unused (and may be ``None``) at eval (``deterministic=True``). The noise is drawn
+        from its ``default`` stream; an ``Rngs`` without one uses its ``gumbel`` stream,
+        else its first stream.
         """
         manifold = self.manifold
 
-        # Lift to the ball (single-vector op — MUST vmap), then score with the MLR.
+        # Score the tangent input as expmap_0 would place it, without forming the ball point: the
+        # lift saturates at the ball's ceiling (√c‖x‖ ≈ 6.32 in float32 at c = 1), past which the
+        # scores were constant along the ray with a zero radial gradient. Same scores as
+        # `self.mlr(expmap_0(x))` up to rounding below the ceiling.
+        scores_NK = manifold._compute_mlr_pp_tangent(x_NC, self.mlr.kernel[...], self.mlr.bias[...], c)  # (N, K)
+        # The lifted points are still returned (``output.z``).
         z_NC = jax.vmap(manifold.expmap_0, in_axes=(0, None))(x_NC, c)  # (N, C) on ball
-        scores_NK = self.mlr(z_NC, c)  # (N, K)
 
         if self.deterministic:
             # Eval: deterministic MAP — argmax over clean scores, no Gumbel noise.
@@ -416,7 +439,7 @@ class HypVQMLRPoincare(nnx.Module):
             # Train: Gumbel-Softmax with a straight-through estimator on the weights.
             if rngs is None:
                 raise ValueError("rngs is required for the training (Gumbel) path; got None")
-            noised_NK = scores_NK + jax.random.gumbel(rngs(), scores_NK.shape, dtype=scores_NK.dtype)
+            noised_NK = scores_NK + jax.random.gumbel(_gumbel_key(rngs), scores_NK.shape, dtype=scores_NK.dtype)
             soft_NK = jax.nn.softmax(noised_NK, axis=-1)  # differentiable
             k_idx_N = jnp.argmax(soft_NK, axis=-1)  # hard selection (non-differentiable)
             hard_NK = jax.nn.one_hot(k_idx_N, self.num_codes, dtype=soft_NK.dtype)
@@ -426,8 +449,9 @@ class HypVQMLRPoincare(nnx.Module):
         indices_N = k_idx_N.astype(jnp.int32)
 
         # Implicit codebook = bias · kernel; (K,1)·(K,C) → (K,C). The matmul keeps
-        # the op differentiable w.r.t. the MLR parameters.
-        codes_KC = self.mlr.bias[...] * self.mlr.kernel[...]  # (K, C)
+        # the op differentiable w.r.t. the MLR parameters. Computed in the manifold's dtype, as
+        # the scores are (float64 parameters must not promote a float32 layer).
+        codes_KC = manifold._cast(self.mlr.bias[...] * self.mlr.kernel[...])  # (K, C)
         # Layer weight GEMM: no `precision` kwarg, so it follows JAX's own
         # `jax_default_matmul_precision` (TF32 on Ampere/Hopper). See hyperbolix.utils.precision.
         z_q_NC = jnp.matmul(st_weights_NK, codes_KC)  # (N, C) — gradient flows to the MLR

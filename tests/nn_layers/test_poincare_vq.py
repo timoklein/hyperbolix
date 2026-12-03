@@ -129,6 +129,160 @@ def test_weighted_midpoint_jit(dtype, c):
     assert jnp.isfinite(fn(pts, weights)).all()
 
 
+def _ball_point_at(a: float, direction: np.ndarray, c: float, dtype) -> jax.Array:
+    """Ball point at scaled radius ``a`` (√c·d(0, x) = a) along ``direction``."""
+    u = np.asarray(direction, np.float64)
+    return jnp.asarray(np.tanh(a / 2) / np.sqrt(c) * u / np.linalg.norm(u), dtype=dtype)
+
+
+@pytest.mark.parametrize("a", [9.0, 11.0])
+def test_weighted_midpoint_far_identical_points_f32(a):
+    """float32, c = 1: the midpoint of 4 copies of a point at scaled radius a is that point, and the
+    radial derivative is 1.
+
+    v1.5.2 formed the Klein mean and called ``proj`` on it before ``½ ⊗``; a float32 Klein point
+    cannot hold more than half the ball's radius, so every midpoint past a ≈ 6.32 landed at 6.3233
+    with a zero radial gradient.
+    """
+    c, dtype = 1.0, jnp.float32
+    manifold = Poincare(dtype=dtype)
+    u_C = np.random.default_rng(0).standard_normal(5)
+    weights_1M = jnp.ones((1, 4), dtype=dtype)
+
+    def mid_radius(t):
+        x_C = manifold.expmap_0(t * jnp.asarray(u_C / np.linalg.norm(u_C), dtype), c)  # scaled radius 2t
+        mid_C = poincare_weighted_midpoint(jnp.broadcast_to(x_C, (4, 5)), weights_1M, manifold, c)[0]
+        return manifold.dist_0(mid_C, c)
+
+    t = jnp.asarray(a / 2, dtype)
+    assert abs(float(mid_radius(t)) - a) < 2e-3, float(mid_radius(t))
+    assert abs(float(jax.grad(mid_radius)(t)) - 2.0) < 2e-2, float(jax.grad(mid_radius)(t))
+
+
+@pytest.mark.parametrize("c", [0.3, 1.0])
+def test_weighted_midpoint_is_the_lorentz_centroid_f64(c):
+    """float64: the weighted gyromidpoint equals the Lorentz centroid of the lifted points
+    (``hyperboloid_to_poincare(lorentz_midpoint(...))``) to 1e-12, for clouds out to scaled radius 9
+    with zero weights in some rows. float32 agrees with that float64 result to 5e-4 in distance:
+    rounding a point at radius 9 to float32 alone moves it by up to λ·eps·‖x‖ ≈ 2.4e-4."""
+    from hyperbolix.manifolds.isometry_mappings import hyperboloid_to_poincare, poincare_to_hyperboloid
+    from hyperbolix.nn_layers import lorentz_midpoint
+
+    rng = np.random.default_rng(1)
+    radii_M = np.array([0.0, 0.5, 2.0, 5.0, 7.0, 8.5, 9.0])
+    points64_MC = jnp.stack([_ball_point_at(a, rng.standard_normal(4), c, jnp.float64) for a in radii_M])
+    w_NM = rng.uniform(0.0, 1.0, (4, radii_M.size))
+    w_NM[1, :3] = 0.0
+    w_NM[2] = 0.0
+    w_NM[2, -1] = 1.0  # a single far point
+    w_NM = w_NM / w_NM.sum(axis=1, keepdims=True)
+    weights64_NM = jnp.asarray(w_NM)
+
+    manifold64 = Poincare(dtype=jnp.float64)
+    got_NC = poincare_weighted_midpoint(points64_MC, weights64_NM, manifold64, c)
+    lifted_MA = jax.vmap(poincare_to_hyperboloid, in_axes=(0, None))(points64_MC, c)
+    ref_NC = jax.vmap(hyperboloid_to_poincare, in_axes=(0, None))(lorentz_midpoint(lifted_MA, weights64_NM, c), c)
+    dist_N = jax.vmap(manifold64.dist, in_axes=(0, 0, None))(got_NC, ref_NC, c)
+    assert float(jnp.max(dist_N)) < 1e-12, dist_N
+
+    manifold32 = Poincare(dtype=jnp.float32)
+    got32_NC = poincare_weighted_midpoint(points64_MC.astype(jnp.float32), weights64_NM.astype(jnp.float32), manifold32, c)
+    dist32_N = jax.vmap(manifold64.dist, in_axes=(0, 0, None))(got32_NC.astype(jnp.float64), ref_NC, c)
+    assert float(jnp.max(dist32_N)) < 5e-4, dist32_N
+
+
+@pytest.mark.parametrize("dtype", DTYPES, ids=["f32", "f64"])
+def test_segment_midpoint_matches_the_dense_one_hot_midpoint(dtype):
+    """The VQ update's segment-sum midpoint equals ``poincare_weighted_midpoint`` with the one-hot
+    weights, to rounding: a far tight cluster (scaled radius 9), a spread cloud, a single point
+    and an empty segment (the origin)."""
+    from hyperbolix.nn_layers.poincare_batchnorm import _poincare_segment_midpoint
+
+    c = 1.0
+    manifold = Poincare(dtype=dtype)
+    rng = np.random.default_rng(3)
+    direction = rng.standard_normal(4)
+    far_MC = [_ball_point_at(9.0, direction + 1e-3 * rng.standard_normal(4), c, dtype) for _ in range(5)]
+    spread_MC = [_ball_point_at(a, rng.standard_normal(4), c, dtype) for a in (0.0, 1.0, 3.0, 6.0)]
+    single_MC = [_ball_point_at(4.0, rng.standard_normal(4), c, dtype)]
+    points_MC = jnp.stack(far_MC + spread_MC + single_MC)
+    ids_M = jnp.asarray([0] * 5 + [1] * 4 + [3], dtype=jnp.int32)  # segment 2 is empty
+    dense_KC = poincare_weighted_midpoint(points_MC, jax.nn.one_hot(ids_M, 4, dtype=dtype).T, manifold, c)
+    seg_KC = _poincare_segment_midpoint(points_MC, ids_M, 4, manifold, c)
+    assert seg_KC.dtype == dtype
+    assert jnp.array_equal(seg_KC[2], jnp.zeros(4, dtype))
+    dist_K = jax.vmap(manifold.dist, in_axes=(0, 0, None))(seg_KC, dense_KC, c)
+    assert float(jnp.max(dist_K)) < (2e-4 if dtype == jnp.float32 else 1e-12), dist_K
+
+
+def test_ema_update_memory_is_linear_in_points():
+    """The EMA update's compiled temporary memory stays O(N·C + N·K): no (K, N, C) deviation tensor,
+    which is 128 MiB at K = 256, N = 4096, C = 32 in float32 (the dense midpoint form)."""
+    manifold = Poincare(dtype=jnp.float32)
+    K, N, C = 256, 4096, 32
+    vq = HypVQEmbeddingPoincare(manifold, K, C, rngs=nnx.Rngs(0))
+    graphdef, state = nnx.split(vq)
+    z_NC = _inputs(0, N, C, jnp.float32)
+    idx_N = jax.random.randint(jax.random.key(1), (N,), 0, K)
+
+    def ema(state, z_NC, idx_N):
+        layer = nnx.merge(graphdef, state)
+        layer.ema_update(z_NC, idx_N, 1.0)
+        return nnx.state(layer)
+
+    analysis = jax.jit(ema).lower(state, z_NC, idx_N).compile().memory_analysis()
+    if analysis is None:
+        pytest.skip("backend reports no memory analysis")
+    assert analysis.temp_size_in_bytes < 32 * 2**20, analysis.temp_size_in_bytes
+
+
+def _assert_matches_central_differences(f, x, h=1e-6, atol=1e-7):
+    """jacrev of a float64 function against central differences in every input coordinate."""
+    jac = np.asarray(jax.jacrev(f)(x))
+    flat = np.asarray(x).reshape(-1)
+    fd = np.zeros((*jac.shape[: jac.ndim - np.ndim(x)], flat.size))
+    for i in range(flat.size):
+        step = np.zeros_like(flat)
+        step[i] = h
+        step_x = jnp.asarray(step.reshape(np.shape(x)), jnp.float64)
+        fd[..., i] = (np.asarray(f(x + step_x)) - np.asarray(f(x - step_x))) / (2 * h)
+    assert np.allclose(jac.reshape(fd.shape), fd, rtol=0.0, atol=atol), np.max(np.abs(jac.reshape(fd.shape) - fd))
+
+
+def test_weighted_midpoint_derivatives_match_central_differences():
+    """float64 jacrev against central differences w.r.t. the points at an all-origin cloud and at a
+    cloud of coincident points, w.r.t. the weights, and w.r.t. c at c = 0 (reachable with
+    ``LearnableCurvature(init_c=0.0, parameterization="identity")``)."""
+    dtype = jnp.float64
+    manifold = Poincare(dtype=dtype)
+    rng = np.random.default_rng(2)
+    weights_NM = jnp.asarray(rng.uniform(0.2, 1.0, (2, 4)))
+
+    def mid_of_points(c):
+        return lambda p_MC: poincare_weighted_midpoint(p_MC, weights_NM, manifold, c)
+
+    _assert_matches_central_differences(mid_of_points(1.0), jnp.zeros((4, 3), dtype))  # origin cloud
+    coincident_MC = jnp.broadcast_to(_ball_point_at(2.0, rng.standard_normal(3), 1.0, dtype), (4, 3))
+    _assert_matches_central_differences(mid_of_points(1.0), coincident_MC)
+    cloud_MC = jnp.stack([_ball_point_at(a, rng.standard_normal(3), 0.5, dtype) for a in (0.3, 1.0, 2.0, 3.0)])
+    _assert_matches_central_differences(lambda w: poincare_weighted_midpoint(cloud_MC, w, manifold, 0.5), weights_NM)
+    _assert_matches_central_differences(
+        lambda c: poincare_weighted_midpoint(cloud_MC, weights_NM, manifold, c), jnp.asarray(0.0, dtype)
+    )
+
+
+def test_weighted_midpoint_computes_in_the_manifold_dtype():
+    """float64 points, weights and c into a float32 manifold give a float32 midpoint (the manifold's
+    dtype decides), equal to the result from float32 inputs."""
+    manifold = Poincare(dtype=jnp.float32)
+    pts64 = jax.vmap(Poincare(dtype=jnp.float64).expmap_0, in_axes=(0, None))(_inputs(6, 5, 3, jnp.float64), 1.0)
+    w64 = jax.random.uniform(jax.random.key(7), (2, 5), dtype=jnp.float64)
+    got = poincare_weighted_midpoint(pts64, w64, manifold, jnp.asarray(1.0, jnp.float64))
+    assert got.dtype == jnp.float32
+    ref = poincare_weighted_midpoint(pts64.astype(jnp.float32), w64.astype(jnp.float32), manifold, 1.0)
+    assert jnp.array_equal(got, ref)
+
+
 # --------------------------------------------------------------------------- #
 # HypVQEmbeddingPoincare (HVQ-VAE, EMA codebook)
 # --------------------------------------------------------------------------- #
@@ -393,6 +547,18 @@ def test_embedding_ema_converges_to_cluster_mean(dtype):
     assert jnp.allclose(layer.codebook[...][0], target_NC[0], atol=5e-3)
 
 
+def test_embedding_ema_decay0_moves_codes_past_the_klein_ceiling_f32():
+    """float32, c = 1, ``ema_decay=0``: a code takes the midpoint of its assigned points, here 6
+    copies of a point at scaled radius 9. v1.5.2 trapped the code at 6.3233 (the float32 Klein
+    ceiling of its midpoint)."""
+    c, dtype = 1.0, jnp.float32
+    manifold, layer = _embedding(dtype, 4, num_codes=2, ema_decay=0.0)
+    far_C = _ball_point_at(9.0, np.array([1.0, -2.0, 0.5, 1.0]), c, dtype)
+    layer.ema_update(jnp.broadcast_to(far_C, (6, 4)), jnp.zeros((6,), dtype=jnp.int32), c)
+    assert abs(float(manifold.dist_0(layer.codebook[...][0], c)) - 9.0) < 2e-3
+    assert float(manifold.dist(layer.codebook[...][0], far_C, c)) < 2e-3
+
+
 @pytest.mark.parametrize("dtype", DTYPES, ids=["f32", "f64"])
 @pytest.mark.parametrize("dim", [2, 8], ids=["dim2", "dim8"])
 @pytest.mark.parametrize("c", [0.1, 1.0], ids=["c0.1", "c1.0"])
@@ -532,6 +698,58 @@ def test_mlr_jit(dtype, c):
     assert jnp.isfinite(out.quantized).all()
 
 
+def test_mlr_scores_far_tangent_inputs_without_the_ball_ceiling():
+    """float64: the Gumbel-softmax output keeps a radial derivative for an input at t = √c‖x‖ = 16,
+    past the float64 ball's ceiling (t ≈ 13.9 at c = 1), and it matches central differences.
+
+    v1.5.2 lifted x with expmap_0 and scored the ball point, so the scores were constant along the
+    ray past the ceiling and the derivative was exactly 0 (t ≈ 6.32 in float32).
+    """
+    c, dtype = 1.0, jnp.float64
+    layer = HypVQMLRPoincare(Poincare(dtype=dtype), 8, 4, rngs=nnx.Rngs(0), out_dtype=dtype, param_dtype=dtype)
+    layer.mlr.bias[...] = 0.5 * jax.random.normal(jax.random.key(3), (8, 1), dtype=dtype)
+    layer.train()
+    u_NC = jax.random.normal(jax.random.key(4), (3, 4), dtype=dtype)
+    u_NC = u_NC / jnp.linalg.norm(u_NC, axis=-1, keepdims=True)
+    w_NC = jax.random.normal(jax.random.key(5), (3, 4), dtype=dtype)
+
+    def loss(s):
+        out = layer(s * u_NC, c, rngs=nnx.Rngs(9))  # same Gumbel draw for every s
+        return jnp.sum(out.quantized * w_NC)
+
+    def soft_loss(s):
+        # The STE's backward path is the softmax over (scores + Gumbel noise); its value is
+        # differentiable in s, unlike the hard forward.
+        noise_NK = jax.random.gumbel(nnx.Rngs(9)["gumbel"](), (3, 8), dtype=dtype)
+        scores_NK = layer.manifold._compute_mlr_pp_tangent(s * u_NC, layer.mlr.kernel[...], layer.mlr.bias[...], c)
+        soft_NK = jax.nn.softmax(scores_NK + noise_NK, axis=-1)
+        return jnp.sum((soft_NK @ (layer.mlr.bias[...] * layer.mlr.kernel[...])) * w_NC)
+
+    s = jnp.asarray(16.0, dtype)
+    g = float(jax.grad(loss)(s))
+    h = 1e-5
+    fd = float((soft_loss(s + h) - soft_loss(s - h)) / (2 * h))
+    assert g != 0.0
+    assert abs(g - fd) < 1e-6 * max(1.0, abs(fd)), (g, fd)
+
+
+def test_mlr_accepts_rngs_without_a_default_stream():
+    """The Gumbel draw takes the ``default`` stream when there is one (v1.5.2's ``rngs()``, which
+    crashed without it), else the ``gumbel`` stream, else the first stream."""
+    _manifold, layer = _mlr(jnp.float32, 4)
+    layer.train()
+    x = _inputs(14, 8, 4, jnp.float32)
+    for rngs in (nnx.Rngs(gumbel=0), nnx.Rngs(noise=0), nnx.Rngs(params=1, dropout=2)):
+        assert jnp.isfinite(layer(x, 1.0, rngs=rngs).quantized).all()
+    # An Rngs with a default stream draws exactly what v1.5.2 drew (`rngs()`), even with a gumbel stream.
+    out_default = layer(x, 1.0, rngs=nnx.Rngs(5))
+    out_both = layer(x, 1.0, rngs=nnx.Rngs(5, gumbel=6))
+    assert jnp.array_equal(out_default.indices, out_both.indices)
+    scores_NK = _manifold._compute_mlr_pp_tangent(x, layer.mlr.kernel[...], layer.mlr.bias[...], 1.0)
+    noise_NK = jax.random.gumbel(nnx.Rngs(5)(), scores_NK.shape, dtype=scores_NK.dtype)
+    assert jnp.array_equal(out_default.indices, jnp.argmax(scores_NK + noise_NK, axis=-1))
+
+
 # --------------------------------------------------------------------------- #
 # Integration smoke: encoder → VQ → decoder, a few steps
 # --------------------------------------------------------------------------- #
@@ -569,3 +787,43 @@ def test_embedding_integration_smoke():
 
     assert all(jnp.isfinite(jnp.asarray(losses)))
     assert jnp.linalg.norm(model.vq.codebook[...] - codebook_init) > 0  # codebook moved
+
+
+# --------------------------------------------------------------------------- #
+# Storage and compute dtypes
+# --------------------------------------------------------------------------- #
+def test_embedding_bfloat16_buffers_keep_moving():
+    """``param_dtype=bfloat16``: the codebook and cluster-size buffers are stored in float32 (the init
+    draw is unchanged), so a decay-0.99 EMA step moves a code; in bfloat16 it rounded back."""
+    manifold = Poincare(dtype=jnp.float32)
+    layer = HypVQEmbeddingPoincare(manifold, num_codes=2, code_dim=4, rngs=nnx.Rngs(0), param_dtype=jnp.bfloat16)
+    ref = HypVQEmbeddingPoincare(manifold, num_codes=2, code_dim=4, rngs=nnx.Rngs(0), param_dtype=jnp.bfloat16)
+    assert layer.codebook[...].dtype == jnp.float32 and layer.cluster_size[...].dtype == jnp.float32
+    layer.codebook[...] = jnp.full((2, 4), 0.5, jnp.float32)
+    before = layer.codebook[...]
+    target_NC = jnp.full((3, 4), 0.501, jnp.float32)
+    layer.ema_update(target_NC, jnp.zeros((3,), dtype=jnp.int32), 1.0)
+    assert float(jnp.max(jnp.abs(layer.codebook[...][0] - before[0]))) > 0.0
+    # Same draw as a bfloat16 init: the stored values are the bfloat16 values.
+    init = jax.random.normal(nnx.Rngs(0).params(), (2, 4), dtype=jnp.bfloat16) * 1e-3
+    assert jnp.array_equal(ref.codebook[...], init.astype(jnp.float32))
+
+
+def test_mlr_codebook_matmul_computes_in_the_manifold_dtype():
+    """float64 parameters on a float32 manifold: the implicit-codebook matmul runs in float32, like
+    the scores, so ``out_dtype=float64`` returns the float32 result (equal to float32 parameters
+    holding the same values) instead of a float64 product."""
+    manifold = Poincare(dtype=jnp.float32)
+    layers = [
+        HypVQMLRPoincare(manifold, 8, 4, rngs=nnx.Rngs(0), out_dtype=jnp.float64, param_dtype=dt)
+        for dt in (jnp.float64, jnp.float32)
+    ]
+    layers[1].mlr.bias[...] = layers[1].mlr.bias[...] + 0.3
+    layers[0].mlr.kernel[...] = layers[1].mlr.kernel[...].astype(jnp.float64)
+    layers[0].mlr.bias[...] = layers[1].mlr.bias[...].astype(jnp.float64)
+    x = _inputs(15, 16, 4, jnp.float32)
+    outs = []
+    for layer in layers:
+        layer.train()
+        outs.append(layer(x, 1.0, rngs=nnx.Rngs(4)).quantized)
+    assert jnp.array_equal(outs[0], outs[1])
