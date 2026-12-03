@@ -96,10 +96,42 @@ model = HypLinearPoincare(manifold_module=poincare, in_dim=32, out_dim=16, rngs=
 optimizer = nnx.Optimizer(model, riemannian_adam(1e-3), wrt=nnx.Param)
 ```
 
-Pass the curvature you call the layer with to the constructor too
-(`curvature=0.1`, or a callable such as `lambda: self.curvature()` for
-learnable curvature). The optimizer's bias update uses it, not the call-time
-`c`.
+Pass the curvature you call the layer with to the constructor too: a float
+(`curvature=0.1`), or, for a learnable curvature, the `LearnableCurvature`
+module itself. The optimizer's bias update uses it, not the call-time `c`.
+
+```python
+from hyperbolix import LearnableCurvature
+
+class Model(nnx.Module):
+    def __init__(self, *, rngs: nnx.Rngs):
+        self.curvature = LearnableCurvature(init_c=0.1)
+        self.fc = HypLinearPoincare(poincare, 32, 16, rngs=rngs, curvature=self.curvature)
+
+    def __call__(self, x):
+        return self.fc(x, c=self.curvature())
+
+model = Model(rngs=nnx.Rngs(0))
+optimizer = nnx.Optimizer(model, riemannian_adam(1e-3), wrt=nnx.Param)  # also updates the curvature
+```
+
+The optimizer reads `c` from the parameters it updates, so the curvature's
+parameter must be among them (`wrt=nnx.Param` covers it). Each step moves the
+bias at the `c` its gradient was computed with, then carries it onto the
+manifold of the updated `c` (`proj` onto the new ball or sheet, with the first
+moment moved along). Two spellings are errors:
+
+- Any callable other than a `LearnableCurvature`, such as
+  `lambda: self.curvature()` or an `nnx.Param` holding `c`, raises `TypeError`
+  at construction. Through 1.5 it was accepted, but under `nnx.jit` the closure
+  is traced once, so the optimizer kept stepping at the `c` from trace time.
+- A `LearnableCurvature` whose parameter the optimizer does not update (left out
+  by `wrt`, by an `optax.masked` mask, or by another branch of
+  `optax.multi_transform`) raises `ValueError` naming the parameter when the
+  optimizer is built. To hold `c` fixed, give the layer a float curvature.
+
+Put the Riemannian optimizer last in an `optax.chain`: its manifold updates are
+exact moves on the manifold, which a later rescaling or clipping would undo.
 
 No manual tagging step is required for these built-in layers. The same holds
 for `LorentzEmbedding`: its default table is a `ManifoldParam` on the
