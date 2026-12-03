@@ -1035,7 +1035,7 @@ def _expmap_0(v: Float[Array, "dim_plus_1"], c: ScalarCurvature) -> Float[Array,
     # test_manifold_oracles.py::test_hyperboloid_expmap_at_the_origin_has_the_identity_jacobian
     # and ::test_hyperboloid_gyro_bias_at_the_origin_has_a_nonzero_jacobian.
     # The closed form, used from z² = 1/16 up, takes the root √c·√‖v‖²_L the floored spelling used
-    # (bit-identical there), with the `sqrt` argument set to 1 where the series is selected.
+    # (equal to it to rounding), with the `sqrt` argument set to 1 where the series is selected.
     z_sq = c * v_sqnorm
     z = jnp.sqrt(c) * jnp.sqrt(jnp.where(_origin_series_mask(z_sq), jnp.ones_like(v_sqnorm), v_sqnorm))
     res_rest = _sinhc(z_sq, z) * v[1:]
@@ -1394,7 +1394,7 @@ def _logmap_0(y: Float[Array, "dim_plus_1"], c: ScalarCurvature) -> Float[Array,
     # one-pass form (float32 forward, A100, jax 0.9.1; no controlled H100 A/B of this site exists),
     # about 1.05x inside a step that charts an HTC stack through `logmap_0`. The point can sit at any
     # radius the sheet allows, so the full-range guarantee stays. Past the seam the value is
-    # bit-identical to the floored spelling.
+    # equal to the floored spelling to rounding.
     y_rest_sq, y_rest_norm = _safe_sq_norm_and_norm(y_rest)
     u_sq = c * y_rest_sq
     u = jnp.sqrt(c) * y_rest_norm

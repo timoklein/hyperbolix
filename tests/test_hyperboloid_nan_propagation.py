@@ -57,7 +57,8 @@ def test_logmap_0_with_a_nan_curvature_or_entry_is_nan(dtype) -> None:
 
 @pytest.mark.parametrize("dtype", _DTYPES, ids=_IDS)
 def test_proper_velocity_logmap_0_and_dist_propagate_nan(dtype) -> None:
-    """PV defers to the same frame (``dist``) and the same ratio (``logmap_0``)."""
+    """A regression guard, not a B8 test: PV has its own ``_dist`` and ``_logmap_0``, which never had the
+    ``~isfinite`` guards, and propagated NaN already before the fix."""
     manifold = ProperVelocity(dtype=dtype)
     y_D = jnp.asarray([0.3, -0.4], dtype=dtype)
     assert np.isnan(float(manifold.dist(jnp.asarray([jnp.nan, 0.0], dtype=dtype), y_D, 1.0)))

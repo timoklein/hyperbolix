@@ -52,6 +52,7 @@ from jaxtyping import Array, Float
 from ..utils.math_utils import MIN_NORM as MIN_NORM  # re-exported module constant (tests/test_precision.py)
 from ..utils.math_utils import (
     _arsinhc,
+    _origin_far_c,
     _safe_sq_norm_and_norm,
     _scalar_mul_ratio,
     _sinhc,
@@ -221,12 +222,15 @@ def _scalar_mul(t: Float[Array, ""] | float, x: Float[Array, "dim"], c: ScalarCu
     Near ``x = 0`` the factor is the smooth ``t·_arsinhc(z²)·_sinhc(t²·z²·_arsinhc(z²)²)`` of ``t``
     and ``z² = c‖x‖²`` (:func:`~hyperbolix.utils.math_utils._scalar_mul_ratio`), so every
     derivative in ``x``, ``t`` and ``c`` is finite and right at ``x = 0`` and at ``t = 0``. Past the
-    series seam it is the closed form below on ``z = √c·safe_norm(x)`` (``x`` is unbounded),
-    bit-identical to the floored spelling this replaced.
+    series seam it is the closed form below on ``z = √c·safe_norm(x)`` (``x`` is unbounded), equal to
+    the floored spelling this replaced to rounding (it is the same formula; XLA fuses the shared
+    reduction differently, which moves about 4 % of the entries by up to 7 ulp, with the same error
+    against a longdouble reference). ``c`` inside the root is set to 1 where the series is selected
+    (:func:`~hyperbolix.utils.math_utils._origin_far_c`), so ``c = 0`` has a finite ``c``-gradient.
     """
     x_sq, x_norm = _safe_sq_norm_and_norm(x)
     z_sq = c * x_sq[..., None]
-    z = jnp.sqrt(c) * x_norm[..., None]
+    z = jnp.sqrt(_origin_far_c(z_sq, c)) * x_norm[..., None]
 
     # sinh is the overflow-protected variant; asinh is stable on all of R.
     def closed_form(t_, z_):
@@ -313,11 +317,12 @@ def _expmap_0(v: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]
     ``v = 0``; the floored ``√c·max(‖v‖, MIN_NORM)`` spelling gave NaN second ``c``-derivatives
     there in float32. The closed form takes its root from ``safe_norm``: ``v`` is unbounded, and
     ``‖v‖²`` overflows float32 past coordinate 1.8e19 while the max-scaled norm does not. Past the
-    series seam (``c‖v‖² ≥ 1/16``) the value is bit-identical to the floored spelling.
+    series seam (``c‖v‖² ≥ 1/16``) the value is the floored spelling's closed form, equal to it to
+    rounding. ``c`` inside the root is set to 1 where the series is selected (``_origin_far_c``).
     """
     v_sq, v_norm = _safe_sq_norm_and_norm(v)
     z_sq = c * v_sq[..., None]
-    z = jnp.sqrt(c) * v_norm[..., None]
+    z = jnp.sqrt(_origin_far_c(z_sq, c)) * v_norm[..., None]
     return _sinhc(z_sq, z) * v
 
 
@@ -333,7 +338,7 @@ def _logmap_0(y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]
     """
     y_sq, y_norm = _safe_sq_norm_and_norm(y)
     z_sq = c * y_sq[..., None]
-    z = jnp.sqrt(c) * y_norm[..., None]
+    z = jnp.sqrt(_origin_far_c(z_sq, c)) * y_norm[..., None]
     return _arsinhc(z_sq, z) * y
 
 

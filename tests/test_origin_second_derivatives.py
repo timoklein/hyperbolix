@@ -8,13 +8,18 @@ small radii and through ``hyp_relu``-zeroed rows. The oracle is central finite d
 
 Before the smooth ratios of ``math_utils`` (``_tanhc``, ``_arsinhc``, ...), the origin maps divided by
 ``√c·max(‖v‖, MIN_NORM)``: in float32 the mixed and second ``c``-derivatives at the origin were NaN
-(``(1/MIN_NORM)³`` overflows) and the point Hessian at ``‖v‖ = 1e-8`` was off by O(1).
+(``(1/MIN_NORM)³`` overflows) and the point Hessian at ``‖v‖ = 1e-8`` was off by O(1). Not every case
+here failed on that code (v1.5.2, float32; float64 passed throughout): Stereographic at the origin
+(``expmap_0``, ``logmap_0`` and ``scalar_mul``) and Klein ``logmap_0`` (an ``asinh`` ratio of the
+unfloored norm) at the origin and at small radii already passed; they stay as coverage. The c > 0
+models at ``c = 0`` returned NaN values.
 
 Dimension key: D spatial dimension, A ambient dimension (D + 1), B rows of a batch
 """
 
 from __future__ import annotations
 
+import functools
 from collections.abc import Callable
 
 import jax
@@ -162,8 +167,13 @@ def _library_op(model: str, op: str, dtype) -> Callable:
     return lambda p_D, c, r: manifold.scalar_mul(r, p_D, c)
 
 
-def _ad_suite(fn: Callable) -> Callable:
-    """Jitted ``(p_D, c, r) -> dict`` of the derivatives `_fd_suite` takes, in forward and reverse mode."""
+@functools.cache
+def _ad_suite(model: str, op: str, dtype) -> Callable:
+    """Jitted ``(p_D, c, r) -> dict`` of the derivatives `_fd_suite` takes, in forward and reverse mode.
+
+    Cached per (model, op, dtype), with ``p_D``, ``c`` and ``r`` traced: every case of one op compiles once.
+    """
+    fn = _library_op(model, op, dtype)
 
     def suite(p_D, c, r):
         w_D = jnp.asarray(_W_D, dtype=p_D.dtype)
@@ -171,25 +181,27 @@ def _ad_suite(fn: Callable) -> Callable:
         def loss(p_D, c, r):
             return jnp.dot(w_D, fn(p_D, c, r))
 
-        return {
+        out = {
             "value": fn(p_D, c, r),
             "d_p": jax.jacfwd(fn, argnums=0)(p_D, c, r),
             "d_p_rev": jax.jacrev(fn, argnums=0)(p_D, c, r),
             "d_c": jax.jacfwd(fn, argnums=1)(p_D, c, r),
-            "d_r": jax.jacfwd(fn, argnums=2)(p_D, c, r),
             "d2_cp": jax.jacfwd(jax.grad(loss, argnums=0), argnums=1)(p_D, c, r),
             "d2_cp_rev": jax.jacrev(jax.grad(loss, argnums=0), argnums=1)(p_D, c, r),
             "d2_pp": jax.hessian(loss, argnums=0)(p_D, c, r),
             "d2_cc": jax.hessian(loss, argnums=1)(p_D, c, r),
-            "d2_rp": jax.jacfwd(jax.grad(loss, argnums=0), argnums=2)(p_D, c, r),
-            "d2_rc": jax.jacfwd(jax.grad(loss, argnums=1), argnums=2)(p_D, c, r),
         }
+        if op == "scalar_mul":  # the maps ignore r: skip compiling its derivatives
+            out["d_r"] = jax.jacfwd(fn, argnums=2)(p_D, c, r)
+            out["d2_rp"] = jax.jacfwd(jax.grad(loss, argnums=0), argnums=2)(p_D, c, r)
+            out["d2_rc"] = jax.jacfwd(jax.grad(loss, argnums=1), argnums=2)(p_D, c, r)
+        return out
 
     return jax.jit(suite)
 
 
 def _check(model: str, op: str, dtype, p_D: np.ndarray, c: float, r: float, label: str) -> None:
-    suite = _ad_suite(_library_op(model, op, dtype))
+    suite = _ad_suite(model, op, dtype)
     actual = suite(jnp.asarray(p_D, dtype=dtype), jnp.asarray(c, dtype=dtype), jnp.asarray(r, dtype=dtype))
     expected = _fd_suite(model, op, np.asarray(p_D, dtype=np.float64), c, r)
     expected["d_p_rev"] = expected["d_p"]
@@ -221,8 +233,9 @@ _ORIGIN_CASES = [(m, c) for m in _MODELS for c in _curvatures(m)]
 def test_origin_map_derivatives_at_the_origin_match_finite_differences(model, c, op, dtype) -> None:
     """Value, ∂/∂p, ∂/∂c, ∂²/∂c∂p (both modes), ∂²/∂p² and ∂²/∂c² at p = 0 match the FD oracle.
 
-    Before the fix, float32 gave NaN for the reverse-over-reverse ∂²/∂c∂p and for ∂²/∂c² at the origin
-    in every model (Stereographic too at c ≠ 0).
+    Before the fix, float32 gave NaN mixed or second c-derivatives at the origin for Poincaré (both
+    maps), Klein ``expmap_0``, ProperVelocity and Hyperboloid (both maps). Stereographic and Klein
+    ``logmap_0`` already passed here.
     """
     _check(model, op, dtype, np.zeros(3), c, 1.0, "at p = 0")
 
@@ -232,7 +245,7 @@ def test_origin_map_derivatives_at_the_origin_match_finite_differences(model, c,
 def test_scalar_mul_derivatives_at_the_origin_and_at_zero_scalar_match_finite_differences(model, c, dtype) -> None:
     """``r ⊗ x`` at ``x = 0`` (r = 0.7, -2.5) and at ``r = 0`` (x ≠ 0): all derivatives in x, r and c.
 
-    Before the fix, float32 gave NaN mixed and second c-derivatives at x = 0.
+    Before the fix, float32 gave NaN or wrong derivatives here in every model but Stereographic.
     """
     for r in (0.7, -2.5):
         _check(model, "scalar_mul", dtype, np.zeros(3), c, r, "at x = 0")
@@ -240,7 +253,7 @@ def test_scalar_mul_derivatives_at_the_origin_and_at_zero_scalar_match_finite_di
     _check(model, "scalar_mul", dtype, radius * _DIR_D, c, 0.0, "at r = 0")
 
 
-_SMALL_RADIUS_CASES = [(m, c) for m in _MODELS for c in ([1.0, 0.0, -1.0] if m == "stereographic" else [1.0])]
+_SMALL_RADIUS_CASES = [(m, c) for m in _MODELS for c in ([1.0, 0.1, 0.0, -0.5, -1.0] if m == "stereographic" else [1.0, 0.1])]
 
 
 @pytest.mark.parametrize("dtype", _DTYPES, ids=_DTYPE_IDS)
@@ -249,11 +262,90 @@ _SMALL_RADIUS_CASES = [(m, c) for m in _MODELS for c in ([1.0, 0.0, -1.0] if m =
 def test_origin_map_derivatives_at_small_radii_match_finite_differences(model, c, op, dtype) -> None:
     """Every derivative at ‖p‖ = 1e-20, 1e-8, 1e-3 and 0.3 (past the series seam at c = 1).
 
-    Before the fix, the float32 point Hessian at ‖p‖ = 1e-8 was off by O(1) in every model (the closed
-    form's second derivative cancels there), and ∂²/∂c² at 1e-20 was NaN.
+    Before the fix, the float32 point Hessian at ‖p‖ = 1e-8 was off by O(1) in every model except Klein
+    ``logmap_0`` (the closed form's second derivative cancels there), and ∂²/∂c² at 1e-20 was NaN.
     """
     for radius in (1e-20, 1e-8, 1e-3, 0.3):
         _check(model, op, dtype, radius * _DIR_D, c, 0.7, f"at |p| = {radius:g}")
+
+
+@pytest.mark.parametrize("dtype", _DTYPES, ids=_DTYPE_IDS)
+@pytest.mark.parametrize("op", ["expmap_0", "logmap_0", "scalar_mul"])
+@pytest.mark.parametrize("model", ["poincare", "klein", "pv"])
+def test_origin_maps_of_positive_curvature_models_are_smooth_at_zero_curvature(model, op, dtype) -> None:
+    """At ``c = 0`` (``LearnableCurvature(init_c=0.0, parameterization="identity")``) every derivative is right.
+
+    ``c = 0`` selects the series for every input, whose value there is the Euclidean limit. The closed
+    form's root ``√c·‖v‖`` is still differentiated, with a zero cotangent, so ``√c``'s infinite derivative
+    at 0 gave NaN c-gradients until the root took ``c = 1`` wherever the series is selected.
+    """
+    for radius in (0.0, 0.3):
+        _check(model, op, dtype, radius * _DIR_D, 0.0, 0.7, f"at |p| = {radius:g}")
+
+
+# Past float32's squared-norm range: ‖v‖² overflows from ‖v‖ ≈ 1.8e19, the rescale divisor² from max|v| = 2**64.
+_HUGE_CASES = [
+    ("poincare", "expmap_0", 1.0, True),
+    ("klein", "expmap_0", 1.0, True),
+    ("pv", "expmap_0", 1.0, False),  # sinh overflows; the clipped float32 value is not float64's
+    ("pv", "logmap_0", 1.0, True),
+    ("pv", "scalar_mul", 1.0, True),
+    ("stereographic", "expmap_0", 1.0, True),
+    ("stereographic", "logmap_0", -1.0, True),
+    ("stereographic", "scalar_mul", -1.0, True),
+    ("stereographic", "expmap_0", -1.0, False),  # tan of 3e19: no float32 digit of the angle is left
+]
+
+
+@pytest.mark.parametrize("coordinate", [3e19, 1e30])
+@pytest.mark.parametrize(("model", "op", "c", "compare"), _HUGE_CASES)
+def test_origin_maps_keep_finite_gradients_past_the_float32_squared_norm_range(model, op, c, compare, coordinate) -> None:
+    """float32 ``p``- and ``c``-gradients stay finite where ``‖p‖²`` overflows, and the value matches float64.
+
+    The squared norm feeds only the series argument, unselected there; an infinite one met the series'
+    zero cotangent as ``0·inf = NaN`` (finite on the floored-norm code before the smooth ratios). The
+    gradient values themselves are not compared: float32 flushes their ``1/‖p‖²`` terms to zero there,
+    as it did before.
+    """
+    p_D = coordinate * _DIR_D
+    values = {}
+    for dtype in (jnp.float32, jnp.float64):
+        fn = _library_op(model, op, dtype)
+        args = (jnp.asarray(p_D, dtype=dtype), jnp.asarray(c, dtype=dtype), jnp.asarray(0.5, dtype=dtype))
+
+        def loss(p_D, c, r, fn=fn, dtype=dtype):
+            return jnp.dot(jnp.asarray(_W_D, dtype=dtype), fn(p_D, c, r))
+
+        values[dtype] = np.asarray(jax.jit(fn)(*args), dtype=np.float64)
+        grads = jax.jit(jax.grad(loss, argnums=(0, 1)))(*args)
+        assert all(np.all(np.isfinite(np.asarray(g))) for g in grads), f"{dtype.__name__} gradients {grads}"
+    assert np.all(np.isfinite(values[jnp.float32]))
+    if compare:
+        np.testing.assert_allclose(values[jnp.float32], values[jnp.float64], rtol=2e-5)
+
+
+@pytest.mark.parametrize("model", ["poincare", "pv", "stereographic"])
+def test_scalar_mul_with_a_huge_scalar_matches_float64(model) -> None:
+    """``r ⊗ x`` at ``|r| ≥ 1.8e19``, where ``r²`` overflows float32, keeps its float64 value and gradients.
+
+    ``r = 1e20`` at ``‖x‖ = 1e-25`` (``c‖x‖²`` underflows to 0) gave NaN: the series argument
+    ``(r·r)·z²·g²`` was ``inf·0``; the floored-norm code before it returned a value 1e5 times too small.
+    """
+    cases = [(1e20, 1e-25)] + ([] if model == "pv" else [(1e30, 1e-3)])  # PV: sinh(1e27) overflows float32
+    for r, radius in cases:
+        out = {}
+        for dtype in (jnp.float32, jnp.float64):
+            fn = _library_op(model, "scalar_mul", dtype)
+            args = (jnp.asarray(radius * _DIR_D, dtype=dtype), jnp.asarray(1.0, dtype=dtype), jnp.asarray(r, dtype=dtype))
+
+            def loss(p_D, c, r, fn=fn, dtype=dtype):
+                return jnp.dot(jnp.asarray(_W_D, dtype=dtype), fn(p_D, c, r))
+
+            grads = jax.jit(jax.grad(loss, argnums=(0, 2)))(*args)
+            out[dtype] = [np.asarray(jax.jit(fn)(*args), dtype=np.float64)] + [np.asarray(g, dtype=np.float64) for g in grads]
+        for got, want, name in zip(out[jnp.float32], out[jnp.float64], ("value", "d/dx", "d/dr"), strict=True):
+            assert np.all(np.isfinite(got)), f"r={r:g}: {name} {got}"
+            np.testing.assert_allclose(got, want, rtol=2e-5, atol=1e-30, err_msg=f"r={r:g}, |x|={radius:g}: {name}")
 
 
 def _relu_rows_loss(dtype) -> Callable:

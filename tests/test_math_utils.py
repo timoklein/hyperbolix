@@ -11,6 +11,7 @@ from hyperbolix.utils.math_utils import (
     _arsinhc,
     _artanhc,
     _pow2_divisor,
+    _safe_sq_norm_and_norm,
     _sinhc,
     _tanc,
     _tanhc,
@@ -1188,10 +1189,11 @@ def test_safe_hypot_norm_is_overflow_free_and_zero_gradient_safe():
 def test_tanh_keeps_bfloat16():
     """``tanh(bfloat16)`` returns bfloat16 (its clamp, a float32 scalar, promoted the result to float32).
 
-    The promotion happened with ``jax_enable_x64`` on, as in this suite. The values are unchanged: the
-    output clip ``±(1 - 10·eps)`` already used the input's bfloat16 eps, so the result saturates at
-    ``1 - 10·2^-7 ≈ 0.922`` for ``|x| ≳ 1.6``, before and after. The other wrappers already kept
-    bfloat16; pinned here with it.
+    The promotion happened with or without ``jax_enable_x64``. The computation now runs in bfloat16, so
+    the values are bfloat16-rounded: on 101 points in [-5, 5], 32 differ from the old float32 output, by
+    less than one bfloat16 ulp. The output clip ``±(1 - 10·eps)`` already used the input's bfloat16
+    eps, so the result saturates at ``1 - 10·2^-7 ≈ 0.922`` for ``|x| ≳ 1.6``, before and after. The
+    other wrappers already kept bfloat16; pinned here with it.
     """
     x = jnp.asarray([-20.0, -3.0, -0.5, -1e-3, 0.0, 0.1, 0.7, 4.0, 20.0], dtype=jnp.bfloat16)
     out = tanh(x)
@@ -1251,10 +1253,19 @@ def test_even_ratios_have_exact_derivatives_at_zero(name, dtype):
     assert np.isfinite(float(third))
 
 
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64], ids=["f32", "f64"])
 @pytest.mark.parametrize("name", _RATIO_NAMES)
-def test_even_ratio_derivatives_match_finite_differences_across_the_seam(name):
-    """float64 first and second derivatives vs Richardson-extrapolated central differences of the longdouble reference."""
+def test_even_ratio_derivatives_match_finite_differences_across_the_seam(name, dtype):
+    """First and second derivatives vs Richardson-extrapolated central differences of the longdouble reference.
+
+    Below the seam ``z2 = 1/16`` the series is within a few eps in both dtypes. From the seam up the closed
+    form's derivatives cancel (section comment in ``math_utils``): measured up to ~160 eps in the first and
+    ~2600 eps in the second derivative, ~30000 eps for ``_sinhc``'s second. The float32 bounds pin those
+    levels; float64 keeps bounds its finite-difference reference can resolve.
+    """
     fn, ref, cap, _, _ = _RATIOS[name]
+    eps = float(jnp.finfo(dtype).eps)
+    seam = 0.0625
 
     def f_ref(t):
         t = _LD(t)
@@ -1274,12 +1285,48 @@ def test_even_ratio_derivatives_match_finite_differences_across_the_seam(name):
 
     g1 = jax.jit(jax.grad(fn))
     g2 = jax.jit(jax.grad(jax.grad(fn)))
-    for t in (0.01, 0.0625 * (1 - 1e-9), 0.0625, 0.0625 * (1 + 1e-9), 0.3, min(cap, 4.0) * 0.5):
-        x = jnp.asarray(t, dtype=jnp.float64)
+    np_dtype = np.dtype(dtype)
+    below, above = np.nextafter(np_dtype.type(seam), np_dtype.type(0)), np.nextafter(np_dtype.type(seam), np_dtype.type(1))
+    for t_in in (0.01, below, seam, above, 0.3, min(cap, 4.0) * 0.5):
+        x = jnp.asarray(t_in, dtype=dtype)
+        t = float(x)
+        if dtype == jnp.float64:
+            tol1, tol2 = 1e-9, 1e-6
+        elif t < seam:
+            tol1 = tol2 = 16 * eps
+        else:
+            tol1, tol2 = 300 * eps, (40000 if name == "_sinhc" else 4000) * eps
         want1 = float(d1_fd(t, 1e-4 * t))
         want2 = float(d2_fd(t, 1e-3 * t))
-        assert float(g1(x)) == pytest.approx(want1, rel=1e-9, abs=1e-12), f"d/dz2 at {t}"
-        assert float(g2(x)) == pytest.approx(want2, rel=1e-6, abs=1e-9), f"d2/dz2^2 at {t}"
+        assert float(g1(x)) == pytest.approx(want1, rel=tol1, abs=1e-3 * tol1), f"d/dz2 at {t}"
+        assert float(g2(x)) == pytest.approx(want2, rel=tol2, abs=1e-3 * tol2), f"d2/dz2^2 at {t}"
+
+
+def test_safe_sq_norm_stays_finite_and_differentiable_past_the_float32_square_overflow():
+    """Past ``‖v‖ ≈ 1.8e19`` the squared norm is ``finfo.max``, and the series argument ``c·‖v‖²`` has finite gradients.
+
+    The origin maps use ``‖v‖²`` only as the series argument, unselected there; an ``inf`` (or the
+    ``divisor² = inf`` it came from once ``max|v| ≥ 2**64``) met the series' zero cotangent as
+    ``0·inf = NaN`` in the ``v``- and ``c``-gradients.
+    """
+    f32 = jnp.float32
+    for coordinate in (3e19, 1e30):
+        v = jnp.asarray(coordinate * np.array([0.48, -0.6, 0.64]), dtype=f32)
+        sq, norm = _safe_sq_norm_and_norm(v)
+        assert float(sq) == float(jnp.finfo(f32).max)
+        assert float(norm) == pytest.approx(coordinate, rel=1e-6)
+
+        def series_arg(v, c):
+            sq, norm = _safe_sq_norm_and_norm(v)
+            return jnp.sum(_arsinhc(c * sq, jnp.sqrt(c) * norm) * v)
+
+        grads = jax.jit(jax.grad(series_arg, argnums=(0, 1)))(v, jnp.asarray(1.0, dtype=f32))
+        assert all(np.all(np.isfinite(np.asarray(g))) for g in grads), f"coordinate {coordinate:g}: {grads}"
+    # Below the overflow the square is the plain sum of squares, an infinite entry keeps an infinite norm.
+    sq, norm = _safe_sq_norm_and_norm(jnp.asarray([3.0, -4.0], dtype=f32))
+    assert float(sq) == 25.0 and float(norm) == 5.0
+    sq, norm = _safe_sq_norm_and_norm(jnp.asarray([jnp.inf, 1.0], dtype=f32))
+    assert float(sq) == float(jnp.finfo(f32).max) and float(norm) == np.inf
 
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64], ids=["f32", "f64"])

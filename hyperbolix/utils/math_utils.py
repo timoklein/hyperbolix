@@ -380,12 +380,18 @@ def _safe_sq_norm_and_norm(v: Float[Array, "... n"]) -> tuple[Float[Array, "..."
     overflow-free norm; reading ``v`` once for both keeps them at the cost of :func:`safe_norm`
     alone (a second ``sum(v*v)`` reduction cost up to 1.7x on the ``expmap_0`` forward on CPU).
 
+    Where ``‖v‖²`` overflows (float32 past ``‖v‖ ≈ 1.8e19``) it is returned as ``finfo.max``, not
+    ``inf``. The callers only use it as the series argument ``c·‖v‖²``, which there is far past the
+    seam, so its value only has to stay large; but it is differentiated with a zero cotangent, and an
+    ``inf`` (or the ``divisor² = inf`` it comes from once ``max|v| ≥ 2**64``) would meet that zero as
+    ``0·inf = NaN`` in the ``v``- and ``c``-gradients, where ``‖v‖`` itself is finite.
+
     Args:
         v: Input array, reduced over the last axis
 
     Returns:
-        ``(‖v‖², ‖v‖)``, each of shape ``v.shape[:-1]``; ``‖v‖²`` overflows to ``inf`` past
-        ``sum(v**2)``'s own range while ``‖v‖`` does not
+        ``(‖v‖², ‖v‖)``, each of shape ``v.shape[:-1]``; ``‖v‖²`` is ``finfo.max`` where it would
+        overflow (an ``inf`` entry included), while ``‖v‖`` keeps :func:`safe_norm`'s range
     """
     scale = jax.lax.stop_gradient(jnp.max(jnp.abs(v), axis=-1))
     is_zero = scale == 0.0
@@ -395,7 +401,12 @@ def _safe_sq_norm_and_norm(v: Float[Array, "... n"]) -> tuple[Float[Array, "..."
     sq_safe = jnp.where(is_zero, jnp.ones_like(sq), sq)
     # Double-where, second half: exact 0 forward, exactly-zero VJP at v = 0.
     norm = jnp.where(is_zero, jnp.zeros_like(sq), divisor * jnp.sqrt(sq_safe))
-    return (divisor * divisor) * sq, norm
+    # Double-where again: the product's VJP multiplies by divisor², so an overflowed divisor² is
+    # replaced by 1 inside it, and the overflowed result by finfo.max outside it.
+    divisor_sq = divisor * divisor
+    overflow = jnp.isinf(divisor_sq * sq)
+    sq_norm = jnp.where(overflow, jnp.ones_like(sq), divisor_sq) * sq
+    return jnp.where(overflow, jnp.full_like(sq, jnp.finfo(sq.dtype).max), sq_norm), norm
 
 
 @_jit
@@ -944,8 +955,9 @@ def tanh(x: Float[Array, "..."]) -> Float[Array, "..."]:
     """
     # 1 - tanh(x) ≈ 2*exp(-2x); require it ≥ eps ⇒ x ≤ 0.5*log(2/eps) is the analytic bound.
     # A Python float, not `jnp.log(2.0 / finfo.eps)`: for bfloat16 `2.0 / finfo.eps` is a NumPy
-    # float32 scalar, and under `jax_enable_x64` the strong float32 clamp promoted the whole bfloat16
-    # result to float32. The Python value rounds to the same float32 and float64 constant bit for bit.
+    # float32 scalar, and the strong float32 clamp promoted the whole bfloat16 computation and result
+    # to float32, with or without `jax_enable_x64`. The Python value rounds to the same float32 and
+    # float64 constant bit for bit.
     clamp = 0.5 * math.log(2.0 / float(jnp.finfo(x.dtype).eps))
     # This clip is also the sanitised argument the expm1 branch needs. jnp.where evaluates BOTH
     # branches and their gradients, and expm1(2x) overflows to inf for x > 44 (f32) / 355 (f64),
@@ -995,11 +1007,17 @@ def tanh(x: Float[Array, "..."]) -> Float[Array, "..."]:
 # The functions below take z2 itself. Below the seam |z2| < 1/16 they evaluate the Maclaurin series
 # in z2, a polynomial, so every derivative is finite and exact at 0. Above it they evaluate the
 # closed form f(z)/z. The series keeps as many terms as the dtype needs for its value, first and
-# second derivative to be accurate to eps/4 at the seam (`_series_terms`): 8 to 10 terms in
-# float32, 8 to 17 in float64. The seam sits at z = 1/4 because the closed form's own derivatives
-# cancel near 0 (d/dz of tanh(z)/z is two O(1/z) terms whose difference is O(z)): at z2 = 1/16
-# their relative error is about 1.5·eps/z2 in the first derivative and eps/z2**2 in the second,
-# 3e-6 and 3e-5 in float32.
+# second derivative to be accurate to eps/4 at the seam (`_series_terms`): 5 (`_sinhc`) to 10 terms
+# in float32, 8 to 17 in float64; below the seam all three are within 4 eps of the exact series.
+# The seam sits at z = 1/4 because the closed form's own derivatives cancel near 0 (d/dz of
+# tanh(z)/z is two O(1/z) terms whose difference is O(z)), so their error grows like eps/z2 in the
+# first derivative and eps/z2**2 in the second, about 45 times more for `_sinhc`, whose
+# numerator z·cosh(z) - sinh(z) cancels to z³/3. Measured just above the seam (z2 in
+# [1/16, 1.02/16], 400 points, against the exact series in longdouble), the closed form is within
+# 3 eps in value, 50 to 160 eps in the first derivative and 750 to 2600 eps in the second; `_sinhc`'s
+# second derivative is 30000 eps off (3.6e-3 in float32). The same holds in float64 in its own eps.
+# The second derivative therefore jumps by up to that much across the seam. Above the seam the
+# closed form is the one the origin maps used before the series, so its error is not new.
 #
 # Both branches are evaluated and one is selected with a double `where`: the series sees 0 where
 # the closed form is selected and the closed form sees z = 1 where the series is selected, so
@@ -1008,7 +1026,7 @@ def tanh(x: Float[Array, "..."]) -> Float[Array, "..."]:
 #
 # The closed form takes its root z from the optional argument `z` when the caller passes one, else
 # from sqrt(|z2|). A caller passes `z` when z2 can overflow while z cannot (a `safe_norm`-based
-# root of an unbounded tangent vector), or to keep its existing closed-form bits. `z` is
+# root of an unbounded tangent vector), or to keep its existing closed-form spelling. `z` is
 # differentiated everywhere, with a zero cotangent below the seam, so its own derivatives must stay
 # finite as z → 0: build it from `safe_norm`, or from the sqrt of an argument that cannot be 0
 # there, never from the sqrt of a value that can be 0.
@@ -1085,6 +1103,17 @@ def _origin_series_mask(z2: Float[Array, "..."]) -> Bool[Array, "..."]:
     where the series is selected.
     """
     return jnp.abs(z2) < _ORIGIN_SERIES_SEAM
+
+
+def _origin_far_c(z2: Float[Array, "..."], c: ArrayLike) -> Float[Array, "..."]:
+    """``c`` where the ``*c`` ratios below take their closed form, 1 where they take the series.
+
+    For a caller whose closed-form root is ``√c·‖v‖``: the root is differentiated with a zero
+    cotangent where the series is selected, and ``√c``'s infinite derivative at ``c = 0`` (where
+    ``z2 = 0`` always selects the series) would meet it as ``0·inf = NaN`` in the ``c``-gradient.
+    Past the seam it is ``c`` itself, so the closed form is unchanged.
+    """
+    return jnp.where(_origin_series_mask(z2), jnp.ones_like(z2), c)
 
 
 def _even_ratio(
@@ -1185,7 +1214,9 @@ def _arctanc(z2: Float[Array, "..."], z: Float[Array, "..."] | None = None) -> F
 def _sinhc(z2: Float[Array, "..."], z: Float[Array, "..."] | None = None) -> Float[Array, "..."]:
     """``sinh(z)/z`` as a smooth function of ``z2 = z²``, with every derivative finite and exact at 0.
 
-    The closed form is the clamped :func:`sinh` (input clip at ``±0.99·log(finfo.max)``).
+    The closed form is the clamped :func:`sinh` (input clip at ``±0.99·log(finfo.max)``). Its
+    numerator therefore stays finite, so ``z2 = inf`` returns ``0`` rather than ``inf``: callers
+    multiply the ratio by the vector whose norm overflowed, and ``0·inf = NaN`` keeps that loud.
 
     Args:
         z2: Squared argument, ``z2 ≥ 0``
@@ -1234,7 +1265,7 @@ def _scalar_mul_ratio(
         F(r·G(z))/z = r·g·ratio(r²·z²·g²),      g = inverse_ratio(z²)
 
     a composition of smooth functions of ``r`` and ``z²``. That form is used below the seam in
-    ``z²``; above it ``closed_form(r, z)``, the caller's existing ``F(r·G(z))/z``, keeps its bits.
+    ``z²``; above it ``closed_form(r, z)``, the caller's existing ``F(r·G(z))/z`` (its value to rounding).
     ``ratio``'s own closed form takes the root ``|w| = |r|·g·√(z²)`` (the ``sqrt`` sanitised to 1
     wherever ``ratio`` uses its series), not ``√(w²)``, so a large ``|r|`` does not overflow ``w²``
     into a zero factor.
@@ -1261,6 +1292,9 @@ def _scalar_mul_ratio(
     # the closed-form rows cannot reach its derivatives as 0·NaN.
     z_sq_near = jnp.where(near, z_sq, jnp.zeros_like(z_sq))
     g = inverse_ratio(z_sq_near)
-    w_sq = (r * r) * z_sq_near * (g * g)
+    # w² = r·(r·(z²·g²)), not (r·r)·z²·g²: r·r overflows float32 for |r| ≥ 1.8e19, which gave
+    # inf·0 = NaN at a z² that underflows to 0 and 0·inf = NaN in the VJP elsewhere. In this order a
+    # partial product overflows only where w² itself does, and every VJP factor is r or z²·g².
+    w_sq = r * (r * (z_sq_near * (g * g)))
     w_root = jnp.abs(r) * g * jnp.sqrt(jnp.where(_origin_series_mask(w_sq), jnp.ones_like(z_sq), z_sq_near))
     return jnp.where(near, r * g * ratio(w_sq, w_root), far)

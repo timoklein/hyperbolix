@@ -81,6 +81,7 @@ from jaxtyping import Array, Float
 from ..utils.math_utils import (
     MIN_NORM,
     _artanhc,
+    _origin_far_c,
     _origin_series_mask,
     _safe_sq_norm_and_norm,
     _scalar_mul_ratio,
@@ -134,18 +135,18 @@ def _scalar_mul(r: float | Float[Array, ""], x: Float[Array, "dim"], c: ScalarCu
     # z² = c‖x‖² (`_scalar_mul_ratio`), so every derivative in x, r and c is finite and right at
     # x = 0 and at r = 0. The floored spelling z = √c·max(‖x‖, MIN_NORM) gave NaN mixed and second
     # c-derivatives at x = 0 in float32, and wrong x-Hessians at ‖x‖ ~ 1e-8.
-    # Past the series seam (z² ≥ 1/16) the factor is the closed form below, bit-identical to that
-    # spelling. One plain sum of squares: `x` is a **ball point** (or a difference of two), so
-    # `sum(x**2) <= 4/c` and the max-scaled `safe_norm` would pay a second reduction for an overflow
-    # that cannot happen. The root's argument is set to 1 where the series is selected, so the
-    # closed form never differentiates `sqrt` at 0.
+    # Past the series seam (z² ≥ 1/16) the factor is the closed form below, the floored spelling's own
+    # formula, so it equals that spelling to rounding. One plain sum of squares: `x` is a **ball point** (or a difference
+    # of two), so `sum(x**2) <= 4/c` and the max-scaled `safe_norm` would pay a second reduction for an
+    # overflow that cannot happen. The root's arguments, ‖x‖² and c, are set to 1 where the series is
+    # selected (`_origin_far_c`), so the closed form never differentiates `sqrt` at 0, ‖x‖ = 0 or c = 0.
     # `axis=-1, keepdims=True` rather than the whole-array reduction: for the single point this
     # function is contracted for it is the same value in a shape-(1,) box (bit-identical, same
     # kernel), but it makes the factor a *per-row* scale for the (B, dim) inputs callers pass
     # anyway, instead of one whole-array Frobenius norm.
     x_sq = jnp.sum(x**2, axis=-1, keepdims=True)
     z_sq = c * x_sq
-    z = jnp.sqrt(c) * jnp.sqrt(jnp.where(_origin_series_mask(z_sq), jnp.ones_like(x_sq), x_sq))
+    z = jnp.sqrt(_origin_far_c(z_sq, c)) * jnp.sqrt(jnp.where(_origin_series_mask(z_sq), jnp.ones_like(x_sq), x_sq))
 
     # `tanh` is the math_utils wrapper (matching _expmap_0 and _expmap), not XLA's kernel: more
     # accurate in float32, and its ±(1 - 10·eps) output clip pairs with `atanh`'s own domain guard
@@ -463,9 +464,12 @@ def _expmap_0(v: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]
     # training step for this site. It stays because the full-range guarantee is worth a second
     # reduction here, unlike the ball-point sites. `[..., None]` keeps the per-row scalars
     # broadcastable against the `(..., dim)` operand (see _gyrovector_core._proj).
-    sqrt_c = jnp.sqrt(c)
     v_sq, v_norm = _safe_sq_norm_and_norm(v)
     z_sq = c * v_sq[..., None]
+    # c is set to 1 where the series is selected (`_origin_far_c`): √c's derivative at c = 0 would
+    # reach the c-gradient as 0·inf = NaN through the unselected closed form and its cap.
+    c_far = _origin_far_c(z_sq, c)
+    sqrt_c = jnp.sqrt(c_far)
     z = sqrt_c * v_norm[..., None]
     # Boundary clamp applied to the *scalar* instead of via _proj on the (dim,) result: the closed
     # form is min(tanh(z), √c·max_norm)/z, so ‖res‖ ≤ max_norm — exactly _proj's postcondition —
@@ -476,8 +480,8 @@ def _expmap_0(v: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]
     # √c·max_norm = 1 - √c·eps**0.75, so the cap is what binds; where it does not (very small c)
     # the wrapper only shrinks tanh further, which can never break the ‖res‖ ≤ max_norm bound.
     # _max_norm takes `z` only for its dtype — the dtype the removed _proj would have seen on `res`.
-    # Above the seam the value is bit-identical to the floored spelling this replaced.
-    res = _tanhc(z_sq, z, cap=sqrt_c * _max_norm(z, c)) * v
+    # Above the seam it is the floored spelling's closed form, equal to it to rounding.
+    res = _tanhc(z_sq, z, cap=sqrt_c * _max_norm(z, c_far)) * v
     return res
 
 
@@ -564,11 +568,11 @@ def _logmap_0(y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]
     # y = 0 (see _expmap_0). One plain sum of squares: `y` is a ball point (`sum(y**2) <= 1/c`), so
     # the max-scaled `safe_norm` would pay a second reduction for an overflow that cannot happen.
     # The closed form's root √c·√‖y‖² is the spelling this replaced, so past the series seam the
-    # value is bit-identical to it; its `sqrt` argument is set to 1 where the series is selected.
+    # value equals it to rounding; its `sqrt` arguments are set to 1 where the series is selected.
     # `axis=-1, keepdims=True` keeps the factor per-row and broadcastable against `y`; see _scalar_mul.
     y_sq = jnp.sum(y**2, axis=-1, keepdims=True)
     z_sq = c * y_sq
-    z = jnp.sqrt(c) * jnp.sqrt(jnp.where(_origin_series_mask(z_sq), jnp.ones_like(y_sq), y_sq))
+    z = jnp.sqrt(_origin_far_c(z_sq, c)) * jnp.sqrt(jnp.where(_origin_series_mask(z_sq), jnp.ones_like(y_sq), y_sq))
     res = _artanhc(z_sq, z) * y
     return res
 

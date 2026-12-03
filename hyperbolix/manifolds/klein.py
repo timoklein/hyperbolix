@@ -41,7 +41,7 @@ Ungar. "A Gyrovector Space Approach to Hyperbolic Geometry." 2009.
 import jax.numpy as jnp
 from jaxtyping import Array, Float
 
-from ..utils.math_utils import _arsinhc, asinh, floor_at, safe_hypot_norm, safe_norm, safe_sqrt
+from ..utils.math_utils import _arsinhc, _origin_far_c, asinh, floor_at, safe_hypot_norm, safe_norm, safe_sqrt
 from ..utils.precision import MATMUL_PRECISION
 from ._base import ManifoldBase, default_atol
 from ._gyrovector_core import _boundary_divisor_floor, _proj, _proj_batch
@@ -281,12 +281,15 @@ def _logmap_0(y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]
     # `_arsinhc(s²)` with s² = c‖y‖²/g_y, a smooth function of y and c, so every derivative is finite
     # and right at y = 0; `_asinhc(s)` of the root s had wrong second and third derivatives there
     # (its derivative through `safe_norm` is 0 at y = 0). The closed form, used from s² = 1/16 up,
-    # keeps `safe_norm`'s root, whose derivatives stay finite as y → 0, and with it the old bits.
+    # keeps `safe_norm`'s root, whose derivatives stay finite as y → 0, and the old value to rounding;
+    # `c` inside the root is set to 1 where the series is selected (`_origin_far_c`), so `c = 0`
+    # has a finite c-gradient.
     y2 = jnp.sum(y**2, axis=-1, keepdims=True)
     g_y = floor_at(1.0 - c * y2, _boundary_divisor_floor(y, c))
     sqrt_g_y = jnp.sqrt(g_y)
-    s = jnp.sqrt(c) * safe_norm(y)[..., None] / sqrt_g_y
-    return _arsinhc(c * y2 / g_y, s) * y / sqrt_g_y
+    s_sq = c * y2 / g_y
+    s = jnp.sqrt(_origin_far_c(s_sq, c)) * safe_norm(y)[..., None] / sqrt_g_y
+    return _arsinhc(s_sq, s) * y / sqrt_g_y
 
 
 # ---------------------------------------------------------------------------
