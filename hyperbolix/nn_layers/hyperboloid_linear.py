@@ -283,8 +283,16 @@ def _assert_v_max_safe(v_max: float) -> None:
     The check compares ``v_max`` with ``asinh`` of the bound in plain Python, with no JAX op, so the
     layers can be built inside ``jax.jit`` (a ``jnp`` op there returns a tracer, which ``float()``
     rejects). ``math.sinh(v_max)`` would raise ``OverflowError`` above ~710 instead.
+
+    A ``v_max <= 0`` is rejected too: the clip to ``[-v_max, v_max]`` then maps every score to one
+    constant (``-5.0`` gave ``-5`` everywhere), so the layer would send every input to one point.
     """
-    if not v_max < _V_MAX_LIMIT:  # `not <` also rejects NaN
+    if not v_max > 0.0:  # `not >` also rejects NaN
+        raise ValueError(
+            f"v_max={v_max} must be positive: the clip to [-v_max, v_max] would map every score to one "
+            f"constant. Stay near the default v_max=10."
+        )
+    if not v_max < _V_MAX_LIMIT:
         raise ValueError(
             f"v_max={v_max} is too large: sinh(v_max) alone overflows float32 when squared. Even below "
             f"this bound the hyperboloid time slot overflows to inf once O·sinh²(v_max)/c exceeds the "
