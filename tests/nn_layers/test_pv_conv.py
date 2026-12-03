@@ -245,3 +245,14 @@ def test_pv_conv_rejects_non_pv_manifold():
 
     with pytest.raises(TypeError, match="ProperVelocity"):
         HypConv2DPV(Fake(), 3, 4, 3, rngs=nnx.Rngs(0))  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("input_space", ["manifold", "tangent"])
+def test_hyp_conv2d_pv_computes_in_the_manifold_dtype(input_space):
+    """float64 input on a float32 manifold: the patches and the output are float32, equal to the
+    float32 input (the manifold's dtype decides)."""
+    layer = HypConv2DPV(ProperVelocity(dtype=jnp.float32), 3, 4, 3, rngs=nnx.Rngs(0), input_space=input_space)
+    x64 = 0.5 * jax.random.normal(jax.random.PRNGKey(0), (2, 5, 5, 3), dtype=jnp.float64)
+    out = layer(x64, 1.0)
+    assert out.dtype == jnp.float32
+    assert jnp.array_equal(out, layer(x64.astype(jnp.float32), 1.0))

@@ -168,6 +168,9 @@ class HypConv2DPV(nnx.Module):
         out : Array of shape (batch, out_height, out_width, out_channels)
             Output feature map on the PV manifold.
         """
+        # The manifold's dtype decides: the patches run in it.
+        x = self.manifold._cast(x)
+
         # Step 1: Optionally lift tangent-space input to the PV manifold.
         if self.input_space == "tangent":
             orig_shape = x.shape
