@@ -92,6 +92,26 @@ def test_log_prob_dtype_follows_input(dtype):
     assert uniform_poincare.log_prob(x_D, c=1.0, R=1.5).dtype == dtype
 
 
+@pytest.mark.parametrize(("manifold_dtype", "x_dtype"), [(jnp.float32, jnp.float64), (jnp.float64, jnp.float32)])
+def test_log_prob_computes_in_the_manifold_dtype(manifold_dtype, x_dtype):
+    """With an explicit ``manifold_module`` the manifold's dtype decides, not ``x``'s.
+
+    A float32 manifold with float64 points returned a float64 log-probability, from a float64 log-volume; it now
+    casts ``x`` (and ``center``) at the boundary, as the wrapped normals' ``log_prob`` does.
+    """
+    manifold = Poincare(dtype=manifold_dtype)
+    x_ND = jnp.array([[0.1, -0.2, 0.05], [0.0, 0.0, 0.0], [0.9, 0.0, 0.0]], dtype=x_dtype)
+    center_D = jnp.array([0.05, 0.0, 0.0], dtype=x_dtype)
+    expected_N = uniform_poincare.log_prob(x_ND.astype(manifold_dtype), c=1.0, R=1.5, manifold_module=manifold)
+    for center in (None, center_D):
+        lp_N = uniform_poincare.log_prob(x_ND, c=1.0, R=1.5, center=center, manifold_module=manifold)
+        assert lp_N.dtype == manifold_dtype
+        if center is None:
+            np.testing.assert_array_equal(np.asarray(lp_N), np.asarray(expected_N))
+        else:
+            assert np.all(np.isfinite(np.asarray(lp_N[:2]))) and lp_N[2] == -jnp.inf
+
+
 def test_sample_dtype_follows_center(dtype):
     """With no explicit ``dtype``, ``sample`` infers it from ``center`` (mirrors ``mu`` upstream)."""
     key = jax.random.PRNGKey(3)
@@ -629,8 +649,14 @@ def test_volume_float32_tracks_float64_where_the_sphere_area_factor_overflows(n:
 
 
 # log ∫_0^X sinh^{n-1}(x) dx at X = √c·R, from mpmath (exact binomial series at 3000 digits where it converges,
-# else the exponential-shift integral; the two agree to 2.3e-12 where both exist).
-# logs/2026-12-03_gemini-audit/1b-distributions/probe_b14c_test_references.out
+# else the exponential-shift integral; the two agree to 2.3e-12 where both exist). This scipy snippet reproduces
+# every value to within 4e-12 (adaptive QUADPACK on the shift x = X - u/k, k = n - 1, normalized by its peak):
+#
+#     k = n - 1
+#     log_g0 = k * np.log(-np.expm1(-2.0 * X))
+#     g = lambda u: np.exp(-u + k * np.log(-np.expm1(-2.0 * (X - u / k))) - log_g0)
+#     integral = scipy.integrate.quad(g, 0.0, k * X, limit=1000, epsabs=0.0, epsrel=1e-13)[0]
+#     value = k * (X - np.log(2.0)) - np.log(k) + log_g0 + np.log(integral)
 _LOG_RADIAL_INTEGRAL = {
     (256, 10.0): 2367.706204882306451035072,
     (64, 30.0): 1842.188592898331912818819,

@@ -485,7 +485,7 @@ def log_prob(
         manifold_module: Optional Manifold instance. Default: Poincare(x.dtype).
 
     Returns:
-        Log-probability, shape (...), in ``x``'s dtype.
+        Log-probability, shape (...), in the manifold's dtype (``x``'s dtype without ``manifold_module``).
     """
     _check_radius(R)
     if manifold_module is not None:
@@ -494,6 +494,11 @@ def log_prob(
         from ..manifolds.poincare import Poincare
 
         manifold = Poincare(dtype=x.dtype)
+    # The manifold's dtype decides (x's dtype by default): cast the points and the center at the boundary.
+    dtype = manifold.dtype
+    x = manifold._cast(x)
+    if center is not None:
+        center = manifold._cast(center)
 
     n = x.shape[-1]
     leading_shape = x.shape[:-1]
@@ -511,11 +516,11 @@ def log_prob(
     d_flat_T = jax.vmap(_dist_single)(x_flat_TD)
     d_S = d_flat_T.reshape(leading_shape)
 
-    # Quadrature at ``x``'s precision: a float64 log-volume would upcast the whole result and
+    # Quadrature at the manifold's precision: a float64 log-volume would upcast the whole result and
     # hand a float32 caller a float64 array. In log space, because the volume itself overflows
     # float32 (n = 11, R = 10) long before its log does.
-    log_vol = _log_volume(c, n, R, dtype=x.dtype)
+    log_vol = _log_volume(c, n, R, dtype=dtype)
 
     # -log(vol) inside ball, -inf outside
     inside_S = d_S <= R
-    return jnp.where(inside_S, -log_vol, jnp.asarray(-jnp.inf, dtype=x.dtype))
+    return jnp.where(inside_S, -log_vol, jnp.asarray(-jnp.inf, dtype=dtype))
