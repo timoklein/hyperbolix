@@ -32,7 +32,7 @@ from hyperbolix.manifolds.hyperboloid import Hyperboloid
 from hyperbolix.utils.curvature import _inv_softplus
 from hyperbolix.utils.math_utils import MIN_NORM, floor_at, safe_hypot, safe_norm, safe_sqrt
 
-from ._helpers import init_dtype, validate_hyperboloid_manifold
+from ._helpers import init_dtype, quotient_in_input_dtype, validate_hyperboloid_manifold
 from .hyperboloid_core import MATMUL_PRECISION, build_spacelike_V, htc, sinh_lift_to_hyperboloid
 
 
@@ -86,7 +86,7 @@ def _fhcnn_forward(
         # `sqrt`: the spatial part is exactly zero at the origin, where `sqrt'(0) = inf` would meet
         # a zero cotangent as NaN. The floor is deliberate and stays *around* the sqrt
         # (`x_rem_norm_B1` is a divisor two lines down); the origin mask below still fires (the
-        # floored norm is 1e-15 <= 1e-5). `sum(x_rem**2)` overflows float32 past spatial coordinate
+        # floored norm is 1e-15 <= eps for any eps >= 1e-15). `sum(x_rem**2)` overflows float32 past spatial coordinate
         # 1.8e19 -- geodesic radius ~45 at c = 1, ~139 at c = 0.1. Not loud here: the inf norm only
         # divides, so `res_rem` becomes 0 while the time slot `hypot(scale, 1/√c)` stays finite -- a
         # finite point off the hyperboloid; its spatial part has zero gradient (the time slot's
@@ -98,19 +98,25 @@ def _fhcnn_forward(
         # that step -- the intended signal, rather than a finite saturation with zero gradient.
         scale_B1 = jnp.exp(scale_val) * jax.nn.sigmoid(x0_B1)  # (B, 1)
 
-        # sqrt(scale^2 + 1/c + eps) as a two-leg hypot: nothing squared, so a finite scale past
-        # sqrt(FLT_MAX) cannot overflow the time slot. Same value to rounding.
-        res0_B1 = safe_hypot(scale_B1, jnp.sqrt(jnp.asarray(1 / c + eps, dtype=x_BO.dtype)))  # (B, 1)
+        # `1/c` in x's dtype, so a float64 `c` cannot promote the output under x64, divided in the
+        # wider of the two so a float32 `c` does not cost a float64 input its digits.
+        inv_c = quotient_in_input_dtype(1.0, c, x_BO.dtype)
+
+        # sqrt(scale^2 + 1/c) as a two-leg hypot: nothing squared, so a finite scale past
+        # sqrt(FLT_MAX) cannot overflow the time slot. The spatial part has norm `scale`, so the
+        # point is on the hyperboloid to rounding. (The HyperbolicCV reference adds 1e-5 under this
+        # square root, and so did this layer up to 1.5.2: that moved every output off the sheet by
+        # `eps`, 65x the float64 membership tolerance.)
+        res0_B1 = safe_hypot(scale_B1, jnp.sqrt(inv_c))  # (B, 1)
         res_rem_BD = scale_B1 * x_rem_BD / x_rem_norm_B1  # (B, D)
 
         res_BA = jnp.concatenate([res0_B1, res_rem_BD], axis=-1)  # (B, A)
 
-        # Cast near-zero-norm vectors to origin. `1 / c` is cast to x's dtype as in `res0_B1` above,
-        # so a float64 `c` cannot promote the output under x64.
-        origin_time_B1 = jnp.sqrt(jnp.asarray(1 / c, dtype=x_BO.dtype)) * jnp.ones_like(res0_B1)
+        # Cast near-zero-norm vectors to origin.
+        origin_time_B1 = jnp.sqrt(inv_c) * jnp.ones_like(res0_B1)
         origin_BA = jnp.concatenate([origin_time_B1, jnp.zeros_like(res_rem_BD)], axis=-1)
 
-        mask_B1 = x_rem_norm_B1 <= 1e-5
+        mask_B1 = x_rem_norm_B1 <= eps
         res_BA = jnp.where(mask_B1, origin_BA, res_BA)
     else:
         # Reconstruct time from space in ONE reduction: x0 = sqrt(sum(x_rem**2) + 1/c). Same
@@ -476,7 +482,9 @@ class HypLinearHyperboloidFHCNN(nnx.Module):
     learnable_scale : bool
         Whether the scale parameter should be learnable (default: False)
     eps : float
-        Small value to ensure that the time coordinate is bigger than 1/sqrt(c) (default: 1e-5)
+        Origin threshold of the ``normalize=True`` branch: a row whose linear output has a spatial
+        part of norm at most ``eps`` maps to the hyperboloid origin (default: 1e-5). Unused when
+        ``normalize=False``.
     activation : callable or None
         Activation function to apply before the linear transformation (default: None).
         Note: This is a static configuration - changing it after initialization requires recompilation.
