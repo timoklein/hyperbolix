@@ -978,6 +978,115 @@ def test_taylor_gate_threshold_scales_with_dtype_precision() -> None:
 
 
 # =============================================================================================
+# Log-det past the sinh clip, at n = 1 and at c = 0 (audit B13)
+# =============================================================================================
+
+
+@pytest.mark.parametrize("x", [88.0, 150.0, 400.0])
+def test_log_det_jacobian_float32_tracks_float64_past_the_sinh_clip(x: float) -> None:
+    """Value and d/dr of the log-det in float32 match float64 (and the oracle) past √c·r = 87.8.
+
+    The direct branch was ``log(sinh x) - log x`` with the clipped ``math_utils.sinh``. Past the
+    float32 clip at x ≈ 87.8 the first term froze, so the value stopped growing and the gradient
+    read ``-(n-1)/x`` (-0.0455 at x = 88, n = 5) where the true one is ``(n-1)·(coth x - 1/x)`` =
+    +3.9545. float64 clips only at 702.7, so it is the reference at these radii.
+    """
+    n, c = 5, 1.0
+    value_32 = float(_log_det_jacobian_from_r(jnp.asarray(x, dtype=jnp.float32), c, n))
+    grad_32 = float(jax.grad(lambda r: _log_det_jacobian_from_r(r, c, n))(jnp.asarray(x, dtype=jnp.float32)))
+    value_64 = float(_log_det_jacobian_from_r(jnp.asarray(x, dtype=_F64), c, n))
+    grad_64 = float(jax.grad(lambda r: _log_det_jacobian_from_r(r, c, n))(jnp.asarray(x, dtype=_F64)))
+    expected_value, expected_grad = _log_ratio_oracle(x, n)
+
+    assert value_32 == pytest.approx(value_64, rel=1e-6)
+    assert grad_32 == pytest.approx(grad_64, rel=1e-6)
+    assert value_64 == pytest.approx(expected_value, rel=1e-13)
+    assert grad_64 == pytest.approx(expected_grad, rel=1e-13)
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+@pytest.mark.parametrize("x", [705.0, 1e4])
+def test_log_det_jacobian_matches_the_oracle_past_the_float64_clip(dtype, x: float) -> None:
+    """Past the float64 clip (√c·r = 702.7) both dtypes still follow the extended-precision oracle.
+
+    Before the fix both dtypes returned a frozen value and a gradient of ``-(n-1)/x`` here (float64:
+    -0.0057 at x = 703 where the true gradient is +3.994).
+    """
+    n, c = 5, 1.0
+    rel = 1e-6 if dtype == jnp.float32 else 1e-13
+    expected_value, expected_grad = _log_ratio_oracle(x, n)
+    value = float(_log_det_jacobian_from_r(jnp.asarray(x, dtype=dtype), c, n))
+    grad = float(jax.grad(lambda r: _log_det_jacobian_from_r(r, c, n))(jnp.asarray(x, dtype=dtype)))
+    assert value == pytest.approx(expected_value, rel=rel)
+    assert grad == pytest.approx(expected_grad, rel=rel)
+
+
+@pytest.mark.parametrize("a", [88.0, 89.0])
+def test_hyperboloid_log_prob_float32_tracks_float64_past_the_sinh_clip(a: float) -> None:
+    """Where the public API reaches the clipped regime: float32 ``log_prob`` for two points ``a`` apart.
+
+    float32 stores hyperboloid points to a scaled radius of about 45, so a mean and a point on opposite
+    sides of the origin can be 88-89.5 apart, past the float32 ``sinh`` clip at 87.8. There the frozen
+    log-det put the float32 ``log_prob`` 0.66 (a = 88) and 4.7 (a = 89) nats above float64. The float64
+    leg stays below its own clip at 702.7 (its points end at a scaled radius of about 355).
+    """
+    c, sigma = 1.0, 30.0
+    direction = np.asarray([0.4, -0.4, 0.4, 0.4, 0.6])  # unit length, n = 5
+    lp = {}
+    for dtype in (jnp.float32, _F64):
+        hyperboloid = Hyperboloid(dtype=dtype)
+        mu_A = hyperboloid.expmap_0(hyperboloid.embed_spatial_0(jnp.asarray(0.5 * a * direction, dtype=dtype)), c)
+        z_A = hyperboloid.expmap_0(hyperboloid.embed_spatial_0(jnp.asarray(-0.5 * a * direction, dtype=dtype)), c)
+        assert float(hyperboloid.dist(mu_A, z_A, c)) == pytest.approx(a, rel=1e-6)
+        lp[dtype] = float(wrapped_normal_hyperboloid.log_prob(z_A, mu_A, sigma, c, manifold_module=hyperboloid))
+    assert lp[jnp.float32] == pytest.approx(lp[_F64], rel=1e-6)
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_log_det_jacobian_is_exactly_zero_for_n_1(dtype) -> None:
+    """For n = 1 the projection is an isometry: log-det 0 with zero gradient at every radius, r = inf included.
+
+    ``(n - 1)·log_ratio`` gave ``0·inf = NaN`` at r = inf.
+    """
+    for r in (0.0, 0.5, 100.0, 1e30, np.inf):
+        r_arr = jnp.asarray(r, dtype=dtype)
+        value = _log_det_jacobian_from_r(r_arr, 1.0, 1)
+        grad = jax.grad(lambda rr: _log_det_jacobian_from_r(rr, 1.0, 1))(r_arr)
+        assert float(value) == 0.0, f"value {value} at r = {r}"
+        assert float(grad) == 0.0, f"gradient {grad} at r = {r}"
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+@pytest.mark.parametrize("r_sq_given", [False, True], ids=["r-only", "with-r_sq"])
+@pytest.mark.parametrize("r", [0.0, 0.3, 2.0, 90.0])
+def test_log_det_jacobian_curvature_derivative_at_c_0_matches_finite_differences(dtype, r_sq_given: bool, r: float) -> None:
+    """d/dc of the log-det at c = 0 matches a one-sided finite difference and the closed form (n-1)·r²/6.
+
+    ``sqrt(c)`` has an infinite derivative at 0. The direct branch is unselected there, but its zero
+    cotangent times that infinity gave NaN at every r. ``LearnableCurvature(init_c=0.0,
+    parameterization="identity")`` starts a Poincaré ``log_prob`` exactly there.
+    """
+    n = 5
+    r_arr = jnp.asarray(r, dtype=dtype)
+
+    def log_det(c):
+        return _log_det_jacobian_from_r(r_arr, c, n, r_sq=r_arr**2 if r_sq_given else None)
+
+    grad = float(jax.grad(log_det)(jnp.asarray(0.0, dtype=dtype)))
+    # Second-order one-sided difference in float64 (c < 0 is outside the domain).
+    h = 1e-6 / max(r, 1.0) ** 2
+    f64 = [float(_log_det_jacobian_from_r(jnp.asarray(r, dtype=_F64), ci, n)) for ci in (0.0, h, 2 * h)]
+    fd = (-3.0 * f64[0] + 4.0 * f64[1] - f64[2]) / (2.0 * h)
+    expected = (n - 1) * r**2 / 6.0
+    rel = 1e-5 if dtype == jnp.float32 else 1e-9
+    assert grad == pytest.approx(expected, rel=rel, abs=1e-12)
+    assert fd == pytest.approx(expected, rel=1e-5, abs=1e-9)
+    # d/dr at c = 0 is 0: the log-det is identically 0 there.
+    grad_r = jax.grad(lambda rr: _log_det_jacobian_from_r(rr, 0.0, n, r_sq=rr**2 if r_sq_given else None))(r_arr)
+    assert float(grad_r) == 0.0
+
+
+# =============================================================================================
 # _common building blocks (audit M2-09)
 # =============================================================================================
 
