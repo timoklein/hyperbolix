@@ -10,9 +10,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from flax import nnx
-
 import scipy.special
+from flax import nnx
 
 from hyperbolix.manifolds import Poincare
 from hyperbolix.manifolds.poincare import beta_concat_scale

@@ -258,9 +258,17 @@ class HypVQEmbeddingPoincare(nnx.Module):
         Pass ``output.z`` (lifted encoder points) and ``output.indices`` from the
         forward pass, and the same ``c``. Mutates ``self.codebook`` and
         ``self.cluster_size``; returns ``n_dead`` (codes revived this step, 0 if
-        revival is off). All math runs in the manifold dtype.
+        revival is off). All math runs in the manifold dtype, but never below
+        float32.
         """
-        manifold = self.manifold
+        # A bfloat16 manifold runs the EMA on a float32 copy of itself: in bfloat16 the blend's
+        # steps (1 - decay) * (mu - code) round away and the codebook stops short of the cluster
+        # midpoints, float32 buffers or not. Float32 and float64 manifolds are used as they are.
+        ema_dtype = jnp.promote_types(self.manifold.dtype, jnp.float32)
+        if ema_dtype == jnp.dtype(self.manifold.dtype):
+            manifold = self.manifold
+        else:
+            manifold = type(self.manifold)(ema_dtype, c=self.manifold.c)
         K = self.num_codes
         dtype = manifold.dtype
         decay = self.ema_decay
@@ -312,7 +320,7 @@ class HypVQEmbeddingPoincare(nnx.Module):
             new_cluster_size_K = jnp.where(dead_K, revived_credit, new_cluster_size_K)
             n_dead = jnp.sum(dead_K).astype(jnp.int32)
 
-        # Storage boundary: all EMA math above ran in manifold.dtype; cast back
+        # Storage boundary: all EMA math above ran in manifold.dtype (at least float32); cast back
         # to the buffers' storage dtype (param_dtype) at store time.
         self.codebook[...] = updated_KC.astype(self.codebook[...].dtype)
         self.cluster_size[...] = new_cluster_size_K.astype(self.cluster_size[...].dtype)

@@ -185,11 +185,12 @@ def test_pv_conv_different_curvatures():
         rngs=nnx.Rngs(42),
         param_dtype=dtype,
     )
-    outputs = [layer(x, c=c) for c in (0.1, 1.0, 2.0)]
+    cs = (0.1, 1.0, 2.0)
+    outputs = [layer(x, c=c) for c in cs]
 
-    for y in outputs:
+    for c, y in zip(cs, outputs, strict=True):
         assert jnp.isfinite(y).all()
-        assert bool(jax.vmap(partial(manifold.is_in_manifold, c=1.0))(y.reshape(-1, out_channels)).all())
+        assert bool(jax.vmap(partial(manifold.is_in_manifold, c=c))(y.reshape(-1, out_channels)).all())
     for i in range(len(outputs)):
         for j in range(i + 1, len(outputs)):
             assert not jnp.allclose(outputs[i], outputs[j], atol=1e-8)

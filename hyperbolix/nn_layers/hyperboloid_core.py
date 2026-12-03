@@ -36,14 +36,12 @@ from hyperbolix.nn_layers._helpers import quotient_in_input_dtype, validate_hype
 from hyperbolix.utils.math_utils import (
     MIN_NORM,
     clamp_to,
-)
-from hyperbolix.utils.math_utils import cosh as safe_cosh
-from hyperbolix.utils.math_utils import (
     floor_at,
     safe_hypot,
     safe_hypot_norm,
     safe_norm,
 )
+from hyperbolix.utils.math_utils import cosh as safe_cosh
 from hyperbolix.utils.math_utils import sinh as safe_sinh
 from hyperbolix.utils.precision import MATMUL_PRECISION as MATMUL_PRECISION  # re-export
 
