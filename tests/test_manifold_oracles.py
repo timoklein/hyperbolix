@@ -294,7 +294,7 @@ def test_hyperboloid_egrad2rgrad_equals_minkowski_projection(c: float):
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64], ids=["f32", "f64"])
 @pytest.mark.parametrize("c", [1.0, 4.0])
 def test_proj_clamps_outside_points_strictly_inside_the_ball(dtype, c: float):
-    """A point far outside lands at radius ``1/√c - eps**0.75``, strictly inside, direction kept.
+    """A point far outside lands at radius ``(1 - eps**0.75)/√c``, strictly inside, direction kept.
 
     ``c‖proj(x)‖² < 1`` *strictly* is the property that matters: a clamp to exactly ``1/√c`` would
     make the conformal factor's denominator zero and every downstream division singular.
@@ -306,7 +306,7 @@ def test_proj_clamps_outside_points_strictly_inside_the_ball(dtype, c: float):
     margin = float(jnp.finfo(dtype).eps ** 0.75)
     radius = 1.0 / np.sqrt(c)
     norm = float(jnp.linalg.norm(projected_D))
-    assert norm == pytest.approx(radius - margin, rel=1e-6)
+    assert norm == pytest.approx(radius * (1.0 - margin), rel=1e-6)
     assert float(c * jnp.sum(projected_D.astype(jnp.float64) ** 2)) < 1.0
     # Direction preserved: the clamp is a pure radial rescale.
     assert np.allclose(np.asarray(projected_D)[1:], 0.0, atol=1e-12)
@@ -2934,7 +2934,7 @@ def test_poincare_proj_clamps_a_far_point_to_the_boundary_not_to_the_origin(r: f
     x_D = jnp.zeros(4, dtype=jnp.float64).at[0].set(jnp.float64(r))
     p_D = np.asarray(_proj(x_D, c), dtype=np.float64)
 
-    max_norm = 1.0 / np.sqrt(c) - float(np.finfo(np.float64).eps) ** 0.75
+    max_norm = (1.0 - float(np.finfo(np.float64).eps) ** 0.75) / np.sqrt(c)
     assert float(np.linalg.norm(p_D)) == pytest.approx(max_norm, rel=1e-5), f"r={r}"
 
 
@@ -3142,12 +3142,14 @@ class _KleinCase(NamedTuple):
 def _klein_gap_floor(c: float, dtype) -> float:
     """``_gyrovector_core._boundary_floor`` restated: the smallest gap on a ``_proj``-ected point.
 
-    ``_proj`` caps the norm at ``1/√c - m`` with ``m = eps**0.75``, so ``1 - c‖x‖² ≥ 2√c·m - c·m²``.
-    The library floors ``g_x`` at half of it; a case whose stored gap sits near it is past the
-    chart's ceiling and is skipped rather than measured against the floor.
+    ``_proj`` caps the norm at ``(1 - m)/√c`` with ``m = eps**0.75``, so ``1 - c‖x‖² ≥ 2m - m²`` at every
+    ``c`` (it was ``2√c·m - c·m²`` under the absolute margin ``1/√c - m``, the same at c = 1). The
+    library floors ``g_x`` at half of it; a case whose stored gap sits near it is past the chart's
+    ceiling and is skipped rather than measured against the floor.
     """
+    del c  # the relative margin leaves the same gap at every curvature
     m = float(np.finfo(dtype).eps) ** 0.75
-    return 2.0 * np.sqrt(c) * m - c * m * m
+    return 2.0 * m - m * m
 
 
 def _klein_gap_rounding(g_x: float, g_y: float, eps: float) -> float:

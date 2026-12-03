@@ -26,7 +26,7 @@ $a = 12$ (5e-5), and by $a = 16$ the difference is gone.
 | Model | Good to $a$ (float32 / float64) | What sets the limit |
 |---|---|---|
 | Hyperboloid | float32 error $\propto \varepsilon\sinh a$: 5e-4 at 12, 6e-2 at 16.6 / much further | the storage floor $\varepsilon\sinh(a)/\sqrt{c}$ of a stored point, which reaches 1 at 16.6 |
-| Poincaré | 12.65 / 27.7 (13.80 / 28.88 at $c = 0.1$) | the ball chart's ceiling, see [The Round-Trip Ceiling](#poincare-roundtrip-ceiling) |
+| Poincaré | 12.65 / 27.73 at every $c$ | the ball chart's ceiling, see [The Round-Trip Ceiling](#poincare-roundtrip-ceiling) |
 | Klein | 6.32 / 13.86 | half the Poincaré radius, and the floor $\varepsilon\cosh^2(a)$, see [Klein](#klein-chart-ceiling) |
 | HalfSpace | `inf`/NaN past 88.7 / 709.8 | a stored point's rounding, which grows with the distance to the vertical axis, see [Half-Space](#halfspace-numerics) |
 
@@ -49,7 +49,7 @@ $a = 12$ (5e-5), and by $a = 16$ the difference is gone.
 
 **Float64 (high precision)**:
 
-- Recommended for critical operations from $a \approx 10$; required past the float32 chart ceiling, $a \approx 12.65$ at $c = 1$ (13.80 at $c = 0.1$)
+- Recommended for critical operations from $a \approx 10$; required past the float32 chart ceiling, $a \approx 12.65$ at every $c$
 - Better numerical stability in edge cases
 - ~15-16 significant decimal digits
 - Use for research, validation, or stability-critical applications
@@ -85,16 +85,15 @@ dist = poincare_f64.dist(x, y, c=1.0)  # returns float64
 | ≥ 12.65 | past the float32 chart ceiling: the ball cannot store the point | **float64 required** |
 
 *Poincaré ball only: float32 against float64 for `dist_0`, `logmap_0`, `expmap_0` and their
-round trip, the worst of the four and of $c \in \{0.1, 1\}$. The last row is the ceiling at
-$c = 1$ (13.8 at $c = 0.1$; see [The Round-Trip Ceiling](#poincare-roundtrip-ceiling)). For the
+round trip, the worst of the four and of $c \in \{0.1, 1\}$. The last row is the ceiling, the
+same at every $c$ (see [The Round-Trip Ceiling](#poincare-roundtrip-ceiling)). For the
 hyperboloid, see [The Hyperboloid Origin Chart](#hyperboloid-origin-chart) and the
 [two-point section](#the-hyperboloids-two-point-cancellation-failure-mode) below.*
 
 !!! tip "Quick Check"
     Compute the largest scaled radius $a = \sqrt{c}\,d_0$ of your embeddings with your own $c$.
     From $a \approx 10$, use float64 for critical operations. A float32 point cannot sit past the
-    chart ceiling $2\,\mathrm{atanh}(1 - \sqrt{c}\,\varepsilon^{0.75})$, 12.65 at $c = 1$ and
-    13.80 at $c = 0.1$ (14.33 below $c \approx 0.035$, where the `atanh` clip binds first; see
+    chart ceiling $2\,\mathrm{atanh}(1 - \varepsilon^{0.75}) = 12.65$, the same at every $c$ (see
     [The Round-Trip Ceiling](#poincare-roundtrip-ceiling)), so a maximum within ~0.1 of it means
     the ball has capped points, and float64 is required:
 
@@ -112,9 +111,8 @@ hyperboloid, see [The Hyperboloid Origin Chart](#hyperboloid-origin-chart) and t
 
     a = jnp.sqrt(c) * jax.vmap(lambda x: poincare.dist_0(x, c))(x_batch)  # scaled radius
     eps = float(jnp.finfo(jnp.float32).eps)
-    # proj margin √c·eps**0.75; below c ≈ 0.035 the tanh/atanh clip 10·eps binds first
-    margin = max(math.sqrt(c) * eps**0.75, 10 * eps)
-    a_ceiling = 2 * math.atanh(1 - margin)  # float32: 12.65 at c = 1, 13.80 at c = 0.1
+    # proj caps √c‖x‖ at 1 - eps**0.75, at every c
+    a_ceiling = 2 * math.atanh(1 - eps**0.75)  # float32: 12.65
     print(f"max a = {float(a.max()):.2f}, float32 ceiling = {a_ceiling:.2f}")
     # max a > 10: create Poincare(dtype=jnp.float64) for critical ops;
     # max a within ~0.1 of the ceiling: the ball has capped points, float64 is required
@@ -620,31 +618,32 @@ transcendental.
 
 ### The Round-Trip Ceiling {#poincare-roundtrip-ceiling}
 
-`proj` keeps points inside $1/\sqrt{c}$ by an absolute margin of `eps**0.75`
-(`_gyrovector_core._max_norm`). A stored point therefore has
-$\sqrt{c}\,\lVert x\rVert \le 1 - \sqrt{c}\,\varepsilon^{0.75}$, and the ceiling in scaled radius
-is
+`proj` keeps points inside $1/\sqrt{c}$ by a relative margin of `eps**0.75`
+(`_gyrovector_core._max_norm`): a stored point has
+$\sqrt{c}\,\lVert x\rVert \le 1 - \varepsilon^{0.75}$, and the ceiling in scaled radius is
 
 $$
-a_{\max} = \sqrt{c}\,d_0 = 2\,\mathrm{atanh}\bigl(1 - \sqrt{c}\,\varepsilon^{0.75}\bigr).
+a_{\max} = \sqrt{c}\,d_0 = 2\,\mathrm{atanh}\bigl(1 - \varepsilon^{0.75}\bigr),
 $$
 
-| $c$ | float32 | float64 |
-| --- | --- | --- |
-| 1 | 12.65 | 27.73 |
-| 0.1 | 13.80 | 28.88 |
-| 100 | 10.35 | 25.42 |
+12.65 in float32 and 27.73 in float64 at every curvature. A stored float32 point at the cap reads
+as 12.67 (`proj`, `expmap_0` and the round trip below alike), because of its own rounding.
 
-Since the margin is small, $a_{\max}(c) \approx a_{\max}(1) - \ln\sqrt{c}$: a larger curvature
-lowers the ceiling in scaled radius, by $\ln 10 = 2.30$ at $c = 100$.
+Until 1.5.2 the margin was absolute, $1/\sqrt{c} - \varepsilon^{0.75}$, and the ceiling moved with
+the curvature as $a_{\max}(1) - \ln\sqrt{c}$: 13.80 / 28.88 at $c = 0.1$ and 10.35 / 25.42 at
+$c = 100$. In float32 that margin fell below the `tanh`/`atanh` wrappers' clip at
+$1 - 10\varepsilon$ for $c \lesssim 0.035$, where `logmap_0` and `dist_0` of a capped point stopped
+at 14.33 with a wrong radial gradient (relative error 1.0) while the point lay farther out, and for
+$c \lesssim 2\cdot10^{-5}$ it rounded away, leaving capped points on the boundary itself. The two
+margins are the same at $c = 1$, bit for bit. For $c < 1$ the relative one lowers the ceiling by
+$\ln(1/\sqrt{c})$, 1.15 at $c = 0.1$; for $c > 1$ it raises it.
 
 Past the ceiling `expmap_0` saturates, and `logmap_0(expmap_0(v))` returns the ceiling instead of
-`v`. In float32 below $c \approx 0.035$ the `tanh`/`atanh` wrappers' clip at $1 - 10\varepsilon$
-binds first, and `expmap_0`, `logmap_0` and `dist_0` stop at $a \approx 14.33$.
+`v`.
 
-The margin caps the conformal factor near $1/(\sqrt{c}\,\varepsilon^{0.75})$: 1.6e5 in float32 and
-5.5e11 in float64 at $c = 1$. If your embeddings need larger radii, switch to the hyperboloid or
-to `ProperVelocity` rather than shrinking the margin.
+The margin caps the conformal factor near $1/\varepsilon^{0.75}$: 1.6e5 in float32 and 5.5e11 in
+float64, at every $c$. If your embeddings need larger radii, switch to the hyperboloid or to
+`ProperVelocity` rather than shrinking the margin.
 
 ### Pairwise Operations Near the Boundary {#factored-mobius-denominator}
 
@@ -716,7 +715,7 @@ and $\lambda_x - 1 = \cosh(2t)$, and `HypConv2DPoincare` maps its output back wi
 the lift in closed form.
 
 These layers are therefore not bound by the ball's ceiling,
-$t = \mathrm{atanh}(1 - \sqrt{c}\,\varepsilon^{0.75})$ ≈ 6.32 at $c = 1$: past it the scores keep
+$t = \mathrm{atanh}(1 - \varepsilon^{0.75})$ ≈ 6.32 at every $c$: past it the scores keep
 growing, and the conv output's norm is not capped. At $t = 8$ the float32 outputs match
 float64 to about 1e-5 or better for `HypRegressionPoincarePP` (9e-7 to 1.2e-5, depending on the
 draw) and to below 5e-7 for `HypConv2DPoincare` and `HypRegressionPoincareBusemann` (max-abs
@@ -892,7 +891,7 @@ To choose a manifold by use case, see [Choosing a manifold](manifolds.md#choosin
 | --- | --- | --- |
 | Hyperboloid | float32 error $\propto \varepsilon\sinh a$: 5e-4 at 12, 6e-2 at 16.6 / much further | the storage floor $\varepsilon\sinh(a)/\sqrt{c}$, which reaches 1 at 16.6; the constraint can drift under Euclidean updates ([The `atol` Convention](#the-atol-convention), [Known Limitations](#hyperboloid-known-limitations)) |
 | ProperVelocity | as the hyperboloid | the hyperboloid's storage floor |
-| Poincaré | 12.65 / 27.73 (13.80 / 28.88 at $c = 0.1$) | the [ball chart's ceiling](#poincare-roundtrip-ceiling); float32 is fine to $a \approx 7$ ([table](#precision-requirements-by-distance)) |
+| Poincaré | 12.65 / 27.73 at every $c$ | the [ball chart's ceiling](#poincare-roundtrip-ceiling); float32 is fine to $a \approx 7$ ([table](#precision-requirements-by-distance)) |
 | κ-Stereographic, $c > 0$ | as Poincaré | plus the Taylor band near $c = 0$ ([below](#stereographic-near-zero-curvature)) |
 | Klein | 6.32 / 13.86 | half the Poincaré radius, and the floor $\varepsilon\cosh^2(a)$ ([below](#klein-numerics)) |
 | HalfSpace | `inf`/NaN past 88.7 / 709.8 | the floor $\approx 0.4\,(\varepsilon/2)\cosh(\sqrt{c}\,\delta)/\sqrt{c}$ ([below](#halfspace-numerics)) |
@@ -997,15 +996,15 @@ time of the Eq. 4 spelling on an A100 (1e6 pairs; at 2,048 pairs the two do not 
 
 ### The Chart Ceiling and Floor {#klein-chart-ceiling}
 
-**Ceiling.** `proj` caps $\lVert x\rVert$ at $1/\sqrt{c} - \varepsilon^{0.75}$, the Poincaré
+**Ceiling.** `proj` caps $\sqrt{c}\,\lVert x\rVert$ at $1 - \varepsilon^{0.75}$, the Poincaré
 ball's [margin](#poincare-roundtrip-ceiling). A Klein point has
-$\sqrt{c}\,\lVert x\rVert = \tanh(a)$ where a Poincaré point has $\tanh(a/2)$, so at $c = 1$ the
+$\sqrt{c}\,\lVert x\rVert = \tanh(a)$ where a Poincaré point has $\tanh(a/2)$, so at every $c$ the
 ceiling is $a = \operatorname{atanh}(1 - \varepsilon^{0.75})$ = **6.32** in float32 and
 **13.86** in float64, half the Poincaré ball's 12.65 / 27.73.
 
 `poincare_to_klein`, `hyperboloid_to_klein` and `pv_to_klein` do not project. Because the Klein operations floor the gap $g_k$
 at half its value on the margin, a mapped-in point reads at its own radius up to $a \approx 6.67$
-and as 6.67 beyond (float32, $c = 1$; float64: 14.21). **Call `Klein.proj` after
+and as 6.67 beyond (float32, every $c$; float64: 14.21). **Call `Klein.proj` after
 mapping far points in**, so that the stored point is the one the operations use.
 
 **Floor.** $g_x = 1 - c\lVert x\rVert^2 = \operatorname{sech}^2(a)$. Computing it subtracts
@@ -1357,7 +1356,7 @@ Use `VERSION_MOBIUS_DIRECT` (version 0), the default.
   relative error of 1.0. In float64 it saturates at $\sqrt{c}\,d \approx 27.7$.
 - Far points: no version helps. From $a = \sqrt{c}\,d \approx 10$, use float64 or the hyperboloid
   (see the [table](#precision-requirements-by-distance)); the ball cannot store a point past
-  $a = 12.65$ (float32) / 27.73 (float64) at $c = 1$ (see
+  $a = 12.65$ (float32) / 27.73 (float64) at every $c$ (see
   [The Round-Trip Ceiling](#poincare-roundtrip-ceiling)). The hyperboloid has no such
   ceiling up to $a \approx 45$ at $c = 1$, where computing the time coordinate overflows (see
   [Input Overflow](#input-overflow-fingerprint)); its float32 error grows as $\varepsilon\sinh a$,
@@ -1474,7 +1473,7 @@ def validate_batch(x_batch, c=1.0, atol=1e-5):
 !!! success "Numerical Stability Checklist"
     - **Choose the dtype by the scaled radius** $a = \sqrt{c}\,d$. On the Poincaré ball, float32
       is fine to $a \approx 10$; use float64 for critical operations from there, and float64 is
-      required past the float32 chart ceiling ($a \approx 12.65$ at $c = 1$; see the
+      required past the float32 chart ceiling ($a \approx 12.65$ at every $c$; see the
       [table](#precision-requirements-by-distance)).
     - **For large radii, use the hyperboloid or `ProperVelocity`.** The hyperboloid's float32
       error grows as $\varepsilon\sinh a$ (median `dist` error 5e-4 at $a = 12$ and 6e-2 at 16.6
@@ -1483,7 +1482,7 @@ def validate_batch(x_batch, c=1.0, atol=1e-5):
       `ProperVelocity` lives in unconstrained $\mathbb{R}^n$ and trains with plain `optax.adam`.
     - **Use `VERSION_MOBIUS_DIRECT` for Poincaré distance** (the default). `VERSION_MOBIUS`
       saturates on far pairs, past $\sqrt{c}\,d \approx 12.6$ in float32 and 27.7 in float64 at
-      $c = 1$.
+      every $c$.
     - **Learn curvature with `LearnableCurvature`** (default log parameterization, bounds
       $[\texttt{init\_c}/10,\ \texttt{init\_c}\cdot10]$; its clamp passes only gradients that
       point back inside). Don't `jnp.clip` the curvature yourself: past the bound the gradient of

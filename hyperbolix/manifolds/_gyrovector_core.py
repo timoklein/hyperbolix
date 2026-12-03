@@ -48,45 +48,58 @@ def _get_max_norm_eps(x: Float[Array, "dim"]) -> float:
 
 
 def _max_norm(x: Float[Array, "..."], c: ScalarCurvature) -> Float[Array, ""]:
-    """Largest row norm :func:`_proj` admits: ``1/√|c| - eps**0.75`` for ``c > 0``, else unbounded.
+    """Largest row norm :func:`_proj` admits: ``(1 - eps**0.75)/√c`` for ``c > 0``, else unbounded.
+
+    The margin is **relative**: a capped point sits at ``√c‖x‖ = 1 - eps**0.75``, scaled radius
+    ``2·atanh(1 - eps**0.75)`` = 12.65 (float32) / 27.73 (float64) at every ``c``. It used to be the
+    absolute ``1/√c - eps**0.75``, i.e. ``√c‖x‖ = 1 - √c·eps**0.75``, whose margin shrank with
+    ``√c``: in float32 it rounded away entirely for ``c ≤ 2e-5`` (the cap evaluated to ``1/√c``, a
+    point on the boundary with a zero radial gradient), and for ``c ≤ 0.035`` it fell below the
+    ``atanh`` wrapper's ``1 - 10·eps`` clip, so ``logmap_0``/``dist_0`` of a capped point stopped at
+    14.33 while the point lay farther out. The ceiling moved with ``-ln√c`` (13.80 at ``c = 0.1``,
+    10.35 at ``c = 100``).
+
+    At ``c = 1`` the two forms are the same expression and agree bit for bit: the spelling below,
+    ``1/√c - eps**0.75·(1/√c)``, rounds exactly as the old ``1/√c - eps**0.75`` there, for an array
+    ``c`` of the manifold's dtype and for a weakly typed Python float alike.
 
     Factored out of :func:`_proj` so a caller that already knows the norm it is about to produce can
     apply the same bound *on the scalar* instead of re-reducing over a ``(…, dim)`` result — see
     ``poincare._expmap_0``. Same ``√|c|`` floor at ``√MIN_NORM`` and same ``1e15`` stand-in for the
-    boundary-free ``c ≤ 0`` case as the historical inline expression, so :func:`_proj` is unchanged
-    bit-for-bit. Only ``x``'s dtype is read, never its values.
+    boundary-free ``c ≤ 0`` case as before. Only ``x``'s dtype is read, never its values.
     """
     max_norm_eps = _get_max_norm_eps(x)
     sqrt_abs_c = jnp.sqrt(floor_at(jnp.abs(jnp.asarray(c)), MIN_NORM))
-    return jnp.where(jnp.asarray(c) > 0, (1.0 / sqrt_abs_c) - max_norm_eps, jnp.asarray(1e15, dtype=x.dtype))
+    inv_sqrt_c = 1.0 / sqrt_abs_c
+    return jnp.where(jnp.asarray(c) > 0, inv_sqrt_c - max_norm_eps * inv_sqrt_c, jnp.asarray(1e15, dtype=x.dtype))
 
 
 def _boundary_floor(x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
     """Smallest value ``1 - c‖x‖²`` can take on a :func:`_proj`-projected point, for ``c > 0``.
 
-    ``_proj`` caps the radius at ``max_norm = 1/√c - eps**0.75`` (:func:`_max_norm`), so
-    ``1 - c‖x‖² ≥ 1 - c·max_norm² = 2√c·eps**0.75 - c·eps**1.5`` — that is this expression. It is
-    the *analytic* minimum of the quantity, so anything below it on a projected point is rounding
-    noise, and that is what makes it the right floor rather than a dtype-blind constant. At
-    ``c = 1`` it is 1.3e-5 (float32) / 3.6e-12 (float64); ``MIN_NORM = 1e-15`` sits below both (it
-    corresponds to geodesic radius 36/√c, which no float64 ball point reaches), so on this
-    quantity the old floor never bit and a float32 cancellation could reach the divisor.
+    ``_proj`` caps the radius at ``max_norm = (1 - eps**0.75)/√c`` (:func:`_max_norm`), so
+    ``1 - c‖x‖² ≥ 1 - c·max_norm² = 2·eps**0.75 - eps**1.5`` — that is this expression, the same at
+    every ``c``. It is the *analytic* minimum of the quantity, so anything below it on a projected
+    point is rounding noise, and that is what makes it the right floor rather than a dtype-blind
+    constant. It is 1.3e-5 (float32) / 3.6e-12 (float64); ``MIN_NORM = 1e-15`` sits below both (it
+    corresponds to scaled radius 36, which no float64 ball point reaches), so on this quantity the
+    old floor never bit and a float32 cancellation could reach the divisor.
 
     The direction flips once the value is **squared** into the Möbius denominator: 1.6e-10
     (float32) is above ``MIN_NORM`` but 1.3e-23 (float64) is eight orders below it, so there the
     old floor was the one clamping legitimate pairs — from scaled radius √c·d ≈ 18, well inside the
-    float64 chart itself, which ends at √c·d ≈ 27.7 at c = 1. See :func:`_mobius_denominator`.
+    float64 chart itself, which ends at √c·d ≈ 27.7. See :func:`_mobius_denominator`.
 
-    Only ``x``'s dtype is read, never its values. Factored out of :func:`_conformal_factor`, whose
-    historical spelling this is verbatim. No site floors at it any more: the floored divisors
-    (:func:`_conformal_factor`, :func:`_mobius_denominator` squared, the Poincaré ``B``'s and
-    ``poincare._busemann``), the Klein chart's gap and the gaps the isometry maps read off a
-    Poincaré or Klein point take half of it, :func:`_boundary_divisor_floor`.
+    With the absolute margin it was ``2√c·eps**0.75 - c·eps**1.5``; at ``c = 1`` the two agree bit
+    for bit. The value is built on ``ones_like(|c|)`` so its dtype and weak type follow ``c`` as
+    they did. Only ``x``'s dtype is read, never its values. No site floors at it any more: the
+    floored divisors (:func:`_conformal_factor`, :func:`_mobius_denominator` squared, the Poincaré
+    ``B``'s and ``poincare._busemann``), the Klein chart's gap and the gaps the isometry maps read
+    off a Poincaré or Klein point take half of it, :func:`_boundary_divisor_floor`.
     """
     max_norm_eps = _get_max_norm_eps(x)
-    abs_c = jnp.abs(jnp.asarray(c))
-    sqrt_abs_c = jnp.sqrt(floor_at(abs_c, MIN_NORM))
-    return 2.0 * sqrt_abs_c * max_norm_eps - abs_c * max_norm_eps**2
+    one = jnp.ones_like(jnp.abs(jnp.asarray(c)))
+    return 2.0 * one * max_norm_eps - one * max_norm_eps**2
 
 
 def _boundary_divisor_floor(x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
@@ -104,12 +117,12 @@ def _boundary_divisor_floor(x: Float[Array, "dim"], c: ScalarCurvature) -> Float
     relative error 1.0. CO-SNE, which throws most points onto the float64 cap, then diverged
     between two runs 1e-15 apart (``tests/test_cosne.py``).
 
-    Half the analytic floor sits ``√c·eps**0.75`` below the cap value, 54 eps (float32) / 8192 eps
-    (float64) at c = 1. No projected point reaches it: with this floor the float64 ``dist``
-    gradient at capped points is bit-identical to the unfloored one. Only a point outside the
-    ball, one that was never projected, still meets the floor, which keeps the divisor positive
-    for it. The float32 margin exceeds the measured band only for c ≳ 0.013; below that a capped
-    point can reach this floor too.
+    Half the analytic floor sits ``eps**0.75`` below the cap value, 54 eps (float32) / 8192 eps
+    (float64), at every ``c`` since the margin is relative (:func:`_max_norm`). No projected point
+    reaches it: with this floor the float64 ``dist`` gradient at capped points is bit-identical to
+    the unfloored one. Only a point outside the ball, one that was never projected, still meets the
+    floor, which keeps the divisor positive for it. With the absolute margin the distance shrank
+    with ``√c`` and the float32 one exceeded the measured band only for c ≳ 0.013.
     """
     return 0.5 * _boundary_floor(x, c)
 
@@ -127,9 +140,9 @@ def _conformal_factor(x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array
 
     ``λ`` grows like ``e^a`` at scaled radius ``a``, and every quantity that inherits it — the Möbius
     operations, the Poincaré MLR score, ``_conformal_factor_batch`` — shares this ball chart's
-    representation ceiling (``a ≈ 12.6`` float32 / ``27.7`` float64 at c = 1, 13.8 / 28.9 at
-    c = 0.1); the library adds no guard beyond that floor, by design (loud divergence over silent
-    saturation, see CLAUDE.md).
+    representation ceiling (``a ≈ 12.65`` float32 / ``27.73`` float64 at every c, :func:`_max_norm`);
+    the library adds no guard beyond that floor, by design (loud divergence over silent saturation,
+    see CLAUDE.md).
     """
     x2 = jnp.dot(x, x, precision=MATMUL_PRECISION)
     denom = floor_at(1.0 - c * x2, jnp.where(jnp.asarray(c) > 0, _boundary_divisor_floor(x, c), MIN_NORM))

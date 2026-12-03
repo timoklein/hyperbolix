@@ -1,12 +1,16 @@
 """Regression tests for the shared gyrovector core (``hyperbolix/manifolds/_gyrovector_core.py``).
 
-From the 2026-12-03 audit:
+Two defects, both from the 2026-12-03 audit:
 
 - **B4**, the Möbius denominator ``1 + 2sc⟨x,y⟩ + c²‖x‖²‖y‖²``. Its old factored form divided both
   operands by their norms floored at ``MIN_NORM = 1e-15``. For an operand whose norm lies strictly
   between 0 and 1e-15 the floor left a spurious term in the gradient (``∂D/∂x`` came back -0.1 for an
   exact -1.0 at ``‖x‖ = 9e-16``), and at an exact zero operand the Hessian was 1e15 for an exact 0.5.
   For ``c > 0`` the denominator is now ``B_x·B_y + c‖x + s·y‖²`` (``B = 1 - c‖·‖²``), a polynomial.
+- **B6a**, the ball margin. ``proj`` capped the norm at ``1/√c - eps**0.75``, an absolute margin: in
+  float32 it rounded back to ``1/√c`` for ``c ≤ 2e-5`` and fell below the ``atanh`` clip
+  ``1 - 10·eps`` for ``c ≤ 0.035``. The cap is now ``(1 - eps**0.75)/√c``, one scaled-radius ceiling
+  for every ``c``, bit-identical at ``c = 1``.
 
 The oracles never call the library: the literal polynomial and its derivatives in NumPy float64, and
 central finite differences of the float64 manifold at the input under test.
@@ -25,14 +29,24 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from hyperbolix.manifolds import Poincare
+from hyperbolix.manifolds import Klein, Poincare
 from hyperbolix.manifolds import _gyrovector_core as core
+from hyperbolix.utils.math_utils import MIN_NORM
 
 _SIGNS = (1, -1)
 
 
 def _np_dtype(dtype) -> type:
     return np.float32 if jnp.dtype(dtype) == jnp.float32 else np.float64
+
+
+def _margin(dtype) -> float:
+    """``eps**0.75`` of the dtype, the relative ball margin, rounded as the library rounds it.
+
+    The power is taken on NumPy's ``finfo(dtype).eps`` scalar, so in float32 it is rounded to float32
+    before the conversion to a Python float (6.4155306e-06, not 6.4155305e-06).
+    """
+    return float(jnp.finfo(dtype).eps ** 0.75)
 
 
 # ---------------------------------------------------------------------------
@@ -226,3 +240,91 @@ def test_mobius_denominator_float32_accuracy_near_its_minimum(sign: int, a: floa
             b_min = 1.0 - c * max(x_D @ x_D, y_D @ y_D)
             worst = max(worst, abs(d32 - ref) / ref / (eps / b_min))
     assert worst <= 8.0, f"a={a}, sign={sign}: worst error {worst:.2f} eps/B"
+
+
+# ---------------------------------------------------------------------------
+# B6a: the curvature-relative ball margin
+# ---------------------------------------------------------------------------
+
+
+def _far_points(dtype, c: float, n: int = 16, dim: int = 4) -> jnp.ndarray:
+    """``n`` points 1.5x to 1e3x outside the ball of curvature ``c``, random directions."""
+    rng = np.random.default_rng(77)
+    dirs_ND = rng.normal(size=(n, dim))
+    dirs_ND /= np.linalg.norm(dirs_ND, axis=1, keepdims=True)
+    scales_N1 = np.geomspace(1.5, 1e3, n)[:, None] / math.sqrt(c)
+    return jnp.asarray((dirs_ND * scales_N1).astype(_np_dtype(dtype)))
+
+
+@pytest.mark.parametrize("c", [1e-6, 1e-5, 1e-3, 0.01, 0.03])
+def test_poincare_capped_point_at_small_curvature_matches_float64(c: float) -> None:
+    """A float32 point capped at small ``c`` keeps its margin, and reads the same in float64 (B6a).
+
+    The stored float32 point, its curvature rounded to float32, is evaluated again in float64: the gap
+    ``1 - c‖x‖²`` must keep at least half the margin ``2m - m²`` (``m = eps**0.75``), and ``dist_0`` and
+    its gradient must agree with float64. With the absolute margin the cap rounded onto the boundary
+    for ``c ≤ 2e-5`` (gap ≤ 0, float64 ``dist_0`` infinite or NaN), and for ``c ≤ 0.035`` the float32
+    ``dist_0`` stopped at the ``atanh`` clip (``2·atanh(1 - 10·eps) = 14.33``) while the stored point
+    lies farther out (16.5 at ``c = 1e-3``), with gradient relative error 1.0.
+
+    The tolerances are the chart's own floor, the same at ``c = 1``: the float32 gap ``≈ 2m`` is
+    stored to a few ``eps``, i.e. to about 1 %, which moves ``a = √c·dist_0`` by about 0.01 and the
+    gradient by about 1 % (measured, 64 points per ``c`` from 1e-6 to 100: at most 0.019 and 1.9e-2;
+    ``logs/2026-12-03_gemini-audit/1d-gyro-core/probe_b6a_capped_new.out``).
+    """
+    p32, p64 = Poincare(dtype=jnp.float32), Poincare(dtype=jnp.float64)
+    c32 = float(np.float32(c))
+    x32_ND = jax.vmap(p32.proj, in_axes=(0, None))(_far_points(jnp.float32, c), c)
+    x64_ND = jnp.asarray(np.asarray(x32_ND, np.float64))
+    m = _margin(jnp.float32)
+
+    gap_N = 1.0 - c32 * np.sum(np.asarray(x64_ND) ** 2, axis=1)
+    assert gap_N.min() >= 0.5 * (2 * m - m * m), f"c={c}: smallest gap {gap_N.min():.3e}"
+
+    d32_N = np.asarray(jax.vmap(p32.dist_0, in_axes=(0, None))(x32_ND, c), np.float64)
+    d64_N = np.asarray(jax.vmap(p64.dist_0, in_axes=(0, None))(x64_ND, c32))
+    np.testing.assert_allclose(math.sqrt(c) * d32_N, math.sqrt(c) * d64_N, rtol=0, atol=4e-2)
+
+    g32_ND = np.asarray(jax.vmap(jax.grad(p32.dist_0), in_axes=(0, None))(x32_ND, c), np.float64)
+    g64_ND = np.asarray(jax.vmap(jax.grad(p64.dist_0), in_axes=(0, None))(x64_ND, c32))
+    rel_N = np.linalg.norm(g32_ND - g64_ND, axis=1) / np.linalg.norm(g64_ND, axis=1)
+    assert rel_N.max() <= 4e-2, f"c={c}: gradient relative error {rel_N.max():.3e}"
+
+
+@pytest.mark.parametrize("c", [1e-3, 0.1, 1.0, 10.0, 100.0])
+def test_poincare_and_klein_ceiling_is_one_scaled_radius_for_every_curvature(dtype, c: float) -> None:
+    """``√c·dist_0`` of a capped point is ``2·atanh(1 - m)`` (Poincaré) and ``atanh(1 - m)`` (Klein) at every ``c``.
+
+    12.65 / 27.73 (float32 / float64) on the Poincaré ball, 6.32 / 13.86 in Klein. With the absolute
+    margin it moved with ``c`` as ``-ln√c``: 13.80 at ``c = 0.1``, 10.35 at ``c = 100``, and 14.33 (the
+    float32 ``atanh`` clip) at ``c = 1e-3``. Tolerance: the stored point's rounding moves the gap
+    ``≈ 2m`` by a few ``eps``, which is 1e-2 in float32 and 1e-4 in float64 on ``a``.
+    """
+    m = _margin(dtype)
+    tol = 5e-2 if dtype == jnp.float32 else 1e-3
+    far_ND = _far_points(dtype, c)
+    for manifold, expected in ((Poincare(dtype=dtype), 2 * math.atanh(1 - m)), (Klein(dtype=dtype), math.atanh(1 - m))):
+        capped_ND = jax.vmap(manifold.proj, in_axes=(0, None))(far_ND, c)
+        a_N = math.sqrt(c) * np.asarray(jax.vmap(manifold.dist_0, in_axes=(0, None))(capped_ND, c), np.float64)
+        np.testing.assert_allclose(a_N, expected, rtol=0, atol=tol, err_msg=f"{type(manifold).__name__}, c={c}")
+
+
+@pytest.mark.parametrize("c_kind", ["array", "python"])
+def test_margin_helpers_bit_identical_at_unit_curvature(dtype, c_kind: str) -> None:
+    """At ``c = 1`` the relative cap and its gap equal the old absolute expressions bit for bit.
+
+    The old spellings, ``1/√c - m`` and ``2√c·m - c·m²``, are restated literally; the comparison is
+    bitwise, for ``c`` given as a manifold-dtype array (what every public method passes) and as a
+    Python float (what the private functions accept).
+    """
+    x_D = jnp.zeros(3, dtype=dtype)
+    m = _margin(dtype)
+    c = jnp.asarray(1.0, dtype=dtype) if c_kind == "array" else 1.0
+    sqrt_abs_c = jnp.sqrt(jnp.maximum(jnp.abs(jnp.asarray(c)), MIN_NORM))
+    old_max_norm = jnp.where(jnp.asarray(c) > 0, (1.0 / sqrt_abs_c) - m, jnp.asarray(1e15, dtype=dtype))
+    old_floor = 2.0 * sqrt_abs_c * m - jnp.abs(jnp.asarray(c)) * m**2
+    new_max_norm = core._max_norm(x_D, c)
+    new_floor = core._boundary_floor(x_D, c)
+    assert new_max_norm.dtype == old_max_norm.dtype and new_floor.dtype == old_floor.dtype
+    assert np.asarray(new_max_norm).tobytes() == np.asarray(old_max_norm).tobytes()
+    assert np.asarray(new_floor).tobytes() == np.asarray(old_floor).tobytes()

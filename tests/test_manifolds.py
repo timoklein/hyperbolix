@@ -1324,8 +1324,11 @@ def _expmap_0_directions(dtype: jnp.dtype, seed: int, n: int = 64) -> jnp.ndarra
 
 
 def _expmap_0_max_norm(dtype: jnp.dtype, c: float) -> float:
-    """``_proj``'s boundary, recomputed from the documented formula rather than from the helper."""
-    return 1.0 / np.sqrt(c) - float(jnp.finfo(dtype).eps ** 0.75)
+    """``_proj``'s boundary ``(1 - eps**0.75)/√c``, recomputed from the documented formula rather than from the helper.
+
+    The margin is relative since 1.6.0; it was the absolute ``1/√c - eps**0.75`` before (the same at c = 1).
+    """
+    return (1.0 - float(jnp.finfo(dtype).eps ** 0.75)) / np.sqrt(c)
 
 
 @pytest.mark.parametrize("c", [0.3, 1.0, 2.5])
@@ -1371,7 +1374,7 @@ def test_poincare_expmap_0_matches_the_projected_tanh_formula(dtype: jnp.dtype, 
 def test_poincare_expmap_0_stays_inside_the_projection_boundary(dtype: jnp.dtype, c: float) -> None:
     """Every output row satisfies ``‖exp_0(v)‖ ≤ max_norm``, the postcondition ``_proj`` provided.
 
-    ``max_norm = 1/√c - eps**0.75`` is recomputed here from the documented formula, not read back
+    ``max_norm = (1 - eps**0.75)/√c`` is recomputed here from the documented formula, not read back
     from ``_gyrovector_core``. The ``4·eps`` slack covers the rounding of the scalar coefficient;
     measured worst overshoot is 1.4 ulps (float32) / 2.3 ulps (float64) of ``max_norm``.
     """
@@ -1449,15 +1452,17 @@ _MOBIUS_ILL_CONDITIONED = (0.9, 0.99, 1.0, 1.01, 1.1)
 def _mobius_boundary_floor(dtype: jnp.dtype, c: float) -> float:
     """``_boundary_floor``'s value, recomputed from the documented formula (as ``_mobius_eps_grid`` does).
 
-    ``1 - c‖x‖²`` at the ``_proj`` ceiling ``1/√c - eps**0.75``. Its **square** is the analytic
-    minimum of the Möbius denominator; the floor that denominator carries is a quarter of it,
-    :func:`_mobius_denominator_floor`.
+    ``1 - c‖x‖²`` at the ``_proj`` ceiling ``(1 - eps**0.75)/√c``: ``2·eps**0.75 - eps**1.5`` at every
+    ``c`` (the margin is relative since 1.6.0; with the absolute ``1/√c - eps**0.75`` it was
+    ``2√c·eps**0.75 - c·eps**1.5``). Its **square** is the analytic minimum of the Möbius
+    denominator; the floor that denominator carries is a quarter of it, :func:`_mobius_denominator_floor`.
     """
+    del c  # the relative margin leaves the same gap at every curvature
     e_mach = float(jnp.finfo(dtype).eps)
     # `float(...)`, not the bare numpy scalar: a np.float64 is *not* weakly typed, so under
     # `jax_enable_x64` it would promote a float32 expression it is compared against to float64 —
     # and with it `_proj`'s ceiling, which is read from the dtype.
-    return float(2.0 * np.sqrt(c) * e_mach**0.75 - c * e_mach**1.5)
+    return float(2.0 * e_mach**0.75 - e_mach**1.5)
 
 
 def _mobius_denominator_floor(dtype: jnp.dtype, c: float) -> float:
@@ -1505,8 +1510,8 @@ def _addition_reference(x_D: jnp.ndarray, y_D: jnp.ndarray, c: float) -> jnp.nda
 
 
 def _mobius_max_norm(dtype: jnp.dtype, c: float) -> float:
-    """``_proj``'s ceiling, recomputed from the documented formula rather than from the helper."""
-    return 1.0 / np.sqrt(c) - float(jnp.finfo(dtype).eps) ** 0.75
+    """``_proj``'s ceiling ``(1 - eps**0.75)/√c``, recomputed from the documented formula rather than from the helper."""
+    return (1.0 - float(jnp.finfo(dtype).eps) ** 0.75) / np.sqrt(c)
 
 
 def _mobius_unit(rng: np.random.Generator, n: int) -> np.ndarray:
@@ -1527,7 +1532,7 @@ def _mobius_boundary_pairs(dtype: jnp.dtype, c: float, seed: int, n: int = 512):
     """Both points on the ceiling and nearly parallel — every row of this grid gets clamped.
 
     For ``x = y = m·u`` the exact result has norm ``2m/(1 + c·m²)``, which for ``m`` at the
-    ceiling ``1/√c - eps**0.75`` evaluates to ``1/√c`` — above ``max_norm``. Tilting ``y`` away
+    ceiling ``(1 - eps**0.75)/√c`` evaluates to ``1/√c`` — above ``max_norm``. Tilting ``y`` away
     from ``x`` by up to 0.05 rad keeps the rows on the clamped side while varying the direction.
     """
     rng = np.random.default_rng(seed)
@@ -1567,9 +1572,9 @@ def _mobius_antipodal_pairs(dtype: jnp.dtype, c: float, eps_val: float, ratio: f
 
 
 def _mobius_eps_grid(dtype: jnp.dtype, c: float) -> tuple[float, ...]:
-    """``ε`` values down to the smallest the ceiling admits: ``1 - c·max_norm²``."""
+    """``ε`` values down to the smallest the ceiling admits: ``1 - c·max_norm² = 2·eps**0.75 - eps**1.5``."""
     e_mach = float(jnp.finfo(dtype).eps)
-    margin = 2.0 * np.sqrt(c) * e_mach**0.75 - c * e_mach**1.5
+    margin = 2.0 * e_mach**0.75 - e_mach**1.5
     return (1e-2, 1e-3, 1e-4, float(margin))
 
 
