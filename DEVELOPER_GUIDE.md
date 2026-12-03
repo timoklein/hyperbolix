@@ -22,9 +22,9 @@ as `feat/<short-name>` (e.g. `feat/klein-manifold`) or `fix/<short-name>` (e.g.
 
 Pre-commit hooks (`.pre-commit-config.yaml`) run on staged files:
 
-- isort, Ruff lint (`--fix`) and Ruff format
+- Ruff lint (`--fix`, import sorting included: rule `I` in `pyproject.toml`) and Ruff format
 - Pyright on `hyperbolix/`
-- trailing whitespace, end-of-file, YAML/TOML syntax, merge-conflict markers, large files (>500 KB), debug statements
+- trailing whitespace, end-of-file, YAML/TOML syntax, merge-conflict markers, large files (>500 KB), file names that differ only in case, debug statements
 
 If a hook fixes files, re-stage and commit again. Don't use `--no-verify`; fix
 the underlying problem.
