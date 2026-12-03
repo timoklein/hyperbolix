@@ -31,6 +31,7 @@ from hyperbolix.decomposition import (
     kl_divergence_loss,
     magnitude_loss,
 )
+from hyperbolix.decomposition import cosne as cosne_module
 from hyperbolix.decomposition.cosne import _fit_jit, fit_cosne, low_dim_probabilities
 from hyperbolix.distributions import wrapped_normal_poincare as wn
 from hyperbolix.manifolds import Euclidean, HalfSpace, Hyperboloid, Klein, Poincare, ProperVelocity
@@ -336,12 +337,28 @@ def test_end_to_end_synthetic_clusters():
 
 
 # --- 12. JIT cache reuse ---------------------------------------------------------------
-def test_jit_cache_reuse():
-    """A second ``_fit_jit`` call with identical statics/shapes/dtypes does not recompile."""
+def test_jit_cache_reuse(monkeypatch):
+    """A second ``_fit_jit`` call with identical statics/shapes/dtypes does not retrace.
+
+    Counts traces with a Python side effect: ``fit_cosne`` looks up the module-global
+    ``joint_probabilities`` when it is traced, so a counting wrapper put there runs once per
+    trace and never on a cached call. ``_fit_jit._cache_size()`` is not used: jax shares one
+    process-global LRU cache among all jitted callables, so its reading depends on what other
+    tests compiled in the same process (see ``_counted`` in ``test_class_based_manifolds.py``).
+    """
     # Asserted, not skipped: removing the jax.jit wrapper from _fit_jit — the exact
     # regression this test names — makes the attribute vanish, and a skip would report
     # that as a green run.
-    assert hasattr(_fit_jit, "_cache_size"), "_fit_jit is no longer a jax.jit-wrapped callable"
+    assert hasattr(_fit_jit, "clear_cache"), "_fit_jit is no longer a jax.jit-wrapped callable"
+    traces: list[int] = []
+    original = cosne_module.joint_probabilities
+
+    def counted(*args, **kwargs):
+        traces.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(cosne_module, "joint_probabilities", counted)
+    _fit_jit.clear_cache()  # the first call below must trace, whatever ran earlier
     dtype = jnp.float64
     c = 1.0
     x = _ball_points(17, 32, 5, c, 0.4, dtype)
@@ -359,9 +376,10 @@ def test_jit_cache_reuse():
         exact_cauchy=False,
     )
     _fit_jit(dist_NN, x_sqnorms, c, jax.random.PRNGKey(0), **statics)
-    size_after_first = _fit_jit._cache_size()
+    traces_after_first = len(traces)
+    assert traces_after_first >= 1, "the counter never ran: fit_cosne no longer calls joint_probabilities"
     _fit_jit(dist_NN, x_sqnorms, c, jax.random.PRNGKey(1), **statics)
-    assert _fit_jit._cache_size() == size_after_first
+    assert len(traces) == traces_after_first
 
 
 # --- 13. argument validation -----------------------------------------------------------
