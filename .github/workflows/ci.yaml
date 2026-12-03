@@ -102,6 +102,7 @@ jobs:
           - "test_class_based_manifolds.py test_manifold_curvature.py"
           - "test_product_manifold.py test_pv_manifold.py"
           - "test_isometry_mappings.py test_docs_security.py"
+          - "test_gyrovector_core.py test_hyperboloid_concat.py test_hyperboloid_nan_propagation.py"
           # Top-level: optimizers, distributions, dimensionality reduction, utils
           - "test_optimizers.py"
           - "test_wrapped_normal.py test_uniform_poincare.py"
@@ -110,13 +111,17 @@ jobs:
           - "test_imports.py test_package_surface.py"
           # Derivative oracles at the origin, at coincidence and at c = 0 (both levels)
           - "test_origin_map_derivatives.py test_signed_origin_derivatives.py nn_layers/test_midpoint_origin_derivatives.py nn_layers/test_origin_derivative_consumers.py"
+          - "test_origin_second_derivatives.py test_second_derivative_windows.py"
+          # bfloat16, a supported dtype since 1.6.0: math_utils and manifolds; stateful and normalizing layers
+          - "test_bfloat16.py"
+          - "nn_layers/test_bfloat16_layers.py"
           # NN layer tests (subdirectory): hyperboloid family
           - "nn_layers/test_hyperboloid_conv.py nn_layers/test_hyperboloid_conv_fhnn.py nn_layers/test_hyperboloid_conv_ilnn.py"
           - "nn_layers/test_hyperboloid_linear_fhnn.py nn_layers/test_hyperboloid_linear_plfc.py"
           - "nn_layers/test_hyperboloid_activations.py nn_layers/test_hyperboloid_positional.py nn_layers/test_hyperboloid_pool.py"
           - "nn_layers/test_hyperboloid_attention.py nn_layers/test_hyperboloid_residual.py"
           - "nn_layers/test_hyperboloid_fgg.py"
-          - "nn_layers/test_hyperboloid_core_stability.py"
+          - "nn_layers/test_hyperboloid_core_stability.py nn_layers/test_hyperboloid_mixed_dtypes.py"
           - "nn_layers/test_hypformer.py"
           # HELM layers: latent attention, mixture of curvature experts, token embedding
           - "nn_layers/test_hyperboloid_mla.py nn_layers/test_hyperboloid_moe.py nn_layers/test_hyperboloid_embedding.py"
@@ -127,6 +132,7 @@ jobs:
           # NN layer tests: misc/general
           - "nn_layers/test_regression_layers.py nn_layers/test_nn_layers.py nn_layers/test_busemann_layers.py nn_layers/test_gyro_normalization.py nn_layers/test_hybrid_regularization.py nn_layers/test_dtype_respected_x64.py nn_layers/test_helpers_validation.py"
           - "nn_layers/test_layer_contract.py"
+          - "nn_layers/test_init_identities.py"
 
     steps:
       - uses: actions/checkout@v7
