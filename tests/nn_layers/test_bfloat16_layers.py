@@ -304,3 +304,59 @@ def test_bfloat16_moving_averages_reach_float32_run(name, param_dtype):
         g = np.asarray(got[path].astype(F32), np.float64)
         err = np.max(np.abs(g - r) / (EPS_BF16 * np.maximum(1.0, np.abs(r))))
         assert err <= EMA_TOL, f"{name}: {path} is {err:.2f} bfloat16 eps from the float32 run (moved {travel:.3f})"
+
+
+# Calls of `proj` on the VQ subclasses below: (the subclass's own setting, the dtype it ran in).
+_PROJ_CALLS: list[tuple[float, jnp.dtype]] = []
+
+
+class _KeywordPoincare(Poincare):
+    """A user subclass with an extra keyword attribute."""
+
+    def __init__(self, dtype=F32, *, c=1.0, setting=0.01):
+        super().__init__(dtype, c=c)
+        self.setting = setting
+
+    def proj(self, x, c):
+        _PROJ_CALLS.append((self.setting, jnp.dtype(self.dtype)))
+        return super().proj(x, c)
+
+
+class _PositionalPoincare(Poincare):
+    """A user subclass whose first positional argument is not the dtype."""
+
+    def __init__(self, setting, dtype=F32, *, c=1.0):
+        super().__init__(dtype, c=c)
+        self.setting = setting
+
+    def proj(self, x, c):
+        _PROJ_CALLS.append((self.setting, jnp.dtype(self.dtype)))
+        return super().proj(x, c)
+
+
+@pytest.mark.parametrize(
+    "make_manifold",
+    [lambda: _KeywordPoincare(BF16, c=C, setting=0.5), lambda: _PositionalPoincare(0.5, BF16, c=C)],
+    ids=["extra_keyword", "non_dtype_positional"],
+)
+def test_bfloat16_vq_ema_keeps_the_manifold_subclass_state(make_manifold):
+    """The float32 manifold the bfloat16 EMA runs on carries every attribute of a user subclass.
+
+    Before the fix the copy was rebuilt as ``type(manifold)(float32, c=c)``: the extra keyword
+    attribute fell back to its default, and the positional subclass received the dtype as its
+    setting, both without an error. The layer's own manifold stays bfloat16, and three jitted
+    updates trace once.
+    """
+    manifold = make_manifold()
+    vq = HypVQEmbeddingPoincare(manifold, 6, 5, rngs=nnx.Rngs(0), init_scale=0.3)
+    out = vq(V_VQ_NC, C)
+    ema_update = nnx.jit(lambda m, z_NC, indices_N: m.ema_update(z_NC, indices_N, C))
+    _PROJ_CALLS.clear()
+    ema_update(vq, out.z, out.indices)
+    n_traced = len(_PROJ_CALLS)
+    for _ in range(2):
+        ema_update(vq, out.z, out.indices)
+    assert n_traced > 0, "ema_update never called the manifold's proj"
+    assert len(_PROJ_CALLS) == n_traced, "ema_update retraced"
+    assert set(_PROJ_CALLS) == {(0.5, jnp.dtype(F32))}, f"the EMA ran with {set(_PROJ_CALLS)}"
+    assert vq.manifold is manifold and jnp.dtype(manifold.dtype) == BF16 and manifold.setting == 0.5
