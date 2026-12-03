@@ -752,3 +752,54 @@ def test_score_dtype_equal_to_the_working_dtype_changes_nothing():
     default = _make_layer(seed=4)(x, c)
     same = _make_layer(seed=4, score_dtype=jnp.float32)(x, c)
     assert jnp.array_equal(default, same)
+
+
+def _latent_norm_dtypes(layer, x, c):
+    """Dtypes the latent RMSNorm computes in during one forward (recorded at its promote_dtype hook)."""
+    hook = layer.kv_norm.rms.promote_dtype
+    seen = []
+
+    def spy(args, /, **kwargs):
+        out = hook(args, **kwargs)
+        seen.append(jnp.dtype(out[0].dtype))
+        return out
+
+    layer.kv_norm.rms.promote_dtype = spy
+    layer(x, c)
+    return seen
+
+
+@pytest.mark.parametrize(
+    ("param_dtype", "input_dtype"),
+    [
+        (jnp.bfloat16, jnp.bfloat16),
+        (jnp.float32, jnp.bfloat16),
+        (jnp.float64, jnp.bfloat16),
+        (jnp.float64, jnp.float32),
+        (jnp.float32, jnp.float32),
+        (jnp.float32, jnp.float64),
+    ],
+)
+def test_latent_rmsnorm_runs_in_the_dtype_of_earlier_releases(param_dtype, input_dtype):
+    """The latent is normalized in the promotion of the input and scale dtypes, as Flax's RMSNorm did up to 1.5.2.
+
+    Promoting to at least float32 instead changed every output and gradient of a pure bfloat16
+    layer, and the kv_norm scale gradient of float64 parameters on a bfloat16 input.
+    """
+    c = 0.8
+    layer = _make_layer(param_dtype)
+    x = _make_points(jax.random.key(5), c).astype(input_dtype)
+    assert _latent_norm_dtypes(layer, x, c) == [jnp.dtype(jnp.result_type(input_dtype, param_dtype))]
+
+
+@pytest.mark.parametrize(
+    ("score_dtype", "input_dtype"),
+    [(jnp.bfloat16, jnp.float32), (jnp.float32, jnp.float64), (jnp.float16, jnp.bfloat16), (jnp.bfloat16, jnp.float64)],
+)
+def test_score_dtype_narrower_than_the_input_raises(score_dtype, input_dtype):
+    """A score_dtype that would cast the queries and keys down (the cancelling path it exists to avoid) is rejected."""
+    c = 1.0
+    x = _make_points(jax.random.key(6), c).astype(input_dtype)
+    layer = _make_layer(score_dtype=score_dtype)
+    with pytest.raises(ValueError, match="score_dtype"):
+        layer(x, c)

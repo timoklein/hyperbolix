@@ -230,7 +230,8 @@ class LorentzMLA(nnx.Module):
         ``2^-8 cosh(a_q) cosh(a_k) / (c tau)``; with ``score_dtype=jnp.float32`` it is off by the
         float32 rounding of the same terms, about ``2^16`` times less. ``jnp.float64`` (with
         ``jax_enable_x64``) is the float64 island of :class:`HyperbolicFullAttention` for a
-        float32 forward. A ``score_dtype`` equal to the working dtype changes nothing.
+        float32 forward. A ``score_dtype`` equal to the working dtype changes nothing; a narrower
+        one (``jnp.bfloat16`` for a float32 input) raises ``ValueError`` at call time.
 
         It combines with ``score_precision``: ``score_dtype`` sets the dtype the two score
         einsums run in, ``score_precision`` their precision in that dtype. With
@@ -447,6 +448,13 @@ class LorentzMLA(nnx.Module):
         V = self.v_head_dim - 1
         eps = self.eps
         work_dtype = x_BSA.dtype
+        if self.score_dtype is not None and jnp.promote_types(self.score_dtype, work_dtype) != jnp.dtype(self.score_dtype):
+            # A narrower score dtype would cast the queries and keys down and run the cancelling
+            # score in it, less accurate than the default.
+            raise ValueError(
+                f"score_dtype={jnp.dtype(self.score_dtype)} is narrower than the input dtype {work_dtype}; "
+                f"pass a dtype at least as wide (e.g. jnp.float32 for a bfloat16 input), or None."
+            )
 
         if positions is None:
             positions = jnp.arange(S, dtype=jnp.int32)  # (S,)
@@ -466,11 +474,15 @@ class LorentzMLA(nnx.Module):
         key_rope_BSP = hope_rotate_space(latent_rope_BSY[..., R:], positions, self.rope_base)  # (B, S, P), one per token
 
         # 3. Normalize the latent into a point, then decompress keys and values for all heads.
-        # The latent is normalized and given its time coordinate in at least float32, then cast back
-        # so a bfloat16 forward stays bfloat16 (HELM's F.rms_norm keeps the input dtype). That is
-        # what the float32 RMSNorm scale did by promotion before HRCRMSNorm cast it to the input's
-        # dtype, so the bfloat16 values are those of earlier releases.
-        norm_dtype = jnp.promote_types(work_dtype, jnp.float32)
+        # The latent is normalized and given its time coordinate in the promotion of the working
+        # dtype and the RMSNorm scale's dtype, then cast back so a bfloat16 forward stays bfloat16
+        # (HELM's F.rms_norm keeps the input dtype). That is the dtype Flax's RMSNorm promoted to
+        # before HRCRMSNorm cast its scale to the input's dtype, so every dtype combination gives
+        # the values of earlier releases: float32 for a bfloat16 forward with float32 parameters,
+        # bfloat16 for pure bfloat16, float64 for float64 parameters.
+        kv_norm_scale = self.kv_norm.rms.scale
+        assert kv_norm_scale is not None  # HRCRMSNorm keeps nnx.RMSNorm's default use_scale=True
+        norm_dtype = jnp.promote_types(work_dtype, kv_norm_scale[...].dtype)
         latent_point_BSZ = self.kv_norm(latent_BSR.astype(norm_dtype), c, c, space_only=True).astype(
             work_dtype
         )  # (B, S, Z) = (B, S, R+1)
