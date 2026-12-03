@@ -711,9 +711,13 @@ cannot store the point.
   respect to an operand of norm 1e-16 was 2e-2 off and at 9e-16 0.18, the Hessian at an exactly
   zero operand up to 1e13 and that of `expmap` at a zero tangent 6e12; all now agree with finite
   differences to 1e-10. In float32 its second derivative in a small operand $y$ has a relative
-  error of about $\varepsilon\,r_x/r_y$ (11 % at $\lVert y\rVert = 10^{-8}$ next to
-  $\lVert x\rVert = 0.3$, NaN below about 1e-13). That remains only where $\lvert t\rvert \ge 1/4$,
-  that is for a small operand paired with one at $1/(4\lvert c\rvert r_y)$ or farther. Until
+  error of about $\varepsilon\,r_x/r_y$ (the Hessian of $x \oplus y$ in $y$, $y$ along $x$,
+  relative to its largest entry, $c = -1$, $\lVert x\rVert = 0.3$: 3 % at $\lVert y\rVert = 10^{-6}$,
+  2.7 times its size at $10^{-8}$, 240 times at $10^{-10}$, NaN below about 1e-13). A small operand
+  now reaches the factored form only next to one at $1/(4\lvert c\rvert r_y)$ or farther, that is
+  near the spherical pole, where float32 second derivatives are poor under either form (the same
+  Hessian 23 % off at $\lVert x\rVert = 10^3$, $\lvert t\rvert = 0.24$, under the polynomial; NaN at
+  $\lVert x\rVert = 10^6$). Until
   1.5.2 the same held for $c > 0$, the Poincaré ball included (`addition` Jacobian 0.42 off at
   norm 9e-16, a Hessian 3e14 off at a zero operand, and an `expmap` Jacobian 7.9 off at a tangent of norm
   1e-20 at a base point at scaled radius 8). In float32 the Hessian of `expmap` in a small tangent
