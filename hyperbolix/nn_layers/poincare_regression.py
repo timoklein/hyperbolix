@@ -163,12 +163,15 @@ class HypRegressionPoincare(nnx.Module):
         # scaled radius 7.5 on opposite sides (√c·d(x, p) = 15) it saturated and its input gradient
         # came back with the wrong sign.
         #
-        # â = a/‖a‖ with `safe_norm` (no overflow or underflow at any scale) and a zero row mapped to
-        # zero: the old floor of ‖a‖ at `min_enorm` entered the outer factor too, so a normal below
-        # 1e-15 came back inflated (by λ_p after `ptransp_0`). `safe_norm` keeps the zero row's VJP 0.
+        # â = a/‖a‖ with `safe_norm` (no overflow or underflow at any scale): the old floor of ‖a‖ at
+        # `min_enorm` entered the outer factor too, so a normal below 1e-15 came back inflated (by λ_p
+        # after `ptransp_0`). An exactly-zero row (zero-initialised or pruned) keeps `a` itself in place
+        # of â, and its score is the linearization λ_p·arg(a)/√c below (value 0, as before): the score is
+        # 1-homogeneous in `a` and has no gradient at 0, and this gives that row v1.5.2's gradient
+        # λ_p·λ_w·w (w = (-p) ⊕ x) under a loss linear in the scores, so the row can still train.
         a_norm_P = safe_norm(a)  # (P,)
         a_zero_P1 = (a_norm_P == 0.0)[:, None]  # (P, 1)
-        a_hat_PD = jnp.where(a_zero_P1, jnp.zeros_like(a), a / jnp.where(a_zero_P1, 1.0, a_norm_P[:, None]))  # (P, D)
+        a_hat_PD = jnp.where(a_zero_P1, a, a / jnp.where(a_zero_P1, 1.0, a_norm_P[:, None]))  # (P, D)
 
         lambda_x_B1 = self.manifold.conformal_factor(x, c)  # (B, 1)
         lambda_p_P1 = self.manifold.conformal_factor(p, c)  # (P, 1)
@@ -186,8 +189,12 @@ class HypRegressionPoincare(nnx.Module):
         # `manifolds/hyperboloid._compute_mlr`; see there.
         signed_dist2hyp_BP = asinh(asinh_arg_BP) / sqrt_c  # (B, P)
 
-        # Final result: .T broadcasts (1, P) over (B, P)
-        res_BP = lambda_p_P1.T * a_norm_P[None, :] * signed_dist2hyp_BP  # (B, P)
+        # Final result: .T broadcasts (1, P) over (B, P). Zero rows take the linearization (see above).
+        res_BP = jnp.where(
+            a_zero_P1.T,
+            lambda_p_P1.T * asinh_arg_BP / sqrt_c,
+            lambda_p_P1.T * a_norm_P[None, :] * signed_dist2hyp_BP,
+        )  # (B, P)
         return res_BP
 
     def __call__(

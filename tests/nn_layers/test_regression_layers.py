@@ -238,6 +238,35 @@ def test_poincare_regression_gradient_finite_with_a_zero_normal_row(dtype, jit):
     assert jnp.any(jnp.abs(jnp.delete(g_PD, _ZERO_ROW, axis=0)) > 0.0)
 
 
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_poincare_regression_zero_normal_row_keeps_its_linearized_gradient(dtype):
+    """``HypRegressionPoincare``: under a loss linear in the scores, an exactly-zero row of ``a`` (a
+    zero-initialised or pruned head row) gets the v1.5.2 gradient ``Σ_b w_b·λ_p·λ_w·w`` with
+    ``w = (-p) ⊕ x_b``, so the row can train. The score is 1-homogeneous in ``a`` and has no gradient
+    at 0; this is the gradient of its linearization, which v1.5.2's floored ``‖a‖`` produced. The
+    oracle goes through Möbius addition (float64), not the two-GEMM form under test."""
+    c, batch, in_dim, out_dim = 1.0, 6, 4, 3
+    manifold, m64 = get_poincare(dtype), get_poincare(jnp.float64)
+    layer = HypRegressionPoincare(manifold, in_dim, out_dim, rngs=nnx.Rngs(0), param_dtype=dtype)
+    x_BD = jax.random.normal(jax.random.PRNGKey(0), (batch, in_dim), dtype=dtype) * 0.2  # ‖x‖ ≈ 0.4
+    a_PD = jnp.asarray(layer.kernel[...]).at[_ZERO_ROW].set(0.0)
+    p_PD = jnp.asarray(layer.bias[...]) + 0.2  # ‖p‖ ≈ 0.4
+    w_B = jax.random.normal(jax.random.PRNGKey(1), (batch,), dtype=dtype)
+
+    g_PD = jax.grad(lambda a: jnp.sum(layer._compute_mlr(x_BD, a, p_PD, c)[:, _ZERO_ROW] * w_B))(a_PD)
+
+    x64_BD, p64_D, w64_B = (np.asarray(t, np.float64) for t in (x_BD, p_PD[_ZERO_ROW], w_B))
+    sub_BD = np.asarray(jax.vmap(m64.addition, in_axes=(None, 0, None))(jnp.asarray(-p64_D), jnp.asarray(x64_BD), c))
+    lam_p = 2.0 / (1.0 - c * np.sum(p64_D**2))
+    lam_sub_B = 2.0 / (1.0 - c * np.sum(sub_BD**2, axis=-1))
+    expected_D = np.sum((w64_B * lam_p * lam_sub_B)[:, None] * sub_BD, axis=0)
+
+    assert np.abs(expected_D).max() > 1.0
+    tol = 1e-5 if dtype == jnp.float32 else 1e-12
+    err = np.max(np.abs(np.asarray(g_PD[_ZERO_ROW], np.float64) - expected_D)) / np.max(np.abs(expected_D))
+    assert err < tol, (err, g_PD[_ZERO_ROW], expected_D)
+
+
 # --------------------------------------------------------------------------- #
 # A far point still gets a gradient
 #
@@ -520,6 +549,79 @@ def test_hyp_regression_poincare_pp_tangent_origin_jacobian_past_the_seam(c):
     )[0]
     expected_O = -4.0 * jnp.linalg.norm(z_PI, axis=-1) * r_P1[:, 0]
     assert jnp.allclose(s32_O, expected_O, rtol=1e-6, atol=0.0), (s32_O, expected_O)
+
+
+def test_hyp_regression_poincare_pp_tangent_float16_gradient_is_finite():
+    """float16 (undocumented, but accepted): the log-space seam's constant e^20/2 is inf in float16,
+    and the unselected `where` branch then turned every gradient NaN (0·inf) while the score stayed
+    finite. The seam now drops to log(finfo.max)/4 for float16; score and gradient match float64 on
+    the same float16 inputs to float16 rounding."""
+    key_v, key_z, key_w = jax.random.split(jax.random.PRNGKey(11), 3)
+    v_BI = (0.05 * jax.random.normal(key_v, (4, 8))).astype(jnp.float16)
+    z_PI = (0.05 * jax.random.normal(key_z, (3, 8))).astype(jnp.float16)
+    r_P1 = jnp.asarray([[0.1], [-0.2], [0.0]], dtype=jnp.float16)
+    w_BP = jax.random.normal(key_w, (4, 3))
+
+    def loss(manifold, v, z, r):
+        return jnp.sum(manifold._compute_mlr_pp_tangent(v, z, r, 1.0).astype(jnp.float32) * w_BP)
+
+    m16, m64 = get_poincare(jnp.float16), get_poincare(jnp.float64)
+    val16, grads16 = jax.value_and_grad(lambda *a: loss(m16, *a), argnums=(0, 1, 2))(v_BI, z_PI, r_P1)
+    to64 = [a.astype(jnp.float64) for a in (v_BI, z_PI, r_P1)]
+    val64, grads64 = jax.value_and_grad(lambda *a: loss(m64, *a), argnums=(0, 1, 2))(*to64)
+    assert np.isfinite(float(val16)) and abs(float(val16) - float(val64)) < 1e-2 * max(1.0, abs(float(val64)))
+    for g16, g64 in zip(grads16, grads64, strict=True):
+        assert jnp.all(jnp.isfinite(g16)), g16
+        assert _max_rel_err(g16, g64) < 2e-2, _max_rel_err(g16, g64)
+
+
+@pytest.mark.parametrize("c", [0.3, 1.0])
+def test_hyp_regression_poincare_pp_tangent_origin_second_derivatives_match_central_differences(c):
+    """float64, v = 0 (zero padding, zero-init branches), r != 0: the Hessian of each score in v and
+    the mixed ∂²/∂c∂v match second-order central differences of the score values. The floored
+    ‖v‖ gave cosh(2√c‖v‖) zero curvature there, so the Hessian missed -4c·sinh(d)·(2‖z‖/√c)/cosh(d)·I
+    (relative error up to 2.7 against the true Hessian)."""
+    dtype, in_dim = jnp.float64, 4
+    manifold = get_poincare(dtype)
+    z_PI = jax.random.normal(jax.random.PRNGKey(12), (3, in_dim), dtype=dtype)
+    r_P1 = jnp.array([0.3, -0.7, 0.0], dtype=dtype)[:, None] / np.sqrt(c)
+
+    def scores_O(v_I, cc):
+        return manifold._compute_mlr_pp_tangent(v_I[None, :], z_PI, r_P1, cc)[0]
+
+    zero_I = jnp.zeros((in_dim,), dtype=dtype)
+    cc = jnp.asarray(c, dtype)
+    hess_OII = np.asarray(jax.hessian(scores_O)(zero_I, cc))
+    mixed_OI = np.asarray(jax.jacfwd(jax.jacrev(scores_O), argnums=1)(zero_I, cc))
+
+    h = 1e-4
+    eye_II = np.eye(in_dim) * h
+    fd_OII = np.zeros_like(hess_OII)
+    fd_mixed_OI = np.zeros_like(mixed_OI)
+    for j in range(in_dim):
+        for k in range(in_dim):
+            pp, pm, mp, mm = (
+                np.asarray(scores_O(jnp.asarray(sj * eye_II[j] + sk * eye_II[k]), cc))
+                for sj, sk in ((1, 1), (1, -1), (-1, 1), (-1, -1))
+            )
+            fd_OII[:, j, k] = (pp - pm - mp + mm) / (4 * h * h)
+        ej = jnp.asarray(eye_II[j])
+        f = [np.asarray(scores_O(sv * ej, cc + sc * h)) for sv, sc in ((1, 1), (-1, 1), (1, -1), (-1, -1))]
+        fd_mixed_OI[:, j] = (f[0] - f[1] - f[2] + f[3]) / (4 * h * h)
+    scale = max(1.0, float(np.max(np.abs(fd_OII))))
+    assert np.allclose(hess_OII, fd_OII, rtol=0.0, atol=1e-5 * scale), np.max(np.abs(hess_OII - fd_OII)) / scale
+    assert np.allclose(mixed_OI, fd_mixed_OI, rtol=0.0, atol=1e-5), np.max(np.abs(mixed_OI - fd_mixed_OI))
+
+    # float32 forward-over-forward: dividing by the 1e-15 norm floor formed 1/floor³ = inf (NaN Hessian).
+    m32 = get_poincare(jnp.float32)
+    z32_PI, r32_P1 = z_PI.astype(jnp.float32), r_P1.astype(jnp.float32)
+
+    def scores32_O(v_I):
+        return m32._compute_mlr_pp_tangent(v_I[None, :], z32_PI, r32_P1, c)[0]
+
+    hess32_OII = np.asarray(jax.jacfwd(jax.jacfwd(scores32_O))(jnp.zeros((in_dim,), jnp.float32)))
+    assert np.isfinite(hess32_OII).all(), hess32_OII
+    assert np.allclose(hess32_OII, fd_OII, rtol=0.0, atol=1e-4 * scale), np.max(np.abs(hess32_OII - fd_OII)) / scale
 
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])

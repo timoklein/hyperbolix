@@ -768,19 +768,33 @@ def _compute_mlr_pp(
 # Scaled-radius seam of `_compute_mlr_pp_tangent`. At or below it, a factor's sinh/cosh are taken as
 # they are; above it, they are carried as e^{-(x - seam)}·sinh(x) and e^{-(x - seam)}·cosh(x), and
 # the removed e^{(x - seam)} goes into the log-space asinh. Two factors at the seam bound the scaled
-# argument by e^{40}/2 ≈ 1.2e17, whose square stays finite in float32.
+# argument by e^{40}/2 ≈ 1.2e17, whose square stays finite in float32. `_mlr_pp_log_seam` lowers it
+# for a dtype whose range cannot hold that (float16).
 _MLR_PP_LOG_SEAM = 20.0
+
+
+def _mlr_pp_log_seam(dtype: jnp.dtype) -> float:
+    """``_MLR_PP_LOG_SEAM``, lowered to ``log(finfo(dtype).max)/4`` where that is smaller.
+
+    The scaled argument is bounded by ``e^{2·seam}/2`` and is squared, and the constant
+    ``e^{seam}/2`` is formed for every element, so both must stay finite: an ``inf`` constant in the
+    unselected ``where`` branch turns every gradient NaN (``0·inf``) while the score stays finite.
+    float32, bfloat16 and float64 keep 20 (their bound is 22.2 and 177); float16's is 2.77.
+    """
+    return min(_MLR_PP_LOG_SEAM, 0.25 * math.log(float(jnp.finfo(dtype).max)))
 
 
 def _scaled_sinh_cosh(
     x: Float[Array, "..."], seam: float
-) -> tuple[Float[Array, "..."], Float[Array, "..."], Float[Array, "..."]]:
-    """``(sinh(x)·e^{-m}, cosh(x)·e^{-m}, m)`` with ``m = max(|x| - seam, 0)``.
+) -> tuple[Float[Array, "..."], Float[Array, "..."], Float[Array, "..."], Float[Array, "..."], Float[Array, "..."]]:
+    """``(sinh(x)·e^{-m}, cosh(x)·e^{-m}, m, e^{-2m}, e^{-2m} - 1)`` with ``m = max(|x| - seam, 0)``.
 
     For ``|x| <= seam`` (``m = 0``) the first two are ``math_utils.sinh``/``cosh`` themselves, bit
-    for bit. Above the seam they are ``±e^{seam}·(1 ∓ e^{-2|x|})/2``, finite for every finite ``x``
-    (the plain ``sinh``/``cosh`` clip at ``|x| ≈ 87.8`` in float32 and their gradient dies there).
-    Both branches are finite everywhere, so one ``where`` suffices.
+    for bit, and the last two are exactly 1 and 0. Above the seam they are
+    ``±e^{seam}·(1 ∓ e^{-2|x|})/2``, finite for every finite ``x`` (the plain ``sinh``/``cosh`` clip at
+    ``|x| ≈ 87.8`` in float32 and their gradient dies there). Both branches are finite everywhere, so
+    one ``where`` suffices. The ``m``-factors are per row or per column; the caller combines them
+    into per-element ``e^{-2m}`` by products, without a per-element ``exp``.
     """
     abs_x = jnp.abs(x)
     big = abs_x > seam
@@ -789,7 +803,7 @@ def _scaled_sinh_cosh(
     one_minus_e2 = -jnp.expm1(-2.0 * abs_x)  # 1 - e^{-2|x|}, in [0, 1)
     sinh_scaled = jnp.where(big, jnp.sign(x) * half_e_seam * one_minus_e2, sinh(x))
     cosh_scaled = jnp.where(big, half_e_seam * (2.0 - one_minus_e2), cosh(x))
-    return sinh_scaled, cosh_scaled, m
+    return sinh_scaled, cosh_scaled, m, jnp.exp(-2.0 * m), jnp.expm1(-2.0 * m)
 
 
 def _compute_mlr_pp_tangent(
@@ -822,12 +836,16 @@ def _compute_mlr_pp_tangent(
     float32 ``sinh``/``cosh`` clip at 87.8 froze the radial gradient and their product overflowed
     once ``T + |d| ≳ 89``. Here each factor above the seam ``_MLR_PP_LOG_SEAM = 20`` is carried as
     ``e^{-m}·sinh``/``e^{-m}·cosh`` (:func:`_scaled_sinh_cosh`), so the computed ``Ã = e^{-m}·A`` is
-    finite, with ``m = m_T + m_d`` the removed exponents, and every element takes
-    ``asinh(A) = sign(Ã)·(m + log(|Ã| + sqrt(Ã² + e^{-2m})))``. Where ``m = 0`` (``T <= 20`` and
-    ``|d| <= 20``) ``Ã`` is the direct formula's argument bit for bit, and the value is corrected to
-    ``jnp.arcsinh``'s own small-argument expansion (a rounding correction without gradient, see the
-    code). There is no regime branch over rows, so rows never couple and nothing changes under
-    ``vmap``. The Jacobian at ``v = 0`` stays ``4·z`` for every ``r``.
+    finite, with ``m = m_T + m_d`` the removed exponents, and every element takes one formula,
+    exact for any ``m >= 0``::
+
+        asinh(A) = sign(Ã)·(m + log(|Ã| + sqrt(Ã² + e^{-2m})))
+                 = sign(Ã)·(m + log1p(|Ã| + (Ã² + (e^{-2m} - 1))/(1 + sqrt(Ã² + e^{-2m})))).
+
+    Where ``m = 0`` (``T <= 20`` and ``|d| <= 20``) ``Ã`` is the direct formula's argument bit for
+    bit and the second line is ``jnp.arcsinh``'s own expansion term for term. There is no regime
+    branch over rows, so rows never couple and nothing changes under ``vmap``. The Jacobian at
+    ``v = 0`` stays ``4·z`` for every ``r``, and the second derivatives there are exact (see the code).
 
     Args:
         v: Tangent vector(s) at the origin, shape (batch, in_dim)
@@ -842,49 +860,70 @@ def _compute_mlr_pp_tangent(
     References:
         Shimizu et al. "Hyperbolic neural networks++." arXiv:2006.08210 (2020).
     """
+    seam = _mlr_pp_log_seam(v.dtype)
     sqrt_c = jnp.sqrt(c)
     sqrt_c2r_1P = 2 * sqrt_c * r.T  # (1, P) — r is (P, 1), .T broadcasts
     z_norm_P1 = floor_at(safe_norm(z)[:, None], min_enorm)  # (P, 1), as in `_compute_mlr_pp`
 
     # The only reduction over the input. `safe_norm`, for the reason `_expmap_0` gives: `v` is a
     # tangent vector of unbounded magnitude. The route through the ball paid the same two passes
-    # inside `_expmap_0` plus λ's `sum(x**2)`. The floor sits on `v_norm` and the sinhc below
-    # divides by that same floored quantity, so `sinh(2t)/‖v‖ = 2√c` at v = 0 and the Jacobian
-    # there is 4·z, as through the ball.
-    v_norm_B1 = floor_at(safe_norm(v)[:, None], MIN_NORM)  # (B, 1)
+    # inside `_expmap_0` plus λ's `sum(x**2)`. The floor sits on `v_norm`, and `sinh(2t)/‖v‖` takes
+    # its limit 2√c on rows at the floor, so the Jacobian at v = 0 is 4·z, as through the ball.
+    v_norm_raw_B1 = safe_norm(v)[:, None]  # (B, 1)
+    v_norm_B1 = floor_at(v_norm_raw_B1, MIN_NORM)  # (B, 1)
     two_t_B1 = 2 * sqrt_c * v_norm_B1  # (B, 1): scaled radius of expmap_0(v)
 
     # Per-row and per-column factors, each scaled by e^{-m} past the seam (m = 0, bit-identical,
     # at or below it).
-    sinh_T_B1, cosh_T_B1, m_T_B1 = _scaled_sinh_cosh(two_t_B1, _MLR_PP_LOG_SEAM)  # (B, 1) each
-    sinh_d_1P, cosh_d_1P, m_d_1P = _scaled_sinh_cosh(sqrt_c2r_1P, _MLR_PP_LOG_SEAM)  # (1, P) each
+    sinh_T_B1, cosh_T_B1, m_T_B1, e_T_B1, em1_T_B1 = _scaled_sinh_cosh(two_t_B1, seam)  # (B, 1) each
+    sinh_d_1P, cosh_d_1P, m_d_1P, e_d_1P, em1_d_1P = _scaled_sinh_cosh(sqrt_c2r_1P, seam)  # (1, P) each
+
+    # Rows at the floor (v = 0: zero padding, zero-init branches; m_T = 0 there). Two second-order
+    # fixes, neither of which changes a value off the floor:
+    # - `sinh(2t)/‖v‖` is its limit 2√c there. Divided by the floor, its forward-over-forward second
+    #   derivative formed 1/MIN_NORM³ = inf in float32 and returned 0·inf = NaN. The ratio's own
+    #   gradient at 0 is 0 either way, and it multiplies ⟨v, ẑ⟩ = 0, so first and second derivatives
+    #   of the score are exact.
+    # - `cosh(T)` of the floored norm has no curvature in v, but cosh(2√c‖v‖) = 1 + 2c‖v‖² + O(‖v‖⁴)
+    #   has Hessian 4c·I there. The added term is exactly 0 in value (x - x) and carries that
+    #   curvature and its mixed ∂/∂c; elsewhere `safe_norm` already carries every derivative.
+    at_floor_B1 = v_norm_raw_B1 < MIN_NORM  # (B, 1)
+    sinh_T_over_v_B1 = jnp.where(
+        at_floor_B1, 2 * sqrt_c * jnp.ones_like(v_norm_B1), sinh_T_B1 / jnp.where(at_floor_B1, 1.0, v_norm_B1)
+    )  # (B, 1)
+    v_floor_BI = jnp.where(at_floor_B1, v, jnp.zeros_like(v))  # (B, I)
+    sq_floor_B1 = jnp.sum(v_floor_BI * v_floor_BI, axis=-1, keepdims=True)  # (B, 1), < MIN_NORM²
+    cosh_T_B1 = cosh_T_B1 + 2 * c * (sq_floor_B1 - jax.lax.stop_gradient(sq_floor_B1))
 
     # Pinned HIGHEST: the decision quantity of `_compute_mlr_pp`'s einsum, now taken on v.
     z_unitv_BP = jnp.einsum("bi,oi->bo", v, z / z_norm_P1, precision=MATMUL_PRECISION)  # (B, P)
     # Ã = e^{-m}·A, the direct formula's own expression (A itself wherever m = 0).
-    asinh_arg_BP = (sinh_T_B1 / v_norm_B1) * z_unitv_BP * cosh_d_1P - cosh_T_B1 * sinh_d_1P  # (B, P)
+    asinh_arg_BP = sinh_T_over_v_B1 * z_unitv_BP * cosh_d_1P - cosh_T_B1 * sinh_d_1P  # (B, P)
 
-    # No clamp on the asinh argument, as in `_compute_mlr_pp`. One formula for every element:
-    #     asinh(A) = asinh(e^m·Ã) = sign(Ã)·(m + log(|Ã| + sqrt(Ã² + e^{-2m}))),
-    # exact for any m >= 0, with `where` signs so the derivative 1/sqrt(Ã² + e^{-2m}) survives at
-    # Ã = 0. |Ã| <= e^{40}/2, so Ã² is finite. `tiny` (the smallest normal) keeps the radicand
-    # positive once e^{-2m} underflows (m > 44 in float32); it changes nothing else, and only the
-    # score of an exact-hyperplane point there, deep in the rounding noise.
+    # No clamp on the asinh argument, as in `_compute_mlr_pp`. e^{-2m} and e^{-2m} - 1 from the row
+    # and column factors (no per-element exp): e^{-2m} = e_T·e_d, e^{-2m} - 1 = (e_T - 1)·e_d + (e_d - 1),
+    # exactly 1 and 0 where m = 0. `tiny` (the smallest normal) keeps sqrt(Ã² + e^{-2m}) positive once
+    # e^{-2m} underflows (m > 44 in float32); it changes nothing else. `where` signs, so the
+    # derivative 1/sqrt(Ã² + e^{-2m}) survives at Ã = 0. |Ã| <= e^{2·seam}/2, so Ã² is finite.
     m_BP = m_T_B1 + m_d_1P  # (B, P), >= 0
     tiny = jnp.asarray(jnp.finfo(asinh_arg_BP.dtype).tiny, dtype=asinh_arg_BP.dtype)
-    e_neg2m_BP = jnp.exp(-2.0 * m_BP) + tiny  # (B, P), exactly 1 where m = 0
+    e_neg2m_BP = e_T_B1 * e_d_1P + tiny  # (B, P)
+    em1_BP = em1_T_B1 * e_d_1P + em1_d_1P  # (B, P): e^{-2m} - 1, no cancellation (both terms <= 0)
     sign_BP = jnp.where(asinh_arg_BP >= 0, 1.0, -1.0).astype(asinh_arg_BP.dtype)
     abs_arg_BP = sign_BP * asinh_arg_BP
-    hyp_BP = jnp.sqrt(asinh_arg_BP**2 + e_neg2m_BP)  # (B, P)
+    arg2_BP = asinh_arg_BP * asinh_arg_BP  # (B, P)
+    hyp_BP = jnp.sqrt(arg2_BP + e_neg2m_BP)  # (B, P)
+    # Derivatives (all orders) come from the log form, 1/hyp and its own derivatives: its backward is
+    # the cheaper one. The value is the log1p form, which keeps a small asinh's relative accuracy
+    # where log(1 + small) loses it; the two differ by rounding only, so the difference carries no
+    # gradient. The log1p argument is floored one ulp above -1: it reaches -1 only for an exactly
+    # zero Ã with e^{-2m} underflowed (an exact-hyperplane point far past the seam, where Ã's own
+    # rounding is many orders larger than the floor's effect).
+    neg_one_up = jnp.asarray(-1.0 + float(jnp.finfo(asinh_arg_BP.dtype).epsneg), dtype=asinh_arg_BP.dtype)
     log_form_BP = jnp.log(abs_arg_BP + hyp_BP)  # (B, P)
-    # Where m = 0 (e^{-2m} = 1), log(|Ã| + hyp) is log(1 + small) and loses a small asinh's relative
-    # accuracy. The value there is log1p(|Ã| + Ã²/(hyp + 1)), the same function (the expansion
-    # `jnp.arcsinh` itself uses below its overflow switch), so the difference is pure rounding and
-    # carries no gradient: every derivative is the log form's, 1/hyp and its own derivatives. Past
-    # the seam the log form is the value; there the log1p spelling is wrong and is not taken.
-    log1p_form_BP = jnp.log1p(abs_arg_BP + asinh_arg_BP**2 / (hyp_BP + 1.0))  # (B, P)
-    rounding_fix_BP = jax.lax.stop_gradient(jnp.where(m_BP > 0, 0.0, log1p_form_BP - log_form_BP))
-    asinh_BP = sign_BP * (m_BP + log_form_BP + rounding_fix_BP)  # (B, P): asinh(A)
+    log1p_arg_BP = floor_at(abs_arg_BP + (arg2_BP + em1_BP) / (hyp_BP + 1.0), neg_one_up)  # (B, P): |Ã| + hyp - 1
+    log_value_BP = log_form_BP + jax.lax.stop_gradient(jnp.log1p(log1p_arg_BP) - log_form_BP)  # (B, P)
+    asinh_BP = sign_BP * (m_BP + log_value_BP)  # (B, P): asinh(A)
 
     signed_dist2hyp_BP = asinh_BP / sqrt_c  # (B, P)
     res_BP = 2 * z_norm_P1.T * signed_dist2hyp_BP  # z_norm.T broadcasts (1, P) over (B, P)
