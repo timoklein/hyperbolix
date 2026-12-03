@@ -19,6 +19,16 @@ both be finite and match it (float32 to 4e-3, float64 to 1e-6, relative to 1 + |
    inf/NaN (1e-15 to 1e-13) or errors up to 1e5. ``logmap_0`` was already right and stays as coverage. The steps
    also run vertically up and down and horizontally, either side of the series seam (θ = 1/4) and of the switch
    to the upward rearrangement (θ = 1/2), and in bfloat16 (finite, to a few bfloat16 eps).
+3. ``_gyrovector_core._addition``'s clamp: the same pattern as ``_proj``'s, for a result of norm 1e-15 to 1e-13 (``x``
+   tiny, ``y`` zero or tiny). Before 1.6.0 all float32 second derivatives of Poincaré and Stereographic ``addition``
+   were NaN there. Rows past the cap (an operand outside the ball) cover the clamp branch's own derivatives.
+4. ``_gyrovector_core._mobius_denominator``'s ``c ≤ 0`` branch: built from the unit directions ``x/‖x‖``, ``y/‖y‖``,
+   so its second derivative in a small operand is a difference of ``O(|c|·‖x‖/‖y‖)`` terms. For ``c > 0`` it is not
+   selected and its overflow (operand norms 1e-15 to 1e-13) met the ``where``'s zero cotangent as NaN; for ``c ≤ 0``
+   it is selected and the float32 Hessian of ``x ⊕ y`` in ``y`` next to ``‖x‖ = 0.3`` (``c = -1``, ``y`` along ``x``,
+   error relative to its largest entry, about ``eps·‖x‖/‖y‖``) was 3 % off at ``‖y‖ = 1e-6``, 2.7 times its size at
+   ``1e-8``, 240 times at ``1e-10`` and NaN from 1e-13 down. Stereographic ``addition`` with a tiny second operand,
+   every ``c``. The fix must not make the backward pass keep more vectors than 1.5.2's did.
 
 Dimension key: D point dimension (3), B rows of a batch
 """
@@ -59,6 +69,31 @@ _PROJ_RADII = (0.0, 1e-15, 1e-14, 1e-13, 1e-12)
 _HS_OPS = ("expmap_0", "scalar_mul", "logmap_0", "expmap", "addition")
 _HS_CURVATURES = (1.0, 0.1, 2.5)
 _HS_RADII = (0.0, 1e-15, 1e-14, 1e-13, 1e-12, 1e-8)
+_X_FAR_D = np.array([0.0, 0.6, 0.8]) * 0.3  # the fixed first operand of `addition_far`
+_Y_TINY_D = np.array([0.0, 0.6, 0.8]) * 1e-14  # the fixed second operand of `addition_tiny`
+# (model, op, curvatures): `addition` whose result is tiny (the clamp), and with a tiny second operand next to a
+# far first one (the denominator)
+_ADD_CLAMP_CASES = [
+    ("poincare", "addition_zero", (1.0, 0.1)),
+    ("poincare", "addition_tiny", (1.0, 0.1)),
+    ("stereographic", "addition_zero", (1.0, 0.0, -1.0)),
+    ("stereographic", "addition_tiny", (1.0, 0.1, 0.0, -1.0)),
+]
+_ADD_DENOM_CASES = [
+    ("stereographic", "addition_far", (1.0, 0.1, 0.0, -0.1, -1.0)),
+]
+_ADD_CLAMP_RADII = (0.0, 1e-15, 1e-14, 1e-13, 1e-12)
+# (model, op, curvatures): `addition` whose result is past the cap, from an operand outside the ball at radius 2/√c,
+# so the row is clamped in both dtypes and at every finite-difference step: the clamp branch's own root carries all
+# its derivatives
+_ADD_CAPPED_CASES = [
+    ("poincare", "addition_zero", (1.0, 0.3)),
+    ("poincare", "addition_tiny", (1.0, 0.3)),
+    ("stereographic", "addition_zero", (1.0, 0.3)),
+]
+# 0.2 and 0.9 are coverage of the two forms of the c ≤ 0 denominator: |t| = |c|·0.3·r is below 1/4 (the literal
+# polynomial) except at r = 0.9, c = -1 (the factored form)
+_ADD_DENOM_RADII = (0.0, 1e-15, 1e-14, 1e-13, 1e-12, 1e-10, 1e-8, 0.2, 0.9)
 
 _MANIFOLDS = {
     "poincare": hj.manifolds.Poincare,
@@ -83,6 +118,12 @@ def _library_op(model: str, op: str, dtype) -> Callable:
         return lambda p_D, c: m.expmap(p_D, jnp.asarray(_X_HS_D, dtype), c)
     if op == "addition":  # x ⊕ y with y = p near the origin: an expmap at a zero step from x
         return lambda p_D, c: m.addition(jnp.asarray(_X_HS_D, dtype), p_D, c)
+    if op == "addition_zero":  # p ⊕ 0
+        return lambda p_D, c: m.addition(p_D, jnp.zeros_like(p_D), c)
+    if op == "addition_tiny":  # p ⊕ y with ‖y‖ = 1e-14
+        return lambda p_D, c: m.addition(p_D, jnp.asarray(_Y_TINY_D, dtype), c)
+    if op == "addition_far":  # x ⊕ p with ‖x‖ = 0.3
+        return lambda p_D, c: m.addition(jnp.asarray(_X_FAR_D, dtype), p_D, c)
     raise ValueError(op)
 
 
@@ -335,3 +376,79 @@ def test_halfspace_expmap_jacobian_at_zero_step_float32():
                 diag = np.eye(5, dtype=bool)
                 assert np.all(err_BDD[:, ~diag] <= atol), f"{what} {name} c={c}: off-diagonal {err_BDD[:, ~diag].max()}"
                 assert np.all(err_BDD[:, diag] <= diag_atol), f"{what} {name} c={c}: diagonal {err_BDD[:, diag].max()}"
+
+
+# --------------------------------------------------------------------------------------------------
+# 3. and 4. Möbius addition: the clamp of a tiny result, and the denominator with a tiny operand
+# --------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("dtype", _DTYPES, ids=_DTYPE_IDS)
+@pytest.mark.parametrize("radius", _ADD_CLAMP_RADII)
+@pytest.mark.parametrize(
+    ("model", "op", "c"),
+    [(model, op, c) for model, op, cs in _ADD_CLAMP_CASES for c in cs],
+    ids=[f"{model}-{op}-c{c}" for model, op, cs in _ADD_CLAMP_CASES for c in cs],
+)
+def test_addition_clamp_window_second_derivatives(model, op, c, radius, dtype):
+    _check_against_oracle(model, op, radius, c, dtype)
+
+
+@pytest.mark.parametrize("dtype", _DTYPES, ids=_DTYPE_IDS)
+@pytest.mark.parametrize(
+    ("model", "op", "c"),
+    [(model, op, c) for model, op, cs in _ADD_CAPPED_CASES for c in cs],
+    ids=[f"{model}-{op}-c{c}" for model, op, cs in _ADD_CAPPED_CASES for c in cs],
+)
+def test_addition_capped_row_second_derivatives(model, op, c, dtype):
+    """The clamped branch itself: ``max_norm·(x ⊕ y)/‖x ⊕ y‖`` for a result past the cap (operand at ``2/√c``)."""
+    radius = 2.0 / np.sqrt(c)
+    p_D = jnp.asarray(_point(model, op, radius, c), dtype=dtype)
+    out_D = np.asarray(_library_op(model, op, dtype)(p_D, jnp.asarray(c, dtype=dtype)), dtype=np.float64)
+    max_norm = (1.0 - float(jnp.finfo(dtype).eps) ** 0.75) / np.sqrt(c)
+    assert np.isclose(np.linalg.norm(out_D), max_norm, rtol=1e-4), "the row is not on the cap"
+    _check_against_oracle(model, op, radius, c, dtype)
+
+
+@pytest.mark.parametrize("dtype", _DTYPES, ids=_DTYPE_IDS)
+@pytest.mark.parametrize("radius", _ADD_DENOM_RADII)
+@pytest.mark.parametrize(
+    ("model", "op", "c"),
+    [(model, op, c) for model, op, cs in _ADD_DENOM_CASES for c in cs],
+    ids=[f"{model}-{op}-c{c}" for model, op, cs in _ADD_DENOM_CASES for c in cs],
+)
+def test_addition_denominator_small_operand_second_derivatives(model, op, c, radius, dtype):
+    _check_against_oracle(model, op, radius, c, dtype)
+
+
+@pytest.mark.parametrize(
+    ("name", "kept_in_1_5_2"),
+    [("denominator", 2), ("stereographic_addition", 4), ("poincare_ptransp", 5)],
+)
+def test_denominator_backward_keeps_no_extra_vectors(name, kept_in_1_5_2, capsys):
+    """The literal ``c ≤ 0`` form must not make the backward pass keep more ``(D,)`` vectors than 1.5.2 did.
+
+    Selecting between the two products of the shared reduction, not between their factors, keeps ``w`` and the
+    inputs only. Selecting the factors (``where(·, w, x) * where(·, w, y)``) kept one more vector per call: the
+    compiled temp memory of ``value_and_grad`` of Poincaré ``ptransp`` and Stereographic ``addition`` rose 1.18-1.29x
+    (float32, B = 2048). Poincaré ``ptransp`` builds the ``c ≤ 0`` branch too (``_gyration`` dispatches on a traced
+    ``c``). Counted from ``jax.ad_checkpoint.print_saved_residuals``, arguments excluded.
+    """
+    import jax.ad_checkpoint
+
+    from hyperbolix.manifolds._gyrovector_core import _mobius_denominator
+
+    x_D = jnp.linspace(0.01, 0.05, 16, dtype=jnp.float32)
+    y_D = jnp.linspace(-0.04, 0.02, 16, dtype=jnp.float32)
+    z_D = jnp.linspace(0.3, -0.1, 16, dtype=jnp.float32)
+    cases = {
+        "denominator": (lambda x, y, c: _mobius_denominator(x, y, c, sign=1), (x_D, y_D, jnp.float32(-1.0))),
+        "stereographic_addition": (hj.manifolds.Stereographic(dtype=jnp.float32).addition, (x_D, y_D, jnp.float32(-1.0))),
+        "poincare_ptransp": (hj.manifolds.Poincare(dtype=jnp.float32).ptransp, (x_D, y_D, z_D, jnp.float32(1.0))),
+    }
+    fn, args = cases[name]
+    capsys.readouterr()
+    jax.ad_checkpoint.print_saved_residuals(fn, *args)
+    lines = capsys.readouterr().out.splitlines()
+    vectors = [line for line in lines if line.startswith("f32[16]") and "from the argument" not in line]
+    assert len(vectors) <= kept_in_1_5_2, "\n".join(vectors)

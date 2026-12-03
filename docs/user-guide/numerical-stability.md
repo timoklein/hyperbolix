@@ -701,17 +701,21 @@ cannot store the point.
   $B_x = 1 - c\lVert x\rVert^2$: inside the ball a sum of two non-negative terms, so nothing
   cancels near the boundary, and a polynomial in $x$, $y$ and $c$, so its derivatives of every
   order are exact, at tiny and exactly zero operands too. `logmap` takes its length from the same
-  `arcsinh` argument as `dist`. For $c \le 0$ (`Stereographic`) it keeps the factored form
-  $(1 + t)^2 - t\,\lVert\hat x - s\,\hat y\rVert^2$ with $t = c\,r_x r_y$ and both norms floored at
-  `MIN_NORM` $= 10^{-15}$. There, for an operand whose norm lies strictly between 0 and 1e-15, the
-  values stay right but the Jacobians do not: that of `addition` with respect to such an operand
-  is off by a relative error that grows with the operand's norm, 3e-2 at norm 1e-16 and 0.26 at
-  9e-16 ($c = -1$, float64). Second derivatives are wrong at the exact zero, where the first
-  derivative is right: the Hessian of `addition` in an operand that is exactly zero is off by up
-  to order $\lvert c\rvert\lVert x\rVert/$`MIN_NORM` (3e14 where the true entries are at most 1,
-  $\lVert x\rVert = 0.5$, $c = -1$), and `expmap` inherits this at a zero tangent (2e14). Until
+  `arcsinh` argument as `dist`. For $c \le 0$ (`Stereographic`) it uses the same polynomial
+  wherever $\lvert t\rvert = \lvert c\rvert r_x r_y < 1/4$ ($r_x = \lVert x\rVert$), where it is
+  at least $(1 - \lvert t\rvert)^2$ and cannot cancel, and near the spherical antipode only the
+  factored form $(1 + t)^2 - t\,\lVert\hat x - s\,\hat y\rVert^2$ with $t = c\,r_x r_y$ and both
+  norms floored at `MIN_NORM` $= 10^{-15}$, whose terms are non-negative there. Until 1.5.2 the
+  factored form served every $c \le 0$ pair, and its derivatives run through the unit directions
+  $\hat x$, $\hat y$ ($c = -1$, float64, $\lVert x\rVert = 0.5$): the Jacobian of `addition` with
+  respect to an operand of norm 1e-16 was 2e-2 off and at 9e-16 0.18, the Hessian at an exactly
+  zero operand up to 1e13 and that of `expmap` at a zero tangent 6e12; all now agree with finite
+  differences to 1e-10. In float32 its second derivative in a small operand $y$ has a relative
+  error of about $\varepsilon\,r_x/r_y$ (11 % at $\lVert y\rVert = 10^{-8}$ next to
+  $\lVert x\rVert = 0.3$, NaN below about 1e-13). That remains only where $\lvert t\rvert \ge 1/4$,
+  that is for a small operand paired with one at $1/(4\lvert c\rvert r_y)$ or farther. Until
   1.5.2 the same held for $c > 0$, the Poincaré ball included (`addition` Jacobian 0.42 off at
-  norm 9e-16, the same 3e14 Hessian error, and an `expmap` Jacobian 7.9 off at a tangent of norm
+  norm 9e-16, a Hessian 3e14 off at a zero operand, and an `expmap` Jacobian 7.9 off at a tangent of norm
   1e-20 at a base point at scaled radius 8). In float32 the Hessian of `expmap` in a small tangent
   is unreliable in general: NaN for norms of 1e-15 to 1e-13, wrong by orders of magnitude at
   1e-10, off by up to order 1 at 1e-6 (0.003 to 1.4, depending on direction and model) and by up
@@ -1399,15 +1403,18 @@ finite map at $c = 0$. `scalar_mul` with a huge $r$ and a tiny $x$ is right ($r 
 $\lVert x\rVert = 10^{-25}$ in float32 gives 4.8e-6, the float64 value, where 1.5.2 gave 4.8e-11 on the
 Poincaré ball and `inf` in proper velocity).
 
-Some float32 derivatives remain wrong while the values are right. The ball projection inside
-Poincaré and Klein `scalar_mul` and Stereographic `expmap_0` and `scalar_mul` has NaN second
-derivatives for results of norm about 1e-15 to 1e-12. `HalfSpace`'s origin maps have no NaN, but
-their second derivatives at the origin are off in both dtypes (the Hessian of `expmap_0` at $v = 0$
-by 0.5 at $c = 1$). Away from the origin, $\partial^2/\partial c\,\partial v$ and
-$\partial^2/\partial c^2$ of `expmap(x, v)` at $v = 0$ are NaN for Poincaré, proper velocity and the
-hyperboloid, and so are those of Stereographic `logmap` at $y = x$. Forward-mode `jax.jacfwd` of
-`Hyperboloid.expmap` is `inf` at `c = 1e-3` for a base point at scaled radius 8 and a tangent of
-scaled length 30, where `jax.jacrev` is right.
+Some float32 second derivatives remain NaN while the values and first derivatives are right. All
+sit at a zero or tiny tangent or difference vector away from the origin, where the maps still
+normalize a direction ($v/\lVert v\rVert$), which overflows float32 in the second derivative.
+For `expmap(x, v)` at a base point $x \neq 0$: at $v = 0$, $\partial^2/\partial c^2$ and the
+reverse-over-reverse $\partial^2/\partial c\,\partial v$ are NaN for Poincaré, proper velocity and
+the hyperboloid, and for tangents of norm about 1e-15 to 1e-13 nearly every second derivative is
+NaN for those three models and $\partial^2/\partial v^2$ for Stereographic. For `logmap(y, x)` with
+$y - x$ of norm about 1e-15 to 1e-13, every second derivative is NaN for Poincaré and
+Stereographic, and $\partial^2/\partial y^2$ and $\partial^2/\partial c\,\partial y$ for proper
+velocity; at $y = x = 0$, Stereographic's $\partial^2/\partial c^2$ and reverse-mode
+$\partial^2/\partial c\,\partial y$ are NaN at every $c$. Measured at $c = 1$ and 0.1 (and 0 and
+$-1$ for Stereographic). Release 1.7 rewrites these maps in polar form.
 
 ### ProperVelocity Through the Hyperboloid Lift {#pv-operation-lifts}
 
