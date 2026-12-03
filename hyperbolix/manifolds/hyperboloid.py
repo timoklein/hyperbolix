@@ -1933,7 +1933,18 @@ def _hcat(
         (``c = 1``) gave a time coordinate of exactly 1.0 for a true ``1 + 1.28e-6`` (11 eps).
         Off the sheet the two spellings differ by the inputs' constraint residuals; the ambient
         gradient then flows through the space parts only, which leaves the Riemannian gradient
-        unchanged.
+        unchanged. So does the partial derivative in ``c`` with the input points held fixed:
+        ``-1/(2c²·t)`` here, ``(N-1)/(2c²·t)`` for the papers' spelling. When the inputs are built
+        with the same ``c`` (an ``expmap_0`` or ``proj`` upstream), the total gradients in ``c`` and
+        in the inputs are the same for both; they differ for inputs that do not depend on ``c``
+        (precomputed points, a ``stop_gradient``, points built with another curvature).
+
+        The sum of squares runs over the ``(N, d)`` block layout. In the conv layers built on
+        ``hcat`` (float32, single-threaded CPU) it ran as fast as the papers' spelling for blocks of
+        up to 32 spatial coordinates (0.92-1.08x), where reducing the flattened copy
+        (``_time_slot(space.reshape(-1), 1/c)``) cost 1.2-1.5x. With 64 or 128 coordinates per
+        block it still costs 1.2-1.35x the forward and 1.1-1.3x the ``value_and_grad``: the
+        reduction reads every patch once more.
 
         The input time coordinates still reach the output through ``0·Σ x_i[0]``: zero for finite
         inputs (the value is bit-identical to the space-only form), NaN when a block's time
@@ -1941,12 +1952,13 @@ def _hcat(
         into a finite, plausible point (CLAUDE.md, loud divergence).
     """
     time_N = points[:, 0]  # (N,)
-    space_flat = points[:, 1:].reshape(-1)  # (N*d,)
+    space_ND = points[:, 1:]  # (N, d)
     inv_c = jnp.asarray(1.0, dtype=points.dtype) / jnp.asarray(c, dtype=points.dtype)
-    # sqrt(1/c + ‖space_flat‖²), plus 0·Σtᵢ, which only carries a non-finite input time through.
-    time_new = _time_slot(space_flat, inv_c) + 0.0 * jnp.sum(time_N)  # scalar
+    # sqrt(1/c + ‖space‖²) needs no floor: the argument is at least 1/c. Plus 0·Σtᵢ, which only
+    # carries a non-finite input time through.
+    time_new = jnp.sqrt(inv_c + jnp.sum(space_ND**2)) + 0.0 * jnp.sum(time_N)  # scalar
 
-    result_A = jnp.concatenate([time_new[None], space_flat])  # (1 + N*d,) = (dN+1,)
+    result_A = jnp.concatenate([time_new[None], space_ND.reshape(-1)])  # (1 + N*d,) = (dN+1,)
 
     return result_A
 
@@ -1974,10 +1986,13 @@ def _log_radius_concat(
         t' = sqrt( 1/c + s² · Σᵢ (tᵢ² - 1/c) ).
 
     The ``tᵢ² - 1/c`` terms cancel near the origin as :func:`_hcat`'s did, but ``s² ≈ 1/N`` damps the
-    lost digits: the float32 time coordinate stays within 2.2 eps of float64, where ``hcat``'s was
-    off by up to 70 eps. So this keeps the reference spelling, which reads only the ``N`` time
-    coordinates: rebuilding the time from the scaled space part, as ``hcat`` now does, gave the same
-    ILNN conv outputs bit for bit and cost 1.3x the layer's forward (float32, CPU).
+    lost digits: for up to 64 blocks of up to 16 spatial coordinates, at block radii from 1e-4 to 5,
+    the float32 time coordinate stayed within 2.2 eps of float64, where ``hcat``'s reference
+    spelling was off by up to 70 eps. Many wide blocks add a few eps of summation error, not
+    cancellation: 6.4 eps at ``N = 256``, ``d = 64`` and 3.9 eps at ``N = 1024``, ``d = 8`` (block
+    radius 5, ``c = 1``). So this keeps the reference spelling, which reads only the ``N`` time
+    coordinates: rebuilding the time from the flattened scaled space part with ``_time_slot`` gave
+    the same ILNN conv outputs bit for bit and cost 1.3x the layer's forward (float32, CPU).
 
     When ``N = 1`` the scale is ``1`` and this reduces exactly to ``_hcat``.
 

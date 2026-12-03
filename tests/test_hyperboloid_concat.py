@@ -6,7 +6,7 @@ Audit B11: both formed the new time coordinate from the blocks' stored time coor
 ``tᵢ`` instead of the spatial terms: 64 blocks of four spatial coordinates 1e-4 gave a stored time of
 exactly 1.0 for a true ``1 + 1.28e-6`` (about 11 eps). ``hcat`` now rebuilds the time from the
 concatenated spatial part, ``sqrt(1/c + ‖x_s‖²)``, as ``proj`` builds it; ``log_radius_concat``'s
-``s² ≈ 1/N`` keeps its error within 2.2 eps, and it keeps the reference spelling.
+``s² ≈ 1/N`` keeps its cancellation error within 2.2 eps (up to 64 blocks), and it keeps the reference spelling.
 
 Dimension key:
     N: number of concatenated blocks
@@ -114,3 +114,29 @@ def test_concat_keeps_a_non_finite_time_coordinate_loud(dtype, op: str, bad: flo
     assert bool(jnp.all(jnp.isfinite(getattr(manifold, op)(blocks_NA, c))))
     out_A = getattr(manifold, op)(blocks_NA.at[4, 0].set(bad), c)
     assert not bool(jnp.isfinite(out_A[0])), f"{op}: time coordinate {out_A[0]} for a non-finite input time"
+
+
+def test_hcat_curvature_gradient() -> None:
+    """``d/dc`` of ``hcat``'s time coordinate, float64: with fixed inputs and with inputs built at the same ``c``.
+
+    With the input points held fixed the partial is ``-1/(2c²·t)`` (``t = sqrt(1/c + ‖y_s‖²)``), where
+    the papers' spelling ``sqrt(Σ tᵢ² - (N - 1)/c)`` gave ``(N - 1)/(2c²·t)``. With the blocks built by
+    ``proj`` at the same ``c`` inside the differentiated function, the total derivative is checked
+    against central differences, at the origin and at a generic point (the two spellings agree there).
+    """
+    c = 0.6
+    manifold = Hyperboloid(dtype=jnp.float64)
+    rng = np.random.default_rng(5)
+    for spatial_ND in (np.zeros((9, 3)), rng.normal(size=(9, 3)) * 0.4):
+        blocks_NA = _blocks(jnp.float64, spatial_ND, c)
+        t = float(manifold.hcat(blocks_NA, c)[0])
+        partial = float(jax.grad(lambda c_, blocks_NA=blocks_NA: manifold.hcat(blocks_NA, c_)[0])(c))
+        np.testing.assert_allclose(partial, -1.0 / (2 * c**2 * t), rtol=1e-12)
+
+        def time_of(c_, spatial_ND=spatial_ND):
+            ambient_NA = jnp.concatenate([jnp.zeros((9, 1)), jnp.asarray(spatial_ND)], axis=1)
+            return manifold.hcat(jax.vmap(manifold.proj, in_axes=(0, None))(ambient_NA, c_), c_)[0]
+
+        h = 1e-6
+        fd = (float(time_of(c + h)) - float(time_of(c - h))) / (2 * h)
+        np.testing.assert_allclose(float(jax.grad(time_of)(c)), fd, rtol=1e-7, atol=1e-9)
