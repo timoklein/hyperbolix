@@ -718,16 +718,18 @@ def _polar_frame(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c
     time_sum = floor_at(x_time + y_time, MIN_NORM)
     u_gap = (r_x - r_y) * (1.0 + (r_x + r_y) / time_sum)
     # A point past the dtype's representable radius has x₀ = inf (the sqrt inside _proj
-    # overflowed), where the exact quotient is inf/inf = NaN. Return ±inf instead: the geodesic
-    # distance there really is infinite, and an inf stays visible downstream while a NaN silently
-    # poisons every parameter it touches. Value- and gradient-identity whenever both are finite.
-    # The sign still comes from ``u_x > u_y`` rather than from ``u_gap``, which is NaN when both
-    # time coordinates have overflowed.
-    representable = jnp.isfinite(u_x) & jnp.isfinite(u_y)
+    # overflowed), where the exact quotient is inf/inf = NaN. When exactly one point has overflowed
+    # return ±inf instead: the geodesic distance there really is infinite, and an inf stays visible
+    # downstream. When both have, their gap is unknown and the result is NaN (it was -inf, so
+    # dist(x, x) came back inf). The branch tests `isinf`, not `~isfinite`: a NaN input takes the
+    # quotient and stays NaN (the `~isfinite` test sent it to -inf, so dist([nan, 0, 0], o) was
+    # inf). Value- and gradient-identity whenever both are finite. The sign comes from comparing
+    # u_x and u_y rather than from ``u_gap``, which is NaN when both time coordinates have overflowed.
+    overflowed = jnp.isinf(u_x) | jnp.isinf(u_y)
     sinh_half_gap = jnp.where(
-        representable,
+        overflowed,
+        jnp.where(u_x > u_y, jnp.inf, jnp.where(u_x < u_y, -jnp.inf, jnp.nan)),
         0.5 * u_gap / (jnp.sqrt(u_x) * jnp.sqrt(u_y)),
-        jnp.where(u_x > u_y, jnp.inf, -jnp.inf),
     )
 
     chord = safe_norm(x_hat_D - y_hat_D)  # 2·sin(ψ/2)
@@ -1356,12 +1358,14 @@ def _logmap_0(y: Float[Array, "dim_plus_1"], c: ScalarCurvature) -> Float[Array,
     deliberately passes an ``inf`` spatial entry through as ``inf`` (see its docstring), which made
     ``u = inf`` and the scale ``arcsinh(inf)/inf = inf/inf`` a NaN that then poisoned the whole
     vector — the time slot included. The pairwise :func:`dist` / :func:`_polar_frame` convention for
-    an out-of-range input is ``±inf``, not NaN, and this now matches: ``scale`` is ``where(isfinite(u),
-    arcsinh(u)/u, 1)``, so an ``inf`` spatial entry comes back as ``±inf`` with its sign, the finite
+    an out-of-range input is ``±inf``, not NaN, and this now matches: ``scale`` is ``where(isinf(u),
+    1, arcsinh(u)/u)``, so an ``inf`` spatial entry comes back as ``±inf`` with its sign, the finite
     entries keep their own values, and the time slot stays exactly 0. That is the right limit — the
     tangent vector toward an infinitely far point has infinite norm, and its direction is the unit
     vector along the infinite coordinate, so the infinite entries are what carry the answer. NaN in
-    still gives NaN out (``isfinite(NaN)`` is false, and ``1·NaN`` is NaN).
+    gives NaN out, a NaN curvature included: the guard tests ``isinf``, so a NaN ``u`` takes the
+    quotient (the earlier ``isfinite`` test sent it to the scale 1 and returned a finite
+    ``[0, y_s]`` for ``c = NaN``).
 
     The guard is a ``where`` on the *scalar* ``u``, so the finite path is unchanged: ``where``
     selects ``arcsinh(u)/u`` untouched, and its cotangent routes to that branch while the constant
@@ -1401,9 +1405,10 @@ def _logmap_0(y: Float[Array, "dim_plus_1"], c: ScalarCurvature) -> Float[Array,
     y_rest_norm = floor_at(safe_norm(y_rest), MIN_NORM)
 
     u = sqrt_c * y_rest_norm
-    # = d₀(y)/‖y_s‖, → 1 as u → 0. The `where` only fires on a non-finite `u`, where the quotient
-    # would be inf/inf = NaN; the scale 1 there hands the ±inf spatial entries straight through.
-    scale = jnp.where(jnp.isfinite(u), asinh(u) / u, 1.0)
+    # = d₀(y)/‖y_s‖, → 1 as u → 0. The `where` only fires on an infinite `u`, where the quotient
+    # would be inf/inf = NaN; the scale 1 there hands the ±inf spatial entries straight through. A
+    # NaN `u` (a NaN entry or curvature) takes the quotient and stays NaN.
+    scale = jnp.where(jnp.isinf(u), 1.0, asinh(u) / u)
 
     v0 = jnp.zeros(1, dtype=y.dtype)
     v_rest = scale * y_rest
