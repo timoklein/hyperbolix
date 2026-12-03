@@ -55,6 +55,7 @@ from typing import cast
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 from jaxtyping import Array, Float, PRNGKeyArray
 
 from ..manifolds import Manifold, Poincare
@@ -110,15 +111,22 @@ def conditional_probabilities(
     log_perp = jnp.log(jnp.asarray(perplexity, dtype=dtype))  # target entropy (nats)
 
     inf = jnp.asarray(jnp.inf, dtype=dtype)
+    # Shift each row's d² by its minimum over j ≠ i (the standard t-SNE trick): the normalized row is
+    # unchanged, and its largest entry is exp(0) = 1. Unshifted, exp(-d²·β) underflowed to 0 for a whole row
+    # once the nearest neighbour sat at d² of a few hundred (points at hyperbolic radius ~6 to 15), the row
+    # sum hit the eps floor and the bisection steered by a wrong entropy. The diagonal stays 0 (masked below).
+    d2_min_N = jnp.min(jnp.where(offdiag_NN, d2_NN, inf), axis=1)  # (N,)
+    d2_NN = jnp.where(offdiag_NN, d2_NN - d2_min_N[:, None], 0.0)  # (N, N), ≥ 0 off the diagonal
     beta_N = jnp.ones((n_points,), dtype=dtype)
     beta_min_N = jnp.full((n_points,), -inf, dtype=dtype)
     beta_max_N = jnp.full((n_points,), inf, dtype=dtype)
 
     def _row_entropy(beta_N: Float[Array, "N"]) -> tuple[Float[Array, "N N"], Float[Array, "N"], Float[Array, "N"]]:
-        # Unnormalized similarities exp(-d²·β), diagonal masked to 0.
+        # Unnormalized similarities exp(-(d² - min d²)·β), diagonal masked to 0.
         p_NN = jnp.where(offdiag_NN, jnp.exp(-d2_NN * beta_N[:, None]), 0.0)
         sum_p_N = floor_at(jnp.sum(p_NN, axis=1), eps)
-        # H(Pᵢ) = ln(Σ pᵢ) + βᵢ·Σ(d²·pᵢ)/Σ pᵢ  (Shannon entropy of the normalized row, nats).
+        # H(Pᵢ) = ln(Σ pᵢ) + βᵢ·Σ(d²·pᵢ)/Σ pᵢ  (Shannon entropy of the normalized row, nats; exact for the
+        # shifted d² and pᵢ, since the shift cancels between the two terms).
         entropy_N = jnp.log(sum_p_N) + beta_N * jnp.sum(d2_NN * p_NN, axis=1) / sum_p_N
         return p_NN, sum_p_N, entropy_N
 
@@ -295,6 +303,16 @@ def magnitude_loss(
 # -------------------------------------------------------------------------------------
 
 
+def _check_perplexity(perplexity: Float[Array, ""] | float, n_points: int) -> None:
+    """Raise ``ValueError`` unless ``0 < perplexity < n_points``; a traced perplexity (under ``jit``) is not checked."""
+    try:
+        value = float(np.asarray(perplexity))
+    except jax.errors.TracerArrayConversionError:
+        return
+    if not 0.0 < value < n_points:  # also rejects NaN
+        raise ValueError(f"perplexity must be positive and < n_points ({n_points}), got {value}.")
+
+
 def fit_cosne(
     dist_NN: Float[Array, "N N"],
     x_sqnorms_N: Float[Array, "N"],
@@ -336,7 +354,8 @@ def fit_cosne(
         c: Curvature (positive), shared by input and embedding spaces.
         key: PRNG key for the ``0.01·N(0, I)`` embedding init.
         n_components: Embedding dimension K (static).
-        perplexity: Target perplexity for the high-dimensional similarities.
+        perplexity: Target perplexity for the high-dimensional similarities; ``0 < perplexity < N``
+            (``ValueError`` otherwise, checked when the value is concrete, i.e. not traced under ``jit``).
         gamma: Low-dimensional kernel scale gamma.
         learning_rate: KL-gradient step size.
         learning_rate_h: Magnitude-gradient step size (applied in stage 2 only).
@@ -345,12 +364,26 @@ def fit_cosne(
         exploration_n_iter: Exploration-stage length (static; clipped to ``n_iter``).
         exact_cauchy: Kernel-form flag forwarded to the low-dimensional similarities.
 
+    The floating scalars (``c``, ``perplexity``, ``gamma``, the learning rates, ``early_exaggeration``) and
+    ``x_sqnorms_N`` are cast to ``dist_NN.dtype``, so the fit computes in and returns that dtype.
+
     Returns:
         Tuple ``(y_NK, kl_trace_S, h_trace_S, final_kl)``: the embedding (N, K), the per-step
         KL and magnitude traces (each length S), and the final KL on the unexaggerated P.
     """
     dtype = dist_NN.dtype
     n_points = dist_NN.shape[0]
+    _check_perplexity(perplexity, n_points)
+
+    # The data's dtype decides: under x64 a float64 scalar (a 0-d float64 array, np.float64) would promote the
+    # float32 embedding update to float64, and lax.scan rejects a carry whose dtype changes.
+    c = jnp.asarray(c, dtype=dtype)
+    perplexity = jnp.asarray(perplexity, dtype=dtype)
+    gamma = jnp.asarray(gamma, dtype=dtype)
+    learning_rate = jnp.asarray(learning_rate, dtype=dtype)
+    learning_rate_h = jnp.asarray(learning_rate_h, dtype=dtype)
+    early_exaggeration = jnp.asarray(early_exaggeration, dtype=dtype)
+    x_sqnorms_N = jnp.asarray(x_sqnorms_N, dtype=dtype)
 
     p_NN = joint_probabilities(dist_NN, perplexity)
 
@@ -428,7 +461,7 @@ class CoSNE:
             instance (sets the I/O model and dtype).
         n_components: Embedding dimension K (default 2).
         perplexity: Target perplexity — the effective neighbor count (default 30.0, sklearn).
-            Must be < N.
+            Must be positive and < N.
         gamma: Low-dimensional kernel scale gamma (default 0.1, paper).
         learning_rate: KL-gradient step size (default 0.5). **Calibrated**, not inherited: the
             exact-autodiff gradients differ in scale from the reference's buggy hand gradients
@@ -522,8 +555,7 @@ class CoSNE:
             raise ValueError(f"n_components must be >= 1, got {self.n_components}.")
         if n_points <= 1:
             raise ValueError(f"Need more than one point to embed, got {n_points}.")
-        if self.perplexity >= n_points:
-            raise ValueError(f"perplexity must be < n_points ({n_points}), got {self.perplexity}.")
+        _check_perplexity(self.perplexity, n_points)  # `_fit_jit` traces perplexity, so check it here
 
         c_in = c
         # The manifold's dtype decides: a float64 `c` would otherwise promote the cleaned input, the
