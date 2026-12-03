@@ -18,7 +18,8 @@ from jaxtyping import Array, Float
 from hyperbolix.manifolds.poincare import Poincare
 
 from ..optim import ManifoldParam
-from ..utils.math_utils import asinh, floor_at, safe_norm
+from ..utils.math_utils import asinh, safe_norm
+from ..utils.precision import MATMUL_PRECISION
 from ._helpers import init_dtype, validate_poincare_manifold
 
 
@@ -132,7 +133,8 @@ class HypRegressionPoincare(nnx.Module):
         c : float
             Manifold curvature
         min_enorm : float
-            Minimum norm to avoid division by zero
+            Unused; kept for signature compatibility. The normal ``a`` is normalized at any scale,
+            and an all-zero row gives a zero score.
 
         Returns
         -------
@@ -144,47 +146,48 @@ class HypRegressionPoincare(nnx.Module):
         Ganea Octavian, Gary Bécigneul, and Thomas Hofmann. "Hyperbolic neural networks."
             Advances in neural information processing systems 31 (2018).
         """
-        sqrt_c = jnp.sqrt(jnp.asarray(c, dtype=self.manifold.dtype))
+        # The manifold's dtype decides: points, normals and c are cast at the boundary.
+        x, a, p = self.manifold._cast(x), self.manifold._cast(a), self.manifold._cast(p)
+        c_arr = jnp.asarray(c, dtype=self.manifold.dtype)
+        sqrt_c = jnp.sqrt(c_arr)
+        del min_enorm  # kept for the signature; the normalization below needs no floor (see there)
 
-        # Compute Möbius subtraction: -p ⊕ x for each (x, p_i) pair
-        p_neg_PD = -p
+        # Ganea Eq. 25: λ_p‖a‖/√c · asinh(2√c·⟨w, â⟩ / (1 - c‖w‖²)) with w = (-p) ⊕ x. Expanding the
+        # Möbius addition, both the numerator and 1 - c‖w‖² = B_p·B_x/den carry the same denominator
+        # den = 1 - 2c⟨p,x⟩ + c²‖p‖²‖x‖², which cancels identically (B_y = 1 - c‖y‖² = 2/λ_y):
+        #
+        #     2√c·⟨w, â⟩/(1 - c‖w‖²) = √c·λ_x·(⟨x, â⟩ - (λ_p/2)·(1 + c‖x‖² - 2c⟨x, p⟩)·⟨p, â⟩)
+        #
+        # so the score needs two GEMMs, x·âᵀ and x·pᵀ, and no (B, P, D) tensor. The old route formed
+        # w = (-p) ⊕ x per pair, whose float32 result cannot pass the ball's ceiling: for two points at
+        # scaled radius 7.5 on opposite sides (√c·d(x, p) = 15) it saturated and its input gradient
+        # came back with the wrong sign.
+        #
+        # â = a/‖a‖ with `safe_norm` (no overflow or underflow at any scale) and a zero row mapped to
+        # zero: the old floor of ‖a‖ at `min_enorm` entered the outer factor too, so a normal below
+        # 1e-15 came back inflated (by λ_p after `ptransp_0`). `safe_norm` keeps the zero row's VJP 0.
+        a_norm_P = safe_norm(a)  # (P,)
+        a_zero_P1 = (a_norm_P == 0.0)[:, None]  # (P, 1)
+        a_hat_PD = jnp.where(a_zero_P1, jnp.zeros_like(a), a / jnp.where(a_zero_P1, 1.0, a_norm_P[:, None]))  # (P, D)
 
-        # Vectorize over both batch and out_dim dimensions
-        addition_fn = jax.vmap(
-            jax.vmap(self.manifold.addition, in_axes=(None, 0, None), out_axes=0),
-            in_axes=(0, None, None),
-            out_axes=0,
-        )
-        sub_PBD = addition_fn(p_neg_PD, x, c)  # (P, B, D)
-        sub_BPD = jnp.transpose(sub_PBD, (1, 0, 2))  # (B, P, D)
+        lambda_x_B1 = self.manifold.conformal_factor(x, c)  # (B, 1)
+        lambda_p_P1 = self.manifold.conformal_factor(p, c)  # (P, 1)
+        x2_B1 = jnp.sum(x**2, axis=-1, keepdims=True)  # (B, 1)
+        # Pinned HIGHEST: geometry dots on points, entering the asinh argument as a difference.
+        xa_BP = jnp.einsum("bd,pd->bp", x, a_hat_PD, precision=MATMUL_PRECISION)  # (B, P)
+        xp_BP = jnp.einsum("bd,pd->bp", x, p, precision=MATMUL_PRECISION)  # (B, P)
+        pa_1P = jnp.sum(p * a_hat_PD, axis=-1)[None, :]  # (1, P)
 
-        # Inner product with a: sum(sub * a, axis=-1)
-        suba_BP = jnp.sum(sub_BPD * a[None, :, :], axis=-1)  # (B, P)
-
-        # Norm of a. `safe_norm`, not `jnp.linalg.norm`: an all-zero row of `a` (a dead output
-        # channel) is an ordinary input, and `linalg.norm`'s VJP at the zero vector is
-        # `a/‖a‖ = 0/0 = NaN` — which the floor cannot remove, because the NaN is created inside
-        # the norm's own VJP and the `where`'s zero cotangent meets it as `0 * NaN = NaN`, taking
-        # the whole kernel gradient with it. `safe_norm` gives an exact 0 and an exactly-zero VJP.
-        # `floor_at` (a `where` against the constant) rather than `.clip(min=…)`: see
-        # `manifolds/hyperboloid._compute_mlr` for the XLA:GPU tie-break this avoids.
-        a_norm_P1 = floor_at(safe_norm(a)[:, None], min_enorm)  # (P, 1)
-
-        # Conformal factor for sub
-        lambda_sub_BP1 = self.manifold.conformal_factor(sub_BPD, c)  # (B, P, 1)
-
-        # asinh argument
-        asinh_arg_BP = sqrt_c * lambda_sub_BP1.squeeze(-1) * suba_BP / a_norm_P1.T  # (B, P)
+        asinh_arg_BP = (
+            sqrt_c * lambda_x_B1 * (xa_BP - 0.5 * lambda_p_P1.T * (1.0 + c_arr * x2_B1 - 2.0 * c_arr * xp_BP) * pa_1P)
+        )  # (B, P)
 
         # Signed distance to hyperplane. No clamp on the asinh argument — same reason as in
         # `manifolds/hyperboloid._compute_mlr`; see there.
         signed_dist2hyp_BP = asinh(asinh_arg_BP) / sqrt_c  # (B, P)
 
-        # Conformal factor for p
-        lambda_p_P1 = self.manifold.conformal_factor(p, c)  # (P, 1)
-
         # Final result: .T broadcasts (1, P) over (B, P)
-        res_BP = lambda_p_P1.T * a_norm_P1.T * signed_dist2hyp_BP  # (B, P)
+        res_BP = lambda_p_P1.T * a_norm_P[None, :] * signed_dist2hyp_BP  # (B, P)
         return res_BP
 
     def __call__(

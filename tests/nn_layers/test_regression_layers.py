@@ -5,8 +5,12 @@ every layer in the library lives in ``test_layer_contract.py``; only
 HypRegression{Poincare,PoincarePP,Hyperboloid}-specific tests stay here.
 """
 
+import decimal
+from decimal import Decimal as Dec
+
 import jax
 import jax.numpy as jnp
+import numpy as np
 import pytest
 from flax import nnx
 
@@ -368,3 +372,294 @@ def test_hyp_regression_poincare_pp_tangent_input_far_point_f32(c):
 
     assert _max_rel_err(y32, y64) < 1e-5, _max_rel_err(y32, y64)
     assert _max_rel_err(g32, g64) < 3e-4, _max_rel_err(g32, g64)
+
+
+# --------------------------------------------------------------------------- #
+# Large tangent inputs: the HNN++ score in log space (B19)
+#
+# The argument A = sinh(T)·cosθ·cosh(d) - cosh(T)·sinh(d), T = 2√c‖v‖, d = 2√c·r, grows like
+# e^{T + |d|}/4. Evaluated directly it overflowed float32 once T + |d| ≳ 89 and froze the radial
+# gradient past the sinh clip at T ≈ 87.8; a 2048-wide N(0, 1) input at default init has T ≈ 90.
+# --------------------------------------------------------------------------- #
+
+_DECIMAL_DIGITS = 50
+
+
+def _decimal_pp_scores(v_BI, z_PI, r_P1, c):
+    """HNN++ tangent scores 2‖z‖/√c·asinh(A) in 50-digit decimal on the float64 values of the inputs."""
+    decimal.getcontext().prec = _DECIMAL_DIGITS
+
+    def sinh(x):
+        return (x.exp() - (-x).exp()) / 2
+
+    def cosh(x):
+        return (x.exp() + (-x).exp()) / 2
+
+    def asinh(x):
+        val = (abs(x) + (x * x + 1).sqrt()).ln()
+        return val if x >= 0 else -val
+
+    sqrt_c = Dec(float(c)).sqrt()
+    z = [[Dec(float(e)) for e in row] for row in np.asarray(z_PI, np.float64)]
+    z_norm = [sum(e * e for e in row).sqrt() for row in z]
+    d = [2 * sqrt_c * Dec(float(e)) for e in np.asarray(r_P1, np.float64)[:, 0]]
+    out = np.zeros((v_BI.shape[0], len(z)))
+    for b, row in enumerate(np.asarray(v_BI, np.float64)):
+        v = [Dec(float(e)) for e in row]
+        v_norm = sum(e * e for e in v).sqrt()
+        t = 2 * sqrt_c * v_norm
+        for p in range(len(z)):
+            cos_theta = sum(e * f for e, f in zip(v, z[p], strict=True)) / (v_norm * z_norm[p]) if v_norm > 0 else Dec(0)
+            arg = sinh(t) * cos_theta * cosh(d[p]) - cosh(t) * sinh(d[p])
+            out[b, p] = float(2 * z_norm[p] / sqrt_c * asinh(arg))
+    return out
+
+
+@pytest.mark.parametrize("c", [0.3, 1.0])
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_hyp_regression_poincare_pp_tangent_scores_at_large_arguments_match_decimal(dtype, c):
+    """Tangent-input HNN++ scores at T = 2√c‖v‖ up to 400 and |d| = 2√c|r| up to 390 match a
+    50-digit decimal reference, aligned (cosθ = ±1) rows included.
+
+    v1.5.2 returned NaN/inf in both dtypes on this grid (float32 from T + |d| ≈ 89 on). Measured
+    here: ~1e-7 (float32) / ~1e-16 (float64) relative to the largest score
+    (logs/2026-12-03_gemini-audit/1e-poincare-layers/b19_score_accuracy_v2.out).
+    """
+    rng = np.random.default_rng(0)
+    in_dim = 8
+    t_B = np.r_[0.0, np.linspace(1.0, 15.0, 4), np.linspace(20.0, 60.0, 4), np.linspace(80.0, 200.0, 3)]
+    dirs_BI = rng.standard_normal((t_B.size, in_dim))
+    v_BI = dirs_BI / np.linalg.norm(dirs_BI, axis=1, keepdims=True) * (t_B / np.sqrt(c))[:, None]
+    z_PI = rng.standard_normal((8, in_dim))
+    z_PI[0] = v_BI[-1] / np.linalg.norm(v_BI[-1])  # cosθ = 1 with the farthest row
+    z_PI[1] = -z_PI[0]  # cosθ = -1
+    r_P1 = np.array([0.0, 0.0, 5.0, -5.0, 12.0, -40.0, 195.0, -195.0])[:, None] / np.sqrt(c)
+    v_BI, z_PI, r_P1 = (jnp.asarray(a, jnp.float32).astype(dtype) for a in (v_BI, z_PI, r_P1))
+    manifold = get_poincare(dtype)
+
+    got_BP = np.asarray(jax.jit(manifold._compute_mlr_pp_tangent)(v_BI, z_PI, r_P1, c), np.float64)
+    ref_BP = _decimal_pp_scores(v_BI, z_PI, r_P1, c)
+
+    assert np.isfinite(got_BP).all(), got_BP
+    tol = 1e-6 if dtype == jnp.float32 else 1e-14
+    err = np.max(np.abs(got_BP - ref_BP)) / np.max(np.abs(ref_BP))
+    assert err < tol, err
+
+
+@pytest.mark.parametrize("in_dim", [512, 2048])
+def test_hyp_regression_poincare_pp_wide_tangent_input_f32_matches_f64(in_dim):
+    """Default init, N(0, 1) tangent input. At in_dim = 2048 the scaled radius T ≈ 90 passed the
+    float32 sinh clip, and v1.5.2's float32 scores were 4.9e-2 off float64 (relative to the
+    largest); now 5e-5."""
+    batch, out_dim, c = 16, 10, 1.0
+    head32, head64 = (
+        HypRegressionPoincarePP(get_poincare(dt), in_dim, out_dim, rngs=nnx.Rngs(0), input_space="tangent", param_dtype=dt)
+        for dt in (jnp.float32, jnp.float64)
+    )
+    head64.kernel[...] = head32.kernel[...].astype(jnp.float64)
+    head64.bias[...] = head32.bias[...].astype(jnp.float64)
+    v32_BI = jax.random.normal(jax.random.PRNGKey(1), (batch, in_dim), dtype=jnp.float32)
+
+    y32, y64 = head32(v32_BI, c), head64(v32_BI.astype(jnp.float64), c)
+    assert jnp.all(jnp.isfinite(y32))
+    assert _max_rel_err(y32, y64) < 2e-4, _max_rel_err(y32, y64)
+
+
+def _assert_jacobian_matches_central_differences(f, x, h=1e-6, atol=1e-7):
+    """jacrev of f (float64) against central differences, scaled by the largest entry (at least 1)."""
+    jac = np.asarray(jax.jacrev(f)(x))
+    flat = np.asarray(x).reshape(-1)
+    fd = np.zeros((*jac.shape[: jac.ndim - x.ndim], flat.size))
+    for i in range(flat.size):
+        e = np.zeros_like(flat)
+        e[i] = h
+        step = jnp.asarray(e.reshape(x.shape), x.dtype)
+        fd[..., i] = (np.asarray(f(x + step)) - np.asarray(f(x - step))) / (2 * h)
+    jac = jac.reshape(fd.shape)
+    scale = max(1.0, float(np.max(np.abs(fd))))
+    assert np.allclose(jac, fd, rtol=0.0, atol=atol * scale), np.max(np.abs(jac - fd)) / scale
+
+
+@pytest.mark.parametrize("c", [0.3, 1.0])
+def test_hyp_regression_poincare_pp_tangent_score_derivatives_across_the_log_seam(c):
+    """float64: the score's derivatives w.r.t. v and r match central differences with T = 2√c‖v‖ and
+    |d| = 2√c|r| on both sides of the log-space seam at 20 (19.9 … 20.1), and far past it (T = 150,
+    |d| = 120)."""
+    dtype = jnp.float64
+    manifold = get_poincare(dtype)
+    key_u, key_z = jax.random.split(jax.random.PRNGKey(5))
+    t_B1 = jnp.array([19.9, 20.0, 20.1, 150.0], dtype=dtype)[:, None] / 2
+    v_BI = _tangent_rows(key_u, 4, 5, t_B1, c)
+    z_PI = jax.random.normal(key_z, (4, 5), dtype=dtype)
+    r_P1 = jnp.array([9.95, -10.0, 10.05, 60.0], dtype=dtype)[:, None] / jnp.sqrt(c)
+
+    _assert_jacobian_matches_central_differences(lambda v: manifold._compute_mlr_pp_tangent(v, z_PI, r_P1, c), v_BI)
+    _assert_jacobian_matches_central_differences(lambda r: manifold._compute_mlr_pp_tangent(v_BI, z_PI, r, c), r_P1)
+
+
+@pytest.mark.parametrize("c", [0.3, 1.0])
+def test_hyp_regression_poincare_pp_tangent_origin_jacobian_past_the_seam(c):
+    """At v = 0 with |d| = 2√c|r| = 100, past the log-space seam, the Jacobian is still exactly 4·z
+    and matches central differences, and the float32 score is finite and equals -4‖z‖·r (v1.5.2:
+    NaN in float32 there)."""
+    dtype, in_dim, out_dim = jnp.float64, 5, 3
+    manifold = get_poincare(dtype)
+    z_PI = jax.random.normal(jax.random.PRNGKey(6), (out_dim, in_dim), dtype=dtype)
+    r_P1 = jnp.array([50.0, -50.0, 3.0], dtype=dtype)[:, None] / jnp.sqrt(c)
+
+    def scores_O(v_I):
+        return manifold._compute_mlr_pp_tangent(v_I[None, :], z_PI, r_P1, c)[0]
+
+    zero_I = jnp.zeros((in_dim,), dtype=dtype)
+    jac_OI = jax.jacrev(scores_O)(zero_I)
+    assert jnp.allclose(jac_OI, 4.0 * z_PI, rtol=0.0, atol=1e-12), jnp.max(jnp.abs(jac_OI - 4.0 * z_PI))
+    _assert_jacobian_matches_central_differences(scores_O, zero_I)
+
+    s32_O = get_poincare(jnp.float32)._compute_mlr_pp_tangent(
+        jnp.zeros((1, in_dim), jnp.float32), z_PI.astype(jnp.float32), r_P1.astype(jnp.float32), c
+    )[0]
+    expected_O = -4.0 * jnp.linalg.norm(z_PI, axis=-1) * r_P1[:, 0]
+    assert jnp.allclose(s32_O, expected_O, rtol=1e-6, atol=0.0), (s32_O, expected_O)
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_hyp_regression_poincare_pp_tangent_scores_unchanged_below_the_seam(dtype):
+    """Below the seam (T <= 20, |d| <= 20) the score is the v1.5.2 direct formula: bit for bit at
+    c = 1, and within a few roundings at other c (measured: 1 ulp in ~35 % of the cells)."""
+    from hyperbolix.utils.math_utils import MIN_NORM, asinh, cosh, floor_at, safe_norm, sinh
+    from hyperbolix.utils.precision import MATMUL_PRECISION
+
+    def v152_score(v, z, r, c):
+        sqrt_c = jnp.sqrt(c)
+        d_1P = 2 * sqrt_c * r.T
+        z_norm_P1 = floor_at(safe_norm(z)[:, None], 1e-15)
+        n_B1 = floor_at(safe_norm(v)[:, None], MIN_NORM)
+        t_B1 = 2 * sqrt_c * n_B1
+        dot_BP = jnp.einsum("bi,oi->bo", v, z / z_norm_P1, precision=MATMUL_PRECISION)
+        arg_BP = (sinh(t_B1) / n_B1) * dot_BP * cosh(d_1P) - cosh(t_B1) * sinh(d_1P)
+        return 2 * z_norm_P1.T * asinh(arg_BP) / sqrt_c
+
+    manifold = get_poincare(dtype)
+    for c in (1.0, 0.3):
+        key_t, key_u, key_z, key_r = jax.random.split(jax.random.PRNGKey(7), 4)
+        t_B1 = jax.random.uniform(key_t, (64, 1), dtype=jnp.float64, minval=0.0, maxval=10.0)
+        v_BI = _tangent_rows(key_u, 64, 12, t_B1, c).astype(dtype).at[:2].set(0.0)
+        z_PI = (jax.random.normal(key_z, (16, 12), dtype=jnp.float64) / 3).astype(dtype)
+        r_P1 = (jax.random.uniform(key_r, (16, 1), dtype=jnp.float64, minval=-9.9, maxval=9.9) / np.sqrt(c)).astype(dtype)
+        cc = jnp.asarray(c, dtype)
+        new_BP = jax.jit(manifold._compute_mlr_pp_tangent)(v_BI, z_PI, r_P1, cc)
+        old_BP = jax.jit(v152_score)(v_BI, z_PI, r_P1, cc)
+        if c == 1.0:
+            assert jnp.array_equal(new_BP, old_BP), jnp.max(jnp.abs(new_BP - old_BP))
+        else:
+            assert jnp.allclose(new_BP, old_BP, rtol=4 * float(jnp.finfo(dtype).eps), atol=0.0), jnp.max(
+                jnp.abs(new_BP - old_BP)
+            )
+
+
+# --------------------------------------------------------------------------- #
+# Ganea MLR in two GEMMs (B12)
+# --------------------------------------------------------------------------- #
+
+
+def _decimal_ganea_scores_and_grad(x_BD, k_PD, p_PD, c, w_P):
+    """Ganea et al. 2018 Eq. 25 in 50-digit decimal, through the Möbius addition w = (-p) ⊕ x and
+    a = ptransp_0(k, p) = (1 - c‖p‖²)·k, independent of the library's algebra. Returns the scores
+    (B, P) and the gradient of sum_p w_p·score_p w.r.t. x by central differences (h = 1e-20)."""
+    decimal.getcontext().prec = _DECIMAL_DIGITS
+    cd = Dec(float(c))
+
+    def dot(a, b):
+        return sum(e * f for e, f in zip(a, b, strict=True))
+
+    def score(x, k, p):
+        cp = cd * dot(p, p)
+        a = [(1 - cp) * e for e in k]
+        u = [-e for e in p]
+        uy, uu, yy = dot(u, x), dot(u, u), dot(x, x)
+        den = 1 + 2 * cd * uy + cd * cd * uu * yy
+        w = [((1 + 2 * cd * uy + cd * yy) * ue + (1 - cd * uu) * xe) / den for ue, xe in zip(u, x, strict=True)]
+        a_norm = dot(a, a).sqrt()
+        arg = 2 * cd.sqrt() * dot(w, a) / ((1 - cd * dot(w, w)) * a_norm)
+        asinh = (abs(arg) + (arg * arg + 1).sqrt()).ln() * (1 if arg >= 0 else -1)
+        return 2 / (1 - cp) * a_norm / cd.sqrt() * asinh
+
+    def to_dec(arr):
+        return [[Dec(float(e)) for e in row] for row in np.asarray(arr, np.float64)]
+
+    X, K, P = to_dec(x_BD), to_dec(k_PD), to_dec(p_PD)
+    W = [Dec(float(e)) for e in np.asarray(w_P, np.float64)]
+    S = np.array([[float(score(x, k, p)) for k, p in zip(K, P, strict=True)] for x in X])
+    h = Dec("1e-20")
+    G = np.zeros(np.asarray(x_BD).shape)
+    for b, x in enumerate(X):
+        for d in range(len(x)):
+            xp, xm = list(x), list(x)
+            xp[d] += h
+            xm[d] -= h
+            diff = sum(wt * (score(xp, k, p) - score(xm, k, p)) for wt, k, p in zip(W, K, P, strict=True))
+            G[b, d] = float(diff / (2 * h))
+    return S, G
+
+
+def _ball_point(a, direction, c=1.0):
+    """A float32-representable ball point at scaled radius a along direction, as float64."""
+    u = np.asarray(direction, np.float64)
+    return np.asarray(np.tanh(a / 2) / np.sqrt(c) * u / np.linalg.norm(u), np.float32).astype(np.float64)
+
+
+def _ganea_head_scores_and_grad(dtype, x_BD, k_PD, p_PD, w_P, c=1.0):
+    layer = HypRegressionPoincare(get_poincare(dtype), k_PD.shape[1], k_PD.shape[0], rngs=nnx.Rngs(0), param_dtype=dtype)
+    layer.kernel[...] = jnp.asarray(k_PD, dtype)
+    layer.bias[...] = jnp.asarray(p_PD, dtype)
+    x = jnp.asarray(x_BD, dtype)
+    w = jnp.asarray(w_P, dtype)
+    s = np.asarray(layer(x, c), np.float64)
+    g = np.asarray(jax.grad(lambda xx: jnp.sum(layer(xx, c) * w))(x), np.float64)
+    return s, g
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_hyp_regression_poincare_far_opposite_pair_matches_eq25(dtype):
+    """x and the hyperplane base point p at scaled radius 7.5 on opposite sides (√c·d(x, p) = 15).
+
+    The per-pair Möbius difference (-p) ⊕ x cannot pass the float32 ball's ceiling: v1.5.2's float32
+    score was 1.6e-1 off and its input gradient had the wrong sign. The two-GEMM form: 1.7e-6 /
+    1.4e-5 (float32), 2e-16 / 3e-15 (float64), relative to the largest entry.
+    """
+    rng = np.random.default_rng(0)
+    e1 = np.eye(4)[0]
+    x_BD = np.stack([_ball_point(7.5, e1)])
+    p_PD = np.stack([_ball_point(7.5, -e1), _ball_point(1.0, rng.standard_normal(4))])
+    k_PD = np.asarray(np.stack([e1 + 0.1 * rng.standard_normal(4), rng.standard_normal(4)]) * 0.3, np.float32)
+    w_P = np.cos(np.arange(2))
+    ref_S, ref_G = _decimal_ganea_scores_and_grad(x_BD, k_PD, p_PD, 1.0, w_P)
+
+    s, g = _ganea_head_scores_and_grad(dtype, x_BD, k_PD, p_PD, w_P)
+
+    assert np.all(np.sign(g) == np.sign(ref_G)), (g, ref_G)
+    tol_s, tol_g = (1e-5, 1e-4) if dtype == jnp.float32 else (1e-13, 1e-12)
+    assert np.max(np.abs(s - ref_S)) / np.max(np.abs(ref_S)) < tol_s
+    assert np.max(np.abs(g - ref_G)) / np.max(np.abs(ref_G)) < tol_g
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_hyp_regression_poincare_tiny_kernels_match_eq25(dtype):
+    """1e-18-scale kernels with base points at scaled radius 2.8 (λ_p ≈ 16): scores and input
+    gradients match Eq. 25.
+
+    v1.5.2 floored ‖ptransp_0(k)‖ at 1e-15 and multiplied the floor back by λ_p: 31x too large in
+    both dtypes. The normalization here has no floor.
+    """
+    rng = np.random.default_rng(1)
+    x_BD = np.stack([_ball_point(a, rng.standard_normal(4)) for a in (0.5, 2.0, 4.0)])
+    p_PD = np.stack([_ball_point(2.8, rng.standard_normal(4)) for _ in range(3)])
+    k_PD = np.asarray(rng.standard_normal((3, 4)) * 1e-18, np.float32)
+    w_P = np.cos(np.arange(3))
+    ref_S, ref_G = _decimal_ganea_scores_and_grad(x_BD, k_PD, p_PD, 1.0, w_P)
+
+    s, g = _ganea_head_scores_and_grad(dtype, x_BD, k_PD, p_PD, w_P)
+
+    tol = 1e-6 if dtype == jnp.float32 else 1e-13
+    assert np.max(np.abs(s - ref_S)) / np.max(np.abs(ref_S)) < tol
+    assert np.max(np.abs(g - ref_G)) / np.max(np.abs(ref_G)) < tol
