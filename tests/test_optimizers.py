@@ -1285,11 +1285,12 @@ def test_jitted_step_reads_curvature_changed_after_tracing(name):
     assert abs(float(model_j.curv()) - 3.0) < 0.2
 
 
-def _carried_step_from_scaled_radius(a: float, dtype) -> tuple[jnp.ndarray, jnp.ndarray]:
+def _carried_step_from_scaled_radius(a: float, dtype) -> tuple[jnp.ndarray, jnp.ndarray, float, float]:
     """Three RAdam steps of a hyperboloid point at scaled radius ``a`` while its linked c grows each step.
 
     Both dtypes start from the same float32-rounded point and see the same gradients, so the
-    float32 run's distance from the float64 one is the arithmetic's own error.
+    float32 run's distance from the float64 one is the arithmetic's own error. Returns the point,
+    its first moment, the c the last step was taken at, and the c after it.
     """
     c0, dim = 0.5, 8
     spatial = np.sinh(a) / np.sqrt(c0) * np.ones(dim) / np.sqrt(dim)
@@ -1300,11 +1301,12 @@ def _carried_step_from_scaled_radius(a: float, dtype) -> tuple[jnp.ndarray, jnp.
     state = tx.init(params)
     rng = np.random.default_rng(0)
     for _ in range(3):
+        c_step = float(curv())
         grads = {"point": jnp.asarray(rng.standard_normal(dim + 1), dtype=dtype), "curv": jnp.asarray(-1.0, dtype=dtype)}
         updates, state = tx.update(grads, state, params)
         params["point"][...] = params["point"][...] + updates["point"]
         params["curv"][...] = params["curv"][...] + updates["curv"]
-    return params["point"][...], cast(RAdamState, state).m1["point"]
+    return params["point"][...], cast(RAdamState, state).m1["point"], c_step, float(curv())
 
 
 def test_float32_carry_to_new_curvature_tracks_float64_at_scaled_radius_8():
@@ -1315,15 +1317,25 @@ def test_float32_carry_to_new_curvature_tracks_float64_at_scaled_radius_8():
     O(x₀²) terms instead: with it, this run's float32 moment is 3.4e-1 (relative) away from float64
     and the point 6.2e-4; with the derivative of ``proj``, 4.2e-7 and 7.7e-8
     (``logs/2026-12-03_gemini-audit/1a-optim/probe_carry_end_to_end.out``).
+
+    The float64 point must also lie on the sheet of the c after the update and off the sheet of
+    the c its last step was taken at: without a carry (as on 1.5.2) the float32-vs-float64
+    comparison alone would pass too.
     """
-    point32, m1_32 = _carried_step_from_scaled_radius(8.0, jnp.float32)
-    point64, m1_64 = _carried_step_from_scaled_radius(8.0, jnp.float64)
+    point32, m1_32, _, _ = _carried_step_from_scaled_radius(8.0, jnp.float32)
+    point64, m1_64, c_step, c_new = _carried_step_from_scaled_radius(8.0, jnp.float64)
 
     def rel(x32, x64):
         return float(jnp.linalg.norm(x32.astype(jnp.float64) - x64) / jnp.linalg.norm(x64))
 
     assert rel(m1_32, m1_64) <= 1e-5
     assert rel(point32, point64) <= 1e-5
+    # The carry happened: on the new sheet, off the old one (the time slots differ by 2.2e-9 relative
+    # at this radius, far above float64 rounding), and the moment tangent there.
+    assert c_new > c_step * 1.005
+    assert hyperboloid.is_in_manifold(point64, c_new, atol=1e-12)
+    assert not hyperboloid.is_in_manifold(point64, c_step, atol=1e-12)
+    assert hyperboloid.is_in_tangent_space(m1_64, point64, c_new, atol=1e-9)
 
 
 def test_stereographic_learnable_curvature_crosses_zero_jit_equals_eager():
@@ -1569,6 +1581,10 @@ def test_float32_params_keep_float32_updates_and_moments_under_x64(make_tx):
     (the bias correction ``1 - beta**count`` is a float64 array under x64), and inside
     optax.MultiSteps the two branches of its lax.cond then disagreed on dtype and raised.
     The float32 run also lands where the float64 run lands, to float32 rounding.
+
+    Only the ``multisteps`` case fails on 1.5.2. The ``radam`` case is a control: eagerly,
+    ``optax.apply_updates`` casts a promoted update back to the parameter dtype, so it passed
+    there too (the traced case is ``test_traced_update_keeps_float32_dtype_under_x64``).
     """
     finals = {}
     for dtype in (jnp.float32, jnp.float64):
