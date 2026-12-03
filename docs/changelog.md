@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [1.6.0] - Unreleased
+## [1.6.0] - 2026-12-03
 
 Bug fixes from an external audit of 1.5.2, in six areas: the Riemannian optimizers, the distributions and decomposition tools, the origin maps, the gyrovector core, the Poincaré layers and the hyperboloid layers. No signature changes except new keyword arguments, and no default changes. Parameter shapes and init draws are unchanged, except the `FGGLorentzMLR(reset_params="default")` bound for float64 parameters (one float32 rounding step). Outside the regimes a fix targets, values are unchanged or change by rounding; each entry below says which. Five changes need action when upgrading:
 
@@ -687,7 +687,8 @@ versioning.
 ### References
 - Based on research by Ganea et al. (2018), Bécigneul & Ganea (2019), Bdeir et al. (2023)
 
-[Unreleased]: https://github.com/timoklein/hyperbolix/compare/v1.5.2...HEAD
+[Unreleased]: https://github.com/timoklein/hyperbolix/compare/v1.6.0...HEAD
+[1.6.0]: https://github.com/timoklein/hyperbolix/compare/v1.5.2...v1.6.0
 [1.6.0]: https://github.com/timoklein/hyperbolix/compare/v1.5.2...v1.6.0
 [1.5.2]: https://github.com/timoklein/hyperbolix/compare/v1.5.1...v1.5.2
 [1.5.1]: https://github.com/timoklein/hyperbolix/compare/v1.5.0...v1.5.1
