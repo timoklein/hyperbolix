@@ -1471,12 +1471,15 @@ def _mobius_denominator_floor(dtype: jnp.dtype, c: float) -> float:
 
 
 def _mobius_denominator_reference(x_D: jnp.ndarray, y_D: jnp.ndarray, c: float) -> jnp.ndarray:
-    """``1 + 2c⟨x,y⟩ + c²‖x‖²‖y‖²`` re-derived as the implementation now spells it (``c > 0``).
+    """``1 + 2c⟨x,y⟩ + c²‖x‖²‖y‖²`` in a cancellation-free spelling independent of the library's (``c > 0``).
 
     The factored identity ``(1 - c·r_x·r_y)² + c·r_x·r_y·‖x̂ + ŷ‖²``, floored at
-    ``_boundary_divisor_floor²``. This replica moved with the code on 2026-09-08; before that it was
-    the literal difference floored at ``MIN_NORM``, which in float64 clamped legitimate near-boundary
-    pairs eight orders of magnitude too early.
+    ``_boundary_divisor_floor²``. It was the library's own spelling from 2026-09-08 until 1.6.0, which
+    switched to the closed form ``B_x·B_y + c‖x + y‖²`` (exact derivatives at operands of norm below
+    ``MIN_NORM``); both are free of cancellation inside the ball and agree to rounding, so the
+    replica stays as an independent reference. Before 2026-09-08 it was the literal difference
+    floored at ``MIN_NORM``, which in float64 clamped legitimate near-boundary pairs eight orders of
+    magnitude too early.
     """
     r_x = jnp.maximum(jnp.sqrt(jnp.dot(x_D, x_D)), poincare_impl.MIN_NORM)
     r_y = jnp.maximum(jnp.sqrt(jnp.dot(y_D, y_D)), poincare_impl.MIN_NORM)

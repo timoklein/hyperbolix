@@ -143,74 +143,90 @@ def _mobius_denominator(
     sign: int,
     x_sqnorm: Float[Array, ""] | None = None,
     y_sqnorm: Float[Array, ""] | None = None,
+    signed_sum_sqnorm: Float[Array, ""] | None = None,
 ) -> Float[Array, ""]:
     """The Möbius denominator ``1 + sign·2c⟨x,y⟩ + c²‖x‖²‖y‖²``, formed without cancellation.
 
     ``sign`` is a **static** Python ``+1``/``-1``: ``+1`` is the denominator of ``⊕`` and of
     ``gyr[x,y]``, ``-1`` the one under ``dist``/``logmap``'s ``(-x) ⊕ y``.
 
-    Why not the literal spelling: with ``r_x = ‖x‖``, ``r_y = ‖y‖`` and ``x̂``, ``ŷ`` the unit
-    directions, ``2(1 ± cos) = ‖x̂ ± ŷ‖²`` and ``1 + t² = (1 - t)² + 2t`` give, for ``t = |c|r_x r_y``::
+    Why not the literal spelling: near the boundary the result is ``O(e^{-2a})`` while the literal
+    terms are ``O(1)``, so float32 loses it entirely from scaled radius ≈ 8.
 
-        1 + sign·2c⟨x,y⟩ + c²r_x²r_y² = (1 - t)² + t·‖x̂ + τ·ŷ‖²,   τ = sign·sgn(c)
+    **c > 0: the closed form.** With ``B_x = 1 - c‖x‖²`` (``= 2/λ_x``), expanding both sides shows::
 
-    (for ``c > 0`` the ``-`` denominator takes the chord ``‖x̂ - ŷ‖`` and the ``+`` denominator the
-    sum ``‖x̂ + ŷ‖``; for ``c < 0`` the two swap, which is what ``τ`` encodes). Every term on the
-    right is non-negative and the subtraction ``1 - t`` happens *before* the square, so an O(1)
-    result stops being the difference of two O(e^{2a}) terms. Measured on a radial pair 0.1 apart
-    at ``c = 1`` (``logs/2026-09-08_hyperboloid_tangent_primitives/step3_equivalence.py``): at
-    geodesic radius 10 in float32 ``dist`` is 2.9e-2 wrong as-is and 4.3e-6 here. At radius 20 in
-    float64, ``dist`` is 7.519e-02 wrong as-is and 5.367e-10 here
-    (``probe_poincare_mobius_ebebd09.out``, table D.i).
+        1 + sign·2c⟨x,y⟩ + c²‖x‖²‖y‖² = B_x·B_y + c‖x + sign·y‖²
+
+    Inside the ball both terms are non-negative, so nothing cancels, and the right side is a
+    polynomial in ``(x, y, c)``: no norm, floor, square root or division, hence exact derivatives of
+    every order at every input, the origin included. The form it replaces factored the polynomial
+    through the unit directions ``x/‖x‖``, ``y/‖y‖`` with both norms floored at ``MIN_NORM = 1e-15``.
+    The floor left a spurious ``(c·‖y‖/MIN_NORM)‖x‖²`` term, so for an operand of norm strictly
+    between 0 and 1e-15 the gradient was wrong by O(1) (-0.1 for an exact -1.0 at ``‖x‖ = 9e-16``,
+    ``c = 1``, and 25 % on an entry of ``jacrev(Poincare.logmap)``), and at an exact zero operand
+    the Hessian was 1e15 where the exact entry is ``2c²‖y‖²`` (audit B4). The closed form is just
+    as cancellation-free near the boundary: ``B`` is stored to absolute ``eps``, the same chart floor
+    the factored ``(1 - c‖x‖‖y‖)²`` had, and ``x + sign·y`` is exact for nearly coincident (``-``)
+    and nearly antipodal (``+``) pairs, where it is small.
+
+    **c ≤ 0: the factored form, unchanged.** With ``r_x = ‖x‖``, ``r_y = ‖y‖``, ``x̂``, ``ŷ`` the unit
+    directions and ``t = c·r_x r_y``::
+
+        1 + sign·2c⟨x,y⟩ + c²r_x²r_y² = (1 + t)² - t·‖x̂ - sign·ŷ‖²
+
+    Every term is non-negative for ``t ≤ 0``, so the spherical antipode, where the denominator is
+    legitimately 0, comes out without cancellation; ``B_x·B_y + c‖·‖²`` would cancel there. The
+    ``MIN_NORM`` floors on ``r_x``, ``r_y`` keep this branch's gradient error for operands of norm
+    below 1e-15 (stereographic ``c < 0`` only). Both branches are written in signed ``c`` and give
+    the literal slope ``∂D/∂c = 2·sign·⟨x,y⟩`` at ``c = 0``.
+
+    Measured on a radial pair 0.1 apart at ``c = 1``
+    (``logs/2026-09-08_hyperboloid_tangent_primitives/step3_equivalence.py``): at geodesic radius 10
+    in float32 ``dist`` was 2.9e-2 wrong with the literal spelling and 4.3e-6 with the factored one;
+    at radius 20 in float64, 7.519e-02 and 5.367e-10 (``probe_poincare_mobius_ebebd09.out``, table
+    D.i). The closed form keeps that accuracy (``tests/test_gyrovector_core.py``).
 
     The floor is :func:`_boundary_divisor_floor` **squared**, a quarter of the analytic minimum of
-    the denominator over projected points: both radii at the cap, with the directions that zero the
-    ``‖x̂ + τŷ‖`` term (``x = y`` for the ``-`` denominator, antipodal for the ``+`` one). At
-    ``c = 1`` that minimum is 1.6e-10 (float32) / 1.3e-23 (float64). The minimum itself sat inside
-    the capped points' rounding band. It bound not only at exact coincidence but for capped pairs up
-    to ``√c·d ≈ 0.29-0.45`` (float32) / ``0.02-0.04`` (float64) from coincidence or antipodality.
-    There it dropped ``∂D/∂x`` from ``logmap``, ``ptransp`` and ``⊕``: float64 gradients off by
-    1.5e-3 to 9.4e-3 relative, against a chart floor of 6e-5 to 1.1e-4
-    (``logs/2026-09-29_cancellation-free/floorfix/``). The quartered floor is slack for every capped
-    pair. For ``c ≤ 0`` the denominator legitimately reaches 0 (the sphere's antipode), so
-    ``MIN_NORM`` is kept there.
+    the denominator over projected points (both radii at the cap, ``x + sign·y = 0``). No projected
+    pair reaches it: the minimum itself sat inside the capped points' rounding band and, as a floor,
+    dropped ``∂D/∂x`` from ``logmap``, ``ptransp`` and ``⊕`` for capped pairs up to ``√c·d ≈ 0.29-0.45``
+    (float32) / ``0.02-0.04`` (float64) from coincidence or antipodality
+    (``logs/2026-09-29_cancellation-free/floorfix/``); the quartered floor is slack for every capped
+    pair. It stays for a point outside the ball, which was never projected and could drive ``B_x·B_y``
+    negative. For ``c ≤ 0`` the floor is ``MIN_NORM``.
 
-    ``x_sqnorm``/``y_sqnorm`` let a caller that already reduced ``⟨x,x⟩``/``⟨y,y⟩`` for its
-    numerator hand them over; the chord/sum is then the only extra reduction this costs.
+    ``x_sqnorm``/``y_sqnorm``/``signed_sum_sqnorm`` (``‖x + sign·y‖²``) let a caller that already
+    reduced them for its numerator hand them over. ``_addition`` and ``_gyration`` reduce all three,
+    so the ``c > 0`` form costs them no reduction; the ``c ≤ 0`` branch still costs one, because
+    ``c`` is traced and both branches run.
     """
     c_arr = jnp.asarray(c)
     if x_sqnorm is None:
         x_sqnorm = jnp.dot(x_D, x_D, precision=MATMUL_PRECISION)
     if y_sqnorm is None:
         y_sqnorm = jnp.dot(y_D, y_D, precision=MATMUL_PRECISION)
-    # `floor_at(safe_sqrt(·), MIN_NORM)`, the `_proj` idiom: the floor sits *outside* the sqrt
-    # because `r_x` divides below, and `safe_sqrt` supplies the finite derivative at an exact 0
-    # that the floor alone would not. The floored value is deliberately used for the product `t`
-    # as well: at `x = 0` the 1e-15 in `t` cancels the 1e15 the normalization puts into
-    # `d‖x̂ + τŷ‖²/dx`, so the gradient of the denominator at the origin stays the exact `2·sign·c·y`
-    # instead of collapsing to 0 (the value there is 1 ∓ O(1e-15·|c|·r_y), i.e. 1 in float32).
+    if signed_sum_sqnorm is None:
+        signed_sum_D = x_D + sign * y_D
+        signed_sum_sqnorm = jnp.dot(signed_sum_D, signed_sum_D, precision=MATMUL_PRECISION)
+    # c > 0. `B_x * B_y` is one product of two O(B) terms, symmetric in x and y, so `d(x, y) ==
+    # d(y, x)` holds bitwise as it must (test_dist_properties); `‖x - y‖²` is symmetric too, since
+    # `x - y` is the exact negation of `y - x`.
+    positive_denom = (1.0 - c_arr * x_sqnorm) * (1.0 - c_arr * y_sqnorm) + c_arr * signed_sum_sqnorm
+
+    # c ≤ 0, as it was. `floor_at(safe_sqrt(·), MIN_NORM)`, the `_proj` idiom: the floor sits
+    # *outside* the sqrt because `r_x` divides below, and `safe_sqrt` supplies the finite derivative
+    # at an exact 0 that the floor alone would not. The floored value is deliberately used for the
+    # product `t` as well: at `x = 0` the 1e-15 in `t` cancels the 1e15 the normalization puts into
+    # `d‖x̂ - sign·ŷ‖²/dx`, so the gradient at the origin stays the exact `2·sign·c·y`.
+    # `(r_x * r_y)` keeps its parentheses: `c_arr * r_x * r_y` associates as `(c_arr * r_x) * r_y`,
+    # which is not invariant under swapping x and y.
     r_x = floor_at(safe_sqrt(x_sqnorm), MIN_NORM)
     r_y = floor_at(safe_sqrt(y_sqnorm), MIN_NORM)
-    x_hat_D = x_D / r_x
-    y_hat_D = y_D / r_y
-    # `(r_x * r_y)` must keep its parentheses: `c_arr * r_x * r_y` associates as
-    # `(c_arr * r_x) * r_y`, which is *not* invariant under swapping x and y, and `1 - t` turns
-    # that 1-ulp asymmetry into a relative one of eps/(1 - t) — enough to break `d(x, y) ==
-    # d(y, x)` in float32 past geodesic radius ~5 (test_dist_properties). Everything else here is
-    # already swap-symmetric: `r_x*r_y` and `x̂ + ŷ` are commutative, `x̂ - ŷ` is the exact
-    # negation of `ŷ - x̂`, and the floor reads only the dtype.
-    # Keep both factorizations directly in signed `c`. Besides avoiding cancellation at either sign,
-    # this gives both branches the literal origin slope d(denom)/dc = 2·sign·⟨x,y⟩. Using
-    # `abs(c)` plus a sign-selected direction has the same values away from zero but differentiates
-    # with the wrong one-sided sign at exactly c = 0.
     signed_t = c_arr * (r_x * r_y)
-    positive_gap = 1.0 - signed_t
-    positive_w_D = x_hat_D + sign * y_hat_D
-    positive_denom = positive_gap * positive_gap + signed_t * jnp.sum(positive_w_D**2)
-
     negative_gap = 1.0 + signed_t
-    negative_w_D = x_hat_D - sign * y_hat_D
+    negative_w_D = x_D / r_x - sign * (y_D / r_y)
     negative_denom = negative_gap * negative_gap - signed_t * jnp.sum(negative_w_D**2)
+
     denom = jnp.where(c_arr > 0, positive_denom, negative_denom)
     return floor_at(denom, jnp.where(c_arr > 0, _boundary_divisor_floor(x_D, c) ** 2, MIN_NORM))
 
@@ -290,9 +306,9 @@ def _addition(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature
     num_D = coef_b * s_D + coef_g * x
     # `_mobius_denominator` replaces `1 + 2c·xy + c²·x2·y2`: near-antipodal boundary operands make
     # that an O(ε²) difference of O(1) terms, which float32 cannot resolve at all (the whole value
-    # is rounding noise from geodesic radius ≈ 8). It reuses `x2`/`y2` and drops the `xy` reduction
-    # in exchange for the chord/sum one, so the op still costs five reductions over the inputs.
-    denom = _mobius_denominator(x, y, c, sign=1, x_sqnorm=x2, y_sqnorm=y2)
+    # is rounding noise from geodesic radius ≈ 8). For c > 0 it is `B_x·B_y + c·s2` from `x2`, `y2`
+    # and `s2` above; the c ≤ 0 branch adds one reduction, so the op costs five over the inputs.
+    denom = _mobius_denominator(x, y, c, sign=1, x_sqnorm=x2, y_sqnorm=y2, signed_sum_sqnorm=s2)
 
     # ‖num‖² expanded in the same two coefficients that built `num_D`, so the clamp decision is
     # consistent with the vector it is applied to (an independently derived norm, e.g. the equally
@@ -358,9 +374,9 @@ def _gyration(
     coeff_s = -c * (sz - (1 - c * x_sqnorm) * yz)  # B, scalar
     num_D = 2 * (coeff_x * x + coeff_s * s_D)  # (dim,)
     # Same denominator, and the same cancellation, as `_addition`; see `_mobius_denominator`. The
-    # five reductions above replace ‖x‖², ‖y‖², ⟨x,y⟩, ⟨x,z⟩, ⟨y,z⟩ one for one, so the op still
-    # costs the five plus the denominator's chord/sum.
-    denom = _mobius_denominator(x, y, c, sign=1, x_sqnorm=x_sqnorm, y_sqnorm=y_sqnorm)  # scalar
+    # five reductions above replace ‖x‖², ‖y‖², ⟨x,y⟩, ⟨x,z⟩, ⟨y,z⟩ one for one; the c > 0
+    # denominator reuses ‖x‖², ‖y‖², ‖s‖², and its c ≤ 0 branch adds one reduction.
+    denom = _mobius_denominator(x, y, c, sign=1, x_sqnorm=x_sqnorm, y_sqnorm=y_sqnorm, signed_sum_sqnorm=s_sqnorm)  # scalar
 
     return z + num_D / denom
 
