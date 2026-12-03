@@ -822,7 +822,7 @@ $$
 
 two GEMMs ($x\hat a^\top$ and $xp^\top$, pinned to `HIGHEST`) and no $(B, P, D)$ tensor: at $B = 2048$,
 512 input dimensions and $P = 1000$ classes the compiled `value_and_grad` needs 80 MiB instead of
-24 GiB, and at $P = 10$ it runs in 0.024 of the 1.5.2 time on CPU (forward 0.039). At small radius
+24 GiB, and at $P = 10$ it takes 0.02 of the 1.5.2 time on CPU, and 0.33 (`value_and_grad`) to 0.85 (forward) on an A100. At small radius
 the scores change by rounding (at most 4.1e-7 relative to the largest entry).
 
 One regime is worse than before. For an input $x$ close to a far base point $p$, the factor
@@ -862,7 +862,7 @@ derivative (2 per unit of tangent norm), and a
 64-point cluster at $a = 7$ (directions within about 1e-4) gives a mean at 6.991 that lies 1.3e-4
 from the float64 mean (1.0e-3 for the same cluster at $a = 9$). In float64 it agrees with
 `hyperboloid_to_poincare(lorentz_midpoint(...))` of the lifted points to 1e-12. The batch norm's
-train step costs 1.06× (forward) and 1.03× (`value_and_grad`) its 1.5.2 time on CPU.
+train step costs 0.97 to 1.04× (forward) and 0.69 to 0.93× (`value_and_grad`) its 1.5.2 time (A100 and CPU).
 
 The variance form needs the deviations $k - \bar k$ of every point from every midpoint, an
 $(N, M, C)$ tensor for $N$ weight rows over $M$ points of dimension $C$, like `lorentz_midpoint`'s
@@ -871,7 +871,7 @@ float32), which covers the batch norm ($N = 1$), and in blocks of rows above tha
 $N = 512$, $M = 8192$, $C = 64$ the compiled forward needs 68 MiB of temporary memory, where 1.5.2's
 Klein average, which formed no such tensor, needed 2.1 MiB. For one-hot weights (a codebook update) the VQ layer uses segment sums instead:
 `HypVQEmbeddingPoincare.ema_update` at $K = 512$ codes, $N = 8192$, $C = 64$ takes 18 MiB and 5.4 ms
-(1.5.2: 34 MiB and 28.6 ms, CPU).
+(1.5.2: 34 MiB and 28.6 ms; CPU, measured before the release merge).
 
 ## Init Scale vs. Depth
 
