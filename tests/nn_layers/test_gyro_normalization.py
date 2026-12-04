@@ -30,7 +30,9 @@ from hyperbolix.nn_layers import (
     PoincareGyroRMSNorm,
     ProperVelocityGyroBatchNorm,
     ProperVelocityGyroRMSNorm,
+    frechet_variance,
 )
+from hyperbolix.utils.math_utils import floor_at
 
 # ============================================================================
 # Per-manifold configuration + input helpers
@@ -664,6 +666,250 @@ def test_bn_pv_output_frechet_mean_sits_at_the_bias():
 
     drift_old, _ = drift_and_spread(_LogEuclideanPVGyroBatchNorm)
     assert drift_old > 2e-2, f"negative control: the log-Euclidean mean drifts only {drift_old:.3e}"
+
+
+# ----------------------------------------------------------------------------
+# The one-frame train/eval path (1.7) against the composition it replaced
+# ----------------------------------------------------------------------------
+
+BN_MODELS = ["hyperboloid", "pv"]
+
+
+def _bn_composition(bn, x_NF, c, use_running_average, gamma=None, bias=None):
+    """The 1.6 ``_GyroBatchNormBase.__call__``: ``frechet_variance``, ``gyro_difference``, ``scalar_mul``,
+    ``addition``, ``proj``. Returns the output and the running statistics it would store."""
+    m = bn.manifold
+    gamma = bn.gamma[...] if gamma is None else gamma
+    bias = bn.bias[...] if bias is None else bias
+    if use_running_average:
+        mu_F = m.expmap_0(bn._lift(bn.running_mean[...]), c)
+        var = floor_at(bn.running_var[...], bn.min_var)
+        new_mean_D, new_var = bn.running_mean[...], bn.running_var[...]
+    else:
+        mu_F = bn._batch_mean(x_NF, c)
+        var = floor_at(frechet_variance(x_NF, mu_F, m, c), bn.min_var)
+        new_mean_D = bn.momentum * bn.running_mean[...] + (1.0 - bn.momentum) * bn._lower(m.logmap_0(mu_F, c))
+        new_var = bn.momentum * bn.running_var[...] + (1.0 - bn.momentum) * var
+    x_cent_NF = jax.vmap(m.gyro_difference, in_axes=(None, 0, None))(mu_F, x_NF, c)
+    factor = m._cast(gamma) / jnp.sqrt(m._cast(var) + bn.eps)
+    x_scaled_NF = jax.vmap(m.scalar_mul, in_axes=(None, 0, None))(factor, x_cent_NF, c)
+    bias_pt_F = m.expmap_0(bn._lift(bias), c)
+    x_out_NF = jax.vmap(m.addition, in_axes=(None, 0, None))(bias_pt_F, x_scaled_NF, c)
+    return jax.vmap(m.proj, in_axes=(0, None))(x_out_NF, c), new_mean_D, new_var
+
+
+def _bn_cluster(model, a, spread, n, dim, c, dtype, seed):
+    """``n`` points within ``spread`` (geodesic, scaled) of a centre at scaled radius ``a``, built in float64."""
+    key_c, key_d = jax.random.split(jax.random.PRNGKey(seed))
+    centre_D = np.array(jax.random.normal(key_c, (dim,), dtype=jnp.float64))
+    centre_D *= a / np.sqrt(c) / np.linalg.norm(centre_D)
+    m64 = Hyperboloid(dtype=jnp.float64)
+    centre_A = m64.expmap_0(m64.embed_spatial_0(jnp.asarray(centre_D)), c)
+    steps_ND = np.array(jax.random.normal(key_d, (n, dim), dtype=jnp.float64)) * spread / np.sqrt(c) / np.sqrt(dim)
+    tangent_NA = jax.vmap(m64.ptransp_0, in_axes=(0, None, None))(
+        jax.vmap(m64.embed_spatial_0)(jnp.asarray(steps_ND)), centre_A, c
+    )
+    x_NA = jax.vmap(m64.expmap, in_axes=(0, None, None))(tangent_NA, centre_A, c)
+    x_NF = x_NA if model == "hyperboloid" else x_NA[:, 1:]
+    return jnp.asarray(x_NF, dtype=dtype)
+
+
+@pytest.mark.parametrize("use_running_average", [False, True], ids=["train", "eval"])
+@pytest.mark.parametrize("dtype", DTYPES)
+@pytest.mark.parametrize("model", BN_MODELS)
+def test_bn_one_frame_matches_the_composition(model, dtype, use_running_average):
+    """One frame per point equals ``frechet_variance`` + ``gyro_difference`` + ``scalar_mul`` + ``addition`` + ``proj``.
+
+    Clusters of spread 0.05 to 2 centred at scaled radius 0 to 9 (the Cartesian near-origin branch and the polar
+    frame), ``c`` 0.1 and 1, gain 1.3, a nonzero bias, a running mean and variance away from their init; output and
+    stored running statistics (kept in at least float32), eager and under jit. Both are compared with the composition
+    in float64 on the same inputs; float32 may be as far from it as the float32 composition is (times 1.25), which in
+    train mode at scaled radius 9 is 1e-3 (the batch mean's float32 rounding, amplified by the small variance).
+    Measured largest difference, relative to the row's largest coordinate or 1: float32 train 1.8e-3 (composition
+    1.9e-3), eval 1.4e-6 (composition 1.9e-6); float64 2.3e-13 (``logs/2026-12-04_v1.7/C-norms/
+    n2_test_grid_margins.out``).
+    """
+    cfg = CONFIGS[model]
+    tol = 1e-5 if dtype == jnp.float32 else 4e-12
+    for c in (0.1, 1.0):
+        for a, spread in ((0.0, 0.05), (0.02, 0.01), (1.0, 0.5), (4.0, 2.0), (9.0, 0.3)):
+            x_NF = _bn_cluster(model, a, spread, 12, 5, c, dtype, seed=int(10 * a) + int(10 * c))
+            layers = []
+            for dt in (dtype, jnp.float64):
+                bn = cfg["bn"](cfg["make"](dt), num_features=5)
+                bn.gamma[...] = jnp.asarray(1.3, dtype=bn.gamma[...].dtype)
+                bn.bias[...] = jnp.asarray(np.linspace(-0.2, 0.3, 5), dtype=bn.bias[...].dtype)
+                bn.running_mean[...] = jnp.asarray(np.linspace(0.3, -0.1, 5), dtype=bn.running_mean[...].dtype)
+                bn.running_var[...] = jnp.asarray(0.7, dtype=bn.running_var[...].dtype)
+                layers.append(bn)
+            bn, bn64 = layers
+            ref_NF, ref_mean_D, ref_var = _bn_composition(bn64, jnp.asarray(x_NF, jnp.float64), c, use_running_average)
+            ref_NF = np.asarray(ref_NF)
+            scale_N = np.maximum(1.0, np.max(np.abs(ref_NF), axis=-1))
+            stats_before = (bn.running_mean[...], bn.running_var[...])
+            allowed = tol
+            if dtype == jnp.float32:
+                comp_NF = np.asarray(_bn_composition(bn, x_NF, c, use_running_average)[0], np.float64)
+                allowed = max(tol, 1.25 * float(np.max(np.max(np.abs(comp_NF - ref_NF), axis=-1) / scale_N)))
+            for jit in (False, True):
+                bn.running_mean[...], bn.running_var[...] = stats_before  # each call starts from the same statistics
+                if jit:
+                    out_NF = nnx.jit(lambda bn, x, c: bn(x, c=c, use_running_average=use_running_average))(bn, x_NF, c)
+                else:
+                    out_NF = bn(x_NF, c=c, use_running_average=use_running_average)
+                assert out_NF.dtype == dtype
+                err_N = np.max(np.abs(np.asarray(out_NF, dtype=np.float64) - ref_NF), axis=-1)
+                where = (c, a, spread, jit, float(np.max(err_N / scale_N)))
+                assert np.all(err_N <= allowed * scale_N), (*where, allowed)
+                # The statistics are stored in at least float32: compare against the reference as stored.
+                stat_dtype = bn.running_mean[...].dtype
+                stat_tol = max(tol, 4 * float(jnp.finfo(stat_dtype).eps))
+                for got, want in ((bn.running_mean[...], ref_mean_D), (bn.running_var[...], ref_var)):
+                    want = np.asarray(jnp.asarray(want, stat_dtype), np.float64)
+                    assert np.allclose(np.asarray(got, np.float64), want, rtol=stat_tol, atol=stat_tol), where
+
+
+def _bn_loss_fn(model, dtype, one_frame, use_running_average):
+    """``(s, gamma, bias, c) -> <w, out>`` through the layer or the 1.6 composition, float64-jitted.
+
+    The input is the spatial part ``s``; a hyperboloid point gets its time slot ``sqrt(1/c + |s|^2)`` here, as an
+    upstream layer forms it. The ambient gradient's component normal to the sheet is not defined by the layer's
+    values (the one-frame path and the composition read the time slot differently off the sheet,
+    ``logs/2026-12-04_v1.7/C-norms/n2_ambient_split.out``); the derivative along the sheet is.
+    """
+    cfg = CONFIGS[model]
+    manifold = cfg["make"](dtype)
+
+    def loss(s_ND, gamma, bias, c):
+        if cfg["time"]:
+            x_NF = jnp.concatenate([jnp.sqrt(1 / c + jnp.sum(s_ND**2, axis=-1, keepdims=True)), s_ND], axis=-1)
+        else:
+            x_NF = s_ND
+        bn = cfg["bn"](manifold, num_features=bias.shape[0], param_dtype=dtype)  # built at this trace level
+        bn.running_mean[...] = jnp.linspace(0.3, -0.1, bias.shape[0], dtype=dtype)
+        bn.running_var[...] = jnp.asarray(0.7, dtype=dtype)
+        if one_frame:
+            bn.gamma[...] = gamma
+            bn.bias[...] = bias
+            out_NF = bn(x_NF, c=c, use_running_average=use_running_average)
+        else:
+            out_NF = _bn_composition(bn, x_NF, c, use_running_average, gamma=gamma, bias=bias)[0]
+        w_NF = jnp.cos(jnp.arange(out_NF.size, dtype=dtype)).reshape(out_NF.shape)
+        return jnp.sum(w_NF * out_NF)
+
+    return jax.jit(loss)
+
+
+def _bn_batch(model, batch, c, dtype):
+    """Spatial parts of the four-point batches the derivative tests use."""
+    t = CONFIGS[model]["time"]
+    if batch == "coincident":
+        return jnp.broadcast_to(_bn_cluster(model, 1.2, 0.0, 1, 3, c, dtype, seed=1)[:, t:], (4, 3))
+    if batch == "origin":
+        return _bn_cluster(model, 0.0, 0.0, 4, 3, c, dtype, seed=2)[:, t:]
+    s_ND = _bn_cluster(model, 1.5, 0.8, 4, 3, c, dtype, seed=3)[:, t:]
+    return s_ND.at[0].set(0.0) if batch == "mixed" else s_ND
+
+
+BN_BATCHES = ["coincident", "origin", "spread", "mixed"]
+
+
+@pytest.mark.parametrize("use_running_average", [False, True], ids=["train", "eval"])
+@pytest.mark.parametrize("batch", BN_BATCHES)
+@pytest.mark.parametrize("model", BN_MODELS)
+def test_bn_one_frame_gradients_match_finite_differences(model, batch, use_running_average):
+    """Gradients in the input (its spatial part), the gain, the shift and ``c`` at a coincident batch, at the origin,
+    at a spread batch and at a spread batch with one point at the origin: central differences of float64 values, and
+    the composition's autodiff, agree with the layer's.
+
+    At a coincident batch every centred point is the origin (the series of the scaling factor and a floored
+    variance); at the origin batch the mean is the origin (the Cartesian centring branch).
+    """
+    dtype = jnp.float64
+    c = 0.7
+    args = (
+        _bn_batch(model, batch, c, dtype),
+        jnp.asarray(1.3, dtype),
+        jnp.asarray([0.2, -0.1, 0.05], dtype),
+        jnp.asarray(c, dtype),
+    )
+    new = _bn_loss_fn(model, dtype, True, use_running_average)
+    old = _bn_loss_fn(model, dtype, False, use_running_average)
+    grads_new = jax.grad(new, argnums=(0, 1, 2, 3))(*args)
+    grads_old = jax.grad(old, argnums=(0, 1, 2, 3))(*args)
+    h = 1e-6
+    for i, (g_new, g_old) in enumerate(zip(grads_new, grads_old, strict=True)):
+        flat = np.asarray(args[i], np.float64).reshape(-1)
+        fd = np.empty_like(flat)
+        for k in range(flat.size):
+            plus, minus = flat.copy(), flat.copy()
+            plus[k] += h
+            minus[k] -= h
+            args_p, args_m = list(args), list(args)
+            args_p[i] = jnp.asarray(plus.reshape(np.shape(args[i])), dtype)
+            args_m[i] = jnp.asarray(minus.reshape(np.shape(args[i])), dtype)
+            fd[k] = (float(new(*args_p)) - float(new(*args_m))) / (2 * h)
+        g_new = np.asarray(g_new, np.float64).reshape(-1)
+        g_old = np.asarray(g_old, np.float64).reshape(-1)
+        scale = 1.0 + np.max(np.abs(fd))
+        assert np.all(np.isfinite(g_new)), (i, g_new)
+        assert np.max(np.abs(g_new - fd)) <= 1e-6 * scale, (i, g_new, fd)
+        assert np.max(np.abs(g_new - g_old)) <= 1e-11 * scale, (i, g_new, g_old)
+
+
+@pytest.mark.parametrize("use_running_average", [False, True], ids=["train", "eval"])
+@pytest.mark.parametrize("batch", BN_BATCHES)
+@pytest.mark.parametrize("model", BN_MODELS)
+def test_bn_one_frame_second_derivatives(model, batch, use_running_average):
+    """Mixed ``∂²L/∂c∂s``, ``∂²L/∂gamma∂s`` and pure ``∂²L/∂s²`` (along fixed directions) against central differences
+    of the layer's own gradient and against the composition's autodiff, float64.
+
+    Two pre-existing defects of the manifold's ops are excluded, not hidden: at a coincident batch (each point equals
+    the mean, away from the origin) the pure second derivative of ``Hyperboloid.gyro_difference`` is wrong in both
+    spellings (6e-2 relative), so there the layer is only held to the composition; at a batch with one point exactly at
+    the origin, ``dist``'s pure second derivative is ~1e15 (``logs/2026-12-04_v1.7/C-norms/
+    n2_frame_origin_hessian.out``), which the 1.6 variance used and the layer no longer does, so there the layer is
+    only held to the differences.
+    """
+    dtype = jnp.float64
+    c0 = 0.7
+    s_ND = _bn_batch(model, batch, c0, dtype)
+    gamma, bias_D, c = jnp.asarray(1.3, dtype), jnp.asarray([0.2, -0.1, 0.05], dtype), jnp.asarray(c0, dtype)
+    rng = np.random.default_rng(0)
+    u_ND = jnp.asarray(rng.normal(size=s_ND.shape), dtype)
+    v_ND = jnp.asarray(rng.normal(size=s_ND.shape), dtype)
+    h = 1e-5
+
+    def quantities(loss, with_fd):
+        grad_s = jax.grad(loss)
+
+        def gs_u(s, g, c):
+            return jnp.sum(grad_s(s, g, bias_D, c) * u_ND)
+
+        ad = {
+            "d_cx": float(jax.grad(gs_u, 2)(s_ND, gamma, c)),
+            "d_gx": float(jax.grad(gs_u, 1)(s_ND, gamma, c)),
+            "d_xx": float(jnp.sum(jax.jvp(lambda s: grad_s(s, gamma, bias_D, c), (s_ND,), (v_ND,))[1] * u_ND)),
+        }
+        if not with_fd:
+            return ad, None
+        fd = {
+            "d_cx": float(gs_u(s_ND, gamma, c + h) - gs_u(s_ND, gamma, c - h)) / (2 * h),
+            "d_gx": float(gs_u(s_ND, gamma + h, c) - gs_u(s_ND, gamma - h, c)) / (2 * h),
+            "d_xx": float(gs_u(s_ND + h * v_ND, gamma, c) - gs_u(s_ND - h * v_ND, gamma, c)) / (2 * h),
+        }
+        return ad, fd
+
+    ad_new, fd = quantities(_bn_loss_fn(model, dtype, True, use_running_average), with_fd=True)
+    ad_old, _ = quantities(_bn_loss_fn(model, dtype, False, use_running_average), with_fd=False)
+    for k in ("d_cx", "d_gx", "d_xx"):
+        assert np.isfinite(ad_new[k]), (k, ad_new)
+        broken_gyro_difference = batch == "coincident" and not use_running_average and k == "d_xx"
+        broken_dist = batch == "mixed" and not use_running_average and k == "d_xx"
+        if not broken_gyro_difference:
+            assert abs(ad_new[k] - fd[k]) <= 1e-7 * (1 + abs(fd[k])), (k, ad_new[k], fd[k])
+        if not broken_dist:
+            assert abs(ad_new[k] - ad_old[k]) <= 1e-12 * (1 + abs(ad_old[k])), (k, ad_new[k], ad_old[k])
 
 
 # ============================================================================
