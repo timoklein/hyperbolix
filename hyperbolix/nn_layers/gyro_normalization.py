@@ -55,7 +55,7 @@ Dimension key
   N: flattened number of points (product of all leading dims)
   F: feature dim of an input point  (ambient: D+1 for Hyperboloid, D for PV)
   D: spatial feature dim (== ``num_features``)
-  A: ambient dim D+1 of a PV point lifted to the hyperboloid
+  A: ambient dim D+1 of a hyperboloid point (or of a PV point lifted to the hyperboloid)
 
 References
 ----------
@@ -73,11 +73,27 @@ from jax.typing import DTypeLike
 from jaxtyping import Array, Float
 
 from hyperbolix.manifolds import Manifold
-from hyperbolix.manifolds.hyperboloid import Hyperboloid
+from hyperbolix.manifolds._gyrovector_core import _clamp_norm
+from hyperbolix.manifolds.hyperboloid import Hyperboloid, _time_slot
 from hyperbolix.manifolds.isometry_mappings import hyperboloid_to_pv, pv_to_hyperboloid
 from hyperbolix.manifolds.poincare import Poincare
 from hyperbolix.manifolds.proper_velocity import ProperVelocity
-from hyperbolix.utils.math_utils import floor_at
+from hyperbolix.utils.math_utils import (
+    _arsinhc,
+    _artanhc,
+    _origin_far_c,
+    _origin_series_mask,
+    _safe_sq_norm_and_norm,
+    _scalar_mul_ratio,
+    _sinhc,
+    _tanhc,
+    asinh,
+    atanh,
+    floor_at,
+    safe_sqrt,
+    sinh,
+    tanh,
+)
 
 from ._helpers import validate_hyperboloid_manifold, validate_poincare_manifold, validate_pv_manifold
 from .hyperboloid_core import lorentz_midpoint
@@ -346,6 +362,74 @@ class ProperVelocityGyroBatchNorm(_GyroBatchNormBase):
 # ======================================================================================
 
 
+def _rms_factor(gamma: Float[Array, ""], r_N1: Float[Array, "N 1"], eps: float, dtype: DTypeLike) -> Float[Array, "N 1"]:
+    """``gamma / (r + eps)``, formed in the promoted dtype of ``gamma`` and ``r`` and then cast to ``dtype``.
+
+    This is what ``scalar_mul(gamma / (dist_0(x) + eps), x)`` did before 1.7: the quotient promoted against the
+    ``param_dtype`` gain, the manifold's ``scalar_mul`` cast the factor to the point's dtype.
+    """
+    return jnp.asarray(gamma / (r_N1 + eps), dtype=dtype)
+
+
+def _sinh_ray_rescale(
+    x_s_ND: Float[Array, "N D"], gamma: Float[Array, ""], eps: float, c: Float[Array, ""]
+) -> Float[Array, "N D"]:
+    """Spatial part of ``(gamma / (d₀(x) + eps)) ⊗ x`` on the hyperboloid and in proper velocity, in one pass.
+
+    Both models share the spatial coordinates ``x_s`` (PV coordinates are the hyperboloid's spatial part) and the
+    radius ``a = √c·d₀(x) = asinh(√c·‖x_s‖)``. The gyro scaling by ``f`` keeps the direction and maps ``a`` to
+    ``f·a``, so the result is ``sinh(f·a)/(√c·‖x_s‖)·x_s``. That ratio is the PV ``scalar_mul`` factor
+    (:func:`~hyperbolix.utils.math_utils._scalar_mul_ratio` with ``sinh``/``asinh``): below the series seam it is
+    the smooth composite of ``f`` and ``c·‖x_s‖²``, so every derivative is finite and right at the origin; above it
+    the closed form takes the same ``a`` the radius was read from. One reduction pair over ``x_s``
+    (``_safe_sq_norm_and_norm``, max-scaled, so ``‖x_s‖`` is finite up to the float32 coordinate ceiling) and one
+    ``asinh``, where the composition ``dist_0``, ``logmap_0``, ``expmap_0``, ``proj`` reduced ``x_s`` or its image
+    four to five times and took two ``asinh``. The hyperboloid passes its ambient points with the time coordinate
+    set to 0, which the rescale keeps at exactly 0.
+    """
+    sq_N, rho_N = _safe_sq_norm_and_norm(x_s_ND)
+    sq_N1, rho_N1 = sq_N[:, None], rho_N[:, None]
+    sqrt_c = jnp.sqrt(c)
+    a_N1 = asinh(sqrt_c * rho_N1)  # √c·d₀(x)
+    f_N1 = _rms_factor(gamma, a_N1 / sqrt_c, eps, x_s_ND.dtype)
+    z_sq_N1 = c * sq_N1
+    z_N1 = jnp.sqrt(_origin_far_c(z_sq_N1, c)) * rho_N1
+
+    # Evaluated only past the seam, where z = √c·‖x_s‖ and a = asinh(z); `_scalar_mul_ratio` hands it z = 1 below
+    # the seam, where sinh(f·a) is finite and its derivatives too (f·a < gamma·√c).
+    def closed_form(f_, z_):
+        return sinh(f_ * a_N1) / z_
+
+    scale_N1 = _scalar_mul_ratio(f_N1, z_sq_N1, z_N1, ratio=_sinhc, inverse_ratio=_arsinhc, closed_form=closed_form)
+    return scale_N1 * x_s_ND
+
+
+def _tanh_ray_rescale(
+    x_ND: Float[Array, "N D"], gamma: Float[Array, ""], eps: float, c: Float[Array, ""]
+) -> Float[Array, "N D"]:
+    """``(gamma / (d₀(x) + eps)) ⊗ x`` on the Poincaré ball in one pass, clamped to the ball as ``proj`` does.
+
+    ``a = √c·d₀(x)/2 = atanh(√c·‖x‖)`` and the Möbius scaling maps ``a`` to ``f·a``, so the result is
+    ``tanh(f·a)/(√c·‖x‖)·x``, the Poincaré ``scalar_mul`` factor (``_scalar_mul_ratio`` with ``tanh``/``atanh``)
+    with the closed form on the shared ``a``. One plain sum of squares (``x`` is a ball point, as in ``dist_0`` and
+    ``scalar_mul``). The boundary clamp is ``proj``'s (``_clamp_norm``), given the result's squared norm
+    ``scale²·‖x‖²`` as a scalar instead of a second reduction over the result; ``scalar_mul`` and the trailing
+    ``proj`` of the composition each reduced the result once.
+    """
+    sq_N1 = jnp.sum(x_ND**2, axis=-1, keepdims=True)
+    sqrt_c = jnp.sqrt(c)
+    a_N1 = atanh(sqrt_c * safe_sqrt(sq_N1))  # √c·d₀(x)/2
+    f_N1 = _rms_factor(gamma, 2 * a_N1 / sqrt_c, eps, x_ND.dtype)
+    z_sq_N1 = c * sq_N1
+    z_N1 = jnp.sqrt(_origin_far_c(z_sq_N1, c)) * jnp.sqrt(jnp.where(_origin_series_mask(z_sq_N1), jnp.ones_like(sq_N1), sq_N1))
+
+    def closed_form(f_, z_):
+        return tanh(f_ * a_N1) / z_
+
+    scale_N1 = _scalar_mul_ratio(f_N1, z_sq_N1, z_N1, ratio=_tanhc, inverse_ratio=_artanhc, closed_form=closed_form)
+    return _clamp_norm(scale_N1 * x_ND, (scale_N1 * scale_N1) * sq_N1, c)
+
+
 class _GyroRMSNormBase(nnx.Module):
     """Shared gyro radial RMSNorm logic. Not instantiated directly.
 
@@ -368,6 +452,10 @@ class _GyroRMSNormBase(nnx.Module):
     """
 
     _time_dims: int = 0
+    # Whether the gyro-bias result is projected again (the Poincaré ball only: its addition clamps from the
+    # input reductions, the trailing ``proj`` re-clamps on the result as before 1.7). The hyperboloid's addition
+    # rebuilds the time slot itself and PV's ``proj`` is the identity.
+    _proj_after_bias: bool = False
 
     def __init__(
         self,
@@ -394,8 +482,18 @@ class _GyroRMSNormBase(nnx.Module):
         # not on the `Manifold` protocol (Euclidean and Stereographic do not define it).
         return cast("Hyperboloid | ProperVelocity | Poincare", self.manifold).embed_spatial_0(v_D)
 
+    def _rescale(self, x_NF: Float[Array, "N F"], c: Float[Array, ""]) -> Float[Array, "N F"]:
+        """``(gamma / (dist_0(x) + eps)) ⊗ x`` per row, on the manifold. Overridden per manifold."""
+        raise NotImplementedError
+
     def __call__(self, x: Float[Array, "... F"], c: float = 1.0) -> Float[Array, "... F"]:
         """Apply gyro radial RMS normalization to on-manifold points.
+
+        Each row is ``(gamma / (dist_0(x) + eps)) ⊗ x``, evaluated in one pass along the ray of ``x``
+        (one reduction over the input, one ``asinh``/``atanh``; see :func:`_sinh_ray_rescale` and
+        :func:`_tanh_ray_rescale`), equal to the composition ``dist_0``, ``scalar_mul``, ``proj`` to
+        rounding, with the same derivatives at and near the origin. With ``use_bias`` the result is
+        then gyro-translated by ``expmap_0(bias)`` (and projected again on the Poincaré ball).
 
         Parameters
         ----------
@@ -410,18 +508,18 @@ class _GyroRMSNormBase(nnx.Module):
         n_ambient = self.num_features + self._time_dims
         if orig_shape[-1] != n_ambient:
             raise ValueError(f"x must have {n_ambient} ambient coordinates on its last axis, got shape {orig_shape}")
-        x_NF = x.reshape(-1, orig_shape[-1])
+        # The manifold's dtype decides: points and curvature are cast as its own methods cast them.
+        x_NF = self.manifold._cast(x.reshape(-1, orig_shape[-1]))
+        c_arr = cast("Hyperboloid | ProperVelocity | Poincare", self.manifold)._cast_c(c)
 
         # Per-sample radius normalization: dist_0 -> ~gamma via a single gyro scaling.
-        r_N = jax.vmap(self.manifold.dist_0, in_axes=(0, None))(x_NF, c)
-        factor_N = self.gamma[...] / (r_N + self.eps)
-        out_NF = jax.vmap(self.manifold.scalar_mul, in_axes=(0, 0, None))(factor_N, x_NF, c)
+        out_NF = self._rescale(x_NF, c_arr)
 
         if self.use_bias:
-            bias_pt_F = self.manifold.expmap_0(self._lift(self.bias[...]), c)
-            out_NF = jax.vmap(self.manifold.addition, in_axes=(None, 0, None))(bias_pt_F, out_NF, c)
-
-        out_NF = jax.vmap(self.manifold.proj, in_axes=(0, None))(out_NF, c)
+            bias_pt_F = self.manifold.expmap_0(self._lift(self.bias[...]), c_arr)
+            out_NF = jax.vmap(self.manifold.addition, in_axes=(None, 0, None))(bias_pt_F, out_NF, c_arr)
+            if self._proj_after_bias:
+                out_NF = jax.vmap(self.manifold.proj, in_axes=(0, None))(out_NF, c_arr)
         return out_NF.reshape(orig_shape)
 
 
@@ -437,6 +535,20 @@ class HyperboloidGyroRMSNorm(_GyroRMSNormBase):
         validate_hyperboloid_manifold(manifold_module, required_methods=_GYRO_RMS_METHODS)
         super().__init__(manifold_module, num_features, **kwargs)
 
+    def _rescale(self, x_NA: Float[Array, "N A"], c: Float[Array, ""]) -> Float[Array, "N A"]:
+        """Spatial part by :func:`_sinh_ray_rescale`, time slot rebuilt on the sheet from it (as ``expmap_0`` does).
+
+        The time coordinate is zeroed in place rather than sliced off: the rescale of a zero coordinate is exactly
+        zero, the norms and the time slot's sum of squares are unchanged by it, and the input is read only through
+        its spatial part, as ``dist_0`` and ``logmap_0`` read it. Slicing ``x[:, 1:]`` gave the same values but made
+        the backward pass 4-5x slower on CPU (the transposed slice, a pad into the ambient width, did not fuse;
+        ``logs/2026-12-04_v1.7/C-norms/n1_hyp_variants.out``).
+        """
+        spatial_A = jnp.arange(x_NA.shape[-1]) >= 1
+        out_NA = _sinh_ray_rescale(jnp.where(spatial_A, x_NA, 0.0), self.gamma[...], self.eps, c)
+        inv_c = jnp.asarray(1.0, dtype=x_NA.dtype) / c
+        return jnp.where(spatial_A, out_NA, _time_slot(out_NA, inv_c)[:, None])
+
 
 class ProperVelocityGyroRMSNorm(_GyroRMSNormBase):
     """Gyro radial RMSNorm for the Proper Velocity (PV) model.
@@ -447,6 +559,10 @@ class ProperVelocityGyroRMSNorm(_GyroRMSNormBase):
     def __init__(self, manifold_module: ProperVelocity, num_features: int, **kwargs):
         validate_pv_manifold(manifold_module, required_methods=_GYRO_RMS_METHODS)
         super().__init__(manifold_module, num_features, **kwargs)
+
+    def _rescale(self, x_ND: Float[Array, "N D"], c: Float[Array, ""]) -> Float[Array, "N D"]:
+        """:func:`_sinh_ray_rescale`; PV is all of R^D, so nothing is projected."""
+        return _sinh_ray_rescale(x_ND, self.gamma[...], self.eps, c)
 
 
 class PoincareGyroRMSNorm(_GyroRMSNormBase):
@@ -464,6 +580,12 @@ class PoincareGyroRMSNorm(_GyroRMSNormBase):
     in train and eval.
     """
 
+    _proj_after_bias = True
+
     def __init__(self, manifold_module: Poincare, num_features: int, **kwargs):
         validate_poincare_manifold(manifold_module, required_methods=_GYRO_RMS_METHODS)
         super().__init__(manifold_module, num_features, **kwargs)
+
+    def _rescale(self, x_ND: Float[Array, "N D"], c: Float[Array, ""]) -> Float[Array, "N D"]:
+        """:func:`_tanh_ray_rescale`, clamped to the ball on the scalar norm."""
+        return _tanh_ray_rescale(x_ND, self.gamma[...], self.eps, c)
