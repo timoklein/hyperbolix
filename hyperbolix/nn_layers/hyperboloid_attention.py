@@ -837,9 +837,14 @@ class HyperbolicFullAttention(_HyperbolicAttentionBase):
         # 3. Average heads via Lorentzian midpoint (uniform weights). Always the variance form: its
         #    (B, N, 1, H, D) intermediate is the size of the input, and the GEMM form would cancel
         #    when the H head aggregates of a token lie close together (class docstring).
-        uniform_BN1H = jnp.ones((B, N, 1, H), dtype=midpoint_BNHA.dtype) / H
-        averaged_BN1A = lorentz_midpoint(midpoint_BNHA, uniform_BN1H, c_attn, eps)  # (B, N, 1, A)
-        output_BNA = averaged_BN1A.squeeze(axis=2)  # (B, N, A)
+        #    With one head the average is the midpoint of a single point at weight 1, which only divides its
+        #    spatial part by sqrt(t * (1/t)) = 1 up to rounding: it is skipped (values equal to rounding).
+        if H == 1:
+            output_BNA = midpoint_BNHA[:, :, 0]  # (B, N, A)
+        else:
+            uniform_BN1H = jnp.ones((B, N, 1, H), dtype=midpoint_BNHA.dtype) / H
+            averaged_BN1A = lorentz_midpoint(midpoint_BNHA, uniform_BN1H, c_attn, eps)  # (B, N, 1, A)
+            output_BNA = averaged_BN1A.squeeze(axis=2)  # (B, N, A)
 
         # 4. Curvature change via spatial rescaling + time reconstruction
         output_spatial_BND = output_BNA[..., 1:]  # (B, N, D)

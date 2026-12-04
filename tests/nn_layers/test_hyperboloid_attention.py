@@ -757,6 +757,43 @@ def test_project_qkv_one_gemm_matches_per_head_htclinear(cls, dtype, rtol):
         assert float(jnp.max(jnp.abs(got - expected))) <= 10 * rtol * float(jnp.max(jnp.abs(expected)))
 
 
+@pytest.mark.parametrize("dtype,rtol", [(jnp.float32, 1e-6), (jnp.float64, 1e-14)], ids=["f32", "f64"])
+@pytest.mark.parametrize("centroid_form", ["variance", "gemm"])
+def test_full_attention_one_head_skips_the_head_average(dtype, rtol, centroid_form):
+    """With ``num_heads=1`` the head average (a midpoint of one point at weight 1) is skipped (1.7.0): output and
+    gradients equal v1.6.0's path, which applied it, to rounding; at a scaled radius up to ~5."""
+    c_in, c_attn, c_out = 0.8, 0.6, 1.2
+    model = HyperbolicFullAttention(7, 6, num_heads=1, param_dtype=dtype, centroid_form=centroid_form, rngs=nnx.Rngs(5))
+    raw = jax.random.normal(jax.random.PRNGKey(33), (2, 11, 7), dtype=dtype) * 1.5
+    x = jax.vmap(jax.vmap(Hyperboloid(dtype=dtype).proj, in_axes=(0, None)), in_axes=(0, None))(raw, c_in)
+    graphdef, state = nnx.split(model)
+
+    def with_head_average(state, x):
+        m = nnx.merge(graphdef, state)
+        q, k, v = m._project_qkv(x, c_in, c_attn)
+        weights_BHNM = jnp.transpose(m._attention_weights(q, k, c_attn, True), (0, 2, 1, 3))
+        mid_BHNA = lorentz_midpoint(jnp.transpose(v, (0, 2, 1, 3)), weights_BHNM, c_attn, m.eps, form=centroid_form)
+        mid_BNHA = jnp.transpose(mid_BHNA, (0, 2, 1, 3))  # (B, N, 1, A)
+        ones_BN11 = jnp.ones((*mid_BNHA.shape[:2], 1, 1), dtype=dtype)
+        avg_BNA = lorentz_midpoint(mid_BNHA, ones_BN11, c_attn, m.eps)[:, :, 0]
+        return spatial_to_hyperboloid(avg_BNA[..., 1:], c_attn, c_out, m.eps)
+
+    def layer(state, x):
+        return nnx.merge(graphdef, state)(x, c_in, c_attn, c_out, causal=True)
+
+    got, expected = jax.jit(layer)(state, x), jax.jit(with_head_average)(state, x)
+    assert float(jnp.max(jnp.abs(got - expected))) <= rtol * float(jnp.max(jnp.abs(expected)))
+
+    def loss(fn):
+        return lambda state, x: jnp.sum(jnp.sin(fn(state, x)))
+
+    grads_got = jax.jit(jax.grad(loss(layer), argnums=(0, 1)))(state, x)
+    grads_expected = jax.jit(jax.grad(loss(with_head_average), argnums=(0, 1)))(state, x)
+    largest = max(float(jnp.max(jnp.abs(g))) for g in jax.tree.leaves(grads_expected))
+    for g_got, g_expected in zip(jax.tree.leaves(grads_got), jax.tree.leaves(grads_expected), strict=True):
+        assert float(jnp.max(jnp.abs(g_got - g_expected))) <= 10 * rtol * largest
+
+
 def test_causal_linear_attention_bfloat16_error_does_not_grow_with_the_sequence():
     """The causal scan's running sums accumulate in at least float32 (1.7.0). With a bfloat16 carry the prefix sum
     is rounded at every step and the bfloat16 output drifts from the float32 run of the same layer as the sequence
