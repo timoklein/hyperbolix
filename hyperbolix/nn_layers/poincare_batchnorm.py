@@ -164,8 +164,17 @@ def poincare_weighted_midpoint(
     Rows that take the floor take its derivatives. On coincident points their first derivatives in
     the points, the weights and ``c`` and their second derivatives in ``c`` are exact, but the second
     derivative in the points misses the spread term's, whose value and first derivative vanish there:
-    an error the size of that second derivative, in float64 too. A tie keeps the GEMM value, so the
-    all-origin cloud and ``c = 0`` use the GEMM value's derivatives.
+    an error the size of that second derivative, in float64 too. On tight clusters that are not
+    coincident the floor also drops the spread term's first derivatives, which no longer vanish. In
+    float64 (c = 1, spread 1e-4, rows where rounding takes the floor at ``a = 10`` and 12) the first
+    derivative in the points is about 7e-5 relative off (5.6e-5 against 0.77; plain GEMM value:
+    2.9e-8), the mixed second derivative in ``c`` and the points is off by O(1) (0.31 against 0.52 at
+    ``a = 10``, 1.1 against 3.3 at ``a = 12``) and the second derivative in the points by up to 85 %.
+    A value-only floor (``gemm + stop_gradient(floored - gemm)``) would keep these at 1e-4 to 1e-8 in
+    float64 but makes the float32 first derivatives worse than the plain maximum (on coincident points
+    2.4e-3 against 7.4e-6 at ``a = 6`` and 1.4 against 2.6e-2 at ``a = 10``), so the plain maximum is
+    used; second-order uses (a learnable ``c`` under a meta-gradient) want ``"variance"`` far out. A tie
+    keeps the GEMM value, so the all-origin cloud and ``c = 0`` use the GEMM value's derivatives.
 
     This is the codebook-centroid operator of the hyperbolic-EMA VQ update
     (GGBall, Bu et al. 2026): pass the assigned encoder points as ``points`` and
