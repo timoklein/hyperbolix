@@ -925,6 +925,30 @@ def test_embedding_ema_empty_codes_unchanged(dtype, dim):
 
 
 @pytest.mark.parametrize("dtype", DTYPES, ids=["f32", "f64"])
+def test_embedding_counts_and_perplexity_match_the_one_hot(dtype):
+    """The code usage counts (EMA ``cluster_size``) and the perplexity come from segment sums; they equal the
+    one-hot sums of 1.6 bit for bit, unused codes and indices outside [0, K) (-1 and K, which count nowhere)
+    included."""
+    from hyperbolix.nn_layers.poincare_vq import _codebook_perplexity
+
+    K = 16
+    rng = np.random.default_rng(25)
+    indices_N = jnp.asarray(rng.integers(0, K - 3, 50), jnp.int32)  # codes 13..15 unused
+    p_K = jnp.mean(jax.nn.one_hot(indices_N, K, dtype=jnp.float32), axis=0)
+    expected = jnp.exp(-jnp.sum(p_K * jnp.log(p_K + 1e-10))).astype(jnp.float32)
+    assert jnp.array_equal(_codebook_perplexity(indices_N, K), expected)
+
+    _manifold, layer = _embedding(dtype, 4, num_codes=K)
+    z_NC = jax.vmap(Poincare(dtype=dtype).expmap_0, in_axes=(0, None))(_inputs(26, 52, 4, dtype), 1.0)
+    ema_indices_N = jnp.concatenate([indices_N, jnp.asarray([-1, K], jnp.int32)])
+    before_K = layer.cluster_size[...]
+    counts_K = jnp.sum(jax.nn.one_hot(ema_indices_N, K, dtype=dtype), axis=0)
+    expected_K = (layer.ema_decay * before_K + (1.0 - layer.ema_decay) * counts_K).astype(before_K.dtype)
+    layer.ema_update(z_NC, ema_indices_N, 1.0)
+    assert jnp.array_equal(layer.cluster_size[...], expected_K)
+
+
+@pytest.mark.parametrize("dtype", DTYPES, ids=["f32", "f64"])
 @pytest.mark.parametrize("c", [0.1, 1.0], ids=["c0.1", "c1.0"])
 def test_embedding_ema_fixed_point(dtype, c):
     """blend(x, x) = x: encoder points sitting exactly on the codes leave the

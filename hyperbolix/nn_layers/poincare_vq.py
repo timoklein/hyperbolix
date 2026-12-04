@@ -104,8 +104,9 @@ def _codebook_perplexity(indices_N: Array, num_codes: int) -> Array:
     ``num_codes`` means uniform usage. ``+1e-10`` guards ``log(0)`` for unused
     codes (their ``p_k log p_k → 0`` in the limit).
     """
-    one_hot_NK = jax.nn.one_hot(indices_N, num_codes, dtype=jnp.float32)  # (N, K)
-    p_K = jnp.mean(one_hot_NK, axis=0)  # (K,) batch usage frequency per code
+    # Uses per code from a segment sum (no (N, K) one-hot): exact counts, then the batch frequency.
+    counts_K = jax.ops.segment_sum(jnp.ones(indices_N.shape, dtype=jnp.float32), indices_N, num_codes)  # (K,)
+    p_K = counts_K / indices_N.shape[0]  # (K,) batch usage frequency per code
     entropy = -jnp.sum(p_K * jnp.log(p_K + 1e-10))  # nats
     return jnp.exp(entropy).astype(jnp.float32)
 
@@ -315,9 +316,9 @@ class HypVQEmbeddingPoincare(nnx.Module):
         # Projected at the call-time c, as in the forward, so an untouched code is stored on the ball.
         old_KC = jax.vmap(manifold.proj, in_axes=(0, None))(self.codebook[...].astype(dtype), c)  # (K, C)
 
-        # Assignment matrix A_NK = one-hot(argmin) — the indicator w_ij of Eq. 41.
-        A_NK = jax.nn.one_hot(indices_N, K, dtype=dtype)  # (N, K)
-        counts_K = jnp.sum(A_NK, axis=0)  # (K,) points assigned to each code
+        # Points assigned to each code: the indicator w_ij of Eq. 41 summed over the batch, as a segment sum
+        # (no (N, K) one-hot). An index outside [0, K) counts nowhere, as a one-hot row of it would.
+        counts_K = jax.ops.segment_sum(jnp.ones(indices_N.shape, dtype=dtype), indices_N, K)  # (K,)
         has_pts_K = counts_K > 0  # (K,) codes touched this batch
 
         # Eq. 41: per-code gyromidpoint of the assigned points, i.e. the weighted midpoint with
