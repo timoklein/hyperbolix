@@ -102,6 +102,7 @@ from ._gyrovector_core import (
     _boundary_divisor_floor,
     _conformal_factor,
     _conformal_factor_batch,
+    _expmap_polar,
     _gyration,
     _max_norm,
     _mobius_denominator,
@@ -414,28 +415,13 @@ def _expmap(v: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) 
     References:
         Ganea et al. "Hyperbolic neural networks." NeurIPS 2018.
     """
-    # One reduction: `safe_sqrt(sum(v**2))` inside the `floor_at`. `v` is a tangent vector and can
-    # be exactly zero, so `safe_sqrt` (double-`where`) rather than a plain `sqrt`, whose infinite
-    # derivative at 0 would meet a zero cotangent as NaN. The floor is deliberate and stays
-    # *around* the sqrt (`c_norm_prod` divides two lines below, and `tanh(t)/t → 1` needs the same
-    # floored t in numerator and denominator). `sum(v**2)` overflows float32 past coordinate
-    # 1.8e19, and a tangent vector that long comes from an already-diverging network; there the
-    # norm is `inf`, `tanh(inf)/inf * v` is the zero vector and `x ⊕ 0 = x`, so the result is the
-    # base point `x` (documented in the changelog). `_expmap_0` keeps the two-pass norm, so it
-    # stays finite past that coordinate and returns its boundary clamp instead.
-    # `axis=-1, keepdims=True` keeps the norm
-    # broadcastable against the `(..., dim)` operand it divides below (see _gyrovector_core._proj).
-    v_norm = floor_at(safe_sqrt(jnp.sum(v**2, axis=-1, keepdims=True)), MIN_NORM)
-    c_norm_prod = jnp.sqrt(c) * v_norm
-    lambda_x = _conformal_factor(x, c)
-    # ||second_term|| = |tanh(·)|/√c < 1/√c, i.e. strictly inside the ball, so an explicit _proj
-    # here is a no-op in the valid regime; _addition re-projects its output regardless. Skip it.
-    # `tanh` is the math_utils wrapper, matching _expmap_0 and _scalar_mul: it is more accurate
-    # than XLA's kernel (expm1 form above the dtype seam, odd Maclaurin series below it in float32)
-    # and its ±(1 - 10·eps) output clip only tightens the strict inequality above.
-    second_term = tanh(c_norm_prod * lambda_x / 2) / c_norm_prod * v
-    res = _addition(x, second_term, c, positive_c=True)
-    return res
+    # `x ⊕ tanh(θ/2)·v̂/√c` without forming the ball point of the step (`_gyrovector_core._expmap_polar`).
+    # The form before 1.7.0 built that point and added it with `_addition`: its gap `1 - tanh(θ/2)` is not
+    # representable once e^{-θ} falls below a few eps, and the `tanh` wrapper's clip at 1 - 10·eps made long
+    # inward steps saturate from θ ≈ 14.3 (float32) / 34.4 (float64); float32, radius 10, inward step 18
+    # returned radius 4.34 for 8.0. Its normalised direction and floored norm also gave NaN or wrong second
+    # derivatives at v = 0 and tiny v, which the series region of the new body removes.
+    return _expmap_polar(v, x, c, positive_c=True)
 
 
 def _expmap_0(v: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:

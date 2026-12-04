@@ -1,0 +1,494 @@
+"""The two-point maps of the ball models: Poincaré ``expmap``, Stereographic ``expmap`` and Poincaré ``logmap``.
+
+Before 1.7.0 Poincaré ``expmap`` built the ball point ``tanh(θ/2)·v̂/√c`` of the step and added it to ``x``. Its gap
+``1 - tanh(θ/2)`` is not representable once ``e^{-θ}`` falls below a few eps, and the ``tanh`` wrapper clipped at
+``1 - 10·eps``: long inward steps saturated from a scaled step length ``θ`` of about 14.3 (float32) / 34.4 (float64).
+Float32, base point on an axis at scaled radius 10, inward step of length 18: radius 4.34 for a true 8.0, and
+``∂y₀/∂v₀ = -0.94`` for a true 7.39. Its normalised direction and floored norm also made the second derivatives NaN
+at ``v = 0`` and at norms 1e-20 to 1e-13 (float32), and wrong at 1e-8 (both dtypes). Stereographic ``expmap`` had the
+same, and a ``tan`` pole at step angle π for ``c < 0``. Poincaré ``logmap`` had right values but NaN or wrong second
+derivatives at tiny ``y - x``.
+
+The oracles here are independent of the library code:
+
+- values: closed forms on an axis (float64 from the stored inputs), the textbook maps in NumPy float64, or the float64
+  library on the float32-valued inputs where the float32 result is the one tested;
+- derivatives: central finite differences (Richardson-extrapolated) of the textbook maps in NumPy float64, at the
+  inputs rounded to the tested dtype, never autodiff of the same code.
+
+Dimension key: D point dimension, B rows of a batch, P parameters of a map ``g(p)``, ``p = (v or y, x, c)``, P = 2D + 1
+"""
+
+from __future__ import annotations
+
+import functools
+from collections.abc import Callable
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+from hyperbolix.manifolds import Poincare
+from hyperbolix.manifolds import poincare as poincare_module
+
+_DTYPES = [jnp.float32, jnp.float64]
+_DTYPE_IDS = ["f32", "f64"]
+_EPS_MN = {jnp.float32: float(np.finfo(np.float32).eps) ** 0.75, jnp.float64: float(np.finfo(np.float64).eps) ** 0.75}
+_MANIFOLDS = {"poincare": Poincare}
+
+
+# --------------------------------------------------------------------------------------------------
+# Textbook references in NumPy long double (signed c: ball for c > 0, sphere for c < 0, Euclidean at 0)
+# --------------------------------------------------------------------------------------------------
+
+_LD = np.longdouble  # 64-bit mantissa on x86: the textbook forms' own cancellation stays far below the float64 tests
+
+
+def _np_norm(a_D: np.ndarray) -> np.ndarray:
+    return np.sqrt(a_D @ a_D)
+
+
+def _np_tan_c(t, c):
+    """``tan_κ(t)`` for the hyperbolix ``c = -κ``: ``tanh(√c·t)/√c``, ``tan(√-c·t)/√-c``, ``t`` at ``c = 0``."""
+    if c > 0:
+        return np.tanh(np.sqrt(c) * t) / np.sqrt(c)
+    if c < 0:
+        return np.tan(np.sqrt(-c) * t) / np.sqrt(-c)
+    return t
+
+
+def _np_mobius_add(x_D: np.ndarray, y_D: np.ndarray, c) -> np.ndarray:
+    xy, x2, y2 = x_D @ y_D, x_D @ x_D, y_D @ y_D
+    return ((1 + 2 * c * xy + c * y2) * x_D + (1 - c * x2) * y_D) / (1 + 2 * c * xy + c * c * x2 * y2)
+
+
+def _np_expmap(v_D: np.ndarray, x_D: np.ndarray, c) -> np.ndarray:
+    """``x ⊕ tan_κ(λ_x‖v‖/2)·v̂``, the textbook form."""
+    v_norm = _np_norm(v_D)
+    if v_norm == 0:
+        return x_D.copy()
+    lam = 2 / (1 - c * (x_D @ x_D))
+    return _np_mobius_add(x_D, _np_tan_c(lam * v_norm / 2, c) * v_D / v_norm, c)
+
+
+def _np_logmap(y_D: np.ndarray, x_D: np.ndarray, c) -> np.ndarray:
+    """``(2/(√c·λ_x))·artanh(√c‖(-x) ⊕ y‖)·((-x) ⊕ y)/‖(-x) ⊕ y‖``, the textbook form (c > 0)."""
+    u_D = _np_mobius_add(-x_D, y_D, c)
+    u_norm = _np_norm(u_D)
+    if u_norm == 0:
+        return np.zeros_like(x_D)
+    lam = 2 / (1 - c * (x_D @ x_D))
+    return 2 / (np.sqrt(c) * lam) * np.arctanh(np.sqrt(c) * u_norm) * u_D / u_norm
+
+
+_NP_MAPS = {"expmap": _np_expmap, "logmap": _np_logmap}
+
+
+def _np_scaled_dist(a_D: np.ndarray, b_D: np.ndarray, c: float) -> float:
+    """``√|c|·d(a, b)`` in float64 on the ball (c > 0) or the sphere (c < 0, for ``d ≤ π/√k``).
+
+    From ``‖a - b‖`` and the two gaps, ``2·asinh(u)`` or ``2·asin(u)`` with ``u = √|c|‖a - b‖/√(B_a·B_b)``: no
+    cancellation for close points, unlike the textbook ``(-a) ⊕ b``.
+    """
+    a_D, b_D = np.asarray(a_D, np.float64), np.asarray(b_D, np.float64)
+    u = np.sqrt(abs(c)) * np.linalg.norm(a_D - b_D) / np.sqrt((1 - c * a_D @ a_D) * (1 - c * b_D @ b_D))
+    return float(2 * np.arcsinh(u) if c > 0 else 2 * np.arcsin(min(u, 1.0)))
+
+
+# --------------------------------------------------------------------------------------------------
+# Derivative oracle: central finite differences of the textbook maps
+# --------------------------------------------------------------------------------------------------
+
+
+def _richardson(fn: Callable[[float], np.ndarray], h) -> np.ndarray:
+    """``d/dt fn(t)`` at ``t = 0``, Richardson-extrapolated from central differences with steps ``h`` and ``h/2``."""
+
+    def central(step):
+        return (np.asarray(fn(step)) - np.asarray(fn(-step))) / (2 * step)
+
+    return (4 * central(h / 2) - central(h)) / 3
+
+
+def _fd_oracle(op: str, p_P: np.ndarray, dim: int, rel: float = 1e-3) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Value ``(D,)``, Jacobian ``(D, P)`` and Hessian ``(D, P, P)`` of the textbook map at ``p_P``, in long double.
+
+    The steps follow the scale on which the map varies: ``rel·B/√k`` for the points (``B`` the smaller gap
+    ``1 - c‖·‖²`` of the points involved, at most 1) and ``rel·B·k/(1 + k·s)`` for ``c``, with ``k = |c|`` (1 for
+    ``|c| < 1e-2``) and ``s = (λ_x‖step‖/2)²`` the squared Euclidean length of the step, through which ``c`` acts.
+    """
+    np_map = _NP_MAPS[op]
+    p_P = np.asarray(p_P, dtype=_LD)
+    c0 = p_P[-1]
+    k = abs(float(c0)) if abs(float(c0)) >= 1e-2 else 1.0
+    x_D = p_P[dim : 2 * dim]
+    step_D = p_P[:dim] - x_D if op == "logmap" else p_P[:dim]
+    gaps = [1 - float(c0 * (x_D @ x_D))]
+    if op == "logmap":
+        gaps.append(1 - float(c0 * (p_P[:dim] @ p_P[:dim])))
+    gap = min(min(gaps), 1.0)
+    s = float(step_D @ step_D) / gaps[0] ** 2
+    h_P = np.full(p_P.size, rel * gap / np.sqrt(k), dtype=_LD)
+    h_P[-1] = rel * gap * k / (1 + k * s)
+    e_PP = np.eye(p_P.size, dtype=_LD)
+
+    def g(q_P: np.ndarray) -> np.ndarray:
+        return np_map(q_P[:dim], q_P[dim : 2 * dim], q_P[-1])
+
+    def d_dp(i: int, q_P: np.ndarray) -> np.ndarray:
+        return _richardson(lambda t: g(q_P + t * e_PP[i]), h_P[i])
+
+    n_p = p_P.size
+    jac_DP = np.stack([d_dp(i, p_P) for i in range(n_p)], axis=-1)
+    hess_DPP = np.zeros((dim, n_p, n_p), dtype=_LD)
+    for i in range(n_p):
+        for j in range(i, n_p):
+            hess_DPP[:, i, j] = _richardson(lambda t, i=i, j=j: d_dp(j, p_P + t * e_PP[i]), h_P[i])
+            hess_DPP[:, j, i] = hess_DPP[:, i, j]
+    value_D, jac_DP, hess_DPP = (np.asarray(a, dtype=np.float64) for a in (g(p_P), jac_DP, hess_DPP))
+    return value_D, jac_DP, hess_DPP
+
+
+@functools.cache
+def _ad_suite(manifold: str, op: str, dtype, dim: int) -> Callable:
+    """Jitted ``p_P -> (value, jacrev, jacfwd(jacrev), jacrev(jacrev))`` of the library's class method."""
+    m = _MANIFOLDS[manifold](dtype=dtype)
+    method = getattr(m, op)
+
+    def g(p_P):
+        return method(p_P[:dim], p_P[dim : 2 * dim], p_P[2 * dim])
+
+    return jax.jit(lambda p_P: (g(p_P), jax.jacrev(g)(p_P), jax.jacfwd(jax.jacrev(g))(p_P), jax.jacrev(jax.jacrev(g))(p_P)))
+
+
+def _natural_unit(c: float, *wrt: str) -> float:
+    """Natural size of ``d^k y/d(wrt...)``: points and tangents in units of ``1/√k``, ``c`` in units of ``k``."""
+    k = abs(c) if abs(c) >= 1e-2 else 1.0
+    unit = k**-0.5
+    for name in wrt:
+        unit /= k if name == "c" else k**-0.5
+    return unit
+
+
+def _block_errors(
+    value_D, jac_DP, hess_fr_DPP, hess_rr_DPP, want: tuple[np.ndarray, np.ndarray, np.ndarray], c: float, dim: int
+) -> dict[str, float]:
+    """Max abs error of each block over ``max(its largest exact entry, its natural unit)``; inf if not finite."""
+    sl = {"a": slice(0, dim), "x": slice(dim, 2 * dim), "c": slice(2 * dim, 2 * dim + 1)}
+    blocks = {"value": (value_D, want[0], ())}
+    for a in "axc":
+        blocks[f"d/d{a}"] = (jac_DP[:, sl[a]], want[1][:, sl[a]], (a,))
+    for mode, hess_DPP in (("fwd-rev", hess_fr_DPP), ("rev-rev", hess_rr_DPP)):
+        for a, b in (("a", "a"), ("c", "a"), ("c", "c"), ("x", "x"), ("x", "a"), ("c", "x")):
+            blocks[f"{mode} d2/d{a}d{b}"] = (hess_DPP[:, sl[a], sl[b]], want[2][:, sl[a], sl[b]], (a, b))
+    errors = {}
+    for name, (got, ref, wrt) in blocks.items():
+        got = np.asarray(got, dtype=np.float64)
+        if not np.all(np.isfinite(got)):
+            errors[name] = np.inf
+            continue
+        scale = max(float(np.max(np.abs(ref))), _natural_unit(c, *("c" if w == "c" else "p" for w in wrt)))
+        errors[name] = float(np.max(np.abs(got - ref))) / scale
+    return errors
+
+
+# --------------------------------------------------------------------------------------------------
+# Derivative case list (dimension 2): every region, every seam, v = 0, the tiny norms, both signs of c
+# --------------------------------------------------------------------------------------------------
+
+_D2 = 2
+_TINY_NORMS = (0.0, 1e-20, 1e-15, 1e-13, 1e-8, 1e-3)
+_SIDES = (("-", 1 - 2e-6), ("+", 1 + 2e-6))
+# float32 to 1e-3 (the spec's criterion; measured at most 3e-4), float64 to what the finite differences resolve
+_DERIV_TOL = {jnp.float32: 1e-3, jnp.float64: 1e-6}
+
+
+def _unit2(angle: float) -> np.ndarray:
+    return np.array([np.cos(angle), np.sin(angle)])
+
+
+def _frame_switch(v_D: np.ndarray, x_D: np.ndarray, c: float) -> float:
+    """``kappa - 1/4`` of the far ``c > 0`` region in float64, whose sign selects the vector form."""
+    gap = 1 - c * x_D @ x_D
+    v_norm = np.linalg.norm(v_D)
+    e = np.exp(-2 * np.sqrt(c) * v_norm / gap)
+    sigma = np.sqrt(c) * x_D @ v_D / v_norm
+    q = c * x_D @ x_D - sigma**2
+    den = (1 + sigma + e * (1 - sigma)) ** 2 + (1 - e) ** 2 * q
+    return gap * (1 - e * e) / den - 0.25
+
+
+def _bisect(f: Callable[[float], float], lo: float, hi: float) -> float | None:
+    f_lo = f(lo)
+    if f_lo * f(hi) > 0:
+        return None
+    for _ in range(200):
+        mid = 0.5 * (lo + hi)
+        if f(mid) * f_lo > 0:
+            lo = mid
+        else:
+            hi = mid
+    return 0.5 * (lo + hi)
+
+
+def _expmap_cases(c: float) -> list[tuple[str, np.ndarray]]:
+    """``(label, p)`` with ``p = (v, x, c)``: base points at scaled radius 0, 1, 6 (0, 1, 2.5 on the sphere)."""
+    if c != 0 and abs(c) < 1e-2:  # the curvature crossing 0: base point 0.5, steps of norm 1, 30 and 1000
+        x_D = 0.5 * _unit2(0.7)
+        return [(f"|v|={n:g}", np.concatenate([n * _unit2(2.3), x_D, [c]])) for n in (1.0, 30.0, 1000.0)]
+    k = abs(c) if c != 0 else 1.0
+    cases = []
+    for a in (0.0, 1.0, 6.0) if c > 0 else (0.0, 1.0, 2.5):
+        r = (np.tanh(a / 2) if c > 0 else np.tan(a / 2)) / np.sqrt(k)
+        x_D = r * _unit2(0.7)
+        gap = 1 - c * r * r
+
+        def step(theta, direction, gap=gap):
+            return theta * gap / (2 * np.sqrt(k)) * direction
+
+        steps = [(f"|v|={n:g}", n * _unit2(2.3)) for n in _TINY_NORMS]
+        steps += [("theta=3", step(3.0, _unit2(2.3))), ("theta=3,orth", step(3.0, _unit2(0.7 + np.pi / 2)))]
+        steps += [("theta=9,inward", step(9.0, _unit2(0.7 + np.pi + 1e-3)))]
+        if c != 0:  # the near/far seam at theta = 1/2
+            steps += [(f"seam near/far {s}", step(0.5 * m, _unit2(2.3))) for s, m in _SIDES]
+        if c > 0 and a > 0:
+            # sigma = 0: v orthogonal to x, the switch between the two spellings of k±
+            steps += [(f"seam sigma {s}", step(3.0, _unit2(0.7 + np.pi / 2 + d))) for s, d in (("-", 1e-6), ("+", -1e-6))]
+            # kappa = 1/4: the switch from the Cartesian to the frame vector form, on an inward step
+            inward = _unit2(0.7 + np.pi + 1e-3)
+            t0 = _bisect(lambda t, x_D=x_D, step=step, inward=inward: _frame_switch(step(t, inward), x_D, c), 0.5, 40.0)
+            assert t0 is not None
+            steps += [(f"seam frame {s}", step(t0 * m, inward)) for s, m in _SIDES]
+        cases += [(f"a={a:g} {label}", np.concatenate([v_D, x_D, [c]])) for label, v_D in steps]
+    return cases
+
+
+def _check_derivative_cases(manifold: str, op: str, cases: list[tuple[str, np.ndarray]], c: float, dtype) -> None:
+    suite = _ad_suite(manifold, op, dtype, _D2)
+    tol = _DERIV_TOL[dtype]
+    failures = []
+    for label, p_P in cases:
+        p_stored_P = np.asarray(p_P.astype(np.dtype(dtype)), dtype=np.float64)  # what the AD side sees
+        got = suite(jnp.asarray(p_stored_P, dtype=dtype))
+        want = _fd_oracle(op, p_stored_P, _D2, rel=5e-4)
+        errors = _block_errors(*got, want=want, c=c, dim=_D2)
+        # What the finite differences resolve, block by block: the change from twice the step. It exceeds the
+        # float64 tolerance only next to the boundary (radius 6, long inward steps: up to about 5e-5).
+        coarse = _fd_oracle(op, p_stored_P, _D2, rel=1e-3)
+        noise = _block_errors(coarse[0], coarse[1], coarse[2], coarse[2], want=want, c=c, dim=_D2)
+        bad = {k: f"{e:.1e}" for k, e in errors.items() if not e <= max(tol, 3 * noise[k])}
+        if bad:
+            failures.append(f"{label}: {bad}")
+    assert not failures, f"{manifold}.{op} c={c} ({len(failures)} of {len(cases)} cases, tol {tol}):\n" + "\n".join(failures)
+
+
+_EXPMAP_DERIV_CASES = [("poincare", 1.0), ("poincare", 0.1)]
+
+
+@pytest.mark.parametrize("dtype", _DTYPES, ids=_DTYPE_IDS)
+@pytest.mark.parametrize(("manifold", "c"), _EXPMAP_DERIV_CASES, ids=[f"{m}-c{c:g}" for m, c in _EXPMAP_DERIV_CASES])
+def test_expmap_derivatives_match_finite_differences(manifold, c, dtype):
+    """Value, ``jacrev``, ``jacfwd(jacrev)`` and ``jacrev(jacrev)`` in ``(v, x, c)``, every block finite and right.
+
+    Before 1.7.0 (float32) every second derivative was NaN at ``‖v‖`` = 0, 1e-20, 1e-15, 1e-13 and off by up to 40
+    at 1e-8; float64 was off by up to 0.8 at 1e-15 to 1e-8.
+    """
+    _check_derivative_cases(manifold, "expmap", _expmap_cases(c), c, dtype)
+
+
+# --------------------------------------------------------------------------------------------------
+# Values: long inward steps (the saturation), off-axis steps, the boundary clamp, identities
+# --------------------------------------------------------------------------------------------------
+
+
+def _axis_case(c: float, radius: float, theta: float, dim: int, dtype) -> tuple[jax.Array, jax.Array, float, float]:
+    """``x`` on ``e₁`` at scaled radius ``radius``, ``v`` along ``-e₁`` of scaled length ``theta``, both stored in dtype.
+
+    Returns the stored inputs, the exact signed scaled radius of the result ``a - θ`` and the exact ``∂y₀/∂v₀ =
+    sech²((a - θ)/2)/B_x``, both in float64 from the stored values.
+    """
+    x_D = np.zeros(dim)
+    x_D[0] = np.tanh(radius / 2) / np.sqrt(c)
+    x_D = x_D.astype(np.dtype(dtype)).astype(np.float64)
+    gap = 1 - c * x_D[0] ** 2
+    v_D = np.zeros(dim)
+    v_D[0] = -theta * gap / (2 * np.sqrt(c))
+    v_D = v_D.astype(np.dtype(dtype)).astype(np.float64)
+    a = 2 * np.arctanh(np.sqrt(c) * x_D[0])
+    th = 2 * np.sqrt(c) * abs(v_D[0]) / gap
+    return jnp.asarray(v_D, dtype), jnp.asarray(x_D, dtype), a - th, 1.0 / (np.cosh((a - th) / 2) ** 2 * gap)
+
+
+def _signed_scaled_radius(y_D, c: float) -> float:
+    y64_D = np.asarray(y_D, dtype=np.float64)
+    return float(np.sign(y64_D[0]) * 2 * np.arctanh(np.sqrt(c) * np.linalg.norm(y64_D)))
+
+
+@pytest.mark.parametrize("dim", [2, 16, 512])
+@pytest.mark.parametrize("c", [1.0, 0.1])
+@pytest.mark.parametrize("theta", [12.0, 13.0, 14.0, 14.6, 15.0, 16.0, 18.0])
+def test_expmap_long_inward_step_float32(theta, c, dim):
+    """Float32, radius 10, inward step of length 12 to 18: the result's radius and ``∂y₀/∂v₀`` on the axis.
+
+    Before 1.7.0 the map saturated from length 14.3 on: at 18 it returned radius 4.34 for 8.0 (geodesic error 3.7)
+    and ``∂y₀/∂v₀ = -0.94`` for 7.39; at length 12 the radius was 7.4e-3 off and the derivative 2.3 %. Now at most
+    2.1e-3 and 1.9e-3 relative over the cases here, below the floor the stored ``B_x`` sets (``θ·eps/B_x``, 1.1e-2
+    at length 18); the tolerances are 3x those.
+    """
+    v_D, x_D, exact_radius, exact_jac = _axis_case(c, 10.0, theta, dim, jnp.float32)
+    manifold = Poincare(dtype=jnp.float32)
+    y_D = manifold.expmap(v_D, x_D, c)
+    err = abs(_signed_scaled_radius(y_D, c) - exact_radius)
+    assert err < 6.5e-3, f"radius {_signed_scaled_radius(y_D, c):.4f}, exact {exact_radius:.4f}"
+    jac = float(jax.jacrev(manifold.expmap)(v_D, x_D, c)[0, 0])
+    assert abs(jac - exact_jac) < 6e-3 * abs(exact_jac), f"dy0/dv0 = {jac:.5f}, exact {exact_jac:.5f}"
+
+
+@pytest.mark.parametrize("dim", [2, 16, 512])
+@pytest.mark.parametrize("theta", [36.0, 40.0])
+def test_expmap_long_inward_step_float64(theta, dim):
+    """Float64, radius 20, inward step of length 36 and 40: before 1.7.0 geodesic errors 1.6 and 5.6 (now ~1e-7)."""
+    v_D, x_D, exact_radius, _ = _axis_case(1.0, 20.0, theta, dim, jnp.float64)
+    y_D = Poincare(dtype=jnp.float64).expmap(v_D, x_D, 1.0)
+    assert abs(_signed_scaled_radius(y_D, 1.0) - exact_radius) < 1e-6
+
+
+@pytest.mark.parametrize("dim", [2, 16, 512])
+@pytest.mark.parametrize("c", [1.0, 0.1])
+@pytest.mark.parametrize(("radius", "theta", "tol"), [(10.0, 15.0, 0.16), (8.0, 13.0, 2e-2)])
+def test_expmap_off_axis_inward_float32_matches_float64(radius, theta, tol, c, dim):
+    """Float32 against float64 on the same float32-valued inputs, a step nearly antiparallel to a random base point.
+
+    Geodesic error over these and six more random base points: radius 10, length 15, at most 5.3e-2 (before 1.7.0
+    0.40 to 1.0); radius 8, length 13, at most 6.5e-3 (before 3.7e-3 to 0.16, so only some draws fail there). The
+    tolerances are 3x those maxima; they equal the floor the inputs' own rounding sets on a step that long and that
+    nearly antiparallel to x (0.16 and 2e-2: the direction is known to eps radians, amplified by ``sinh(θ)/2``).
+    """
+    g_D = np.random.default_rng(dim).standard_normal(dim)
+    x_D = (np.tanh(radius / 2) / np.sqrt(c) * g_D / np.linalg.norm(g_D)).astype(np.float32).astype(np.float64)
+    gap = 1 - c * x_D @ x_D
+    v_D = (-theta * gap / (2 * np.sqrt(c) * np.linalg.norm(x_D)) * x_D).astype(np.float32).astype(np.float64)
+    y32_D = Poincare(dtype=jnp.float32).expmap(jnp.asarray(v_D, jnp.float32), jnp.asarray(x_D, jnp.float32), c)
+    y64_D = Poincare(dtype=jnp.float64).expmap(jnp.asarray(v_D), jnp.asarray(x_D), c)
+    err = np.sqrt(c) * float(Poincare(dtype=jnp.float64).dist(jnp.asarray(y32_D, jnp.float64), y64_D, c))
+    assert err < tol
+
+
+def _capped_batch(dim: int, kind: str, rows: int, seed: int) -> tuple[np.ndarray, np.ndarray]:
+    """Base points at scaled radius 0 to 13.5 (to the float32 cap) and steps of scaled length 0 to 60, c = 1."""
+    rng = np.random.default_rng(seed)
+    g_BD = rng.standard_normal((rows, dim))
+    x_BD = np.tanh(rng.uniform(0, 13.5, (rows, 1)) / 2) * g_BD / np.linalg.norm(g_BD, axis=1, keepdims=True)
+    x_BD = np.asarray(jax.vmap(Poincare(dtype=jnp.float32).proj, in_axes=(0, None))(jnp.asarray(x_BD, jnp.float32), 1.0))
+    if kind == "random":
+        d_BD = rng.standard_normal((rows, dim))
+    else:  # nearly antiparallel to x
+        x_norm_B1 = np.linalg.norm(x_BD.astype(np.float64), axis=1, keepdims=True)
+        d_BD = -x_BD.astype(np.float64) + 1e-3 * rng.standard_normal((rows, dim)) / np.sqrt(dim) * x_norm_B1
+    theta_B1 = rng.uniform(0, 60, (rows, 1))
+    gap_B1 = 1 - np.sum(x_BD.astype(np.float64) ** 2, axis=1, keepdims=True)
+    v_BD = theta_B1 * gap_B1 / 2 * d_BD / np.linalg.norm(d_BD, axis=1, keepdims=True)
+    return v_BD.astype(np.float32), x_BD
+
+
+# Largest excess of √c‖y‖ over _proj's bound 1 - eps^0.75, in float32 eps, and the largest move of a later `proj` in
+# ulp of the row's largest entry: measured 2.2 / 2.6 (dimension 16), 4.3 / 4.4 (512), 10.2 / 10.8 (2048) and
+# 14.2 / 14.2 (4096). The ball's edge is 54 eps above the bound. The bounds keep a 3x margin.
+_CAP_EXCESS_EPS = {16: 8.0, 512: 14.0, 2048: 33.0, 4096: 43.0}
+
+
+@pytest.mark.parametrize("kind", ["random", "antiparallel"])
+@pytest.mark.parametrize("dim", sorted(_CAP_EXCESS_EPS))
+def test_expmap_stays_in_the_ball_float32(dim, kind):
+    """The scalar clamp: every result within a few eps of ``_proj``'s bound, ``proj`` moves it by a few ulp at most.
+
+    Also every value and every row's gradient finite (full Jacobians at dimension 16).
+    """
+    manifold = Poincare(dtype=jnp.float32)
+    v_BD, x_BD = _capped_batch(dim, kind, rows=1000, seed=dim + (kind == "random"))
+    expmap_batch = jax.jit(jax.vmap(manifold.expmap, in_axes=(0, 0, None)))
+    y_BD = expmap_batch(jnp.asarray(v_BD), jnp.asarray(x_BD), 1.0)
+    y64_BD = np.asarray(y_BD, dtype=np.float64)
+    eps = float(np.finfo(np.float32).eps)
+    norm_B = np.linalg.norm(y64_BD, axis=1)
+    assert np.all(np.isfinite(norm_B))
+    capped_B = norm_B > 1 - 1.5 * _EPS_MN[jnp.float32]
+    assert np.sum(capped_B) > 100, "the batch should reach the cap in many rows"
+    excess = float(np.max(norm_B - (1 - _EPS_MN[jnp.float32]))) / eps
+    assert excess <= _CAP_EXCESS_EPS[dim], f"largest excess {excess:.1f} eps"
+    # `proj` of a capped result rescales it by at most the excess: a few ulp of the row's largest entry
+    proj_BD = np.asarray(jax.vmap(manifold.proj, in_axes=(0, None))(y_BD, 1.0), dtype=np.float64)
+    moved_B = np.max(np.abs(proj_BD - y64_BD), axis=1) / (eps * np.max(np.abs(y64_BD), axis=1) + 1e-30)
+    assert float(np.max(moved_B)) <= _CAP_EXCESS_EPS[dim]
+    w_D = jnp.asarray(np.random.default_rng(1).standard_normal(dim), jnp.float32)
+    grads = jax.jit(jax.grad(lambda v, x: jnp.sum(expmap_batch(v, x, 1.0) @ w_D), argnums=(0, 1)))(
+        jnp.asarray(v_BD), jnp.asarray(x_BD)
+    )
+    assert all(bool(jnp.all(jnp.isfinite(g))) for g in grads)
+    if dim == 16:
+        jac = jax.vmap(jax.jacrev(manifold.expmap, argnums=(0, 1, 2)), in_axes=(0, 0, None))(
+            jnp.asarray(v_BD), jnp.asarray(x_BD), 1.0
+        )
+        assert all(bool(jnp.all(jnp.isfinite(j))) for j in jac)
+
+
+@pytest.mark.parametrize("dtype", _DTYPES, ids=_DTYPE_IDS)
+@pytest.mark.parametrize("dim", [2, 16, 512])
+@pytest.mark.parametrize("c", [1.0, 0.1])
+def test_expmap_geodesic_length_and_logmap_inverse(c, dim, dtype):
+    """``d(x, exp_x(v)) = λ_x‖v‖`` and ``exp_x(log_x(y)) = y`` for in-chart points, at the suite's tolerances."""
+    tol = 4e-3 if dtype == jnp.float32 else 1e-7
+    manifold = Poincare(dtype=dtype)
+    rng = np.random.default_rng(dim)
+    rows = 64
+
+    def ball_points(max_radius):
+        g_BD = rng.standard_normal((rows, dim))
+        radius_B1 = rng.uniform(0, max_radius, (rows, 1))
+        return jnp.asarray(np.tanh(radius_B1 / 2) / np.sqrt(c) * g_BD / np.linalg.norm(g_BD, axis=1, keepdims=True), dtype)
+
+    x_BD = ball_points(4.0)
+    gap_B1 = 1 - c * np.sum(np.asarray(x_BD, np.float64) ** 2, axis=1, keepdims=True)
+    d_BD = rng.standard_normal((rows, dim))
+    v_BD = rng.uniform(0, 6, (rows, 1)) * gap_B1 / (2 * np.sqrt(c)) * d_BD / np.linalg.norm(d_BD, axis=1, keepdims=True)
+    v_BD = jnp.asarray(v_BD, dtype)
+    y_BD = jax.vmap(manifold.expmap, in_axes=(0, 0, None))(v_BD, x_BD, c)
+    dist_B = jax.vmap(manifold.dist, in_axes=(0, 0, None))(x_BD, y_BD, c)
+    length_B = jax.vmap(manifold.tangent_norm, in_axes=(0, 0, None))(v_BD, x_BD, c)
+    np.testing.assert_allclose(np.asarray(dist_B), np.asarray(length_B), rtol=tol, atol=tol)
+    y_BD = ball_points(4.0)
+    back_BD = jax.vmap(manifold.expmap, in_axes=(0, 0, None))(
+        jax.vmap(manifold.logmap, in_axes=(0, 0, None))(y_BD, x_BD, c), x_BD, c
+    )
+    np.testing.assert_allclose(np.asarray(back_BD), np.asarray(y_BD), rtol=tol, atol=tol)
+
+
+@pytest.mark.parametrize("dim", [2, 16])
+@pytest.mark.parametrize("c", [1.0, 0.1])
+def test_expmap_matches_textbook_float64_on_moderate_inputs(c, dim):
+    """The float64 map against the textbook ``x ⊕ tanh(θ/2)·v̂/√c`` in NumPy, where that form has no cancellation."""
+    rng = np.random.default_rng(dim)
+    manifold = Poincare(dtype=jnp.float64)
+    for _ in range(32):
+        g_D, d_D = rng.standard_normal(dim), rng.standard_normal(dim)
+        x_D = np.tanh(rng.uniform(0, 4) / 2) / np.sqrt(c) * g_D / np.linalg.norm(g_D)
+        v_D = rng.uniform(0, 8) * (1 - c * x_D @ x_D) / (2 * np.sqrt(c)) * d_D / np.linalg.norm(d_D)
+        y_D = np.asarray(manifold.expmap(jnp.asarray(v_D), jnp.asarray(x_D), c))
+        assert _np_scaled_dist(y_D, _np_expmap(v_D, x_D, c), c) < 1e-9
+
+
+_PRIVATE_MAPS = {"poincare._expmap": (poincare_module._expmap, 1.0)}
+
+
+@pytest.mark.parametrize("c_spelling", ["python", "float64", "float32"])
+@pytest.mark.parametrize("name", sorted(_PRIVATE_MAPS))
+def test_float32_points_keep_float32_whatever_the_curvature_dtype(name, c_spelling):
+    """With x64 on, float32 points and a Python-float or float64 ``c`` give float32, from the body and the class."""
+    fn, c = _PRIVATE_MAPS[name]
+    c_arg = {"python": c, "float64": jnp.asarray(c, jnp.float64), "float32": jnp.asarray(c, jnp.float32)}[c_spelling]
+    a_D = jnp.asarray([0.2, -0.4, 0.1], jnp.float32)
+    x_D = jnp.asarray([0.3, 0.2, -0.1], jnp.float32)
+    assert fn(a_D, x_D, c_arg).dtype == jnp.float32
+    module, method = name.split(".")
+    manifold = {"poincare": Poincare}[module](dtype=jnp.float32)
+    assert getattr(manifold, method.lstrip("_"))(a_D, x_D, c_arg).dtype == jnp.float32

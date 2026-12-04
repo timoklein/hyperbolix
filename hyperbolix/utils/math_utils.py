@@ -1160,6 +1160,20 @@ def _tanhc(z2: Float[Array, "..."], z: Float[Array, "..."] | None = None, cap: A
     return _even_ratio("_tanhc", z2, z, lambda z_far: cap_at(tanh(z_far), cap) / z_far)
 
 
+def _tanhc_series(w: Float[Array, "..."]) -> Float[Array, "..."]:
+    """The Maclaurin series of :func:`_tanhc` in the **signed** ``w``, without its closed-form branch.
+
+    ``tanh(√w)/√w`` for ``w ≥ 0`` and ``tan(√-w)/√-w`` for ``w < 0``: the two are one entire function of
+    ``w`` (``_tanc(w) = _tanhc(-w)``). Same coefficients and term count as :func:`_tanhc`, so it is right to
+    ``eps/4`` in value, first and second derivative only for ``|w| < 1/16`` (``_ORIGIN_SERIES_SEAM``); a caller
+    that selects it below the seam with a ``where`` feeds it 0 elsewhere. A polynomial: every derivative is
+    finite everywhere and exact at 0. Used by the near region of
+    :func:`~hyperbolix.manifolds._gyrovector_core._expmap_polar`, whose argument has either sign.
+    """
+    coeffs = _EVEN_RATIO_COEFFS["_tanhc"][: _series_terms("_tanhc", float(jnp.finfo(w.dtype).eps))]
+    return _horner(w, coeffs)
+
+
 @_jit
 def _tanc(z2: Float[Array, "..."], z: Float[Array, "..."] | None = None) -> Float[Array, "..."]:
     """``tan(z)/z`` as a smooth function of ``z2 = z²``, with every derivative finite and exact at 0.
