@@ -1158,20 +1158,17 @@ def test_conv_spatial_shape(spec, kernel_size, padding, stride):
     assert jnp.isfinite(y).all()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "LorentzConv2D passes an int kernel_size/stride to nnx.Conv unchanged, and Flax reads an int as a "
-        "1-tuple: a 1-D convolution over the width axis, kernel (k, C_in-1, C_out-1). The fix changes the "
-        "parameter shape for int callers, so it waits for the maintainer's call."
-    ),
-)
 def test_lorentz_conv2d_int_kernel_size_convolves_both_axes():
-    """``LorentzConv2D(..., kernel_size=3)`` is a 3x3 convolution, as its docstring says (int or pair)."""
+    """``LorentzConv2D(..., kernel_size=3)`` is a 3x3 convolution, as its docstring says (int or pair).
+
+    Up to 1.5.2 the int went to ``nnx.Conv`` unchanged, and Flax reads an int as a 1-tuple: a 1-D
+    convolution over the width axis with kernel ``(3, C_in - 1, C_out - 1)``.
+    """
     dtype = jnp.float32
     layer = LorentzConv2D(_hyperboloid(dtype), 3, 3, 3, rngs=nnx.Rngs(0), padding="VALID")
     v = _tangent((CONV_B, 8, 8, 3), dtype, zero_time=True, scale=0.2)
     y = layer(_lift(v, _hyperboloid(dtype), 1.0), c=1.0)
     assert y.shape == (CONV_B, 6, 6, 3)
     assert layer.conv.kernel[...].shape == (3, 3, 2, 2)
+    strided = LorentzConv2D(_hyperboloid(dtype), 3, 3, 3, rngs=nnx.Rngs(0), stride=2, padding="VALID")
+    assert strided(_lift(v, _hyperboloid(dtype), 1.0), c=1.0).shape == (CONV_B, 3, 3, 3)

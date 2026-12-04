@@ -443,7 +443,7 @@ in the [API reference](../api-reference/nn-layers/index.md):
 | Family | Slow | Fast |
 |---|---|---|
 | Hyperboloid linear | `HypLinearHyperboloid*` | `FGGLinear`, `HTCLinear` (cross-curvature) |
-| Hyperboloid convolution | `HypConv2DHyperboloid` (HCat) | `LorentzConv2D` (~2.5× faster), `FGGConv2D` |
+| Hyperboloid convolution | `HypConv2DHyperboloid` (HCat) | `LorentzConv2D` (3 × 3: about 6.6× faster forward, 1.5× with gradients, on 8 CPU cores), `FGGConv2D` |
 | Poincaré convolution | `HypConv2DPoincare` | (no faster variant; this is the standard) |
 
 ## See Also

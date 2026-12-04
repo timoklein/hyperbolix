@@ -128,10 +128,13 @@ class LorentzConv2D(nnx.Module):
         # Create Euclidean conv layer for space components only
         # in_channels - 1: skip time component at index 0
         # out_channels - 1: time will be reconstructed from constraint
+        # `as_pair`: Flax reads an int kernel_size as a 1-tuple, which built a 1-D convolution over the
+        # width axis (kernel (k, C_in - 1, C_out - 1)) up to 1.5.2. Flax stretches an int stride to
+        # the kernel's rank itself.
         self.conv = nnx.Conv(
             in_features=in_channels - 1,
             out_features=out_channels - 1,
-            kernel_size=kernel_size,
+            kernel_size=as_pair(kernel_size),
             strides=stride,
             padding=padding,
             param_dtype=param_dtype,
