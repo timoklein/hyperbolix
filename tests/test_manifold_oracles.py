@@ -151,10 +151,12 @@ def _mlr_pin_inputs(dtype):
 def test_hyperboloid_mlr_values_pinned(dtype):
     """``_compute_mlr`` keeps the values of hyperbolix 1.6.0 (e9a89b3) on fixed inputs.
 
-    The expected numbers were computed by the 1.6.0 function before it was split into
-    ``_compute_mlr`` and ``_compute_mlr_from_products``
-    (``logs/2026-12-04_v1.7/L-conv-b/pin_values_mlr.out``); the split compared bit for bit with it
-    in values, gradients and second derivatives in ``c``, eager and under jit, both dtypes.
+    The expected numbers are the float64 output of hyperbolix 1.6.0's ``_compute_mlr`` (commit
+    e9a89b3, before it was split into ``_compute_mlr`` and ``_compute_mlr_from_products``) on
+    ``_mlr_pin_inputs(float64)``: load ``git show e9a89b3:hyperbolix/manifolds/hyperboloid.py`` as a
+    module and call its ``_compute_mlr`` on these inputs, and ``jax.grad`` of the summed logits in
+    ``c`` for ``expected_dc``. The split compared bit for bit with that function in values,
+    gradients and second derivatives in ``c``, eager and under jit, both dtypes.
     """
     expected_BP = np.array(
         [
