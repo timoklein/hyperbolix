@@ -292,3 +292,25 @@ def test_non_finite_time_coordinate_stays_non_finite(bad, pad_mode):
     assert np.all(np.isnan(got[0][reads_bad]))
     assert np.all(np.isfinite(got[0][~reads_bad]))
     np.testing.assert_array_equal(np.isnan(got), np.isnan(expected))
+
+
+def test_native_rounds_like_patch_path_in_bfloat16():
+    """In bfloat16 the native path rounds close to the one matmul it replaces.
+
+    Splitting `hcat(patch) @ W` into a convolution plus a time term, and the patch's squared norm
+    into a per-pixel and a per-window sum, added bfloat16 roundings of terms that cancel. The window
+    sums now run in float32 and are rounded once, as `hcat`'s sum is, and the time term is added to
+    the convolution in float32: one extra rounding instead of two. On this input (CPU) the share of
+    outputs bitwise equal to the patch path rose from 0.70 to 0.97.
+    """
+    c, dtype = 0.7, jnp.bfloat16
+    conv = HypConv2DHyperboloidFHNN(Hyperboloid(dtype=dtype), 9, 12, 3, rngs=nnx.Rngs(params=0, dropout=1), param_dtype=dtype)
+    rng = np.random.default_rng(7)
+    conv.kernel[...] = conv.kernel[...].at[:, 0].set(jnp.asarray(rng.uniform(-0.3, 0.3, 12), dtype=dtype))
+    conv.bias[...] = jnp.asarray(rng.uniform(-0.2, 0.2, (1, 12)), dtype=dtype)
+    x = _image((4, 8, 8, 9), c, dtype, scale=1.0)
+    got, expected = conv(x, c), conv._patch_forward(x, c, None)
+    assert got.dtype == expected.dtype == dtype
+    bit_equal = float(np.mean(np.asarray(got.view(jnp.uint16)) == np.asarray(expected.view(jnp.uint16))))
+    assert bit_equal >= 0.85
+    assert _max_rel_diff(got, expected) <= 2.0**-7

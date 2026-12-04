@@ -254,44 +254,60 @@ def _hcat_conv_operands(
         time_BPQ1, xs_BPQD = x_BHWC[..., :1], x_BHWC[..., 1:]
 
     # Window sums of the per-pixel spatial squared norm and of the input time coordinate, in one
-    # reduce_window (plain adds, no matmul unit, so no TF32 rounding of the squares).
-    sq_BPQ1 = jnp.sum(xs_BPQD**2, axis=-1, keepdims=True)  # (B, P, Q, 1)
+    # reduce_window (plain adds, no matmul unit, so no TF32 rounding of the squares). Below float32
+    # the two-stage sum (per pixel, then per window) runs in float32 and is rounded once, as
+    # `hcat`'s single sum over the patch is.
+    sum_dtype = jnp.promote_types(xs_BPQD.dtype, jnp.float32)
+    sq_BPQ1 = jnp.sum((xs_BPQD**2).astype(sum_dtype), axis=-1, keepdims=True)  # (B, P, Q, 1)
     sums_BHW2 = jax.lax.reduce_window(
-        jnp.concatenate([sq_BPQ1, time_BPQ1], axis=-1),  # (B, P, Q, 2)
+        jnp.concatenate([sq_BPQ1, time_BPQ1.astype(sum_dtype)], axis=-1),  # (B, P, Q, 2)
         # A concrete NumPy zero, not `jnp.zeros`: under jit the latter is a tracer, and JAX then
         # does not recognize the add-monoid and emits the generic reduce_window, which has no
         # transpose rule (reverse-mode autodiff fails under jit).
-        np.zeros((), dtype=xs_BPQD.dtype),
+        np.zeros((), dtype=sum_dtype),
         jax.lax.add,
         window_dimensions=(1, kernel_h, kernel_w, 1),
         window_strides=(1, stride_h, stride_w, 1),
         padding="VALID",
-    )  # (B, H_out, W_out, 2)
+    ).astype(xs_BPQD.dtype)  # (B, H_out, W_out, 2)
     inv_c = jnp.asarray(1.0, dtype=xs_BPQD.dtype) / c_arr
     # sqrt needs no floor: the argument is at least 1/c (the same spelling as `_hcat`).
     time_BHW1 = jnp.sqrt(inv_c + sums_BHW2[..., :1]) + 0.0 * sums_BHW2[..., 1:]  # (B, H_out, W_out, 1)
     return xs_BPQD, time_BHW1
 
 
-def _hcat_spatial_conv(
+def _hcat_conv_product(
     xs_BPQD: Float[Array, "batch padded_h padded_w spatial"],
-    kernel_KD_O: Float[Array, "hcat_spatial out"],
+    time_BHW1: Float[Array, "batch out_height out_width 1"],
+    kernel_AO: Float[Array, "hcat_ambient out"],
     kernel_size: tuple[int, int],
     stride: tuple[int, int],
     precision: jax.lax.Precision | None,
 ) -> Float[Array, "batch out_height out_width out"]:
-    """``VALID`` convolution of the padded spatial map with the spatial rows of an HCat-space kernel.
+    """The product ``hcat(patch) @ kernel_AO`` of every patch, without the patch tensor.
 
-    ``kernel_KD_O`` holds the weights of the HCat point's spatial coordinates: row ``k * D + d``
-    for block ``k = i * kw + j`` (the patch position) and spatial channel ``d``, the order of
-    ``extract_patches`` followed by ``hcat``. ``precision`` is the precision of the product the
+    ``kernel_AO`` holds the weights of the HCat point's coordinates: row 0 for the time
+    coordinate, row ``1 + k * D + d`` for block ``k = i * kw + j`` (the patch position) and spatial
+    channel ``d``, the order of ``extract_patches`` followed by ``hcat``. The spatial rows become a
+    ``VALID`` convolution of the padded spatial map, and the time row multiplies ``time_BHW1``
+    (from :func:`_hcat_conv_operands`). ``precision`` is the precision of the product the
     convolution replaces.
+
+    Below float32 (bfloat16, float16) the convolution keeps the input dtype (its accumulation is
+    the backend's, as for the matmul it replaces) and the time term is added to it in float32, so
+    the sum is rounded once more than the one matmul, not twice. A float32 accumulation of the
+    convolution itself (``preferred_element_type``) has no transpose rule for mixed dtypes in JAX
+    0.9, and upcasting its operands would move a half-precision layer off the GPU's half-precision
+    units. float32 and float64 compute in their own dtype.
     """
-    # Dimension key: K kernel positions (kh*kw), D input spatial dim, O output columns
+    # Dimension key: A hcat ambient (1 + K*D), K kernel positions (kh*kw), D input spatial dim,
+    # O output columns, B batch, P/Q padded height/width
     kernel_h, kernel_w = kernel_size
+    dtype = xs_BPQD.dtype
+    acc_dtype = jnp.promote_types(dtype, jnp.float32)
     dim_d = xs_BPQD.shape[-1]
-    kernel_HWDO = kernel_KD_O.reshape(kernel_h, kernel_w, dim_d, kernel_KD_O.shape[-1])  # (kh, kw, D, O)
-    return jax.lax.conv_general_dilated(
+    kernel_HWDO = kernel_AO[1:].reshape(kernel_h, kernel_w, dim_d, kernel_AO.shape[-1])  # (kh, kw, D, O)
+    spatial_BHWO = jax.lax.conv_general_dilated(
         xs_BPQD,
         kernel_HWDO,
         window_strides=stride,
@@ -299,6 +315,10 @@ def _hcat_spatial_conv(
         dimension_numbers=("NHWC", "HWIO", "NHWC"),
         precision=precision,
     )  # (B, H_out, W_out, O)
+    if acc_dtype == dtype:
+        return spatial_BHWO + time_BHW1 * kernel_AO[0]
+    # The time term is added in float32 and the sum rounded once.
+    return (spatial_BHWO.astype(acc_dtype) + time_BHW1.astype(acc_dtype) * kernel_AO[0].astype(acc_dtype)).astype(dtype)
 
 
 class HypConv2DHyperboloid(nnx.Module):
@@ -473,9 +493,7 @@ class HypConv2DHyperboloid(nnx.Module):
         bias_O = self.bias[...].astype(xs_BPQD.dtype)[0]  # (O,)
         # Layer weight GEMM, now a convolution: no `precision` kwarg, as on the einsum it replaces.
         x_rem_BHWD = (
-            _hcat_spatial_conv(xs_BPQD, kernel_OA[1:, 1:].T, self.kernel_size, self.stride, None)
-            + time_BHW1 * kernel_OA[1:, 0]
-            + bias_O[1:]
+            _hcat_conv_product(xs_BPQD, time_BHW1, kernel_OA[1:].T, self.kernel_size, self.stride, None) + bias_O[1:]
         )  # (B, H', W', O-1)
         batch, out_h, out_w, out_spatial = x_rem_BHWD.shape
 
@@ -684,9 +702,7 @@ class HypConv2DHyperboloidFHNN(nnx.Module):
         scale_val = jnp.asarray(self.scale[...], dtype=xs_BPQD.dtype)
         # Layer weight GEMM, now a convolution: no `precision` kwarg, as on the einsum it replaces.
         z_BHWO = (
-            _hcat_spatial_conv(xs_BPQD, kernel_OA[:, 1:].T, self.kernel_size, self.stride, None)
-            + time_BHW1 * kernel_OA[:, 0]
-            + bias_O
+            _hcat_conv_product(xs_BPQD, time_BHW1, kernel_OA.T, self.kernel_size, self.stride, None) + bias_O
         )  # (B, H', W', O)
         batch, out_h, out_w, _ = z_BHWO.shape
         linear_out_NC = _fhnn_point_from_logits(z_BHWO.reshape(-1, self.out_channels), c, scale_val, self.eps)
@@ -919,8 +935,8 @@ class FGGConv2D(nnx.Module):
         # The Minkowski product x @ V: a geometry dot whose terms cancel, so the convolution carries
         # the pin of the matmul it replaces (MATMUL_PRECISION, HIGHEST; see `_fgg_linear_forward`).
         # The time term is an elementwise product, which no matmul precision setting touches.
-        z_BHWO = (
-            _hcat_spatial_conv(xs_BPQD, V_AiO[1:], self.kernel_size, self.stride, MATMUL_PRECISION) + time_BHW1 * V_AiO[0]
+        z_BHWO = _hcat_conv_product(
+            xs_BPQD, time_BHW1, V_AiO, self.kernel_size, self.stride, MATMUL_PRECISION
         )  # (B, H', W', O)
         batch, out_h, out_w, out_spatial = z_BHWO.shape
 
