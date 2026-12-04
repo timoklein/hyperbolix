@@ -452,3 +452,103 @@ def test_denominator_backward_keeps_no_extra_vectors(name, kept_in_1_5_2, capsys
     lines = capsys.readouterr().out.splitlines()
     vectors = [line for line in lines if line.startswith("f32[16]") and "from the argument" not in line]
     assert len(vectors) <= kept_in_1_5_2, "\n".join(vectors)
+
+
+# --------------------------------------------------------------------------------------------------
+# 5. Hyperboloid and proper-velocity ``ptransp`` and ``expmap`` away from the origin (1.7.0)
+# --------------------------------------------------------------------------------------------------
+#
+# The scalar is ``L(z) = <w, f(z)_spatial>`` with ``z = (v_s, x_s, [y_s,] c)`` and the hyperboloid time slots rebuilt
+# inside (``x₀ = sqrt(1/c + ‖x_s‖²)``, ``v₀ = ⟨x_s, v_s⟩/x₀``), so its gradient holds every first derivative and its
+# Hessian the mixed ``∂²/∂c∂p`` and every pure second derivative. Oracle: central differences (step 1e-5) of float64
+# values for the gradient and of the float64 ``jax.grad`` for the Hessian; the gradient is right in 1.6 wherever the
+# Hessian was wrong, so the oracle does not share the second-derivative code under test. Bound 1e-6 relative to the
+# largest entry.
+#
+# 1.6 transport took ``C = cosh(θ/2)`` and the angular term from the norms of ``_polar_frame`` (the chord), whose
+# squares have a zero Hessian where the true one is ``2·I``: its Hessian was off by 0.3 at ``y = x`` and 0.4 at ``y``
+# on ``x``'s ray (float64, ``c = 0.7``, ``x`` at scaled radius 1), both models. Points are given by their scaled
+# spatial radius ``√c·‖p_s‖`` along ``_DIR_D``.
+
+_HP_C = 0.7
+_HP_V_D = np.array([0.3, -0.7, 0.5])  # the transported tangent's spatial part
+_HP_OFF_D = np.array([0.8, 0.0, -0.6])  # orthogonal to _DIR_D: a target off x's ray
+
+
+def _hp_point(radius: float, direction: np.ndarray = _DIR_D) -> np.ndarray:
+    return radius / np.sqrt(_HP_C) * np.asarray(direction)
+
+
+# (x_s, y_s); the first two are the 1.6 defect, the rest cover the origin and both near-origin regions
+_HP_PTRANSP_CASES = {
+    "y=x": (_hp_point(1.0), _hp_point(1.0)),
+    "y on x's ray at 2": (_hp_point(1.0), _hp_point(2.0)),
+    "x=y=origin": (_hp_point(0.0), _hp_point(0.0)),
+    "x=origin y=1": (_hp_point(0.0), _hp_point(1.0, _HP_OFF_D)),
+    "x=1 y=origin": (_hp_point(1.0), _hp_point(0.0)),
+    "x=sinh8 y=origin": (_hp_point(np.sinh(8.0)), _hp_point(0.0)),
+    "x=1 y=1.5 off the ray": (_hp_point(1.0), _hp_point(1.5, _HP_OFF_D)),
+}
+
+
+def _hp_lift(p_s, c):
+    return jnp.concatenate([jnp.sqrt(1.0 / c + p_s @ p_s)[None], p_s])
+
+
+def _hp_ptransp(model: str, dtype) -> Callable:
+    """``(v_s, x_s, y_s, c) -> (D,)`` through the public ``ptransp`` of ``model``."""
+    if model == "pv":
+        return hj.manifolds.ProperVelocity(dtype=dtype).ptransp
+    manifold = hj.manifolds.Hyperboloid(dtype=dtype)
+
+    def fn(v_s, x_s, y_s, c):
+        x_A, y_A = _hp_lift(x_s, c), _hp_lift(y_s, c)
+        v_A = jnp.concatenate([(x_s @ v_s / x_A[0])[None], v_s])
+        return manifold.ptransp(v_A, x_A, y_A, c)[1:]
+
+    return fn
+
+
+def _hp_derivative_errors(make_loss: Callable, z0_Z: np.ndarray, dtype, h: float = 1e-5) -> dict[str, float]:
+    """Gradient and both Hessian modes of ``make_loss(dtype)`` against central differences in float64.
+
+    The oracle is taken at the input rounded to ``dtype`` (what the code under test sees): differences of the float64
+    loss for the gradient, of the float64 ``jax.grad`` for the Hessian. Errors are relative to the largest oracle
+    entry; a non-finite entry counts as ``inf``.
+    """
+    z0_64 = jnp.asarray(np.asarray(z0_Z, dtype=dtype), dtype=jnp.float64)
+    loss64 = jax.jit(make_loss(jnp.float64))
+    grad64 = jax.jit(jax.grad(loss64))
+    e_ZZ = np.eye(z0_64.size)
+    fd_grad = np.array([(float(loss64(z0_64 + h * e)) - float(loss64(z0_64 - h * e))) / (2.0 * h) for e in e_ZZ])
+    fd_hess = np.stack([(np.asarray(grad64(z0_64 + h * e)) - np.asarray(grad64(z0_64 - h * e))) / (2.0 * h) for e in e_ZZ])
+    loss = make_loss(dtype)
+    z0 = jnp.asarray(z0_64, dtype=dtype)
+    got = {
+        "grad": jax.jit(jax.grad(loss))(z0),
+        "jacfwd(jacrev)": jax.jit(jax.jacfwd(jax.jacrev(loss)))(z0),
+        "jacrev(jacrev)": jax.jit(jax.jacrev(jax.jacrev(loss)))(z0),
+    }
+    errors = {}
+    for name, value in got.items():
+        value = np.asarray(value, dtype=np.float64)
+        want = fd_grad if name == "grad" else fd_hess
+        finite = np.all(np.isfinite(value))
+        errors[name] = float(np.max(np.abs(value - want)) / np.max(np.abs(want))) if finite else float("inf")
+    return errors
+
+
+def _hp_ptransp_loss(model: str, dtype) -> Callable:
+    fn = _hp_ptransp(model, dtype)
+    w_D = jnp.asarray(_W_D, dtype=dtype)
+    return lambda z: w_D @ fn(z[0:3], z[3:6], z[6:9], z[9])
+
+
+@pytest.mark.parametrize("model", ["hyperboloid"])
+@pytest.mark.parametrize("case", list(_HP_PTRANSP_CASES))
+def test_ptransp_second_derivatives_against_finite_differences(model, case):
+    """Float64, ``c = 0.7``, ``D = 3``, bound 1e-6 (spec 1.7: 6e-15 against a 90-digit oracle; 1.6: 0.3 and 0.4)."""
+    x_s, y_s = _HP_PTRANSP_CASES[case]
+    z0 = np.concatenate([_HP_V_D, x_s, y_s, [_HP_C]])
+    errors = _hp_derivative_errors(functools.partial(_hp_ptransp_loss, model), z0, jnp.float64)
+    assert max(errors.values()) <= 1e-6, f"{model} {case}: {errors}"

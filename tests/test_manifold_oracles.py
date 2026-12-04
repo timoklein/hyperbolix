@@ -2482,6 +2482,227 @@ def test_hyperboloid_ptransp_preserves_the_tangent_norm_in_float32_at_large_radi
     assert float(np.max(np.abs(np.asarray(transported_A, dtype=np.float64) - e_ang_A))) > 1.0
 
 
+# ---------------------------------------------------------------------------------------------
+# Hyperboloid ptransp toward the origin (1.7.0). The closed form ``v + scale·(x + y)`` adds, along
+# x̂, ``rho`` and ``scale_rad·rho·r_x``, which cancel down to ``e^(b-a)`` of ``rho`` for a target closer to
+# the origin than ``x``; 1.6 lost that coordinate (float32, unit radial-inward tangent, target the
+# origin: isometry defect 2.2e-3 at a = 10, 9.9e-3 at a = 12) and carried the time slot through the
+# same cancellation. 1.7 sums the coordinate along x̂ in closed form there and rebuilds the time
+# slot from tangency at y. ``c = 1``, ``D = 8``, base point in a seeded random direction, the
+# tangent built in float64 from the stored point. The float64 reference is the same call on the
+# float32-stored inputs; norms and inner products are taken in float64 in the split form
+# ``‖perp‖² + rho²/(c·p₀²)``, which does not cancel.
+# ---------------------------------------------------------------------------------------------
+
+_PT_C, _PT_DIM, _PT_DRAWS = 1.0, 8, 8
+
+
+def _tangent_inner64(u_s: np.ndarray, w_s: np.ndarray, p_s: np.ndarray, c: float) -> float:
+    """``⟨u, w⟩_p`` of two tangents at ``p`` given by their spatial parts, in float64 without cancellation."""
+    u_s, w_s, p_s = (np.asarray(t, dtype=np.float64) for t in (u_s, w_s, p_s))
+    r = float(np.linalg.norm(p_s))
+    if r == 0.0:
+        return float(u_s @ w_s)
+    p_hat = p_s / r
+    p0_sq = 1.0 / c + r * r
+    rho_u, rho_w = float(u_s @ p_hat), float(w_s @ p_hat)
+    return float((u_s - rho_u * p_hat) @ (w_s - rho_w * p_hat)) + rho_u * rho_w / (c * p0_sq)
+
+
+def _unit_D(rng: np.random.Generator, dim: int) -> np.ndarray:
+    g = rng.normal(size=dim)
+    return g / np.linalg.norm(g)
+
+
+def _inward_ptransp_case(a: float, target: str, seed: int, axis: bool = False):
+    """Float32 ``(v, x, y)`` and their float64 copies (same stored values) for a unit radial-inward ``v``.
+
+    ``target``: ``"origin"``, ``"near"`` (scaled radius 0.05, random direction) or ``"ray1"`` (scaled
+    radius 1 on x's ray). ``axis`` puts ``x`` on the first coordinate axis, so the pair is exactly collinear.
+    """
+    c, dim = _PT_C, _PT_DIM
+    sqrt_c = np.sqrt(c)
+    rng = np.random.default_rng(7000 + seed)
+    e_D = np.eye(dim)[0] if axis else _unit_D(rng, dim)
+    x32_A, x64_A = _f32_pair_at(a, c, e_D)
+    # The unit inward radial tangent has spatial part -√c·x₀·x̂ = -cosh(a)·e, built in float64 from the exact
+    # direction e, as the stored x_s = fl(sinh(a)/√c·e) is. Built from the stored point instead, -coth(a)·x_s
+    # rounds to exactly -x_s at c = 1, an input on which 1.6 is already accurate.
+    v_s32 = (-np.cosh(a) * e_D).astype(np.float32)
+    if target == "origin":
+        y_s32 = np.zeros(dim, dtype=np.float32)
+    elif target == "near":
+        y_s32 = ((0.05 / sqrt_c) * _unit_D(rng, dim)).astype(np.float32)
+    else:
+        y_s32 = ((np.sinh(1.0) / sqrt_c) * e_D).astype(np.float32)
+    y32_A = _hyperboloid_point_from_spatial(y_s32, c, np.float32)
+    y64_A = _hyperboloid_point_from_spatial(y_s32, c, np.float64)
+    v32_A = jnp.asarray(np.concatenate([[0.0], v_s32]).astype(np.float32))
+    v64_A = jnp.asarray(np.asarray(v32_A, dtype=np.float64))
+    return (v32_A, x32_A, y32_A), (v64_A, x64_A, y64_A)
+
+
+def _inward_ptransp_errors(a: float, target: str, seed: int, axis: bool = False) -> dict[str, float]:
+    """Isometry defect, error along the reference, relative error and tangency residual of the float32 transport."""
+    c = _PT_C
+    (v32, x32, y32), (v64, x64, y64) = _inward_ptransp_case(a, target, seed, axis)
+    w32 = np.asarray(Hyperboloid(dtype=jnp.float32).ptransp(v32, x32, y32, c), dtype=np.float64)
+    w64 = np.asarray(Hyperboloid(dtype=F64).ptransp(v64, x64, y64, c))
+    v_s, x_s, y_s = np.asarray(v64[1:]), np.asarray(x64[1:]), np.asarray(y64[1:])
+    w_s, ref_s = w32[1:], w64[1:]
+    delta_s = w_s - ref_s
+    v_norm = np.sqrt(_tangent_inner64(v_s, v_s, x_s, c))
+    ref_sq = _tangent_inner64(ref_s, ref_s, y_s, c)
+    y0 = float(y64[0])
+    return {
+        "isometry": abs(np.sqrt(_tangent_inner64(w_s, w_s, y_s, c)) / v_norm - 1.0),
+        "along": abs(_tangent_inner64(delta_s, ref_s, y_s, c)) / ref_sq,
+        "relative": np.sqrt(_tangent_inner64(delta_s, delta_s, y_s, c) / ref_sq),
+        "tangency": abs(w32[0] - float(y_s @ w_s) / y0) / float(np.linalg.norm(w_s)),
+    }
+
+
+@pytest.mark.parametrize(("a", "isometry_bound"), [(10.0, 2e-6), (12.0, 4e-5)])
+def test_hyperboloid_ptransp_to_the_origin_is_an_isometry_in_float32(a: float, isometry_bound: float):
+    """A unit radial-inward tangent carried from scaled radius 10 / 12 to the origin keeps its length.
+
+    Bounds 2e-6 / 4e-5 on the isometry defect and 3e-6 on the error along the float64 result (the
+    radial coordinate that cancelled), largest of 8 draws. Measured on these draws: isometry 1.7e-7 /
+    6.8e-6, along 1.2e-7 / 1.5e-7. 1.6 gave isometry 1.4e-3 / 9.4e-3, along 1.4e-3 / 9.4e-3.
+    """
+    errors = [_inward_ptransp_errors(a, "origin", seed) for seed in range(_PT_DRAWS)]
+    isometry = max(e["isometry"] for e in errors)
+    along = max(e["along"] for e in errors)
+    assert isometry <= isometry_bound, f"a={a}: isometry defect {isometry:.2e}"
+    assert along <= 3e-6, f"a={a}: error along the reference {along:.2e}"
+
+
+@pytest.mark.parametrize(("a", "isometry_bound"), [(10.0, 3e-4), (12.0, 1e-3)])
+def test_hyperboloid_ptransp_toward_a_point_near_the_origin_is_an_isometry_in_float32(a: float, isometry_bound: float):
+    """The same transport to a target at scaled radius 0.05 in a random direction (the region of a far
+    base point and a near target). Bounds 3e-4 / 1e-3 on the largest of 8 draws. Measured on these draws:
+    3.9e-5 / 5.2e-4 (the a = 12 row has 1.9x of margin; the spec's draws gave 2.7e-4); 1.6 gave 7.5e-4 /
+    9.7e-3.
+    """
+    isometry = max(_inward_ptransp_errors(a, "near", seed)["isometry"] for seed in range(_PT_DRAWS))
+    assert isometry <= isometry_bound, f"a={a}: isometry defect {isometry:.2e}"
+
+
+@pytest.mark.parametrize("a", [10.0, 12.0, 16.0])
+def test_hyperboloid_ptransp_along_an_axis_toward_the_origin_matches_float64(a: float):
+    """Base point on a coordinate axis, target at scaled radius 1 on the same axis: the pair is exactly
+    collinear and the transport is the closed-form coordinate along x̂ alone. Relative error against
+    float64 within 1e-6 (measured 2.7e-7 / 1.1e-7 / 3.5e-8); 1.6 gave 5.6e-4 / 2.5e-3 / 2.8e-2.
+    """
+    relative = _inward_ptransp_errors(a, "ray1", 0, axis=True)["relative"]
+    assert relative <= 1e-6, f"a={a}: relative error {relative:.2e}"
+
+
+@pytest.mark.parametrize("a", [10.0, 12.0])
+@pytest.mark.parametrize("target", ["origin", "near"])
+def test_hyperboloid_ptransp_returns_a_tangent_time_slot(a: float, target: str):
+    """The returned time slot is ``⟨y_s, w_s⟩/y₀`` to rounding, measured in float64 on the float32 output.
+
+    Bound 1e-6 relative to ``‖w_s‖`` (measured at most 3.7e-9). 1.6 carried the time slot through the
+    closed form and gave 8.0e-4 / 4.6e-3 for the near target.
+    """
+    tangency = max(_inward_ptransp_errors(a, target, seed)["tangency"] for seed in range(_PT_DRAWS))
+    assert tangency <= 1e-6, f"a={a}, target={target}: tangency residual {tangency:.2e}"
+
+
+# Region boundaries of ptransp (D = 3, c = 0.7): crossed at a relative offset of 1e-3 on either side.
+_SEAM_C = float(np.float32(0.7))
+_SEAM_E1 = np.array([0.48, -0.6, 0.64])
+_SEAM_E2 = np.array([0.6, 0.48, 0.0]) / np.hypot(0.6, 0.48)  # orthogonal to _SEAM_E1
+_SEAM_MID = 0.6 * _SEAM_E1 + 0.8 * _SEAM_E2
+_SEAM_V = np.array([0.3, -0.7, 0.5])
+_SEAM_W = np.array([0.2, 0.9, -0.4])  # weights of the scalar loss
+
+
+def _seam_point(radius: float, direction: np.ndarray = _SEAM_E1) -> np.ndarray:
+    """Spatial part at scaled spatial radius ``radius``, float32-representable."""
+    return (radius / np.sqrt(_SEAM_C) * direction).astype(np.float32).astype(np.float64)
+
+
+def _seam_cases() -> dict[str, tuple[np.ndarray, np.ndarray]]:
+    cases = {}
+    for side, f in (("-", 1.0 - 1e-3), ("+", 1.0 + 1e-3)):
+        cases[f"x=0.1{side} y=1"] = (_seam_point(0.1 * f), _seam_point(1.0, _SEAM_E2))
+        cases[f"x=0.1{side} y=0.05"] = (_seam_point(0.1 * f), _seam_point(0.05, _SEAM_MID))
+        cases[f"x=0.1{side} y=origin"] = (_seam_point(0.1 * f), _seam_point(0.0))
+        cases[f"y=0.1{side} x=1"] = (_seam_point(1.0), _seam_point(0.1 * f, _SEAM_MID))
+        # rad_rem/rho = 1/cosh(a) with y at the origin: the closed form is kept up to cosh(a) = 2
+        cases[f"a=acosh2{side} y=origin"] = (_seam_point(np.sinh(np.arccosh(2.0) * f)), _seam_point(0.0))
+    return cases
+
+
+def _seam_loss(dtype):
+    manifold = Hyperboloid(dtype=dtype)
+    w_D = jnp.asarray(_SEAM_W, dtype=dtype)
+
+    def lift(p_s, c):
+        return jnp.concatenate([jnp.sqrt(1.0 / c + p_s @ p_s)[None], p_s])
+
+    def transported_s(z):
+        v_s, x_s, y_s, c = z[0:3], z[3:6], z[6:9], z[9]
+        x_A, y_A = lift(x_s, c), lift(y_s, c)
+        v_A = jnp.concatenate([(x_s @ v_s / x_A[0])[None], v_s])
+        return manifold.ptransp(v_A, x_A, y_A, c)[1:]
+
+    return jax.jit(lambda z: w_D @ transported_s(z)), jax.jit(jax.jacfwd(transported_s))
+
+
+def _seam_errors(case: str) -> dict[str, float]:
+    """Float32 value and Jacobian against float64, relative to ``max(1, |reference|)``; non-finite counts as inf."""
+    x_s, y_s = _seam_cases()[case]
+    z64 = np.concatenate([_SEAM_V.astype(np.float32), x_s, y_s, [_SEAM_C]])
+    (loss32, jac32), (loss64, jac64) = _seam_loss(jnp.float32), _seam_loss(F64)
+    errors = {}
+    for name, got, want in (
+        ("value", loss32(jnp.asarray(z64, jnp.float32)), loss64(jnp.asarray(z64))),
+        ("jacobian", jac32(jnp.asarray(z64, jnp.float32)), jac64(jnp.asarray(z64))),
+    ):
+        got, want = np.asarray(got, dtype=np.float64), np.asarray(want)
+        scale = max(1.0, float(np.max(np.abs(want))))
+        errors[name] = float(np.max(np.abs(got - want))) / scale if np.all(np.isfinite(got)) else float("inf")
+    return errors
+
+
+@pytest.mark.parametrize("case", list(_seam_cases()))
+def test_hyperboloid_ptransp_is_continuous_across_its_region_boundaries(case: str):
+    """Float32 value and Jacobian (in ``v, x, y, c``, time slots rebuilt inside) against float64 on the
+    float32-stored inputs, on either side of each region boundary: x's scaled radius 0.1, y's scaled
+    radius 0.1 with x far, and the edge where the closed form is no longer kept. Bound 5e-6 relative to
+    ``max(1, |reference|)`` (spec: ≤ 5e-7 for values, ≤ 3e-7 for derivatives). 1.6 passes it too.
+    """
+    errors = _seam_errors(case)
+    assert max(errors.values()) <= 5e-6, f"{case}: {errors}"
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, F64], ids=["f32", "f64"])
+@pytest.mark.parametrize("where", ["v", "x", "y", "c", "y_time_inf"])
+def test_hyperboloid_ptransp_keeps_non_finite_inputs_non_finite(where: str, dtype):
+    """A NaN in ``v``, ``x``, ``y`` or ``c``, or a target whose time slot overflowed, gives a non-finite result."""
+    manifold = Hyperboloid(dtype=dtype)
+    c = 1.0
+    x_A = manifold.expmap_0(jnp.asarray([0.0, 2.0, -1.0, 0.5], dtype=dtype), c)
+    y_A = manifold.expmap_0(jnp.asarray([0.0, -0.5, 1.5, 1.0], dtype=dtype), c)
+    v_A = manifold.tangent_proj(jnp.asarray([0.0, 0.3, 0.4, -0.2], dtype=dtype), x_A, c)
+    nan = jnp.asarray(jnp.nan, dtype=dtype)
+    if where == "v":
+        v_A = v_A.at[2].set(nan)
+    elif where == "x":
+        x_A = x_A.at[1].set(nan)
+    elif where == "y":
+        y_A = y_A.at[3].set(nan)
+    elif where == "c":
+        c = nan
+    else:
+        y_A = y_A.at[0].set(jnp.inf)
+    out = np.asarray(manifold.ptransp(v_A, x_A, y_A, c))
+    assert not np.all(np.isfinite(out)), f"NaN/inf in {where} gave the finite {out}"
+
+
 @pytest.mark.parametrize("a", [9.0, 11.0, 12.0, 14.0])
 def test_hyperboloid_expmap_lands_at_the_tangent_norm_in_float32_at_large_radius(a: float):
     """``d(x, exp_x(v)) == ‖v‖_x`` in float32 for a radial ``v`` of Riemannian length 0.1.
