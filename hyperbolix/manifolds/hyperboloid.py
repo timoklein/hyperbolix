@@ -1667,6 +1667,10 @@ def _ptransp(
     res_s_D = _ptransp_spatial(v[1:], x, y, c)
     # Divide first: the unscaled dot product can overflow while the tangent is representable.
     res0 = jnp.dot(y[1:] / y[0], res_s_D, precision=MATMUL_PRECISION)
+    # An off-sheet x with x₀ = inf on a small spatial part (1/c overflowed, say) divides every scale by
+    # inf, and the spatial part comes out as v_s; this slot never reads x₀. Keep such an input loud: 1.6.0
+    # returned NaN here through 0·inf in scale·(x₀ + y₀). (y₀ = inf already gives NaN on its own.)
+    res0 = jnp.where(jnp.isfinite(x[0]), res0, jnp.nan)
     return jnp.concatenate([res0[None], res_s_D])
 
 

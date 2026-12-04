@@ -2680,16 +2680,27 @@ def test_hyperboloid_ptransp_is_continuous_across_its_region_boundaries(case: st
 
 
 @pytest.mark.parametrize("dtype", [jnp.float32, F64], ids=["f32", "f64"])
-@pytest.mark.parametrize("where", ["v", "x", "y", "c", "y_time_inf"])
+@pytest.mark.parametrize("where", ["v", "x", "y", "c", "y_time_inf", "x_time_inf_x_near", "x_time_inf_y_near"])
 def test_hyperboloid_ptransp_keeps_non_finite_inputs_non_finite(where: str, dtype):
-    """A NaN in ``v``, ``x``, ``y`` or ``c``, or a target whose time slot overflowed, gives a non-finite result."""
+    """A NaN in ``v``, ``x``, ``y`` or ``c``, or a point whose time slot overflowed, gives a non-finite result.
+
+    The two ``x_time_inf`` cases put ``x₀ = inf`` on a small spatial part (``x`` near the origin, or ``x``
+    far with ``y`` near the origin): there every scale divides by ``inf`` and the spatial part comes out as
+    ``v_s``, finite. 1.6 returned a NaN time slot (``0·inf`` in ``scale·(x₀ + y₀)``), and so must this.
+    """
     manifold = Hyperboloid(dtype=dtype)
     c = 1.0
     x_A = manifold.expmap_0(jnp.asarray([0.0, 2.0, -1.0, 0.5], dtype=dtype), c)
     y_A = manifold.expmap_0(jnp.asarray([0.0, -0.5, 1.5, 1.0], dtype=dtype), c)
+    if where == "x_time_inf_x_near":
+        x_A = manifold.expmap_0(jnp.asarray([0.0, 0.02, -0.01, 0.005], dtype=dtype), c)
+    elif where == "x_time_inf_y_near":
+        y_A = manifold.expmap_0(jnp.asarray([0.0, -0.005, 0.015, 0.01], dtype=dtype), c)
     v_A = manifold.tangent_proj(jnp.asarray([0.0, 0.3, 0.4, -0.2], dtype=dtype), x_A, c)
     nan = jnp.asarray(jnp.nan, dtype=dtype)
-    if where == "v":
+    if where.startswith("x_time_inf"):
+        x_A = x_A.at[0].set(jnp.inf)
+    elif where == "v":
         v_A = v_A.at[2].set(nan)
     elif where == "x":
         x_A = x_A.at[1].set(nan)
@@ -2697,7 +2708,7 @@ def test_hyperboloid_ptransp_keeps_non_finite_inputs_non_finite(where: str, dtyp
         y_A = y_A.at[3].set(nan)
     elif where == "c":
         c = nan
-    else:
+    elif where == "y_time_inf":
         y_A = y_A.at[0].set(jnp.inf)
     out = np.asarray(manifold.ptransp(v_A, x_A, y_A, c))
     assert not np.all(np.isfinite(out)), f"NaN/inf in {where} gave the finite {out}"
