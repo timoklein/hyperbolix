@@ -80,6 +80,7 @@ from jaxtyping import Array, Float
 
 from ..utils.math_utils import (
     MIN_NORM,
+    _arsinhc,
     _artanhc,
     _cosh_sqrt,
     _origin_far_c,
@@ -105,12 +106,13 @@ from ._gyrovector_core import (
     _boundary_divisor_floor,
     _conformal_factor,
     _conformal_factor_batch,
+    _expmap_polar,
     _gyration,
     _max_norm,
-    _mobius_denominator,
     _proj,
     _proj_batch,
 )
+from ._gyrovector_core import _mobius_denominator as _mobius_denominator  # re-exported: tests reach it here
 from .protocol import ScalarCurvature
 
 # Version selection constants for dist() and dist_0()
@@ -151,7 +153,7 @@ def _scalar_mul(r: float | Float[Array, ""], x: Float[Array, "dim"], c: ScalarCu
     z_sq = c * x_sq
     z = jnp.sqrt(_origin_far_c(z_sq, c)) * jnp.sqrt(jnp.where(_origin_series_mask(z_sq), jnp.ones_like(x_sq), x_sq))
 
-    # `tanh` is the math_utils wrapper (matching _expmap_0 and _expmap), not XLA's kernel: more
+    # `tanh` is the math_utils wrapper (matching _expmap_0; _expmap forms no tanh), not XLA's kernel: more
     # accurate in float32, and its ±(1 - 10·eps) output clip pairs with `atanh`'s own domain guard
     # so a round trip through the two cannot reach the pole. The trailing _proj still bounds the
     # result, so the clip is at worst redundant here.
@@ -417,28 +419,13 @@ def _expmap(v: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) 
     References:
         Ganea et al. "Hyperbolic neural networks." NeurIPS 2018.
     """
-    # One reduction: `safe_sqrt(sum(v**2))` inside the `floor_at`. `v` is a tangent vector and can
-    # be exactly zero, so `safe_sqrt` (double-`where`) rather than a plain `sqrt`, whose infinite
-    # derivative at 0 would meet a zero cotangent as NaN. The floor is deliberate and stays
-    # *around* the sqrt (`c_norm_prod` divides two lines below, and `tanh(t)/t → 1` needs the same
-    # floored t in numerator and denominator). `sum(v**2)` overflows float32 past coordinate
-    # 1.8e19, and a tangent vector that long comes from an already-diverging network; there the
-    # norm is `inf`, `tanh(inf)/inf * v` is the zero vector and `x ⊕ 0 = x`, so the result is the
-    # base point `x` (documented in the changelog). `_expmap_0` keeps the two-pass norm, so it
-    # stays finite past that coordinate and returns its boundary clamp instead.
-    # `axis=-1, keepdims=True` keeps the norm
-    # broadcastable against the `(..., dim)` operand it divides below (see _gyrovector_core._proj).
-    v_norm = floor_at(safe_sqrt(jnp.sum(v**2, axis=-1, keepdims=True)), MIN_NORM)
-    c_norm_prod = jnp.sqrt(c) * v_norm
-    lambda_x = _conformal_factor(x, c)
-    # ||second_term|| = |tanh(·)|/√c < 1/√c, i.e. strictly inside the ball, so an explicit _proj
-    # here is a no-op in the valid regime; _addition re-projects its output regardless. Skip it.
-    # `tanh` is the math_utils wrapper, matching _expmap_0 and _scalar_mul: it is more accurate
-    # than XLA's kernel (expm1 form above the dtype seam, odd Maclaurin series below it in float32)
-    # and its ±(1 - 10·eps) output clip only tightens the strict inequality above.
-    second_term = tanh(c_norm_prod * lambda_x / 2) / c_norm_prod * v
-    res = _addition(x, second_term, c, positive_c=True)
-    return res
+    # `x ⊕ tanh(θ/2)·v̂/√c` without forming the ball point of the step (`_gyrovector_core._expmap_polar`).
+    # The form before 1.7.0 built that point and added it with `_addition`: its gap `1 - tanh(θ/2)` is not
+    # representable once e^{-θ} falls below a few eps, and the `tanh` wrapper's clip at 1 - 10·eps made long
+    # inward steps saturate from θ ≈ 14.3 (float32) / 34.4 (float64); float32, radius 10, inward step 18
+    # returned radius 4.34 for 8.0. Its normalised direction and floored norm also gave NaN or wrong second
+    # derivatives at v = 0 and tiny v, which the series region of the new body removes.
+    return _expmap_polar(v, x, c, positive_c=True)
 
 
 def _expmap_0(v: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
@@ -521,41 +508,33 @@ def _logmap(y: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) 
     References:
         Ganea et al. "Hyperbolic neural networks." NeurIPS 2018.
     """
-    sub = _addition(-x, y, c, positive_c=True)
-    # `safe_sqrt`: exact 0 and exactly-zero VJP at x == y. Identical quantity and form to
-    # _dist_mobius_direct's num -- keep the two consistent. No floor here: `c_norm_prod` below
-    # already carries the explicit divisor floor.
-    diff_sqnorm = jnp.sum((y - x) ** 2)
-    num = safe_sqrt(diff_sqnorm)
-    x_sqnorm = jnp.dot(x, x, precision=MATMUL_PRECISION)
-    y_sqnorm = jnp.dot(y, y, precision=MATMUL_PRECISION)
-    # ‖(-x) ⊕ y‖ = ‖y - x‖/√D₋, D₋ = B_x·B_y + c‖x - y‖²: the normalization of `sub`. The norms
-    # are reduced once and shared with it and with B_x, B_y below.
-    denom = jnp.sqrt(
-        _mobius_denominator(
-            x, y, c, sign=-1, x_sqnorm=x_sqnorm, y_sqnorm=y_sqnorm, signed_sum_sqnorm=diff_sqnorm, positive_c=True
-        )
-    )
-    sub_norm = num / denom
-    c_norm_prod = floor_at(jnp.sqrt(c) * sub_norm, MIN_NORM)
-    # B_x = 1 - c‖x‖² = 2/λ_x and B_y, floored below the cap's rounding band as in
-    # `_dist_mobius_direct` (see `_boundary_divisor_floor`).
+    # Three reductions, ‖y - x‖², ‖x‖², ‖y‖², and no normalised direction:
+    #
+    #   log_x(y) = arsinhc(u²)·√(B_x/(B_y·D₋))·(B_x·(y - x) - c‖y - x‖²·x),
+    #   u² = c‖y - x‖²/(B_x·B_y),  D₋ = B_x·B_y + c‖y - x‖²,  B = 1 - c‖·‖².
+    #
+    # The bracket is the numerator of (-x) ⊕ y in `_addition`'s grouping (A - B = c‖y - x‖² exactly), and
+    # D₋ its denominator (`_mobius_denominator`'s c > 0 form). √c‖(-x) ⊕ y‖ = √(c‖y - x‖²/D₋), and artanh of
+    # that is asinh(u), slot 0's `dist` argument (cancellation-free for far pairs, where the artanh form hit
+    # its float32 domain clip). `arsinhc` (`math_utils._arsinhc`) is asinh(u)/u as a smooth function of the
+    # squared u², rational in (x, y, c), so every derivative is finite and right at y = x. The form before
+    # 1.7.0 normalised (-x) ⊕ y by a floored norm: same values, but NaN (float32) or wrong second derivatives
+    # at ‖y - x‖ of 1e-15 to 1e-8, and about twice the cost (`_addition`'s reductions and clamp on top).
+    # B_x and B_y are floored below the cap's rounding band as in `_dist_mobius_direct`
+    # (see `_boundary_divisor_floor`); D₋ is then at least that floor squared.
+    c = jnp.asarray(c, dtype=x.dtype)  # the points' dtype decides, also for a Python or float64 c
+    diff_D = y - x
+    diff_sq = jnp.sum(diff_D * diff_D)
+    x_sq = jnp.dot(x, x, precision=MATMUL_PRECISION)
+    y_sq = jnp.dot(y, y, precision=MATMUL_PRECISION)
     floor_b = _boundary_divisor_floor(x, c)
-    one_minus_cx = floor_at(1.0 - c * x_sqnorm, floor_b)
-    one_minus_cy = floor_at(1.0 - c * y_sqnorm, floor_b)
-    # The magnitude √c·d/2 = atanh(u), u = `c_norm_prod`, in its `asinh` form: 1 - u² = B_x·B_y/D₋
-    # (because D₋ = B_x·B_y + c‖x - y‖²), so atanh(u) = asinh(u·√D₋/√(B_x·B_y)) — which for u
-    # unfloored is asinh(√c‖y - x‖/√(B_x·B_y)), slot 0's `dist` argument. For far pairs u → 1 and
-    # `atanh` hit its float32 domain clip: ‖logmap‖ came back 4.7e-3 (two points on opposite sides
-    # at scaled radius 7.2 each, c = 1) and 0.20 (at 9 each) relative too short; 2.9e-5 and 2.6e-5
-    # after. The argument is formed from the *floored* u, so the ratio asinh(·)/u below is 1 at
-    # y = x, as atanh(u)/u was, and the Jacobian ∂logmap_x(y)/∂y there stays the identity. Built
-    # from the unfloored √c‖y - x‖ instead, the value would still be right (0) but that Jacobian
-    # would be 0.
-    half_dist = asinh(c_norm_prod * denom / jnp.sqrt(one_minus_cx * one_minus_cy))
-    # 2·half_dist/(u·λ_x) · sub with 2/λ_x = B_x.
-    res = one_minus_cx * half_dist / c_norm_prod * sub
-    return res
+    gap_x = floor_at(1.0 - c * x_sq, floor_b)
+    gap_y = floor_at(1.0 - c * y_sq, floor_b)
+    gap_prod = gap_x * gap_y
+    c_diff_sq = c * diff_sq
+    denom = gap_prod + c_diff_sq  # D₋, both terms non-negative
+    scale = _arsinhc(c_diff_sq / gap_prod) * jnp.sqrt(gap_x / (gap_y * denom))
+    return scale * (gap_x * diff_D - c_diff_sq * x)
 
 
 def _logmap_0(y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
