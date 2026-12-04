@@ -150,7 +150,7 @@ def _scalar_mul(r: float | Float[Array, ""], x: Float[Array, "dim"], c: ScalarCu
     z_sq = c * x_sq
     z = jnp.sqrt(_origin_far_c(z_sq, c)) * jnp.sqrt(jnp.where(_origin_series_mask(z_sq), jnp.ones_like(x_sq), x_sq))
 
-    # `tanh` is the math_utils wrapper (matching _expmap_0 and _expmap), not XLA's kernel: more
+    # `tanh` is the math_utils wrapper (matching _expmap_0; _expmap forms no tanh), not XLA's kernel: more
     # accurate in float32, and its ±(1 - 10·eps) output clip pairs with `atanh`'s own domain guard
     # so a round trip through the two cannot reach the pole. The trailing _proj still bounds the
     # result, so the clip is at worst redundant here.
