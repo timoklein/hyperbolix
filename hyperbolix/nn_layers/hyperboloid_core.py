@@ -1255,7 +1255,9 @@ def htc(
     c_in: float,
     c_out: float,
     eps: float = 1e-7,
-) -> Float[Array, "... out_dim_plus_1"]:
+    *,
+    return_space: bool = False,
+) -> Float[Array, "... out_dim_plus_1"] | Float[Array, "... out_dim"]:
     """Hyperbolic Transformation Component.
 
     Applies a Euclidean linear transformation f_t to the full hyperboloid point
@@ -1285,11 +1287,15 @@ def htc(
         Output curvature parameter (must be positive, c > 0).
     eps : float, optional
         Small value for numerical stability (default: 1e-7).
+    return_space : bool, optional
+        If True, return only the spatial part ``sqrt(c_in/c_out) * f_t(x)``, shape ``(..., out_dim)``,
+        without computing the time coordinate: the same values as ``htc(...)[..., 1:]``, bit for bit
+        (default: False).
 
     Returns
     -------
-    y : Array of shape (..., out_dim+1)
-        Output point(s) on the hyperboloid manifold with curvature c_out.
+    y : Array of shape (..., out_dim+1), or (..., out_dim) if return_space
+        Output point(s) on the hyperboloid manifold with curvature c_out, or their spatial part.
 
     Notes
     -----
@@ -1333,5 +1339,10 @@ def htc(
     # f_t: (..., A_in) → (..., D_out) where A_in = in_dim+1
     out_D = f_t(x)
 
+    if return_space:
+        # The scaled spatial part alone, as spatial_to_hyperboloid scales it. Slicing the full output instead
+        # leaves the time coordinate's cotangent chain (zeros times its derivative) in the backward, which XLA
+        # does not remove: a float `0 * x` is not 0 for a non-finite x.
+        return jnp.sqrt(quotient_in_input_dtype(c_in, c_out, out_D.dtype)) * out_D  # (..., D_out)
     # Curvature scaling sqrt(c_in/c_out) + time reconstruction (shared hrc/htc tail).
     return spatial_to_hyperboloid(out_D, c_in, c_out, eps)  # (..., D_out+1)

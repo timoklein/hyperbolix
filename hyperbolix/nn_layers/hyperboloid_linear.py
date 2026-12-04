@@ -1119,8 +1119,7 @@ class HTCLinear(nnx.Module):
             If True, return only the spatial components ``(batch, out_features)``
             of the output point, already scaled by ``sqrt(c_in / c_out)``, i.e.
             exactly ``y[..., 1:]`` of the full output (HELM ``LorentzLinear``'s
-            ``return_space``). Under ``jit`` the unused time coordinate is
-            dead code and is not computed (default: False).
+            ``return_space``). The time coordinate is not computed (default: False).
 
         Returns
         -------
@@ -1140,12 +1139,9 @@ class HTCLinear(nnx.Module):
                 out = out + self.bias[...].astype(z.dtype)
             return out
 
-        y = htc(x, linear_fn, c_in, c_out, self.eps)  # (..., out_features+1)
-        if return_space:
-            # Slice rather than re-derive the sqrt(c_in/c_out) scaling, so the spatial part is
-            # htc's by construction; XLA drops the dead time reduction under jit.
-            return y[..., 1:]  # (..., out_features)
-        return y
+        # return_space: the scaled spatial part without the time coordinate, bit for bit y[..., 1:] of the full
+        # output. Under jit the forward already dropped the dead time reduction; the backward did not.
+        return htc(x, linear_fn, c_in, c_out, self.eps, return_space=return_space)  # (..., out_features[+1])
 
 
 class FGGLinear(nnx.Module):
