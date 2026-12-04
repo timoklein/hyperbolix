@@ -624,10 +624,112 @@ def test_hyp_regression_poincare_pp_tangent_origin_second_derivatives_match_cent
     assert np.allclose(hess32_OII, fd_OII, rtol=0.0, atol=1e-4 * scale), np.max(np.abs(hess32_OII - fd_OII)) / scale
 
 
+def _score_derivatives_by_differences(scores_BO, v_I, c, h):
+    """Richardson-extrapolated central differences of float64 score values at (v, c): the Hessian in v
+    (O, I, I), the mixed ∂²/∂c∂v (O, I), ∂²/∂c² (O,), and the first derivatives in v (O, I) and c (O,).
+    Only values of ``scores_BO(v_BI, c_B)`` enter, never a derivative of the code under test."""
+    in_dim = v_I.shape[0]
+    eye_II = np.eye(in_dim)
+    signs = ((1, 1), (1, -1), (-1, 1), (-1, -1))
+
+    def at_step(hh):
+        pts = [
+            (v_I + hh * (sj * eye_II[j] + sk * eye_II[k]), c) for j in range(in_dim) for k in range(in_dim) for sj, sk in signs
+        ]
+        pts += [(v_I + sv * hh * eye_II[j], c + sc * hh) for j in range(in_dim) for sv, sc in signs]
+        pts += [(v_I + sv * hh * eye_II[j], c) for j in range(in_dim) for sv in (1, -1)]
+        pts += [(v_I, c + sc * hh) for sc in (2, 0, -2, 1, -1)]
+        f = np.asarray(scores_BO(jnp.asarray(np.stack([p[0] for p in pts])), jnp.asarray([p[1] for p in pts])))
+        quad = f[: 4 * in_dim * in_dim].reshape(in_dim, in_dim, 4, -1)
+        hess_OII = np.moveaxis(quad[:, :, 0] - quad[:, :, 1] - quad[:, :, 2] + quad[:, :, 3], -1, 0) / (4 * hh * hh)
+        f = f[4 * in_dim * in_dim :]
+        mix = f[: 4 * in_dim].reshape(in_dim, 4, -1)
+        mixed_OI = (mix[:, 0] - mix[:, 2] - mix[:, 1] + mix[:, 3]).T / (4 * hh * hh)
+        f = f[4 * in_dim :]
+        lin = f[: 2 * in_dim].reshape(in_dim, 2, -1)
+        grad_v_OI = (lin[:, 0] - lin[:, 1]).T / (2 * hh)
+        f = f[2 * in_dim :]
+        return hess_OII, mixed_OI, (f[0] - 2 * f[1] + f[2]) / (4 * hh * hh), grad_v_OI, (f[3] - f[4]) / (2 * hh)
+
+    coarse, fine = at_step(h), at_step(h / 2)
+    return [(4 * b - a) / 3 for a, b in zip(coarse, fine, strict=True)]
+
+
+_SMALL_NORM_POINTS = [("norm", n) for n in (0.0, 1e-20, 1e-15, 1e-13, 1e-10, 1e-6, 1e-3, 1.0)] + [
+    ("T", t) for t in (19.9, 20.0, 20.1)
+]
+
+
+@pytest.mark.parametrize("point", _SMALL_NORM_POINTS, ids=[f"{k}={x:g}" for k, x in _SMALL_NORM_POINTS])
+@pytest.mark.parametrize("c", [0.3, 1.0])
+def test_hyp_regression_poincare_pp_tangent_second_derivatives_at_small_norms(c, point):
+    """Second derivatives of the tangent score along a ray, from ‖v‖ = 0 through ‖v‖ just above the
+    1e-15 norm floor to T = 2√c‖v‖ across the log seam at 20. float64: the Hessian in v (all three AD
+    modes), ∂²/∂c∂v, ∂²/∂c² and the first derivatives against differences of float64 values; float32
+    against float64 on the same inputs. ``sinh(T)/‖v‖`` divided by the norm lost ``eps/‖v‖`` in the
+    Hessian: float64 2e-6 at ‖v‖ = 1e-10 and 5e-3 at 1e-13, float32 0.2 at 1e-6, 6e2 at 1e-10 and
+    ``inf`` (1/‖v‖³ overflowed) just above the floor."""
+    kind, x = point
+    in_dim = 4
+    rng = np.random.default_rng(0)
+    u_I = rng.normal(size=in_dim)
+    u_I /= np.linalg.norm(u_I)
+    z_PI = rng.normal(size=(3, in_dim))
+    r_P1 = np.array([[0.3], [-0.7], [0.0]]) / np.sqrt(c)
+    norm = x if kind == "norm" else x / (2 * np.sqrt(c))
+    v_I = np.asarray(norm * u_I, np.float32).astype(np.float64)  # float32-representable, for both dtypes
+
+    def derivatives(dtype):
+        manifold = get_poincare(dtype)
+        z, r = jnp.asarray(z_PI, dtype), jnp.asarray(r_P1, dtype)
+
+        def s_O(v, cc):
+            return manifold._compute_mlr_pp_tangent(v[None, :], z, r, cc)[0]
+
+        v, cc = jnp.asarray(v_I, dtype), jnp.asarray(c, dtype)
+        out = (
+            jax.jacfwd(jax.jacrev(s_O))(v, cc),
+            jax.jacfwd(jax.jacfwd(s_O))(v, cc),
+            jax.jacrev(jax.jacrev(s_O))(v, cc),
+            jax.jacfwd(jax.jacrev(s_O), argnums=1)(v, cc),
+            jax.jacfwd(jax.jacrev(s_O, argnums=1), argnums=1)(v, cc),
+            jax.jacrev(s_O)(v, cc),
+            jax.jacrev(s_O, argnums=1)(v, cc),
+        )
+        return [np.asarray(a, np.float64) for a in out], s_O
+
+    def err(a, ref):
+        return float(np.max(np.abs(a - ref)) / max(1.0, np.max(np.abs(ref))))
+
+    (h_fr, h_ff, h_rr, mixed, h_cc, g_v, g_c), s64_O = derivatives(jnp.float64)
+    fd = _score_derivatives_by_differences(jax.jit(jax.vmap(s64_O)), v_I, c, h=2e-3)
+    for name, a, ref in (
+        ("H fwd-over-rev", h_fr, fd[0]),
+        ("H fwd-over-fwd", h_ff, fd[0]),
+        ("H rev-over-rev", h_rr, fd[0]),
+        ("d2/dc dv", mixed, fd[1]),
+        ("d2/dc2", h_cc, fd[2]),
+    ):
+        assert err(a, ref) < 1e-7, (name, err(a, ref))
+    assert err(g_v, fd[3]) < 1e-9 and err(g_c, fd[4]) < 1e-9, (err(g_v, fd[3]), err(g_c, fd[4]))
+
+    # float32 against float64 at the same inputs: rounding of the float32 evaluation only. Near T = 20
+    # the argument's own rounding is amplified (≈ 4e-5 measured). ∂²/∂c² is nearly 0 here (with r fixed
+    # the score at v = 0 does not depend on c) but sums terms of size c^{-5/2}, so its float32 error is
+    # an absolute ≈ 2e-5 at c = 0.3 for every ‖v‖ ≤ 0.1, before and after the series fix.
+    tol32 = 1e-5 if kind == "norm" else 1e-4
+    (h_fr32, h_ff32, _, mixed32, h_cc32, _, _), _ = derivatives(jnp.float32)
+    for name, a in (("H fwd-over-rev", h_fr32), ("H fwd-over-fwd", h_ff32)):
+        assert np.isfinite(a).all() and err(a, h_fr) < tol32, (name, err(a, h_fr))
+    assert err(mixed32, mixed) < tol32 and err(h_cc32, h_cc) < 1e-4, (err(mixed32, mixed), err(h_cc32, h_cc))
+
+
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 def test_hyp_regression_poincare_pp_tangent_scores_unchanged_below_the_seam(dtype):
     """Below the seam (T <= 20, |d| <= 20) the score is the v1.5.2 direct formula: bit for bit at
-    c = 1, and within a few roundings at other c (measured: 1 ulp in ~35 % of the cells)."""
+    c = 1, and within a few roundings at other c (measured: 1 ulp in ~35 % of the cells). Rows with
+    0 < T < 1/4 take ``sinh(T)/‖v‖`` from its series in T² instead of the division (smooth second
+    derivatives), which moves a few cells by up to 2 ulps at c = 1 (measured: ≤ 0.5 % of the cells)."""
     from hyperbolix.utils.math_utils import MIN_NORM, asinh, cosh, floor_at, safe_norm, sinh
     from hyperbolix.utils.precision import MATMUL_PRECISION
 
@@ -657,6 +759,16 @@ def test_hyp_regression_poincare_pp_tangent_scores_unchanged_below_the_seam(dtyp
             assert jnp.allclose(new_BP, old_BP, rtol=4 * float(jnp.finfo(dtype).eps), atol=0.0), jnp.max(
                 jnp.abs(new_BP - old_BP)
             )
+
+        # The series rows, 1e-9 <= t < 1/8 (T < 1/4).
+        t_B1 = 10 ** jax.random.uniform(key_t, (64, 1), dtype=jnp.float64, minval=-9.0, maxval=np.log10(0.125))
+        v_BI = _tangent_rows(key_u, 64, 12, t_B1, c).astype(dtype)
+        new_BP = jax.jit(manifold._compute_mlr_pp_tangent)(v_BI, z_PI, r_P1, cc)
+        old_BP = jax.jit(v152_score)(v_BI, z_PI, r_P1, cc)
+        ulps = 2 if c == 1.0 else 4
+        assert jnp.allclose(new_BP, old_BP, rtol=ulps * float(jnp.finfo(dtype).eps), atol=0.0), jnp.max(
+            jnp.abs(new_BP - old_BP) / jnp.abs(old_BP)
+        )
 
 
 # --------------------------------------------------------------------------- #
