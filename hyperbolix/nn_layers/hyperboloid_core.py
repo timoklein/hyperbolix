@@ -54,7 +54,8 @@ from hyperbolix.utils.precision import MATMUL_PRECISION as MATMUL_PRECISION  # r
 # `x @ V` is on it) pass no `precision` kwarg and follow JAX's own `jax_default_matmul_precision`.
 
 # Largest (..., N, M, D) deviation intermediate lorentz_midpoint(form="variance") builds at once (elements, per call,
-# i.e. per vmapped example); larger inputs are reduced in blocks of rows. The same pattern and value as
+# i.e. per vmapped example); larger inputs are reduced in blocks of rows. A block keeps every leading index, so it is
+# max(budget, prod(leading dims)*M*D) elements. The same pattern and value as
 # poincare_batchnorm's _MIDPOINT_DEVIATION_BUDGET.
 _MIDPOINT_VARIANCE_BUDGET = 1 << 24
 
@@ -496,9 +497,13 @@ def lorentz_midpoint(
     broadcast and reduction. For batch means and head averages, ``N = 1`` and
     this is linear in the number of points. Since 1.7.0, an intermediate of more than
     ``2**24`` elements (per call, so per example under ``vmap``) is reduced in blocks of rows
-    (``lax.map`` over a checkpointed row function), which bounds the compiled memory: float32,
+    (``lax.map`` over a checkpointed row function), which cuts the compiled memory: float32,
     attention at 8 x 8 heads of width 64 and S = 512, forward and backward 4.7 GiB dense, 0.56 GiB
-    blocked (``logs/2026-12-04_v1.7/L-mid/a2_memory.out``). Smaller inputs, and every ``N = 1``
+    blocked (``logs/2026-12-04_v1.7/L-mid/a2_memory.out``). A block holds at least one row for every
+    leading index, so it is ``max(2**24, prod(leading dims) * M * D)`` elements: once batch x heads x
+    M x D alone passes ``2**24`` (batch 64, 16 heads, M = 512, D = 128, for example), each step holds
+    that many (as many as the points' spatial parts broadcast to the leading dims) and the ``N`` rows
+    take ``N`` sequential steps. Smaller inputs, and every ``N = 1``
     call, keep the dense path bit for bit; blocked results equal it to rounding. All contractions
     use HIGHEST precision. Output time is reconstructed from the normalized spatial part.
 
@@ -638,7 +643,8 @@ def lorentz_midpoint(
         safe_time_N = jnp.where(time_N != 0, time_N, 1.0)
         mean_ND = h_NA[..., 1:] / safe_time_N[..., None]  # (..., N, D)
         # The direct variance broadcasts a (..., N, M, D) intermediate; above _MIDPOINT_VARIANCE_BUDGET
-        # elements it is taken in blocks of rows (N = 1 callers, batch means and head averages, never block).
+        # elements it is taken in blocks of rows (N = 1 callers, batch means and head averages, never block). A block
+        # is at least one row of every leading index, so past prod(lead)*M*D > budget a step exceeds the budget.
         lead = mean_ND.shape[:-2]  # broadcast leading dims of points and weights
         num_rows, num_points, dim = mean_ND.shape[-2], time_M.shape[-1], velocity_MD.shape[-1]
         rows_per_block = max(1, _MIDPOINT_VARIANCE_BUDGET // max(1, math.prod(lead) * num_points * dim))
