@@ -38,8 +38,34 @@ from jaxtyping import Array, Float
 from hyperbolix.manifolds.poincare import Poincare
 
 from ._helpers import validate_poincare_manifold
-from .poincare_batchnorm import _poincare_segment_midpoint, poincare_weighted_midpoint
+from .poincare_batchnorm import _poincare_pair_midpoint, _poincare_segment_midpoint
 from .poincare_regression import HypRegressionPoincarePP
+
+# Largest (rows, K, C) block of query-code pairs the nearest-code search forms at once, in elements (64 MiB in
+# float32). Below it the (N, K) distances are one dense computation; above it they go in row blocks of queries.
+_SEARCH_PAIR_BUDGET = 1 << 24
+
+
+def _nearest_code(z_NC: Array, codebook_KC: Array, manifold: Poincare, c: float) -> Array:
+    """Index of the geodesically nearest code for every query, ``argmin_k d(z_n, e_k)``, as int32 (first on ties).
+
+    The exact pairwise distance (``manifold.dist``), never a cheaper key: a key built from contractions picked the
+    true code for only 7.7 % of the queries on a far code cluster. Many queries go in row blocks, so the
+    ``(rows, K, C)`` temporaries stay near ``_SEARCH_PAIR_BUDGET`` elements; each row's distances and its argmin
+    are the dense computation's. No gradient flows through the index, so the blocks need no checkpoint.
+    """
+    z_NC = jax.lax.stop_gradient(z_NC)
+    pair_dist = jax.vmap(manifold.dist, in_axes=(None, 0, None))  # (C,), (K, C) -> (K,)
+    num_rows, (num_codes, dim) = z_NC.shape[0], codebook_KC.shape
+    rows_per_block = max(1, _SEARCH_PAIR_BUDGET // max(1, num_codes * dim))
+    if num_rows <= rows_per_block:
+        dists_NK = jax.vmap(pair_dist, in_axes=(0, None, None))(z_NC, codebook_KC, c)  # (N, K)
+        return jnp.argmin(dists_NK, axis=-1).astype(jnp.int32)  # (N,)
+
+    def row_argmin(z_C: Array) -> Array:
+        return jnp.argmin(pair_dist(z_C, codebook_KC, c)).astype(jnp.int32)  # scalar
+
+    return jax.lax.map(row_argmin, z_NC, batch_size=rows_per_block)  # (N,)
 
 
 class PoincareVQOutput(NamedTuple):
@@ -78,8 +104,10 @@ def _codebook_perplexity(indices_N: Array, num_codes: int) -> Array:
     ``num_codes`` means uniform usage. ``+1e-10`` guards ``log(0)`` for unused
     codes (their ``p_k log p_k → 0`` in the limit).
     """
-    one_hot_NK = jax.nn.one_hot(indices_N, num_codes, dtype=jnp.float32)  # (N, K)
-    p_K = jnp.mean(one_hot_NK, axis=0)  # (K,) batch usage frequency per code
+    # Uses per code from a segment sum (no (N, K) one-hot): exact counts, then the batch frequency. The result
+    # equals 1.6's one-hot mean to float32 rounding (up to 4.9e-7 relative), not always bit for bit.
+    counts_K = jax.ops.segment_sum(jnp.ones(indices_N.shape, dtype=jnp.float32), indices_N, num_codes)  # (K,)
+    p_K = counts_K / indices_N.shape[0]  # (K,) batch usage frequency per code
     entropy = -jnp.sum(p_K * jnp.log(p_K + 1e-10))  # nats
     return jnp.exp(entropy).astype(jnp.float32)
 
@@ -195,6 +223,15 @@ class HypVQEmbeddingPoincare(nnx.Module):
         ``x_NC`` is the encoder output in the tangent space at the origin (plain
         Euclidean features); ``c`` is supplied at call time (learnable-curvature
         friendly).
+
+        The nearest code is the exact geodesic argmin, taken in row blocks of tokens so
+        that each ``(rows, K, C)`` block of query-code pairs holds about 2^24 elements
+        (64 MiB in float32); 1.6.0 formed the whole ``(N, K, C)`` tensor at once (1 GiB at
+        N = 8192, K = 512, C = 64). The indices are those of the dense search, ties included.
+        The block size is set per call, so under ``vmap`` the memory grows with the mapped size:
+        on XLA:CPU at K = 512, C = 64 in float32 one call over 8192 tokens needs 66 MiB of
+        temporary memory, a ``vmap`` over 4 sequences of 2048 tokens 266 MiB and over 16
+        sequences of 512 tokens 1056 MiB, as much as 1.6.0's single call.
         """
         manifold = self.manifold
 
@@ -202,21 +239,24 @@ class HypVQEmbeddingPoincare(nnx.Module):
         # reduces over the whole batch and the geometry becomes batch-size dependent.
         z_NC = jax.vmap(manifold.expmap_0, in_axes=(0, None))(x_NC, c)  # (N, C) on ball
 
-        # Geodesic nearest-neighbour (non-differentiable). Double-vmap dist over
-        # the N tokens and K codes. The stored codebook is projected at the call-time
-        # c first (a no-op for codes already inside that ball): the init could only
+        # Geodesic nearest-neighbour (non-differentiable): the exact distance over the N tokens and
+        # K codes, in row blocks of tokens past _SEARCH_PAIR_BUDGET. The stored codebook is projected
+        # at the call-time c first (a no-op for codes already inside that ball): the init could only
         # use a nominal c.
         codebook_KC = jax.vmap(manifold.proj, in_axes=(0, None))(self.codebook[...], c)  # (K, C)
-        dists_NK = jax.vmap(jax.vmap(manifold.dist, in_axes=(None, 0, None)), in_axes=(0, None, None))(
-            z_NC, codebook_KC, c
-        )  # (N, K)
-        indices_N = jnp.argmin(dists_NK, axis=-1).astype(jnp.int32)  # (N,)
+        indices_N = _nearest_code(z_NC, codebook_KC, manifold, c)  # (N,)
         q_NC = codebook_KC[indices_N]  # (N, C) selected codes on the ball
 
         # Copy-gradient STE in the tangent space at the origin (§3.2): forward
         # value is logmap_0(q); backward, the gradient bypasses the argmin and
         # flows to the encoder via x_NC. Both operands are tangent vectors.
-        q_tangent_NC = jax.vmap(manifold.logmap_0, in_axes=(0, None))(q_NC, c)  # (N, C)
+        # logmap_0 runs over the K codes and is gathered when there are no more codes than tokens, else over
+        # the N selected codes: the same per-row map either way.
+        logmap_0 = jax.vmap(manifold.logmap_0, in_axes=(0, None))
+        if codebook_KC.shape[0] <= z_NC.shape[0]:
+            q_tangent_NC = logmap_0(codebook_KC, c)[indices_N]  # (K, C) -> (N, C)
+        else:
+            q_tangent_NC = logmap_0(q_NC, c)  # (N, C)
         quantized_NC = x_NC + jax.lax.stop_gradient(q_tangent_NC - x_NC)
 
         # Commitment loss — pulls the encoder toward the codes. HVQ-VAE uses the
@@ -281,9 +321,9 @@ class HypVQEmbeddingPoincare(nnx.Module):
         # Projected at the call-time c, as in the forward, so an untouched code is stored on the ball.
         old_KC = jax.vmap(manifold.proj, in_axes=(0, None))(self.codebook[...].astype(dtype), c)  # (K, C)
 
-        # Assignment matrix A_NK = one-hot(argmin) — the indicator w_ij of Eq. 41.
-        A_NK = jax.nn.one_hot(indices_N, K, dtype=dtype)  # (N, K)
-        counts_K = jnp.sum(A_NK, axis=0)  # (K,) points assigned to each code
+        # Points assigned to each code: the indicator w_ij of Eq. 41 summed over the batch, as a segment sum
+        # (no (N, K) one-hot). An index outside [0, K) counts nowhere, as a one-hot row of it would.
+        counts_K = jax.ops.segment_sum(jnp.ones(indices_N.shape, dtype=dtype), indices_N, K)  # (K,)
         has_pts_K = counts_K > 0  # (K,) codes touched this batch
 
         # Eq. 41: per-code gyromidpoint of the assigned points, i.e. the weighted midpoint with
@@ -295,14 +335,10 @@ class HypVQEmbeddingPoincare(nnx.Module):
         # two-point case of the Eq. 41 weighted gyromidpoint — evaluating the
         # brackets per-operand and gluing with Möbius addition breaks the fixed
         # point blend(x, x) = x and drifts the codebook toward the boundary.
+        # All K two-point midpoints at once, elementwise (the same moments as K calls of
+        # poincare_weighted_midpoint with the weights (β, 1-β)).
         beta = jnp.asarray(decay, dtype=dtype)
-        weights_12 = jnp.stack([beta, 1.0 - beta])[None, :]  # (1, 2)
-
-        def blend(old_C: Array, mu_C: Array) -> Array:
-            pair_2C = jnp.stack([old_C, mu_C])  # (2, C)
-            return poincare_weighted_midpoint(pair_2C, weights_12, manifold, c)[0]
-
-        new_KC = jax.vmap(blend)(old_KC, mu_KC)  # (K, C)
+        new_KC = _poincare_pair_midpoint(old_KC, mu_KC, beta, manifold, c)  # (K, C)
 
         # Empty codes keep their old position.
         updated_KC = jnp.where(has_pts_K[:, None], new_KC, old_KC)  # (K, C)
