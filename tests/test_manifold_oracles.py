@@ -41,9 +41,9 @@ from hyperbolix.manifolds import (
 )
 from hyperbolix.manifolds import isometry_mappings as iso
 from hyperbolix.manifolds._gyrovector_core import _conformal_factor, _conformal_factor_batch, _proj
-from hyperbolix.manifolds.hyperboloid import _polar_frame
+from hyperbolix.manifolds.hyperboloid import _compute_mlr, _compute_mlr_from_products, _polar_frame
 from hyperbolix.nn_layers.hyperboloid_core import sinh_lift_to_hyperboloid, spatial_to_hyperboloid
-from hyperbolix.utils.math_utils import MIN_NORM, clamp_to
+from hyperbolix.utils.math_utils import MATMUL_PRECISION, MIN_NORM, clamp_to
 from hyperbolix.utils.math_utils import sinh as safe_sinh
 
 jax.config.update("jax_enable_x64", True)
@@ -135,6 +135,71 @@ def test_hyperboloid_mlr_matches_closed_form_at_zero_offset(c: float):
     expected_P = z_norm_P * np.arcsinh(sqrt_c * (z_np @ np.asarray(x_s_D)) / z_norm_P) / sqrt_c
 
     assert np.allclose(np.asarray(logits_BP[0]), expected_P, rtol=1e-12, atol=1e-14)
+
+
+def _mlr_pin_inputs(dtype):
+    """Fixed inputs of the two tests below: origin, a near point and a far point; a dead kernel row."""
+    c = 0.7
+    xs_BD = np.array([[0.0, 0.0, 0.0], [0.3, -0.2, 0.5], [2.5, 1.0, -3.0]])
+    x_BA = np.concatenate([np.sqrt(1.0 / c + np.sum(xs_BD**2, axis=-1, keepdims=True)), xs_BD], axis=-1)
+    z_PD = np.array([[0.7, -0.3, 0.2], [0.0, 0.0, 0.0], [-1.1, 0.4, 0.9]])
+    r_P1 = np.array([[0.4], [-0.2], [-0.6]])
+    return tuple(jnp.asarray(a, dtype=dtype) for a in (x_BA, z_PD, r_P1, c))
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, F64])
+def test_hyperboloid_mlr_values_pinned(dtype):
+    """``_compute_mlr`` keeps the values of hyperbolix 1.6.0 (e9a89b3) on fixed inputs.
+
+    The expected numbers were computed by the 1.6.0 function before it was split into
+    ``_compute_mlr`` and ``_compute_mlr_from_products``
+    (``logs/2026-12-04_v1.7/L-conv-b/pin_values_mlr.out``); the split compared bit for bit with it
+    in values, gradients and second derivatives in ``c``, eager and under jit, both dtypes.
+    """
+    expected_BP = np.array(
+        [
+            [-0.31496031496047244, 2e-16, 0.8858893836140038],
+            [0.02987395895308535, 2.2475799085336423e-16, 1.0255993125713263],
+            [-0.22847264442942866, 6.710381093916941e-16, -1.9967009470257147],
+        ]
+    )
+    expected_dc = 1.324719437906505
+    rtol = 1e-14 if dtype == F64 else 1e-6
+    x_BA, z_PD, r_P1, c = _mlr_pin_inputs(dtype)
+    manifold = Hyperboloid(dtype=dtype)
+
+    logits_BP = manifold.compute_mlr(x_BA, z_PD, r_P1, c)
+    dc = jax.grad(lambda c_: jnp.sum(manifold.compute_mlr(x_BA, z_PD, r_P1, c_)))(c)
+
+    assert logits_BP.dtype == dtype
+    np.testing.assert_allclose(np.asarray(logits_BP, dtype=np.float64), expected_BP, rtol=rtol, atol=0)
+    assert float(dc) == pytest.approx(expected_dc, rel=rtol)
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, F64])
+@pytest.mark.parametrize("use_jit", [False, True])
+def test_hyperboloid_mlr_from_products_is_compute_mlr(dtype, use_jit):
+    """``_compute_mlr_from_products`` fed ``x0`` and the HIGHEST product ``x_s @ z.T`` is ``_compute_mlr``.
+
+    Bit for bit, in value and in the gradients in every argument: the ILNN convolution computes
+    both inputs natively (window sum, convolution) and relies on this being the same function.
+    """
+    x_BA, z_PD, r_P1, c = _mlr_pin_inputs(dtype)
+
+    def via_products(x_BA, z_PD, r_P1, c):
+        zx_BP = jnp.einsum("bi,oi->bo", x_BA[:, 1:], z_PD, precision=MATMUL_PRECISION)
+        return _compute_mlr_from_products(x_BA[:, 0:1], zx_BP, z_PD, r_P1, c)
+
+    def loss(f):
+        return lambda *args: jnp.sum(jnp.sin(f(*args)))
+
+    wrap = jax.jit if use_jit else (lambda f: f)
+    pairs = [(wrap(_compute_mlr)(x_BA, z_PD, r_P1, c), wrap(via_products)(x_BA, z_PD, r_P1, c))]
+    grads_ref = wrap(jax.grad(loss(_compute_mlr), argnums=(0, 1, 2, 3)))(x_BA, z_PD, r_P1, c)
+    grads_new = wrap(jax.grad(loss(via_products), argnums=(0, 1, 2, 3)))(x_BA, z_PD, r_P1, c)
+    pairs += list(zip(grads_ref, grads_new, strict=True))
+    for ref, new in pairs:
+        assert np.asarray(ref).tobytes() == np.asarray(new).tobytes()
 
 
 @pytest.mark.parametrize("c", CURVATURES)
