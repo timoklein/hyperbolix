@@ -613,34 +613,36 @@ class HyperbolicFullAttention(_HyperbolicAttentionBase):
     dtype and follows ``centroid_form``: in self-attention at ``a = 8`` and ``a = 12``, with
     ``centroid_form="variance"``, the island's float32 output
     lies 1.2e-4 and 7.7e-3 nats from the float64 output, against 6e-4 to 1e-2
-    (depending on the draw) and 4.2 by default. The exact pairwise polar-frame
+    (depending on the draw) and 4.2 without the island. The exact pairwise polar-frame
     evaluation, which would remove the cancellation in float32, is O(N·M·D) in memory
     and is not implemented here.
 
     Centroid form
     -------------
     Each head aggregates its values with :func:`lorentz_midpoint` in
-    ``form=centroid_form``. ``"variance"`` (the default) is the cancellation-free direct
-    variance, accurate to the storage floor. It is the default because this layer is the
-    library's geometrically faithful O(N²) attention, and its accuracy on far-out values
-    is pinned by tests (``test_full_attention_aggregates_far_values_accurately`` and its
-    per-head-ray sibling). Its cost is an elementwise ``(B, H, N, M, D)`` intermediate:
-    ``O(N M D)`` work outside the GEMMs, materialized in memory where XLA does not fuse
-    it away.
+    ``form=centroid_form``. ``"gemm"`` (the default since 1.7.0) normalizes
+    ``h = sum_m w_m v_m`` by ``c (h_0^2 - ||h_s||^2)``, floored at its exact lower bound: one
+    GEMM plus ``O(N)`` work per head. ``"variance"`` (the default before 1.7.0) is the
+    cancellation-free direct variance, accurate to the storage floor, at the cost of an
+    elementwise ``(B, H, N, M, D)`` intermediate: ``O(N M D)`` work outside the GEMMs, held in
+    memory where XLA does not fuse it away. Float32, batch 8, 8 heads of width 64, the two forms
+    timed in one run: on the CPU ``"gemm"`` takes 0.15x the forward time and 0.29x the
+    forward+backward time of ``"variance"`` at ``N = 128`` and 0.12x and 0.21x at ``N = 512``,
+    with compiled temporaries 312 -> 50 MiB and 4705 -> 473 MiB for forward+backward; on an A100
+    0.63x forward and forward+backward at ``N = 128`` and 0.24x and 0.37x at ``N = 1024``
+    (1428 -> 882 MiB).
 
-    ``"gemm"`` is for long sequences. It normalizes ``h = sum_m w_m v_m`` by the literal
-    ``c (h_0^2 - ||h_s||^2)``: one GEMM plus ``O(N)`` work per head. Measured on an A100,
-    float32 forward+backward, ``B = 2``, ``H = 4``, ``D = 32``, causal, variance against
-    gemm: compile 15.9 s against 4.0 s and step 2.44 ms against 1.93 ms at ``N = 512``;
-    compile 17.2 s against 4.8 s and step 16.5 ms against 9.5 ms at ``N = 2048``
-    (``logs/2026-09-30_helm-decisions/full_attention_centroid_probe_gpu*.out``). The
-    normalizer cancels, with relative error up to ``eps cosh^2(a)`` at value radius
-    ``a`` (float32: 9e-5 at ``a = 4``, 0.27 at ``a = 8``). This depends on the values
-    alone: with queries and keys near the origin, where the scores are float32-accurate,
-    and values at ``a = 9``, the float32 output of ``"gemm"`` lies 5.7 to 11 nats from
-    the float64 run, against 5e-7 to 4.5e-4 for ``"variance"``
-    (``logs/2026-09-30_helm-decisions/far_values_gemm_probe.out``). Use ``"gemm"`` only
-    when the values stay well inside ``a ≈ 6`` or run in float64.
+    The price of ``"gemm"`` is cancellation in the normalizer, relative error up to
+    ``eps cosh^2(a)`` at value radius ``a``; it depends on the values' radius alone, not on the
+    scores. Float32 output against a float64 run of the same layer on the same stored input
+    (batch 8, 128 tokens, 8 heads of width 64, inputs at scaled radius ``a`` with spread
+    directions, values at about ``a + 0.35``), median geodesic error, worst of three seeds:
+    ``"gemm"`` 4.2e-8 / 2.4e-5 / 5.1e-4 / 2.1e-2 / 0.18 at ``a = 2 / 4 / 6 / 8 / 10``, against
+    1.1e-6 or less for ``"variance"`` (3.2e-6 or less with directions within about 0.1 rad of
+    one another). Pass ``centroid_form="variance"`` when the values go past ``a ≈ 6`` in
+    float32, together with ``score_dtype`` (whose island covers the scores only), or for the
+    aggregation of 1.6 and earlier bit for bit (its far-value accuracy is pinned by
+    ``test_full_attention_aggregates_far_values_accurately`` and its per-head-ray sibling).
 
     The average over heads (a midpoint of the ``H`` head aggregates of each token) always
     uses the variance form: its intermediate is ``(B, N, H, D)``, the size of the layer's
@@ -676,14 +678,14 @@ class HyperbolicFullAttention(_HyperbolicAttentionBase):
         attention-weight error drops from 0.21 to 3.4e-5 (see "Float32 score floor").
         The island covers the scores only, not the value aggregation: at large radius pair it
         with ``centroid_form="variance"``, because the ``"gemm"`` centroid cancels there (median
-        output error 2.4e-2 at ``a = 8`` in float32; see "Centroid form").
+        output error 2.1e-2 at ``a = 8`` in float32; see "Centroid form").
         ``jnp.float64`` needs ``jax.config.update("jax_enable_x64", True)``; without it
         JAX computes in float32. ``None`` (the default) computes the similarity from the
         stored points in the working dtype and the rest of the score in at least float32.
     centroid_form : {"variance", "gemm"}
         ``form`` of the per-head :func:`lorentz_midpoint` that aggregates the values
-        (default: ``"variance"``, the aggregation of earlier releases, bit for bit);
-        see "Centroid form". ``"gemm"`` is the opt-in faster form for long sequences.
+        (default: ``"gemm"`` since 1.7.0; ``"variance"`` gives the aggregation of earlier
+        releases, bit for bit, and stays accurate for far values); see "Centroid form".
     init_tau : float or None
         Initial score temperature ``tau`` (must be positive; stored as
         ``log(init_tau)``). ``None`` (the default) is Hypformer's
@@ -711,7 +713,7 @@ class HyperbolicFullAttention(_HyperbolicAttentionBase):
         eps: float = 1e-7,
         param_dtype: DTypeLike = jnp.float32,
         score_dtype: DTypeLike | None = None,
-        centroid_form: Literal["variance", "gemm"] = "variance",
+        centroid_form: Literal["variance", "gemm"] = "gemm",
         init_tau: float | None = None,
         rngs: nnx.Rngs,
     ):

@@ -1042,7 +1042,10 @@ def test_full_attention_score_dtype_float64_rebuilds_time_coordinate():
     eye_AD = jnp.concatenate([jnp.zeros((1, D)), jnp.eye(D)], axis=0).astype(jnp.float32)  # (A, D)
 
     def make(score_dtype):
-        layer = HyperbolicFullAttention(D + 1, D, init_tau=1.0, score_dtype=score_dtype, rngs=nnx.Rngs(0))
+        # Values at radius 8 need the variance centroid (the gemm default cancels there); the subject is the scores.
+        layer = HyperbolicFullAttention(
+            D + 1, D, init_tau=1.0, score_dtype=score_dtype, centroid_form="variance", rngs=nnx.Rngs(0)
+        )
         for projections in (layer.query_projections, layer.key_projections, layer.value_projections):
             for projection in projections:
                 projection.kernel[...] = eye_AD  # q = k = v = x
@@ -1195,7 +1198,7 @@ def test_full_attention_aggregates_far_values_accurately(seed):
     value_BNHA = _polar_points(a_v_BNH, jnp.broadcast_to(ray_D, (B, N, H, D)), c)
 
     # tau = 1, the temperature the measurements in the docstring were taken at.
-    layer = HyperbolicFullAttention(D + 1, D, num_heads=H, init_tau=1.0, rngs=nnx.Rngs(0))
+    layer = HyperbolicFullAttention(D + 1, D, num_heads=H, init_tau=1.0, centroid_form="variance", rngs=nnx.Rngs(0))
     ref_BNA = layer._attend(query_BNHA, key_BNHA, value_BNHA, c_attn=c, c_out=c)
     got_BNA = layer._attend(*(x.astype(jnp.float32) for x in (query_BNHA, key_BNHA, value_BNHA)), c_attn=c, c_out=c)
 
@@ -1273,7 +1276,7 @@ def test_full_attention_head_averages_far_values_on_different_rays_accurately(se
     value_BNHA = _polar_points(a_v_BNH, jnp.broadcast_to(rays_HD, (B, N, H, D)), c)
 
     # tau = 1, the temperature the measurements in the docstring were taken at.
-    layer = HyperbolicFullAttention(D + 1, D, num_heads=H, init_tau=1.0, rngs=nnx.Rngs(0))
+    layer = HyperbolicFullAttention(D + 1, D, num_heads=H, init_tau=1.0, centroid_form="variance", rngs=nnx.Rngs(0))
     ref_BNA = layer._attend(query_BNHA, key_BNHA, value_BNHA, c_attn=c, c_out=c)
     got_BNA = layer._attend(*(x.astype(jnp.float32) for x in (query_BNHA, key_BNHA, value_BNHA)), c_attn=c, c_out=c)
 
@@ -1300,14 +1303,14 @@ def test_full_attention_head_averages_far_values_on_different_rays_accurately(se
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64], ids=["float32", "float64"])
 @pytest.mark.parametrize("causal", [False, True])
-def test_full_attention_default_centroid_form_is_variance_bit_for_bit(dtype, causal):
-    """The default aggregation is the variance form, so outputs of earlier releases are unchanged."""
+def test_full_attention_default_centroid_form_is_gemm_bit_for_bit(dtype, causal):
+    """The default aggregation is the gemm form (since 1.7.0): the default layer equals centroid_form="gemm"."""
     c_in, c_attn, c_out = 1.0, 0.5, 2.0
     x_BNA = _make_hyp_points(jax.random.PRNGKey(5), 2, 6, 7, c=c_in).astype(dtype)
     default = HyperbolicFullAttention(7, 6, num_heads=2, rngs=nnx.Rngs(0))
-    explicit = HyperbolicFullAttention(7, 6, num_heads=2, rngs=nnx.Rngs(0), centroid_form="variance")
+    explicit = HyperbolicFullAttention(7, 6, num_heads=2, rngs=nnx.Rngs(0), centroid_form="gemm")
 
-    assert default.centroid_form == "variance"
+    assert default.centroid_form == "gemm"
     out_default = default(x_BNA, c_in, c_attn, c_out, causal=causal)
     out_explicit = explicit(x_BNA, c_in, c_attn, c_out, causal=causal)
     assert out_default.dtype == dtype
