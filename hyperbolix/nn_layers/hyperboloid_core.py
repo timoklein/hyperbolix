@@ -623,13 +623,19 @@ def lorentz_midpoint(
         neg_c_mink_N1 = (time_N * weighted_N)[..., None]  # (..., N, 1), = -c*<h,h>_L
     denom_N1 = jnp.sqrt(floor_at(jnp.abs(neg_c_mink_N1), eps))  # (..., N, 1)
     z_NA = h_NA / denom_N1  # (..., N, A)
+    spatial_ND = z_NA[..., 1:]  # (..., N, D)
+    if form == "gemm":
+        # An inf time coordinate with a finite spatial part makes h_0 and the denominator inf, so h_s/denom is
+        # exactly 0: the origin, a finite, plausible point. z_0 = inf/inf is NaN there and 0*z_0 = 0 otherwise, so
+        # adding it carries the NaN into the output and changes no finite value. (The variance form gives NaN.)
+        spatial_ND = spatial_ND + 0.0 * z_NA[..., :1]  # (..., N, D)
     # The identity above assumes *exactly* on-sheet points, which float storage cannot guarantee at
     # large radius (eps*x_0^2 > 1/c beyond ||s|| ~ 3e3 in float32 / ~1e8 in float64): for such inputs
     # the identity's scale is right but z_NA itself lands off the sheet, whereas the old naive
     # h/sqrt(-c<h,h>_L) was self-normalizing. Reconstructing the time coordinate from the (correctly
     # scaled) spatial part restores that invariant — cancellation-free, and the same convention as
     # hrc/htc.
-    return spatial_to_hyperboloid(z_NA[..., 1:], c_in=c, c_out=c, eps=eps)  # (..., N, A)
+    return spatial_to_hyperboloid(spatial_ND, c_in=c, c_out=c, eps=eps)  # (..., N, A)
 
 
 def _floor_gemm_normalizer(

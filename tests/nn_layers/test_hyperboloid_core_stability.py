@@ -1051,3 +1051,22 @@ def test_lorentz_midpoint_gemm_floor_skips_signed_weight_rows_and_nonpositive_c(
             np.asarray(lorentz_midpoint(pts32_MA, w32_NM, c_bad, form="gemm")),
             np.asarray(_gemm_midpoint_before_floor(pts32_MA, w32_NM, c_bad)),
         )
+
+
+@pytest.mark.parametrize("form", ["variance", "gemm"])
+def test_lorentz_midpoint_non_finite_input_stays_non_finite(form):
+    """An ``inf`` or NaN time coordinate, or a NaN weight, gives a non-finite midpoint (no silent finite point).
+
+    Before 1.7.0 ``form="gemm"`` mapped an ``inf`` time coordinate with a finite spatial part to the origin.
+    """
+    pts_MA = spatial_to_hyperboloid(jnp.array([[0.3, -0.2], [1.0, 0.5], [0.1, 0.9]], dtype=jnp.float32), 1.0, 1.0)
+    w_NM = jnp.array([[0.2, 0.3, 0.5]], dtype=jnp.float32)
+    for bad_MA, bad_NM in (
+        (pts_MA.at[1, 0].set(jnp.inf), w_NM),
+        (pts_MA.at[2, 0].set(jnp.nan), w_NM),
+        (pts_MA, w_NM.at[0, 0].set(jnp.nan)),
+    ):
+        out_NA = lorentz_midpoint(bad_MA, bad_NM, 1.0, form=form)
+        assert not bool(jnp.all(jnp.isfinite(out_NA))), f"finite output {out_NA} from a non-finite input"
+        out_jit_NA = jax.jit(lambda p, w: lorentz_midpoint(p, w, 1.0, form=form))(bad_MA, bad_NM)
+        assert not bool(jnp.all(jnp.isfinite(out_jit_NA))), f"finite output {out_jit_NA} under jit"
