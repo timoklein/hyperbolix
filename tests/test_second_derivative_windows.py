@@ -546,7 +546,7 @@ def _hp_ptransp_loss(model: str, dtype) -> Callable:
     return lambda z: w_D @ fn(z[0:3], z[3:6], z[6:9], z[9])
 
 
-@pytest.mark.parametrize("model", ["hyperboloid"])
+@pytest.mark.parametrize("model", ["hyperboloid", "pv"])
 @pytest.mark.parametrize("case", list(_HP_PTRANSP_CASES))
 def test_ptransp_second_derivatives_against_finite_differences(model, case):
     """Float64, ``c = 0.7``, ``D = 3``, bound 1e-6 (measured 4.5e-11; 1.6: 0.42 at ``y = x``, 1.0 on the ray)."""
@@ -595,7 +595,7 @@ def _hp_expmap_errors(model: str, case: tuple[float, float], dtype) -> dict[str,
     return _hp_derivative_errors(functools.partial(_hp_expmap_loss, model), z0, dtype)
 
 
-@pytest.mark.parametrize("model", ["hyperboloid"])
+@pytest.mark.parametrize("model", ["hyperboloid", "pv"])
 @pytest.mark.parametrize("case", _HP_EXPMAP_E1_CASES, ids=[f"x={r:.3g}-v={v:g}" for r, v in _HP_EXPMAP_E1_CASES])
 def test_expmap_second_derivatives_at_a_zero_or_tiny_step_float64(model, case):
     """Float64, base point at scaled radius 1 and sinh 8, ``‖v‖ = 0, 1e-20, 1e-15``: bound 1e-6 (measured 1.7e-11; 1.6:
@@ -604,7 +604,7 @@ def test_expmap_second_derivatives_at_a_zero_or_tiny_step_float64(model, case):
     assert max(errors.values()) <= 1e-6, f"{model} {case}: {errors}"
 
 
-@pytest.mark.parametrize("model", ["hyperboloid"])
+@pytest.mark.parametrize("model", ["hyperboloid", "pv"])
 @pytest.mark.parametrize("case", _HP_EXPMAP_E2_CASES, ids=[f"x={r:.3g}-v={v:g}" for r, v in _HP_EXPMAP_E2_CASES])
 def test_expmap_second_derivatives_at_a_zero_or_tiny_step_float32(model, case):
     """Float32 derivatives finite and within 3e-5 of the float64 oracle at the float32-rounded input (measured
@@ -626,7 +626,7 @@ def _hp_expmap_seam_errors(model: str, side: str) -> dict[str, float]:
     return errors
 
 
-@pytest.mark.parametrize("model", ["hyperboloid"])
+@pytest.mark.parametrize("model", ["hyperboloid", "pv"])
 @pytest.mark.parametrize("side", ["-", "+"])
 def test_expmap_is_continuous_across_the_near_origin_threshold(model, side):
     """Base radius ``0.1·(1 ± 1e-3)``, where the geodesic length switches between the Cartesian and the split form:
@@ -637,7 +637,7 @@ def test_expmap_is_continuous_across_the_near_origin_threshold(model, side):
 
 @pytest.mark.parametrize("dtype", _DTYPES, ids=_DTYPE_IDS)
 @pytest.mark.parametrize("where", ["v", "x", "c"])
-@pytest.mark.parametrize("model", ["hyperboloid"])
+@pytest.mark.parametrize("model", ["hyperboloid", "pv"])
 def test_expmap_keeps_non_finite_inputs_non_finite(model, where, dtype):
     """A NaN in ``v``, ``x`` or ``c`` gives a non-finite result."""
     v_s = jnp.asarray(_HP_V_D, dtype=dtype)

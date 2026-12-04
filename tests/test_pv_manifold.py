@@ -1060,3 +1060,41 @@ def test_pv_distance_gradients_are_finite_at_coincident_points(
     grads = grad_x(pv_points, pv_points)
 
     assert bool(jnp.all(jnp.isfinite(grads)))
+
+
+@pytest.mark.parametrize("a", [10.0, 12.0])
+def test_pv_ptransp_to_the_origin_is_an_isometry_in_float32(a: float) -> None:
+    """A unit radial-inward tangent carried from scaled radius ``a`` to the origin keeps its length, float32.
+
+    The same construction as the hyperboloid's
+    ``tests/test_manifold_oracles.py::test_hyperboloid_ptransp_to_the_origin_is_an_isometry_in_float32``
+    (``c = 1``, ``D = 8``, 8 seeded base directions, PV coordinates being the lift's spatial part) and its bounds,
+    2e-6 / 4e-5 on the largest defect. ``‖·‖`` is taken in float64 in the split form ``‖perp‖² + rho²/(c·X₀²)``,
+    which does not cancel. 1.6 lifted ``v`` and transported it with the closed form, whose coordinate along ``x``'s
+    ray cancels for a target closer to the origin: 9.8e-4 at a = 10 and 2.5e-2 at a = 12 (now 1.7e-7 and 6.9e-6).
+    """
+    c, dim = 1.0, 8
+    pv32 = ProperVelocity(dtype=jnp.float32)
+
+    def norm64(w_D: np.ndarray, p_D: np.ndarray) -> float:
+        r = float(np.linalg.norm(p_D))
+        if r == 0.0:
+            return float(np.linalg.norm(w_D))
+        p_hat = p_D / r
+        rho = float(w_D @ p_hat)
+        perp = w_D - rho * p_hat
+        return float(np.sqrt(perp @ perp + rho * rho / (c * (1.0 / c + r * r))))
+
+    defects = []
+    for seed in range(8):
+        gen = np.random.default_rng(7000 + seed)
+        e_D = gen.normal(size=dim)
+        e_D /= np.linalg.norm(e_D)
+        x_D = ((np.sinh(a) / np.sqrt(c)) * e_D).astype(np.float32)
+        v_D = (-np.cosh(a) * e_D).astype(np.float32)
+        y_D = np.zeros(dim, dtype=np.float32)
+        w_D = np.asarray(pv32.ptransp(jnp.asarray(v_D), jnp.asarray(x_D), jnp.asarray(y_D), c), dtype=np.float64)
+        v64, x64 = v_D.astype(np.float64), x_D.astype(np.float64)
+        defects.append(abs(norm64(w_D, y_D.astype(np.float64)) / norm64(v64, x64) - 1.0))
+    bound = 2e-6 if a == 10.0 else 4e-5
+    assert max(defects) <= bound, f"a={a}: isometry defect {max(defects):.2e}"

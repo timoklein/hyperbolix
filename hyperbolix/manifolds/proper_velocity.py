@@ -68,10 +68,10 @@ from ..utils.precision import MATMUL_PRECISION
 from ._base import ManifoldBase
 from .hyperboloid import _addition as _hyperboloid_addition
 from .hyperboloid import _dist_stable as _hyperboloid_dist
-from .hyperboloid import _expmap as _hyperboloid_expmap
+from .hyperboloid import _expmap_spatial as _hyperboloid_expmap_spatial
 from .hyperboloid import _gyro_difference as _hyperboloid_gyro_difference
 from .hyperboloid import _logmap as _hyperboloid_logmap
-from .hyperboloid import _ptransp as _hyperboloid_ptransp
+from .hyperboloid import _ptransp_spatial as _hyperboloid_ptransp_spatial
 from .isometry_mappings import pv_to_hyperboloid
 from .protocol import ScalarCurvature
 
@@ -365,29 +365,20 @@ def _expmap(v: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) 
 
     **The lift.** ``pv_to_hyperboloid`` sends ``x ↦ X = (√(1/c + ‖x‖²), x)``, exactly and without
     cancellation of its own, and a PV tangent vector ``v`` at ``x`` lifts to the unique hyperboloid
-    tangent ``V = (⟨x, v⟩/X₀, v)`` — the time slot is forced by ``⟨V, X⟩_L = -X₀V₀ + ⟨x, v⟩ = 0``.
-    The lift is an isometry and its differential is exact on spatial parts, so
+    tangent ``V = (⟨x, v⟩/X₀, v)``. The lift is an isometry and its differential is exact on spatial
+    parts, so
 
         exp^PV_x(v) = exp^H_X(V)[1:]
 
-    holds *exactly*, and :func:`~hyperbolix.manifolds.hyperboloid._expmap` lands
-    ``cosh(√c‖V‖_X)·X + sinhc(√c‖V‖_X)·V`` — a two-term combination of the base point and the
-    tangent vector, with no ``O(e^{a})`` cancellation in the direction — before rebuilding the time
-    slot with :func:`~hyperbolix.manifolds.hyperboloid._proj`. Its ``‖V‖_X`` is
-    :func:`~hyperbolix.manifolds.hyperboloid._tangent_norm`, which reads the same radial/perp split
-    as this module's :func:`_tangent_norm` with ``√c·X₀ = 1/β_x``, so the step *length* is the one
-    this map already had.
-
-    ``V₀`` does not reach the output: ``_tangent_norm`` eliminates ``v₀`` through tangency and the
-    closing ``_proj`` rebuilds the time slot from the spatial part, so a zero time slot returns a
-    bit-identical answer (measured 0 ulp over ``c ∈ {0.1, 0.5, 1, 3}``, dims 2/5/64, both dtypes,
-    radii ≤ 6 and step lengths 1e-3…50). XLA does not eliminate it for us — the optimized HLO keeps
-    the extra ``dot`` — and it is paid for: ``vmap(expmap)`` over 8192 float32 points at dim 64
-    costs 4.27 ms with the exact slot against 3.47 ms with a zero one, both under the 5.14 ms of the
-    ambient spelling this replaces (``step2c_pv_expmap_time_slot.out``). It is spelled out anyway,
-    because ``V₀ = ⟨x, v⟩/X₀`` is what makes ``V`` *the* lift of ``v`` rather than an arbitrary
-    extension of it, and because the ``v₀``-blind contract is the hyperboloid map's to keep, not
-    this one's to assume.
+    holds *exactly*. The hyperboloid map is a function of the spatial parts alone (it reads the
+    tangent's radial component off ``v`` and ``X₀``, never ``V₀``), so this calls its spatial helper
+    :func:`~hyperbolix.manifolds.hyperboloid._expmap_spatial` on ``(v, X)`` directly: no tangent time
+    slot on the way in, no rebuilt time slot on the way out. Until 1.6 the wrapper formed
+    ``V₀ = ⟨x, v⟩/X₀`` and dropped the rebuilt slot; the spatial part is the same computation.
+    The helper lands ``cosh(θ)·x + sinhc(θ)·v`` with ``θ² = c·‖v_⊥‖² + (⟨v, x̂⟩/X₀)²`` fed to the
+    smooth series-backed ``cosh(√·)`` and ``sinhc``, so the step has correct first and second
+    derivatives at ``v = 0`` and at tiny steps (1.6: wrong or NaN Hessians there), and a two-term
+    combination with no ``O(e^{a})`` cancellation in the direction.
 
     **Measured.** Float32 landing error ``|d(x, exp_x(v)) - ‖v‖_x| / ‖v‖_x`` against a float64
     yardstick, ``c = 0.5``, dim 16, radial tangent of Riemannian length 0.1, worst over 4 random
@@ -417,16 +408,13 @@ def _expmap(v: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) 
     the same 80-bit check leaves 2.2e-13 when the exponential map is taken out of it — see
     ``tests/test_pv_manifold.py::test_pv_logmap_carries_the_distance_and_inverts_expmap_in_float64``.
 
-    ``exp_x(0) = x`` stays bit-exact (measured 0 ulp, both dtypes): ``‖V‖_X`` is floored at
-    ``MIN_NORM``, ``cosh(√c·1e-15)`` is exactly 1 in both dtypes and the ``sinhc`` term is
-    multiplied by an exactly-zero ``V``, so the spatial part is ``1.0·x`` and ``_proj`` leaves it
-    alone.
+    The measurements above were taken on the 1.6 wrapper; the step length and landing are
+    unchanged by the 1.7 helper up to rounding.
+
+    ``exp_x(0) = x`` stays bit-exact: at ``θ² = 0`` the series gives ``cosh = 1`` exactly and the
+    ``sinhc`` term multiplies an exactly-zero ``v``, so the result is ``1.0·x``.
     """
-    x_H = pv_to_hyperboloid(x, c)
-    # Tangency ⟨V, X⟩_L = -X₀·V₀ + ⟨x, v⟩ = 0 fixes the time slot; X₀ ≥ 1/√c > 0, so no floor.
-    v0 = jnp.dot(x, v, precision=MATMUL_PRECISION) / x_H[0]
-    v_H = jnp.concatenate([v0[None], v])
-    return _hyperboloid_expmap(v_H, x_H, c)[1:]
+    return _hyperboloid_expmap_spatial(v, pv_to_hyperboloid(x, c), c)
 
 
 def _logmap(y: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
@@ -530,25 +518,21 @@ def _ptransp(
     Poincaré chart, whose own conformal factor grows like ``e^{a}``.
 
     **The lift.** ``pv_to_hyperboloid`` sends ``x ↦ X = (√(1/c + ‖x‖²), x)``, exactly, and a PV
-    tangent vector ``v`` at ``x`` lifts to the unique hyperboloid tangent ``V = (⟨x, v⟩/X₀, v)`` —
-    the time slot forced by ``⟨V, X⟩_L = -X₀V₀ + ⟨x, v⟩ = 0`` (the same lift :func:`_expmap` takes,
-    see there). The lift is an isometry and its differential is the identity on spatial parts, so
-    parallel transport commutes with it and
+    tangent vector ``v`` at ``x`` lifts to the unique hyperboloid tangent ``V = (⟨x, v⟩/X₀, v)``
+    (the same lift :func:`_expmap` takes, see there). The lift is an isometry and its differential is
+    the identity on spatial parts, so parallel transport commutes with it and
 
         PT^PV_{x→y}(v) = PT^H_{X→Y}(V)[1:]
 
-    holds *exactly*. :func:`~hyperbolix.manifolds.hyperboloid._ptransp` uses the
-    Cartesian closed form when either endpoint's scaled spatial radius is at most
-    1e-1. That branch reconstructs the input tangent time from its spatial part,
-    ``V₀ = ⟨X_s,V_s⟩/X₀``, then evaluates
-    ``V + β(X + Y)`` with ``β = ⟨V,Y⟩_L/(1/c - ⟨X,Y⟩_L)``. It needs no
-    cleanup projection. Otherwise the operation retains the stable geodesic frame.
-    The earlier origin fallback had
-    the correct value but erased derivatives with respect to the base point.
-
-    The PV wrapper constructs ``V₀`` for the exact lift. The Cartesian
-    hyperboloid branch reconstructs the same value internally from ``V_s``; the
-    polar branch uses the supplied tangent as before.
+    holds *exactly*. The hyperboloid transport is a function of the spatial parts alone, so this
+    calls its spatial helper :func:`~hyperbolix.manifolds.hyperboloid._ptransp_spatial` on
+    ``(v, X, Y)`` directly (until 1.6 the wrapper formed ``V₀`` and dropped the rebuilt time slot).
+    The helper takes the Cartesian closed form when ``x`` is within scaled radius 1e-1 of the origin,
+    a hybrid form when only ``y`` is, and otherwise the polar frame of the pair, with the coordinate
+    along ``x``'s ray measured and set from the closed form when a target nearer the origin would
+    make it cancel; every region has correct first and second derivatives (see the hyperboloid
+    helper for the formulas and measurements). Transport to the origin from scaled radius 10 is an
+    isometry to 1.7e-7 in float32 (1.6: 9.8e-4).
 
     :func:`_ptransp_0` is untouched: ``PT_{0→y}(v) = v + c·β_y/(1+β_y)·⟨y, v⟩·y`` never forms
     ``dπ_x`` and is a sum of two same-sign terms, so it has no cancellation to remove.
@@ -589,12 +573,7 @@ def _ptransp(
     Returns:
         Parallel transported tangent vector at y, shape (dim,)
     """
-    x_H = pv_to_hyperboloid(x, c)
-    y_H = pv_to_hyperboloid(y, c)
-    # Tangency ⟨V, X⟩_L = -X₀·V₀ + ⟨x, v⟩ = 0 fixes the time slot; X₀ ≥ 1/√c > 0, so no floor.
-    v0 = jnp.dot(x, v, precision=MATMUL_PRECISION) / x_H[0]
-    v_H = jnp.concatenate([v0[None], v])
-    return _hyperboloid_ptransp(v_H, x_H, y_H, c)[1:]
+    return _hyperboloid_ptransp_spatial(v, pv_to_hyperboloid(x, c), pv_to_hyperboloid(y, c), c)
 
 
 # ---------------------------------------------------------------------------
