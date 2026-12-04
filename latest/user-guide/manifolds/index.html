@@ -2323,7 +2323,7 @@ the spatial part of <code>halfspace_to_hyperboloid</code>.</p>
 <div class="admonition warning">
 <p class="admonition-title">Mapping into Klein halves the representable radius</p>
 <p>Mapping into Klein halves the representable radius: a point past scaled radius 6.32
-(float32) / 13.86 (float64), at <span class="arithmatex">\(c = 1\)</span>, lands outside <code>Klein.proj</code>'s margin, and the
+(float32) / 13.86 (float64), at every <span class="arithmatex">\(c\)</span>, lands outside <code>Klein.proj</code>'s margin, and the
 maps into Klein do not project. Call <code>Klein.proj</code> after mapping far points in. Details:
 <a href="../numerical-stability/#klein-chart-ceiling">Klein chart ceiling</a>.</p>
 </div>
@@ -2397,7 +2397,7 @@ in the <a href="../../api-reference/nn-layers/">API reference</a>:</p>
 <tr>
 <td>Hyperboloid convolution</td>
 <td><code>HypConv2DHyperboloid</code> (HCat)</td>
-<td><code>LorentzConv2D</code> (~2.5× faster), <code>FGGConv2D</code></td>
+<td><code>LorentzConv2D</code> (3 × 3: about 6.6× faster forward, 1.5× with gradients, on 8 CPU cores), <code>FGGConv2D</code></td>
 </tr>
 <tr>
 <td>Poincaré convolution</td>

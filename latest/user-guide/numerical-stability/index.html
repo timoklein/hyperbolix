@@ -854,6 +854,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#poincare-ganea-mlr" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The Ganea MLR Head (HypRegressionPoincare)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#poincare-batchnorm-mean" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2181,6 +2192,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#poincare-ganea-mlr" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The Ganea MLR Head (HypRegressionPoincare)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#poincare-batchnorm-mean" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2646,7 +2668,8 @@
 </ul>
 <p>These challenges are specific to the Poincaré ball. The hyperboloid is covered <a href="#the-hyperboloids-two-point-cancellation-failure-mode">below</a>; Klein and the half-space model have their own limits, see <a href="#klein-numerics">Klein</a> and <a href="#halfspace-numerics">Half-Space</a>.</p>
 </div>
-<p>Each model's pairwise operations hold up to a scaled radius <span class="arithmatex">\(a = \sqrt{c}\,d\)</span> (at <span class="arithmatex">\(c = 1\)</span>). Past it
+<p>Each model's pairwise operations hold up to a scaled radius <span class="arithmatex">\(a = \sqrt{c}\,d\)</span> (at <span class="arithmatex">\(c = 1\)</span>; the
+Poincaré and Klein ceilings are the same at every <span class="arithmatex">\(c\)</span>). Past it
 the chart cannot represent the point; that is a property of the chart, not a bug. The hyperboloid
 has no such ceiling below <span class="arithmatex">\(a \approx 45\)</span>, where computing its float32 time coordinate overflows;
 its float32 error grows with the radius instead, and its size depends on how the two points lie.
@@ -2670,12 +2693,12 @@ direction from the origin are the favourable case. Their error is about ten time
 </tr>
 <tr>
 <td>Poincaré</td>
-<td>12.65 / 27.7 (13.80 / 28.88 at <span class="arithmatex">\(c = 0.1\)</span>)</td>
+<td>12.65 / 27.73 at every <span class="arithmatex">\(c\)</span></td>
 <td>the ball chart's ceiling, see <a href="#poincare-roundtrip-ceiling">The Round-Trip Ceiling</a></td>
 </tr>
 <tr>
 <td>Klein</td>
-<td>6.32 / 13.86</td>
+<td>6.32 / 13.86 at every <span class="arithmatex">\(c\)</span></td>
 <td>half the Poincaré radius, and the floor <span class="arithmatex">\(\varepsilon\cosh^2(a)\)</span>, see <a href="#klein-chart-ceiling">Klein</a></td>
 </tr>
 <tr>
@@ -2702,7 +2725,7 @@ direction from the origin are the favourable case. Their error is about ten time
 </ul>
 <p><strong>Float64 (high precision)</strong>:</p>
 <ul>
-<li>Recommended for critical operations from <span class="arithmatex">\(a \approx 10\)</span>; required past the float32 chart ceiling, <span class="arithmatex">\(a \approx 12.65\)</span> at <span class="arithmatex">\(c = 1\)</span> (13.80 at <span class="arithmatex">\(c = 0.1\)</span>)</li>
+<li>Recommended for critical operations from <span class="arithmatex">\(a \approx 10\)</span>; required past the float32 chart ceiling, <span class="arithmatex">\(a \approx 12.65\)</span> at every <span class="arithmatex">\(c\)</span></li>
 <li>Better numerical stability in edge cases</li>
 <li>~15-16 significant decimal digits</li>
 <li>Use for research, validation, or stability-critical applications</li>
@@ -2775,16 +2798,15 @@ direction from the origin are the favourable case. Their error is about ten time
 </tbody>
 </table>
 <p><em>Poincaré ball only: float32 against float64 for <code>dist_0</code>, <code>logmap_0</code>, <code>expmap_0</code> and their
-round trip, the worst of the four and of <span class="arithmatex">\(c \in \{0.1, 1\}\)</span>. The last row is the ceiling at
-<span class="arithmatex">\(c = 1\)</span> (13.8 at <span class="arithmatex">\(c = 0.1\)</span>; see <a href="#poincare-roundtrip-ceiling">The Round-Trip Ceiling</a>). For the
+round trip, the worst of the four and of <span class="arithmatex">\(c \in \{0.1, 1\}\)</span>. The last row is the ceiling, the
+same at every <span class="arithmatex">\(c\)</span> (see <a href="#poincare-roundtrip-ceiling">The Round-Trip Ceiling</a>). For the
 hyperboloid, see <a href="#hyperboloid-origin-chart">The Hyperboloid Origin Chart</a> and the
 <a href="#the-hyperboloids-two-point-cancellation-failure-mode">two-point section</a> below.</em></p>
 <div class="admonition tip">
 <p class="admonition-title">Quick Check</p>
 <p>Compute the largest scaled radius <span class="arithmatex">\(a = \sqrt{c}\,d_0\)</span> of your embeddings with your own <span class="arithmatex">\(c\)</span>.
 From <span class="arithmatex">\(a \approx 10\)</span>, use float64 for critical operations. A float32 point cannot sit past the
-chart ceiling <span class="arithmatex">\(2\,\mathrm{atanh}(1 - \sqrt{c}\,\varepsilon^{0.75})\)</span>, 12.65 at <span class="arithmatex">\(c = 1\)</span> and
-13.80 at <span class="arithmatex">\(c = 0.1\)</span> (14.33 below <span class="arithmatex">\(c \approx 0.035\)</span>, where the <code>atanh</code> clip binds first; see
+chart ceiling <span class="arithmatex">\(2\,\mathrm{atanh}(1 - \varepsilon^{0.75}) = 12.65\)</span>, the same at every <span class="arithmatex">\(c\)</span> (see
 <a href="#poincare-roundtrip-ceiling">The Round-Trip Ceiling</a>), so a maximum within ~0.1 of it means
 the ball has capped points, and float64 is required:</p>
 <div class="language-python highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="kn">import</span><span class="w"> </span><span class="nn">math</span>
@@ -2800,12 +2822,11 @@ the ball has capped points, and float64 is required:</p>
 </span><span id="__span-1-11"><a id="__codelineno-1-11" name="__codelineno-1-11" href="#__codelineno-1-11"></a>
 </span><span id="__span-1-12"><a id="__codelineno-1-12" name="__codelineno-1-12" href="#__codelineno-1-12"></a><span class="n">a</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">sqrt</span><span class="p">(</span><span class="n">c</span><span class="p">)</span> <span class="o">*</span> <span class="n">jax</span><span class="o">.</span><span class="n">vmap</span><span class="p">(</span><span class="k">lambda</span> <span class="n">x</span><span class="p">:</span> <span class="n">poincare</span><span class="o">.</span><span class="n">dist_0</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">c</span><span class="p">))(</span><span class="n">x_batch</span><span class="p">)</span>  <span class="c1"># scaled radius</span>
 </span><span id="__span-1-13"><a id="__codelineno-1-13" name="__codelineno-1-13" href="#__codelineno-1-13"></a><span class="n">eps</span> <span class="o">=</span> <span class="nb">float</span><span class="p">(</span><span class="n">jnp</span><span class="o">.</span><span class="n">finfo</span><span class="p">(</span><span class="n">jnp</span><span class="o">.</span><span class="n">float32</span><span class="p">)</span><span class="o">.</span><span class="n">eps</span><span class="p">)</span>
-</span><span id="__span-1-14"><a id="__codelineno-1-14" name="__codelineno-1-14" href="#__codelineno-1-14"></a><span class="c1"># proj margin √c·eps**0.75; below c ≈ 0.035 the tanh/atanh clip 10·eps binds first</span>
-</span><span id="__span-1-15"><a id="__codelineno-1-15" name="__codelineno-1-15" href="#__codelineno-1-15"></a><span class="n">margin</span> <span class="o">=</span> <span class="nb">max</span><span class="p">(</span><span class="n">math</span><span class="o">.</span><span class="n">sqrt</span><span class="p">(</span><span class="n">c</span><span class="p">)</span> <span class="o">*</span> <span class="n">eps</span><span class="o">**</span><span class="mf">0.75</span><span class="p">,</span> <span class="mi">10</span> <span class="o">*</span> <span class="n">eps</span><span class="p">)</span>
-</span><span id="__span-1-16"><a id="__codelineno-1-16" name="__codelineno-1-16" href="#__codelineno-1-16"></a><span class="n">a_ceiling</span> <span class="o">=</span> <span class="mi">2</span> <span class="o">*</span> <span class="n">math</span><span class="o">.</span><span class="n">atanh</span><span class="p">(</span><span class="mi">1</span> <span class="o">-</span> <span class="n">margin</span><span class="p">)</span>  <span class="c1"># float32: 12.65 at c = 1, 13.80 at c = 0.1</span>
-</span><span id="__span-1-17"><a id="__codelineno-1-17" name="__codelineno-1-17" href="#__codelineno-1-17"></a><span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">&quot;max a = </span><span class="si">{</span><span class="nb">float</span><span class="p">(</span><span class="n">a</span><span class="o">.</span><span class="n">max</span><span class="p">())</span><span class="si">:</span><span class="s2">.2f</span><span class="si">}</span><span class="s2">, float32 ceiling = </span><span class="si">{</span><span class="n">a_ceiling</span><span class="si">:</span><span class="s2">.2f</span><span class="si">}</span><span class="s2">&quot;</span><span class="p">)</span>
-</span><span id="__span-1-18"><a id="__codelineno-1-18" name="__codelineno-1-18" href="#__codelineno-1-18"></a><span class="c1"># max a &gt; 10: create Poincare(dtype=jnp.float64) for critical ops;</span>
-</span><span id="__span-1-19"><a id="__codelineno-1-19" name="__codelineno-1-19" href="#__codelineno-1-19"></a><span class="c1"># max a within ~0.1 of the ceiling: the ball has capped points, float64 is required</span>
+</span><span id="__span-1-14"><a id="__codelineno-1-14" name="__codelineno-1-14" href="#__codelineno-1-14"></a><span class="c1"># proj caps √c‖x‖ at 1 - eps**0.75, at every c</span>
+</span><span id="__span-1-15"><a id="__codelineno-1-15" name="__codelineno-1-15" href="#__codelineno-1-15"></a><span class="n">a_ceiling</span> <span class="o">=</span> <span class="mi">2</span> <span class="o">*</span> <span class="n">math</span><span class="o">.</span><span class="n">atanh</span><span class="p">(</span><span class="mi">1</span> <span class="o">-</span> <span class="n">eps</span><span class="o">**</span><span class="mf">0.75</span><span class="p">)</span>  <span class="c1"># float32: 12.65</span>
+</span><span id="__span-1-16"><a id="__codelineno-1-16" name="__codelineno-1-16" href="#__codelineno-1-16"></a><span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">&quot;max a = </span><span class="si">{</span><span class="nb">float</span><span class="p">(</span><span class="n">a</span><span class="o">.</span><span class="n">max</span><span class="p">())</span><span class="si">:</span><span class="s2">.2f</span><span class="si">}</span><span class="s2">, float32 ceiling = </span><span class="si">{</span><span class="n">a_ceiling</span><span class="si">:</span><span class="s2">.2f</span><span class="si">}</span><span class="s2">&quot;</span><span class="p">)</span>
+</span><span id="__span-1-17"><a id="__codelineno-1-17" name="__codelineno-1-17" href="#__codelineno-1-17"></a><span class="c1"># max a &gt; 10: create Poincare(dtype=jnp.float64) for critical ops;</span>
+</span><span id="__span-1-18"><a id="__codelineno-1-18" name="__codelineno-1-18" href="#__codelineno-1-18"></a><span class="c1"># max a within ~0.1 of the ceiling: the ball has capped points, float64 is required</span>
 </span></code></pre></div>
 </div>
 <h3 id="tf32-on-ampere-and-hopper-gpus">TF32 on Ampere and Hopper GPUs<a class="headerlink" href="#tf32-on-ampere-and-hopper-gpus" title="Permanent link">&para;</a></h3>
@@ -2970,7 +2991,7 @@ alike, so from <code>a ≈ 8</code> the error still exceeds the spread softmax i
 weights come out wrong while staying finite.</p>
 <p>The cheaper first remedy is a <code>HyperboloidGyroRMSNorm</code> in front of the layer, or a smaller <code>c</code>.
 <code>HyperbolicFullAttention(score_dtype=jnp.float64)</code> computes the scores as a float64 island
-(<code>LorentzMLA</code> has no such option): it casts the spatial parts of
+(<code>LorentzMLA(score_dtype=jnp.float64)</code> does the same for its two score einsums): it casts the spatial parts of
 the queries and keys, rebuilds both time coordinates from them in float64, and casts the scores
 back before the softmax. Its scores are those of a float64 layer fed the same float32 spatial
 coordinates; what remains is the rounding of the stored spatial part. Against a float64 layer on
@@ -2997,6 +3018,17 @@ takes about 9 min against 3 s. <code>HyperbolicFullAttention</code> at N = 512 t
 <p><code>LorentzMLA(score_precision=...)</code> sets the precision of its two score einsums only. The default keeps
 them at <code>HIGHEST</code>. A lower value (<code>DEFAULT</code> is TF32 on Ampere/Hopper) adds its own rounding to the
 cancellation above. The centroid GEMM always stays at <code>HIGHEST</code>.</p>
+<p><code>LorentzMLA(score_dtype=...)</code> sets the dtype the scores are formed in (default <code>None</code>, the working
+dtype, bit-identical to earlier releases). It is meant for bfloat16 training. A bfloat16 forward
+rounds the stored time coordinates and both einsum outputs to bfloat16 before
+<span class="arithmatex">\(-q_0 k_0 + \langle q_s, k_s\rangle\)</span> cancels, so a score is off by up to a few times
+<span class="arithmatex">\(2^{-8}\cosh(a_q)\cosh(a_k)/(c\,\tau)\)</span>. With <code>score_dtype=jnp.float32</code> the layer casts the spatial
+parts of the queries and keys to float32, rebuilds both time coordinates there, runs the two score
+einsums (at <code>score_precision</code>) and the scaling in float32, and casts the attention weights back to
+the working dtype, so the rest of the layer stays bfloat16. On bfloat16 query and key clouds at
+scaled radius <span class="arithmatex">\(a = 2\)</span> (<span class="arithmatex">\(c = 1\)</span>), the largest score error against float64 drops from 5.3e-2 to
+7.0e-7; at <span class="arithmatex">\(a = 4\)</span>, from 2.4 to 4.9e-5 (score spreads 5.5 and 310). A <code>score_dtype</code> narrower than
+the input dtype raises <code>ValueError</code>.</p>
 <p>The measurement is in float32, on one <code>LorentzMLA</code> with the weights of the trained HELM-MiCE 120M
 model (Zenodo record 18729608 with its trailing optimizer step undone; the released file gives the
 same radii), on 256 Wikipedia rows of 2,048 tokens, on an A100, with <code>c = 1</code>. There the queries and
@@ -3171,8 +3203,8 @@ finite and the next kernel and bias gradient was 100 % NaN.</p>
 the time coordinate) at the layer's input and bound the trunk that feeds it in your model.</p>
 <h4 id="silent-overflow-sites">Where Float32 Overflow Still Collapses Silently<a class="headerlink" href="#silent-overflow-sites" title="Permanent link">&para;</a></h4>
 <p>The library lets non-finite values propagate so that a diverging model fails loudly. At the sites
-below, a float32 sum of squares or a clip still turns an absurdly large finite input (or, for the
-Poincaré lifts, an <code>inf</code> score) into a finite point. Each needs an input at or near the float32
+below, a float32 sum of squares or a clip still turns an absurdly large finite input into a
+finite point. Each needs an input at or near the float32
 coordinate ceiling <code>√FLT_MAX ≈ 1.84e19</code> (see <a href="#safe-norms">Norms</a>), which only an already-diverging
 model reaches, so the code is left as it is.</p>
 <ul>
@@ -3185,9 +3217,13 @@ model reaches, so the code is left as it is.</p>
 <li><strong><code>lorentz_residual</code> (<code>w_y ≤ 1</code>):</strong> the <code>4h²/c</code> in its normalizer, <code>h = sinh(√c·d(x, y)/2)</code>, overflows once <code>h &gt; √(min(c, 1)·FLT_MAX)/2</code> (9.2e18 at <code>c = 1</code>), and the output is the origin — e.g. two points at spatial radius 1.5e19, 120° apart.</li>
 <li><strong><code>lorentz_midpoint</code> with <code>c &gt; 1</code>:</strong> its normalizer, about <code>c·x₀²</code> times the weighted variance of the directions <code>x_s/x₀</code> (at most 1), overflows in a widely spread cloud from time coordinates of about <code>1.84e19/√c</code>, and the output is the origin. For <code>c ≤ 1</code> that is past the ceiling.</li>
 <li><strong>FHCNN <code>normalize=True</code>:</strong> a linear output whose spatial norm exceeds 1.84e19 gets spatial part 0 and a finite time slot — a finite point off the hyperboloid; its spatial part has zero gradient (the time slot's sigmoid gate still gets one).</li>
-<li><strong><code>HypLinearPoincarePP</code>:</strong> an <code>inf</code> score is clipped by the <code>sinh</code> argument clip at <code>±0.99·ln FLT_MAX ≈ ±87.8</code> to a finite point at the ball's edge, where the hyperboloid lift above passes it through. (<code>HypLinearPoincareBusemann</code>'s <code>v_max</code> clip passes an <code>inf</code> logit through as a NaN row.)</li>
-<li><strong><code>HypConv2DPoincare</code>:</strong> the same <code>sinh</code> clip; an <code>inf</code> score comes out as a finite tangent vector along its channel with <code>√c‖out‖ = 43.9</code>, half the clip.</li>
 </ul>
+<p>Up to 1.5.2 the list also held <code>HypLinearPoincarePP</code> and <code>HypConv2DPoincare</code>, whose <code>sinh</code> argument
+clip at <code>±0.99·ln FLT_MAX ≈ ±87.8</code> turned an <code>inf</code> score into a finite point at the ball's edge (or a
+finite tangent vector with <code>√c‖out‖ = 43.9</code>). They now compute the score and the lift without that
+clip (see <a href="#poincare-tangent-input">Tangent Inputs</a>): a finite input gives a finite, accurate score,
+and a non-finite score gives a NaN output row. <code>HypLinearPoincareBusemann</code>'s <code>v_max</code> clip passes an
+<code>inf</code> logit through as a NaN row as well.</p>
 <h3 id="hyperboloid-origin-chart">The Hyperboloid Origin Chart<a class="headerlink" href="#hyperboloid-origin-chart" title="Permanent link">&para;</a></h3>
 <p>The time coordinate <span class="arithmatex">\(x_0 = \cosh(\sqrt{c}\,d)/\sqrt{c} \approx (1 + c\,d^2/2)/\sqrt{c}\)</span> cannot
 resolve a small radius. <code>dist_0</code> and <code>logmap_0</code> therefore read the radius off the <strong>spatial</strong>
@@ -3201,7 +3237,12 @@ d_0(x) = \frac{\operatorname{arcsinh}(\sqrt{c}\,\lVert x_s\rVert)}{\sqrt{c}},
 relative error ≤ 1e-7 from radius 1e-6 to 40 (<span class="arithmatex">\(c = 1\)</span>). The pairwise <code>dist</code> reads its radial gap
 off the spatial part too, so float32 <code>dist(origin, x)</code> agrees with <code>dist_0(x)</code> to 3.1e-7 at every
 radius from 1e-8 up; <code>dist_0</code> stays marginally cheaper and tighter. An <code>inf</code> spatial entry gives an
-infinite tangent vector from <code>logmap_0</code>, not NaN.</p>
+infinite tangent vector from <code>logmap_0</code>, not NaN. A NaN spatial entry or a NaN curvature gives NaN.
+<code>logmap_0</code> never reads the time coordinate, so a NaN there still gives a finite result. Up to 1.5.2
+the guards in <code>logmap_0</code> and the polar frame tested <code>isfinite</code>: <code>logmap_0</code> passed the other entries
+of a point with a NaN spatial entry through unscaled and gave a finite result for a NaN curvature,
+and <code>dist</code> of a NaN point was <code>inf</code>. <code>dist</code> of one point with an <code>inf</code> time coordinate is
+<code>inf</code>, and of two such points NaN (1.5.2: <code>inf</code>).</p>
 <h3 id="safe-norms">Norms: One Reduction, Gradient-Safe at Zero<a class="headerlink" href="#safe-norms" title="Permanent link">&para;</a></h3>
 <p>The per-sample Euclidean norms in hyperbolix are either <code>safe_sqrt(sum(v**2))</code>, a single pass over
 the data, or the max-scaled two-pass <code>safe_norm</code>. Both return an exact <code>0</code> with an <strong>exactly zero</strong>
@@ -3338,47 +3379,39 @@ forms above) make the CPU backend match the GPU there. In the tail the float32 d
 and 0.15 there); it is left as it is, because the fix would be a custom derivative inside a
 transcendental.</p>
 <h3 id="poincare-roundtrip-ceiling">The Round-Trip Ceiling<a class="headerlink" href="#poincare-roundtrip-ceiling" title="Permanent link">&para;</a></h3>
-<p><code>proj</code> keeps points inside <span class="arithmatex">\(1/\sqrt{c}\)</span> by an absolute margin of <code>eps**0.75</code>
-(<code>_gyrovector_core._max_norm</code>). A stored point therefore has
-<span class="arithmatex">\(\sqrt{c}\,\lVert x\rVert \le 1 - \sqrt{c}\,\varepsilon^{0.75}\)</span>, and the ceiling in scaled radius
-is</p>
+<p><code>proj</code> keeps points inside <span class="arithmatex">\(1/\sqrt{c}\)</span> by a relative margin of <code>eps**0.75</code>
+(<code>_gyrovector_core._max_norm</code>): a stored point has
+<span class="arithmatex">\(\sqrt{c}\,\lVert x\rVert \le 1 - \varepsilon^{0.75}\)</span>, and the ceiling in scaled radius is</p>
 <div class="arithmatex">\[
-a_{\max} = \sqrt{c}\,d_0 = 2\,\mathrm{atanh}\bigl(1 - \sqrt{c}\,\varepsilon^{0.75}\bigr).
+a_{\max} = \sqrt{c}\,d_0 = 2\,\mathrm{atanh}\bigl(1 - \varepsilon^{0.75}\bigr),
 \]</div>
-<table>
-<thead>
-<tr>
-<th><span class="arithmatex">\(c\)</span></th>
-<th>float32</th>
-<th>float64</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>1</td>
-<td>12.65</td>
-<td>27.73</td>
-</tr>
-<tr>
-<td>0.1</td>
-<td>13.80</td>
-<td>28.88</td>
-</tr>
-<tr>
-<td>100</td>
-<td>10.35</td>
-<td>25.42</td>
-</tr>
-</tbody>
-</table>
-<p>Since the margin is small, <span class="arithmatex">\(a_{\max}(c) \approx a_{\max}(1) - \ln\sqrt{c}\)</span>: a larger curvature
-lowers the ceiling in scaled radius, by <span class="arithmatex">\(\ln 10 = 2.30\)</span> at <span class="arithmatex">\(c = 100\)</span>.</p>
+<p>12.65 in float32 and 27.73 in float64 at every curvature. Because of its own rounding, a stored
+float32 point at the cap reads anywhere from 12.62 to 12.68, depending on its direction (<code>proj</code>,
+<code>expmap_0</code> and the round trip below alike; 64 directions, <span class="arithmatex">\(c\)</span> from <span class="arithmatex">\(10^{-6}\)</span> to 100).</p>
+<p>Until 1.5.2 the margin was absolute, <span class="arithmatex">\(1/\sqrt{c} - \varepsilon^{0.75}\)</span>, and the ceiling moved with
+the curvature as <span class="arithmatex">\(a_{\max}(1) - \ln\sqrt{c}\)</span>: 13.80 / 28.88 at <span class="arithmatex">\(c = 0.1\)</span> and 10.35 / 25.42 at
+<span class="arithmatex">\(c = 100\)</span>. In float32 that margin fell below the <code>tanh</code>/<code>atanh</code> wrappers' clip at
+<span class="arithmatex">\(1 - 10\varepsilon\)</span> for <span class="arithmatex">\(c \lesssim 0.035\)</span>, where <code>logmap_0</code> and <code>dist_0</code> of a capped point stopped
+at 14.33 with a wrong radial gradient (relative error 1.0) while the point lay farther out, and for
+<span class="arithmatex">\(c \lesssim 6\cdot10^{-5}\)</span> it rounded away, leaving capped points on the boundary itself (from
+<span class="arithmatex">\(c \approx 10^{-4}\)</span> the stored coordinates' own rounding already put some there). The two
+margins give the same values at <span class="arithmatex">\(c = 1\)</span>, bit for bit. For <span class="arithmatex">\(c &lt; 1\)</span> the relative one lowers the
+ceiling by <span class="arithmatex">\(\ln(1/\sqrt{c})\)</span>, 1.15 at <span class="arithmatex">\(c = 0.1\)</span>; for <span class="arithmatex">\(c &gt; 1\)</span> it raises it. The curvature
+gradient at a capped point changes at every <span class="arithmatex">\(c\)</span>, <span class="arithmatex">\(c = 1\)</span> included: the old cap
+<span class="arithmatex">\(\sqrt{c}\,\lVert x\rVert = 1 - \sqrt{c}\,\varepsilon^{0.75}\)</span> moved with <span class="arithmatex">\(c\)</span>, the new one does not, so
+<span class="arithmatex">\(\partial d_0/\partial c\)</span> of a capped Poincaré point is now <span class="arithmatex">\(-\mathrm{atanh}(1 - \varepsilon^{0.75})/c^{1.5}\)</span>
+(<span class="arithmatex">\(-13.86\)</span> in float64 at <span class="arithmatex">\(c = 1\)</span>, where 1.5.2 gave <span class="arithmatex">\(-14.36\)</span>). A point that 1.5.2 capped at <span class="arithmatex">\(c &lt; 1\)</span>
+lies past the new cap, with <span class="arithmatex">\(1 - c\lVert x\rVert^2 \approx 2\sqrt{c}\,\varepsilon^{0.75}\)</span>. For
+<span class="arithmatex">\(c \le 0.25\)</span> that is below the divisor floor (<span class="arithmatex">\(\approx \varepsilon^{0.75}\)</span>, see
+<a href="#poincare-divisor-floors">Gradients at Capped Points</a>), and until <code>proj</code> maps the point back, the
+floored divisor drops the radial term of its gradients (at <span class="arithmatex">\(c = 0.1\)</span>, float32, the first component
+of the <code>dist</code> gradient is 1.18 where the stored point's exact value is <span class="arithmatex">\(3.0\cdot10^5\)</span>). Pass
+Poincaré and Klein points stored by 1.5 at <span class="arithmatex">\(c \le 0.25\)</span> through <code>proj</code> once after upgrading.</p>
 <p>Past the ceiling <code>expmap_0</code> saturates, and <code>logmap_0(expmap_0(v))</code> returns the ceiling instead of
-<code>v</code>. In float32 below <span class="arithmatex">\(c \approx 0.035\)</span> the <code>tanh</code>/<code>atanh</code> wrappers' clip at <span class="arithmatex">\(1 - 10\varepsilon\)</span>
-binds first, and <code>expmap_0</code>, <code>logmap_0</code> and <code>dist_0</code> stop at <span class="arithmatex">\(a \approx 14.33\)</span>.</p>
-<p>The margin caps the conformal factor near <span class="arithmatex">\(1/(\sqrt{c}\,\varepsilon^{0.75})\)</span>: 1.6e5 in float32 and
-5.5e11 in float64 at <span class="arithmatex">\(c = 1\)</span>. If your embeddings need larger radii, switch to the hyperboloid or
-to <code>ProperVelocity</code> rather than shrinking the margin.</p>
+<code>v</code>.</p>
+<p>The margin caps the conformal factor near <span class="arithmatex">\(1/\varepsilon^{0.75}\)</span>: 1.6e5 in float32 and 5.5e11 in
+float64, at every <span class="arithmatex">\(c\)</span>. If your embeddings need larger radii, switch to the hyperboloid or to
+<code>ProperVelocity</code> rather than shrinking the margin.</p>
 <h3 id="factored-mobius-denominator">Pairwise Operations Near the Boundary<a class="headerlink" href="#factored-mobius-denominator" title="Permanent link">&para;</a></h3>
 <p><a id="poincare-far-pairs"></a></p>
 <p>The Poincaré pairwise operations are cancellation-free up to the chart ceiling; past it the ball
@@ -3395,19 +3428,31 @@ d(x, y) = \frac{2}{\sqrt{c}}\operatorname{arcsinh}\!\left(\frac{\sqrt{c}\,\lVert
 <span class="arithmatex">\((-x) \oplus y\)</span>, a point at the full pair distance, and saturates at the ceiling: 12.637 for a
 true 14.4, with gradient relative error 1.0.
 - <strong>Möbius denominator.</strong> <code>logmap</code>, <code>addition</code> and <code>gyr</code> divide by
-  <span class="arithmatex">\(1 + 2sc\langle x, y\rangle + c^2\lVert x\rVert^2\lVert y\rVert^2\)</span>. <code>_mobius_denominator</code>
-  rewrites <span class="arithmatex">\(1 + t^2\)</span> as <span class="arithmatex">\((1 - t)^2 + 2t\)</span> with <span class="arithmatex">\(t = c\,r_x r_y\)</span>, so the subtraction <span class="arithmatex">\(1 - t\)</span> happens
-  before the square. <code>logmap</code> takes its length from the same <code>arcsinh</code> argument as <code>dist</code>.
-  <code>_mobius_denominator</code> floors both norms at <code>MIN_NORM</code> <span class="arithmatex">\(= 10^{-15}\)</span>, so for an operand whose
-  norm lies strictly between 0 and 1e-15 (an exact zero is fine) the values stay right but the
-  Jacobians do not: that of <code>addition</code> with respect to such an operand is off by a relative
-  error that grows with the operand's norm, from about 5e-2 at norm 1e-16 to order 1 just below
-  1e-15, and that of <code>expmap</code> with respect to a tangent of norm 1e-20 at a base point at scaled
-  radius 8 by 4 to 8 (relative; dimensions 8 and 2). Second derivatives are wrong at the exact
-  zero as well, where the first derivative is right: the Hessian of <code>addition</code> in an operand
-  that is exactly zero is wrong by up to order <span class="arithmatex">\(c\lVert x\rVert/\)</span><code>MIN_NORM</code> (6e14 in one
-  direction where the true entry is <span class="arithmatex">\(-0.98\)</span>, at <span class="arithmatex">\(\lVert x\rVert = 0.5\)</span>, <span class="arithmatex">\(c = 1\)</span>, both dtypes), and
-  <code>expmap</code> inherits this at a zero tangent. In float32 the Hessian of <code>expmap</code> in a small tangent
+  <span class="arithmatex">\(D = 1 + 2sc\langle x, y\rangle + c^2\lVert x\rVert^2\lVert y\rVert^2\)</span>. For <span class="arithmatex">\(c &gt; 0\)</span>
+  <code>_mobius_denominator</code> evaluates it as <span class="arithmatex">\(B_x B_y + c\lVert x + s\,y\rVert^2\)</span>, with
+  <span class="arithmatex">\(B_x = 1 - c\lVert x\rVert^2\)</span>: inside the ball a sum of two non-negative terms, so nothing
+  cancels near the boundary, and a polynomial in <span class="arithmatex">\(x\)</span>, <span class="arithmatex">\(y\)</span> and <span class="arithmatex">\(c\)</span>, so its derivatives of every
+  order are exact, at tiny and exactly zero operands too. <code>logmap</code> takes its length from the same
+  <code>arcsinh</code> argument as <code>dist</code>. For <span class="arithmatex">\(c \le 0\)</span> (<code>Stereographic</code>) it uses the same polynomial
+  wherever <span class="arithmatex">\(\lvert t\rvert = \lvert c\rvert r_x r_y &lt; 1/4\)</span> (<span class="arithmatex">\(r_x = \lVert x\rVert\)</span>), where it is
+  at least <span class="arithmatex">\((1 - \lvert t\rvert)^2\)</span> and cannot cancel, and near the spherical antipode only the
+  factored form <span class="arithmatex">\((1 + t)^2 - t\,\lVert\hat x - s\,\hat y\rVert^2\)</span> with <span class="arithmatex">\(t = c\,r_x r_y\)</span> and both
+  norms floored at <code>MIN_NORM</code> <span class="arithmatex">\(= 10^{-15}\)</span>, whose terms are non-negative there. Until 1.5.2 the
+  factored form served every <span class="arithmatex">\(c \le 0\)</span> pair, and its derivatives run through the unit directions
+  <span class="arithmatex">\(\hat x\)</span>, <span class="arithmatex">\(\hat y\)</span> (<span class="arithmatex">\(c = -1\)</span>, float64, <span class="arithmatex">\(\lVert x\rVert = 0.5\)</span>): the Jacobian of <code>addition</code> with
+  respect to an operand of norm 1e-16 was 2e-2 off and at 9e-16 0.18, the Hessian at an exactly
+  zero operand up to about 4e14 and that of <code>expmap</code> at a zero tangent 2e14; all now agree with finite
+  differences to 1e-10. In float32 its second derivative in a small operand <span class="arithmatex">\(y\)</span> has a relative
+  error of about <span class="arithmatex">\(\varepsilon\,r_x/r_y\)</span> (the Hessian of <span class="arithmatex">\(x \oplus y\)</span> in <span class="arithmatex">\(y\)</span>, <span class="arithmatex">\(y\)</span> along <span class="arithmatex">\(x\)</span>,
+  relative to its largest entry, <span class="arithmatex">\(c = -1\)</span>, <span class="arithmatex">\(\lVert x\rVert = 0.3\)</span>: 3 to 6 % at <span class="arithmatex">\(\lVert y\rVert = 10^{-6}\)</span>,
+  3 to 6 times its size at <span class="arithmatex">\(10^{-8}\)</span>, 240 to 470 times at <span class="arithmatex">\(10^{-10}\)</span>, NaN below about 1e-13). A small operand
+  now reaches the factored form only next to one at <span class="arithmatex">\(1/(4\lvert c\rvert r_y)\)</span> or farther, that is
+  near the spherical pole, where float32 second derivatives are poor under either form (the same
+  Hessian 23 % off at <span class="arithmatex">\(\lVert x\rVert = 10^3\)</span>, <span class="arithmatex">\(\lvert t\rvert = 0.24\)</span>, under the polynomial; NaN at
+  <span class="arithmatex">\(\lVert x\rVert = 10^6\)</span>). Until
+  1.5.2 the same held for <span class="arithmatex">\(c &gt; 0\)</span>, the Poincaré ball included (<code>addition</code> Jacobian 0.42 off at
+  norm 9e-16, a Hessian 3e14 off at a zero operand, and an <code>expmap</code> Jacobian 7.9 off at a tangent of norm
+  1e-20 at a base point at scaled radius 8). In float32 the Hessian of <code>expmap</code> in a small tangent
   is unreliable in general: NaN for norms of 1e-15 to 1e-13, wrong by orders of magnitude at
   1e-10, off by up to order 1 at 1e-6 (0.003 to 1.4, depending on direction and model) and by up
   to a few 1e-4 at 1e-3 (float64 at norm 1e-10: 2e-6 on the Poincaré ball, 5e-5 for
@@ -3442,13 +3487,50 @@ For the Poincaré layers, with <span class="arithmatex">\(t = \sqrt{c}\,\lVert v
 and <span class="arithmatex">\(\lambda_x - 1 = \cosh(2t)\)</span>, and <code>HypConv2DPoincare</code> maps its output back with <code>logmap_0</code> of
 the lift in closed form.</p>
 <p>These layers are therefore not bound by the ball's ceiling,
-<span class="arithmatex">\(t = \mathrm{atanh}(1 - \sqrt{c}\,\varepsilon^{0.75})\)</span> ≈ 6.32 at <span class="arithmatex">\(c = 1\)</span>: past it the scores keep
+<span class="arithmatex">\(t = \mathrm{atanh}(1 - \varepsilon^{0.75})\)</span> ≈ 6.32 at every <span class="arithmatex">\(c\)</span>: past it the scores keep
 growing, and the conv output's norm is not capped. At <span class="arithmatex">\(t = 8\)</span> the float32 outputs match
 float64 to about 1e-5 or better for <code>HypRegressionPoincarePP</code> (9e-7 to 1.2e-5, depending on the
 draw) and to below 5e-7 for <code>HypConv2DPoincare</code> and <code>HypRegressionPoincareBusemann</code> (max-abs
 error over max-abs value). <code>HypLinearPoincarePP</code> returns a ball point, so its output still stops
 at the chart ceiling: at <span class="arithmatex">\(t = 8\)</span> its float32 output sits at scaled radius 12.66 and its float64
 output at 27.73.</p>
+<p><strong>Large scores.</strong> The HNN++ score is <span class="arithmatex">\(\mathrm{asinh}(A)\)</span> with
+<span class="arithmatex">\(A = \sinh(T)\cos\theta\cosh(d) - \cosh(T)\sinh(d)\)</span>, where <span class="arithmatex">\(T = 2t\)</span> is the input's scaled radius,
+<span class="arithmatex">\(d = 2\sqrt{c}\,r\)</span> the scaled hyperplane offset and <span class="arithmatex">\(\theta\)</span> the angle between <span class="arithmatex">\(v\)</span> and the
+hyperplane normal. The factors overflow float32 once <span class="arithmatex">\(T + \lvert d\rvert \gtrsim 89\)</span>, and so does
+<span class="arithmatex">\(\sinh(u)\)</span> of a score <span class="arithmatex">\(u\)</span> past about 89 in the lift. A wide layer reaches both at default init: a
+512-wide <span class="arithmatex">\(N(0, 1)\)</span> input gives scores up to about 100, and a 2048-wide one overflows the score
+itself. Since 1.6
+<code>HypLinearPoincarePP</code>, <code>HypRegressionPoincarePP</code>, <code>HypConv2DPoincare</code> and <code>HypVQMLRPoincare</code> carry
+each factor past a seam of 20 as an <span class="arithmatex">\(e^{-m}\)</span>-scaled value and take the <span class="arithmatex">\(\mathrm{asinh}\)</span> in log
+space, element by element, with no branch that couples the rows of a batch. Below the seam
+(<span class="arithmatex">\(T \le 20\)</span> and <span class="arithmatex">\(\lvert d\rvert \le 20\)</span>) the scores are bit-identical to 1.5.2 at <span class="arithmatex">\(c = 1\)</span>. In
+float32 at input width 2048, the score error as a fraction of the largest score has median 4e-8
+and 99th percentile 2.5e-7 (64 × 2048 scores against float64; 1.5.2: 5e-2), and up to <span class="arithmatex">\(T = 400\)</span>,
+<span class="arithmatex">\(\lvert d\rvert = 390\)</span>, where 1.5.2 returned NaN or <code>inf</code>, the scores stay within about 1e-7 of the
+largest score. The error left is the float32 rounding of <span class="arithmatex">\(\langle v, \hat z\rangle\)</span>: a few 1e-6 of
+the largest score at width 512, the same as in 1.5.2, and up to 3e-3 for an input almost on a
+hyperplane (<span class="arithmatex">\(\lvert\cos\theta\rvert \lesssim 10^{-5}\)</span>). The lift of the scores onto the ball
+(<code>HypLinearPoincarePP</code>) and the tangent output of <code>HypConv2DPoincare</code> start from the score <span class="arithmatex">\(u\)</span> with
+a per-row <span class="arithmatex">\(e^{-\max\lvert u\rvert}\)</span> rescaling and never form <span class="arithmatex">\(\sinh(u)\)</span>, so output directions are
+exact: at default init with <span class="arithmatex">\(N(0, 1)\)</span> tangent input of width 512 and 2048, the smallest row cosine
+between float32 and float64 outputs is 1.0000, where 1.5.2 gave row cosines as low as 0.06. A non-finite
+score gives a NaN output row. At a row with <span class="arithmatex">\(v = 0\)</span> exactly, the Hessian of the score and its mixed
+derivative in <span class="arithmatex">\(c\)</span> and <span class="arithmatex">\(v\)</span> are exact.</p>
+<p>The log-space <span class="arithmatex">\(\mathrm{asinh}\)</span> carries its own derivative rule, as <code>math_utils.asinh</code> does: with
+<span class="arithmatex">\(m = \max(T - 20, 0) + \max(\lvert d\rvert - 20, 0)\)</span> and <span class="arithmatex">\(\tilde A = e^{-m}A\)</span>, the differential of
+<span class="arithmatex">\(\mathrm{asinh}(e^{m}\tilde A)\)</span> is <span class="arithmatex">\((d\tilde A + \tilde A\,dm)/\sqrt{\tilde A^2 + e^{-2m}}\)</span>, which
+never forms <span class="arithmatex">\(A\)</span>.</p>
+<p>One input is an exception to the numbers above: an input exactly on a hyperplane (<span class="arithmatex">\(A = 0\)</span> exactly)
+past the seam. Its float32 score is not 0 but off by about <span class="arithmatex">\(\varepsilon\,e^{m}\)</span> (8e-4 at <span class="arithmatex">\(m = 10\)</span>,
+0.3 at <span class="arithmatex">\(m = 15\)</span>, for <span class="arithmatex">\(\lVert z\rVert = c = 1\)</span>), and for <span class="arithmatex">\(m &gt; m_0\)</span>, with <span class="arithmatex">\(m_0 = 16.6\)</span> in float32 and
+36.7 in float64, it is <span class="arithmatex">\(2\lVert z\rVert\,(m - m_0)/\sqrt{c}\)</span>, about the score of an input within one
+rounding step of the hyperplane. Its derivatives degrade as well: reverse-over-reverse second
+derivatives in <span class="arithmatex">\(v\)</span> and <span class="arithmatex">\(r\)</span> (<code>jax.grad</code> of <code>jax.grad</code>, <code>jax.jacrev</code> of <code>jax.grad</code>) are non-finite
+from <span class="arithmatex">\(m \approx 24\)</span> (232 in float64), and in float32 the first derivatives and the
+forward-over-reverse second derivatives (<code>jax.jacfwd</code> of <code>jax.grad</code>) lose accuracy from
+<span class="arithmatex">\(m \approx 38\)</span> (1e-3 at <span class="arithmatex">\(m = 40\)</span>, wrong by order 1 from <span class="arithmatex">\(m \approx 44\)</span>), where <span class="arithmatex">\(e^{-2m}\)</span> approaches
+the smallest normal number.</p>
 <p>The Hyperboloid Busemann layers place <span class="arithmatex">\(v = (0, v_s)\)</span> at scaled radius <span class="arithmatex">\(t = \sqrt{c}\,\lVert v_s\rVert\)</span>
 and score <span class="arithmatex">\(\sqrt{c}\,B^\omega = \log(\cosh t - \sinh t\,\langle\omega, \hat v\rangle)\)</span>. For random <span class="arithmatex">\(\omega\)</span> their float32 outputs and gradients stay within 1.2e-6 of float64 from
 <span class="arithmatex">\(t = 1\)</span> to <span class="arithmatex">\(t = 50\)</span>. One limit remains on every route: for <span class="arithmatex">\(\omega\)</span> within float32 rounding of
@@ -3458,13 +3540,68 @@ over 32 draws of <span class="arithmatex">\(\omega\)</span> rounded from <span c
 <p>The Busemann layers check the manifold at construction and raise a <code>TypeError</code> for a wrong one:
 <code>HypRegressionPoincareBusemann</code> and <code>HypLinearPoincareBusemann</code> accept only a <code>Poincare</code>,
 <code>HypRegressionHyperboloidBusemann</code> and <code>HypLinearHyperboloidBusemann</code> only a <code>Hyperboloid</code>.</p>
+<h3 id="poincare-ganea-mlr">The Ganea MLR Head (<code>HypRegressionPoincare</code>)<a class="headerlink" href="#poincare-ganea-mlr" title="Permanent link">&para;</a></h3>
+<p><code>HypRegressionPoincare</code> scores Ganea et al.'s Eq. 25, <span class="arithmatex">\(\lambda_p\lVert a\rVert/\sqrt{c}\cdot
+\mathrm{asinh}\bigl(2\sqrt{c}\,\langle w, \hat a\rangle/(1 - c\lVert w\rVert^2)\bigr)\)</span> with
+<span class="arithmatex">\(w = (-p) \oplus x\)</span>. Up to 1.5.2 it formed <span class="arithmatex">\(w\)</span> for every pair of input and class, a <span class="arithmatex">\((B, P, D)\)</span>
+tensor whose float32 value cannot pass the ball's ceiling. For two points at scaled radius 7.5 on
+opposite sides it saturated, and the float32 input gradient had the wrong sign (its radial
+component −463 where the true value is +59); a kernel row of norm below 1e-15 came back inflated,
+in both dtypes, by a factor that depends on the input and the base point (1.1× near the origin, up
+to 33× with base points at scaled radius 2.8). Since 1.6 the Möbius denominator cancels out of the ratio, and the argument is</p>
+<div class="arithmatex">\[
+\sqrt{c}\,\lambda_x\Bigl(\langle x, \hat a\rangle - \tfrac{\lambda_p}{2}\bigl(1 + c\lVert x\rVert^2 - 2c\langle x, p\rangle\bigr)\langle p, \hat a\rangle\Bigr),
+\]</div>
+<p>two GEMMs (<span class="arithmatex">\(x\hat a^\top\)</span> and <span class="arithmatex">\(xp^\top\)</span>, pinned to <code>HIGHEST</code>) and no <span class="arithmatex">\((B, P, D)\)</span> tensor: at <span class="arithmatex">\(B = 2048\)</span>,
+512 input dimensions and <span class="arithmatex">\(P = 1000\)</span> classes the compiled <code>value_and_grad</code> needs 80 MiB instead of
+24 GiB, and at <span class="arithmatex">\(P = 10\)</span> it takes 0.02 of the 1.5.2 time on CPU, and 0.33 (<code>value_and_grad</code>) to 0.85 (forward) on an A100. At small radius
+the scores change by rounding (at most 4.1e-7 relative to the largest entry).</p>
+<p>One regime is worse than before. For an input <span class="arithmatex">\(x\)</span> close to a far base point <span class="arithmatex">\(p\)</span>, the factor
+<span class="arithmatex">\(1 + c\lVert x\rVert^2 - 2c\langle x, p\rangle = B_p + c\lVert x - p\rVert^2\)</span> is small but formed from
+GEMM terms of size one, so it cancels: the float32 error grows as <span class="arithmatex">\(\varepsilon\lambda_p^2\)</span>, with
+<span class="arithmatex">\(\lambda_p = 2/(1 - c\lVert p\rVert^2)\)</span>, where the per-pair Möbius form had <span class="arithmatex">\(\varepsilon\lambda_p\)</span>.
+For inputs at distance 0.1 from <span class="arithmatex">\(p\)</span> (dimension 16, the worst of 5 seeds), the float32 score error
+as a fraction of the largest of their scores is 1.3e-5, 3.3e-4, 7e-3 and 1.1 with <span class="arithmatex">\(p\)</span> at scaled
+radius 1.8, 3.5, 5 and 7.5, against 4e-7, 2e-6, 6e-6 and 1.3e-4 in 1.5.2. With <span class="arithmatex">\(p\)</span> at 7.5 the error
+is as large as the scores themselves, and the input gradient is off by 8e-2 of its largest entry
+(1.5.2: 1.8e-4). Float64 is unaffected. Measured against the largest score of a batch, the new
+form is still the more accurate one: over 8 classes whose base points lie at the same scaled
+radius, with the inputs at distance 0.1 from one of them, its largest error is 7.7e-6 of the
+batch's largest score against 1.5.2's 2.6e-4 at radius 5, and 4.8e-4 against 1.2e-1 at radius 7.5.
+An exactly zero kernel row scores 0 and keeps the gradient it had in 1.5.2, so a zero-initialized
+or pruned row can still train.</p>
 <h3 id="poincare-batchnorm-mean"><code>PoincareBatchNorm2D</code>'s Batch Mean at Large Radius<a class="headerlink" href="#poincare-batchnorm-mean" title="Permanent link">&para;</a></h3>
-<p><code>PoincareBatchNorm2D</code> averages the batch in Klein coordinates, <span class="arithmatex">\(\sum\lambda x/\sum(\lambda - 1)\)</span>,
-and projects that average with <code>proj</code>, so the batch mean cannot sit farther out than the Klein
-chart's ceiling: 6.32 at <span class="arithmatex">\(c = 1\)</span> and 6.90 at <span class="arithmatex">\(c = 0.1\)</span> in float32 (13.86 and 14.44 in float64).
-For a cluster at scaled radius 7 (<span class="arithmatex">\(c = 1\)</span>), the float32 batch mean reads 6.31–6.33 and lies 0.68
-from the float64 one. In float32, keep this layer's inputs inside scaled radius ≈ 6, or run it in
-float64.</p>
+<p><code>PoincareBatchNorm2D</code> takes the batch mean with <code>poincare_weighted_midpoint</code>, the weighted Einstein
+midpoint <span class="arithmatex">\(\tfrac12 \otimes_c \bigl[\sum w\lambda x/\sum w(\lambda - 1)\bigr]\)</span>. Up to 1.5.2 it formed
+the bracket, a Klein point, and projected it with <code>proj</code>, so a batch mean could not sit farther out
+than the Klein chart's float32 ceiling of 6.32 and had a zero radial gradient there. For a cluster
+at scaled radius 7 (<span class="arithmatex">\(c = 1\)</span>) the float32 batch mean read 6.31–6.33 and lay 0.68 from the float64
+one. Since 1.6 the midpoint is the Lorentz centroid of the lifted points, evaluated in closed form
+on the ball: with <span class="arithmatex">\(\gamma = \lambda - 1\)</span>, <span class="arithmatex">\(A = \sum w\lambda x\)</span> and <span class="arithmatex">\(D = \sum w\gamma\)</span>, the mean is
+<span class="arithmatex">\(A/(D + S)\)</span> with</p>
+<div class="arithmatex">\[
+S^2 = D^2 - c\lVert A\rVert^2 = D \sum w\,\bigl(1/\gamma + c\,\gamma\,\lVert k - \bar k\rVert^2\bigr),
+\]</div>
+<p><span class="arithmatex">\(k = \lambda x/\gamma\)</span> the Klein points and <span class="arithmatex">\(\bar k = A/D\)</span>. The second form has only non-negative
+terms for non-negative weights, so nothing cancels. It has no Klein ceiling: in float32, four
+identical points at <span class="arithmatex">\(a = 9\)</span> return their own radius to within 2e-3, with the correct radial
+derivative (2 per unit of tangent norm), and a
+64-point cluster at <span class="arithmatex">\(a = 7\)</span> (directions within about 1e-4) gives a mean at 6.991 that lies 1.3e-4
+from the float64 mean (1.0e-3 for the same cluster at <span class="arithmatex">\(a = 9\)</span>). In float64 it agrees with
+<code>hyperboloid_to_poincare(lorentz_midpoint(...))</code> of the lifted points to 1e-12. The batch norm's
+train step costs 0.97 to 1.04× (forward) and 0.69 to 0.93× (<code>value_and_grad</code>) its 1.5.2 time (A100 and CPU).</p>
+<p>The variance form needs the deviations <span class="arithmatex">\(k - \bar k\)</span> of every point from every midpoint, an
+<span class="arithmatex">\((N, M, C)\)</span> tensor for <span class="arithmatex">\(N\)</span> weight rows over <span class="arithmatex">\(M\)</span> points of dimension <span class="arithmatex">\(C\)</span>, like <code>lorentz_midpoint</code>'s
+default form. <code>poincare_weighted_midpoint</code> builds it whole up to <span class="arithmatex">\(2^{24}\)</span> elements (64 MiB in
+float32), which covers the batch norm (<span class="arithmatex">\(N = 1\)</span>), and in blocks of rows above that: at
+<span class="arithmatex">\(N = 512\)</span>, <span class="arithmatex">\(M = 8192\)</span>, <span class="arithmatex">\(C = 64\)</span> the compiled forward needs 68 MiB of temporary memory, where 1.5.2's
+Klein average, which formed no such tensor, needed 2.1 MiB. The block size is set per call, and <code>vmap</code>
+runs every mapped instance's block in the same step, so the temporary memory grows with the mapped
+size, also for calls below the cap. Used as an attention aggregator over 8 heads (<span class="arithmatex">\(N = M = 1024\)</span>,
+<span class="arithmatex">\(C = 64\)</span>, <code>vmap</code> over the heads), the compiled forward needs 566 MiB and <code>value_and_grad</code> 1.1 GiB, against
+2.1 and 11 MiB in 1.5.2 (XLA:CPU). No library layer calls it with more than one weight row. For one-hot weights (a codebook update) the VQ layer uses segment sums instead:
+<code>HypVQEmbeddingPoincare.ema_update</code> at <span class="arithmatex">\(K = 512\)</span> codes, <span class="arithmatex">\(N = 8192\)</span>, <span class="arithmatex">\(C = 64\)</span> takes 18 MiB and 5.4 ms
+(1.5.2: 34 MiB and 28.6 ms; CPU, measured before the release merge).</p>
 <h2 id="init-scale-vs-depth">Init Scale vs. Depth<a class="headerlink" href="#init-scale-vs-depth" title="Permanent link">&para;</a></h2>
 <p>Weight-init failures on hyperbolic layers come in two flavors, and only one of
 them is loud. A <strong>too-large</strong> init pushes outputs toward the Poincaré
@@ -3498,6 +3635,18 @@ each layer family's default and how to recover reference inits.</p>
 per pixel) must become one point per sample. <code>x.reshape(B, H' * W' * C)</code> concatenates <code>H'·W'</code>
 time coordinates as if they were features. <code>Hyperboloid.hcat</code>, which stacks only the spatial parts
 and rebuilds one time coordinate, stays on the manifold but inflates the radius.</p>
+<p><a id="hcat-time-coordinate"></a></p>
+<p><code>hcat</code> builds that time coordinate from the concatenated spatial part, <span class="arithmatex">\(\sqrt{1/c + \lVert y_s\rVert^2}\)</span>,
+as <code>proj</code> does. The papers' spelling <span class="arithmatex">\(\sqrt{\sum_i x_{i,0}^2 - (N-1)/c}\)</span> (Qu &amp; Zou 2022, Bdeir et al.
+2023), which <code>hcat</code> used up to 1.5.2, has the same value on the sheet but cancels near the origin,
+where each <span class="arithmatex">\(x_{i,0}^2\)</span> is <span class="arithmatex">\(1/c\)</span> plus a term below float32 resolution: its float32 time coordinate was
+up to 70 eps off for <span class="arithmatex">\(N = 64\)</span> blocks, where the rebuilt one stays within about 1 eps (up to 3 eps for
+wide blocks far from the origin, where the old spelling had 1.2). The Riemannian gradient is the
+same for both. With the input points held fixed, the partial derivative in <span class="arithmatex">\(c\)</span> differs
+(<span class="arithmatex">\(-1/(2c^2 t)\)</span> against <span class="arithmatex">\((N-1)/(2c^2 t)\)</span>, <span class="arithmatex">\(t\)</span> the time coordinate), which changes the curvature
+gradient only for inputs that do not depend on the trained <span class="arithmatex">\(c\)</span>. <code>log_radius_concat</code> keeps its 1.5.2
+formula: its block scaling by about <span class="arithmatex">\(1/\sqrt{N}\)</span> damps the cancellation (at most 2.2 eps for up to 64
+blocks of up to 16 coordinates).</p>
 <p>The inflation is a dimension effect. For Gaussian-ish spatial parts
 <span class="arithmatex">\(\|v\|^2 \sim \chi^2_k\)</span>, so</p>
 <div class="arithmatex">\[
@@ -3611,7 +3760,7 @@ To choose a manifold by use case, see <a href="../manifolds/#choosing-a-manifold
 </tr>
 <tr>
 <td>Poincaré</td>
-<td>12.65 / 27.73 (13.80 / 28.88 at <span class="arithmatex">\(c = 0.1\)</span>)</td>
+<td>12.65 / 27.73 at every <span class="arithmatex">\(c\)</span></td>
 <td>the <a href="#poincare-roundtrip-ceiling">ball chart's ceiling</a>; float32 is fine to <span class="arithmatex">\(a \approx 7\)</span> (<a href="#precision-requirements-by-distance">table</a>)</td>
 </tr>
 <tr>
@@ -3621,7 +3770,7 @@ To choose a manifold by use case, see <a href="../manifolds/#choosing-a-manifold
 </tr>
 <tr>
 <td>Klein</td>
-<td>6.32 / 13.86</td>
+<td>6.32 / 13.86 at every <span class="arithmatex">\(c\)</span></td>
 <td>half the Poincaré radius, and the floor <span class="arithmatex">\(\varepsilon\cosh^2(a)\)</span> (<a href="#klein-numerics">below</a>)</td>
 </tr>
 <tr>
@@ -3763,14 +3912,14 @@ floor <span class="arithmatex">\(\varepsilon\cosh^2(a)\)</span> (last column, ex
 same size. <code>Klein.dist</code> forward+backward also runs in about half the
 time of the Eq. 4 spelling on an A100 (1e6 pairs; at 2,048 pairs the two do not separate).</p>
 <h3 id="klein-chart-ceiling">The Chart Ceiling and Floor<a class="headerlink" href="#klein-chart-ceiling" title="Permanent link">&para;</a></h3>
-<p><strong>Ceiling.</strong> <code>proj</code> caps <span class="arithmatex">\(\lVert x\rVert\)</span> at <span class="arithmatex">\(1/\sqrt{c} - \varepsilon^{0.75}\)</span>, the Poincaré
+<p><strong>Ceiling.</strong> <code>proj</code> caps <span class="arithmatex">\(\sqrt{c}\,\lVert x\rVert\)</span> at <span class="arithmatex">\(1 - \varepsilon^{0.75}\)</span>, the Poincaré
 ball's <a href="#poincare-roundtrip-ceiling">margin</a>. A Klein point has
-<span class="arithmatex">\(\sqrt{c}\,\lVert x\rVert = \tanh(a)\)</span> where a Poincaré point has <span class="arithmatex">\(\tanh(a/2)\)</span>, so at <span class="arithmatex">\(c = 1\)</span> the
+<span class="arithmatex">\(\sqrt{c}\,\lVert x\rVert = \tanh(a)\)</span> where a Poincaré point has <span class="arithmatex">\(\tanh(a/2)\)</span>, so at every <span class="arithmatex">\(c\)</span> the
 ceiling is <span class="arithmatex">\(a = \operatorname{atanh}(1 - \varepsilon^{0.75})\)</span> = <strong>6.32</strong> in float32 and
 <strong>13.86</strong> in float64, half the Poincaré ball's 12.65 / 27.73.</p>
 <p><code>poincare_to_klein</code>, <code>hyperboloid_to_klein</code> and <code>pv_to_klein</code> do not project. Because the Klein operations floor the gap <span class="arithmatex">\(g_k\)</span>
 at half its value on the margin, a mapped-in point reads at its own radius up to <span class="arithmatex">\(a \approx 6.67\)</span>
-and as 6.67 beyond (float32, <span class="arithmatex">\(c = 1\)</span>; float64: 14.21). <strong>Call <code>Klein.proj</code> after
+and as 6.67 beyond (float32, every <span class="arithmatex">\(c\)</span>; float64: 14.21). <strong>Call <code>Klein.proj</code> after
 mapping far points in</strong>, so that the stored point is the one the operations use.</p>
 <p><strong>Floor.</strong> <span class="arithmatex">\(g_x = 1 - c\lVert x\rVert^2 = \operatorname{sech}^2(a)\)</span>. Computing it subtracts
 <span class="arithmatex">\(c\lVert x\rVert^2 \approx 1\)</span> from 1, so <span class="arithmatex">\(g_x\)</span> carries an absolute error of about <span class="arithmatex">\(\varepsilon\)</span>,
@@ -3900,7 +4049,7 @@ formula.</p>
 directions to float64, run the one similarity GEMM there, compute
 <span class="arithmatex">\(\mathrm{arg} = 1/(c(x_0+r)) + r(1-g)\)</span>, with <span class="arithmatex">\(r = \lVert x_s\rVert\)</span> and
 <span class="arithmatex">\(g = \langle \hat x_s, v\rangle\)</span>, and its <code>log</code> in float64, then cast back. This is a pattern, not
-a library option; <code>HyperbolicFullAttention</code>'s <code>score_dtype</code> (see
+a library option; the <code>score_dtype</code> of <code>HyperbolicFullAttention</code> and <code>LorentzMLA</code> (see
 <a href="#attention-score-floor">above</a>) is the library's version of the same idea for the Lorentzian
 score.</p>
 <h3 id="horopca-projection-at-large-radius">HoroPCA Projection at Large Radius<a class="headerlink" href="#horopca-projection-at-large-radius" title="Permanent link">&para;</a></h3>
@@ -3973,13 +4122,42 @@ ray, <span class="arithmatex">\(y = x\)</span> included). Its angular leg is a n
 <code>gyro_difference</code> have correct gradients there as well as correct values.</p>
 <p>PV <code>logmap</code>, <code>gyro_difference</code> and <code>ptransp</code> inherit this through their exact lifts (below). The
 tests check these derivatives against analytic or finite-difference references.</p>
-<p>Two float32 derivatives with respect to <code>c</code> are wrong while the values are right. The second
-derivative of <code>logmap_0</code>, <code>expmap_0</code> and <code>scalar_mul</code> at the exact origin is NaN, on the
-hyperboloid and in proper velocity (the first derivative is right). Forward-mode <code>jax.jacfwd</code> of
-<code>Hyperboloid.expmap</code> is <code>inf</code> at <code>c = 1e-3</code> for a base point at scaled radius 8 and a tangent of
-scaled length 30, where <code>jax.jacrev</code> is right. On the Poincaré ball the float32 first derivative
-with respect to <code>c</code> of the same three origin maps at the exact origin is NaN at <code>c = 1e-10</code> (true
-value 0); at <code>c = 1e-6</code> and in float64 it is right.</p>
+<p><a id="smooth-origin-maps"></a></p>
+<p><strong>Smooth origin maps.</strong> The origin maps <code>expmap_0</code>, <code>logmap_0</code> and <code>scalar_mul</code> of the Poincaré,
+Klein, proper-velocity, hyperboloid and κ-stereographic models evaluate their scale factor
+<span class="arithmatex">\(f(z)/z\)</span> as a function of <span class="arithmatex">\(z^2 = c\lVert v\rVert^2\)</span> (<span class="arithmatex">\(\lvert c\rvert\lVert v\rVert^2\)</span> for
+<code>Stereographic</code>). Below <span class="arithmatex">\(z^2 = 1/16\)</span> they sum the Maclaurin series in <span class="arithmatex">\(z^2\)</span>, with 5 to 10 terms in
+float32 and 8 to 17 in float64; above it they use the closed form, whose values equal 1.5.2's to
+rounding (for <code>Stereographic</code>, rounding amplified by the map's conditioning near the boundary and
+the pole). Every derivative in <span class="arithmatex">\(v\)</span>, <span class="arithmatex">\(r\)</span> and <span class="arithmatex">\(c\)</span> is therefore finite and exact at the origin,
+including the mixed and second derivatives in <span class="arithmatex">\(c\)</span> that a second-order method with a learnable
+curvature takes at a ReLU-zeroed row, at origin padding or at a zero-initialized branch. Up to
+1.5.2 these maps floored the norm at <code>MIN_NORM</code> <span class="arithmatex">\(= 10^{-15}\)</span>, and in float32 the reverse-mode
+<span class="arithmatex">\(\partial^2/\partial c\,\partial v\)</span> and <span class="arithmatex">\(\partial^2/\partial c^2\)</span> at <span class="arithmatex">\(v = 0\)</span> were NaN for Poincaré,
+Klein (<code>expmap_0</code>, <code>scalar_mul</code>), proper velocity and the hyperboloid, the point Hessian at
+<span class="arithmatex">\(\lVert v\rVert = 10^{-8}\)</span> was wrong by orders of magnitude in all five models (errors of order 1 to
+10 where most true entries are of order 1e-8; even in float64 up to about 20 times its size), and a
+<code>hyp_relu</code>-zeroed row fed to <code>Hyperboloid.logmap_0</code> gave a NaN <span class="arithmatex">\(\partial^2 L/\partial c^2\)</span>. Below the
+seam the float32 values are also closer to float64 than before: within 0.7 to 1.8 eps, against 1.2
+to 3.8 eps. At
+<span class="arithmatex">\(c = 0\)</span> the Poincaré, Klein and proper-velocity maps return the Euclidean limit with finite
+derivatives in <span class="arithmatex">\(c\)</span> (1.5.2 returned NaN values there, except Klein <code>logmap_0</code>, and its float32
+derivative in <span class="arithmatex">\(c\)</span> at the exact origin was already NaN at <span class="arithmatex">\(c = 10^{-10}\)</span>); the hyperboloid has no
+finite map at <span class="arithmatex">\(c = 0\)</span>. <code>scalar_mul</code> with a huge <span class="arithmatex">\(r\)</span> and a tiny <span class="arithmatex">\(x\)</span> is right (<span class="arithmatex">\(r = 10^{20}\)</span>,
+<span class="arithmatex">\(\lVert x\rVert = 10^{-25}\)</span> in float32 gives 4.8e-6, the float64 value, where 1.5.2 gave 4.8e-11 on the
+Poincaré ball and <code>inf</code> or NaN in proper velocity).</p>
+<p>Some float32 second derivatives remain NaN while the values and first derivatives are right. All
+sit at a zero or tiny tangent or difference vector away from the origin, where the maps still
+normalize a direction (<span class="arithmatex">\(v/\lVert v\rVert\)</span>), which overflows float32 in the second derivative.
+For <code>expmap(x, v)</code> at a base point <span class="arithmatex">\(x \neq 0\)</span>: at <span class="arithmatex">\(v = 0\)</span>, <span class="arithmatex">\(\partial^2/\partial c^2\)</span> and the
+reverse-over-reverse <span class="arithmatex">\(\partial^2/\partial c\,\partial v\)</span> are NaN for Poincaré, proper velocity and
+the hyperboloid, and for tangents of norm about 1e-15 to 1e-13 nearly every second derivative is
+NaN for those three models and <span class="arithmatex">\(\partial^2/\partial v^2\)</span> for Stereographic. For <code>logmap(y, x)</code> with
+<span class="arithmatex">\(y - x\)</span> of norm about 1e-15 to 1e-13, every second derivative is NaN for Poincaré and
+Stereographic, and <span class="arithmatex">\(\partial^2/\partial y^2\)</span> and <span class="arithmatex">\(\partial^2/\partial c\,\partial y\)</span> for proper
+velocity; at <span class="arithmatex">\(y = x = 0\)</span>, Stereographic's <span class="arithmatex">\(\partial^2/\partial c^2\)</span> and reverse-mode
+<span class="arithmatex">\(\partial^2/\partial c\,\partial y\)</span> are NaN at every <span class="arithmatex">\(c\)</span>. Measured at <span class="arithmatex">\(c = 1\)</span> and 0.1 (and 0 and
+<span class="arithmatex">\(-1\)</span> for Stereographic). Release 1.7 rewrites these maps in polar form.</p>
 <h3 id="pv-operation-lifts">ProperVelocity Through the Hyperboloid Lift<a class="headerlink" href="#pv-operation-lifts" title="Permanent link">&para;</a></h3>
 <p><a id="pv-dist-lift"></a>
 <a id="pv-tangent-metric"></a></p>
@@ -4079,7 +4257,7 @@ slot 0's body. <code>dist(x, x)</code> is exactly 0, with gradient 0.</p>
   relative error of 1.0. In float64 it saturates at <span class="arithmatex">\(\sqrt{c}\,d \approx 27.7\)</span>.</li>
 <li>Far points: no version helps. From <span class="arithmatex">\(a = \sqrt{c}\,d \approx 10\)</span>, use float64 or the hyperboloid
   (see the <a href="#precision-requirements-by-distance">table</a>); the ball cannot store a point past
-  <span class="arithmatex">\(a = 12.65\)</span> (float32) / 27.73 (float64) at <span class="arithmatex">\(c = 1\)</span> (see
+  <span class="arithmatex">\(a = 12.65\)</span> (float32) / 27.73 (float64) at every <span class="arithmatex">\(c\)</span> (see
   <a href="#poincare-roundtrip-ceiling">The Round-Trip Ceiling</a>). The hyperboloid has no such
   ceiling up to <span class="arithmatex">\(a \approx 45\)</span> at <span class="arithmatex">\(c = 1\)</span>, where computing the time coordinate overflows (see
   <a href="#input-overflow-fingerprint">Input Overflow</a>); its float32 error grows as <span class="arithmatex">\(\varepsilon\sinh a\)</span>,
@@ -4197,7 +4375,7 @@ default at any radius (see <a href="#hyperboloid-known-limitations">above</a>).<
 <ul>
 <li><strong>Choose the dtype by the scaled radius</strong> <span class="arithmatex">\(a = \sqrt{c}\,d\)</span>. On the Poincaré ball, float32
   is fine to <span class="arithmatex">\(a \approx 10\)</span>; use float64 for critical operations from there, and float64 is
-  required past the float32 chart ceiling (<span class="arithmatex">\(a \approx 12.65\)</span> at <span class="arithmatex">\(c = 1\)</span>; see the
+  required past the float32 chart ceiling (<span class="arithmatex">\(a \approx 12.65\)</span> at every <span class="arithmatex">\(c\)</span>; see the
   <a href="#precision-requirements-by-distance">table</a>).</li>
 <li><strong>For large radii, use the hyperboloid or <code>ProperVelocity</code>.</strong> The hyperboloid's float32
   error grows as <span class="arithmatex">\(\varepsilon\sinh a\)</span> (median <code>dist</code> error 5e-4 at <span class="arithmatex">\(a = 12\)</span> and 6e-2 at 16.6
@@ -4206,7 +4384,7 @@ default at any radius (see <a href="#hyperboloid-known-limitations">above</a>).<
   <code>ProperVelocity</code> lives in unconstrained <span class="arithmatex">\(\mathbb{R}^n\)</span> and trains with plain <code>optax.adam</code>.</li>
 <li><strong>Use <code>VERSION_MOBIUS_DIRECT</code> for Poincaré distance</strong> (the default). <code>VERSION_MOBIUS</code>
   saturates on far pairs, past <span class="arithmatex">\(\sqrt{c}\,d \approx 12.6\)</span> in float32 and 27.7 in float64 at
-  <span class="arithmatex">\(c = 1\)</span>.</li>
+  every <span class="arithmatex">\(c\)</span>.</li>
 <li><strong>Learn curvature with <code>LearnableCurvature</code></strong> (default log parameterization, bounds
   <span class="arithmatex">\([\texttt{init\_c}/10,\ \texttt{init\_c}\cdot10]\)</span>; its clamp passes only gradients that
   point back inside). Don't <code>jnp.clip</code> the curvature yourself: past the bound the gradient of

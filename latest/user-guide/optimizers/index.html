@@ -1702,10 +1702,59 @@ them is just:</p>
 </span><span id="__span-2-4"><a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a><span class="n">model</span> <span class="o">=</span> <span class="n">HypLinearPoincare</span><span class="p">(</span><span class="n">manifold_module</span><span class="o">=</span><span class="n">poincare</span><span class="p">,</span> <span class="n">in_dim</span><span class="o">=</span><span class="mi">32</span><span class="p">,</span> <span class="n">out_dim</span><span class="o">=</span><span class="mi">16</span><span class="p">,</span> <span class="n">rngs</span><span class="o">=</span><span class="n">rngs</span><span class="p">)</span>
 </span><span id="__span-2-5"><a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a><span class="n">optimizer</span> <span class="o">=</span> <span class="n">nnx</span><span class="o">.</span><span class="n">Optimizer</span><span class="p">(</span><span class="n">model</span><span class="p">,</span> <span class="n">riemannian_adam</span><span class="p">(</span><span class="mf">1e-3</span><span class="p">),</span> <span class="n">wrt</span><span class="o">=</span><span class="n">nnx</span><span class="o">.</span><span class="n">Param</span><span class="p">)</span>
 </span></code></pre></div>
-<p>Pass the curvature you call the layer with to the constructor too
-(<code>curvature=0.1</code>, or a callable such as <code>lambda: self.curvature()</code> for
-learnable curvature). The optimizer's bias update uses it, not the call-time
-<code>c</code>.</p>
+<p>Pass the curvature you call the layer with to the constructor too: a float
+(<code>curvature=0.1</code>), or, for a learnable curvature, the <code>LearnableCurvature</code>
+module itself. The optimizer's bias update uses it, not the call-time <code>c</code>.</p>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="kn">from</span><span class="w"> </span><span class="nn">hyperbolix</span><span class="w"> </span><span class="kn">import</span> <span class="n">LearnableCurvature</span>
+</span><span id="__span-3-2"><a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>
+</span><span id="__span-3-3"><a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a><span class="k">class</span><span class="w"> </span><span class="nc">Model</span><span class="p">(</span><span class="n">nnx</span><span class="o">.</span><span class="n">Module</span><span class="p">):</span>
+</span><span id="__span-3-4"><a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a>    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">rngs</span><span class="p">:</span> <span class="n">nnx</span><span class="o">.</span><span class="n">Rngs</span><span class="p">):</span>
+</span><span id="__span-3-5"><a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">curvature</span> <span class="o">=</span> <span class="n">LearnableCurvature</span><span class="p">(</span><span class="n">init_c</span><span class="o">=</span><span class="mf">0.1</span><span class="p">)</span>
+</span><span id="__span-3-6"><a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">fc</span> <span class="o">=</span> <span class="n">HypLinearPoincare</span><span class="p">(</span><span class="n">poincare</span><span class="p">,</span> <span class="mi">32</span><span class="p">,</span> <span class="mi">16</span><span class="p">,</span> <span class="n">rngs</span><span class="o">=</span><span class="n">rngs</span><span class="p">,</span> <span class="n">curvature</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">curvature</span><span class="p">)</span>
+</span><span id="__span-3-7"><a id="__codelineno-3-7" name="__codelineno-3-7" href="#__codelineno-3-7"></a>
+</span><span id="__span-3-8"><a id="__codelineno-3-8" name="__codelineno-3-8" href="#__codelineno-3-8"></a>    <span class="k">def</span><span class="w"> </span><span class="fm">__call__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">x</span><span class="p">):</span>
+</span><span id="__span-3-9"><a id="__codelineno-3-9" name="__codelineno-3-9" href="#__codelineno-3-9"></a>        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">fc</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">c</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">curvature</span><span class="p">())</span>
+</span><span id="__span-3-10"><a id="__codelineno-3-10" name="__codelineno-3-10" href="#__codelineno-3-10"></a>
+</span><span id="__span-3-11"><a id="__codelineno-3-11" name="__codelineno-3-11" href="#__codelineno-3-11"></a><span class="n">model</span> <span class="o">=</span> <span class="n">Model</span><span class="p">(</span><span class="n">rngs</span><span class="o">=</span><span class="n">nnx</span><span class="o">.</span><span class="n">Rngs</span><span class="p">(</span><span class="mi">0</span><span class="p">))</span>
+</span><span id="__span-3-12"><a id="__codelineno-3-12" name="__codelineno-3-12" href="#__codelineno-3-12"></a><span class="n">optimizer</span> <span class="o">=</span> <span class="n">nnx</span><span class="o">.</span><span class="n">Optimizer</span><span class="p">(</span><span class="n">model</span><span class="p">,</span> <span class="n">riemannian_adam</span><span class="p">(</span><span class="mf">1e-3</span><span class="p">),</span> <span class="n">wrt</span><span class="o">=</span><span class="n">nnx</span><span class="o">.</span><span class="n">Param</span><span class="p">)</span>  <span class="c1"># also updates the curvature</span>
+</span></code></pre></div>
+<p>The optimizer reads <code>c</code> from the parameters it updates, so the curvature's
+parameter must be among them (<code>wrt=nnx.Param</code> covers it). Each step moves the
+bias at the <code>c</code> its gradient was computed with, then carries it onto the
+manifold of the updated <code>c</code> (<code>proj</code> onto the new ball or sheet, with the first
+moment moved along). Two spellings are errors:</p>
+<ul>
+<li>Any callable other than a <code>LearnableCurvature</code>, such as
+  <code>lambda: self.curvature()</code> or an <code>nnx.Param</code> holding <code>c</code>, raises <code>TypeError</code>
+  at construction. Through 1.5 it was accepted, but under <code>nnx.jit</code> the closure
+  is traced once, so the optimizer kept stepping at the <code>c</code> from trace time.</li>
+<li>A <code>LearnableCurvature</code> whose parameter the optimizer does not update (left out
+  by <code>wrt</code>, by an <code>optax.masked</code> mask, or by another branch of
+  <code>optax.multi_transform</code>) raises <code>ValueError</code> naming the parameter when the
+  optimizer is built. To hold <code>c</code> fixed, give the layer a float curvature.</li>
+</ul>
+<p>The reverse case, a point left out while its curvature is trained, raises
+nothing. The optimizer carries only the points in its own parameter tree. A
+frozen point that stays in that tree (a <code>None</code> gradient) takes no step but is
+still carried onto the new <code>c</code>. A <code>ManifoldParam</code> excluded from the tree (by
+<code>wrt</code>, by an <code>optax.masked</code> mask, by another <code>multi_transform</code> branch, or by a
+separate optimizer, as a frozen pretrained table often is) stays where it is
+while its <code>c</code> moves. On the
+hyperboloid it is off the sheet of the current <code>c</code> after the first change; on
+the Poincaré ball it is outside once a growing <code>c</code> shrinks the ball past it.
+Nothing warns about it. Keep such a point in the same Riemannian optimizer as
+its curvature (with <code>optax.multi_transform</code>, in the same branch), or project it
+yourself after each step:</p>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="n">optimizer</span><span class="o">.</span><span class="n">update</span><span class="p">(</span><span class="n">model</span><span class="p">,</span> <span class="n">grads</span><span class="p">)</span>
+</span><span id="__span-4-2"><a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a><span class="n">model</span><span class="o">.</span><span class="n">table</span><span class="p">[</span><span class="o">...</span><span class="p">]</span> <span class="o">=</span> <span class="n">poincare</span><span class="o">.</span><span class="n">proj_batch</span><span class="p">(</span><span class="n">model</span><span class="o">.</span><span class="n">table</span><span class="p">[</span><span class="o">...</span><span class="p">],</span> <span class="n">model</span><span class="o">.</span><span class="n">curvature</span><span class="p">())</span>
+</span></code></pre></div>
+<p>Put the Riemannian optimizer last in an <code>optax.chain</code>: its manifold updates are
+exact moves on the manifold, which a later rescaling or clipping would undo.
+To split the parameters between optimizers, use <code>optax.multi_transform</code>, for
+example the manifold parameters and their curvature to <code>riemannian_adam</code> and
+everything else to <code>optax.adam</code>. <code>optax.masked</code> works too, but it passes the
+parameters outside its mask through unchanged (the raw gradient becomes their
+update), so give those their own transform.</p>
 <p>No manual tagging step is required for these built-in layers. The same holds
 for <code>LorentzEmbedding</code>: its default table is a <code>ManifoldParam</code> on the
 hyperboloid at the <code>c</code> given to its constructor. If you're
@@ -1713,12 +1762,12 @@ writing your <strong>own</strong> manifold-valued parameter instead — e.g. a h
 embedding table — that's when you reach for <code>ManifoldParam</code> (or the
 <code>mark_manifold_param</code> convenience wrapper around an existing <code>nnx.Param</code>)
 yourself:</p>
-<div class="language-python highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="kn">from</span><span class="w"> </span><span class="nn">hyperbolix.optim</span><span class="w"> </span><span class="kn">import</span> <span class="n">ManifoldParam</span>
-</span><span id="__span-3-2"><a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>
-</span><span id="__span-3-3"><a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a><span class="c1"># Tag your own manifold-valued parameter during model init</span>
-</span><span id="__span-3-4"><a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a><span class="bp">self</span><span class="o">.</span><span class="n">embedding</span> <span class="o">=</span> <span class="n">ManifoldParam</span><span class="p">(</span>
-</span><span id="__span-3-5"><a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a>    <span class="n">init_value</span><span class="p">,</span> <span class="n">manifold</span><span class="o">=</span><span class="n">poincare</span><span class="p">,</span> <span class="n">curvature</span><span class="o">=</span><span class="mf">0.1</span><span class="p">,</span>
-</span><span id="__span-3-6"><a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a><span class="p">)</span>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="kn">from</span><span class="w"> </span><span class="nn">hyperbolix.optim</span><span class="w"> </span><span class="kn">import</span> <span class="n">ManifoldParam</span>
+</span><span id="__span-5-2"><a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a>
+</span><span id="__span-5-3"><a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a><span class="c1"># Tag your own manifold-valued parameter during model init</span>
+</span><span id="__span-5-4"><a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a><span class="bp">self</span><span class="o">.</span><span class="n">embedding</span> <span class="o">=</span> <span class="n">ManifoldParam</span><span class="p">(</span>
+</span><span id="__span-5-5"><a id="__codelineno-5-5" name="__codelineno-5-5" href="#__codelineno-5-5"></a>    <span class="n">init_value</span><span class="p">,</span> <span class="n">manifold</span><span class="o">=</span><span class="n">poincare</span><span class="p">,</span> <span class="n">curvature</span><span class="o">=</span><span class="mf">0.1</span><span class="p">,</span>
+</span><span id="__span-5-6"><a id="__codelineno-5-6" name="__codelineno-5-6" href="#__codelineno-5-6"></a><span class="p">)</span>
 </span></code></pre></div>
 <p>The optimizer walks the model state, applies Riemannian updates wherever it
 finds a <code>ManifoldParam</code> tag, and falls back to standard Adam everywhere else.
@@ -1744,13 +1793,13 @@ cleaner and the optimizer setup is simpler.</p>
 <h2 id="learning-rate-schedules">Learning-Rate Schedules<a class="headerlink" href="#learning-rate-schedules" title="Permanent link">&para;</a></h2>
 <p>Both optimizers accept an <code>optax.Schedule</code> (any <code>count -&gt; lr</code> callable) in
 place of a float, and re-read it on every <code>update()</code>:</p>
-<div class="language-python highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="kn">import</span><span class="w"> </span><span class="nn">optax</span>
-</span><span id="__span-4-2"><a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a><span class="kn">from</span><span class="w"> </span><span class="nn">hyperbolix.optim</span><span class="w"> </span><span class="kn">import</span> <span class="n">riemannian_adam</span>
-</span><span id="__span-4-3"><a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a>
-</span><span id="__span-4-4"><a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a><span class="n">schedule</span> <span class="o">=</span> <span class="n">optax</span><span class="o">.</span><span class="n">warmup_cosine_decay_schedule</span><span class="p">(</span>
-</span><span id="__span-4-5"><a id="__codelineno-4-5" name="__codelineno-4-5" href="#__codelineno-4-5"></a>    <span class="n">init_value</span><span class="o">=</span><span class="mf">0.0</span><span class="p">,</span> <span class="n">peak_value</span><span class="o">=</span><span class="mf">1e-3</span><span class="p">,</span> <span class="n">warmup_steps</span><span class="o">=</span><span class="mi">100</span><span class="p">,</span> <span class="n">decay_steps</span><span class="o">=</span><span class="mi">10_000</span>
-</span><span id="__span-4-6"><a id="__codelineno-4-6" name="__codelineno-4-6" href="#__codelineno-4-6"></a><span class="p">)</span>
-</span><span id="__span-4-7"><a id="__codelineno-4-7" name="__codelineno-4-7" href="#__codelineno-4-7"></a><span class="n">optimizer</span> <span class="o">=</span> <span class="n">nnx</span><span class="o">.</span><span class="n">Optimizer</span><span class="p">(</span><span class="n">model</span><span class="p">,</span> <span class="n">riemannian_adam</span><span class="p">(</span><span class="n">schedule</span><span class="p">),</span> <span class="n">wrt</span><span class="o">=</span><span class="n">nnx</span><span class="o">.</span><span class="n">Param</span><span class="p">)</span>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="kn">import</span><span class="w"> </span><span class="nn">optax</span>
+</span><span id="__span-6-2"><a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a><span class="kn">from</span><span class="w"> </span><span class="nn">hyperbolix.optim</span><span class="w"> </span><span class="kn">import</span> <span class="n">riemannian_adam</span>
+</span><span id="__span-6-3"><a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a>
+</span><span id="__span-6-4"><a id="__codelineno-6-4" name="__codelineno-6-4" href="#__codelineno-6-4"></a><span class="n">schedule</span> <span class="o">=</span> <span class="n">optax</span><span class="o">.</span><span class="n">warmup_cosine_decay_schedule</span><span class="p">(</span>
+</span><span id="__span-6-5"><a id="__codelineno-6-5" name="__codelineno-6-5" href="#__codelineno-6-5"></a>    <span class="n">init_value</span><span class="o">=</span><span class="mf">0.0</span><span class="p">,</span> <span class="n">peak_value</span><span class="o">=</span><span class="mf">1e-3</span><span class="p">,</span> <span class="n">warmup_steps</span><span class="o">=</span><span class="mi">100</span><span class="p">,</span> <span class="n">decay_steps</span><span class="o">=</span><span class="mi">10_000</span>
+</span><span id="__span-6-6"><a id="__codelineno-6-6" name="__codelineno-6-6" href="#__codelineno-6-6"></a><span class="p">)</span>
+</span><span id="__span-6-7"><a id="__codelineno-6-7" name="__codelineno-6-7" href="#__codelineno-6-7"></a><span class="n">optimizer</span> <span class="o">=</span> <span class="n">nnx</span><span class="o">.</span><span class="n">Optimizer</span><span class="p">(</span><span class="n">model</span><span class="p">,</span> <span class="n">riemannian_adam</span><span class="p">(</span><span class="n">schedule</span><span class="p">),</span> <span class="n">wrt</span><span class="o">=</span><span class="n">nnx</span><span class="o">.</span><span class="n">Param</span><span class="p">)</span>
 </span></code></pre></div>
 <p>The schedule is resolved at the <strong>pre-increment</strong> step count, matching optax's
 <code>scale_by_schedule</code>: the k-th <code>update()</code> reads <code>schedule(k - 1)</code>, so the very

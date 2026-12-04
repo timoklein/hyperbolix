@@ -2073,18 +2073,14 @@ tables below collapse this into per-task decisions.</p>
 <td>Poincaré</td>
 <td>Standard for Poincaré CNNs (no faster variant exists)</td>
 </tr>
-<tr>
-<td><code>HypConv2DPV</code></td>
-<td>Proper Velocity</td>
-<td>PV CNNs — raw Euclidean patch concatenation, no β-scaling</td>
-</tr>
-<tr>
-<td><code>LorentzConv2D</code></td>
-<td>Hyperboloid</td>
-<td>Legacy / benchmarking only — HRC-based hack kept for comparing against older code. Not recommended for new work</td>
-</tr>
 </tbody>
 </table>
+<p>With <code>padding="SAME"</code>, <code>HypConv2DHyperboloid</code> and <code>HypConv2DHyperboloidFHNN</code> replicate the border
+pixels by default (<code>pad_mode="edge"</code>, the behaviour of earlier releases). <code>pad_mode="origin"</code> fills
+the border with the manifold origin instead, as <code>HypConv2DHyperboloidILNN</code> and <code>FGGConv2D</code> do.
+Version 2.0 makes <code>"origin"</code> the default; pass <code>pad_mode="edge"</code> to keep the current behaviour then.
+| <code>HypConv2DPV</code> | Proper Velocity | PV CNNs — raw Euclidean patch concatenation, no β-scaling |
+| <code>LorentzConv2D</code> | Hyperboloid | Legacy / benchmarking only — HRC-based hack kept for comparing against older code. Not recommended for new work |</p>
 <h3 id="regression-classification-head">Regression / Classification Head<a class="headerlink" href="#regression-classification-head" title="Permanent link">&para;</a></h3>
 <table>
 <thead>
@@ -2135,7 +2131,7 @@ tables below collapse this into per-task decisions.</p>
 </tr>
 <tr>
 <td><code>HypVQMLRPoincare</code></td>
-<td>Codebook-free — quantization as Poincaré-MLR classification with Gumbel-Softmax. Plain <code>optax.adam</code>, reconstruction-only loss, deterministic argmax at eval (<code>model.eval()</code>)</td>
+<td>Codebook-free — quantization as Poincaré-MLR classification with Gumbel-Softmax. Plain <code>optax.adam</code>, reconstruction-only loss, deterministic argmax at eval (<code>model.eval()</code>). Scores the tangent input in closed form, so it is not bound by the ball's float32 ceiling. The Gumbel noise comes from the <code>rngs</code> stream <code>default</code>, else <code>gumbel</code>, else the first other stream (<code>params</code> last)</td>
 </tr>
 </tbody>
 </table>

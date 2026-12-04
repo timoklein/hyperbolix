@@ -1626,9 +1626,9 @@ as <code>feat/&lt;short-name&gt;</code> (e.g. <code>feat/klein-manifold</code>) 
 <h2 id="checks-tests">Checks &amp; tests<a class="headerlink" href="#checks-tests" title="Permanent link">&para;</a></h2>
 <p>Pre-commit hooks (<code>.pre-commit-config.yaml</code>) run on staged files:</p>
 <ul>
-<li>isort, Ruff lint (<code>--fix</code>) and Ruff format</li>
+<li>Ruff lint (<code>--fix</code>, import sorting included: rule <code>I</code> in <code>pyproject.toml</code>) and Ruff format</li>
 <li>Pyright on <code>hyperbolix/</code></li>
-<li>trailing whitespace, end-of-file, YAML/TOML syntax, merge-conflict markers, large files (&gt;500 KB), debug statements</li>
+<li>trailing whitespace, end-of-file, YAML/TOML syntax, merge-conflict markers, large files (&gt;500 KB), file names that differ only in case, debug statements</li>
 </ul>
 <p>If a hook fixes files, re-stage and commit again. Don't use <code>--no-verify</code>; fix
 the underlying problem.</p>
@@ -1654,9 +1654,10 @@ the underlying problem.</p>
 Passes locally but fails in CI: check <code>uv lock --check</code> and <code>.python-version</code>
 (the Python version CI uses).</p>
 <h2 id="ci">CI<a class="headerlink" href="#ci" title="Permanent link">&para;</a></h2>
-<p>CI (<code>.github/workflows/ci.yaml</code>) runs on every push: Lint (Ruff lint and format
-check), Type Check (Pyright) and Test (pytest, parallelized across test suites).
-All must pass before merging. The docs build
+<p>CI (<code>.github/workflows/ci.yaml</code>) runs on pushes to <code>main</code> and on pull requests:
+Lint (Ruff lint and format check), Type Check (Pyright) and Test (pytest,
+parallelized across test suites). All must pass before merging. A branch without
+a pull request is not tested; open one (a draft is enough) to run CI on it. The docs build
 (<code>.github/workflows/docs.yml</code>) runs on pushes to <code>main</code> and on pull requests to
 <code>main</code>, and deploys the site from <code>main</code>.</p>
 <p>Caching is off: <code>uv sync --locked --dev</code> takes about 7 s with or without a cache
