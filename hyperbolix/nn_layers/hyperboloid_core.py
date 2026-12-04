@@ -55,7 +55,7 @@ from hyperbolix.utils.precision import MATMUL_PRECISION as MATMUL_PRECISION  # r
 
 # Largest (..., N, M, D) deviation intermediate lorentz_midpoint(form="variance") builds at once (elements, per call,
 # i.e. per vmapped example); larger inputs are reduced in blocks of rows. A block keeps every leading index, so it is
-# max(budget, prod(leading dims)*M*D) elements. The same pattern and value as
+# at most max(budget, prod(leading dims)*M*D) elements (the last block can be smaller). The same pattern and value as
 # poincare_batchnorm's _MIDPOINT_DEVIATION_BUDGET.
 _MIDPOINT_VARIANCE_BUDGET = 1 << 24
 
@@ -502,11 +502,11 @@ def lorentz_midpoint(
     (``lax.map`` over a checkpointed row function), which cuts the compiled memory: float32,
     attention at 8 x 8 heads of width 64 and S = 512, forward and backward 4.7 GiB dense, 0.56 GiB
     blocked (``logs/2026-12-04_v1.7/L-mid/a2_memory.out``). A block holds at least one row for every
-    leading index, so it is ``max(2**24, prod(leading dims) * M * D)`` elements: once batch x heads x
-    M x D alone passes ``2**24`` (batch 64, 16 heads, M = 512, D = 128, for example), each step holds
-    that many (as many as the points' spatial parts broadcast to the leading dims) and the ``N`` rows
-    take ``N`` sequential steps. Smaller inputs, and every ``N = 1``
-    call, keep the dense path bit for bit; blocked results equal it to rounding. All contractions
+    leading index, so it is at most ``max(2**24, prod(leading dims) * M * D)`` elements (the last
+    block can be smaller): once batch x heads x M x D alone passes ``2**24`` (batch 64, 16 heads,
+    M = 512, D = 128, for example), each step holds that many (as many as the points' spatial parts
+    broadcast to the leading dims) and the ``N`` rows take ``N`` sequential steps. Smaller inputs,
+    and every ``N = 1`` call, keep the dense path bit for bit; blocked results equal it to rounding. All contractions
     use HIGHEST precision. Output time is reconstructed from the normalized spatial part.
 
     ``form="gemm"`` instead evaluates ``-c<h,h>_L = c*(h_0² - ||h_s||²)`` on ``h`` itself,
