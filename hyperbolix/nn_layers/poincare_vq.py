@@ -104,7 +104,8 @@ def _codebook_perplexity(indices_N: Array, num_codes: int) -> Array:
     ``num_codes`` means uniform usage. ``+1e-10`` guards ``log(0)`` for unused
     codes (their ``p_k log p_k → 0`` in the limit).
     """
-    # Uses per code from a segment sum (no (N, K) one-hot): exact counts, then the batch frequency.
+    # Uses per code from a segment sum (no (N, K) one-hot): exact counts, then the batch frequency. The result
+    # equals 1.6's one-hot mean to float32 rounding (up to 4.9e-7 relative), not always bit for bit.
     counts_K = jax.ops.segment_sum(jnp.ones(indices_N.shape, dtype=jnp.float32), indices_N, num_codes)  # (K,)
     p_K = counts_K / indices_N.shape[0]  # (K,) batch usage frequency per code
     entropy = -jnp.sum(p_K * jnp.log(p_K + 1e-10))  # nats

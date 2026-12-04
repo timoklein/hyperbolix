@@ -995,17 +995,28 @@ def test_embedding_ema_empty_codes_unchanged(dtype, dim):
 
 @pytest.mark.parametrize("dtype", DTYPES, ids=["f32", "f64"])
 def test_embedding_counts_and_perplexity_match_the_one_hot(dtype):
-    """The code usage counts (EMA ``cluster_size``) and the perplexity come from segment sums; they equal the
-    one-hot sums of 1.6 bit for bit, unused codes and indices outside [0, K) (-1 and K, which count nowhere)
-    included."""
+    """The code usage counts (EMA ``cluster_size``) and the perplexity come from segment sums. The counts equal
+    the one-hot sums of 1.6 bit for bit, unused codes and indices outside [0, K) (-1 and K, which count nowhere)
+    included. The perplexity (a float32 logging metric) equals 1.6's to float32 rounding, not always bit for
+    bit: ``counts / N`` and 1.6's ``jnp.mean`` of the one-hot can round a usage frequency one ulp apart, and
+    the entropy sum can fuse differently under ``jit`` (measured over N = 50 to 32768, K = 16 to 512: 37 of 42
+    eager and jitted cases bit-identical, the rest at most 4.9e-7 relative)."""
     from hyperbolix.nn_layers.poincare_vq import _codebook_perplexity
+
+    def perplexity_1_6(indices_N, K):
+        p_K = jnp.mean(jax.nn.one_hot(indices_N, K, dtype=jnp.float32), axis=0)
+        return jnp.exp(-jnp.sum(p_K * jnp.log(p_K + 1e-10))).astype(jnp.float32)
 
     K = 16
     rng = np.random.default_rng(25)
     indices_N = jnp.asarray(rng.integers(0, K - 3, 50), jnp.int32)  # codes 13..15 unused
-    p_K = jnp.mean(jax.nn.one_hot(indices_N, K, dtype=jnp.float32), axis=0)
-    expected = jnp.exp(-jnp.sum(p_K * jnp.log(p_K + 1e-10))).astype(jnp.float32)
-    assert jnp.array_equal(_codebook_perplexity(indices_N, K), expected)
+    assert jnp.array_equal(_codebook_perplexity(indices_N, K), perplexity_1_6(indices_N, K))  # this case: bit for bit
+    for num_tokens, num_codes in ((50, 16), (5000, 128), (12345, 128)):
+        many_N = indices_N if num_tokens == 50 else jnp.asarray(rng.integers(0, num_codes - 3, num_tokens), jnp.int32)
+        for wrap in (lambda f: f, lambda f: jax.jit(f, static_argnums=1)):
+            got, ref = wrap(_codebook_perplexity)(many_N, num_codes), wrap(perplexity_1_6)(many_N, num_codes)
+            assert got.dtype == jnp.float32
+            assert jnp.allclose(got, ref, rtol=1e-6, atol=0.0), (num_tokens, got, ref)
 
     _manifold, layer = _embedding(dtype, 4, num_codes=K)
     z_NC = jax.vmap(Poincare(dtype=dtype).expmap_0, in_axes=(0, None))(_inputs(26, 52, 4, dtype), 1.0)
