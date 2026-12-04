@@ -43,7 +43,10 @@ first other stream, with `params` used only when it is the only stream.
 
 The GGBall weighted gyromidpoint behind the EMA centroid is a reusable helper —
 see `poincare_weighted_midpoint` under [Primitives](primitives.md). `ema_update` computes the
-one-hot case with segment sums instead, which needs no `(codes, points, dim)` intermediate.
+one-hot case with segment sums instead, which needs no `(codes, points, dim)` intermediate, and blends
+every code with its batch midpoint in one row-wise two-point midpoint. The forward pass searches the
+nearest code in row blocks of tokens (the exact geodesic argmin; under `vmap` its memory grows with the
+mapped size).
 
 ## Example
 

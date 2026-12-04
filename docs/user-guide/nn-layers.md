@@ -40,7 +40,7 @@ tables below collapse this into per-task decisions.
 
 | Layer | Manifold | When to pick |
 |---|---|---|
-| `HTCLinear` | Hyperboloid | **Default** for hyperboloid FC — simple, robust, just works. Also supports cross-curvature (`c_in != c_out`) for Hypformer blocks; `c_out` defaults to `c_in` |
+| `HTCLinear` | Hyperboloid | **Default** for hyperboloid FC — simple, robust, just works. Also supports cross-curvature (`c_in != c_out`) for Hypformer blocks; `c_out` defaults to `c_in`. `return_space=True` returns the spatial part only, without computing the time coordinate |
 | `FGGLinear` | Hyperboloid | Advanced — ~3× faster than the FHNN layer in Klis et al., but init-sensitive. Defaults to the norm-preserving `fan_out` init (`init_bias=0.0`), which suits unnormalized stacks feeding a bounded projection; pass `reset_params="eye", init_bias=0.5` for the reference (BatchNorm-regime) init. Use once you have a working HTC baseline |
 | `HypLinearHyperboloidPLFC` | Hyperboloid | Deep hyperboloid networks — point-to-hyperplane Lorentz FC (PLFC, Shi et al. 2026), the Lorentz analog of the HNN++ formulation. Optional intrinsic gyro-bias via `use_gyro_bias=True` |
 | `HypLinearPoincarePP` | Poincaré | **Default** for Poincaré FC — Euclidean-parameterized weights, works with `optax.adam` |
@@ -58,13 +58,20 @@ tables below collapse this into per-task decisions.
 | `HypConv2DHyperboloidFHNN` | Hyperboloid | HCat conv following the FHNN paper formulation; reach for it when reproducing that paper |
 | `FGGConv2D` | Hyperboloid | Advanced — HCat expressiveness with FGG's speed, but inherits FGG's init sensitivity |
 | `HypConv2DPoincare` | Poincaré | Standard for Poincaré CNNs (no faster variant exists) |
+| `HypConv2DPV` | Proper Velocity | PV CNNs — raw Euclidean patch concatenation, no β-scaling |
+| `LorentzConv2D` | Hyperboloid | Legacy / benchmarking only — HRC-based hack kept for comparing against older code. Not recommended for new work |
 
 With `padding="SAME"`, `HypConv2DHyperboloid` and `HypConv2DHyperboloidFHNN` replicate the border
 pixels by default (`pad_mode="edge"`, the behaviour of earlier releases). `pad_mode="origin"` fills
 the border with the manifold origin instead, as `HypConv2DHyperboloidILNN` and `FGGConv2D` do.
 Version 2.0 makes `"origin"` the default; pass `pad_mode="edge"` to keep the current behaviour then.
-| `HypConv2DPV` | Proper Velocity | PV CNNs — raw Euclidean patch concatenation, no β-scaling |
-| `LorentzConv2D` | Hyperboloid | Legacy / benchmarking only — HRC-based hack kept for comparing against older code. Not recommended for new work |
+
+Since 1.7.0 the four hyperboloid HCat/LogCat convolutions (`HypConv2DHyperboloid`,
+`HypConv2DHyperboloidFHNN`, `HypConv2DHyperboloidILNN`, `FGGConv2D`) run as a convolution of the
+spatial coordinates plus a window-summed time coordinate and no longer build the patch tensor, with
+values equal to the patch computation's to rounding. `HypConv2DHyperboloidFHNN` with an `activation`
+or active dropout keeps the patches. See the
+[convolutional API page](../api-reference/nn-layers/convolutional.md#hyperboloid).
 
 ### Regression / Classification Head
 

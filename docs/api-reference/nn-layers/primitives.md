@@ -12,6 +12,9 @@ The Hyperbolic Transformation Component (HTC) applies a Euclidean function to th
 **full** point; the Hyperbolic Regularization Component (HRC) applies it to the
 **space** components only, then reconstructs time. Both support curvature changes
 (`c_in → c_out`) and underpin `HTCLinear`, the `HRC*` norms, and `LorentzConv2D`.
+`htc(..., return_space=True)` (since 1.7.0) returns only the spatial part, bit for bit
+`htc(...)[..., 1:]`, without computing the time coordinate; `HTCLinear(return_space=True)` uses it,
+which saves the backward pass the time coordinate's zero cotangent.
 
 ::: hyperbolix.nn_layers.htc
     options:
@@ -78,7 +81,11 @@ consumes a concatenating conv.
 
 Reductions used by `PoincareBatchNorm2D` and the Poincaré VQ codebook. `frechet_variance`
 is manifold-agnostic (mean squared geodesic distance); `poincare_weighted_midpoint`
-is the GGBall weighted gyromidpoint (the Poincaré analog of `lorentz_midpoint`).
+is the GGBall weighted gyromidpoint (the Poincaré analog of `lorentz_midpoint`). Its default
+`form="variance"` is accurate far out and builds an `(N, M, C)` deviation tensor; the opt-in
+`form="gemm"` (since 1.7.0) needs only matrix products and is meant for clouds at moderate radius: past
+scaled radius about 8 its float32 tail error and its second derivatives in the points are worse
+(see [the batch mean](../../user-guide/numerical-stability.md#poincare-batchnorm-mean)).
 
 ::: hyperbolix.nn_layers.poincare_midpoint
     options:
