@@ -29,13 +29,14 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from hyperbolix.manifolds import Poincare
+from hyperbolix.manifolds import Poincare, Stereographic
 from hyperbolix.manifolds import poincare as poincare_module
+from hyperbolix.manifolds import stereographic as stereographic_module
 
 _DTYPES = [jnp.float32, jnp.float64]
 _DTYPE_IDS = ["f32", "f64"]
 _EPS_MN = {jnp.float32: float(np.finfo(np.float32).eps) ** 0.75, jnp.float64: float(np.finfo(np.float64).eps) ** 0.75}
-_MANIFOLDS = {"poincare": Poincare}
+_MANIFOLDS = {"poincare": Poincare, "stereographic": Stereographic}
 
 
 # --------------------------------------------------------------------------------------------------
@@ -233,9 +234,12 @@ def _bisect(f: Callable[[float], float], lo: float, hi: float) -> float | None:
 
 def _expmap_cases(c: float) -> list[tuple[str, np.ndarray]]:
     """``(label, p)`` with ``p = (v, x, c)``: base points at scaled radius 0, 1, 6 (0, 1, 2.5 on the sphere)."""
-    if c != 0 and abs(c) < 1e-2:  # the curvature crossing 0: base point 0.5, steps of norm 1, 30 and 1000
+    if c != 0 and abs(c) < 1e-2:
+        # the curvature crossing 0: base point 0.5, steps of norm 1 and 30 (near region), and 1000 at |c| = 1e-6 (θ ≈ 2,
+        # far region; at |c| = 1e-3 that step leaves the float64 chart)
         x_D = 0.5 * _unit2(0.7)
-        return [(f"|v|={n:g}", np.concatenate([n * _unit2(2.3), x_D, [c]])) for n in (1.0, 30.0, 1000.0)]
+        norms = (1.0, 30.0, 1000.0) if abs(c) < 1e-5 else (1.0, 30.0)
+        return [(f"|v|={n:g}", np.concatenate([n * _unit2(2.3), x_D, [c]])) for n in norms]
     k = abs(c) if c != 0 else 1.0
     cases = []
     for a in (0.0, 1.0, 6.0) if c > 0 else (0.0, 1.0, 2.5):
@@ -282,7 +286,10 @@ def _check_derivative_cases(manifold: str, op: str, cases: list[tuple[str, np.nd
     assert not failures, f"{manifold}.{op} c={c} ({len(failures)} of {len(cases)} cases, tol {tol}):\n" + "\n".join(failures)
 
 
-_EXPMAP_DERIV_CASES = [("poincare", 1.0), ("poincare", 0.1)]
+# Stereographic at c > 0 runs the same hyperbolic regions as Poincaré, without `positive_c`: c = 0.1 only
+_EXPMAP_DERIV_CASES = [("poincare", 1.0), ("poincare", 0.1)] + [
+    ("stereographic", c) for c in (0.1, -0.1, -1.0, 0.0, 1e-6, -1e-6, 1e-3, -1e-3)
+]
 
 
 @pytest.mark.parametrize("dtype", _DTYPES, ids=_DTYPE_IDS)
@@ -477,18 +484,114 @@ def test_expmap_matches_textbook_float64_on_moderate_inputs(c, dim):
         assert _np_scaled_dist(y_D, _np_expmap(v_D, x_D, c), c) < 1e-9
 
 
-_PRIVATE_MAPS = {"poincare._expmap": (poincare_module._expmap, 1.0)}
+# name -> (private body, manifold class, class method, c)
+_PRIVATE_MAPS = {
+    "poincare._expmap": (poincare_module._expmap, Poincare, "expmap", 1.0),
+    "stereographic._expmap c=1": (stereographic_module._expmap, Stereographic, "expmap", 1.0),
+    "stereographic._expmap c=-1": (stereographic_module._expmap, Stereographic, "expmap", -1.0),
+}
 
 
 @pytest.mark.parametrize("c_spelling", ["python", "float64", "float32"])
 @pytest.mark.parametrize("name", sorted(_PRIVATE_MAPS))
 def test_float32_points_keep_float32_whatever_the_curvature_dtype(name, c_spelling):
-    """With x64 on, float32 points and a Python-float or float64 ``c`` give float32, from the body and the class."""
-    fn, c = _PRIVATE_MAPS[name]
+    """With x64 on, float32 points and a Python-float or float64 ``c`` give float32, from the body and the class.
+
+    The steps are long enough for the far regions (θ ≈ 3); the near region is covered by the derivative tests.
+    """
+    fn, manifold_cls, method, c = _PRIVATE_MAPS[name]
     c_arg = {"python": c, "float64": jnp.asarray(c, jnp.float64), "float32": jnp.asarray(c, jnp.float32)}[c_spelling]
-    a_D = jnp.asarray([0.2, -0.4, 0.1], jnp.float32)
     x_D = jnp.asarray([0.3, 0.2, -0.1], jnp.float32)
-    assert fn(a_D, x_D, c_arg).dtype == jnp.float32
-    module, method = name.split(".")
-    manifold = {"poincare": Poincare}[module](dtype=jnp.float32)
-    assert getattr(manifold, method.lstrip("_"))(a_D, x_D, c_arg).dtype == jnp.float32
+    for scale in (0.1, 1.0):
+        a_D = scale * jnp.asarray([0.6, -1.2, 0.3], jnp.float32)
+        if method == "logmap":
+            a_D = x_D + 0.3 * a_D
+        assert fn(a_D, x_D, c_arg).dtype == jnp.float32
+        assert getattr(manifold_cls(dtype=jnp.float32), method)(a_D, x_D, c_arg).dtype == jnp.float32
+
+
+# --------------------------------------------------------------------------------------------------
+# Stereographic: no pole on the sphere, the geodesic length
+# --------------------------------------------------------------------------------------------------
+
+
+def _sphere_case(c: float, radius: float, theta: float, direction: str, dim: int) -> tuple[np.ndarray, np.ndarray]:
+    """``x`` at spherical scaled radius ``radius`` along a seeded direction, ``v`` of step angle ``theta`` (float64)."""
+    k = -c
+    rng = np.random.default_rng(dim)
+    g_D = rng.standard_normal(dim)
+    x_D = np.tan(radius / 2) / np.sqrt(k) * g_D / np.linalg.norm(g_D)
+    d_D = rng.standard_normal(dim)
+    if direction == "tangential":
+        d_D -= (d_D @ g_D) / (g_D @ g_D) * g_D
+    elif direction != "random":
+        d_D = -g_D if direction == "inward" else g_D
+    gap = 1 + k * x_D @ x_D
+    return theta * gap / (2 * np.sqrt(k)) * d_D / np.linalg.norm(d_D), x_D
+
+
+@pytest.mark.parametrize("dim", [2, 16, 512])
+@pytest.mark.parametrize("c", [-1.0, -0.1])
+def test_stereographic_expmap_has_no_pole_on_the_sphere(c, dim):
+    """Base points at spherical radius 0 to 3.1, step angles 1 to 2π - 0.1 through π: finite, float32 = float64.
+
+    The error is the scaled spherical distance between the float32 result and the float64 result on the same
+    float32-valued inputs: at most 6e-6 over these cases, 1e-4 before 1.7.0 (which formed ``tan(θ/2)``, infinite
+    at θ = π). The tolerance 2e-5 is 3x the measured maximum.
+    """
+    s32 = jax.jit(jax.vmap(Stereographic(dtype=jnp.float32).expmap, in_axes=(0, 0, None)))
+    s64 = jax.jit(jax.vmap(Stereographic(dtype=jnp.float64).expmap, in_axes=(0, 0, None)))
+    cases = [
+        _sphere_case(c, radius, theta, direction, dim)
+        for radius in (0.0, 1.0, 2.0, 3.0, 3.1)
+        for theta in (1.0, 3.0, np.pi, 3.3, 6.0, 2 * np.pi - 0.1)
+        for direction in ("random", "inward", "outward", "tangential")
+    ]
+    v_BD = np.stack([v for v, _ in cases]).astype(np.float32)
+    x_BD = np.stack([x for _, x in cases]).astype(np.float32)
+    y32_BD = np.asarray(s32(jnp.asarray(v_BD), jnp.asarray(x_BD), c), dtype=np.float64)
+    y64_BD = np.asarray(s64(jnp.asarray(v_BD, jnp.float64), jnp.asarray(x_BD, jnp.float64), c))
+    assert np.all(np.isfinite(y32_BD)) and np.all(np.isfinite(y64_BD))
+    errors = [_np_scaled_dist(a_D, b_D, c) for a_D, b_D in zip(y32_BD, y64_BD, strict=True)]
+    assert max(errors) < 2e-5, f"largest scaled spherical distance {max(errors):.1e}"
+
+
+@pytest.mark.parametrize("c", [-1.0, -0.1])
+def test_stereographic_expmap_at_the_antipode_float64(c):
+    """``x = 0``, step angle exactly π (float64): the closed form ``tan(θ/2)·v̂/√k``, a point near the chart's infinity.
+
+    The denominator ``cos²(θ/2)`` is about 4e-33 there; a floor on it at ``MIN_NORM`` put the result 3.0 away.
+    """
+    k = -c
+    v_D = np.array([np.pi / (2 * np.sqrt(k)), 0.0, 0.0])
+    y_D = np.asarray(Stereographic(dtype=jnp.float64).expmap(jnp.asarray(v_D), jnp.zeros(3, jnp.float64), c))
+    want_D = np.tan(np.sqrt(k) * v_D[0]) / np.sqrt(k) * np.array([1.0, 0.0, 0.0])
+    assert np.all(np.isfinite(y_D))
+    assert _np_scaled_dist(y_D, want_D, c) < 1e-12
+
+
+@pytest.mark.parametrize("dtype", _DTYPES, ids=_DTYPE_IDS)
+@pytest.mark.parametrize("dim", [2, 16, 512])
+@pytest.mark.parametrize("c", [1.0, 0.1, -0.1, -1.0])
+def test_stereographic_expmap_geodesic_length(c, dim, dtype):
+    """``Stereographic.dist(x, exp_x(v)) = θ/√|c|`` for step angles θ below π (any θ in the chart for c > 0)."""
+    tol = 4e-3 if dtype == jnp.float32 else 1e-7
+    k = abs(c)
+    rng = np.random.default_rng(dim)
+    rows = 64
+    g_BD = rng.standard_normal((rows, dim))
+    radius_B1 = rng.uniform(0, 3, (rows, 1))
+    r_B1 = (np.tanh(radius_B1 / 2) if c > 0 else np.tan(radius_B1 / 2)) / np.sqrt(k)
+    x_BD = r_B1 * g_BD / np.linalg.norm(g_BD, axis=1, keepdims=True)
+    gap_B1 = 1 - c * np.sum(x_BD**2, axis=1, keepdims=True)
+    theta_B1 = rng.uniform(0, 3.0, (rows, 1))
+    d_BD = rng.standard_normal((rows, dim))
+    v_BD = theta_B1 * gap_B1 / (2 * np.sqrt(k)) * d_BD / np.linalg.norm(d_BD, axis=1, keepdims=True)
+    manifold = Stereographic(dtype=dtype)
+    v_BD, x_BD = jnp.asarray(v_BD, dtype), jnp.asarray(x_BD, dtype)
+    y_BD = jax.vmap(manifold.expmap, in_axes=(0, 0, None))(v_BD, x_BD, c)
+    dist_B = jax.vmap(manifold.dist, in_axes=(0, 0, None))(x_BD, y_BD, c)
+    # θ from the stored inputs, in float64
+    x64_BD, v64_BD = np.asarray(x_BD, np.float64), np.asarray(v_BD, np.float64)
+    theta_B = 2 * np.sqrt(k) * np.linalg.norm(v64_BD, axis=1) / (1 - c * np.sum(x64_BD**2, axis=1))
+    np.testing.assert_allclose(np.asarray(dist_B), theta_B / np.sqrt(k), rtol=tol, atol=tol)

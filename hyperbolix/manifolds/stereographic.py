@@ -96,6 +96,7 @@ from ._gyrovector_core import (
     _boundary_divisor_floor,
     _conformal_factor,
     _conformal_factor_batch,
+    _expmap_polar,
     _gyration,
     _mobius_denominator,
     _proj,
@@ -403,13 +404,17 @@ def _dist_0(x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
 
 
 def _expmap(v: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
-    """Exponential map ``exp^κ_x(v) = x ⊕_κ (tan_κ(λ^κ_x‖v‖/2)·v/‖v‖)`` (paper Eq. 6, ``κ = -c``)."""
-    k = -c
-    # `safe_norm` + `floor_at`: `v_norm` divides below, so the floor stays; see _scalar_mul.
-    v_norm = floor_at(safe_norm(v)[..., None], MIN_NORM)
-    lam = _conformal_factor(x, c)
-    second_term = _tan_k(lam * v_norm / 2.0, k) * (v / v_norm)
-    return _addition(x, second_term, c)
+    """Exponential map ``exp^κ_x(v) = x ⊕_κ (tan_κ(λ^κ_x‖v‖/2)·v/‖v‖)`` (paper Eq. 6, ``κ = -c``).
+
+    Evaluated by the shared body :func:`~hyperbolix.manifolds._gyrovector_core._expmap_polar`, the same one
+    as ``Poincare.expmap``: a series in the signed ``c‖v‖²/B_x²`` for short steps (smooth at ``v = 0`` and
+    across ``c = 0``, no κ→0 Taylor band needed), the orthogonal-frame form for long steps at ``c > 0`` (no
+    saturation) and a half-angle form at ``c < 0`` that has no ``tan`` pole at step angle π.
+    """
+    # Before 1.7.0: `x ⊕ tan_κ(λ_x‖v‖/2)·v̂` with `_tan_k` and `_addition`. It saturated like Poincaré's for
+    # long steps at c > 0, had the `tan` pole at step angle π at c < 0, and NaN or wrong second derivatives
+    # at small v (the floored norm and the normalised direction).
+    return _expmap_polar(v, x, c)
 
 
 def _expmap_0(v: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
