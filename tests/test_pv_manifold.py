@@ -18,7 +18,8 @@ import numpy as np
 import pytest
 
 import hyperbolix.manifolds.proper_velocity as pv_impl
-from hyperbolix.manifolds import ProperVelocity
+from hyperbolix.manifolds import Hyperboloid, ProperVelocity
+from hyperbolix.manifolds.isometry_mappings import pv_to_hyperboloid
 
 # ---------------------------------------------------------------------------
 # Fixtures (local to PV tests)
@@ -1098,3 +1099,24 @@ def test_pv_ptransp_to_the_origin_is_an_isometry_in_float32(a: float) -> None:
         defects.append(abs(norm64(w_D, y_D.astype(np.float64)) / norm64(v64, x64) - 1.0))
     bound = 2e-6 if a == 10.0 else 4e-5
     assert max(defects) <= bound, f"a={a}: isometry defect {max(defects):.2e}"
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_pv_gyro_difference_is_the_spatial_part_of_the_hyperboloid_one(dtype) -> None:
+    """PV ``gyro_difference`` calls the hyperboloid's spatial helper on the lifted points (1.7.0); without jit it is
+    bit-identical to the spatial part of the hyperboloid ``gyro_difference``, the 1.6 spelling, in both charts
+    (scaled radii on both sides of the 1e-1 Cartesian threshold, far pairs, coincident points)."""
+    c, dim = 0.7, 6
+    pv, hyp = ProperVelocity(dtype=dtype), Hyperboloid(dtype=dtype)
+    gen = np.random.default_rng(11)
+    radii = [0.0, 1e-3, 0.0999, 0.1001, 1.0, 6.0]
+    with jax.disable_jit():
+        for r1 in radii:
+            for r2 in [*radii, None]:
+                d1, d2 = gen.normal(size=dim), gen.normal(size=dim)
+                x_D = jnp.asarray(np.sinh(r1) / np.sqrt(c) * d1 / np.linalg.norm(d1), dtype)
+                y_D = x_D if r2 is None else jnp.asarray(np.sinh(r2) / np.sqrt(c) * d2 / np.linalg.norm(d2), dtype)
+                got_D = pv.gyro_difference(x_D, y_D, c)
+                want_D = hyp.gyro_difference(pv_to_hyperboloid(x_D, c), pv_to_hyperboloid(y_D, c), c)[1:]
+                assert got_D.dtype == want_D.dtype
+                assert np.asarray(got_D).tobytes() == np.asarray(want_D).tobytes(), (r1, r2)

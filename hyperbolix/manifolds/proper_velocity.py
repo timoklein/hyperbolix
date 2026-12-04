@@ -69,7 +69,7 @@ from ._base import ManifoldBase
 from .hyperboloid import _addition as _hyperboloid_addition
 from .hyperboloid import _dist_stable as _hyperboloid_dist
 from .hyperboloid import _expmap_spatial as _hyperboloid_expmap_spatial
-from .hyperboloid import _gyro_difference as _hyperboloid_gyro_difference
+from .hyperboloid import _gyro_difference_spatial as _hyperboloid_gyro_difference_spatial
 from .hyperboloid import _logmap as _hyperboloid_logmap
 from .hyperboloid import _ptransp_spatial as _hyperboloid_ptransp_spatial
 from .isometry_mappings import pv_to_hyperboloid
@@ -201,7 +201,9 @@ def _gyro_difference(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCu
     when either endpoint's scaled spatial radius is at most 1e-1 and the stable
     polar frame otherwise. The Cartesian branch preserves the base-point derivative
     at the origin; the earlier value-only origin fallback erased it. PV inherits both
-    branches and their derivatives through the lift.
+    branches and their derivatives through the lift. Since 1.7 this calls the hyperboloid's spatial
+    helper :func:`~hyperbolix.manifolds.hyperboloid._gyro_difference_spatial`, so the result's time
+    slot (one reduction and one square root) is no longer formed and dropped.
 
     Args:
         x: PV point, shape (dim,) — the point subtracted
@@ -211,7 +213,7 @@ def _gyro_difference(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCu
     Returns:
         Gyrovector difference ``(⊖x) ⊕ y``, shape (dim,)
     """
-    return _hyperboloid_gyro_difference(pv_to_hyperboloid(x, c), pv_to_hyperboloid(y, c), c)[1:]
+    return _hyperboloid_gyro_difference_spatial(pv_to_hyperboloid(x, c), pv_to_hyperboloid(y, c), c)
 
 
 def _scalar_mul(t: Float[Array, ""] | float, x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:

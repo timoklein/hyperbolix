@@ -370,13 +370,7 @@ def _addition(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c: S
         Chen et al. "Hyperbolic neural networks: gyrovector operations on the Lorentz model." 2025b.
         Shi et al. "Intrinsic Lorentz Neural Network." ICLR 2026, Eq. (1).
     """
-    sqrt_c = jnp.sqrt(c)
-    x_s_D, y_s_D = x[1:], y[1:]
-    gamma = sqrt_c * x[0]  # Lorentz factor cosh(√c·d₀(x)) ≥ 1
-
-    xy = jnp.dot(x_s_D, y_s_D, precision=MATMUL_PRECISION)
-    # 1 + gamma ≥ 2 on the upper sheet — a sum of positives, so no floor.
-    res_s_D = sqrt_c * y[0] * x_s_D + y_s_D + (c * xy / (1.0 + gamma)) * x_s_D
+    res_s_D = _addition_spatial(x, y, c)
     # Time slot from the spatial part: `_time_slot` is exactly the reduction `_proj` performs,
     # called on `res_s_D` directly instead of through `_proj(concatenate([0, res_s_D]))`. Same two
     # ops, bit-identical value and gradient — `_proj` slices the dummy slot-0 zero straight back
@@ -384,6 +378,22 @@ def _addition(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c: S
     # round trip was not free.
     inv_c = jnp.asarray(1.0, dtype=x.dtype) / jnp.asarray(c, dtype=x.dtype)
     return jnp.concatenate([_time_slot(res_s_D, inv_c)[None], res_s_D])
+
+
+def _addition_spatial(
+    x_A: Float[Array, "dim_plus_1"], y_A: Float[Array, "dim_plus_1"], c: ScalarCurvature
+) -> Float[Array, "dim"]:
+    """Spatial part of the boost ``x ⊕ y`` (see :func:`_addition`), without the time slot.
+
+    Proper velocity calls this on lifted points, because its coordinates are the spatial part.
+    """
+    sqrt_c = jnp.sqrt(c)
+    x_s_D, y_s_D = x_A[1:], y_A[1:]
+    gamma = sqrt_c * x_A[0]  # Lorentz factor cosh(√c·d₀(x)) ≥ 1
+
+    xy = jnp.dot(x_s_D, y_s_D, precision=MATMUL_PRECISION)
+    # 1 + gamma ≥ 2 on the upper sheet — a sum of positives, so no floor.
+    return sqrt_c * y_A[0] * x_s_D + y_s_D + (c * xy / (1.0 + gamma)) * x_s_D
 
 
 def _pair_has_origin(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"]) -> Array:
@@ -402,51 +412,54 @@ def _pair_near_origin(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1
     return sqrt_c * jnp.minimum(safe_norm(x[1:]), safe_norm(y[1:])) <= 1e-1
 
 
-def _gyro_difference_cartesian(
-    x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c: ScalarCurvature
-) -> Float[Array, "dim_plus_1"]:
-    """Inverse Lorentz boost for ``(ominus x) oplus y`` in the regular Cartesian chart."""
-    return _addition(x.at[1:].multiply(-1), y, c)
+def _gyro_difference_spatial(
+    x_A: Float[Array, "dim_plus_1"], y_A: Float[Array, "dim_plus_1"], c: ScalarCurvature, close_pairs: bool = False
+) -> Float[Array, "dim"]:
+    """Spatial part of ``(⊖x) ⊕ y`` (see :func:`_gyro_difference`), without the time slot.
 
-
-def _gyro_difference_frame(
-    x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c: ScalarCurvature, close_pairs: bool = False
-) -> Float[Array, "dim_plus_1"]:
-    """Cancellation-free polar-frame evaluation used away from both endpoints' origins.
+    Near the origin (either scaled spatial radius at most 1e-1) the inverse boost in the Cartesian chart;
+    elsewhere the polar frame. Proper velocity calls this on lifted points. The time slot of a ``where``
+    over two on-sheet results is the time slot of the selected spatial part, so the hyperboloid wrapper
+    computes the same operations in the same order as before the split.
 
     ``close_pairs`` (static) adds the coordinate-difference branch described in :func:`_gyro_difference`.
     """
-    frame = _polar_frame(x, y, c)
+    use_cartesian = _pair_near_origin(x_A, y_A, c)
+    origin_A = _create_origin(c, x_A.shape[0] - 1, dtype=x_A.dtype)
+    # Keep the unused ambient calculation finite for reverse mode at large radii.
+    cart_x_A = jnp.where(use_cartesian, x_A, origin_A)
+    cart_y_A = jnp.where(use_cartesian, y_A, origin_A)
+    cartesian_s_D = _addition_spatial(cart_x_A.at[1:].multiply(-1), cart_y_A, c)
+
+    frame = _polar_frame(x_A, y_A, c)
     s_cos_phi, perp_y_D = _logmap_direction(frame)
     radial_far = (-2.0 / frame.sqrt_c) * frame.cosh_half * s_cos_phi
-    inv_c = jnp.asarray(1.0, dtype=x.dtype) / jnp.asarray(c, dtype=x.dtype)
     if not close_pairs:
-        res_s_D = radial_far * frame.x_hat_D + perp_y_D
-        return jnp.concatenate([_time_slot(res_s_D, inv_c)[None], res_s_D])
+        frame_s_D = radial_far * frame.x_hat_D + perp_y_D
+    else:
+        # Close pairs (S <= 0.5, the seam of `_logmap_frame`'s displacement spelling) keep the coordinate
+        # difference d = y_s - x_s explicit. The boost along x̂ leaves the part of y_s across x̂ unchanged,
+        # so perp_y = d - <d, x̂>·x̂, and the component along x̂ is (<d, x̂> - 2·S²·r_x)/(√c·x₀): the transport
+        # of `_logmap_frame`'s close-pair tangent d - 2·S²·x_s to the origin. Both round at eps·|d|, where
+        # `perp_y_D` and the radial gap behind `s_cos_phi` round at eps·r_y. S is sanitized before it is
+        # squared, as in `_logmap_frame`; √c·x₀ = cosh a >= 1 on the sheet, so its floor only guards a
+        # degenerate all-zero "point".
+        close_pair = frame.sinh_half <= 0.5
+        small_s = jnp.where(close_pair, frame.sinh_half, 0.0)
+        diff_D = y_A[1:] - x_A[1:]
+        diff_radial = jnp.dot(diff_D, frame.x_hat_D, precision=MATMUL_PRECISION)
+        perp_close_D = diff_D - diff_radial * frame.x_hat_D
+        radial_close = (diff_radial - (2.0 * small_s**2) * frame.r_x) / floor_at(frame.sqrt_c * frame.x_time, MIN_NORM)
 
-    # Close pairs (S <= 0.5, the seam of `_logmap_frame`'s displacement spelling) keep the coordinate
-    # difference d = y_s - x_s explicit. The boost along x̂ leaves the part of y_s across x̂ unchanged,
-    # so perp_y = d - <d, x̂>·x̂, and the component along x̂ is (<d, x̂> - 2·S²·r_x)/(√c·x₀): the transport
-    # of `_logmap_frame`'s close-pair tangent d - 2·S²·x_s to the origin. Both round at eps·|d|, where
-    # `perp_y_D` and the radial gap behind `s_cos_phi` round at eps·r_y. S is sanitized before it is
-    # squared, as in `_logmap_frame`; √c·x₀ = cosh a >= 1 on the sheet, so its floor only guards a
-    # degenerate all-zero "point".
-    close_pair = frame.sinh_half <= 0.5
-    small_s = jnp.where(close_pair, frame.sinh_half, 0.0)
-    diff_D = y[1:] - x[1:]
-    diff_radial = jnp.dot(diff_D, frame.x_hat_D, precision=MATMUL_PRECISION)
-    perp_close_D = diff_D - diff_radial * frame.x_hat_D
-    radial_close = (diff_radial - (2.0 * small_s**2) * frame.r_x) / floor_at(frame.sqrt_c * frame.x_time, MIN_NORM)
-
-    # A pair whose two unit directions are bitwise equal (chord == 0) keeps `perp_y_D`, which is exactly
-    # zero there; d - <d, x̂>·x̂ would leave eps·|d| of the cancelled radial part across x̂.
-    perp_D = jnp.where(close_pair & (frame.chord > 0), perp_close_D, perp_y_D)
-    radial = jnp.where(close_pair, radial_close, radial_far)
-    # Whatever of `perp_D` lies along x̂ is rounding, not signal (~eps·r_y in the unit-vector form):
-    # measure it and take it out of the radial coefficient.
-    residue = jnp.dot(perp_D, frame.x_hat_D, precision=MATMUL_PRECISION)
-    res_s_D = perp_D + (radial - residue) * frame.x_hat_D
-    return jnp.concatenate([_time_slot(res_s_D, inv_c)[None], res_s_D])
+        # A pair whose two unit directions are bitwise equal (chord == 0) keeps `perp_y_D`, which is exactly
+        # zero there; d - <d, x̂>·x̂ would leave eps·|d| of the cancelled radial part across x̂.
+        perp_D = jnp.where(close_pair & (frame.chord > 0), perp_close_D, perp_y_D)
+        radial = jnp.where(close_pair, radial_close, radial_far)
+        # Whatever of `perp_D` lies along x̂ is rounding, not signal (~eps·r_y in the unit-vector form):
+        # measure it and take it out of the radial coefficient.
+        residue = jnp.dot(perp_D, frame.x_hat_D, precision=MATMUL_PRECISION)
+        frame_s_D = perp_D + (radial - residue) * frame.x_hat_D
+    return jnp.where(use_cartesian, cartesian_s_D, frame_s_D)
 
 
 def _gyro_difference(
@@ -552,13 +565,9 @@ def _gyro_difference(
         Chen et al. "Hyperbolic neural networks: gyrovector operations on the Lorentz model." 2025b.
         Shi et al. "Intrinsic Lorentz Neural Network." ICLR 2026, Eq. (1).
     """
-    use_cartesian = _pair_near_origin(x, y, c)
-    origin = _create_origin(c, x.shape[0] - 1, dtype=x.dtype)
-    # Keep the unused ambient calculation finite for reverse mode at large radii.
-    cartesian_x = jnp.where(use_cartesian, x, origin)
-    cartesian_y = jnp.where(use_cartesian, y, origin)
-    cartesian = _gyro_difference_cartesian(cartesian_x, cartesian_y, c)
-    return jnp.where(use_cartesian, cartesian, _gyro_difference_frame(x, y, c, close_pairs))
+    res_s_D = _gyro_difference_spatial(x, y, c, close_pairs)
+    inv_c = jnp.asarray(1.0, dtype=x.dtype) / jnp.asarray(c, dtype=x.dtype)
+    return jnp.concatenate([_time_slot(res_s_D, inv_c)[None], res_s_D])
 
 
 def _scalar_mul(r: float | Float[Array, ""], x: Float[Array, "dim_plus_1"], c: ScalarCurvature) -> Float[Array, "dim_plus_1"]:
