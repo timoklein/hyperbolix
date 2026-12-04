@@ -20,10 +20,11 @@ from hyperbolix.manifolds.hyperboloid import Hyperboloid
 from hyperbolix.utils.curvature import _inv_softplus
 
 from ._helpers import _cast_params_to_input_dtype, as_pair, init_dtype, validate_hyperboloid_manifold
-from .hyperboloid_core import extract_patches, hcat_ambient_dim, hrc
+from .hyperboloid_core import MATMUL_PRECISION, extract_patches, hcat_ambient_dim, hrc
 from .hyperboloid_linear import (
     _assert_v_max_safe,
-    _fgg_linear_forward,
+    _fgg_point_from_product,
+    _fgg_spacelike_V,
     _fgg_weight_init,
     _fhcnn_forward,
     _fhnn_forward,
@@ -682,10 +683,15 @@ class FGGConv2D(nnx.Module):
     then applies FGGLinear for the channel mixing. This matches the reference
     implementation pattern from Klis et al. 2026.
 
-    Computation steps:
+    Computation steps (the math):
         1) Extract receptive field patches, pad with manifold origin if needed
         2) Apply HCat (Lorentz direct concatenation) to combine patch points
         3) Pass through FGGLinear for channel transformation
+
+    Since 1.7 the layer computes this without building the patches: the product of the HCat
+    point with FGG's ``V`` is a convolution of the spatial coordinates with ``V``'s spatial rows
+    (pinned ``HIGHEST``, as the matmul it replaces) plus the patch's HCat time coordinate, a
+    window sum, times ``V``'s time row. The value is that of steps 1-3 up to rounding.
 
     Parameters
     ----------
@@ -830,17 +836,14 @@ class FGGConv2D(nnx.Module):
         out : Array, shape (B, H', W', out_channels)
             Output feature map on the hyperboloid.
         """
-        # Extract patches: (B, H', W', kh, kw, C)
-        patches = extract_patches(x, self.kernel_size, self.stride, self.padding, self.pad_mode, c)
-        batch, out_h, out_w, kh, kw, in_c = patches.shape
+        # Native HCat convolution (1.7): the HCat of each patch followed by `x @ V` is computed as
+        # conv(spatial map, V's spatial rows) + (patch time) * (V's time row), without building the
+        # (B, H', W', kh*kw, C) patch tensor. Same value as `extract_patches` + `hcat` +
+        # `_fgg_linear_forward` up to rounding (see `_hcat_conv_operands`).
+        xs_BPQD, time_BHW1 = _hcat_conv_operands(
+            x, self.manifold, self.kernel_size, self.stride, self.padding, self.pad_mode, c
+        )
 
-        # Flatten batch+spatial: (B*H'*W', K, C) where K = kh*kw
-        patches_flat_NKC = patches.reshape(-1, kh * kw, in_c)
-
-        # HCat: (K, C) -> (hcat_dim,) per patch
-        hcat_out_NA = jax.vmap(self.manifold.hcat, in_axes=(0, None))(patches_flat_NKC, c)
-
-        # FGG forward: (hcat_dim,) -> (out_channels,)
         # Unwrap the nnx.Param to a raw array before the helper (matching FGGLinear):
         # _get_effective_kernel is annotated Array | None and only worked here because
         # nnx.Param proxies array ops.
@@ -851,9 +854,20 @@ class FGGConv2D(nnx.Module):
             self.kernel_scale[...] if self.use_weight_norm else None,
             self.use_weight_norm,
             self.eps,
-            dtype=jnp.promote_types(self.bias[...].dtype, hcat_out_NA.dtype),
+            dtype=jnp.promote_types(self.bias[...].dtype, xs_BPQD.dtype),
         )
-        linear_out_NC = _fgg_linear_forward(hcat_out_NA, U_IO, self.bias[...], c, self.activation, self.eps)
+        V_AiO = _fgg_spacelike_V(U_IO, self.bias[...], c, self.eps, xs_BPQD.dtype)  # (Ai, O), Ai = hcat ambient
+
+        # The Minkowski product x @ V: a geometry dot whose terms cancel, so the convolution carries
+        # the pin of the matmul it replaces (MATMUL_PRECISION, HIGHEST; see `_fgg_linear_forward`).
+        # The time term is an elementwise product, which no matmul precision setting touches.
+        z_BHWO = (
+            _hcat_spatial_conv(xs_BPQD, V_AiO[1:], self.kernel_size, self.stride, MATMUL_PRECISION) + time_BHW1 * V_AiO[0]
+        )  # (B, H', W', O)
+        batch, out_h, out_w, out_spatial = z_BHWO.shape
+
+        # Activation and time reconstruction, as in `_fgg_linear_forward`.
+        linear_out_NC = _fgg_point_from_product(z_BHWO.reshape(-1, out_spatial), c, self.activation)
 
         # Reshape back to spatial
         return linear_out_NC.reshape(batch, out_h, out_w, self.out_channels)

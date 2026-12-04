@@ -424,15 +424,7 @@ def _fgg_linear_forward(
     eps: float,
 ) -> Float[Array, "batch out_features"]:
     """Pure-function FGG forward: build_spacelike_V -> matmul -> activation -> time reconstruct."""
-    # Build V_mink from (kernel, bias) -- Minkowski metric absorbed -- in the wider of the parameter
-    # and input dtypes, then round it to the input dtype once. In the parameters' own dtype, float32
-    # parameters cost a float64 input ~9 digits of V (relative error ~5e-8) and bfloat16 parameters
-    # rounded a float32 forward's V to bfloat16; formed in the input dtype, a bfloat16 forward with
-    # float32 parameters (the usual mixed precision) would run the sinh/cosh in bfloat16. For equal
-    # dtypes the casts are no-ops and V is the same bit for bit.
-    v_dtype = jnp.promote_types(U_IO.dtype, x_BAi.dtype)
-    V_AiO = build_spacelike_V(U_IO.astype(v_dtype), bias_O.astype(v_dtype), c, eps)  # (Ai, O)
-    V_AiO = V_AiO.astype(x_BAi.dtype)
+    V_AiO = _fgg_spacelike_V(U_IO, bias_O, c, eps, x_BAi.dtype)  # (Ai, O)
 
     # Minkowski inner products via matmul (metric in V), pinned HIGHEST. The Minkowski metric is
     # absorbed into V, so the -x0*V0 + <x_s, V_s> cancellation happens *inside* this single
@@ -445,6 +437,40 @@ def _fgg_linear_forward(
     # hyperbolix.utils.precision.
     z_BO = jnp.matmul(x_BAi, V_AiO, precision=MATMUL_PRECISION)  # (B, O)
 
+    return _fgg_point_from_product(z_BO, c, activation)
+
+
+def _fgg_spacelike_V(
+    U_IO: Array,
+    bias_O: Array,
+    c: float | Array,
+    eps: float,
+    x_dtype: DTypeLike,
+) -> Float[Array, "in_features out_spatial"]:
+    """FGG's ``V`` (Minkowski metric absorbed into the time row) in the input dtype ``x_dtype``.
+
+    Shared by ``_fgg_linear_forward`` and the native convolution of ``FGGConv2D``.
+    """
+    # Build V_mink from (kernel, bias) -- Minkowski metric absorbed -- in the wider of the parameter
+    # and input dtypes, then round it to the input dtype once. In the parameters' own dtype, float32
+    # parameters cost a float64 input ~9 digits of V (relative error ~5e-8) and bfloat16 parameters
+    # rounded a float32 forward's V to bfloat16; formed in the input dtype, a bfloat16 forward with
+    # float32 parameters (the usual mixed precision) would run the sinh/cosh in bfloat16. For equal
+    # dtypes the casts are no-ops and V is the same bit for bit.
+    v_dtype = jnp.promote_types(U_IO.dtype, x_dtype)
+    V_AiO = build_spacelike_V(U_IO.astype(v_dtype), bias_O.astype(v_dtype), c, eps)  # (Ai, O)
+    return V_AiO.astype(x_dtype)
+
+
+def _fgg_point_from_product(
+    z_BO: Float[Array, "batch out_spatial"],
+    c: float | Array,
+    activation: Callable[[jax.Array], jax.Array] | None,
+) -> Float[Array, "batch out_features"]:
+    """FGG output point from the product ``z = x @ V``: activation, then time from the constraint.
+
+    Shared by ``_fgg_linear_forward`` and the native convolution of ``FGGConv2D``.
+    """
     # Apply Euclidean activation (Lorentzian wrapping implicit via cancellation)
     if activation is not None:
         z_BO = activation(z_BO)

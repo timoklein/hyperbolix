@@ -1142,3 +1142,145 @@ def test_fgg_mean_only_bn_eval_after_train_gradient_treats_running_mean_as_const
     grad = np.asarray(jax.grad(loss)(x))
     np.testing.assert_array_equal(grad[:, 1:], np.ones_like(grad[:, 1:]))
     np.testing.assert_array_equal(grad[:, 0], np.zeros_like(grad[:, 0]))
+
+
+# ===========================================================================
+# FGGConv2D native convolution (1.7) against the 1.6 patch path
+# ===========================================================================
+def _fgg_conv_patch_path(conv, x, c):
+    """FGGConv2D as computed up to 1.6: patch tensor, one `hcat` per patch, `_fgg_linear_forward`."""
+    from hyperbolix.nn_layers.hyperboloid_linear import _fgg_linear_forward, _get_effective_kernel
+
+    patches = extract_patches(x, conv.kernel_size, conv.stride, conv.padding, conv.pad_mode, c)
+    batch, out_h, out_w, kh, kw, in_c = patches.shape
+    hcat_NA = jax.vmap(conv.manifold.hcat, in_axes=(0, None))(patches.reshape(-1, kh * kw, in_c), c)
+    U_IO = _get_effective_kernel(
+        conv.kernel[...] if not conv.use_weight_norm else None,
+        conv.kernel_dir[...] if conv.use_weight_norm else None,
+        conv.kernel_scale[...] if conv.use_weight_norm else None,
+        conv.use_weight_norm,
+        conv.eps,
+        dtype=jnp.promote_types(conv.bias[...].dtype, hcat_NA.dtype),
+    )
+    out_NC = _fgg_linear_forward(hcat_NA, U_IO, conv.bias[...], c, conv.activation, conv.eps)
+    return out_NC.reshape(batch, out_h, out_w, conv.out_channels)
+
+
+def _image(shape, c, dtype, seed=0, scale=0.4):
+    space = np.random.default_rng(seed).standard_normal((*shape[:-1], shape[-1] - 1)) * scale
+    time = np.sqrt(np.sum(space**2, axis=-1, keepdims=True) + 1.0 / c)
+    return jnp.asarray(np.concatenate([time, space], axis=-1), dtype=dtype)
+
+
+def _max_rel_diff(a, b):
+    a, b = np.asarray(a, dtype=np.float64), np.asarray(b, dtype=np.float64)
+    return float(np.max(np.abs(a - b)) / max(np.max(np.abs(b)), 1e-300))
+
+
+# (kernel, stride, padding, pad_mode, (H, W), layer kwargs)
+FGG_NATIVE_CASES = [
+    (3, 1, "SAME", "origin", (6, 6), {}),
+    (3, 2, "SAME", "edge", (7, 5), {"activation": jax.nn.relu}),
+    (2, 1, "SAME", "origin", (5, 4), {"reset_params": "lorentz_kaiming"}),
+    ((2, 3), (2, 1), "VALID", "origin", (6, 7), {"use_weight_norm": True}),
+    (3, 1, "SAME", "edge", (4, 6), {"reset_params": "eye"}),
+    (1, 1, "SAME", "origin", (3, 4), {"reset_params": "xavier"}),
+    (3, 1, "SAME", "origin", (5, 5), {"reset_params": "kaiming", "use_weight_norm": True, "init_kernel_scale": 0.5}),
+    (3, 1, "SAME", "origin", (5, 5), {"reset_params": "mlr"}),
+]
+
+
+def _case_id(case):
+    kernel, stride, padding, pad_mode, (height, width), kwargs = case
+    return f"k{kernel}-s{stride}-{padding}-{pad_mode}-{height}x{width}-" + "+".join(sorted(kwargs)) or "default"
+
+
+def _fgg_native_conv(case, dtype, seed=0):
+    kernel, stride, padding, pad_mode, _, kwargs = case
+    return FGGConv2D(
+        Hyperboloid(dtype=dtype),
+        4,
+        6,
+        kernel,
+        rngs=nnx.Rngs(seed),
+        stride=stride,
+        padding=padding,
+        pad_mode=pad_mode,
+        init_bias=0.3,  # a nonzero bias gives V a nonzero time row, so the patch-time term is exercised
+        param_dtype=dtype,
+        **kwargs,
+    )
+
+
+@pytest.mark.parametrize("case", FGG_NATIVE_CASES, ids=_case_id)
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_fgg_conv2d_native_matches_patch_path(case, dtype):
+    """The native convolution gives the 1.6 patch-path output: float64 to 1e-12, float32 to rounding."""
+    c = 0.7
+    conv = _fgg_native_conv(case, dtype)
+    x = _image((2, *case[4], 4), c, dtype)
+    got, expected = conv(x, c), _fgg_conv_patch_path(conv, x, c)
+    assert got.dtype == expected.dtype == dtype and got.shape == expected.shape
+    assert _max_rel_diff(got, expected) <= (1e-12 if dtype == jnp.float64 else 2e-6)
+
+
+@pytest.mark.parametrize("case", FGG_NATIVE_CASES[:4], ids=_case_id)
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_fgg_conv2d_native_gradients_match_patch_path(case, dtype):
+    """d/dx, d/d(parameters) and d/dc of a weighted output sum equal those of the patch path."""
+    c = jnp.asarray(0.7, dtype=dtype)
+    conv = _fgg_native_conv(case, dtype)
+    x = _image((2, *case[4], 4), 0.7, dtype)
+    graphdef, params = nnx.split(conv)
+    probe = jnp.asarray(np.random.default_rng(5).standard_normal(conv(x, c).shape), dtype=dtype)
+
+    def grads(forward):
+        def loss(params, x, c):
+            return jnp.sum(forward(nnx.merge(graphdef, params), x, c) * probe)
+
+        return jax.jit(jax.grad(loss, argnums=(0, 1, 2)))(params, x, c)  # jit: the training case
+
+    g_new = grads(lambda m, x, c: m(x, c))
+    g_old = grads(_fgg_conv_patch_path)
+    tol = 1e-11 if dtype == jnp.float64 else 2e-5
+    for new, old in zip(jax.tree.leaves(g_new), jax.tree.leaves(g_old), strict=True):
+        assert np.all(np.isfinite(np.asarray(new)))
+        assert _max_rel_diff(new, old) <= tol
+
+
+def test_fgg_conv2d_native_jit_and_vmap_over_parameters():
+    """A vmap over stacked parameter sets (a grouped convolution) compiles and matches each set alone."""
+    c, dtype = 0.7, jnp.float64
+    case = FGG_NATIVE_CASES[0]
+    convs = [_fgg_native_conv(case, dtype, seed=s) for s in range(3)]
+    graphdef = nnx.split(convs[0])[0]
+    stacked = jax.tree.map(lambda *a: jnp.stack(a), *[nnx.split(m)[1] for m in convs])
+    x = _image((2, *case[4], 4), c, dtype)
+
+    batched = jax.jit(jax.vmap(lambda p: nnx.merge(graphdef, p)(x, c)))(stacked)
+    for i, conv in enumerate(convs):
+        assert _max_rel_diff(batched[i], _fgg_conv_patch_path(conv, x, c)) <= 1e-12
+    # A vmap over parameters and inputs together (a population, each member with its own input).
+    xs = jnp.stack([_image((2, *case[4], 4), c, dtype, seed=s) for s in range(3)])
+    both = jax.jit(jax.vmap(lambda p, x: nnx.merge(graphdef, p)(x, c)))(stacked, xs)
+    for i, conv in enumerate(convs):
+        assert _max_rel_diff(both[i], _fgg_conv_patch_path(conv, xs[i], c)) <= 1e-12
+
+
+@pytest.mark.parametrize("bad", [np.inf, np.nan])
+@pytest.mark.parametrize("pad_mode", ["origin", "edge"])
+def test_fgg_conv2d_non_finite_time_coordinate_stays_non_finite(bad, pad_mode):
+    """An inf or NaN time coordinate in one pixel makes every output that reads it NaN, as with `hcat`.
+
+    `hcat` carries a non-finite input time through `0 * sum(time)`; the native path's window sum of
+    the input time coordinates must do the same, or a diverged pixel would come out as a finite point.
+    """
+    c, dtype = 1.0, jnp.float32
+    conv = FGGConv2D(Hyperboloid(dtype=dtype), 4, 6, 3, rngs=nnx.Rngs(0), pad_mode=pad_mode, param_dtype=dtype)
+    x = _image((1, 5, 5, 4), c, dtype).at[0, 2, 2, 0].set(bad)
+    got, expected = np.asarray(conv(x, c)), np.asarray(_fgg_conv_patch_path(conv, x, c))
+    reads_bad = np.zeros((5, 5), dtype=bool)
+    reads_bad[1:4, 1:4] = True  # the 3x3 windows (stride 1, SAME) that contain pixel (2, 2)
+    assert np.all(np.isnan(got[0][reads_bad]))
+    assert np.all(np.isfinite(got[0][~reads_bad]))
+    np.testing.assert_array_equal(np.isnan(got), np.isnan(expected))

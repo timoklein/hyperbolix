@@ -326,11 +326,23 @@ def test_fgg_minkowski_product_lowers_at_highest_with_the_jax_default_unset(laye
     The Minkowski metric is absorbed into `V`, so the Lorentz cancellation happens inside this one
     product; the float64 replay of a trained network that led to the pin is described in
     `hyperbolix.utils.precision`. TF32 does not exist on CPU, so no numeric test can tell the two
-    precisions apart here, and the check is on the graph: `x @ V` is the only `dot_general` of
-    either forward (`FGGConv2D`'s patch extraction lowers to a convolution).
+    precisions apart here, and the check is on the graph. `FGGLinear`'s product is its only
+    `dot_general`. `FGGConv2D` computes the product of the HCat-ed patches with `V` as one
+    convolution of the spatial map (since 1.7; the patch tensor is gone): that convolution is the
+    layer's only product, and it is pinned, so no product on points runs at the default precision.
     """
     with jax.default_matmul_precision(None):  # unset, whatever JAX_DEFAULT_MATMUL_PRECISION says
         text = _lower_fgg_forward(layer_name)
-    precisions = re.findall(r"stablehlo\.dot_general\b[^\n]*\bprecision = \[([A-Z, ]+)\]", text)
-    assert len(precisions) == text.count("stablehlo.dot_general")  # no dot_general went unread
-    assert precisions == ["HIGHEST, HIGHEST"]
+    dot_precisions = re.findall(r"stablehlo\.dot_general\b[^\n]*\bprecision = \[([A-Z, ]+)\]", text)
+    conv_precisions = re.findall(
+        r"stablehlo\.convolution\b[^\n]*\bprecision_config = \[#stablehlo<precision (\w+)>, #stablehlo<precision (\w+)>\]",
+        text,
+    )
+    assert len(dot_precisions) == text.count("stablehlo.dot_general")  # no dot_general went unread
+    assert len(conv_precisions) == text.count("stablehlo.convolution")  # no convolution went unread
+    if layer_name == "FGGLinear":
+        assert dot_precisions == ["HIGHEST, HIGHEST"]
+        assert conv_precisions == []
+    else:
+        assert dot_precisions == []
+        assert conv_precisions == [("HIGHEST", "HIGHEST")]
