@@ -115,9 +115,11 @@ def poincare_weighted_midpoint(
     non-negative weights, so nothing cancels; ``D_n + S_n`` adds two positive numbers.
     Its cost is one ``(N, M, C)`` elementwise reduction on top of the two contractions,
     as in ``lorentz_midpoint``'s default form. Past ``2^24`` elements (64 MiB in float32) it
-    is taken in blocks of rows, so many weight rows (the one-hot use below) keep the
-    temporary memory near that cap plus ``O(N·C + M·C)`` (68 MiB at N = 512, M = 8192,
-    C = 64 in float32, where 1.5.2's Klein average needed 2.1 MiB).
+    is taken in blocks of rows, so many weight rows keep the forward's temporary memory of one
+    call near that cap plus ``O(N·C + M·C)`` (68 MiB at N = 512, M = 8192, C = 64 in float32,
+    where 1.5.2's Klein average needed 2.1 MiB; ``value_and_grad`` needs 2 to 2.7 times the cap).
+    The block size is set per call, so under ``vmap`` the memory grows with the mapped size:
+    8 heads of N = M = 1024, C = 64 need 566 MiB in the forward on XLA:CPU (1.5.2: 2.1 MiB).
 
     This is the codebook-centroid operator of the hyperbolic-EMA VQ update
     (GGBall, Bu et al. 2026): pass the assigned encoder points as ``points`` and

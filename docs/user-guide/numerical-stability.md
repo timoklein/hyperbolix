@@ -869,7 +869,11 @@ $(N, M, C)$ tensor for $N$ weight rows over $M$ points of dimension $C$, like `l
 default form. `poincare_weighted_midpoint` builds it whole up to $2^{24}$ elements (64 MiB in
 float32), which covers the batch norm ($N = 1$), and in blocks of rows above that: at
 $N = 512$, $M = 8192$, $C = 64$ the compiled forward needs 68 MiB of temporary memory, where 1.5.2's
-Klein average, which formed no such tensor, needed 2.1 MiB. For one-hot weights (a codebook update) the VQ layer uses segment sums instead:
+Klein average, which formed no such tensor, needed 2.1 MiB. The block size is set per call, and `vmap`
+runs every mapped instance's block in the same step, so the temporary memory grows with the mapped
+size, also for calls below the cap. Used as an attention aggregator over 8 heads ($N = M = 1024$,
+$C = 64$, `vmap` over the heads), the compiled forward needs 566 MiB and `value_and_grad` 1.1 GiB, against
+2.1 and 11 MiB in 1.5.2 (XLA:CPU). No library layer calls it with more than one weight row. For one-hot weights (a codebook update) the VQ layer uses segment sums instead:
 `HypVQEmbeddingPoincare.ema_update` at $K = 512$ codes, $N = 8192$, $C = 64$ takes 18 MiB and 5.4 ms
 (1.5.2: 34 MiB and 28.6 ms; CPU, measured before the release merge).
 
