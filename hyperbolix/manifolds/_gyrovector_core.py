@@ -469,8 +469,14 @@ def _expmap_polar(
     the rows it does not own (``half_sq = 0``, ``⟨x,v⟩ = 0``, ``‖v‖ = 1``, ``c = ±1``, ``x = 0``): no unselected
     branch produces ``inf``/NaN values or derivatives. The result is clamped to :func:`_proj`'s bound on the
     scalar ``1 - c‖y‖²`` that both hyperbolic regions know, as in :func:`_addition`: no reduction over ``y``,
-    and the norm can exceed the bound by a few eps (at most 4 eps in float32 up to dimension 512, 12.4 at
-    4096; the ball's edge is 54 eps above it).
+    and the norm can exceed the bound by a few eps, growing with the dimension (float32, 3000 rows of long
+    random and nearly antiparallel steps from base points to scaled radius 16 projected to the cap: at most
+    2.5 eps at dimension 16, 5.5 at 512, 11 at 2048, 19 at 4096; a later ``proj`` moves the point by as many
+    ulp of its largest entry; the ball's edge is 54 eps above the bound). A base point that was never
+    projected and whose gap ``1 - c‖x‖²`` lies below the divisor floor (past the cap, on the boundary or
+    outside the ball) has a floored ``B_x``; its row takes ``c‖y‖²`` from the coefficients over the input
+    reductions instead, and lands at the bound to the same few eps (it sat 26 eps above it, and outside the
+    ball for a base point outside it, without this).
 
     Five reductions over the inputs: ``‖x‖²``, ``‖v‖²``, ``⟨x, v⟩`` and two over ``x_⊥``. ``‖v‖²`` is one plain
     sum of squares, so a tangent of norm above 1.84e19 overflows float32 (outside the supported range): the
@@ -490,7 +496,8 @@ def _expmap_polar(
         hyperbolic = c > 0
         floor_b = jnp.where(hyperbolic, _boundary_divisor_floor(x_D, c), MIN_NORM)
         floor_d = jnp.where(hyperbolic, floor_b * floor_b, MIN_NORM)
-    gap_x = floor_at(1.0 - c * x_sq, floor_b)  # B_x = 2/λ_x
+    raw_gap_x = 1.0 - c * x_sq
+    gap_x = floor_at(raw_gap_x, floor_b)  # B_x = 2/λ_x
     half_sq = c * v_sq / (gap_x * gap_x)  # signed (θ/2)², rational in (x, v, c)
     near = jnp.abs(half_sq) < _ORIGIN_SERIES_SEAM
     far = jnp.logical_not(near)
@@ -572,10 +579,25 @@ def _expmap_polar(
         coef_w = jnp.where(sph_far, ((cz - sz) * (cz + sz) - cross) / den_s, coef_w)
 
     # Scalar clamp to the bound `_proj` applies: ‖y‖² = (1 - gap_y)/c exactly, so no reduction over y.
+    # That identity needs the true B_x. A base point that was never projected, past the cap with its gap
+    # below `floor_b` or outside the ball, has a floored gap_x, and gap_y then describes a point other than
+    # the one built (it put the result 26 eps above the bound past the cap and left a point outside the ball
+    # outside it). Those rows take c‖y‖² from the coefficients instead, ‖coef_v·v + coef_w·w‖² over the
+    # input reductions (⟨v, x_⊥⟩ = 0 after the two passes). The double `where` hands every other row
+    # zeros: in the spherical region coef_v can be ~1e33, and its square would meet the `where`'s zero
+    # cotangent as inf·0. Rows whose gap is not floored, every projected point among them, keep gap_y.
+    floored = raw_gap_x < floor_b
+    coef_v_fl = jnp.where(floored, coef_v, zero)
+    coef_w_fl = jnp.where(floored, coef_w, zero)
+    vw = jnp.where(frame, zero, xv)  # ⟨v, w⟩
+    ww = jnp.where(frame, perp_sq, x_sq)  # ‖w‖²
+    cy_sq_fl = c * (coef_v_fl * coef_v_fl * v_sq + 2.0 * coef_v_fl * coef_w_fl * vw + coef_w_fl * coef_w_fl * ww)
+    gap_y = jnp.where(floored, 1.0 - cy_sq_fl, gap_y)
+    cy_sq = jnp.where(floored, cy_sq_fl, 1.0 - gap_y)
     capped = gap_y < _boundary_floor(x_D, c)
     if not positive_c:
         capped = capped & hyperbolic
-    scale = jnp.where(capped, (1.0 - _get_max_norm_eps(x_D)) / jnp.sqrt(jnp.where(capped, 1.0 - gap_y, one)), one)
+    scale = jnp.where(capped, (1.0 - _get_max_norm_eps(x_D)) / jnp.sqrt(jnp.where(capped, cy_sq, one)), one)
     return (scale * coef_v) * v_D + (scale * coef_w) * w_D
 
 

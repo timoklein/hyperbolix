@@ -400,7 +400,9 @@ def _capped_batch(dim: int, kind: str, rows: int, seed: int) -> tuple[np.ndarray
 
 # Largest excess of √c‖y‖ over _proj's bound 1 - eps^0.75, in float32 eps, and the largest move of a later `proj` in
 # ulp of the row's largest entry: measured 2.2 / 2.6 (dimension 16), 4.3 / 4.4 (512), 10.2 / 10.8 (2048) and
-# 14.2 / 14.2 (4096). The ball's edge is 54 eps above the bound. The bounds keep a 3x margin.
+# 14.2 / 14.2 (4096). The ball's edge is 54 eps above the bound. The bounds keep a 3x margin on these seeds. Other
+# seeds and a tighter antiparallel perturbation (1e-4, base points to radius 16) reach 2.5 (16), 5.5 (512), 10.7
+# (2048) and 18.6 eps (4096) (logs/2026-12-04_v1.7/P-ball/review/probe_cap_excess.py).
 _CAP_EXCESS_EPS = {16: 8.0, 512: 14.0, 2048: 33.0, 4096: 43.0}
 
 
@@ -437,6 +439,85 @@ def test_expmap_stays_in_the_ball_float32(dim, kind):
             jnp.asarray(v_BD), jnp.asarray(x_BD), 1.0
         )
         assert all(bool(jnp.all(jnp.isfinite(j))) for j in jac)
+
+
+def _unprojected_batch(dim: int, dtype, rows: int, seed: int) -> tuple[np.ndarray, np.ndarray]:
+    """Base points that were never projected, c = 1: past the cap with the gap below the divisor floor, on the
+    boundary and outside the ball; steps of scaled length 0, about 1e-3 and 0 to 60, random, inward and outward."""
+    rng = np.random.default_rng(seed)
+    g_BD = rng.standard_normal((rows, dim))
+    g_BD /= np.linalg.norm(g_BD, axis=1, keepdims=True)
+    lo, hi = (13.5, 16.5) if dtype == jnp.float32 else (28.5, 36.0)
+    radius_B1 = np.where(rng.uniform(size=(rows, 1)) < 0.8, np.tanh(rng.uniform(lo, hi, (rows, 1)) / 2), 1.0)
+    radius_B1 = np.where(rng.uniform(size=(rows, 1)) < 0.1, 1.2247, radius_B1)
+    x_BD = (radius_B1 * g_BD).astype(np.dtype(dtype))
+    d_BD = rng.standard_normal((rows, dim))
+    kind_B1 = rng.integers(0, 3, (rows, 1))
+    d_BD = np.where(kind_B1 == 1, -g_BD, np.where(kind_B1 == 2, g_BD, d_BD))
+    theta_B1 = rng.choice([0.0, 1e-3, 1.0], size=(rows, 1)) * np.where(
+        rng.uniform(size=(rows, 1)) < 0.5, 1.0, rng.uniform(0, 60, (rows, 1))
+    )
+    # the step's scaled length is measured with the floored gap the code uses (_boundary_divisor_floor = eps^0.75)
+    gap_B1 = np.maximum(1 - np.sum(x_BD.astype(np.float64) ** 2, axis=1, keepdims=True), _EPS_MN[dtype])
+    v_BD = theta_B1 * gap_B1 / 2 * d_BD / np.linalg.norm(d_BD, axis=1, keepdims=True)
+    return v_BD.astype(np.dtype(dtype)), x_BD
+
+
+@pytest.mark.parametrize("dtype", _DTYPES, ids=_DTYPE_IDS)
+@pytest.mark.parametrize("dim", [16, 512])
+@pytest.mark.parametrize("manifold", sorted(_MANIFOLDS))
+def test_expmap_from_unprojected_base_points_lands_at_the_bound(manifold, dim, dtype):
+    """A base point past the cap whose gap ``1 - c‖x‖²`` lies below the divisor floor, on the boundary or outside the
+    ball has its gap floored, so the clamp cannot read ``‖y‖`` off the scalar gap of the result (regions-1).
+
+    Before the fix the result sat up to 27 eps (float32) / 4096 eps (float64) above ``_proj``'s bound past the cap,
+    and a base point outside the ball gave a point outside it. 1.6, which clamped the norm of the vector it built,
+    stayed within 5.3 eps; the fixed clamp measured at most 1.4 (dimension 16) and 4.0 eps (512) here, in both dtypes.
+    The bounds of ``_CAP_EXCESS_EPS`` apply.
+    """
+    v_BD, x_BD = _unprojected_batch(dim, dtype, rows=600, seed=dim)
+    expmap_batch = jax.jit(jax.vmap(_MANIFOLDS[manifold](dtype=dtype).expmap, in_axes=(0, 0, None)))
+    y_BD = np.asarray(expmap_batch(jnp.asarray(v_BD), jnp.asarray(x_BD), 1.0), dtype=np.float64)
+    norm_B = np.linalg.norm(y_BD, axis=1)
+    assert np.all(np.isfinite(norm_B))
+    eps = float(np.finfo(np.dtype(dtype)).eps)
+    excess = float(np.max(norm_B - (1 - _EPS_MN[dtype]))) / eps
+    assert excess <= _CAP_EXCESS_EPS[dim], f"largest excess {excess:.1f} eps"
+
+
+@pytest.mark.parametrize("radius", ["past-cap", "outside"])
+@pytest.mark.parametrize("c", [1.0, 0.1])
+@pytest.mark.parametrize("manifold", sorted(_MANIFOLDS))
+def test_expmap_at_zero_step_from_unprojected_base_point_is_proj(manifold, c, radius):
+    """At ``v = 0`` the result from a base point with a floored gap is ``proj(x) = m·x/‖x‖``, ``m = (1 - eps^0.75)/√c``.
+
+    Float64, against that closed form and its analytic derivatives (an independent oracle for the floored rows'
+    clamp, which reads ``c‖y‖²`` off the coefficients): ``∂y/∂x = (m/‖x‖)(I - x̂x̂ᵀ)``, ``∂y/∂c = -y/(2c)`` and
+    ``∂²y/∂c∂x = -(∂y/∂x)/(2c)``. Also ``∂y/∂v`` finite.
+    """
+    dtype = jnp.float64
+    rng = np.random.default_rng(7)
+    g_D = rng.standard_normal(5)
+    scaled = np.tanh(31.0 / 2) if radius == "past-cap" else 1.2  # √c‖x‖; the gap 1.4e-13 lies below the floor 1.8e-12
+    x_D = scaled / np.sqrt(c) * g_D / np.linalg.norm(g_D)
+    manifold_ = _MANIFOLDS[manifold](dtype=dtype)
+
+    def f(v, x, c_):
+        return manifold_.expmap(v, x, c_)
+
+    v0, xj, cj = jnp.zeros(5, dtype), jnp.asarray(x_D, dtype), jnp.asarray(c, dtype)
+    m = (1 - _EPS_MN[dtype]) / np.sqrt(c)
+    x_norm = np.linalg.norm(x_D)
+    x_hat = x_D / x_norm
+    y_ref = m * x_hat
+    jx_ref = m / x_norm * (np.eye(5) - np.outer(x_hat, x_hat))
+    np.testing.assert_allclose(np.asarray(f(v0, xj, cj)), y_ref, rtol=1e-14, atol=0)
+    np.testing.assert_allclose(np.asarray(jax.jacfwd(f, argnums=1)(v0, xj, cj)), jx_ref, rtol=1e-10, atol=1e-12)
+    np.testing.assert_allclose(np.asarray(jax.jacrev(f, argnums=1)(v0, xj, cj)), jx_ref, rtol=1e-10, atol=1e-12)
+    np.testing.assert_allclose(np.asarray(jax.jacrev(f, argnums=2)(v0, xj, cj)), -y_ref / (2 * c), rtol=1e-10, atol=1e-12)
+    mixed = jax.jacfwd(jax.jacrev(f, argnums=1), argnums=2)(v0, xj, cj)
+    np.testing.assert_allclose(np.asarray(mixed), -jx_ref / (2 * c), rtol=1e-10, atol=1e-12)
+    assert bool(jnp.all(jnp.isfinite(jax.jacrev(f, argnums=0)(v0, xj, cj))))
 
 
 @pytest.mark.parametrize("dtype", _DTYPES, ids=_DTYPE_IDS)
