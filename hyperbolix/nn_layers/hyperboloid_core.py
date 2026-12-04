@@ -534,6 +534,16 @@ def lorentz_midpoint(
     instead would drop the spread term's derivatives wherever the floor binds, which loses the whole
     second derivative in the points even at coincident points in float64.
 
+    In float32 rows where the floor binds, the GEMM form's derivatives still carry the stored points'
+    rounding off the sheet, which the corrected value no longer matches. The first derivatives (points,
+    weights, ``c``) and the mixed weights-points second derivative come out better than v1.6.0's; the
+    second derivative in the weights comes out worse. Coincident clusters (M = 4, D = 8, ``c = 1``),
+    largest error against the float64 variance form, in units of the natural scale, 1.7.0 against
+    v1.6.0: at ``a = 8`` weights 0.33 against 0.87, ``c`` 4e-23 against 0.2, weights-weights 2.3
+    against 0.58; at ``a = 10`` points 8.0 against 3.2e3, weights 25 against 3.3e3, ``c`` 3e-8 against
+    0.31, weights-weights 1.8e3 against 1.1 (``logs/2026-12-04_v1.7/L-mid/review_floor2_deriv_w.out``).
+    For second-order methods on far points, use ``"variance"`` (errors below 1e-5 there).
+
     The error depends on the radius of the ``points`` alone, not on how the weights
     were formed: in attention, float32 ``"gemm"`` loses the centroid of values at ``a = 9``
     (5.7 to 11 nats from the float64 run, against 5e-7 to 4.5e-4 for ``"variance"``) even
@@ -693,7 +703,10 @@ def _floor_gemm_normalizer(
     factor, not the rounded GEMM one (flooring ``-c<h,h>_L`` itself left ``d/dc`` off by about
     ``(bound - gemm)/c``: 4.5 at scaled radius 10 against v1.6.0's 0.3, in units of ``|G| |s| / c``;
     ``review_floor1_cderiv*.out``). Where the floor does not bind the correction is exactly zero, so
-    values and gradients equal the unfloored form's bit for bit.
+    values and gradients equal the unfloored form's bit for bit. Where it binds in float32, the
+    second derivative in the weights is worse than the unfloored form's (``lorentz_midpoint``'s
+    docstring has the numbers): the GEMM derivatives carry the stored points' sheet residual, which
+    the corrected value no longer matches.
     """
     # sum_m w_nm / t_m: one more weights contraction, pinned like the GEMM above (the bound must be float32-exact).
     inv_time_sum_N1 = jnp.einsum("...nm,...m->...n", weights_NM, 1.0 / points_MA[..., 0], precision=MATMUL_PRECISION)[
