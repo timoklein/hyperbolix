@@ -63,6 +63,7 @@ from jaxtyping import Array, Float
 from ..utils.math_utils import (
     MIN_NORM,
     _arsinhc,
+    _cosh_sqrt,
     _origin_series_mask,
     _safe_sq_norm_and_norm,
     _sinhc,
@@ -966,22 +967,83 @@ def _dist_0(x: Float[Array, "dim_plus_1"], c: ScalarCurvature, version_idx: int 
 _NEAR_ORIGIN = 1e-1
 
 
+def _expmap_spatial(v_s_D: Float[Array, "dim"], x_A: Float[Array, "dim_plus_1"], c: ScalarCurvature) -> Float[Array, "dim"]:
+    """Spatial part of ``exp_x(v)``; :func:`_expmap` adds the time slot, proper velocity returns this as is.
+
+    The Cartesian form ``cosh(θ)·x_s + sinhc(θ)·v_s`` with ``sinhc(θ) = sinh(θ)/θ`` and ``θ = √c·‖v‖_x``, where
+    ``cosh`` and ``sinhc`` are the smooth functions :func:`~hyperbolix.utils.math_utils._cosh_sqrt` and
+    :func:`~hyperbolix.utils.math_utils._sinhc` of the polynomial ``θ²``::
+
+        θ² = c·‖u‖²                 if √c·r_x <= 0.1,   u = PT_{x→origin}(v) (:func:`_tangent_at_origin_cartesian`)
+           = c·‖perp‖² + τ²         otherwise,          v_s = rho·x̂ + perp,  τ = rho/x₀
+
+    Nothing divides by ``‖v‖`` and no direction is normalized, so every derivative is finite and right at
+    ``v = 0`` and for tiny tangents. The sums of squares are plain (``_sqnorm``): the rescaled
+    ``_safe_sq_norm_and_norm`` multiplies by a subnormal divisor squared for a float32 norm below 1e-19,
+    which costs the second derivative its digits; a tangent longer than 1.8e19 is not a use. Both forms of
+    ``θ²`` are sums of non-negative terms (``τ²`` is ``c`` times the squared radial component), so the
+    geodesic length does not cancel; the near-origin form keeps the base-point Jacobian accurate where
+    the split's ``x̂`` changes at a rate ``1/r_x`` (see :func:`_tangent_at_origin_cartesian`).
+
+    Args:
+        v_s_D: Spatial part of a tangent vector at x, shape (dim,)
+        x_A: Hyperboloid point, shape (dim+1,)
+        c: Curvature (positive)
+
+    Returns:
+        Spatial part of ``exp_x(v)``, shape (dim,)
+    """
+    c = jnp.asarray(c, dtype=x_A.dtype)
+    sqrt_c = jnp.sqrt(c)
+    x_time, x_s_D = x_A[0], x_A[1:]
+    r_x = safe_norm(x_s_D)
+    near_origin = sqrt_c * r_x <= _NEAR_ORIGIN
+
+    # Radial/perpendicular split of the tangent (the spelling of `radial_perp_decomposition`).
+    x_hat_D = x_s_D / floor_at(r_x, MIN_NORM)
+    rho = jnp.dot(v_s_D, x_hat_D, precision=MATMUL_PRECISION)
+    perp_D = v_s_D - rho * x_hat_D
+    # tau = sqrt(c) * (intrinsic radial component): <v, e_out>_x = rho/(sqrt(c)*x0). On the sheet
+    # x0 >= 1/sqrt(c), so the floor only guards an all-zero "point" (as in `_tangent_norm`).
+    tau = rho / floor_at(x_time, MIN_NORM)
+    perp_sq = _sqnorm(perp_D)
+
+    # theta**2 = c*||v||_x**2 as a polynomial in v: split form away from the origin, and the Cartesian
+    # transport to the origin near it (`_tangent_norm`'s two arms, squared instead of rooted).
+    u_D = _tangent_at_origin_cartesian(v_s_D, x_A, near_origin, c)
+    u_sq = _sqnorm(u_D)
+    theta_sq = jnp.where(near_origin, c * u_sq, c * perp_sq + tau * tau)
+
+    cosh_theta = _cosh_sqrt(theta_sq)
+    sinhc_theta = _sinhc(theta_sq)
+    return cosh_theta * x_s_D + sinhc_theta * v_s_D
+
+
 def _expmap(v: Float[Array, "dim_plus_1"], x: Float[Array, "dim_plus_1"], c: ScalarCurvature) -> Float[Array, "dim_plus_1"]:
     """Exponential map: map tangent vector v at point x to manifold.
 
-    The geodesic length ``‖v‖_x`` comes from :func:`_tangent_norm`, which eliminates ``v₀``
-    through the tangency assumption and returns a sum of two non-negative terms. The literal
-    ``sqrt(⟨v, v⟩_L)`` it replaced subtracts two numbers of size ``(cosh(a)·‖v‖)²``, so it loses one
-    power of ``x₀`` more than the chart itself imposes. Measured in float32 at ``c = 1`` on the
-    exact unit radial tangent scaled to Riemannian norm 1e-3 (float64 reference 1e-3): the literal
-    form returns 1.000353e-3 at ``a = 5``, 8.457e-4 at ``a = 8``, and **exactly 0** from ``a = 11``
-    on — where the map silently degenerates into the finite, plausible ``x + v``, which is the
-    failure this rewrite exists to remove. :func:`_tangent_norm` returns 1.000000e-3 at every one of
-    those radii (evidence: ``logs/2026-09-08_hyperboloid_tangent_primitives/``).
+    ``exp_x(v) = cosh(θ)·x + sinhc(θ)·v`` with ``θ = √c·‖v‖_x``: the spatial part comes from
+    :func:`_expmap_spatial`, and the time slot is rebuilt from it (the reduction :func:`_proj` performs).
+    ``v₀`` is never read.
 
-    ``v₀`` is consequently never read: :func:`_tangent_norm` ignores it, and the ``sinh``-term's
-    contribution to the time slot is discarded by the closing :func:`_proj`, which rebuilds ``res₀``
-    from the spatial part.
+    The geodesic length is a sum of two non-negative terms (see :func:`_expmap_spatial`). The literal
+    ``sqrt(⟨v, v⟩_L)`` subtracts two numbers of size ``(cosh(a)·‖v‖)²``: measured in float32 at ``c = 1``
+    on the exact unit radial tangent scaled to Riemannian norm 1e-3, it returns 8.457e-4 at ``a = 8`` and
+    **exactly 0** from ``a = 11`` on, where the map silently degenerates into ``x + v``
+    (``logs/2026-09-08_hyperboloid_tangent_primitives/``).
+
+    Since 1.7.0, ``θ²`` enters as a polynomial in ``v`` into the smooth ``cosh(√·)`` and ``sinh(√·)/√·``,
+    instead of the floored norm ``θ`` dividing ``sinh(θ)·v``. Values move by rounding; the second
+    derivatives at ``v = 0`` and for tiny tangents, which were NaN in float32 (tangent norms up to 1e-13,
+    every base point) and wrong in float64 (relative error 1.0 at ``v = 0`` to 1e-15 away from the origin),
+    are finite and right in both dtypes (``logs/2026-12-04_v1.7/polar-spec-hyp/spec.md`` section 3.1,
+    ``derivs_expmap_cartesian_only.txt``). The Jacobian at ``x`` = origin, ``v = 0`` is the identity for
+    every ``c``, pinned by ``tests/test_manifold_oracles.py::
+    test_hyperboloid_expmap_at_the_origin_has_the_identity_jacobian``.
+
+    The coordinate along the base point's ray, ``cosh(θ)·r_x + sinhc(θ)·rho``, still cancels for a long
+    inward step. For a base point in a general direction that loss is below the conditioning of the step
+    itself (``eps·e^(a+θ)/4``); only inputs aligned with a coordinate axis see it.
 
     Args:
         v: Tangent vector at x, shape (dim+1,); the time slot is ignored
@@ -994,27 +1056,9 @@ def _expmap(v: Float[Array, "dim_plus_1"], x: Float[Array, "dim_plus_1"], c: Sca
     References:
         Ganea et al. "Hyperbolic neural networks." NeurIPS 2018.
     """
-    sqrt_c = jnp.sqrt(c)
-    # The floor goes on `v_norm` alone — that already makes `c_norm_prod >= sqrt(c)*MIN_NORM > 0`,
-    # normal in both dtypes. `sinh(c_norm_prod)/c_norm_prod` is a sinhc, and it is 1 in the limit
-    # only while numerator and denominator are the *same* quantity: a second
-    # `floor_at(c_norm_prod, MIN_NORM)` on the divisor alone made the ratio sqrt(c) at v = 0 for
-    # every c < 1 (spatial Jacobian sqrt(c)·I, e.g. 0.32·I at c = 0.1), attenuating the first
-    # gradient of a zero-initialised gyro-bias. Pinned by test_manifold_oracles.py::
-    # test_hyperboloid_expmap_at_the_origin_has_the_identity_jacobian, whose Jacobian is
-    # **bit-identical** under this norm and the Minkowski one it replaced (0 of 36 entries differ,
-    # both dtypes, c ∈ {0.1, 1}), and by ::test_hyperboloid_gyro_bias_at_the_origin_has_a_nonzero_
-    # jacobian, which also routes through the rewritten `_addition` and so moves by a few ulps
-    # while staying finite and non-zero.
-    v_norm = floor_at(_tangent_norm(v, x, c), MIN_NORM)
-    c_norm_prod = sqrt_c * v_norm
-
-    cosh_term = cosh(c_norm_prod) * x
-    sinh_term = sinh(c_norm_prod) / c_norm_prod * v
-
-    res = cosh_term + sinh_term
-    res = _proj(res, c)
-    return res
+    res_s_D = _expmap_spatial(v[1:], x, c)
+    inv_c = jnp.asarray(1.0, dtype=x.dtype) / jnp.asarray(c, dtype=x.dtype)
+    return jnp.concatenate([_time_slot(res_s_D, inv_c)[None], res_s_D])
 
 
 def _expmap_0(v: Float[Array, "dim_plus_1"], c: ScalarCurvature) -> Float[Array, "dim_plus_1"]:

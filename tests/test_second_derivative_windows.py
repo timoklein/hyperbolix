@@ -462,8 +462,9 @@ def test_denominator_backward_keeps_no_extra_vectors(name, kept_in_1_5_2, capsys
 # inside (``x₀ = sqrt(1/c + ‖x_s‖²)``, ``v₀ = ⟨x_s, v_s⟩/x₀``), so its gradient holds every first derivative and its
 # Hessian the mixed ``∂²/∂c∂p`` and every pure second derivative. Oracle: central differences (step 1e-5) of float64
 # values for the gradient and of the float64 ``jax.grad`` for the Hessian; the gradient is right in 1.6 wherever the
-# Hessian was wrong, so the oracle does not share the second-derivative code under test. Bound 1e-6 relative to the
-# largest entry.
+# Hessian was wrong, so the oracle does not share the second-derivative code under test. Errors are relative to
+# ``max(1, largest oracle entry)``: at the origin with a zero step the true Hessian is exactly zero, and an error
+# relative to the finite differences' own noise there would mean nothing.
 #
 # 1.6 transport took ``C = cosh(θ/2)`` and the angular term from the norms of ``_polar_frame`` (the chord), whose
 # squares have a zero Hessian where the true one is ``2·I``: its Hessian was off by 0.3 at ``y = x`` and 0.4 at ``y``
@@ -513,8 +514,8 @@ def _hp_derivative_errors(make_loss: Callable, z0_Z: np.ndarray, dtype, h: float
     """Gradient and both Hessian modes of ``make_loss(dtype)`` against central differences in float64.
 
     The oracle is taken at the input rounded to ``dtype`` (what the code under test sees): differences of the float64
-    loss for the gradient, of the float64 ``jax.grad`` for the Hessian. Errors are relative to the largest oracle
-    entry; a non-finite entry counts as ``inf``.
+    loss for the gradient, of the float64 ``jax.grad`` for the Hessian. Errors are relative to ``max(1, largest
+    oracle entry)``; a non-finite entry counts as ``inf``.
     """
     z0_64 = jnp.asarray(np.asarray(z0_Z, dtype=dtype), dtype=jnp.float64)
     loss64 = jax.jit(make_loss(jnp.float64))
@@ -534,7 +535,8 @@ def _hp_derivative_errors(make_loss: Callable, z0_Z: np.ndarray, dtype, h: float
         value = np.asarray(value, dtype=np.float64)
         want = fd_grad if name == "grad" else fd_hess
         finite = np.all(np.isfinite(value))
-        errors[name] = float(np.max(np.abs(value - want)) / np.max(np.abs(want))) if finite else float("inf")
+        scale = max(1.0, float(np.max(np.abs(want))))
+        errors[name] = float(np.max(np.abs(value - want))) / scale if finite else float("inf")
     return errors
 
 
@@ -547,8 +549,106 @@ def _hp_ptransp_loss(model: str, dtype) -> Callable:
 @pytest.mark.parametrize("model", ["hyperboloid"])
 @pytest.mark.parametrize("case", list(_HP_PTRANSP_CASES))
 def test_ptransp_second_derivatives_against_finite_differences(model, case):
-    """Float64, ``c = 0.7``, ``D = 3``, bound 1e-6 (spec 1.7: 6e-15 against a 90-digit oracle; 1.6: 0.3 and 0.4)."""
+    """Float64, ``c = 0.7``, ``D = 3``, bound 1e-6 (measured 4.5e-11; 1.6: 0.42 at ``y = x``, 1.0 on the ray)."""
     x_s, y_s = _HP_PTRANSP_CASES[case]
     z0 = np.concatenate([_HP_V_D, x_s, y_s, [_HP_C]])
     errors = _hp_derivative_errors(functools.partial(_hp_ptransp_loss, model), z0, jnp.float64)
     assert max(errors.values()) <= 1e-6, f"{model} {case}: {errors}"
+
+
+# ``expmap`` (1.7.0): 1.6 divided ``sinh(θ)·v`` by the floored norm ``θ = √c·‖v‖_x``, which normalizes a direction, so
+# its float32 Hessian was NaN for tangent norms up to 1e-13 at every base point and wrong at 1e-8 (errors 7 to 10 at
+# radius ≤ 1), and its float64 Hessian was wrong (relative error 1.0) at ``v = 0`` to 1e-15 away from the origin, both
+# models. 1.7 takes ``θ²`` as a polynomial in ``v`` into the smooth ``_cosh_sqrt``/``_sinhc``.
+
+_HP_VDIR_D = _HP_V_D / np.linalg.norm(_HP_V_D)
+# (scaled base radius, tangent norm)
+_HP_EXPMAP_E1_CASES = [(radius, v_norm) for radius in (1.0, np.sinh(8.0)) for v_norm in (0.0, 1e-20, 1e-15)]
+_HP_EXPMAP_E2_CASES = [
+    (radius, v_norm) for radius in (0.0, 1e-3, 1.0, np.sinh(8.0)) for v_norm in (0.0, 1e-20, 1e-15, 1e-13, 1e-8)
+]
+
+
+def _hp_expmap(model: str, dtype) -> Callable:
+    """``(v_s, x_s, c) -> (D,)`` through the public ``expmap`` of ``model``."""
+    if model == "pv":
+        return hj.manifolds.ProperVelocity(dtype=dtype).expmap
+    manifold = hj.manifolds.Hyperboloid(dtype=dtype)
+
+    def fn(v_s, x_s, c):
+        x_A = _hp_lift(x_s, c)
+        v_A = jnp.concatenate([(x_s @ v_s / x_A[0])[None], v_s])
+        return manifold.expmap(v_A, x_A, c)[1:]
+
+    return fn
+
+
+def _hp_expmap_loss(model: str, dtype) -> Callable:
+    fn = _hp_expmap(model, dtype)
+    w_D = jnp.asarray(_W_D, dtype=dtype)
+    return lambda z: w_D @ fn(z[0:3], z[3:6], z[6])
+
+
+def _hp_expmap_errors(model: str, case: tuple[float, float], dtype) -> dict[str, float]:
+    radius, v_norm = case
+    z0 = np.concatenate([v_norm * _HP_VDIR_D, _hp_point(radius), [_HP_C]])
+    return _hp_derivative_errors(functools.partial(_hp_expmap_loss, model), z0, dtype)
+
+
+@pytest.mark.parametrize("model", ["hyperboloid"])
+@pytest.mark.parametrize("case", _HP_EXPMAP_E1_CASES, ids=[f"x={r:.3g}-v={v:g}" for r, v in _HP_EXPMAP_E1_CASES])
+def test_expmap_second_derivatives_at_a_zero_or_tiny_step_float64(model, case):
+    """Float64, base point at scaled radius 1 and sinh 8, ``‖v‖ = 0, 1e-20, 1e-15``: bound 1e-6 (measured 1.7e-11; 1.6:
+    0.65 and 1.0)."""
+    errors = _hp_expmap_errors(model, case, jnp.float64)
+    assert max(errors.values()) <= 1e-6, f"{model} {case}: {errors}"
+
+
+@pytest.mark.parametrize("model", ["hyperboloid"])
+@pytest.mark.parametrize("case", _HP_EXPMAP_E2_CASES, ids=[f"x={r:.3g}-v={v:g}" for r, v in _HP_EXPMAP_E2_CASES])
+def test_expmap_second_derivatives_at_a_zero_or_tiny_step_float32(model, case):
+    """Float32 derivatives finite and within 3e-5 of the float64 oracle at the float32-rounded input (measured
+    7.4e-8; 1.6: NaN for ``‖v‖ <= 1e-13``, error 0.13 to 16 at 1e-8)."""
+    errors = _hp_expmap_errors(model, case, jnp.float32)
+    assert max(errors.values()) <= 3e-5, f"{model} {case}: {errors}"
+
+
+def _hp_expmap_seam_errors(model: str, side: str) -> dict[str, float]:
+    """Float32 value and Jacobian against float64 for a step of length 3 at base radius 0.1·(1 ± 1e-3)."""
+    factor = 1.0 - 1e-3 if side == "-" else 1.0 + 1e-3
+    z0 = np.concatenate([3.0 * _HP_VDIR_D, _hp_point(0.1 * factor), [_HP_C]]).astype(np.float32)
+    errors = {}
+    for name, make in (("value", _hp_expmap_loss), ("jacobian", lambda m, d: jax.jacfwd(_hp_expmap_loss(m, d)))):
+        got = np.asarray(jax.jit(make(model, jnp.float32))(jnp.asarray(z0)), dtype=np.float64)
+        want = np.asarray(jax.jit(make(model, jnp.float64))(jnp.asarray(z0, dtype=jnp.float64)))
+        scale = max(1.0, float(np.max(np.abs(want))))
+        errors[name] = float(np.max(np.abs(got - want))) / scale if np.all(np.isfinite(got)) else float("inf")
+    return errors
+
+
+@pytest.mark.parametrize("model", ["hyperboloid"])
+@pytest.mark.parametrize("side", ["-", "+"])
+def test_expmap_is_continuous_across_the_near_origin_threshold(model, side):
+    """Base radius ``0.1·(1 ± 1e-3)``, where the geodesic length switches between the Cartesian and the split form:
+    float32 value and Jacobian within 5e-6 of float64 relative to ``max(1, |reference|)`` (measured 5.3e-7)."""
+    errors = _hp_expmap_seam_errors(model, side)
+    assert max(errors.values()) <= 5e-6, f"{model} {side}: {errors}"
+
+
+@pytest.mark.parametrize("dtype", _DTYPES, ids=_DTYPE_IDS)
+@pytest.mark.parametrize("where", ["v", "x", "c"])
+@pytest.mark.parametrize("model", ["hyperboloid"])
+def test_expmap_keeps_non_finite_inputs_non_finite(model, where, dtype):
+    """A NaN in ``v``, ``x`` or ``c`` gives a non-finite result."""
+    v_s = jnp.asarray(_HP_V_D, dtype=dtype)
+    x_s = jnp.asarray(_hp_point(2.0), dtype=dtype)
+    c = jnp.asarray(_HP_C, dtype=dtype)
+    nan = jnp.asarray(jnp.nan, dtype=dtype)
+    if where == "v":
+        v_s = v_s.at[1].set(nan)
+    elif where == "x":
+        x_s = x_s.at[0].set(nan)
+    else:
+        c = nan
+    out = np.asarray(_hp_expmap(model, dtype)(v_s, x_s, c))
+    assert not np.all(np.isfinite(out)), f"NaN in {where} gave the finite {out}"
