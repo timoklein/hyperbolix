@@ -28,6 +28,7 @@ from .hyperboloid_linear import (
     _fgg_weight_init,
     _fhcnn_point_from_space,
     _fhnn_forward,
+    _fhnn_point_from_logits,
     _get_effective_kernel,
     _hyperboloid_plfc_forward,
 )
@@ -498,6 +499,13 @@ class HypConv2DHyperboloidFHNN(nnx.Module):
         3) Apply HCat (Lorentz direct concatenation) to combine receptive field points
         4) Pass through FHNN linear (sigmoid time + spatial rescaling)
 
+    Since 1.7, without an ``activation`` and while dropout is inactive (no ``dropout_rate``, or
+    deterministic), the layer computes steps 2-4 without building the patches: the linear map of
+    the HCat point is a convolution of the spatial coordinates with the kernel's spatial columns
+    plus the patch's HCat time coordinate, a window sum, times the kernel's time column. The value
+    is that of steps 2-4 up to rounding. An ``activation`` or active dropout acts on the HCat-ed
+    point itself, so those configurations keep the explicit patches.
+
     Parameters
     ----------
     manifold_module : Hyperboloid
@@ -643,6 +651,54 @@ class HypConv2DHyperboloidFHNN(nnx.Module):
         # Map to manifold if needed (static branch - JIT friendly)
         x = _map_input_to_manifold(x, self.manifold, self.input_space, c)
 
+        # Static choice of the path (Python bools, baked in at trace time). Dropout and the
+        # activation act on the HCat-ed point itself (the activation may be any function of it, such
+        # as a hyperboloid activation that rebuilds the time coordinate), so either one keeps the
+        # patch path. `nnx.Dropout` returns its input unchanged when deterministic, so a
+        # deterministic dropout takes the native path, with the same value.
+        dropout_active = False
+        if self.dropout is not None:
+            dropout_deterministic = deterministic if deterministic is not None else self.dropout.deterministic
+            dropout_active = self.dropout.rate > 0.0 and not dropout_deterministic
+        if self.activation is None and not dropout_active:
+            return self._native_forward(x, c)
+        return self._patch_forward(x, c, deterministic)
+
+    def _native_forward(
+        self,
+        x: Float[Array, "batch height width in_channels"],
+        c: float | Array,
+    ) -> Float[Array, "batch out_height out_width out_channels"]:
+        """HCat + FHNN linear without the patch tensor (no activation, dropout inactive).
+
+        The linear map of the HCat point is conv(spatial map, kernel's spatial columns) + (patch
+        time) * (kernel's time column) + bias; the same value as :meth:`_patch_forward` up to
+        rounding.
+        """
+        xs_BPQD, time_BHW1 = _hcat_conv_operands(
+            x, self.manifold, self.kernel_size, self.stride, self.padding, self.pad_mode, c
+        )
+        # Parameters in the manifold's dtype, as in `_fhnn_forward`.
+        kernel_OA = self.kernel[...].astype(xs_BPQD.dtype)  # (O, A), A = hcat ambient
+        bias_O = self.bias[...].astype(xs_BPQD.dtype)[0]  # (O,)
+        scale_val = jnp.asarray(self.scale[...], dtype=xs_BPQD.dtype)
+        # Layer weight GEMM, now a convolution: no `precision` kwarg, as on the einsum it replaces.
+        z_BHWO = (
+            _hcat_spatial_conv(xs_BPQD, kernel_OA[:, 1:].T, self.kernel_size, self.stride, None)
+            + time_BHW1 * kernel_OA[:, 0]
+            + bias_O
+        )  # (B, H', W', O)
+        batch, out_h, out_w, _ = z_BHWO.shape
+        linear_out_NC = _fhnn_point_from_logits(z_BHWO.reshape(-1, self.out_channels), c, scale_val, self.eps)
+        return linear_out_NC.reshape(batch, out_h, out_w, self.out_channels)
+
+    def _patch_forward(
+        self,
+        x: Float[Array, "batch height width in_channels"],
+        c: float,
+        deterministic: bool | None,
+    ) -> Float[Array, "batch out_height out_width out_channels"]:
+        """Explicit patches, one ``hcat`` per patch, then activation, dropout and the FHNN linear map."""
         # Extract patches: (B, H, W, kh, kw, C)
         patches_BHWkhkwC = extract_patches(x, self.kernel_size, self.stride, self.padding, self.pad_mode, c)
         batch, out_h, out_w, kh, kw, in_c = patches_BHWkhkwC.shape

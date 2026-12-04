@@ -134,3 +134,161 @@ def test_pad_mode_default_is_edge_and_invalid_raises():
     assert HypConv2DHyperboloidFHNN(manifold, 4, 5, 3, rngs=nnx.Rngs(0)).pad_mode == "edge"
     with pytest.raises(ValueError, match="pad_mode"):
         HypConv2DHyperboloidFHNN(manifold, 4, 5, 3, rngs=nnx.Rngs(0), pad_mode="zeros")
+
+
+# --------------------------------------------------------------------------- #
+# Native convolution (1.7, no activation, dropout inactive) against the patch path
+# --------------------------------------------------------------------------- #
+# (kernel, stride, padding, pad_mode, (H, W)): odd/even and non-square kernels, stride 1 and 2,
+# SAME and VALID, both pad modes, non-square inputs.
+FHNN_NATIVE_GEOMETRIES = [
+    (3, 1, "SAME", "edge", (5, 6)),
+    (3, 1, "SAME", "origin", (5, 6)),
+    (3, 2, "SAME", "origin", (7, 6)),
+    (2, 1, "SAME", "edge", (5, 4)),
+    ((2, 3), (2, 1), "SAME", "origin", (6, 5)),
+    (3, 1, "VALID", "edge", (5, 6)),
+    ((2, 2), (2, 2), "VALID", "origin", (6, 7)),
+]
+
+
+def _geometry_id(geometry):
+    kernel, stride, padding, pad_mode, (height, width) = geometry
+    return f"k{kernel}-s{stride}-{padding}-{pad_mode}-{height}x{width}"
+
+
+def _image(shape, c, dtype, seed=0, scale=0.4):
+    space = np.random.default_rng(seed).standard_normal((*shape[:-1], shape[-1] - 1)) * scale
+    time = np.sqrt(np.sum(space**2, axis=-1, keepdims=True) + 1.0 / c)
+    return jnp.asarray(np.concatenate([time, space], axis=-1), dtype=dtype)
+
+
+def _max_rel_diff(a, b):
+    a, b = np.asarray(a, dtype=np.float64), np.asarray(b, dtype=np.float64)
+    return float(np.max(np.abs(a - b)) / max(np.max(np.abs(b)), 1e-300))
+
+
+def _fhnn_conv(geometry, dtype, seed=0, **kwargs):
+    kernel, stride, padding, pad_mode, _ = geometry
+    conv = HypConv2DHyperboloidFHNN(
+        Hyperboloid(dtype=dtype),
+        4,
+        6,
+        kernel,
+        rngs=nnx.Rngs(params=seed, dropout=seed + 100),
+        stride=stride,
+        padding=padding,
+        pad_mode=pad_mode,
+        param_dtype=dtype,
+        **kwargs,
+    )
+    # The init zeroes the kernel's time column and the bias: give both weight, so the native
+    # path's time and bias terms are exercised.
+    rng = np.random.default_rng(seed + 7)
+    conv.kernel[...] = conv.kernel[...].at[:, 0].set(jnp.asarray(rng.uniform(-0.3, 0.3, 6), dtype=dtype))
+    conv.bias[...] = jnp.asarray(rng.uniform(-0.2, 0.2, (1, 6)), dtype=dtype)
+    return conv
+
+
+@pytest.mark.parametrize("geometry", FHNN_NATIVE_GEOMETRIES, ids=_geometry_id)
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_native_matches_patch_path(geometry, dtype):
+    """The native convolution gives the patch-path output: float64 to 1e-12, float32 to rounding."""
+    c = 0.7
+    conv = _fhnn_conv(geometry, dtype)
+    x = _image((2, *geometry[4], 4), c, dtype)
+    got, expected = conv(x, c), conv._patch_forward(x, c, None)
+    assert got.dtype == expected.dtype == dtype and got.shape == expected.shape
+    assert _max_rel_diff(got, expected) <= (1e-12 if dtype == jnp.float64 else 2e-6)
+
+
+def test_native_path_is_taken_only_without_activation_and_active_dropout(monkeypatch):
+    """Which configurations take the native path, and that a deterministic dropout agrees with no dropout."""
+    c, dtype = 0.7, jnp.float64
+    geometry = FHNN_NATIVE_GEOMETRIES[1]
+    x = _image((2, *geometry[4], 4), c, dtype)
+    plain = _fhnn_conv(geometry, dtype)
+    with_dropout = _fhnn_conv(geometry, dtype, dropout_rate=0.3)  # same seed: the same weights
+    with_activation = _fhnn_conv(geometry, dtype, activation=jnp.tanh)
+
+    calls = []
+    native = HypConv2DHyperboloidFHNN._native_forward
+    monkeypatch.setattr(
+        HypConv2DHyperboloidFHNN, "_native_forward", lambda self, *a: calls.append("native") or native(self, *a)
+    )
+    y_plain = plain(x, c)
+    y_det = with_dropout(x, c)  # deterministic by default
+    y_det_call = with_dropout(x, c, deterministic=True)
+    assert calls == ["native"] * 3
+    np.testing.assert_array_equal(np.asarray(y_det), np.asarray(y_plain))
+    np.testing.assert_array_equal(np.asarray(y_det_call), np.asarray(y_plain))
+
+    calls.clear()
+    y_drop = with_dropout(x, c, deterministic=False)
+    nnx.view(with_dropout, deterministic=False)(x, c)
+    y_act = with_activation(x, c)
+    assert calls == []  # active dropout and an activation keep the patch path
+    assert not np.allclose(np.asarray(y_drop), np.asarray(y_plain), atol=1e-4)
+    # The patch path with dropout off is the native value to rounding.
+    assert _max_rel_diff(with_dropout._patch_forward(x, c, True), y_plain) <= 1e-12
+    assert np.all(np.isfinite(np.asarray(y_act)))
+
+
+@pytest.mark.parametrize("geometry", FHNN_NATIVE_GEOMETRIES[:3] + FHNN_NATIVE_GEOMETRIES[6:], ids=_geometry_id)
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_native_gradients_match_patch_path(geometry, dtype):
+    """d/dx, d/d(kernel, bias, scale) and d/dc of a weighted output sum equal those of the patch path."""
+    c = jnp.asarray(0.7, dtype=dtype)
+    conv = _fhnn_conv(geometry, dtype)
+    x = _image((2, *geometry[4], 4), 0.7, dtype)
+    graphdef, params = nnx.split(conv)
+    probe = jnp.asarray(np.random.default_rng(5).standard_normal(conv(x, c).shape), dtype=dtype)
+
+    def grads(forward):
+        def loss(params, x, c):
+            return jnp.sum(forward(nnx.merge(graphdef, params), x, c) * probe)
+
+        return jax.jit(jax.grad(loss, argnums=(0, 1, 2)))(params, x, c)  # jit: the training case
+
+    g_new = grads(lambda m, x, c: m(x, c))
+    g_old = grads(lambda m, x, c: m._patch_forward(x, c, None))
+    tol = 1e-11 if dtype == jnp.float64 else 2e-5
+    for new, old in zip(jax.tree.leaves(g_new), jax.tree.leaves(g_old), strict=True):
+        assert np.all(np.isfinite(np.asarray(new)))
+        assert _max_rel_diff(new, old) <= tol
+
+
+def test_native_jit_and_vmap_over_parameters():
+    """A vmap over stacked parameter sets (a grouped convolution) compiles and matches each set alone."""
+    c, dtype = 0.7, jnp.float64
+    geometry = FHNN_NATIVE_GEOMETRIES[1]
+    convs = [_fhnn_conv(geometry, dtype, seed=s) for s in range(3)]
+    graphdef = nnx.split(convs[0])[0]
+    stacked = jax.tree.map(lambda *a: jnp.stack(a), *[nnx.split(m)[1] for m in convs])
+    x = _image((2, *geometry[4], 4), c, dtype)
+
+    batched = jax.jit(jax.vmap(lambda p: nnx.merge(graphdef, p)(x, c)))(stacked)
+    for i, conv in enumerate(convs):
+        assert _max_rel_diff(batched[i], conv._patch_forward(x, c, None)) <= 1e-12
+    xs = jnp.stack([_image((2, *geometry[4], 4), c, dtype, seed=s) for s in range(3)])
+    both = jax.jit(jax.vmap(lambda p, x: nnx.merge(graphdef, p)(x, c)))(stacked, xs)
+    for i, conv in enumerate(convs):
+        assert _max_rel_diff(both[i], conv._patch_forward(xs[i], c, None)) <= 1e-12
+
+
+@pytest.mark.parametrize("bad", [np.inf, np.nan])
+@pytest.mark.parametrize("pad_mode", ["origin", "edge"])
+def test_non_finite_time_coordinate_stays_non_finite(bad, pad_mode):
+    """An inf or NaN time coordinate in one pixel makes every output that reads it NaN, as with `hcat`.
+
+    At init the kernel's time column is zero, and 0 * NaN is still NaN: the default layer is loud too.
+    """
+    c, dtype = 1.0, jnp.float32
+    conv = HypConv2DHyperboloidFHNN(Hyperboloid(dtype=dtype), 4, 6, 3, rngs=nnx.Rngs(0), pad_mode=pad_mode)
+    x = _image((1, 5, 5, 4), c, dtype).at[0, 2, 2, 0].set(bad)
+    got, expected = np.asarray(conv(x, c)), np.asarray(conv._patch_forward(x, c, None))
+    reads_bad = np.zeros((5, 5), dtype=bool)
+    reads_bad[1:4, 1:4] = True  # the 3x3 windows (stride 1, SAME) that contain pixel (2, 2)
+    assert np.all(np.isnan(got[0][reads_bad]))
+    assert np.all(np.isfinite(got[0][~reads_bad]))
+    np.testing.assert_array_equal(np.isnan(got), np.isnan(expected))

@@ -189,6 +189,20 @@ def _fhnn_forward(
     # `jax_default_matmul_precision` (TF32 on Ampere/Hopper). See hyperbolix.utils.precision.
     z_BO = jnp.einsum("bi,oi->bo", x_BI, kernel_OI) + bias_1O  # (B, O)
 
+    return _fhnn_point_from_logits(z_BO, c, scale_val, eps)
+
+
+def _fhnn_point_from_logits(
+    z_BO: Float[Array, "batch out_dim"],
+    c: float | Array,
+    scale_val: Array,
+    eps: float,
+) -> Float[Array, "batch out_dim"]:
+    """FHNN output point from the linear map's output ``z`` (time logit first, then spatial).
+
+    Shared by ``_fhnn_forward`` and the native convolution of ``HypConv2DHyperboloidFHNN``.
+    ``scale_val`` must already be in ``z``'s dtype.
+    """
     # Split into time logit and spatial components
     z0_B1 = z_BO[:, 0:1]  # (B, 1)
     z_rem_BD = z_BO[:, 1:]  # (B, D) where D = out_dim - 1
