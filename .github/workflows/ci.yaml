@@ -1,10 +1,12 @@
 name: CI
 
 on:
+  # Pushes to main, and pull requests (forks included). A feature branch is
+  # tested through its pull request, so each push to it runs the jobs once;
+  # with an unrestricted push trigger it ran them twice (push and pull_request).
+  # A branch without a pull request gets no run: open one (a draft is enough).
   push:
-  # Pull requests, including those from forks, whose pushes do not run this
-  # workflow here. A branch of this repository with an open pull request runs
-  # the jobs twice (once per event), which is the price of covering forks.
+    branches: [main]
   pull_request:
   # Weekly, and on demand from the Actions tab: the test matrix against the
   # newest dependency versions pyproject.toml allows instead of the locked ones

@@ -103,7 +103,7 @@ Timings are new/old ratios against 1.5.2 on the release tree, in float32, on an 
 
 ### Tooling
 - Pre-commit sorts imports with ruff's import rule (`I`, configured in `pyproject.toml` to match isort's black profile) instead of the separate isort hook.
-- CI also runs on pull requests, forks included, against the locked versions.
+- CI runs on pull requests, forks included, and on pushes to `main`, against the locked versions; a push to a branch with an open pull request runs it once instead of twice.
 
 ### Documentation
 - [Numerical-stability guide](user-guide/numerical-stability.md): new sections on [smooth origin maps](user-guide/numerical-stability.md#smooth-origin-maps), [HNN++ scores at large tangent inputs](user-guide/numerical-stability.md#poincare-tangent-input), [the Ganea MLR head](user-guide/numerical-stability.md#poincare-ganea-mlr), [the Poincaré batch mean and the weighted midpoint's memory](user-guide/numerical-stability.md#poincare-batchnorm-mean), [`hcat`'s time coordinate](user-guide/numerical-stability.md#hcat-time-coordinate) and `LorentzMLA(score_dtype=...)`; the ceiling and Möbius-denominator text follows the relative margin and the closed form; `HypLinearPoincarePP` and `HypConv2DPoincare` leave the list of silent overflow sites.
