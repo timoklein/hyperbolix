@@ -207,7 +207,7 @@ def low_dim_probabilities(
     Args:
         y_NK: Low-dimensional Poincaré ball coordinates, shape (N, K).
         gamma: Kernel scale gamma (paper default 0.1).
-        c: Curvature (positive).
+        c: Curvature (positive), cast to the dtype of ``y_NK``.
         exact_cauchy: Use the paper Eq. 9 squared-distance kernel instead of the default
             plain-distance kernel.
 
@@ -216,6 +216,7 @@ def low_dim_probabilities(
         ``≥ eps``, diagonal 0.
     """
     dtype = y_NK.dtype
+    c = jnp.asarray(c, dtype=dtype)  # the embedding's dtype decides: a float64 c must not promote Q (or the KL)
     eps = _MACHINE_EPS
     n_points, n_components = y_NK.shape
 
@@ -261,7 +262,7 @@ def kl_divergence_loss(
         y_NK: Low-dimensional Poincaré ball coordinates, shape (N, K).
         p_NN: High-dimensional (possibly exaggerated) joint similarities, shape (N, N).
         gamma: Kernel scale gamma.
-        c: Curvature (positive).
+        c: Curvature (positive), cast to the dtype of ``y_NK``.
         exact_cauchy: Kernel-form flag forwarded to :func:`low_dim_probabilities`.
 
     Returns:

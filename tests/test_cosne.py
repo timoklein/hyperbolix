@@ -439,6 +439,31 @@ def test_float64_curvature_keeps_float32_output(model_name, c):
     np.testing.assert_array_equal(np.asarray(model.embedding_), np.asarray(reference.embedding_))
 
 
+@pytest.mark.parametrize("exact_cauchy", [False, True])
+def test_low_dim_and_kl_follow_embedding_dtype(exact_cauchy):
+    """The embedding's dtype decides: a float64 or Python-float ``c`` with a float32 embedding (x64 is on here)
+    gives float32 ``Q``, KL and gradient, equal bit for bit to the call with a float32 ``c``.
+
+    Before the fix a float64 ``c`` (a 0-d array or ``np.float64``) promoted ``Q`` and the KL to float64; a
+    Python-float ``c`` already matched and stays in the loop as a guard.
+    """
+    dtype = jnp.float32
+    c = 0.3  # not representable in float32, so a float64 root and a float32 root can differ
+    x = _ball_points(10, 40, 5, c, 1.0, dtype)
+    p = joint_probabilities(compute_pairwise_distances(x, Poincare(dtype=dtype), c), 8.0)
+    y = _ball_points(11, 40, 2, c, 0.5, dtype)
+    c32 = jnp.asarray(c, jnp.float32)
+    q_ref = low_dim_probabilities(y, 0.1, c32, exact_cauchy=exact_cauchy)
+    kl_ref, g_ref = jax.value_and_grad(kl_divergence_loss)(y, p, 0.1, c32, exact_cauchy=exact_cauchy)
+    for c_other in (jnp.asarray(c, jnp.float64), np.float64(c), c):
+        q = low_dim_probabilities(y, 0.1, c_other, exact_cauchy=exact_cauchy)
+        kl, g = jax.value_and_grad(kl_divergence_loss)(y, p, 0.1, c_other, exact_cauchy=exact_cauchy)
+        assert q.dtype == dtype and kl.dtype == dtype and g.dtype == dtype, (type(c_other), q.dtype, kl.dtype, g.dtype)
+        np.testing.assert_array_equal(np.asarray(q), np.asarray(q_ref))
+        np.testing.assert_array_equal(np.asarray(kl), np.asarray(kl_ref))
+        np.testing.assert_array_equal(np.asarray(g), np.asarray(g_ref))
+
+
 # --- 15. f32 joint P is not floor-dominated (sklearn float64-eps floor semantics) --------
 def test_joint_probabilities_f32_sum_close_to_one():
     """In float32 the P floor is float64 eps (sklearn's MACHINE_EPSILON), so ``ΣP ≈ 1``.
