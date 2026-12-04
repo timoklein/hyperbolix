@@ -81,8 +81,10 @@ from jaxtyping import Array, Float
 from ..utils.math_utils import (
     MIN_NORM,
     _artanhc,
+    _cosh_sqrt,
     _origin_far_c,
     _origin_series_mask,
+    _pow2_divisor,
     _safe_sq_norm_and_norm,
     _scalar_mul_ratio,
     _sinhc,
@@ -948,7 +950,8 @@ def _compute_mlr_pp_tangent(
     bit and the second line is ``jnp.arcsinh``'s own expansion term for term. There is no regime
     branch over rows, so rows never couple and nothing changes under ``vmap``. The Jacobian at
     ``v = 0`` stays ``4·z`` for every ``r``, and the second derivatives are exact there and at small
-    ``‖v‖``, where ``sinh(T)/‖v‖`` is taken from its series in ``T²`` (``T < 1/4``; see the code).
+    ``‖v‖``, where ``sinh(T)/‖v‖`` and ``cosh(T)`` are taken from their series in ``T²`` (``T < 1/4``;
+    see the code).
 
     Args:
         v: Tangent vector(s) at the origin, shape (batch, in_dim)
@@ -968,42 +971,43 @@ def _compute_mlr_pp_tangent(
     sqrt_c2r_1P = 2 * sqrt_c * r.T  # (1, P) — r is (P, 1), .T broadcasts
     z_norm_P1 = floor_at(safe_norm(z)[:, None], min_enorm)  # (P, 1), as in `_compute_mlr_pp`
 
-    # `safe_norm`, for the reason `_expmap_0` gives: `v` is a tangent vector of unbounded magnitude.
-    # The route through the ball paid the same two passes inside `_expmap_0` plus λ's `sum(x**2)`.
-    # The floor sits on `v_norm`, and `sinh(2t)/‖v‖` takes its limit 2√c at v = 0, so the Jacobian at
-    # v = 0 is 4·z, as through the ball.
-    v_norm_raw_B1 = safe_norm(v)[:, None]  # (B, 1)
-    v_norm_B1 = floor_at(v_norm_raw_B1, MIN_NORM)  # (B, 1)
-    two_t_B1 = 2 * sqrt_c * v_norm_B1  # (B, 1): scaled radius of expmap_0(v)
+    # One reduction over the input gives ‖v‖ and ‖v‖²: `safe_norm`'s power-of-two rescale (`v` is a
+    # tangent vector of unbounded magnitude, see `_expmap_0`) with its divisor D clamped below at 1, as
+    # in `_poincare_sinh_lift`, so only rows with max|v| >= 2 are scaled. ‖v‖ = D·sqrt(q) is then
+    # `safe_norm`'s bit for bit wherever no square is subnormal (a power-of-two scale commutes with
+    # rounding); it is used only on rows with T = 2√c‖v‖ >= 1/4. ‖v‖² = D²·q is the polynomial Σv² in
+    # every derivative, D a gradient-free constant >= 1: nothing in it flushes or overflows down to v = 0
+    # (`_safe_sq_norm_and_norm`'s divisor² is subnormal in float32 below ‖v‖ ≈ 1e-19, and its
+    # forward-over-forward second derivative there is 0·inf = NaN). The route through the ball paid the
+    # same two passes inside `_expmap_0` plus λ's `sum(x**2)`.
+    one = jnp.asarray(1.0, dtype=v.dtype)
+    scale_B1 = jax.lax.stop_gradient(floor_at(jnp.max(jnp.abs(v), axis=-1, keepdims=True), one))  # (B, 1)
+    divisor_B1 = _pow2_divisor(scale_B1)  # (B, 1), exact power of two >= 1
+    q_B1 = jnp.sum((v / divisor_B1) ** 2, axis=-1, keepdims=True)  # (B, 1): ‖v‖²/D², < 4·I
+
+    # Rows near the origin, T < 1/4 (zero padding, zero-init branches, small inputs; m_T = 0 there),
+    # take sinh(T)/‖v‖ and cosh(T) from their Maclaurin series in T² = 4c·‖v‖², smooth through v = 0 in
+    # every derivative. Divided by the norm, the ratio's derivatives subtract terms of size 1/‖v‖
+    # (first) and 1/‖v‖³ (second) whose difference is O(‖v‖), so its Hessian lost eps/‖v‖ (float64: 5e-3
+    # at ‖v‖ = 1e-13; float32: 0.1 at 1e-6) and was `inf` in float32 just above a 1e-15 norm floor; and
+    # cosh of a floored norm has no curvature at v = 0, where cosh(2√c‖v‖) has Hessian 4c·I. D is
+    # replaced by 1 on the other rows, where D² can overflow (their series argument is unused).
+    near_B1 = _origin_series_mask(4 * c * (divisor_B1 * divisor_B1) * q_B1)  # (B, 1)
+    divisor_near_B1 = jnp.where(near_B1, divisor_B1, one)  # (B, 1)
+    t2_B1 = jnp.where(near_B1, 4 * c * (divisor_near_B1 * divisor_near_B1) * q_B1, jnp.zeros_like(q_B1))  # (B, 1): T²
+
+    # The other rows, T >= 1/4: the norm and the scaled factors of T (`sqrt` kept off q = 0 on the near
+    # rows, whose T is set to 0: their m_T must be 0). Past the seam sinh(T) carries e^{-m_T}, which the
+    # series does not.
+    v_norm_B1 = divisor_B1 * jnp.sqrt(jnp.where(near_B1, one, q_B1))  # (B, 1): ‖v‖ where T >= 1/4
+    two_t_B1 = jnp.where(near_B1, jnp.zeros_like(q_B1), 2 * sqrt_c * v_norm_B1)  # (B, 1): scaled radius of expmap_0(v)
 
     # Per-row and per-column factors, each scaled by e^{-m} past the seam (m = 0, bit-identical,
     # at or below it).
     sinh_T_B1, cosh_T_B1, m_T_B1, e_T_B1, em1_T_B1 = _scaled_sinh_cosh(two_t_B1, seam)  # (B, 1) each
     sinh_d_1P, cosh_d_1P, m_d_1P, e_d_1P, em1_d_1P = _scaled_sinh_cosh(sqrt_c2r_1P, seam)  # (1, P) each
-
-    # Rows near the origin, T < 1/4 (m_T = 0 there; the rows at the norm floor among them), and their
-    # ‖v‖² as the plain polynomial Σv², exact in every derivative down to v = 0 (`_safe_sq_norm_and_norm`'s
-    # is not in float32 below ‖v‖ ≈ 1e-19: its divisor² flushes to 0, and forward-over-forward forms
-    # 0·inf = NaN). The rows are small, so Σv² cannot overflow; elsewhere it is 0.
-    near_B1 = _origin_series_mask(two_t_B1 * two_t_B1)  # (B, 1)
-    v_near_BI = jnp.where(near_B1, v, jnp.zeros_like(v))  # (B, I)
-    sq_near_B1 = jnp.sum(v_near_BI * v_near_BI, axis=-1, keepdims=True)  # (B, 1)
-    # `sinh(T)/‖v‖` on those rows as 2√c·sinhc(T²), the Maclaurin series in T² = 4c·‖v‖²: smooth
-    # through v = 0 in every derivative. Divided by the norm, the ratio's derivatives subtract terms of
-    # size 1/‖v‖ (first) and 1/‖v‖³ (second) whose difference is O(‖v‖), so the Hessian lost eps/‖v‖
-    # (float64: 5e-3 at ‖v‖ = 1e-13; float32: 0.1 at 1e-6) and was `inf` in float32 just above the
-    # 1e-15 floor; at the floor the forward-over-forward Hessian formed 1/MIN_NORM³ = inf. At T ≥ 1/4
-    # the division stays, with its e^{-m_T} scaling past the seam, which `sinhc` does not carry.
-    sinh_T_over_v_B1 = jnp.where(
-        near_B1, 2 * sqrt_c * _sinhc(4 * c * sq_near_B1), sinh_T_B1 / jnp.where(near_B1, 1.0, v_norm_B1)
-    )  # (B, 1)
-    # Rows at the floor (v = 0: zero padding, zero-init branches): `cosh(T)` of the floored norm has
-    # no curvature in v, but cosh(2√c‖v‖) = 1 + 2c‖v‖² + O(‖v‖⁴) has Hessian 4c·I there. The added
-    # term is exactly 0 in value (x - x) and carries that curvature and its mixed ∂/∂c; elsewhere
-    # `safe_norm` already carries every derivative.
-    at_floor_B1 = v_norm_raw_B1 < MIN_NORM  # (B, 1)
-    sq_floor_B1 = jnp.where(at_floor_B1, sq_near_B1, jnp.zeros_like(sq_near_B1))  # (B, 1), < MIN_NORM²
-    cosh_T_B1 = cosh_T_B1 + 2 * c * (sq_floor_B1 - jax.lax.stop_gradient(sq_floor_B1))
+    sinh_T_over_v_B1 = jnp.where(near_B1, 2 * sqrt_c * _sinhc(t2_B1), sinh_T_B1 / v_norm_B1)  # (B, 1)
+    cosh_T_B1 = jnp.where(near_B1, _cosh_sqrt(t2_B1), cosh_T_B1)  # (B, 1)
 
     # Pinned HIGHEST: the decision quantity of `_compute_mlr_pp`'s einsum, now taken on v.
     z_unitv_BP = jnp.einsum("bi,oi->bo", v, z / z_norm_P1, precision=MATMUL_PRECISION)  # (B, P)

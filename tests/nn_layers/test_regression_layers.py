@@ -771,6 +771,63 @@ def test_hyp_regression_poincare_pp_tangent_scores_unchanged_below_the_seam(dtyp
         )
 
 
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_hyp_regression_poincare_pp_tangent_scores_match_v160_on_both_sides_of_the_seam(dtype):
+    """The score reads ‖v‖ and ‖v‖² from one rescaled reduction (1.7) instead of `safe_norm` plus a
+    separate pass over the floor rows (1.6.0, kept below as the reference). Under jit, wherever
+    T = 2√c‖v‖ >= 1/4, across and far past the log seam (T up to 64, |d| up to 40), the scores equal
+    1.6.0's bit for bit at c = 1 and within 2 ulp at other c (XLA associates the √c products
+    differently; measured 1 ulp). Rows with T < 1/4 take sinh(T)/‖v‖ and cosh(T) from their series
+    and move by at most 4 ulp."""
+    from hyperbolix.manifolds.poincare import _mlr_pp_log_seam, _scaled_asinh, _scaled_sinh_cosh
+    from hyperbolix.utils.math_utils import MIN_NORM, floor_at, safe_norm
+    from hyperbolix.utils.precision import MATMUL_PRECISION
+
+    def v160_score(v, z, r, c):
+        seam = _mlr_pp_log_seam(v.dtype)
+        sqrt_c = jnp.sqrt(c)
+        sinh_d, cosh_d, m_d, e_d, em1_d = _scaled_sinh_cosh(2 * sqrt_c * r.T, seam)
+        z_norm_P1 = floor_at(safe_norm(z)[:, None], 1e-15)
+        n_raw_B1 = safe_norm(v)[:, None]
+        n_B1 = floor_at(n_raw_B1, MIN_NORM)
+        sinh_t, cosh_t, m_t, e_t, em1_t = _scaled_sinh_cosh(2 * sqrt_c * n_B1, seam)
+        at_floor = n_raw_B1 < MIN_NORM
+        ratio = jnp.where(at_floor, 2 * sqrt_c * jnp.ones_like(n_B1), sinh_t / jnp.where(at_floor, 1.0, n_B1))
+        v_floor = jnp.where(at_floor, v, jnp.zeros_like(v))
+        sq_floor = jnp.sum(v_floor * v_floor, axis=-1, keepdims=True)
+        cosh_t = cosh_t + 2 * c * (sq_floor - jax.lax.stop_gradient(sq_floor))
+        dot_BP = jnp.einsum("bi,oi->bo", v, z / z_norm_P1, precision=MATMUL_PRECISION)
+        arg = ratio * dot_BP * cosh_d - cosh_t * sinh_d
+        tiny = jnp.asarray(jnp.finfo(arg.dtype).tiny, dtype=arg.dtype)
+        asinh_BP = _scaled_asinh(arg, m_t + m_d, e_t * e_d + tiny, em1_t * e_d + em1_d)
+        return 2 * z_norm_P1.T * asinh_BP / sqrt_c
+
+    manifold = get_poincare(dtype)
+    eps = float(jnp.finfo(dtype).eps)
+    for c in (1.0, 0.3):
+        key_t, key_s, key_u, key_z, key_r = jax.random.split(jax.random.PRNGKey(17), 5)
+        big_T = jax.random.uniform(key_t, (96, 1), dtype=jnp.float64, minval=0.25, maxval=64.0)
+        small_T = 10 ** jax.random.uniform(key_s, (32, 1), dtype=jnp.float64, minval=-12.0, maxval=np.log10(0.25))
+        t_B1 = jnp.concatenate([big_T, small_T]) / 2
+        v_BI = _tangent_rows(key_u, 128, 24, t_B1, c).astype(dtype).at[-2:].set(0.0)
+        z_PI = (jax.random.normal(key_z, (16, 24), dtype=jnp.float64) / 3).astype(dtype)
+        r_P1 = (jax.random.uniform(key_r, (16, 1), dtype=jnp.float64, minval=-20.0, maxval=20.0) / np.sqrt(c)).astype(dtype)
+        cc = jnp.asarray(c, dtype)
+        new_BP = np.asarray(jax.jit(manifold._compute_mlr_pp_tangent)(v_BI, z_PI, r_P1, cc), np.float64)
+        old_BP = np.asarray(jax.jit(v160_score)(v_BI, z_PI, r_P1, cc), np.float64)
+        T_B = 2 * np.sqrt(c) * np.linalg.norm(np.asarray(v_BI, np.float64), axis=-1)
+        far = T_B >= 0.26  # clear of the 1/4 switch by more than the norm's rounding
+        if c == 1.0:
+            assert np.array_equal(new_BP[far], old_BP[far]), np.max(np.abs(new_BP[far] - old_BP[far]))
+        else:
+            assert np.allclose(new_BP[far], old_BP[far], rtol=2 * eps, atol=0.0), np.max(
+                np.abs(new_BP[far] - old_BP[far]) / np.abs(old_BP[far])
+            )
+        assert np.allclose(new_BP[~far], old_BP[~far], rtol=4 * eps, atol=0.0), np.max(
+            np.abs(new_BP[~far] - old_BP[~far]) / np.abs(old_BP[~far])
+        )
+
+
 # --------------------------------------------------------------------------- #
 # Ganea MLR in two GEMMs (B12)
 # --------------------------------------------------------------------------- #
