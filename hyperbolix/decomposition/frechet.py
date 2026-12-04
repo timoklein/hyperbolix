@@ -20,12 +20,14 @@ References:
         projections." ICML 2021.
 """
 
+from typing import cast
+
 import jax
 import jax.lax as lax
 import jax.numpy as jnp
 from jaxtyping import Array, Float
 
-from ..manifolds import Hyperboloid, Manifold, Poincare
+from ..manifolds import Hyperboloid, Manifold, Poincare, ProductManifold
 from ..manifolds.protocol import ScalarCurvature
 from ..nn_layers.hyperboloid_core import lorentz_midpoint
 from ..utils.math_utils import tanh
@@ -59,18 +61,19 @@ def frechet_mean(
     eigenvalues between 1 (radial) and ``a_i·coth(a_i)``, so the fixed Karcher step ``η = 1``
     overshoots once the batch spreads past ``√c·d ≈ 2`` (measured: no convergence in 100
     iterations); dividing by the mean ``a_i·coth(a_i)`` avoids that and reduces to
-    ``η = step_size`` for a tight batch (or ``c = 0``).
-    For a ProductManifold, ``c`` in ``a_i`` is ``c_max``, the largest non-negative factor curvature. ½d²
-    is a sum over factors, so its Hessian is block-diagonal with blocks bounded by ``a_f·coth(a_f)``,
-    ``a_f = √c_f·d_f``; since ``√c_f·d_f ≤ √c_max·d`` and ``x·coth(x)`` is increasing, ``a = √c_max·d``
-    bounds every block (conservative: Euclidean factors have eigenvalue 1, spherical ones ≤ 1).
+    ``η = step_size`` for a tight batch (or ``c = 0``). A negative ``c`` is treated as ``0`` in ``a_i``.
+    On a ProductManifold, ½d² is a sum over factors, so the mean is the tuple of the factor means: each
+    factor runs its own iteration (initial estimate, ``c``, step and stopping test), and the results are
+    concatenated. A single step for the whole product, scaled by its largest curvature, slowed the flat
+    and low-``c`` factors by the high-``c`` factor's ``a·coth(a)`` and left them far from their mean.
     The loop is not differentiated (``while_loop`` is not reverse-mode differentiable) — used
     purely as a numerical solver.
 
     The initial estimate is dispatched by manifold type: Hyperboloid uses the closed-form
     Lorentz centroid (:func:`lorentz_midpoint` with uniform weights); Poincaré uses the
-    projected Euclidean mean; every other manifold uses the first point. Pass ``init_D`` to
-    override (a point in the manifold's representation space).
+    projected Euclidean mean; every other manifold uses the first point (on a ProductManifold,
+    each factor by its own type). Pass ``init_D`` to override (a point in the manifold's
+    representation space; on a ProductManifold it is split per factor).
 
     Not JIT-decorated here (the ``manifold`` argument is unhashable). To compile, wrap a
     closure::
@@ -82,7 +85,7 @@ def frechet_mean(
             Hyperboloid, the spatial dim (d) for the other models.
         manifold: Manifold instance (satisfies the ``Manifold`` protocol).
         c: Curvature: a positive scalar for single manifolds, or the per-factor sequence for a
-            ``ProductManifold`` (the step then uses the largest non-negative factor curvature).
+            ``ProductManifold`` (each factor's iteration uses its own curvature).
         step_size: Multiplier on the curvature-aware step ``η`` (default 1.0).
         tol: Convergence tolerance on the Riemannian tangent-update norm (default 1e-8).
         max_iters: Maximum iterations (default 100).
@@ -99,6 +102,18 @@ def frechet_mean(
     x_NR = manifold._cast(x_NR)
     dtype = manifold.dtype
     num_points = x_NR.shape[0]
+
+    if isinstance(manifold, ProductManifold):
+        # The mean of a product is the tuple of the factor means: one iteration per factor, each with its own c.
+        cs = manifold._validate_c(c)
+        x_parts = jax.vmap(manifold.split)(x_NR)  # one (N, R_f) block per factor
+        init_parts = (None,) * manifold.n_factors if init_D is None else manifold.split(manifold._cast(init_D))
+        factor_means = [
+            # A factor is a ManifoldBase, which pyright does not match to the Manifold protocol structurally.
+            frechet_mean(x_f, cast(Manifold, factor), c_f, step_size=step_size, tol=tol, max_iters=max_iters, init_D=init_f)
+            for factor, x_f, c_f, init_f in zip(manifold.factors, x_parts, cs, init_parts, strict=True)
+        ]
+        return manifold.combine(*factor_means)
 
     # -- Initial estimate (Python-level dispatch on manifold type) -----------------------
     if init_D is not None:
@@ -117,7 +132,7 @@ def frechet_mean(
     # -- Karcher fixed-point iteration (lax.while_loop) ---------------------------------
     logmap_batched = jax.vmap(manifold.logmap, in_axes=(0, None, None))  # log_μ(x_i) for all i
     norm_batched = jax.vmap(manifold.tangent_norm, in_axes=(0, None, None))  # d(x_i, μ) for all i
-    # Largest non-negative curvature: a scalar for a scalar c and for a ProductManifold's per-factor sequence.
+    # A negative (spherical) c counts as 0, which gives the plain step η = step_size.
     c_max = jnp.max(jnp.maximum(jnp.asarray(c, dtype=dtype), 0.0))
     sqrt_c = jnp.sqrt(c_max)
 
@@ -128,7 +143,7 @@ def frechet_mean(
     def body_fn(carry: tuple[Array, Array, Array]) -> tuple[Array, Array, Array]:
         mean, _, it = carry
         logs_NR = logmap_batched(x_NR, mean, c)  # (N, R) tangents at mean
-        a_N = sqrt_c * norm_batched(logs_NR, mean, c)  # (N,) scaled distances √c_max·d(x_i, μ)
+        a_N = sqrt_c * norm_batched(logs_NR, mean, c)  # (N,) scaled distances √c·d(x_i, μ)
         # a·coth(a), with its series 1 + a²/3 below the seam (exactly 1 at a = 0, no 0/0).
         small_N = a_N < _ACOTH_SERIES_SEAM
         a_safe_N = jnp.where(small_N, 1.0, a_N)

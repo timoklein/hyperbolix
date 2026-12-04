@@ -62,6 +62,10 @@ from jaxtyping import Array, Float
 
 from ..utils.math_utils import (
     MIN_NORM,
+    _arsinhc,
+    _origin_series_mask,
+    _safe_sq_norm_and_norm,
+    _sinhc,
     asinh,
     cosh,
     floor_at,
@@ -718,16 +722,18 @@ def _polar_frame(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c
     time_sum = floor_at(x_time + y_time, MIN_NORM)
     u_gap = (r_x - r_y) * (1.0 + (r_x + r_y) / time_sum)
     # A point past the dtype's representable radius has x₀ = inf (the sqrt inside _proj
-    # overflowed), where the exact quotient is inf/inf = NaN. Return ±inf instead: the geodesic
-    # distance there really is infinite, and an inf stays visible downstream while a NaN silently
-    # poisons every parameter it touches. Value- and gradient-identity whenever both are finite.
-    # The sign still comes from ``u_x > u_y`` rather than from ``u_gap``, which is NaN when both
-    # time coordinates have overflowed.
-    representable = jnp.isfinite(u_x) & jnp.isfinite(u_y)
+    # overflowed), where the exact quotient is inf/inf = NaN. When exactly one point has overflowed
+    # return ±inf instead: the geodesic distance there really is infinite, and an inf stays visible
+    # downstream. When both have, their gap is unknown and the result is NaN (it was -inf, so
+    # dist(x, x) came back inf). The branch tests `isinf`, not `~isfinite`: a NaN input takes the
+    # quotient and stays NaN (the `~isfinite` test sent it to -inf, so dist([nan, 0, 0], o) was
+    # inf). Value- and gradient-identity whenever both are finite. The sign comes from comparing
+    # u_x and u_y rather than from ``u_gap``, which is NaN when both time coordinates have overflowed.
+    overflowed = jnp.isinf(u_x) | jnp.isinf(u_y)
     sinh_half_gap = jnp.where(
-        representable,
+        overflowed,
+        jnp.where(u_x > u_y, jnp.inf, jnp.where(u_x < u_y, -jnp.inf, jnp.nan)),
         0.5 * u_gap / (jnp.sqrt(u_x) * jnp.sqrt(u_y)),
-        jnp.where(u_x > u_y, jnp.inf, -jnp.inf),
     )
 
     chord = safe_norm(x_hat_D - y_hat_D)  # 2·sin(ψ/2)
@@ -1020,28 +1026,22 @@ def _expmap_0(v: Float[Array, "dim_plus_1"], c: ScalarCurvature) -> Float[Array,
     References:
         Ganea et al. "Hyperbolic neural networks." NeurIPS 2018.
     """
-    sqrt_c = jnp.sqrt(c)
     v_sqnorm = floor_at(_minkowski_inner(v, v), 0.0)
-    # `safe_sqrt` + `floor_at`, see _expmap: the floor stays but it is multiplicative now, so a
-    # tangent vector of Minkowski norm 1e-20 is no longer reported as 1e-15. The floor sits on
-    # `v_norm` alone, which already gives `c_norm_prod >= sqrt(c)*MIN_NORM > 0`; the sinhc below
-    # divides by that same quantity, since a second floor on the divisor alone made the ratio
-    # sqrt(c) rather than 1 at v = 0 for every c < 1 (spatial Jacobian sqrt(c)·I, e.g. 0.32·I at
-    # c = 0.1), attenuating the first gradient of a zero-initialised gyro-bias. Pinned by
+    # The spatial part is _sinhc(c·‖v‖²_L)·v_s with _sinhc(z²) = sinh(z)/z (`math_utils._sinhc`), a
+    # smooth function of the polynomial z² = c·‖v‖²_L, so every derivative in v and c is finite and
+    # right at v = 0; the floored spelling z = √c·max(√‖v‖²_L, MIN_NORM) gave NaN mixed and second
+    # c-derivatives there in float32. The ratio is 1 at v = 0 for every c, so the spatial Jacobian
+    # there is the identity, pinned by
     # test_manifold_oracles.py::test_hyperboloid_expmap_at_the_origin_has_the_identity_jacobian
     # and ::test_hyperboloid_gyro_bias_at_the_origin_has_a_nonzero_jacobian.
-    v_norm = floor_at(safe_sqrt(v_sqnorm), MIN_NORM)
-    c_norm_prod = sqrt_c * v_norm
-
-    sinh_scale = sinh(c_norm_prod) / c_norm_prod
-
-    v0 = v[0]
-    v_rest = v[1:]
-
-    res0 = cosh(c_norm_prod) / sqrt_c + sinh_scale * v0
-    res_rest = sinh_scale * v_rest
-
-    res = jnp.concatenate([res0[None], res_rest])
+    # The closed form, used from z² = 1/16 up, takes the root √c·√‖v‖²_L the floored spelling used
+    # (equal to it to rounding), with the `sqrt` argument set to 1 where the series is selected.
+    z_sq = c * v_sqnorm
+    z = jnp.sqrt(c) * jnp.sqrt(jnp.where(_origin_series_mask(z_sq), jnp.ones_like(v_sqnorm), v_sqnorm))
+    res_rest = _sinhc(z_sq, z) * v[1:]
+    # The time slot is rebuilt from the spatial part by `_proj`, so no time value is formed here (the
+    # `cosh(z)/√c + _sinhc·v₀` this used to compute was discarded by `_proj`).
+    res = jnp.concatenate([jnp.zeros((1,), dtype=res_rest.dtype), res_rest])
     res = _proj(res, c)
     return res
 
@@ -1339,9 +1339,9 @@ def _logmap_0(y: Float[Array, "dim_plus_1"], c: ScalarCurvature) -> Float[Array,
     ``d₀(y)/‖y_s‖``, so ``‖log_0(y)‖ = d₀(y)`` holds by construction rather than by cancelling a
     floored numerator against an un-floored denominator — the arrangement this replaced, which
     returned an exactly-zero radial Jacobian entry below float32 radius 1.5e-3 (the ``acosh``
-    clamp) and one ~1500 times too large at 1e-6 (the floored 1.5e-3 divided by 1e-6). Because
-    ``arcsinh(u)/u → 1`` as ``u → 0`` and the
-    ``MIN_NORM`` floor keeps ``u ≥ √c·1e-15``, the ratio is never 0/0.
+    clamp) and one ~1500 times too large at 1e-6 (the floored 1.5e-3 divided by 1e-6). The ratio
+    ``arcsinh(u)/u`` is evaluated as :func:`~hyperbolix.utils.math_utils._arsinhc` of ``u²``, whose
+    series below ``u² = 1/16`` is never 0/0 and is smooth in every derivative at the origin.
 
     ``version_idx`` is intentionally not threaded through: there is nothing to switch on any more.
 
@@ -1356,22 +1356,19 @@ def _logmap_0(y: Float[Array, "dim_plus_1"], c: ScalarCurvature) -> Float[Array,
     deliberately passes an ``inf`` spatial entry through as ``inf`` (see its docstring), which made
     ``u = inf`` and the scale ``arcsinh(inf)/inf = inf/inf`` a NaN that then poisoned the whole
     vector — the time slot included. The pairwise :func:`dist` / :func:`_polar_frame` convention for
-    an out-of-range input is ``±inf``, not NaN, and this now matches: ``scale`` is ``where(isfinite(u),
-    arcsinh(u)/u, 1)``, so an ``inf`` spatial entry comes back as ``±inf`` with its sign, the finite
+    an out-of-range input is ``±inf``, not NaN, and this now matches: ``scale`` is ``where(isinf(u),
+    1, arcsinh(u)/u)``, so an ``inf`` spatial entry comes back as ``±inf`` with its sign, the finite
     entries keep their own values, and the time slot stays exactly 0. That is the right limit — the
     tangent vector toward an infinitely far point has infinite norm, and its direction is the unit
-    vector along the infinite coordinate, so the infinite entries are what carry the answer. NaN in
-    still gives NaN out (``isfinite(NaN)`` is false, and ``1·NaN`` is NaN).
+    vector along the infinite coordinate, so the infinite entries are what carry the answer. A NaN
+    spatial entry or a NaN curvature gives NaN out: the guard tests ``isinf``, so a NaN ``u`` takes
+    the quotient (the earlier ``isfinite`` test sent it to the scale 1 and returned a finite
+    ``[0, y_s]`` for ``c = NaN``). The time coordinate is never read, so a NaN there still gives a
+    finite result.
 
     The guard is a ``where`` on the *scalar* ``u``, so the finite path is unchanged: ``where``
     selects ``arcsinh(u)/u`` untouched, and its cotangent routes to that branch while the constant
-    branch contributes nothing. Verified over 2000 log-spaced magnitudes 1e-20…1e10 in both dtypes.
-    The **forward** value is bit-identical on both backends (0 of 18000 bit patterns). The
-    **gradient** is bit-identical on XLA:CPU, and on XLA:GPU moves by at most 2 ulps on 614 (float32)
-    / 626 (float64) of 18000 entries — the extra ``where`` changes how XLA:GPU fuses the VJP. That is
-    below the 4-ulp spread the *unchanged* code already shows between the two backends (4294 of 18000
-    float32 gradient entries differ CPU-vs-GPU before this change), and each backend is deterministic
-    run to run.
+    branch contributes nothing.
 
     Args:
         y: Hyperboloid point in ambient representation, shape (dim+1,)
@@ -1384,26 +1381,28 @@ def _logmap_0(y: Float[Array, "dim_plus_1"], c: ScalarCurvature) -> Float[Array,
     References:
         Ganea et al. "Hyperbolic neural networks." NeurIPS 2018.
     """
-    sqrt_c = jnp.sqrt(c)
     y_rest = y[1:]
-    # ``safe_norm``, not the file's older ``sqrt(sum(y_s²) + MIN_NORM²)``: the spatial part of a
-    # float32 point at radius 45 is 1.75e19, whose sum of squares overflows to inf while the norm
-    # itself is perfectly representable (the old expression then returned an all-zero tangent
-    # vector there, and the arcsinh form would return NaN). ``safe_norm`` gives an exact 0 with an
-    # exactly-zero VJP at the origin, so the ``MIN_NORM`` floor below is forward-only — it just
-    # stops ``arcsinh(u)/u`` from evaluating 0/0; the Jacobian at y = origin is the identity either
-    # way. That matters for the gyro-bias path of the PLFC / Busemann FC layers, whose bias point
-    # is the origin at zero init. This site keeps the max-scaled two-pass norm. It is not free: in
-    # isolation it costs about 1.2-1.35x the one-pass form (float32 forward, A100, jax 0.9.1; no
-    # controlled H100 A/B of this site exists), about 1.05x inside a step that charts an HTC stack
-    # through `logmap_0`. The point can sit at any radius the sheet allows, so the full-range
-    # guarantee stays.
-    y_rest_norm = floor_at(safe_norm(y_rest), MIN_NORM)
-
-    u = sqrt_c * y_rest_norm
-    # = d₀(y)/‖y_s‖, → 1 as u → 0. The `where` only fires on a non-finite `u`, where the quotient
-    # would be inf/inf = NaN; the scale 1 there hands the ±inf spatial entries straight through.
-    scale = jnp.where(jnp.isfinite(u), asinh(u) / u, 1.0)
+    # The scale arcsinh(u)/u = d₀(y)/‖y_s‖, u = √c‖y_s‖, is `_arsinhc(u²)` (`math_utils._arsinhc`), a
+    # smooth function of the polynomial u² = c‖y_s‖², so every derivative in y and c is finite and
+    # right at the origin, including the mixed c-derivatives a second-order method with a learnable
+    # c takes at an origin input (a ReLU-zeroed row); the floored u = √c·max(‖y_s‖, MIN_NORM) gave
+    # NaN there in float32. The Jacobian at y = origin is the identity, which matters for the
+    # gyro-bias path of the PLFC / Busemann FC layers, whose bias point is the origin at zero init.
+    # The closed form, used from u² = 1/16 up, takes its root from ``safe_norm``, not from u²: the
+    # spatial part of a float32 point at radius 45 is 1.75e19, whose sum of squares overflows to inf
+    # while the norm itself is representable, so u² = inf there still selects the closed form on
+    # the finite root. The two-pass norm is not free: in isolation it costs about 1.2-1.35x the
+    # one-pass form (float32 forward, A100, jax 0.9.1; no controlled H100 A/B of this site exists),
+    # about 1.05x inside a step that charts an HTC stack through `logmap_0`. The point can sit at any
+    # radius the sheet allows, so the full-range guarantee stays. Past the seam the value is
+    # equal to the floored spelling to rounding.
+    y_rest_sq, y_rest_norm = _safe_sq_norm_and_norm(y_rest)
+    u_sq = c * y_rest_sq
+    u = jnp.sqrt(c) * y_rest_norm
+    # The `where` fires only on an infinite `u`, where the quotient would be inf/inf = NaN; the
+    # scale 1 there hands the ±inf spatial entries straight through. It tests `isinf`, not
+    # `~isfinite`: a NaN `u` (a NaN entry, or c = NaN) must give NaN, not the finite [0, y_s].
+    scale = jnp.where(jnp.isinf(u), 1.0, _arsinhc(u_sq, u))
 
     v0 = jnp.zeros(1, dtype=y.dtype)
     v_rest = scale * y_rest
@@ -1904,9 +1903,10 @@ def _hcat(
     manifold (living in (dN+1)-dimensional ambient space).
 
     The formula is:
-    y = [sqrt(sum(x_i[0]^2) - (N-1)/c), x_1[1:], ..., x_N[1:]]
+    y = [sqrt(1/c + ‖y_s‖²), y_s],   y_s = [x_1[1:], ..., x_N[1:]]
 
-    where x_i[0] is the time component and x_i[1:] are the space components.
+    where x_i[1:] are the space components. On the sheet ``1/c + ‖y_s‖² = Σ x_i[0]² - (N-1)/c``,
+    the time coordinate of Qu & Zou (2022) and Bdeir et al. (2023).
 
     Args:
         points: N points in (d+1)-dimensional ambient space, shape (N, d+1).
@@ -1915,7 +1915,7 @@ def _hcat(
 
     Returns:
         Single point in (dN+1)-dimensional ambient space, shape (dN+1,).
-        - Time coordinate: sqrt(sum(x_i[0]^2) - (N-1)/c)
+        - Time coordinate: sqrt(1/c + ‖y_s‖²), from the concatenated space part
         - Space coordinates: concatenation of all input space components
 
     References:
@@ -1924,21 +1924,40 @@ def _hcat(
             arXiv preprint arXiv:2303.15919 (2023).
 
     Notes:
-        The operation preserves the manifold structure: the output satisfies the Lorentz
-        constraint for the (dN)-dimensional manifold.
+        The output satisfies the Lorentz constraint for the (dN)-dimensional manifold by
+        construction: its time coordinate is rebuilt from its own space part, as :func:`_proj`
+        builds it, and the input time coordinates are not read. The papers' spelling
+        ``sqrt(Σ x_i[0]² - (N-1)/c)`` cancels near the origin, where each ``x_i[0]²`` is ``1/c``
+        plus a spatial term below float32 resolution: 64 blocks of four spatial coordinates 1e-4
+        (``c = 1``) gave a time coordinate of exactly 1.0 for a true ``1 + 1.28e-6`` (11 eps).
+        Off the sheet the two spellings differ by the inputs' constraint residuals; the ambient
+        gradient then flows through the space parts only, which leaves the Riemannian gradient
+        unchanged. So does the partial derivative in ``c`` with the input points held fixed:
+        ``-1/(2c²·t)`` here, ``(N-1)/(2c²·t)`` for the papers' spelling. When the inputs are built
+        with the same ``c`` (an ``expmap_0`` or ``proj`` upstream), the total gradients in ``c`` and
+        in the inputs are the same for both; they differ for inputs that do not depend on ``c``
+        (precomputed points, a ``stop_gradient``, points built with another curvature).
+
+        The sum of squares runs over the ``(N, d)`` block layout. In the conv layers built on
+        ``hcat`` (float32, single-threaded CPU) it ran as fast as the papers' spelling for blocks of
+        up to 32 spatial coordinates (0.92-1.08x), where reducing the flattened copy
+        (``_time_slot(space.reshape(-1), 1/c)``) cost 1.2-1.5x. With 64 or 128 coordinates per
+        block it still costs 1.2-1.35x the forward and 1.1-1.3x the ``value_and_grad``: the
+        reduction reads every patch once more.
+
+        The input time coordinates still reach the output through ``0·Σ x_i[0]``: zero for finite
+        inputs (the value is bit-identical to the space-only form), NaN when a block's time
+        coordinate is ``inf`` or NaN. A diverged block thus stays loud instead of being rebuilt
+        into a finite, plausible point (CLAUDE.md, loud divergence).
     """
-    N, _ambient_dim = points.shape
+    time_N = points[:, 0]  # (N,)
+    space_ND = points[:, 1:]  # (N, d)
+    inv_c = jnp.asarray(1.0, dtype=points.dtype) / jnp.asarray(c, dtype=points.dtype)
+    # sqrt(1/c + ‖space‖²) needs no floor: the argument is at least 1/c. Plus 0·Σtᵢ, which only
+    # carries a non-finite input time through.
+    time_new = jnp.sqrt(inv_c + jnp.sum(space_ND**2)) + 0.0 * jnp.sum(time_N)  # scalar
 
-    time_N = points[:, 0]
-    space_ND = points[:, 1:]
-
-    # New time: sqrt(sum(x_i[0]^2) - (N-1)/c)
-    time_sq_sum = jnp.sum(time_N**2) - (N - 1) / c
-    time_new = jnp.sqrt(floor_at(time_sq_sum, MIN_NORM))  # scalar
-
-    space_flat_ND = space_ND.reshape(-1)  # (N*d,)
-
-    result_A = jnp.concatenate([time_new[None], space_flat_ND])  # (1 + N*d,) = (dN+1,)
+    result_A = jnp.concatenate([time_new[None], space_ND.reshape(-1)])  # (1 + N*d,) = (dN+1,)
 
     return result_A
 
@@ -1964,6 +1983,15 @@ def _log_radius_concat(
     ``k = -1/K``):
 
         t' = sqrt( 1/c + s² · Σᵢ (tᵢ² - 1/c) ).
+
+    The ``tᵢ² - 1/c`` terms cancel near the origin as :func:`_hcat`'s did, but ``s² ≈ 1/N`` damps the
+    lost digits: for up to 64 blocks of up to 16 spatial coordinates, at block radii from 1e-4 to 5,
+    the float32 time coordinate stayed within 2.2 eps of float64, where ``hcat``'s reference
+    spelling was off by up to 70 eps. Many wide blocks add a few eps of summation error, not
+    cancellation: 6.4 eps at ``N = 256``, ``d = 64`` and 3.9 eps at ``N = 1024``, ``d = 8`` (block
+    radius 5, ``c = 1``). So this keeps the reference spelling, which reads only the ``N`` time
+    coordinates: rebuilding the time from the flattened scaled space part with ``_time_slot`` gave
+    the same ILNN conv outputs bit for bit and cost 1.3x the layer's forward (float32, CPU).
 
     When ``N = 1`` the scale is ``1`` and this reduces exactly to ``_hcat``.
 

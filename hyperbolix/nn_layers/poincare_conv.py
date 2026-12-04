@@ -195,6 +195,9 @@ class HypConv2DPoincare(nnx.Module):
             Output feature map in tangent space at the origin.
             Use standard activations (e.g., jax.nn.relu) between layers.
         """
+        # The manifold's dtype decides: the beta scaling and the patches run in it.
+        x = self.manifold._cast(x)
+
         # Step 1: Map to tangent space if input is on manifold
         if self.input_space == "manifold":
             orig_shape = x.shape

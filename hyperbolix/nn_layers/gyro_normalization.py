@@ -128,8 +128,8 @@ class _GyroBatchNormBase(nnx.Module):
         floor, not a smoothing epsilon: it clips the statistic, not the arithmetic
         near it.
     param_dtype : DTypeLike
-        Storage dtype of learnable parameters and running statistics (default:
-        ``jnp.float32``). Compute precision is set by ``manifold.dtype``.
+        Storage dtype of learnable parameters and running statistics, the latter never below
+        float32 (default: ``jnp.float32``). Compute precision is set by ``manifold.dtype``.
     """
 
     # Number of leading (time) coordinates that are NOT spatial features.
@@ -159,9 +159,12 @@ class _GyroBatchNormBase(nnx.Module):
         self.bias = nnx.Param(jnp.zeros((num_features,), dtype=param_dtype))  # GyroBN "shift" (target mean)
         self.gamma = nnx.Param(jnp.ones((), dtype=param_dtype))  # GyroBN "weight" (scale gain)
 
-        # Running statistics (spatial tangent-at-origin mean + scalar variance).
-        self.running_mean = nnx.BatchStat(jnp.zeros((num_features,), dtype=param_dtype))
-        self.running_var = nnx.BatchStat(jnp.ones((), dtype=param_dtype))
+        # Running statistics (spatial tangent-at-origin mean + scalar variance), in param_dtype but
+        # never below float32: a bfloat16 moving average stops moving once the update falls under
+        # its resolution (as HRCBatchNorm). Float32 and float64 parameters are unchanged.
+        stats_dtype = jnp.promote_types(param_dtype, jnp.float32)
+        self.running_mean = nnx.BatchStat(jnp.zeros((num_features,), dtype=stats_dtype))
+        self.running_var = nnx.BatchStat(jnp.ones((), dtype=stats_dtype))
 
     # -- per-manifold hooks --------------------------------------------------------
 
@@ -226,8 +229,10 @@ class _GyroBatchNormBase(nnx.Module):
         # Center: (⊖mu) ⊕ x  (gyro-inverse via reflection through the origin).
         x_cent_NF = self._center(mu_F, x_NF, c)
 
-        # Scale: (gamma / sqrt(var + eps)) ⊗ x_centered.
-        factor = self.gamma[...] / jnp.sqrt(var + self.eps)
+        # Scale: (gamma / sqrt(var + eps)) ⊗ x_centered, in the manifold's dtype (gamma is stored in
+        # param_dtype, the running variance in at least float32).
+        manifold_cast = self.manifold._cast
+        factor = manifold_cast(self.gamma[...]) / jnp.sqrt(manifold_cast(var) + self.eps)
         x_scaled_NF = jax.vmap(self.manifold.scalar_mul, in_axes=(None, 0, None))(factor, x_cent_NF, c)
 
         # Bias: w ⊕ x_scaled  with  w = expmap_0(lift(bias)).
@@ -277,9 +282,11 @@ class HyperboloidGyroBatchNorm(_GyroBatchNormBase):
         super().__init__(manifold_module, num_features, **kwargs)
 
     def _batch_mean(self, x_NF: Float[Array, "N F"], c: float) -> Float[Array, "F"]:
+        x_NF = self.manifold._cast(x_NF)  # the manifold's dtype decides
+        c_arr = cast("Hyperboloid", self.manifold)._cast_c(c)
         n = x_NF.shape[0]
         weights_1N = jnp.full((1, n), 1.0 / n, dtype=x_NF.dtype)  # uniform centroid
-        return lorentz_midpoint(x_NF, weights_1N, c)[0]
+        return lorentz_midpoint(x_NF, weights_1N, c_arr)[0]
 
     def _center(self, mu_F: Float[Array, "F"], x_NF: Float[Array, "N F"], c: float) -> Float[Array, "N F"]:
         """Center with the dedicated origin-Cartesian/polar gyro-difference."""
@@ -321,10 +328,12 @@ class ProperVelocityGyroBatchNorm(_GyroBatchNormBase):
         super().__init__(manifold_module, num_features, **kwargs)
 
     def _batch_mean(self, x_NF: Float[Array, "N F"], c: float) -> Float[Array, "F"]:
-        z_NA = jax.vmap(pv_to_hyperboloid, in_axes=(0, None))(x_NF, c)  # exact lift, A = D + 1
+        x_NF = self.manifold._cast(x_NF)  # the manifold's dtype decides
+        c_arr = cast("ProperVelocity", self.manifold)._cast_c(c)
+        z_NA = jax.vmap(pv_to_hyperboloid, in_axes=(0, None))(x_NF, c_arr)  # exact lift, A = D + 1
         n = x_NF.shape[0]
         weights_1N = jnp.full((1, n), 1.0 / n, dtype=x_NF.dtype)  # uniform centroid
-        return hyperboloid_to_pv(lorentz_midpoint(z_NA, weights_1N, c)[0], c)
+        return hyperboloid_to_pv(lorentz_midpoint(z_NA, weights_1N, c_arr)[0], c_arr)
 
     def _center(self, mu_F: Float[Array, "F"], x_NF: Float[Array, "N F"], c: float) -> Float[Array, "N F"]:
         """Center through PV's exact lift to the origin-Cartesian/polar gyro-difference."""

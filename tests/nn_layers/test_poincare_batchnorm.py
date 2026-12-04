@@ -408,3 +408,78 @@ def test_poincare_bn_chained_with_conv(make_tangent_input, dtype):
     bn1_var_grad = grads[1].var[...]
     assert jnp.all(jnp.isfinite(bn1_mean_grad)), "bn1 mean grad not finite"
     assert jnp.all(jnp.isfinite(bn1_var_grad)), "bn1 var grad not finite"
+
+
+def _radial_batch(dtype, radii, c=1.0):
+    """(B, H, W, C) tangent input whose pixels lie on one ray, at the given scaled radii 2√c‖v‖."""
+    u_C = jnp.asarray([1.0, -2.0, 0.5, 1.0], dtype=jnp.float64)
+    u_C = u_C / jnp.linalg.norm(u_C)
+    radii_N = jnp.asarray(radii, dtype=jnp.float64)
+    return (radii_N[:, None] / (2 * jnp.sqrt(c)) * u_C[None, :]).reshape(2, 3, 3, 4).astype(dtype)
+
+
+def test_poincare_bn_tight_far_batch_f32_matches_f64():
+    """float32, c = 1: a batch on one ray at scaled radius 8.6 … 9.4 normalizes like float64.
+
+    v1.5.2's batch midpoint went through a float32 Klein point and its ``proj``, which caps the
+    midpoint at scaled radius 6.32; every pixel was then normalized about the wrong point and the
+    output was off by 1.5 relative to its largest entry. Now 1.5e-3: the midpoint itself is within
+    the float32 storage floor at radius 9 (1.7e-4 in distance), and the rest is the float32
+    logmap/ptransp/expmap at the midpoint, where λ ≈ 4000
+    (logs/2026-12-03_gemini-audit/1e-poincare-layers/b3_bn_tight.out).
+    """
+    radii = jnp.linspace(8.6, 9.4, 18)
+    outs = []
+    for dtype in (jnp.float32, jnp.float64):
+        bn = PoincareBatchNorm2D(Poincare(dtype=dtype), 4, param_dtype=dtype)
+        outs.append(bn(_radial_batch(jnp.float32, radii).astype(dtype), 1.0).astype(jnp.float64))
+    err = float(jnp.max(jnp.abs(outs[0] - outs[1])) / jnp.max(jnp.abs(outs[1])))
+    assert err < 5e-3, err
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_poincare_bn_var_gradient_finite_at_zero(dtype):
+    """The learned variance at exactly 0 gives a finite (zero) gradient, not NaN: ``safe_sqrt``."""
+    bn = PoincareBatchNorm2D(Poincare(dtype=dtype), 4, param_dtype=dtype)
+    bn.var[...] = jnp.zeros((), dtype=dtype)
+    x_BHWC = _radial_batch(dtype, jnp.linspace(0.5, 2.0, 18))
+
+    def loss(model):
+        return jnp.sum(model(x_BHWC, 1.0) ** 2)
+
+    grads = nnx.grad(loss)(bn)
+    assert jnp.isfinite(grads.var[...]), grads.var[...]
+    assert jnp.all(jnp.isfinite(grads.mean[...]))
+
+
+def test_poincare_bn_bfloat16_running_stats_keep_moving():
+    """``param_dtype=bfloat16``: the running statistics are stored in float32, so the momentum-0.9
+    EMA keeps moving; bfloat16 storage froze them once the update fell under bfloat16's resolution.
+    Float32 parameters keep float32 statistics."""
+    bn = PoincareBatchNorm2D(Poincare(dtype=jnp.float32), 4, momentum=0.999, param_dtype=jnp.bfloat16)
+    assert bn.running_mean[...].dtype == jnp.float32 and bn.running_var[...].dtype == jnp.float32
+    assert bn.mean[...].dtype == jnp.bfloat16 and bn.var[...].dtype == jnp.bfloat16
+    x_BHWC = _radial_batch(jnp.float32, jnp.linspace(1.0, 2.0, 18))
+    for _ in range(3):
+        bn(x_BHWC, 1.0)
+    # Three momentum-0.999 updates toward a mean of norm ~0.75: 2e-3 of it, below bfloat16's step at 1.
+    assert float(jnp.max(jnp.abs(bn.running_mean[...]))) > 1e-3
+    assert float(bn.running_var[...]) != 1.0
+    f32 = PoincareBatchNorm2D(Poincare(dtype=jnp.float32), 4)
+    assert f32.running_mean[...].dtype == jnp.float32 and f32.running_var[...].dtype == jnp.float32
+
+
+def test_poincare_bn_eval_scale_computes_in_the_manifold_dtype():
+    """Eval mode with float64 parameters and statistics on a float32 manifold returns float32, equal
+    to the same layer with float32 parameters holding the same values (the manifold's dtype decides)."""
+    x_BHWC = _radial_batch(jnp.float32, jnp.linspace(0.5, 3.0, 18))
+    bn64 = PoincareBatchNorm2D(Poincare(dtype=jnp.float32), 4, param_dtype=jnp.float64)
+    bn32 = PoincareBatchNorm2D(Poincare(dtype=jnp.float32), 4, param_dtype=jnp.float32)
+    for bn in (bn64, bn32):
+        bn.var[...] = jnp.asarray(0.7, bn.var[...].dtype)
+        bn.running_var[...] = jnp.asarray(0.3, bn.running_var[...].dtype)
+        bn.running_mean[...] = jnp.asarray([0.1, 0.2, -0.1, 0.05], bn.running_mean[...].dtype)
+    out64 = bn64(x_BHWC, 1.0, use_running_average=True)
+    out32 = bn32(x_BHWC, 1.0, use_running_average=True)
+    assert out64.dtype == jnp.float32
+    assert jnp.array_equal(out64, out32)

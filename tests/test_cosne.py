@@ -31,7 +31,8 @@ from hyperbolix.decomposition import (
     kl_divergence_loss,
     magnitude_loss,
 )
-from hyperbolix.decomposition.cosne import _fit_jit, low_dim_probabilities
+from hyperbolix.decomposition import cosne as cosne_module
+from hyperbolix.decomposition.cosne import _fit_jit, fit_cosne, low_dim_probabilities
 from hyperbolix.distributions import wrapped_normal_poincare as wn
 from hyperbolix.manifolds import Euclidean, HalfSpace, Hyperboloid, Klein, Poincare, ProperVelocity
 from hyperbolix.manifolds import isometry_mappings as iso
@@ -45,7 +46,9 @@ def _ball_points(seed: int, n: int, dim: int, c: float, sigma: float, dtype) -> 
     """Wrapped-normal samples on the Poincaré ball (mean at origin), shape (n, dim)."""
     P = Poincare(dtype=dtype)
     mu0 = jnp.zeros(dim, dtype=dtype)
-    return wn.sample(jax.random.PRNGKey(seed), mu0, jnp.asarray(sigma, dtype=dtype), c, sample_shape=(n,), manifold_module=P)
+    return wn.sample(
+        jax.random.PRNGKey(seed), mu0, c=c, scale=jnp.asarray(sigma, dtype=dtype), sample_shape=(n,), manifold_module=P
+    )
 
 
 def _spearman(a: np.ndarray, b: np.ndarray) -> float:
@@ -313,7 +316,7 @@ def test_end_to_end_synthetic_clusters():
     clusters, labels = [], []
     for i, mu in enumerate(means):
         key, sub = jax.random.split(key)
-        clusters.append(wn.sample(sub, mu, jnp.asarray(0.25, dtype=dtype), c, sample_shape=(20,), manifold_module=P))
+        clusters.append(wn.sample(sub, mu, c=c, scale=jnp.asarray(0.25, dtype=dtype), sample_shape=(20,), manifold_module=P))
         labels.extend([i] * 20)
     x = jnp.concatenate(clusters, axis=0)
     labels = np.array(labels)
@@ -334,12 +337,28 @@ def test_end_to_end_synthetic_clusters():
 
 
 # --- 12. JIT cache reuse ---------------------------------------------------------------
-def test_jit_cache_reuse():
-    """A second ``_fit_jit`` call with identical statics/shapes/dtypes does not recompile."""
+def test_jit_cache_reuse(monkeypatch):
+    """A second ``_fit_jit`` call with identical statics/shapes/dtypes does not retrace.
+
+    Counts traces with a Python side effect: ``fit_cosne`` looks up the module-global
+    ``joint_probabilities`` when it is traced, so a counting wrapper put there runs once per
+    trace and never on a cached call. ``_fit_jit._cache_size()`` is not used: jax shares one
+    process-global LRU cache among all jitted callables, so its reading depends on what other
+    tests compiled in the same process (see ``_counted`` in ``test_class_based_manifolds.py``).
+    """
     # Asserted, not skipped: removing the jax.jit wrapper from _fit_jit — the exact
     # regression this test names — makes the attribute vanish, and a skip would report
     # that as a green run.
-    assert hasattr(_fit_jit, "_cache_size"), "_fit_jit is no longer a jax.jit-wrapped callable"
+    assert hasattr(_fit_jit, "clear_cache"), "_fit_jit is no longer a jax.jit-wrapped callable"
+    traces: list[int] = []
+    original = cosne_module.joint_probabilities
+
+    def counted(*args, **kwargs):
+        traces.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(cosne_module, "joint_probabilities", counted)
+    _fit_jit.clear_cache()  # the first call below must trace, whatever ran earlier
     dtype = jnp.float64
     c = 1.0
     x = _ball_points(17, 32, 5, c, 0.4, dtype)
@@ -357,9 +376,10 @@ def test_jit_cache_reuse():
         exact_cauchy=False,
     )
     _fit_jit(dist_NN, x_sqnorms, c, jax.random.PRNGKey(0), **statics)
-    size_after_first = _fit_jit._cache_size()
+    traces_after_first = len(traces)
+    assert traces_after_first >= 1, "the counter never ran: fit_cosne no longer calls joint_probabilities"
     _fit_jit(dist_NN, x_sqnorms, c, jax.random.PRNGKey(1), **statics)
-    assert _fit_jit._cache_size() == size_after_first
+    assert len(traces) == traces_after_first
 
 
 # --- 13. argument validation -----------------------------------------------------------
@@ -459,3 +479,95 @@ def test_conditional_probabilities_exact_zero_distances_finite():
     # The duplicate rows themselves stay properly normalized (the pair dominates at the β cap).
     assert row_sums[0] == pytest.approx(1.0, abs=1e-5)
     assert row_sums[1] == pytest.approx(1.0, abs=1e-5)
+
+
+# --- 17. perplexity far from the origin (audit B16) -------------------------------------
+def _ball_points_at_radius(seed: int, n: int, dim: int, a: float, c: float) -> jnp.ndarray:
+    """``n`` float64 ball points at scaled geodesic radius ``a ± 0.25`` in random directions, shape (n, dim)."""
+    k_dir, k_rad = jax.random.split(jax.random.PRNGKey(seed))
+    u_ND = jax.random.normal(k_dir, (n, dim), dtype=jnp.float64)
+    u_ND = u_ND / jnp.linalg.norm(u_ND, axis=1, keepdims=True)
+    a_N = a + 0.5 * (jax.random.uniform(k_rad, (n,), dtype=jnp.float64) - 0.5)
+    return (jnp.tanh(a_N / 2.0) / np.sqrt(c))[:, None] * u_ND  # ball radius of geodesic distance a/√c
+
+
+def _row_perplexities(cond_NN: np.ndarray) -> np.ndarray:
+    p_NN = np.asarray(cond_NN, dtype=np.float64)
+    log_p_NN = np.log(np.where(p_NN > 0, p_NN, 1.0))
+    return np.exp(-np.sum(p_NN * log_p_NN, axis=1))
+
+
+@pytest.mark.parametrize("perplexity", [5.0, 30.0])
+@pytest.mark.parametrize("a", [10.0, 15.0])
+def test_conditional_probabilities_hit_perplexity_far_from_the_origin(a, perplexity):
+    """Every row hits the target perplexity and sums to 1 for points at scaled radius 10 and 15, float32 and float64.
+
+    The unnormalized row ``exp(-d²·β)`` underflowed when a point's nearest neighbour was far (d² of a few
+    hundred here), so the row sum hit its eps floor and the bisection steered by a wrong entropy: at radius 10
+    some rows came out at perplexity 16.5 for a target of 5 (float32 and float64 alike) and summed to 0.97.
+    Each row's d² is now shifted by its minimum over j ≠ i before the exponential, which leaves the
+    normalized row unchanged and puts its largest entry at exp(0) = 1. Both dtypes get the same float64
+    distance matrix (rounded for float32), so they differ only in the bisection's arithmetic.
+    """
+    c = 1.0
+    x_ND = _ball_points_at_radius(30, 100, 5, a, c)
+    dist64_NN = compute_pairwise_distances(x_ND, Poincare(dtype=jnp.float64), c, 0)
+    cond64 = np.asarray(conditional_probabilities(dist64_NN, perplexity))
+    cond32 = np.asarray(conditional_probabilities(dist64_NN.astype(jnp.float32), perplexity))
+
+    np.testing.assert_allclose(_row_perplexities(cond64), perplexity, rtol=1e-6)
+    np.testing.assert_allclose(cond64.sum(axis=1), 1.0, atol=1e-12)
+    np.testing.assert_allclose(_row_perplexities(cond32), perplexity, rtol=1e-4)
+    np.testing.assert_allclose(cond32.sum(axis=1), 1.0, atol=1e-5)
+    np.testing.assert_allclose(cond32, cond64, rtol=0, atol=1e-4)
+
+
+# --- 18. float64 hyperparameters with float32 data under x64; perplexity validation ------
+@pytest.mark.parametrize("which", ["learning_rate", "all"])
+def test_fit_cosne_takes_float64_hyperparameters_with_float32_data(which):
+    """float64 hyperparameters (0-d float64 arrays) keep a float32 fit in float32.
+
+    Under x64 a float64 ``learning_rate`` alone promoted the float32 embedding update to float64, and ``lax.scan``
+    rejected the carry ("carry input and carry output must have equal types"). With every scalar (``c`` included)
+    in float64 the fit ran, but entirely in float64, and returned float64. The scalars are now cast to the data's
+    dtype, which gives the same result as Python floats, bit for bit.
+    """
+    dtype, c = jnp.float32, 1.0
+    x = _ball_points(23, 20, 4, c, 0.4, dtype)
+    dist_NN = compute_pairwise_distances(x, Poincare(dtype=dtype), c, 0)
+    x_sqnorms_N = jnp.sum(x**2, axis=1)
+    hyper = {"perplexity": 5.0, "gamma": 0.1, "learning_rate": 0.5, "learning_rate_h": 0.01, "early_exaggeration": 12.0}
+    statics = {"n_components": 2, "n_iter": 20, "exploration_n_iter": 10}
+    key = jax.random.PRNGKey(0)
+
+    y_ref_NK, kl_ref_S, h_ref_S, final_ref = fit_cosne(dist_NN, x_sqnorms_N, c, key, **hyper, **statics)
+    hyper64 = {
+        name: jnp.asarray(value, dtype=jnp.float64) if which == "all" or name == which else value
+        for name, value in hyper.items()
+    }
+    c64 = jnp.asarray(c, dtype=jnp.float64) if which == "all" else c
+    y_NK, kl_S, h_S, final = fit_cosne(dist_NN, x_sqnorms_N, c64, key, **hyper64, **statics)
+
+    for got, ref in ((y_NK, y_ref_NK), (kl_S, kl_ref_S), (h_S, h_ref_S), (final, final_ref)):
+        assert got.dtype == jnp.float32
+        np.testing.assert_array_equal(np.asarray(got), np.asarray(ref))
+
+
+@pytest.mark.parametrize("perplexity", [0.0, -1.0, 20.0, 25.0, float("nan")])
+def test_fit_cosne_rejects_a_perplexity_outside_0_n(perplexity):
+    """``fit_cosne`` and ``CoSNE.fit`` raise for a perplexity ≤ 0 or ≥ N (N = 20 points).
+
+    ``fit_cosne`` accepted all of these and returned an embedding (perplexity 0 gives a log of 0 as the
+    target entropy); ``CoSNE.fit`` caught only perplexity ≥ N.
+    """
+    dtype, c = jnp.float64, 1.0
+    x = _ball_points(24, 20, 4, c, 0.4, dtype)
+    dist_NN = compute_pairwise_distances(x, Poincare(dtype=dtype), c, 0)
+    kwargs = {"gamma": 0.1, "learning_rate": 0.5, "learning_rate_h": 0.01, "early_exaggeration": 12.0}
+    with pytest.raises(ValueError, match="perplexity"):
+        fit_cosne(
+            dist_NN, jnp.sum(x**2, axis=1), c, jax.random.PRNGKey(0), n_components=2, perplexity=perplexity,
+            n_iter=4, exploration_n_iter=2, **kwargs,
+        )  # fmt: skip
+    with pytest.raises(ValueError, match="perplexity"):
+        CoSNE(Poincare(dtype=dtype), 2, perplexity=perplexity, n_iter=4, exploration_n_iter=2).fit(x, c, jax.random.PRNGKey(0))

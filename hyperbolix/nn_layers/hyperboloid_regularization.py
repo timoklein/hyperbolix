@@ -22,11 +22,13 @@ Klis et al. "Fast and Geometrically Grounded Lorentz Neural Networks" (2026), Se
 Salimans & Kingma "Weight Normalization" (2016).
 """
 
+import jax
 import jax.numpy as jnp
 from flax import nnx
 from jax.typing import DTypeLike
 from jaxtyping import Array, Float
 
+from ._helpers import _cast_batchnorm_args_to_input_dtype, _cast_params_to_input_dtype
 from .hyperboloid_core import hrc, spatial_to_hyperboloid
 
 # Flax NNX Modules
@@ -123,7 +125,8 @@ class HRCLayerNorm(nnx.Module):
     eps : float, optional
         Small value for numerical stability in HRC (default: 1e-7).
     param_dtype : DTypeLike
-        Storage dtype of the trainable parameters (default: jnp.float32).
+        Storage dtype of the trainable parameters (default: jnp.float32). Compute follows the
+        input's dtype (the parameters are cast to it; the statistics run in at least float32).
 
     Attributes
     ----------
@@ -150,7 +153,12 @@ class HRCLayerNorm(nnx.Module):
         eps: float = 1e-7,
         param_dtype: DTypeLike = jnp.float32,
     ):
-        self.ln = nnx.LayerNorm(num_features, epsilon=epsilon, param_dtype=param_dtype, rngs=rngs)
+        # The scale and bias are cast to the input's dtype, so float32 parameters keep a bfloat16
+        # forward in bfloat16 and float64 ones a float32 forward in float32 (Flax's default promoted
+        # both). The statistics are computed in at least float32 either way.
+        self.ln = nnx.LayerNorm(
+            num_features, epsilon=epsilon, param_dtype=param_dtype, promote_dtype=_cast_params_to_input_dtype, rngs=rngs
+        )
         self.eps = eps
 
     def __call__(
@@ -200,7 +208,8 @@ class HRCRMSNorm(nnx.Module):
     eps : float, optional
         Small value for numerical stability in HRC (default: 1e-7).
     param_dtype : DTypeLike
-        Storage dtype of the trainable parameters (default: jnp.float32).
+        Storage dtype of the trainable parameters (default: jnp.float32). Compute follows the
+        input's dtype (the scale is cast to it; the statistic runs in at least float32).
 
     Attributes
     ----------
@@ -235,7 +244,10 @@ class HRCRMSNorm(nnx.Module):
         eps: float = 1e-7,
         param_dtype: DTypeLike = jnp.float32,
     ):
-        self.rms = nnx.RMSNorm(num_features, epsilon=epsilon, param_dtype=param_dtype, rngs=rngs)
+        # The scale is cast to the input's dtype (see HRCLayerNorm).
+        self.rms = nnx.RMSNorm(
+            num_features, epsilon=epsilon, param_dtype=param_dtype, promote_dtype=_cast_params_to_input_dtype, rngs=rngs
+        )
         self.eps = eps
 
     def __call__(
@@ -298,6 +310,8 @@ class HRCBatchNorm(nnx.Module):
     param_dtype : DTypeLike
         Storage dtype of the trainable parameters (default: jnp.float32). The running mean and
         variance are stored in the same dtype, and in float32 for half-precision parameters.
+        Compute follows the input's dtype (scale and bias are cast to it); the batch and running
+        statistics enter in at least float32.
 
     Attributes
     ----------
@@ -343,6 +357,9 @@ class HRCBatchNorm(nnx.Module):
             momentum=momentum,
             epsilon=epsilon,
             param_dtype=param_dtype,
+            # Scale and bias in the input's dtype (see HRCLayerNorm), the running statistics in at
+            # least float32, so an eval step normalizes with the float32 statistics.
+            promote_dtype=_cast_batchnorm_args_to_input_dtype,
             rngs=rngs,
         )
         # nnx.BatchNorm creates its running statistics in float32 whatever `param_dtype` says, and
@@ -422,8 +439,11 @@ class FGGMeanOnlyBatchNorm(nnx.Module):
     eps : float, optional
         Numerical stability floor for HRC time reconstruction (default: 1e-7).
     param_dtype : DTypeLike
-        Storage dtype of the learnable bias and running mean (default:
-        jnp.float32).
+        Storage dtype of the learnable bias and the running mean (default: jnp.float32). The
+        running mean is stored in float32 for half-precision parameters: its EMA steps
+        ``(1 - momentum) * (batch_mean - running_mean)`` round away in bfloat16 (at the default
+        momentum, a bfloat16 running mean stops at about 0.72 to 0.84 of a constant batch
+        statistic, depending on the statistic's magnitude).
 
     References
     ----------
@@ -453,8 +473,9 @@ class FGGMeanOnlyBatchNorm(nnx.Module):
         # param_dtype=jnp.float64 for a fully float64 network.
         # Learnable bias (shift after centering)
         self.bias = nnx.Param(jnp.zeros((num_features,), dtype=param_dtype))
-        # Running mean for eval mode
-        self.running_mean = nnx.BatchStat(jnp.zeros((num_features,), dtype=param_dtype))
+        # Running mean for eval mode, never below float32 (as HRCBatchNorm's statistics): float32 and
+        # float64 parameters keep their dtype.
+        self.running_mean = nnx.BatchStat(jnp.zeros((num_features,), dtype=jnp.promote_types(param_dtype, jnp.float32)))
 
     def __call__(
         self,
@@ -508,17 +529,23 @@ class FGGMeanOnlyBatchNorm(nnx.Module):
                 # Compute mean over all dims except the last (feature) dim
                 # Flatten leading dims for mean computation
                 z_flat = z.reshape(-1, z.shape[-1])  # (N, D)
-                mean = jnp.mean(z_flat, axis=0)  # (D,)
+                # The batch mean and the EMA run in the working dtype promoted to at least float32:
+                # float32 and float64 inputs keep their own dtype, as before; in bfloat16 the
+                # EMA's small steps would round away. The centering uses the mean in z's dtype.
+                stat_dtype = jnp.promote_types(z.dtype, jnp.float32)
+                batch_mean = jnp.mean(z_flat, axis=0, dtype=stat_dtype)  # (D,)
+                mean = batch_mean.astype(z.dtype)
 
                 if update_running_mean:
-                    # Update running mean (EMA). Compute in the working dtype, then
-                    # cast explicitly to the stat's own dtype: NNX casts assignments
-                    # back to the Variable's init dtype anyway, and doing it
-                    # explicitly avoids an unsafe-scatter FutureWarning when a float64
-                    # network feeds the default float32 stat.
+                    # Update running mean (EMA), then cast explicitly to the stat's own dtype: NNX
+                    # casts assignments back to the Variable's init dtype anyway, and doing it
+                    # explicitly avoids an unsafe-scatter FutureWarning when a float64 network
+                    # feeds the default float32 stat. The running mean is state, not a function of
+                    # this step's input: without the stop_gradient, d(running_mean)/dx =
+                    # (1 - momentum)/N reached the gradient of any loss that also read it.
                     rm = self.running_mean[...]
-                    new_rm = self.momentum * rm.astype(z.dtype) + (1.0 - self.momentum) * mean
-                    self.running_mean[...] = new_rm.astype(rm.dtype)
+                    new_rm = self.momentum * rm.astype(stat_dtype) + (1.0 - self.momentum) * batch_mean
+                    self.running_mean[...] = jax.lax.stop_gradient(new_rm.astype(rm.dtype))
 
             return z - mean + bias
 

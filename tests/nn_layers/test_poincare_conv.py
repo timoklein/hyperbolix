@@ -10,9 +10,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from flax import nnx
-
 import scipy.special
+from flax import nnx
 
 from hyperbolix.manifolds import Poincare
 from hyperbolix.manifolds.poincare import beta_concat_scale
@@ -500,67 +499,112 @@ def test_hypconv_poincare_matches_the_ball_route(c):
     assert _max_rel_err(g_new, g_old) < 1e-12, _max_rel_err(g_new, g_old)
 
 
-@pytest.mark.parametrize("c", [0.3, 1.0, 2.5])
-def test_poincare_sinh_logmap_0_jacobian_at_zero_and_at_the_rescale_switch(c):
-    """The output map asinh(‖s‖)/(2√c‖s‖)·s against central differences (float64).
+def _decimal_sinh_logmap_0(u_BO, c):
+    """asinh(‖s‖)/(2√c‖s‖)·s with s = sinh(u), in 50-digit decimal on the float64 values of u."""
+    import decimal
+    from decimal import Decimal as Dec
 
-    At s = 0 the Jacobian is exactly I/(2√c) (a normalized spelling gives 0 there). At max|s| = 2
-    the power-of-two rescale switches from divisor 1 (the asinhc branch) to 2 (the log branch), and
-    the ±h steps land on both sides of it.
+    decimal.getcontext().prec = 50
+    sqrt_c = Dec(float(c)).sqrt()
+    out = np.zeros(np.shape(u_BO))
+    for b, row in enumerate(np.asarray(u_BO, np.float64)):
+        s = [(Dec(float(u)).exp() - (-Dec(float(u))).exp()) / 2 for u in row]
+        norm = sum(e * e for e in s).sqrt()
+        if norm == 0:
+            continue
+        ratio = (norm + (norm * norm + 1).sqrt()).ln() / (2 * sqrt_c * norm)
+        out[b] = [float(ratio * e) for e in s]
+    return out
+
+
+@pytest.mark.parametrize("c", [0.3, 1.0, 2.5])
+def test_poincare_sinh_logmap_0_from_u_jacobian_at_zero_and_at_the_branch_switch(c):
+    """The output map asinh(‖s‖)/(2√c‖s‖)·s, s = sinh(u), against central differences (float64).
+
+    At u = 0 the Jacobian is exactly I/(2√c) (a normalized spelling gives 0 there). At max|u| = 1
+    the evaluation switches from the asinhc branch to the log branch, and the ±h steps land on both
+    sides of it; the values on both sides match a 50-digit reference.
     """
-    from hyperbolix.nn_layers.poincare_linear import _poincare_sinh_logmap_0
+    from hyperbolix.nn_layers.poincare_linear import _poincare_sinh_logmap_0_from_u
 
     dtype, h = jnp.float64, 1e-6
 
-    def out_O(s_O):
-        return _poincare_sinh_logmap_0(s_O[None, :], c)[0]
+    def out_O(u_O):
+        return _poincare_sinh_logmap_0_from_u(u_O[None, :], c)[0]
 
-    def fd_jacobian(s_O):
-        eye_OO = jnp.eye(s_O.shape[0], dtype=dtype)
-        return jnp.stack([(out_O(s_O + h * e_O) - out_O(s_O - h * e_O)) / (2 * h) for e_O in eye_OO], axis=1)
+    def fd_jacobian(u_O):
+        eye_OO = jnp.eye(u_O.shape[0], dtype=dtype)
+        return jnp.stack([(out_O(u_O + h * e_O) - out_O(u_O - h * e_O)) / (2 * h) for e_O in eye_OO], axis=1)
 
     zero_O = jnp.zeros((5,), dtype=dtype)
     jac_OO = jax.jacrev(out_O)(zero_O)
     assert jnp.allclose(jac_OO, jnp.eye(5, dtype=dtype) / (2 * jnp.sqrt(c)), rtol=0.0, atol=1e-15), jac_OO
     assert jnp.allclose(fd_jacobian(zero_O), jac_OO, rtol=0.0, atol=1e-9)
 
-    switch_O = jnp.array([2.0, -0.7, 1.3, 0.0, -1.9], dtype=dtype)
+    switch_O = jnp.array([1.0, -0.7, 0.3, 0.0, -0.95], dtype=dtype)
     assert jnp.allclose(fd_jacobian(switch_O), jax.jacrev(out_O)(switch_O), rtol=0.0, atol=1e-8)
-    for s_O in (switch_O, switch_O * (1.0 - 1e-3)):  # divisor 2 and divisor 1
-        s_norm = np.linalg.norm(np.asarray(s_O))
-        expected_O = np.arcsinh(s_norm) / (2 * np.sqrt(c) * s_norm) * np.asarray(s_O)
-        assert np.allclose(np.asarray(out_O(s_O)), expected_O, rtol=0.0, atol=1e-15)
+    for u_O in (switch_O * (1.0 + 1e-3), switch_O * (1.0 - 1e-3)):  # log branch and asinhc branch
+        expected_O = _decimal_sinh_logmap_0(np.asarray(u_O)[None, :], c)[0]
+        assert np.allclose(np.asarray(out_O(u_O)), expected_O, rtol=0.0, atol=1e-15)
 
 
 @pytest.mark.parametrize("c", [0.3, 1.0])
-def test_poincare_sinh_logmap_0_wide_rows_near_the_sinh_clip_f32(c):
-    """float32: a 64-wide row of scores near the sinh clip (|s| up to 7e37) has ‖s‖ past FLT_MAX,
-    yet asinh(‖s‖)/(2√c)·ŝ is finite and matches the float64 closed form."""
-    from hyperbolix.nn_layers.poincare_linear import _poincare_sinh_logmap_0
+def test_poincare_sinh_logmap_0_from_u_large_scores_f32(c):
+    """float32: 64-wide score rows u = √c·v past the sinh clip (87.8) and past sinh's overflow
+    (|u| up to 1000), and ordinary rows, match a 50-digit reference to 2e-6 relative.
+
+    v1.5.2 formed sinh(u) first; math_utils.sinh clips at ±87.8, so its √c·‖out‖ capped at ≈ 43.9 and
+    rows past the clip bent toward the diagonal (relative error up to ~1 here).
+    """
+    from hyperbolix.nn_layers.poincare_linear import _poincare_sinh_logmap_0_from_u
 
     rng = np.random.default_rng(0)
-    signs_BO = rng.choice([-1.0, 1.0], size=(4, 64))
-    s_BO = (
+    signs_BO = rng.choice([-1.0, 1.0], size=(5, 64))
+    u_BO = (
         np.stack(
             [
-                rng.uniform(3e37, 7e37, 64),  # ‖s‖ ≈ 4.1e38 > FLT_MAX = 3.4e38
-                np.r_[7e37, rng.uniform(0.0, 1.0, 63)],  # one dominant entry at the clip
-                rng.uniform(1.0, 1e5, 64),  # divisor > 1, moderate
-                rng.uniform(0.0, 0.02, 64),  # divisor 1
+                rng.uniform(80.0, 100.0, 64),  # every entry around the clip
+                np.r_[1000.0, rng.uniform(0.0, 1.0, 63)],  # one dominant entry past float64 sinh's overflow
+                rng.uniform(150.0, 300.0, 64),
+                rng.uniform(1.0, 12.0, 64),  # moderate
+                rng.uniform(0.0, 0.02, 64),  # small (asinhc branch)
             ]
         )
         * signs_BO
     )
-    s32_BO = s_BO.astype(np.float32)
-    s64_BO = s32_BO.astype(np.float64)
+    u32_BO = u_BO.astype(np.float32)
 
-    got_BO = np.asarray(_poincare_sinh_logmap_0(jnp.asarray(s32_BO), c), dtype=np.float64)
-    norm_B1 = np.linalg.norm(s64_BO, axis=-1, keepdims=True)
-    expected_BO = np.arcsinh(norm_B1) / (2 * np.sqrt(c) * norm_B1) * s64_BO
+    got_BO = np.asarray(_poincare_sinh_logmap_0_from_u(jnp.asarray(u32_BO), c), dtype=np.float64)
+    expected_BO = _decimal_sinh_logmap_0(u32_BO.astype(np.float64), c)
 
     assert np.isfinite(got_BO).all()
     rel_err_B = np.max(np.abs(got_BO - expected_BO), axis=-1) / np.max(np.abs(expected_BO), axis=-1)
-    assert np.all(rel_err_B < 1e-6), rel_err_B
+    assert np.all(rel_err_B < 2e-6), rel_err_B
+
+
+@pytest.mark.parametrize("c", [0.3, 1.0])
+def test_hypconv_poincare_large_tangent_input_f32_matches_f64(c):
+    """float32, 64 channels, N(0, 1)·10 tangent input with a fan-in normal kernel: the scores reach
+    √c·v ≈ 100, past the float32 sinh clip. Outputs and input gradients match float64 on the same
+    inputs and parameters to 3e-5 (v1.5.2: 4.4e-1 / 4.3e-1)."""
+    in_ch = out_ch = 64
+    layer32, layer64 = (
+        HypConv2DPoincare(Poincare(dtype=dt), in_ch, out_ch, 3, rngs=nnx.Rngs(0), id_init=False, param_dtype=dt)
+        for dt in (jnp.float32, jnp.float64)
+    )
+    layer64.kernel[...] = layer32.kernel[...].astype(jnp.float64)
+    layer64.bias[...] = layer32.bias[...].astype(jnp.float64)
+    x32_BHWC = 10.0 / np.sqrt(c) * jax.random.normal(jax.random.PRNGKey(1), (2, 6, 6, in_ch), dtype=jnp.float32)
+    w32_BHWO = jax.random.normal(jax.random.PRNGKey(2), (2, 6, 6, out_ch), dtype=jnp.float32)
+
+    def out_and_grad(layer, x, w):
+        return layer(x, c), jax.grad(lambda xx: jnp.sum(w * layer(xx, c)))(x)
+
+    y32, g32 = out_and_grad(layer32, x32_BHWC, w32_BHWO)
+    y64, g64 = out_and_grad(layer64, x32_BHWC.astype(jnp.float64), w32_BHWO.astype(jnp.float64))
+    assert float(jnp.max(jnp.abs(y64))) * np.sqrt(c) > 45.0  # past the old √c·‖out‖ cap of ≈ 43.9
+    assert _max_rel_err(y32, y64) < 3e-5, _max_rel_err(y32, y64)
+    assert _max_rel_err(g32, g64) < 3e-5, _max_rel_err(g32, g64)
 
 
 @pytest.mark.parametrize("c", [0.3, 1.0])
@@ -618,3 +662,16 @@ def test_beta_scale_is_the_double_precision_ratio(in_channels, kernel):
     points_MD = jax.vmap(manifold.expmap_0, in_axes=(0, None))(v_MD, 1.0)
     out = manifold.logmap_0(manifold.beta_concat(points_MD, 1.0), 1.0)
     np.testing.assert_allclose(np.asarray(out), expected * 1e-3, rtol=1e-9)
+
+
+@pytest.mark.parametrize("input_space", ["tangent", "manifold"])
+def test_hypconv_poincare_computes_in_the_manifold_dtype(input_space):
+    """float64 input on a float32 manifold: the beta scaling and the patches run in float32, so the
+    output equals the float32 input's (v1.5.2 scaled in float64 first)."""
+    layer = HypConv2DPoincare(Poincare(dtype=jnp.float32), 3, 4, 3, rngs=nnx.Rngs(0), input_space=input_space, id_init=False)
+    x64 = 0.3 * jax.random.normal(jax.random.PRNGKey(0), (2, 5, 5, 3), dtype=jnp.float64)
+    if input_space == "manifold":
+        x64 = jax.vmap(Poincare(dtype=jnp.float64).expmap_0, in_axes=(0, None))(x64.reshape(-1, 3), 1.0).reshape(x64.shape)
+    out = layer(x64, 1.0)
+    assert out.dtype == jnp.float32
+    assert jnp.array_equal(out, layer(x64.astype(jnp.float32), 1.0))

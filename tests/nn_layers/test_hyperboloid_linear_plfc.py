@@ -330,3 +330,21 @@ def test_row_with_infinite_time_coordinate_stays_non_finite(r: float):
 
     assert not bool(jnp.isfinite(y_BAo[4]).any()), f"diverged row must stay loud, got {y_BAo[4]}"
     assert np.asarray(y_BAo[:4]).tobytes() == np.asarray(good_only_BAo).tobytes()
+
+
+@pytest.mark.parametrize("v_max", [0.0, -5.0, -0.0])
+def test_non_positive_v_max_is_rejected(v_max):
+    """A ``v_max <= 0`` clips every score to a constant: the layer would map every input to one point.
+
+    ``-5.0`` was accepted: the clip to ``[5, -5]`` returned ``-5`` for every entry.
+    """
+    from hyperbolix.nn_layers import HypConv2DHyperboloidILNN
+    from hyperbolix.nn_layers.hyperboloid_linear import _assert_v_max_safe
+
+    with pytest.raises(ValueError, match="v_max"):
+        _assert_v_max_safe(v_max)
+    with pytest.raises(ValueError, match="v_max"):
+        HypLinearHyperboloidPLFC(Hyperboloid(dtype=jnp.float32), 8, 8, rngs=nnx.Rngs(0), v_max=v_max)
+    with pytest.raises(ValueError, match="v_max"):
+        HypConv2DHyperboloidILNN(Hyperboloid(dtype=jnp.float32), 5, 7, kernel_size=3, rngs=nnx.Rngs(0), v_max=v_max)
+    _assert_v_max_safe(1e-3)  # any positive v_max below the float32 bound is accepted

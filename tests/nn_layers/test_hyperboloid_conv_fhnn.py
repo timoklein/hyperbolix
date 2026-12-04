@@ -108,3 +108,29 @@ def test_conv_fhnn_1x1_matches_numpy_transcription(c):
     expected = np.concatenate([y0_N1, ys_ND], axis=-1).reshape(batch, height, width, out_channels)
 
     assert np.allclose(np.asarray(y), expected, atol=1e-11)
+
+
+@pytest.mark.parametrize("pad_mode", ["edge", "origin"])
+def test_pad_mode_matches_padding_by_hand(pad_mode):
+    """SAME with ``pad_mode`` equals VALID on the input padded by hand (default ``"edge"``, as before)."""
+    c = 0.5
+    manifold = Hyperboloid(dtype=jnp.float64)
+    space = np.random.default_rng(0).standard_normal((2, 5, 6, 3)) * 0.4
+    x = jnp.asarray(np.concatenate([np.sqrt(np.sum(space**2, -1, keepdims=True) + 1 / c), space], -1))
+    kwargs = {"param_dtype": jnp.float64}  # a fresh nnx.Rngs(0) per layer: the same weights
+    same = HypConv2DHyperboloidFHNN(manifold, 4, 5, 3, padding="SAME", pad_mode=pad_mode, rngs=nnx.Rngs(0), **kwargs)
+    valid = HypConv2DHyperboloidFHNN(manifold, 4, 5, 3, padding="VALID", rngs=nnx.Rngs(0), **kwargs)
+    widths = ((0, 0), (1, 1), (1, 1), (0, 0))
+    if pad_mode == "edge":
+        x_padded = jnp.pad(x, widths, mode="edge")
+    else:
+        origin = jnp.zeros(4, dtype=x.dtype).at[0].set(1 / np.sqrt(c))
+        x_padded = jnp.broadcast_to(origin, (2, 7, 8, 4)).at[:, 1:-1, 1:-1, :].set(x)
+    np.testing.assert_allclose(np.asarray(same(x, c)), np.asarray(valid(x_padded, c)), rtol=1e-13, atol=1e-13)
+
+
+def test_pad_mode_default_is_edge_and_invalid_raises():
+    manifold = Hyperboloid(dtype=jnp.float32)
+    assert HypConv2DHyperboloidFHNN(manifold, 4, 5, 3, rngs=nnx.Rngs(0)).pad_mode == "edge"
+    with pytest.raises(ValueError, match="pad_mode"):
+        HypConv2DHyperboloidFHNN(manifold, 4, 5, 3, rngs=nnx.Rngs(0), pad_mode="zeros")

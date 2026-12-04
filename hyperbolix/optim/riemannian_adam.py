@@ -15,6 +15,7 @@ Algorithm (for manifold parameters):
     1. Convert Euclidean gradient to Riemannian gradient: grad = manifold.egrad2rgrad(grad, param, c)
     2. Update first moment: m1 = beta1 * m1 + (1 - beta1) * grad
     3. Update second moment: m2 = beta2 * m2 + (1 - beta2) * <grad, grad>_param
+       (one scalar per manifold point, stored with shape (..., 1))
     4. Bias correction: m1_hat = m1 / (1 - beta1^t), m2_hat = m2 / (1 - beta2^t)
     5. Compute direction: direction = m1_hat / (sqrt(m2_hat) + eps)
     6. Move on manifold: new_param = manifold.expmap(-lr * direction, param, c)
@@ -50,7 +51,9 @@ class RAdamState(NamedTuple):
     m1 : Any
         Pytree of first moment estimates (exponential moving average of gradients)
     m2 : Any
-        Pytree of second moment estimates (exponential moving average of squared gradients)
+        Pytree of second moment estimates. For a Euclidean leaf the elementwise EMA of squared
+        gradients, with the parameter's shape; for a ``ManifoldParam`` leaf of shape ``(..., D)``
+        one scalar per manifold point, the EMA of ``<g, g>_x``, with shape ``(..., 1)``.
     count : Array
         Step count for bias correction
     """
@@ -122,7 +125,13 @@ def riemannian_adam(
     -----
     - Compatible with Optax combinators (optax.chain, schedules, etc.)
     - First moments are parallel transported for manifold parameters (matching PyTorch behaviour)
-    - Second moments follow Geoopt/PyTorch: accumulated as tangent inner products without transport
+    - Second moments follow Geoopt/PyTorch: accumulated as tangent inner products without transport,
+      one scalar per manifold point (stored with shape ``(..., 1)``; through 1.5 it was broadcast
+      over the point's ``D`` coordinates)
+    - A ``ManifoldParam`` whose curvature is a ``LearnableCurvature`` takes its step at the curvature
+      before this update and is then carried onto the manifold of the updated curvature (see
+      :class:`~hyperbolix.optim.ManifoldParam`); the curvature's raw parameter must be updated by
+      this same optimizer
     - Works seamlessly with nnx.Optimizer wrapper
     - Parameters stay on manifold after updates (via expmap/retraction + projection)
     - There is no geoopt-style ``stabilize`` option because every step already ends on the manifold:
@@ -141,7 +150,9 @@ def riemannian_adam(
         # First moment: EMA of Riemannian gradients
         new_m1 = beta1 * m1_value + (1 - beta1) * rgrad
 
-        # Second moment: EMA of tangent inner product (scalar broadcast to param shape)
+        # Second moment: EMA of the tangent inner product <g, g>_x, one scalar per point. The buffer
+        # is (1,) on the nnx.Optimizer path (a (D,) buffer from a raw-array init broadcasts the same
+        # scalar); the division below broadcasts it over the point's coordinates.
         rgrad_sq = manifold_module.tangent_inner(rgrad, rgrad, param_value, c)
         rgrad_sq = jnp.asarray(rgrad_sq, dtype=rgrad.dtype)
         rgrad_sq = jnp.broadcast_to(rgrad_sq, m2_value.shape)
@@ -183,4 +194,6 @@ def riemannian_adam(
         euclidean_leaf_fn=euclidean_leaf_fn,
         learning_rate=learning_rate,
         use_expmap=use_expmap,
+        tangent_moments=(0,),
+        point_scalar_moments=(1,),
     )

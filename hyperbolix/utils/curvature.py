@@ -253,10 +253,22 @@ class LearnableCurvature(nnx.Module):
             return jnp.exp(cap_at(raw, max_exp))
         return raw  # "identity"
 
-    def __call__(self) -> jax.Array:
-        c = self._unclamped(self.raw[...])
+    def eval_from_raw(self, raw: jax.Array) -> jax.Array:
+        """The curvature this instance maps a given ``raw`` value to.
+
+        ``__call__`` is ``eval_from_raw(self.raw[...])``. This reads only the static configuration
+        (parameterization and clamp bounds), never ``self.raw``, so it is a pure function of
+        ``raw`` and safe to call on a traced array. The Riemannian optimizers use it to evaluate
+        the ``c`` of a :class:`~hyperbolix.optim.ManifoldParam` from the parameter tree they are
+        given, before and after the step, instead of reading the module (which under ``nnx.jit``
+        holds the value from trace time).
+        """
+        c = self._unclamped(raw)
         if self._c_min is None and self._c_max is None:
             return c
         c_min = -math.inf if self._c_min is None else self._c_min
         c_max = math.inf if self._c_max is None else self._c_max
         return _clamp_keep_inward(c, c_min, c_max)
+
+    def __call__(self) -> jax.Array:
+        return self.eval_from_raw(self.raw[...])

@@ -16,6 +16,7 @@ and gets a separate float32 twin.
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 import pytest
 from flax import nnx
 
@@ -464,8 +465,133 @@ def test_ganea_layers_curvature_tag_matches_call_time_c():
     _, tag_c = get_manifold_info(regression.bias)
     assert tag_c == c
 
-    # Callable curvature (learnable-c pattern) is resolved at read time.
-    curv = nnx.Param(jnp.array(0.5))
-    linear_learnable = HypLinearPoincare(manifold, 4, 3, rngs=nnx.Rngs(0), curvature=lambda: curv[...])
+    # Learnable curvature: the tag holds the LearnableCurvature module and is resolved at read time.
+    # A bare callable raises since 1.6 (under nnx.jit its closure was traced as a constant).
+    from hyperbolix import LearnableCurvature
+
+    curv = LearnableCurvature(init_c=0.5)
+    linear_learnable = HypLinearPoincare(manifold, 4, 3, rngs=nnx.Rngs(0), curvature=curv)
     _, tag_c = get_manifold_info(linear_learnable.bias)
     assert jnp.allclose(tag_c, 0.5)
+    curv.raw[...] = jnp.log(jnp.asarray(0.25, dtype=curv.raw[...].dtype))
+    _, tag_c = get_manifold_info(linear_learnable.bias)
+    assert jnp.allclose(tag_c, 0.25)
+    with pytest.raises(TypeError, match="LearnableCurvature"):
+        HypLinearPoincare(manifold, 4, 3, rngs=nnx.Rngs(0), curvature=lambda: curv())
+
+
+# --------------------------------------------------------------------------- #
+# Large scores at default init (B19): the lift from u = √c·v without forming sinh(u)
+# --------------------------------------------------------------------------- #
+
+
+def _row_cosines(a, b):
+    a, b = np.asarray(a, np.float64), np.asarray(b, np.float64)
+    return np.sum(a * b, -1) / (np.linalg.norm(a, axis=-1) * np.linalg.norm(b, axis=-1))
+
+
+@pytest.mark.parametrize("width", [512, 2048])
+def test_hyp_linear_poincare_pp_wide_default_init_f32_matches_f64(width):
+    """Default init, N(0, 1) tangent input, in = out = width: the scores reach √c·v ≈ 100 (512) and
+    ≈ 190 (2048), past the float32 sinh clip at 87.8.
+
+    v1.5.2 lifted sinh(√c·v) clipped at ±87.8, which bent the float32 output directions toward the
+    diagonal (minimum row cosine to float64: 0.08 at 512, 0.06 at 2048; input gradients 100 % off).
+    Now the cosines are 1 to 1e-6 and the relative errors ≤ 2e-5.
+    """
+    c, batch = 1.0, 16
+    layer32, layer64 = (
+        HypLinearPoincarePP(_manifold(dt), width, width, rngs=nnx.Rngs(0), input_space="tangent", param_dtype=dt)
+        for dt in DTYPES
+    )
+    layer64.kernel[...] = layer32.kernel[...].astype(jnp.float64)
+    v32_BI = jax.random.normal(jax.random.PRNGKey(1), (batch, width), dtype=jnp.float32)
+    w32_BO = jnp.cos(jnp.arange(batch * width, dtype=jnp.float32)).reshape(batch, width)
+
+    def out_and_grad(layer, v, w):
+        return layer(v, c), jax.grad(lambda vv: jnp.sum(w * layer(vv, c)))(v)
+
+    y32, g32 = out_and_grad(layer32, v32_BI, w32_BO)
+    y64, g64 = out_and_grad(layer64, v32_BI.astype(jnp.float64), w32_BO.astype(jnp.float64))
+    assert np.min(_row_cosines(y32, y64)) > 1.0 - 1e-6, np.min(_row_cosines(y32, y64))
+    assert _max_rel_err(y32, y64) < 2e-5, _max_rel_err(y32, y64)
+    assert _max_rel_err(g32, g64) < 5e-5, _max_rel_err(g32, g64)
+
+
+def test_hyp_linear_poincare_pp_non_finite_score_gives_nan_outputs():
+    """An infinite score (here from an infinite bias) makes the outputs NaN (loud divergence).
+
+    v1.5.2 lifted sinh(√c·v) with ``math_utils.sinh``, which clips ±inf to ±87.8, so the same layer
+    returned finite points on the ball's edge with a zero gradient.
+    """
+    layer = HypLinearPoincarePP(poincare_f32, 6, 4, rngs=nnx.Rngs(0), input_space="tangent")
+    layer.bias[...] = layer.bias[...].at[2, 0].set(jnp.inf)
+    v_BI = jax.random.normal(jax.random.PRNGKey(0), (3, 6), dtype=jnp.float32)
+    y_BO = layer(v_BI, 1.0)
+    assert bool(jnp.all(jnp.isnan(y_BO))), y_BO
+
+
+def _decimal_sinh_lift(u_BO, c):
+    """s/(√c(1 + sqrt(1 + ‖s‖²))) with s = sinh(u), in 50-digit decimal on the float64 values of u."""
+    import decimal
+    from decimal import Decimal as Dec
+
+    decimal.getcontext().prec = 50
+    sqrt_c = Dec(float(c)).sqrt()
+    out = np.zeros(np.shape(u_BO))
+    for b, row in enumerate(np.asarray(u_BO, np.float64)):
+        s = [(Dec(float(u)).exp() - (-Dec(float(u))).exp()) / 2 for u in row]
+        denom = sqrt_c * (1 + (1 + sum(e * e for e in s)).sqrt())
+        out[b] = [float(e / denom) for e in s]
+    return out
+
+
+@pytest.mark.parametrize("c", [0.3, 1.0, 2.5])
+def test_poincare_sinh_lift_from_u_jacobian_at_zero_and_large_scores(c):
+    """The lift y = s/(√c(1 + sqrt(1 + ‖s‖²))), s = sinh(u): Jacobian exactly I/(2√c) at u = 0 and
+    equal to central differences (float64); float32 rows past the sinh clip and past sinh's
+    overflow (|u| up to 1000) match a 50-digit reference to 1e-6 relative."""
+    from hyperbolix.nn_layers.poincare_linear import _poincare_sinh_lift_from_u
+
+    dtype, h = jnp.float64, 1e-6
+
+    def out_O(u_O):
+        return _poincare_sinh_lift_from_u(u_O[None, :], c)[0]
+
+    zero_O = jnp.zeros((5,), dtype=dtype)
+    jac_OO = jax.jacrev(out_O)(zero_O)
+    assert jnp.allclose(jac_OO, jnp.eye(5, dtype=dtype) / (2 * jnp.sqrt(c)), rtol=0.0, atol=1e-15), jac_OO
+    for u_O in (zero_O, jnp.array([3.0, -1.0, 0.2, 0.0, 2.5], dtype=dtype), jnp.array([95.0, -94.0, 10.0, 0.0, 1.0], dtype)):
+        fd_OO = jnp.stack([(out_O(u_O + h * e) - out_O(u_O - h * e)) / (2 * h) for e in jnp.eye(5, dtype=dtype)], axis=1)
+        assert jnp.allclose(fd_OO, jax.jacrev(out_O)(u_O), rtol=0.0, atol=1e-8)
+
+    rng = np.random.default_rng(0)
+    u_BO = np.stack(
+        [
+            rng.uniform(80.0, 100.0, 16) * rng.choice([-1.0, 1.0], 16),
+            np.r_[1000.0, -999.5, rng.uniform(-3.0, 3.0, 14)],
+            rng.uniform(-2.0, 2.0, 16),
+            np.zeros(16),
+        ]
+    ).astype(np.float32)
+    got_BO = np.asarray(_poincare_sinh_lift_from_u(jnp.asarray(u_BO), c), np.float64)
+    expected_BO = _decimal_sinh_lift(u_BO.astype(np.float64), c)
+    assert np.isfinite(got_BO).all()
+    scale_B = np.maximum(np.max(np.abs(expected_BO), axis=-1), 1e-30)
+    assert np.all(np.max(np.abs(got_BO - expected_BO), axis=-1) / scale_B < 1e-6)
+    assert np.all(got_BO[3] == 0.0)
+
+
+def test_hyp_linear_poincare_tangent_gemm_computes_in_the_manifold_dtype():
+    """A float64 layer (manifold and parameters) given a float32 tangent input computes the weight
+    GEMM in float64, so the result equals the float64 input of the same values; v1.5.2 cast the
+    kernel down to the input's float32. A float32 layer given float64 input returns float32."""
+    layer64 = HypLinearPoincare(poincare, 5, 3, rngs=nnx.Rngs(0), input_space="tangent", param_dtype=jnp.float64)
+    x32_BI = 0.5 * jax.random.normal(jax.random.PRNGKey(0), (4, 5), dtype=jnp.float32)
+    y_a = layer64(x32_BI, 1.0)
+    assert y_a.dtype == jnp.float64
+    assert jnp.array_equal(y_a, layer64(x32_BI.astype(jnp.float64), 1.0))
+    layer32 = HypLinearPoincare(poincare_f32, 5, 3, rngs=nnx.Rngs(0), input_space="tangent")
+    y_b = layer32(x32_BI.astype(jnp.float64), 1.0)
+    assert y_b.dtype == jnp.float32
+    assert jnp.array_equal(y_b, layer32(x32_BI, 1.0))

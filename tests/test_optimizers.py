@@ -18,6 +18,7 @@ import optax
 import pytest
 from flax import nnx
 
+from hyperbolix import LearnableCurvature
 from hyperbolix.manifolds.hyperboloid import Hyperboloid
 from hyperbolix.manifolds.poincare import Poincare
 from hyperbolix.nn_layers import HypLinearPoincare
@@ -149,20 +150,19 @@ def test_has_manifold_params_negative_cases():
     assert not has_manifold_params({})
 
 
-def test_callable_curvature():
-    """Test marking with callable curvature."""
-    c_value = jnp.array(2.0)
+def test_learnable_curvature_tag_reads_the_current_value():
+    """``get_manifold_info`` evaluates a LearnableCurvature tag to its current c (eagerly).
 
-    param = mark_manifold_param(
-        nnx.Param(jnp.array([0.1, 0.2])),
-        manifold=poincare,
-        curvature=lambda: c_value,
-    )
-
-    manifold_info = get_manifold_info(param)
-    assert manifold_info is not None
-    _, c = manifold_info
-    assert c == 2.0
+    Replaces the 1.5 test of a ``lambda`` curvature, which now raises ``TypeError``
+    (``test_raw_callable_curvature_raises_type_error``).
+    """
+    curv = LearnableCurvature(init_c=2.0, param_dtype=jnp.float64)
+    param = mark_manifold_param(nnx.Param(jnp.array([0.1, 0.2])), manifold=poincare, curvature=curv)
+    _, c = cast(tuple, get_manifold_info(param))
+    assert jnp.allclose(c, 2.0, rtol=0, atol=1e-12)
+    curv.raw[...] = jnp.log(0.5)
+    _, c = cast(tuple, get_manifold_info(param))
+    assert jnp.allclose(c, 0.5, rtol=0, atol=1e-12)
 
 
 def test_layer_bias_has_metadata():
@@ -910,30 +910,31 @@ def test_lr_schedule_changes_the_step_size_each_update():
     assert euclidean_steps[0] > euclidean_steps[1] > euclidean_steps[2]
 
 
-def test_callable_curvature_is_reevaluated_on_every_update():
-    """Mutating the value behind a curvature callable between two updates changes the step.
+def test_learnable_curvature_is_reevaluated_on_every_update():
+    """Changing a LearnableCurvature between two updates changes the step.
 
-    ``ManifoldParam`` stores the curvature *unevaluated* so learnable curvature works; a
-    version that resolved it once at ``init`` would keep taking c = 1.0 steps after the
-    switch, which the final assertion rejects.
+    ``ManifoldParam`` keeps the curvature module, and the optimizer evaluates it from the
+    parameter tree at every update; a version that resolved it once at ``init`` would keep
+    taking c = 1.0 steps after the switch, which the final assertion rejects. The curvature
+    gets a zero gradient, so this optimizer leaves it where it was set.
     """
     lr = 0.1
     x0 = jnp.array([0.3, -0.4])
     g = jnp.array([0.7, 0.2])
-    curvature_box = {"c": 1.0}
-
-    param = mark_manifold_param(nnx.Param(x0), manifold=poincare, curvature=lambda: curvature_box["c"])
+    curv = LearnableCurvature(init_c=1.0, param_dtype=jnp.float64)
+    params = {"point": mark_manifold_param(nnx.Param(x0), manifold=poincare, curvature=curv), "curv": curv.raw}
+    grads = {"point": g, "curv": jnp.zeros(())}
     tx = riemannian_sgd(learning_rate=lr, momentum=0.0)
-    state = tx.init(param)
+    state = tx.init(params)
 
-    updates, state = tx.update(g, state, param)
-    x1 = x0 + updates
+    updates, state = tx.update(grads, state, params)
+    x1 = x0 + updates["point"]
     assert jnp.allclose(x1, poincare.expmap(-lr * _rgrad(g, x0, 1.0), x0, 1.0), rtol=0, atol=1e-12)
 
-    curvature_box["c"] = 0.2
-    param[...] = x1
-    updates, state = tx.update(g, state, param)
-    x2 = x1 + updates
+    curv.raw[...] = jnp.log(0.2)
+    params["point"][...] = x1
+    updates, state = tx.update(grads, state, params)
+    x2 = x1 + updates["point"]
     assert jnp.allclose(x2, poincare.expmap(-lr * _rgrad(g, x1, 0.2), x1, 0.2), rtol=0, atol=1e-12)
     assert not jnp.allclose(x2, poincare.expmap(-lr * _rgrad(g, x1, 1.0), x1, 1.0), atol=1e-4)
 
@@ -1045,6 +1046,7 @@ def test_radam_second_moment_is_the_riemannian_norm_not_the_elementwise_square()
     elementwise_m2 = (1 - beta2) * rgrad**2
 
     m2 = cast(RAdamState, state).m2
+    assert m2.shape == (1,)  # one scalar per manifold point, not one per coordinate
     assert jnp.allclose(m2, expected_m2, rtol=0, atol=1e-14)
     # The discriminating case: the two candidate second moments are far apart here.
     assert not jnp.allclose(expected_m2, elementwise_m2, rtol=0.05)
@@ -1136,3 +1138,549 @@ def test_float32_descent_from_scaled_radius_10_tracks_float64(make_tx) -> None:
 
     gap = float(hyperboloid.dist(jnp.asarray(np.asarray(final32), dtype=jnp.float64), final64, c))
     assert gap <= 1e-2, f"float32 trajectory ended {gap:.3e} away from the float64 one"
+
+
+# ---------------------------------------------------------------------------
+# Learnable curvature read from the parameter tree (B1)
+#
+# A ManifoldParam tied to a learnable curvature used to read c through a Python closure. Under
+# nnx.jit that closure saw the concrete value from trace time, so every jitted step ran at the
+# initial c; and even eagerly the point was stepped on the manifold of the old c while c itself
+# moved in the same update, which leaves a hyperboloid point off the new sheet and a ball point
+# past the new boundary.
+# ---------------------------------------------------------------------------
+
+
+def _learnable_c_case(name: str, near_boundary: bool = False):
+    """(manifold, x0 on the c = 1 manifold, target) for a float64 point tied to a LearnableCurvature."""
+    if name == "poincare":
+        if near_boundary:
+            # ‖x0‖ = 0.96: inside the c = 1 ball, outside the ball of c ≥ 1.09 (radius 1/√c). The
+            # target sits next to it, so the pull of c towards 2 dominates the loss and c grows.
+            return poincare, jnp.array([0.96, 0.0]), jnp.array([0.959, 0.002])
+        return poincare, jnp.array([0.3, -0.2]), jnp.array([-0.1, 0.4])
+    return hyperboloid, hyperboloid.proj(jnp.array([0.0, 0.5, -0.3]), 1.0), hyperboloid.proj(jnp.array([0.0, -0.4, 0.6]), 1.0)
+
+
+class _CurvedPoint(nnx.Module):
+    """A manifold-valued point whose curvature is a trained LearnableCurvature, next to a Euclidean weight."""
+
+    def __init__(self, manifold, x0):
+        self.curv = LearnableCurvature(init_c=1.0, param_dtype=jnp.float64)
+        self.point = ManifoldParam(x0, manifold=manifold, curvature=self.curv)
+        self.w = nnx.Param(jnp.array([0.5, -1.0]))
+
+
+def _curved_step(manifold, target, pull_c: bool = True):
+    """One optimizer step on dist(point, target)² (+ a pull of c towards 2 that moves c every step)."""
+
+    def loss_fn(model):
+        c = model.curv()
+        loss = manifold.dist(model.point[...], target, c) ** 2 + jnp.sum(model.w[...] ** 2)
+        return loss + (c - 2.0) ** 2 if pull_c else loss
+
+    def step(model, optimizer):
+        optimizer.update(model, nnx.grad(loss_fn)(model))
+
+    return step
+
+
+def _mask_all(params):
+    # Built by mapping over the Variables' raw arrays, as a user-written mask typically is: optax.masked
+    # then hands the inner transform *new* Variable objects that hold the same arrays.
+    return jax.tree.map(lambda _: True, params)
+
+
+_LEARNABLE_C_TRANSFORMS = {
+    "plain": lambda: riemannian_adam(0.05),
+    "chain": lambda: optax.chain(optax.clip_by_global_norm(10.0), riemannian_adam(0.05)),
+    "multisteps": lambda: optax.MultiSteps(riemannian_adam(0.05), every_k_schedule=2),
+    "masked": lambda: optax.masked(riemannian_adam(0.05), _mask_all),
+}
+
+
+@pytest.mark.parametrize("transform", list(_LEARNABLE_C_TRANSFORMS))
+@pytest.mark.parametrize("name", ["poincare", "hyperboloid"])
+def test_learnable_curvature_jit_equals_eager(name, transform):
+    """Five nnx.jit steps equal five eager steps when the point's curvature is a trained LearnableCurvature.
+
+    On 1.5.2 the jitted run kept stepping the point at the initial c = 1 (the closure was traced as
+    a constant) and ended 4e-4 (Poincaré) / 9e-2 (hyperboloid) away from the eager run.
+    """
+    manifold, x0, target = _learnable_c_case(name)
+    step = _curved_step(manifold, target)
+    jit_step = nnx.jit(step)
+    model_e, model_j = _CurvedPoint(manifold, x0), _CurvedPoint(manifold, x0)
+    opt_e = nnx.Optimizer(model_e, _LEARNABLE_C_TRANSFORMS[transform](), wrt=nnx.Param)
+    opt_j = nnx.Optimizer(model_j, _LEARNABLE_C_TRANSFORMS[transform](), wrt=nnx.Param)
+
+    for _ in range(5):
+        step(model_e, opt_e)
+        jit_step(model_j, opt_j)
+
+    assert jnp.allclose(model_j.point[...], model_e.point[...], rtol=0, atol=1e-12)
+    assert jnp.allclose(model_j.curv.raw[...], model_e.curv.raw[...], rtol=0, atol=1e-12)
+    assert jnp.allclose(model_j.w[...], model_e.w[...], rtol=0, atol=1e-12)
+    # Non-vacuous: c moved (the pull towards 2), and so did the point.
+    assert float(model_e.curv()) > 1.05
+    assert not jnp.allclose(model_e.point[...], x0, atol=1e-3)
+
+
+@pytest.mark.parametrize("jit", [False, True], ids=["eager", "jit"])
+@pytest.mark.parametrize("name", ["poincare", "hyperboloid"])
+def test_learnable_curvature_point_stays_on_manifold_of_current_c(name, jit):
+    """After every step the point lies on the manifold of the curvature it will be used with next.
+
+    The Poincaré point starts at ‖x‖ = 0.96 while c grows from 1, so the ball shrinks past it
+    within two steps; the hyperboloid sheet ⟨x, x⟩_L = -1/c moves with every change of c. On 1.5.2
+    both fail from the first step at which c changed.
+    """
+    manifold, x0, target = _learnable_c_case(name, near_boundary=True)
+    model = _CurvedPoint(manifold, x0)
+    optimizer = nnx.Optimizer(model, riemannian_adam(0.05), wrt=nnx.Param)
+    step = _curved_step(manifold, target)
+    step = nnx.jit(step) if jit else step
+
+    c_values = []
+    for k in range(5):
+        step(model, optimizer)
+        c = model.curv()
+        c_values.append(float(c))
+        assert manifold.is_in_manifold(model.point[...], c, atol=1e-12), f"step {k + 1}: off the manifold of c = {c}"
+    assert max(c_values) > 1.09, c_values  # c moved far enough that the c = 1 point left the ball
+
+
+@pytest.mark.parametrize("name", ["poincare", "hyperboloid"])
+def test_jitted_step_reads_curvature_changed_after_tracing(name):
+    """A curvature set from outside after the step was compiled is the one the compiled step uses.
+
+    On 1.5.2 the compiled step had c = 1 baked in as a constant and kept using it. The new values
+    are strongly typed float64 like the old ones, so the second call reuses the compiled step (a
+    weakly typed value would retrace it, and a retrace would read the new c even on 1.5.2).
+    """
+    manifold, x0, target = _learnable_c_case(name)
+    step = _curved_step(manifold, target, pull_c=False)
+    traces = []
+
+    def counted_step(model, optimizer):
+        traces.append(None)
+        step(model, optimizer)
+
+    jit_step = nnx.jit(counted_step)
+    model_e, model_j = _CurvedPoint(manifold, x0), _CurvedPoint(manifold, x0)
+    opt_e = nnx.Optimizer(model_e, riemannian_adam(0.05), wrt=nnx.Param)
+    opt_j = nnx.Optimizer(model_j, riemannian_adam(0.05), wrt=nnx.Param)
+    step(model_e, opt_e)
+    jit_step(model_j, opt_j)  # traced and compiled here
+
+    for model in (model_e, model_j):
+        model.curv.raw[...] = jnp.asarray(np.log(3.0), dtype=jnp.float64)
+        model.point[...] = manifold.proj(model.point[...], 3.0)
+    step(model_e, opt_e)
+    jit_step(model_j, opt_j)
+
+    assert len(traces) == 1, "the second call retraced, so it does not test the compiled step"
+    assert jnp.allclose(model_j.point[...], model_e.point[...], rtol=0, atol=1e-12)
+    assert manifold.is_in_manifold(model_j.point[...], model_j.curv(), atol=1e-12)
+    assert abs(float(model_j.curv()) - 3.0) < 0.2
+
+
+def _carried_step_from_scaled_radius(a: float, dtype) -> tuple[jnp.ndarray, jnp.ndarray, float, float]:
+    """Three RAdam steps of a hyperboloid point at scaled radius ``a`` while its linked c grows each step.
+
+    Both dtypes start from the same float32-rounded point and see the same gradients, so the
+    float32 run's distance from the float64 one is the arithmetic's own error. Returns the point,
+    its first moment, the c the last step was taken at, and the c after it.
+    """
+    c0, dim = 0.5, 8
+    spatial = np.sinh(a) / np.sqrt(c0) * np.ones(dim) / np.sqrt(dim)
+    x0 = jnp.asarray(np.concatenate([[np.cosh(a) / np.sqrt(c0)], spatial]).astype(np.float32)).astype(dtype)
+    curv = LearnableCurvature(init_c=c0, param_dtype=dtype)
+    params = {"point": mark_manifold_param(nnx.Param(x0), manifold=Hyperboloid(dtype=dtype), curvature=curv), "curv": curv.raw}
+    tx = riemannian_adam(learning_rate=0.01)
+    state = tx.init(params)
+    rng = np.random.default_rng(0)
+    for _ in range(3):
+        c_step = float(curv())
+        grads = {"point": jnp.asarray(rng.standard_normal(dim + 1), dtype=dtype), "curv": jnp.asarray(-1.0, dtype=dtype)}
+        updates, state = tx.update(grads, state, params)
+        params["point"][...] = params["point"][...] + updates["point"]
+        params["curv"][...] = params["curv"][...] + updates["curv"]
+    return params["point"][...], cast(RAdamState, state).m1["point"], c_step, float(curv())
+
+
+def test_float32_carry_to_new_curvature_tracks_float64_at_scaled_radius_8():
+    """Carrying the point and its first moment onto the new curvature loses no float32 accuracy far out.
+
+    The moment is carried by the derivative of ``proj``, which on the hyperboloid rebuilds its time
+    slot from the spatial part. The Minkowski projection ``tangent_proj(m, x, c_new)`` cancels two
+    O(x₀²) terms instead: with it, this run's float32 moment is 3.4e-1 (relative) away from float64
+    and the point 6.2e-4; with the derivative of ``proj``, 4.2e-7 and 7.7e-8
+    (``logs/2026-12-03_gemini-audit/1a-optim/probe_carry_end_to_end.out``).
+
+    The float64 point must also lie on the sheet of the c after the update and off the sheet of
+    the c its last step was taken at: without a carry (as on 1.5.2) the float32-vs-float64
+    comparison alone would pass too.
+    """
+    point32, m1_32, _, _ = _carried_step_from_scaled_radius(8.0, jnp.float32)
+    point64, m1_64, c_step, c_new = _carried_step_from_scaled_radius(8.0, jnp.float64)
+
+    def rel(x32, x64):
+        return float(jnp.linalg.norm(x32.astype(jnp.float64) - x64) / jnp.linalg.norm(x64))
+
+    assert rel(m1_32, m1_64) <= 1e-5
+    assert rel(point32, point64) <= 1e-5
+    # The carry happened: on the new sheet, off the old one (the time slots differ by 2.2e-9 relative
+    # at this radius, far above float64 rounding), and the moment tangent there.
+    assert c_new > c_step * 1.005
+    assert hyperboloid.is_in_manifold(point64, c_new, atol=1e-12)
+    assert not hyperboloid.is_in_manifold(point64, c_step, atol=1e-12)
+    assert hyperboloid.is_in_tangent_space(m1_64, point64, c_new, atol=1e-9)
+
+
+def test_stereographic_learnable_curvature_crosses_zero_jit_equals_eager():
+    """A signed LearnableCurvature (``identity``) can carry a Stereographic point from c > 0 through 0 to c < 0.
+
+    The loss pulls c to -0.5; eager and nnx.jit agree, every iterate is finite, and c ends negative.
+    """
+    from hyperbolix.manifolds import Stereographic
+
+    manifold = Stereographic(dtype=jnp.float64)
+    target = jnp.array([0.3, 0.4])
+
+    class SignedPoint(nnx.Module):
+        def __init__(self):
+            self.curv = LearnableCurvature(init_c=0.1, parameterization="identity", param_dtype=jnp.float64)
+            self.point = ManifoldParam(jnp.array([0.1, -0.1]), manifold=manifold, curvature=self.curv)
+
+    def loss_fn(model):
+        c = model.curv()
+        return manifold.dist(model.point[...], target, c) ** 2 + (c + 0.5) ** 2
+
+    def step(model, optimizer):
+        optimizer.update(model, nnx.grad(loss_fn)(model))
+
+    jit_step = nnx.jit(step)
+    model_e, model_j = SignedPoint(), SignedPoint()
+    opt_e = nnx.Optimizer(model_e, riemannian_adam(0.05), wrt=nnx.Param)
+    opt_j = nnx.Optimizer(model_j, riemannian_adam(0.05), wrt=nnx.Param)
+    for _ in range(10):
+        step(model_e, opt_e)
+        jit_step(model_j, opt_j)
+        assert jnp.all(jnp.isfinite(model_e.point[...]))
+
+    assert float(model_e.curv()) < -0.1
+    assert jnp.allclose(model_j.point[...], model_e.point[...], rtol=0, atol=1e-12)
+    assert jnp.allclose(model_j.curv.raw[...], model_e.curv.raw[...], rtol=0, atol=1e-12)
+
+
+@pytest.mark.parametrize(
+    "make_curvature", [lambda: lambda: 1.0, lambda: nnx.Param(jnp.array(1.0))], ids=["lambda", "variable"]
+)
+def test_raw_callable_curvature_raises_type_error(make_curvature):
+    """Only a float (or array) or a LearnableCurvature can be a ManifoldParam's curvature.
+
+    Any other callable, an nnx.Variable included, was evaluated through a closure the optimizer
+    cannot see under jit; it now fails at construction, with the supported spelling in the message.
+    """
+    with pytest.raises(TypeError, match="LearnableCurvature"):
+        ManifoldParam(jnp.array([0.1, 0.2]), manifold=poincare, curvature=make_curvature())
+    with pytest.raises(TypeError, match="LearnableCurvature"):
+        mark_manifold_param(nnx.Param(jnp.array([0.1, 0.2])), manifold=poincare, curvature=make_curvature())
+
+
+def _mask_out_curvature(params):
+    return jax.tree_util.tree_map_with_path(lambda path, _: "curv" not in jax.tree_util.keystr(path), params)
+
+
+@pytest.mark.parametrize(
+    "make_optimizer",
+    [
+        lambda model: nnx.Optimizer(model, riemannian_adam(0.05), wrt=ManifoldParam),
+        lambda model: nnx.Optimizer(model, optax.masked(riemannian_adam(0.05), _mask_out_curvature), wrt=nnx.Param),
+        lambda model: nnx.Optimizer(
+            model,
+            optax.multi_transform(
+                {"riemannian": riemannian_adam(0.05), "adam": optax.adam(0.05)},
+                lambda p: jax.tree.map(lambda keep: "riemannian" if keep else "adam", _mask_out_curvature(p)),
+            ),
+            wrt=nnx.Param,
+        ),
+        lambda model: riemannian_adam(0.05).init({"point": model.point}),
+    ],
+    ids=["wrt", "mask", "multi_transform", "direct"],
+)
+def test_learnable_curvature_outside_the_optimized_tree_raises(make_optimizer):
+    """The optimizer reads c from the tree it updates; a curvature it cannot see is an error naming the point.
+
+    Reading it any other way would give the value from trace time under jit (the 1.5.2 bug).
+    """
+    model = _CurvedPoint(poincare, jnp.array([0.3, -0.2]))
+    with pytest.raises(ValueError, match=r"point.*LearnableCurvature"):
+        make_optimizer(model)
+
+
+# ---------------------------------------------------------------------------
+# Partial masks: optax.masked and optax.multi_transform under nnx.Optimizer
+#
+# nnx.Optimizer initializes the transform with the model's Variables, so optax.masked hands its
+# inner transform Variables that wrap an optax.MaskedNode where the mask is False. At update time
+# the same positions are bare MaskedNodes (empty subtrees). Up to the 1.6 review, the Riemannian
+# init treated the wrapped MaskedNode as a parameter and crashed on it (TypeError), with a static
+# curvature as well as a learnable one.
+# ---------------------------------------------------------------------------
+
+
+def _is_riemannian_leaf(path) -> bool:
+    key = jax.tree_util.keystr(path)
+    return "point" in key or "curv" in key
+
+
+def _riemannian_labels(params):
+    return jax.tree_util.tree_map_with_path(lambda path, _: "riemannian" if _is_riemannian_leaf(path) else "adam", params)
+
+
+def _riemannian_mask(params):
+    return jax.tree_util.tree_map_with_path(lambda path, _: _is_riemannian_leaf(path), params)
+
+
+def _euclidean_mask(params):
+    return jax.tree_util.tree_map_with_path(lambda path, _: not _is_riemannian_leaf(path), params)
+
+
+_PARTIAL_MASK_TRANSFORMS = {
+    "multi_transform": lambda: optax.multi_transform(
+        {"riemannian": riemannian_adam(0.05), "adam": optax.adam(0.05)}, _riemannian_labels
+    ),
+    "masked": lambda: optax.chain(
+        optax.masked(riemannian_adam(0.05), _riemannian_mask), optax.masked(optax.adam(0.05), _euclidean_mask)
+    ),
+}
+
+
+class _StaticPoint(nnx.Module):
+    """A manifold-valued point at a fixed c = 1 next to a Euclidean weight."""
+
+    def __init__(self, manifold, x0):
+        self.point = ManifoldParam(x0, manifold=manifold, curvature=1.0)
+        self.w = nnx.Param(jnp.array([0.5, -1.0]))
+
+
+@pytest.mark.parametrize("jit", [False, True], ids=["eager", "jit"])
+@pytest.mark.parametrize("transform", list(_PARTIAL_MASK_TRANSFORMS))
+@pytest.mark.parametrize("curvature", ["learnable", "static"])
+@pytest.mark.parametrize("name", ["poincare", "hyperboloid"])
+def test_partial_mask_sends_each_leaf_to_its_own_transform(name, curvature, transform, jit):
+    """A Riemannian optimizer behind a partial mask updates its leaves as it would without the mask.
+
+    The point (and its LearnableCurvature) go to riemannian_adam, the Euclidean weight to
+    optax.adam. The point and c must end where riemannian_adam over the whole model puts them, and
+    the weight where optax.adam over the whole model puts it (the loss is separable, so each leaf's
+    trajectory depends only on its own transform).
+    """
+    manifold, x0, target = _learnable_c_case(name)
+    learnable = curvature == "learnable"
+
+    def make_model():
+        return _CurvedPoint(manifold, x0) if learnable else _StaticPoint(manifold, x0)
+
+    def loss_fn(model):
+        c = model.curv() if learnable else 1.0
+        loss = manifold.dist(model.point[...], target, c) ** 2 + jnp.sum(model.w[...] ** 2)
+        return loss + (c - 2.0) ** 2 if learnable else loss
+
+    def step(model, optimizer):
+        optimizer.update(model, nnx.grad(loss_fn)(model))
+
+    run_step = nnx.jit(step) if jit else step
+    model, model_riemannian, model_adam = make_model(), make_model(), make_model()
+    optimizer = nnx.Optimizer(model, _PARTIAL_MASK_TRANSFORMS[transform](), wrt=nnx.Param)
+    opt_riemannian = nnx.Optimizer(model_riemannian, riemannian_adam(0.05), wrt=nnx.Param)
+    opt_adam = nnx.Optimizer(model_adam, optax.adam(0.05), wrt=nnx.Param)
+
+    for _ in range(5):
+        run_step(model, optimizer)
+        step(model_riemannian, opt_riemannian)
+        step(model_adam, opt_adam)
+
+    assert jnp.allclose(model.point[...], model_riemannian.point[...], rtol=0, atol=1e-12)
+    assert jnp.allclose(model.w[...], model_adam.w[...], rtol=0, atol=1e-12)
+    c = model.curv() if learnable else 1.0
+    assert manifold.is_in_manifold(model.point[...], c, atol=1e-12)
+    # Non-vacuous: the point and the weight moved.
+    assert not jnp.allclose(model.point[...], x0, atol=1e-3)
+    assert not jnp.allclose(model.w[...], jnp.array([0.5, -1.0]), atol=1e-2)
+    if learnable:
+        assert jnp.allclose(model.curv.raw[...], model_riemannian.curv.raw[...], rtol=0, atol=1e-12)
+        assert float(model.curv()) > 1.05
+
+
+# ---------------------------------------------------------------------------
+# None leaves in the update tree (B2) and dtypes under x64 (D1)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("frozen", ["manifold", "euclidean"])
+@pytest.mark.parametrize("pure", [False, True], ids=["variables", "arrays"])
+def test_none_gradient_leaves_keep_every_other_leaf_in_place(frozen, pure):
+    """A None update (a frozen parameter) leaves that parameter alone and does not shift the others.
+
+    1.5.2 flattened the update tree without its None leaves, so the remaining gradients were paired
+    with the wrong parameters, moments and manifolds: with the manifold point frozen, the Euclidean
+    weight received a Poincaré step computed at the point.
+    """
+    lr = 0.1
+    x0, g_point = jnp.array([0.1, 0.2]), jnp.array([0.3, -0.4])
+    w0, g_w = jnp.array([1.0, 2.0]), jnp.array([0.5, 0.5])
+    params = {
+        "point": mark_manifold_param(nnx.Param(x0), manifold=poincare, curvature=1.0),
+        "w": nnx.Param(w0),
+    }
+    tx = riemannian_adam(learning_rate=lr)
+    state = tx.init(params)
+    grads = {"point": None, "w": g_w} if frozen == "manifold" else {"point": g_point, "w": None}
+    call_params = {"point": x0, "w": w0} if pure else params
+
+    updates, state = tx.update(grads, state, call_params)
+    state = cast(RAdamState, state)
+
+    # First Adam step: m̂ = g, v̂ = g², so the move is -lr·g/(|g| + eps) (Riemannian norm on the point).
+    if frozen == "manifold":
+        assert updates["point"] is None
+        assert jnp.allclose(updates["w"], -lr * g_w / (jnp.abs(g_w) + 1e-8), rtol=0, atol=1e-12)
+        assert jnp.array_equal(state.m1["point"], jnp.zeros(2))
+        assert jnp.allclose(state.m1["w"], 0.1 * g_w, rtol=0, atol=1e-15)
+    else:
+        assert updates["w"] is None
+        rgrad = _rgrad(g_point, x0, 1.0)
+        direction = -lr * rgrad / (np.sqrt(_tangent_sqnorm(rgrad, x0, 1.0)) + 1e-8)
+        assert jnp.allclose(x0 + updates["point"], poincare.expmap(direction, x0, 1.0), rtol=0, atol=1e-12)
+        assert jnp.array_equal(state.m1["w"], jnp.zeros(2))
+
+
+class _PointAndWeight(nnx.Module):
+    def __init__(self, dtype):
+        self.point = ManifoldParam(jnp.array([0.3, -0.2], dtype=dtype), manifold=Poincare(dtype=dtype), curvature=1.0)
+        self.w = nnx.Param(jnp.array([0.5, -1.0], dtype=dtype))
+
+
+def _point_and_weight_loss(model):
+    target = jnp.array([-0.1, 0.4], dtype=model.w[...].dtype)
+    return model.point.manifold.dist(model.point[...], target, 1.0) ** 2 + jnp.sum(jnp.sin(model.w[...]) ** 2)
+
+
+@pytest.mark.parametrize(
+    "make_tx",
+    [lambda: riemannian_adam(0.01), lambda: optax.MultiSteps(riemannian_adam(0.01), every_k_schedule=2)],
+    ids=["radam", "multisteps"],
+)
+def test_float32_params_keep_float32_updates_and_moments_under_x64(make_tx):
+    """With jax_enable_x64 on (as in this test session), float32 parameters keep float32 state.
+
+    The Euclidean branch did not cast its update and moments back, so they promoted to float64
+    (the bias correction ``1 - beta**count`` is a float64 array under x64), and inside
+    optax.MultiSteps the two branches of its lax.cond then disagreed on dtype and raised.
+    The float32 run also lands where the float64 run lands, to float32 rounding.
+
+    Only the ``multisteps`` case fails on 1.5.2. The ``radam`` case is a control: eagerly,
+    ``optax.apply_updates`` casts a promoted update back to the parameter dtype, so it passed
+    there too (the traced case is ``test_traced_update_keeps_float32_dtype_under_x64``).
+    """
+    finals = {}
+    for dtype in (jnp.float32, jnp.float64):
+        model = _PointAndWeight(dtype)
+        optimizer = nnx.Optimizer(model, make_tx(), wrt=nnx.Param)
+        for _ in range(4):
+            optimizer.update(model, nnx.grad(_point_and_weight_loss)(model))
+        leaves = jax.tree.leaves(nnx.state(optimizer, nnx.OptState)) + jax.tree.leaves(nnx.state(model, nnx.Param))
+        float_leaves = [leaf for leaf in leaves if jnp.issubdtype(leaf.dtype, jnp.floating)]
+        assert float_leaves and all(leaf.dtype == dtype for leaf in float_leaves), [leaf.dtype for leaf in float_leaves]
+        finals[dtype] = (model.point[...], model.w[...])
+
+    for got, want in zip(finals[jnp.float32], finals[jnp.float64], strict=True):
+        assert jnp.allclose(got.astype(jnp.float64), want, rtol=0, atol=1e-6)
+    assert not jnp.allclose(finals[jnp.float64][1], jnp.array([0.5, -1.0]), atol=1e-3)  # the weight moved
+
+
+@pytest.mark.parametrize(
+    "make_tx", [lambda: riemannian_adam(0.01), lambda: riemannian_sgd(0.01, momentum=0.9)], ids=["radam", "rsgd"]
+)
+def test_traced_update_keeps_float32_dtype_under_x64(make_tx):
+    """Traced (as under jit or inside a lax.cond), the update of a float32 leaf is float32.
+
+    With a traced step count, 1.5.2's Euclidean Adam update came out float64 under x64 (the eager
+    path hid it because ``optax.apply_updates`` casts back to the parameter dtype).
+    """
+    model = _PointAndWeight(jnp.float32)
+    tx = make_tx()
+    state = tx.init(nnx.state(model, nnx.Param))
+    params = nnx.pure(nnx.state(model, nnx.Param))
+    grads = nnx.pure(nnx.grad(_point_and_weight_loss)(model))
+    updates, new_state = jax.jit(tx.update)(grads, state, params)
+    dtypes = [leaf.dtype for leaf in jax.tree.leaves((updates, new_state)) if jnp.issubdtype(leaf.dtype, jnp.floating)]
+    assert dtypes and all(dtype == jnp.float32 for dtype in dtypes), dtypes
+
+
+# ---------------------------------------------------------------------------
+# RAdam second moment: one scalar per manifold point
+# ---------------------------------------------------------------------------
+
+
+def test_radam_second_moment_is_one_scalar_per_manifold_point():
+    """An (N, D) manifold table stores its RAdam second moment as (N, 1); a Euclidean leaf keeps its shape.
+
+    The value per row is (1 - β₂)·⟨g, g⟩_x, and the first step equals the literal per-row update.
+    """
+    c, lr, beta2, eps = 1.0, 0.05, 0.999, 1e-8
+    table0 = jnp.array([[0.1, 0.2, -0.3], [0.4, -0.1, 0.0]])
+    g_table = jnp.array([[0.3, -0.4, 0.1], [-0.2, 0.5, 0.7]])
+    params = {
+        "table": mark_manifold_param(nnx.Param(table0), manifold=poincare, curvature=c),
+        "w": nnx.Param(jnp.array([1.0, 2.0, 3.0])),
+    }
+    tx = riemannian_adam(learning_rate=lr, beta2=beta2, eps=eps)
+    state = cast(RAdamState, tx.init(params))
+    assert state.m2["table"].shape == (2, 1)
+    assert state.m1["table"].shape == (2, 3)
+    assert state.m2["w"].shape == (3,)
+
+    updates, state = tx.update({"table": g_table, "w": jnp.array([0.1, 0.2, 0.3])}, state, params)
+    state = cast(RAdamState, state)
+    assert state.m2["table"].shape == (2, 1)
+    for row in range(2):
+        rgrad = _rgrad(g_table[row], table0[row], c)
+        sq = _tangent_sqnorm(rgrad, table0[row], c)
+        assert jnp.allclose(state.m2["table"][row, 0], (1 - beta2) * sq, rtol=0, atol=1e-14)
+        expected = poincare.expmap(-lr * rgrad / (np.sqrt(sq) + eps), table0[row], c)
+        assert jnp.allclose(table0[row] + updates["table"][row], expected, rtol=0, atol=1e-12)
+
+
+def test_radam_accepts_a_second_moment_saved_with_the_full_point_shape():
+    """A state saved by 1.5 (manifold ``m2`` broadcast to ``(..., D)``) still steps, to the same result.
+
+    The per-point scalar was stored repeated over the point's coordinates; dividing by it
+    broadcasts either way, so the step and the moments are unchanged.
+    """
+    c = 1.0
+    table0 = jnp.array([[0.1, 0.2, -0.3], [0.4, -0.1, 0.0]])
+    params = {"table": mark_manifold_param(nnx.Param(table0), manifold=poincare, curvature=c)}
+    tx = riemannian_adam(learning_rate=0.05)
+
+    def loss_fn(t):
+        return jnp.sum(jax.vmap(poincare.dist, in_axes=(0, None, None))(t, jnp.array([0.0, 0.3, 0.1]), c) ** 2)
+
+    state = cast(RAdamState, tx.init(params))
+    for _ in range(2):  # a state with non-zero moments
+        updates, state = tx.update({"table": jax.grad(loss_fn)(params["table"][...])}, state, params)
+        params["table"][...] = params["table"][...] + updates["table"]
+    state = cast(RAdamState, state)
+    old_layout = state._replace(m2={"table": jnp.broadcast_to(state.m2["table"], table0.shape)})
+
+    grads = {"table": jax.grad(loss_fn)(params["table"][...])}
+    updates_new, state_new = tx.update(grads, state, params)
+    updates_old, state_old = tx.update(grads, old_layout, params)
+    assert jnp.array_equal(updates_old["table"], updates_new["table"])
+    assert jnp.array_equal(cast(RAdamState, state_old).m1["table"], cast(RAdamState, state_new).m1["table"])
+    assert jnp.array_equal(
+        cast(RAdamState, state_old).m2["table"], jnp.broadcast_to(cast(RAdamState, state_new).m2["table"], table0.shape)
+    )

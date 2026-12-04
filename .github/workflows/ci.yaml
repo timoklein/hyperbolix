@@ -1,7 +1,13 @@
 name: CI
 
 on:
+  # Pushes to main, and pull requests (forks included). A feature branch is
+  # tested through its pull request, so each push to it runs the jobs once;
+  # with an unrestricted push trigger it ran them twice (push and pull_request).
+  # A branch without a pull request gets no run: open one (a draft is enough).
   push:
+    branches: [main]
+  pull_request:
   # Weekly, and on demand from the Actions tab: the test matrix against the
   # newest dependency versions pyproject.toml allows instead of the locked ones
   # (see "Install dependencies" in the test job). A scheduled run uses the
@@ -14,9 +20,9 @@ jobs:
   # Linting job - runs quickly to catch simple errors
   lint:
     name: Lint (Ruff)
-    # Push only: the weekly run is about the runtime dependencies, and a new
-    # ruff release would only add noise there.
-    if: github.event_name == 'push'
+    # Push and pull request only: the weekly run is about the runtime
+    # dependencies, and a new ruff release would only add noise there.
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -50,7 +56,7 @@ jobs:
   # Type checking job
   typecheck:
     name: Type Check (Pyright)
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -98,6 +104,7 @@ jobs:
           - "test_class_based_manifolds.py test_manifold_curvature.py"
           - "test_product_manifold.py test_pv_manifold.py"
           - "test_isometry_mappings.py test_docs_security.py"
+          - "test_gyrovector_core.py test_hyperboloid_concat.py test_hyperboloid_nan_propagation.py"
           # Top-level: optimizers, distributions, dimensionality reduction, utils
           - "test_optimizers.py"
           - "test_wrapped_normal.py test_uniform_poincare.py"
@@ -106,13 +113,17 @@ jobs:
           - "test_imports.py test_package_surface.py"
           # Derivative oracles at the origin, at coincidence and at c = 0 (both levels)
           - "test_origin_map_derivatives.py test_signed_origin_derivatives.py nn_layers/test_midpoint_origin_derivatives.py nn_layers/test_origin_derivative_consumers.py"
+          - "test_origin_second_derivatives.py test_second_derivative_windows.py"
+          # bfloat16, a supported dtype since 1.6.0: math_utils and manifolds; stateful and normalizing layers
+          - "test_bfloat16.py"
+          - "nn_layers/test_bfloat16_layers.py"
           # NN layer tests (subdirectory): hyperboloid family
           - "nn_layers/test_hyperboloid_conv.py nn_layers/test_hyperboloid_conv_fhnn.py nn_layers/test_hyperboloid_conv_ilnn.py"
           - "nn_layers/test_hyperboloid_linear_fhnn.py nn_layers/test_hyperboloid_linear_plfc.py"
           - "nn_layers/test_hyperboloid_activations.py nn_layers/test_hyperboloid_positional.py nn_layers/test_hyperboloid_pool.py"
           - "nn_layers/test_hyperboloid_attention.py nn_layers/test_hyperboloid_residual.py"
           - "nn_layers/test_hyperboloid_fgg.py"
-          - "nn_layers/test_hyperboloid_core_stability.py"
+          - "nn_layers/test_hyperboloid_core_stability.py nn_layers/test_hyperboloid_mixed_dtypes.py"
           - "nn_layers/test_hypformer.py"
           # HELM layers: latent attention, mixture of curvature experts, token embedding
           - "nn_layers/test_hyperboloid_mla.py nn_layers/test_hyperboloid_moe.py nn_layers/test_hyperboloid_embedding.py"
@@ -123,6 +134,7 @@ jobs:
           # NN layer tests: misc/general
           - "nn_layers/test_regression_layers.py nn_layers/test_nn_layers.py nn_layers/test_busemann_layers.py nn_layers/test_gyro_normalization.py nn_layers/test_hybrid_regularization.py nn_layers/test_dtype_respected_x64.py nn_layers/test_helpers_validation.py"
           - "nn_layers/test_layer_contract.py"
+          - "nn_layers/test_init_identities.py"
 
     steps:
       - uses: actions/checkout@v7
@@ -144,7 +156,7 @@ jobs:
       - name: Set up Python
         run: uv python install
 
-      # A push tests the locked versions. The weekly and the manual run ignore
+      # A push or pull request tests the locked versions. The weekly and the manual run ignore
       # the lockfile and install the newest versions pyproject.toml allows, so
       # that a new jax, flax or numpy release that breaks the library shows up
       # here first: the locked run cannot see it (1.5.0 failed 14 tests under
@@ -154,7 +166,7 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
         run: |
-          if [ "$EVENT_NAME" = "push" ]; then
+          if [ "$EVENT_NAME" = "push" ] || [ "$EVENT_NAME" = "pull_request" ]; then
             uv sync --locked --dev
           else
             uv sync --upgrade --dev

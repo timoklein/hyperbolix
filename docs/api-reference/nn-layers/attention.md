@@ -34,7 +34,9 @@ multi-head latent attention on the hyperboloid. Keys and values are decompressed
 one low-rank latent point per token, queries and keys carry a decoupled
 [HOPE](positional-encoding.md)-rotated slice, and each head averages its values with
 the weighted Lorentzian centroid. It takes one model curvature `c` and supports
-causal, packed-sequence (`segment_ids`) and padding (`attention_mask`) masks. The
+causal, packed-sequence (`segment_ids`) and padding (`attention_mask`) masks. For
+bfloat16 training, `score_dtype=jnp.float32` forms the attention scores in float32 (see
+[the attention score floor](../../user-guide/numerical-stability.md#attention-score-floor)). The
 mixture-of-curvature feed-forward block that pairs with it is on the
 [Mixture of Curvature Experts](moe.md) page.
 

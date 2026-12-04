@@ -139,8 +139,10 @@ The Karcher fixed-point Fréchet (Riemannian center of mass) mean, used to cente
 fitting. Manifold-generic — works for `Hyperboloid`, `Poincare`, `ProperVelocity`, `Klein`,
 `HalfSpace`, `Euclidean` and `ProductManifold` (pass the per-factor curvature sequence as `c`).
 The step is divided by the mean of `a·coth(a)` over the points (`a = √c·d` to the current
-estimate; for a product, `c` is the largest non-negative factor curvature), so it converges on
-widely spread batches where the plain Karcher step overshoots; `step_size` multiplies that step.
+estimate), so it converges on widely spread batches where the plain Karcher step overshoots;
+`step_size` multiplies that step. On a `ProductManifold` each factor runs its own iteration with
+its own `c`, initial estimate, step and stopping test (up to `max_iters` each), and the factor
+means are concatenated.
 
 ::: hyperbolix.decomposition.frechet.frechet_mean
     options:

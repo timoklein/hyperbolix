@@ -59,6 +59,8 @@ print(jnp.allclose(log_p, log_p[0]))  # True — uniform
 
 The wrapped normal distribution extends the Gaussian distribution to hyperbolic manifolds by wrapping Euclidean Gaussians via the exponential map.
 
+`sample` and `log_prob` take the noise as one of two keywords. `scale=` takes standard deviations: a scalar, a vector `(n,)` of per-axis values, or `(B, n)` with one row per mean. `cov=` takes a full covariance, `(n, n)` or `(B, n, n)`. The older `sigma` argument still works until 2.0, with a `DeprecationWarning`, but it reads every 2-D array as a covariance, so a `(B, n)` batch of standard deviations passed as `sigma` is misread; use `scale=` for it.
+
 ### Poincaré Wrapped Normal
 
 ::: hyperbolix.distributions.wrapped_normal_poincare
@@ -95,7 +97,7 @@ std = 0.1
 # Sample
 key = jax.random.PRNGKey(42)
 samples = wrapped_normal_poincare.sample(
-    key, mean_proj, std, c=1.0, sample_shape=(100,), manifold_module=poincare
+    key, mean_proj, c=1.0, scale=std, sample_shape=(100,), manifold_module=poincare
 )
 print(samples.shape)  # (100, 2)
 
@@ -107,18 +109,16 @@ print(jnp.all(norms < 1.0 / jnp.sqrt(1.0)))  # True
 ### Log Probability
 
 ```python
-# Compute log probability of samples
-log_probs = jax.vmap(
-    lambda x: wrapped_normal_poincare.log_prob(x, mean_proj, std, c=1.0, manifold_module=poincare)
-)(samples)
+# Compute log probability of samples (the 100 points broadcast against the one mean)
+log_probs = wrapped_normal_poincare.log_prob(samples, mean_proj, c=1.0, scale=std, manifold_module=poincare)
 print(log_probs.shape)  # (100,)
 
 # Higher probability near mean
 point_near_mean = poincare.proj(jnp.array([0.21, 0.29]), c=1.0)
 point_far = poincare.proj(jnp.array([0.7, 0.7]), c=1.0)
 
-print(f"Log prob (near): {wrapped_normal_poincare.log_prob(point_near_mean, mean_proj, std, c=1.0, manifold_module=poincare):.4f}")
-print(f"Log prob (far): {wrapped_normal_poincare.log_prob(point_far, mean_proj, std, c=1.0, manifold_module=poincare):.4f}")
+print(f"Log prob (near): {wrapped_normal_poincare.log_prob(point_near_mean, mean_proj, c=1.0, scale=std, manifold_module=poincare):.4f}")
+print(f"Log prob (far): {wrapped_normal_poincare.log_prob(point_far, mean_proj, c=1.0, scale=std, manifold_module=poincare):.4f}")
 ```
 
 ### Hyperboloid Distribution
@@ -140,13 +140,11 @@ mean_ambient = jnp.concatenate([
 # Sample
 key = jax.random.PRNGKey(123)
 samples = wrapped_normal_hyperboloid.sample(
-    key, mean_ambient, sigma=0.15, c=1.0, sample_shape=(50,), manifold_module=hyperboloid
+    key, mean_ambient, c=1.0, scale=0.15, sample_shape=(50,), manifold_module=hyperboloid
 )
 
 # Compute log probabilities
-log_probs = jax.vmap(
-    lambda x: wrapped_normal_hyperboloid.log_prob(x, mean_ambient, 0.15, c=1.0, manifold_module=hyperboloid)
-)(samples)
+log_probs = wrapped_normal_hyperboloid.log_prob(samples, mean_ambient, c=1.0, scale=0.15, manifold_module=hyperboloid)
 ```
 
 ## VAE Example
@@ -178,14 +176,12 @@ class HyperbolicVAE(nnx.Module):
     def __call__(self, x, key):
         h = jax.nn.relu(self.encoder(x))
         mean = jax.vmap(poincare.expmap_0, in_axes=(0, None))(self.mean_head(h), c)  # on the ball
-        std = jnp.exp(self.log_std_head(h))  # per-axis standard deviation
-        # A vector sigma is a per-axis std, so vmap over the batch (a 2-D sigma is a covariance)
-        keys = jax.random.split(key, x.shape[0])
-        z = jax.vmap(lambda k, m, s: wrapped_normal_poincare.sample(k, m, s, c))(keys, mean, std)
+        std = jnp.exp(self.log_std_head(h))  # (B, latent_dim): per-axis standard deviations, one row per mean
+        z = wrapped_normal_poincare.sample(key, mean, c=c, scale=std)  # one draw per row: (B, latent_dim)
         recon = self.decoder(jax.vmap(poincare.logmap_0, in_axes=(0, None))(z, c))
-        # One-sample Monte Carlo KL(q(z|x) || p(z)), prior = wrapped normal at the origin, sigma = 1
-        log_q = jax.vmap(lambda z_, m, s: wrapped_normal_poincare.log_prob(z_, m, s, c))(z, mean, std)
-        log_p = wrapped_normal_poincare.log_prob(z, jnp.zeros(z.shape[-1]), 1.0, c)
+        # One-sample Monte Carlo KL(q(z|x) || p(z)), prior = wrapped normal at the origin with scale 1
+        log_q = wrapped_normal_poincare.log_prob(z, mean, c=c, scale=std)  # (B,)
+        log_p = wrapped_normal_poincare.log_prob(z, jnp.zeros(z.shape[-1]), c=c, scale=1.0)  # (B,)
         return recon, log_q - log_p
 
 
@@ -213,8 +209,9 @@ print(train_step(model, optimizer, x, jax.random.PRNGKey(2)))
 
 ### Wrapped Normal Definition
 
-Given a mean $\mu \in \mathcal{M}$ and scale σ (a scalar or per-axis standard deviation, or an
-$(n, n)$ covariance matrix $\Sigma$), a sample is drawn as follows:
+Given a mean $\mu \in \mathcal{M}$ and either a scale σ (`scale=`: a scalar or per-axis standard
+deviation, $\Sigma = \mathrm{diag}(\sigma^2)$) or an $(n, n)$ covariance matrix $\Sigma$ (`cov=`), a
+sample is drawn as follows:
 
 1. Sample $v \sim \mathcal{N}(0, \Sigma)$ in the tangent space at the origin
 2. Carry it to $\mu$ and wrap it onto the manifold: $x = \exp_\mu(\mathrm{PT}_{0\to\mu}(v))$

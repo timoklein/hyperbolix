@@ -5,9 +5,6 @@ Dimension key:
   O: output dimension
 """
 
-from collections.abc import Callable
-from typing import Any
-
 import jax
 import jax.numpy as jnp
 from flax import nnx
@@ -19,7 +16,8 @@ from hyperbolix.manifolds.hyperboloid import _asinhc
 from hyperbolix.manifolds.poincare import Poincare
 
 from ..optim import ManifoldParam
-from ..utils.math_utils import _pow2_divisor, floor_at, safe_hypot_norm, safe_sqrt, sinh
+from ..utils.curvature import LearnableCurvature
+from ..utils.math_utils import _pow2_divisor, floor_at, safe_hypot_norm, safe_sqrt
 from ._helpers import init_dtype, validate_poincare_manifold
 
 
@@ -51,13 +49,15 @@ class HypLinearPoincare(nnx.Module):
     input_space : str
         Type of the input tensor, either 'tangent' or 'manifold' (default: 'manifold').
         Note: This is a static configuration - changing it after initialization requires recompilation.
-    curvature : float or callable
+    curvature : float or LearnableCurvature
         Curvature tag for the manifold-valued ``bias`` parameter (default: 1.0).
         The Riemannian optimizer uses this value for the bias update
         (egrad2rgrad, expmap, parallel transport), so it MUST match the ``c``
         passed at ``__call__`` time — a mismatch silently applies the wrong
-        Riemannian correction. For learnable curvature, pass a callable
-        returning the current value (e.g. ``lambda: model.curvature()``).
+        Riemannian correction. For learnable curvature, pass the
+        ``LearnableCurvature`` module itself (``curvature=self.curvature``); the
+        same Riemannian optimizer must update its raw parameter. Any other
+        callable raises ``TypeError``.
     param_dtype : DTypeLike
         Storage dtype of the trainable parameters (default: jnp.float32).
         Compute precision of manifold operations is set by ``manifold.dtype``.
@@ -82,7 +82,7 @@ class HypLinearPoincare(nnx.Module):
         *,
         rngs: nnx.Rngs,
         input_space: str = "manifold",
-        curvature: float | Callable[[], Any] = 1.0,
+        curvature: float | jax.Array | LearnableCurvature = 1.0,
         param_dtype: DTypeLike = jnp.float32,
     ):
         if input_space not in ["tangent", "manifold"]:
@@ -137,12 +137,12 @@ class HypLinearPoincare(nnx.Module):
         if self.input_space == "manifold":
             x_BI = jax.vmap(self.manifold.logmap_0, in_axes=(0, None), out_axes=0)(x, c)
         else:
-            x_BI = x
+            x_BI = self.manifold._cast(x)  # the manifold's dtype decides, as logmap_0's output does
 
-        # Matrix-vector multiplication in tangent space at origin. Cast the
-        # kernel to the input dtype so float64 weights (from global
-        # jax_enable_x64) don't promote a float32 computation to float64.
-        kernel_OI = self.kernel[...].astype(x_BI.dtype)
+        # Matrix-vector multiplication in tangent space at origin, in the manifold's dtype: float64
+        # weights (global jax_enable_x64) must not promote a float32 layer, and a float32 kernel is
+        # not rounded down to a float32 input's precision in a float64 layer.
+        kernel_OI = self.manifold._cast(self.kernel[...])
         # Layer weight GEMM: no `precision` kwarg, so it follows JAX's own
         # `jax_default_matmul_precision` (TF32 on Ampere/Hopper). See hyperbolix.utils.precision.
         x_BO = jnp.einsum("bi,oi->bo", x_BI, kernel_OI)  # (B, I) @ (I, O) -> (B, O)
@@ -155,12 +155,14 @@ class HypLinearPoincare(nnx.Module):
         return res_BO
 
 
-def _poincare_sinh_lift(s_BO: Float[Array, "batch out_dim"], c: float) -> Float[Array, "batch out_dim"]:
+def _poincare_sinh_lift(s_BO: Float[Array, "... out_dim"], c: float) -> Float[Array, "... out_dim"]:
     """Lift sinh values ``s`` to the ball: ``y = w / (1 + sqrt(1 + c‖w‖²))`` with ``w = s/√c``.
 
-    Shared by :func:`_poincare_pp_forward` (``s = sinh(√c·v)``) and the Poincaré Busemann output
-    map :func:`~hyperbolix.nn_layers.busemann_core.busemann_fc_poincare_output`. Nothing large is
-    squared, so the output stays finite and off the origin for every finite ``s``.
+    Used by the Poincaré Busemann output map
+    :func:`~hyperbolix.nn_layers.busemann_core.busemann_fc_poincare_output`, whose ``s`` is a
+    clipped ``sinh``; the HNN++ layers lift from the score itself
+    (:func:`_poincare_sinh_lift_from_u`). Nothing large is squared, so the output stays finite and
+    off the origin for every finite ``s``. Any leading shape ``(..., O)``.
     """
     # Written in s = √c·w with each row divided by D, the power of two at or below max(max|s|, 1):
     #     t = s·(1/D),   y = t / (√c·(1/D + sqrt(‖t‖² + 1/D²))).
@@ -172,47 +174,84 @@ def _poincare_sinh_lift(s_BO: Float[Array, "batch out_dim"], c: float) -> Float[
     # it to zero.
     sqrt_c = jnp.sqrt(jnp.asarray(c, dtype=s_BO.dtype))
     one = jnp.asarray(1.0, dtype=s_BO.dtype)
-    scale_B1 = jax.lax.stop_gradient(floor_at(jnp.max(jnp.abs(s_BO), axis=-1, keepdims=True), one))  # (B, 1)
-    inv_divisor_B1 = one / _pow2_divisor(scale_B1)  # (B, 1), exact power of two in (0, 1]
+    scale_B1 = jax.lax.stop_gradient(floor_at(jnp.max(jnp.abs(s_BO), axis=-1, keepdims=True), one))  # (..., 1)
+    inv_divisor_B1 = one / _pow2_divisor(scale_B1)  # (..., 1), exact power of two in (0, 1]
     t_BO = s_BO * inv_divisor_B1  # exact unless subnormal (see above); max|t| in [1, 2) when D > 1
-    denom_B1 = inv_divisor_B1 + safe_hypot_norm(t_BO, inv_divisor_B1[:, 0])[:, None]  # (B, 1)
-    return t_BO / (sqrt_c * denom_B1)  # (B, 1) broadcasts over (B, O)
+    denom_B1 = inv_divisor_B1 + safe_hypot_norm(t_BO, inv_divisor_B1[..., 0])[..., None]  # (..., 1)
+    return t_BO / (sqrt_c * denom_B1)  # (..., 1) broadcasts over (..., O)
 
 
-def _poincare_sinh_logmap_0(s_BO: Float[Array, "batch out_dim"], c: float) -> Float[Array, "batch out_dim"]:
-    """``logmap_0(_poincare_sinh_lift(s))`` without the ball point: ``asinh(‖s‖)/(2√c‖s‖)·s``.
+def _rescaled_sinh(u_BO: Float[Array, "... out_dim"]) -> tuple[Array, Array, Array]:
+    """``(s̃, alpha, M)`` with ``s̃ = 2e^{-M}·sinh(u) = e^{u-M} - e^{-u-M}``, ``alpha = 2e^{-M}``, ``M = max|u|`` per row.
 
-    With ``‖s‖ = sinh(u)`` the lift lands at ``√c‖y‖ = tanh(u/2)`` along ``ŝ``, and ``logmap_0``
-    reads that radius back as ``u/(2√c)``. Going through the ball, float32's ``proj`` margin capped
-    the result at ``√c‖out‖ ≈ 6.32`` (c = 1) with a zero radial gradient. Used by
-    :class:`~hyperbolix.nn_layers.poincare_conv.HypConv2DPoincare`; the Jacobian at ``s = 0`` is
-    exactly ``I/(2√c)``. With the tangent-input scores, that layer's float32-vs-float64 error
-    (relative to the largest entry, patch radius t ≤ 8, c ∈ {0.3, 1}) is ≤ 1.9e-6 on outputs and
-    ≤ 3.6e-6 on input gradients; through the ball it was 1.7e-1 … 6.9e-1 / 2.0e-1 … 8.6e-1 at t = 8.
+    ``s̃/alpha = sinh(u)`` exactly, but ``|s̃| <= 1`` and ``alpha <= 2`` for every finite ``u``: the lift
+    and its ``logmap_0`` are homogeneous in ``(s, 1)``, so they can be evaluated on ``(s̃, alpha)``
+    without ever forming ``sinh(u)``, which overflows float32 past ``|u| ≈ 89`` and which
+    ``math_utils.sinh`` clips at ±87.8 (bending the output direction toward the diagonal and
+    zeroing the gradient there). ``M`` carries no gradient; the identity holds for any ``M``.
+
+    Each entry is ``sign(u)·e^{|u|-M}·(1 - e^{-2|u|})``: one ``exp`` and one ``expm1``, both of
+    non-positive arguments, and no cancellation near ``u = 0``. The sign and ``|u|`` are ``where``
+    selections, so the derivative at ``u = 0`` is the true ``2e^{-M}`` (``jnp.abs`` would give 0).
+    A non-finite entry makes ``M`` non-finite and the whole row NaN.
     """
-    # The power-of-two rescale of _poincare_sinh_lift, t = s·(1/D): past the sinh clip one entry can
-    # be ≈ 7e37, so ‖s‖² -- and ‖s‖ itself for a wide row -- overflows for a finite s. |t| < 2, so the
-    # plain sum of squares cannot, and that one reduction gives both ‖t‖ and hypot(‖t‖, 1/D). The
-    # route through the ball paid five reductions over (B, O) here (three in the lift, then proj and
-    # logmap_0); this pays two.
-    sqrt_c = jnp.sqrt(jnp.asarray(c, dtype=s_BO.dtype))
-    one = jnp.asarray(1.0, dtype=s_BO.dtype)
-    scale_B1 = jax.lax.stop_gradient(floor_at(jnp.max(jnp.abs(s_BO), axis=-1, keepdims=True), one))  # (B, 1)
-    divisor_B1 = _pow2_divisor(scale_B1)  # (B, 1), exact power of two >= 1
-    inv_divisor_B1 = one / divisor_B1
-    t_BO = s_BO * inv_divisor_B1  # exact unless subnormal (see _poincare_sinh_lift)
-    t_sq_B1 = jnp.sum(t_BO**2, axis=-1, keepdims=True)  # (B, 1), < 4·O
-    t_norm_B1 = safe_sqrt(t_sq_B1)  # exact 0 with a zero VJP at s = 0
-    # asinh(‖s‖)/‖t‖ in two branches on the per-row divisor, both exact:
-    #  * D > 1: ‖t‖ >= 1 and asinh(‖s‖) = log D + log(‖t‖ + sqrt(‖t‖² + 1/D²)), a sum of non-negative
-    #    terms. Where D = 1, ‖t‖ can be 0, so it is replaced by 1 there *before* the division: the
-    #    untaken branch's 0/0 never reaches the VJP (double `where`).
-    #  * D = 1: t = s, and asinh(‖s‖)/‖s‖ is `_asinhc`, analytic at 0 (value 1, slope 0).
-    rescaled_B1 = divisor_B1 > one
-    t_norm_safe_B1 = jnp.where(rescaled_B1, t_norm_B1, one)
-    asinh_s_B1 = jnp.log(divisor_B1) + jnp.log(t_norm_safe_B1 + jnp.sqrt(t_sq_B1 + inv_divisor_B1**2))
-    ratio_B1 = jnp.where(rescaled_B1, asinh_s_B1 / t_norm_safe_B1, _asinhc(t_norm_B1))  # asinh(‖s‖)/‖t‖
-    return t_BO * (ratio_B1 / (2 * sqrt_c))  # (B, 1) broadcasts over (B, O)
+    m_B1 = jax.lax.stop_gradient(jnp.max(jnp.abs(u_BO), axis=-1, keepdims=True))  # (..., 1)
+    pos_BO = u_BO >= 0
+    sign_BO = jnp.where(pos_BO, 1.0, -1.0).astype(u_BO.dtype)
+    abs_u_BO = sign_BO * u_BO  # |u|, with derivative sign(u)·1 even at u = 0
+    s_tilde_BO = sign_BO * jnp.exp(abs_u_BO - m_B1) * -jnp.expm1(-2.0 * abs_u_BO)  # (..., O), |s̃| <= 1
+    alpha_B1 = 2.0 * jnp.exp(-m_B1)  # (..., 1), in (0, 2]; underflows to 0 for M past ~104 (float32)
+    return s_tilde_BO, alpha_B1, m_B1
+
+
+def _poincare_sinh_lift_from_u(u_BO: Float[Array, "... out_dim"], c: float) -> Float[Array, "... out_dim"]:
+    """:func:`_poincare_sinh_lift` of ``s = sinh(u)``, evaluated on ``u`` without forming ``sinh(u)``.
+
+    ``√c·y = s/(1 + sqrt(1 + ‖s‖²)) = s̃/(alpha + sqrt(alpha² + ‖s̃‖²))`` with ``(s̃, alpha)`` from
+    :func:`_rescaled_sinh`, so the direction of ``y`` is exact for every finite score row, however
+    large (``alpha`` underflows to 0 and ``y`` lands on the unit sphere's direction ``s̃/‖s̃‖``). The
+    Jacobian ``dy/du`` at ``u = 0`` is exactly ``I/(2√c)``. ``|s̃| <= 1``, so the plain sum of
+    squares cannot overflow, and the radicand is at least ``alpha² + (1 - e^{-2M})²`` > 0, so the
+    ``sqrt`` needs no guard. A non-finite score gives a NaN row.
+    """
+    sqrt_c = jnp.sqrt(jnp.asarray(c, dtype=u_BO.dtype))
+    s_tilde_BO, alpha_B1, _ = _rescaled_sinh(u_BO)
+    hyp_B1 = jnp.sqrt(jnp.sum(s_tilde_BO**2, axis=-1, keepdims=True) + alpha_B1**2)  # (..., 1)
+    return s_tilde_BO / (sqrt_c * (alpha_B1 + hyp_B1))  # (..., 1) broadcasts over (..., O)
+
+
+def _poincare_sinh_logmap_0_from_u(u_BO: Float[Array, "... out_dim"], c: float) -> Float[Array, "... out_dim"]:
+    """``logmap_0(_poincare_sinh_lift(sinh(u)))`` without the ball point: ``asinh(‖s‖)/(2√c‖s‖)·s``.
+
+    With ``‖s‖ = sinh(rho)`` the lift lands at ``√c‖y‖ = tanh(rho/2)`` along ``ŝ``, and ``logmap_0``
+    reads that radius back as ``rho/(2√c)``. Going through the ball, float32's ``proj`` margin capped
+    the result at ``√c‖out‖ ≈ 6.32`` (c = 1) with a zero radial gradient; going through ``sinh(u)``,
+    its ±87.8 clip capped ``√c‖out‖`` at ≈ 43.9 and bent the direction. Used by
+    :class:`~hyperbolix.nn_layers.poincare_conv.HypConv2DPoincare`; the Jacobian at ``u = 0`` is
+    exactly ``I/(2√c)``.
+
+    On ``(s̃, alpha)`` from :func:`_rescaled_sinh`, ``‖s‖ = ‖s̃‖/alpha`` and
+    ``asinh(‖s‖) = (M - log 2) + log(‖s̃‖ + sqrt(‖s̃‖² + alpha²))``. Two exact branches on the
+    gradient-free ``M``: for ``M > 1`` the log form (there ``‖s̃‖ >= 1 - e^{-2} ≈ 0.86``, so its
+    division by ``‖s̃‖`` is safe); for ``M <= 1`` ``asinhc(‖s̃‖/alpha)/alpha``, analytic at 0. Each branch
+    sees a sanitized argument where it is not taken (double ``where``).
+    """
+    sqrt_c = jnp.sqrt(jnp.asarray(c, dtype=u_BO.dtype))
+    one = jnp.asarray(1.0, dtype=u_BO.dtype)
+    s_tilde_BO, alpha_B1, m_B1 = _rescaled_sinh(u_BO)
+    sq_B1 = jnp.sum(s_tilde_BO**2, axis=-1, keepdims=True)  # (..., 1), <= O
+    norm_B1 = safe_sqrt(sq_B1)  # exact 0 with a zero VJP at u = 0
+    big_B1 = m_B1 > one
+    # M > 1: asinh(‖s‖)/‖s̃‖. ‖s̃‖ is replaced by 1 where the branch is not taken (it can be 0 there).
+    norm_big_B1 = jnp.where(big_B1, norm_B1, one)
+    asinh_big_B1 = (m_B1 - jnp.log(2.0).astype(u_BO.dtype)) + jnp.log(norm_big_B1 + jnp.sqrt(sq_B1 + alpha_B1**2))
+    ratio_big_B1 = asinh_big_B1 / norm_big_B1
+    # M <= 1: asinh(‖s‖)/‖s̃‖ = asinhc(‖s‖)/alpha with ‖s‖ = ‖s̃‖/alpha. alpha >= 2/e there; replaced by 1 where the
+    # branch is not taken (it underflows to 0 for large M).
+    alpha_small_B1 = jnp.where(big_B1, one, alpha_B1)
+    ratio_small_B1 = _asinhc(norm_B1 / alpha_small_B1) / alpha_small_B1
+    ratio_B1 = jnp.where(big_B1, ratio_big_B1, ratio_small_B1)  # asinh(‖s‖)/‖s̃‖
+    return s_tilde_BO * (ratio_B1 / (2 * sqrt_c))  # (..., 1) broadcasts over (..., O)
 
 
 def _poincare_pp_forward(
@@ -230,10 +269,11 @@ def _poincare_pp_forward(
     Used by both HypLinearPoincarePP and HypConv2DPoincare. A tangent input is scored as
     ``expmap_0`` would place it, without forming the ball point
     (:meth:`~hyperbolix.manifolds.poincare.Poincare._compute_mlr_pp_tangent`). The final lift
-    ``y = w / (1 + sqrt(1 + c‖w‖²))`` with ``w = sinh(√c·v)/√c`` is evaluated without squaring
-    anything large, so the output stays finite and off the origin for every finite score ``v``
-    (see :func:`_poincare_sinh_lift`). ``tangent_output=True`` returns ``logmap_0`` of that lift
-    instead, again without the ball point (:func:`_poincare_sinh_logmap_0`).
+    ``y = w / (1 + sqrt(1 + c‖w‖²))`` with ``w = sinh(√c·v)/√c`` is evaluated on ``u = √c·v`` in a
+    per-row log-rescaled form that never forms ``sinh(u)`` (:func:`_poincare_sinh_lift_from_u`), so
+    the output direction is exact for every finite score ``v`` and a non-finite score gives a NaN
+    row. ``tangent_output=True`` returns ``logmap_0`` of that lift instead, again without the ball
+    point (:func:`_poincare_sinh_logmap_0_from_u`).
     """
     # Static branch - JIT friendly
     if input_space == "tangent":
@@ -241,11 +281,12 @@ def _poincare_pp_forward(
     else:
         v_BO = manifold.compute_mlr_pp(x_BI, kernel_OI, bias_O1, c)
 
-    # Generalized linear transformation y = w / (1 + sqrt(1 + c‖w‖²)), w = sinh(√c·v)/√c.
-    s_BO = sinh(jnp.sqrt(jnp.asarray(c, dtype=v_BO.dtype)) * v_BO)  # (B, O)
+    # Generalized linear transformation y = w / (1 + sqrt(1 + c‖w‖²)), w = sinh(√c·v)/√c, evaluated
+    # on u = √c·v without forming sinh(u) (see `_rescaled_sinh`).
+    u_BO = jnp.sqrt(jnp.asarray(c, dtype=v_BO.dtype)) * v_BO  # (B, O)
     if tangent_output:
-        return _poincare_sinh_logmap_0(s_BO, c)
-    res_BO = _poincare_sinh_lift(s_BO, c)
+        return _poincare_sinh_logmap_0_from_u(u_BO, c)
+    res_BO = _poincare_sinh_lift_from_u(u_BO, c)
 
     # Project results to the manifold
     res_BO = jax.vmap(manifold.proj, in_axes=(0, None), out_axes=0)(res_BO, c)

@@ -185,11 +185,12 @@ def test_pv_conv_different_curvatures():
         rngs=nnx.Rngs(42),
         param_dtype=dtype,
     )
-    outputs = [layer(x, c=c) for c in (0.1, 1.0, 2.0)]
+    cs = (0.1, 1.0, 2.0)
+    outputs = [layer(x, c=c) for c in cs]
 
-    for y in outputs:
+    for c, y in zip(cs, outputs, strict=True):
         assert jnp.isfinite(y).all()
-        assert bool(jax.vmap(partial(manifold.is_in_manifold, c=1.0))(y.reshape(-1, out_channels)).all())
+        assert bool(jax.vmap(partial(manifold.is_in_manifold, c=c))(y.reshape(-1, out_channels)).all())
     for i in range(len(outputs)):
         for j in range(i + 1, len(outputs)):
             assert not jnp.allclose(outputs[i], outputs[j], atol=1e-8)
@@ -245,3 +246,14 @@ def test_pv_conv_rejects_non_pv_manifold():
 
     with pytest.raises(TypeError, match="ProperVelocity"):
         HypConv2DPV(Fake(), 3, 4, 3, rngs=nnx.Rngs(0))  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("input_space", ["manifold", "tangent"])
+def test_hyp_conv2d_pv_computes_in_the_manifold_dtype(input_space):
+    """float64 input on a float32 manifold: the patches and the output are float32, equal to the
+    float32 input (the manifold's dtype decides)."""
+    layer = HypConv2DPV(ProperVelocity(dtype=jnp.float32), 3, 4, 3, rngs=nnx.Rngs(0), input_space=input_space)
+    x64 = 0.5 * jax.random.normal(jax.random.PRNGKey(0), (2, 5, 5, 3), dtype=jnp.float64)
+    out = layer(x64, 1.0)
+    assert out.dtype == jnp.float32
+    assert jnp.array_equal(out, layer(x64.astype(jnp.float32), 1.0))

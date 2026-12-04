@@ -18,7 +18,7 @@ from jaxtyping import Array, Float
 from hyperbolix.manifolds.hyperboloid import Hyperboloid
 from hyperbolix.utils.curvature import _inv_softplus
 
-from ._helpers import as_pair, init_dtype, validate_hyperboloid_manifold
+from ._helpers import _cast_params_to_input_dtype, as_pair, init_dtype, validate_hyperboloid_manifold
 from .hyperboloid_core import extract_patches, hcat_ambient_dim, hrc
 from .hyperboloid_linear import (
     _assert_v_max_safe,
@@ -82,9 +82,9 @@ class LorentzConv2D(nnx.Module):
         Padding mode: 'SAME', 'VALID', or explicit padding (default: 'SAME')
     param_dtype : DTypeLike
         Storage dtype of the trainable parameters (default: jnp.float32).
-        Compute precision follows Flax's promotion of the input's and the
-        parameters' dtypes; ``manifold_module`` is used only to validate the
-        input family, its ``dtype`` is not consulted.
+        Compute precision follows the input array's dtype (the parameters are
+        cast to it); ``manifold_module`` is used only to validate the input
+        family, its ``dtype`` is not consulted.
 
     Notes
     -----
@@ -128,13 +128,19 @@ class LorentzConv2D(nnx.Module):
         # Create Euclidean conv layer for space components only
         # in_channels - 1: skip time component at index 0
         # out_channels - 1: time will be reconstructed from constraint
+        # `as_pair`: Flax reads an int kernel_size as a 1-tuple, which built a 1-D convolution over the
+        # width axis (kernel (k, C_in - 1, C_out - 1)) up to 1.5.2. Flax stretches an int stride to
+        # the kernel's rank itself.
         self.conv = nnx.Conv(
             in_features=in_channels - 1,
             out_features=out_channels - 1,
-            kernel_size=kernel_size,
+            kernel_size=as_pair(kernel_size),
             strides=stride,
             padding=padding,
             param_dtype=param_dtype,
+            # Kernel and bias cast to the input's dtype: Flax's default promoted a bfloat16 input to
+            # float32 parameters and a float32 input to float64 ones.
+            promote_dtype=_cast_params_to_input_dtype,
             rngs=rngs,
         )
 
@@ -238,6 +244,12 @@ class HypConv2DHyperboloid(nnx.Module):
     param_dtype : DTypeLike
         Storage dtype of the trainable parameters (default: jnp.float32).
         Compute precision of manifold operations is set by ``manifold.dtype``.
+    pad_mode : str
+        How ``"SAME"`` padding fills the border pixels: ``"edge"`` replicates the border
+        points (default, the behaviour of earlier releases), ``"origin"`` fills them with
+        the manifold origin ``(1/sqrt(c), 0, ..., 0)``, as :class:`FGGConv2D` and
+        :class:`HypConv2DHyperboloidILNN` do by default. Version 2.0 makes ``"origin"``
+        the default; pass ``pad_mode="edge"`` to keep the current behaviour then.
 
     Notes
     -----
@@ -264,9 +276,12 @@ class HypConv2DHyperboloid(nnx.Module):
         input_space: str = "manifold",
         reset_params: str = "fan_in",
         param_dtype: DTypeLike = jnp.float32,
+        pad_mode: str = "edge",
     ):
         if padding not in ["SAME", "VALID"]:
             raise ValueError(f"padding must be either 'SAME' or 'VALID', got '{padding}'")
+        if pad_mode not in ("edge", "origin"):
+            raise ValueError(f"pad_mode must be 'edge' or 'origin', got '{pad_mode}'")
         if input_space not in ["tangent", "manifold"]:
             raise ValueError(f"input_space must be either 'tangent' or 'manifold', got '{input_space}'")
         if reset_params not in ("fan_in", "uniform", "default"):
@@ -281,6 +296,7 @@ class HypConv2DHyperboloid(nnx.Module):
         self.out_channels = out_channels
         self.input_space = input_space
         self.padding = padding
+        self.pad_mode = pad_mode
 
         self.kernel_size = as_pair(kernel_size)
         self.stride = as_pair(stride)
@@ -325,7 +341,7 @@ class HypConv2DHyperboloid(nnx.Module):
         x = _map_input_to_manifold(x, self.manifold, self.input_space, c)
 
         # Extract patches: (B, H, W, kh, kw, C)
-        patches_BHWkhkwC = extract_patches(x, self.kernel_size, self.stride, self.padding, pad_mode="edge")
+        patches_BHWkhkwC = extract_patches(x, self.kernel_size, self.stride, self.padding, self.pad_mode, c)
         batch, out_h, out_w, kh, kw, in_c = patches_BHWkhkwC.shape
 
         # Flatten batch+spatial for parallel processing: (B*H*W, K, C)
@@ -401,6 +417,11 @@ class HypConv2DHyperboloidFHNN(nnx.Module):
     param_dtype : DTypeLike
         Storage dtype of the trainable parameters (default: jnp.float32).
         Compute precision of manifold operations is set by ``manifold.dtype``.
+    pad_mode : str
+        How ``"SAME"`` padding fills the border pixels: ``"edge"`` replicates the border
+        points (default, the behaviour of earlier releases), ``"origin"`` fills them with
+        the manifold origin ``(1/sqrt(c), 0, ..., 0)``. Version 2.0 makes ``"origin"`` the
+        default; pass ``pad_mode="edge"`` to keep the current behaviour then.
 
     Notes
     -----
@@ -436,9 +457,12 @@ class HypConv2DHyperboloidFHNN(nnx.Module):
         dropout_rate: float | None = None,
         deterministic: bool = True,
         param_dtype: DTypeLike = jnp.float32,
+        pad_mode: str = "edge",
     ):
         if padding not in ["SAME", "VALID"]:
             raise ValueError(f"padding must be either 'SAME' or 'VALID', got '{padding}'")
+        if pad_mode not in ("edge", "origin"):
+            raise ValueError(f"pad_mode must be 'edge' or 'origin', got '{pad_mode}'")
         if input_space not in ["tangent", "manifold"]:
             raise ValueError(f"input_space must be either 'tangent' or 'manifold', got '{input_space}'")
 
@@ -449,6 +473,7 @@ class HypConv2DHyperboloidFHNN(nnx.Module):
         self.out_channels = out_channels
         self.input_space = input_space
         self.padding = padding
+        self.pad_mode = pad_mode
         self.eps = eps
         self.activation = activation
 
@@ -504,7 +529,7 @@ class HypConv2DHyperboloidFHNN(nnx.Module):
         x = _map_input_to_manifold(x, self.manifold, self.input_space, c)
 
         # Extract patches: (B, H, W, kh, kw, C)
-        patches_BHWkhkwC = extract_patches(x, self.kernel_size, self.stride, self.padding, pad_mode="edge")
+        patches_BHWkhkwC = extract_patches(x, self.kernel_size, self.stride, self.padding, self.pad_mode, c)
         batch, out_h, out_w, kh, kw, in_c = patches_BHWkhkwC.shape
 
         # Flatten batch+spatial for parallel processing: (B*H*W, K, C)
@@ -707,12 +732,14 @@ class FGGConv2D(nnx.Module):
         # Unwrap the nnx.Param to a raw array before the helper (matching FGGLinear):
         # _get_effective_kernel is annotated Array | None and only worked here because
         # nnx.Param proxies array ops.
+        # Computed in the wider of the parameter and input dtypes, as V in `_fgg_linear_forward`.
         U_IO = _get_effective_kernel(
             self.kernel[...] if not self.use_weight_norm else None,
             self.kernel_dir[...] if self.use_weight_norm else None,
             self.kernel_scale[...] if self.use_weight_norm else None,
             self.use_weight_norm,
             self.eps,
+            dtype=jnp.promote_types(self.bias[...].dtype, hcat_out_NA.dtype),
         )
         linear_out_NC = _fgg_linear_forward(hcat_out_NA, U_IO, self.bias[...], c, self.activation, self.eps)
 

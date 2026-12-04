@@ -27,6 +27,7 @@ from hyperbolix.decomposition import (
     horopca_loss,
     transform_horopca,
 )
+from hyperbolix.decomposition import horopca as horopca_module
 from hyperbolix.decomposition.horopca import _fit_jit, lift_ideals, orthonormalize_rows
 from hyperbolix.distributions import wrapped_normal_hyperboloid as wn
 from hyperbolix.manifolds import Euclidean, HalfSpace, Hyperboloid, Klein, Poincare, ProperVelocity
@@ -52,7 +53,9 @@ def _hyp_points(seed: int, n: int, dim: int, c: float, sigma: float, dtype) -> j
     """Wrapped-normal samples on the hyperboloid, shape (n, dim+1)."""
     H = Hyperboloid(dtype=dtype)
     mu0 = H.create_origin(c, dim)
-    return wn.sample(jax.random.PRNGKey(seed), mu0, jnp.asarray(sigma, dtype=dtype), c, sample_shape=(n,), manifold_module=H)
+    return wn.sample(
+        jax.random.PRNGKey(seed), mu0, c=c, scale=jnp.asarray(sigma, dtype=dtype), sample_shape=(n,), manifold_module=H
+    )
 
 
 # Every input model HoroPCA accepts, with the isometry that carries a hyperboloid test point into it.
@@ -313,20 +316,37 @@ def test_loss_grad_finite_and_decreases(dtype, k):
 
 
 # --- 16. fit JIT is reused -------------------------------------------------------------
-def test_fit_jit_cache_reuse():
-    """A second _fit_jit call with identical statics/shapes/dtypes does not recompile."""
+def test_fit_jit_cache_reuse(monkeypatch):
+    """A second _fit_jit call with identical statics/shapes/dtypes does not retrace.
+
+    Counts traces with a Python side effect: ``fit_horopca`` looks up the module-global
+    ``horopca_loss`` when it is traced, so a counting wrapper put there runs on every trace and
+    never on a cached call. ``_fit_jit._cache_size()`` is not used: jax shares one process-global
+    LRU cache among all jitted callables, so its reading depends on what other tests compiled in
+    the same process (see ``_counted`` in ``test_class_based_manifolds.py``).
+    """
     # Asserted, not skipped: removing the jax.jit wrapper from _fit_jit — the exact
     # regression this test names — makes the attribute vanish, and a skip would report
     # that as a green run.
-    assert hasattr(_fit_jit, "_cache_size"), "_fit_jit is no longer a jax.jit-wrapped callable"
+    assert hasattr(_fit_jit, "clear_cache"), "_fit_jit is no longer a jax.jit-wrapped callable"
+    traces: list[int] = []
+    original = horopca_module.horopca_loss
+
+    def counted(*args, **kwargs):
+        traces.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(horopca_module, "horopca_loss", counted)
+    _fit_jit.clear_cache()  # the first call below must trace, whatever ran earlier
     dtype = jnp.float64
     c = 1.0
     x = _hyp_points(15, 32, 5, c, sigma=0.5, dtype=dtype)
     key = jax.random.PRNGKey(0)
     _fit_jit(x, c, key, n_components=2, max_steps=20)
-    size_after_first = _fit_jit._cache_size()
+    traces_after_first = len(traces)
+    assert traces_after_first >= 1, "the counter never ran: fit_horopca no longer calls horopca_loss"
     _fit_jit(x, c, jax.random.PRNGKey(1), n_components=2, max_steps=20)
-    assert _fit_jit._cache_size() == size_after_first
+    assert len(traces) == traces_after_first
 
 
 @pytest.mark.parametrize("c_kind", ["np.float64", "jnp.float64-0d"])
@@ -502,7 +522,7 @@ def test_end_to_end_recovery(dtype):
 
     # Planted 2-D submanifold: wrapped normal on H², spatial-padded to 5, rotated (an isometry).
     mu0 = H.create_origin(c, 2)
-    x2 = wn.sample(jax.random.PRNGKey(7), mu0, jnp.asarray(0.35, dtype=dtype), c, sample_shape=(n,), manifold_module=H)
+    x2 = wn.sample(jax.random.PRNGKey(7), mu0, c=c, scale=jnp.asarray(0.35, dtype=dtype), sample_shape=(n,), manifold_module=H)
     spatial = jnp.pad(x2[:, 1:], ((0, 0), (0, dim - 2)))
     time = jnp.sqrt(1.0 / c + jnp.sum(spatial**2, axis=1, keepdims=True))
     x_hi = jnp.concatenate([time, spatial], axis=1)

@@ -4,6 +4,7 @@ import math
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 import optax
 import pytest
 from flax import nnx
@@ -641,7 +642,8 @@ class TestTrainingIntegration:
             jnp.concatenate([jnp.ones((16, 1), dtype=jnp.float32), x_spatial], axis=-1),
             1.0,
         )
-        target = jax.random.randint(jax.random.PRNGKey(1), (16,), 0, 3)
+        # NumPy labels: optax's chex check calls np.result_type on concrete labels, which JAX deprecates for jax.Array.
+        target = np.asarray(jax.random.randint(jax.random.PRNGKey(1), (16,), 0, 3))
 
         def loss_fn(m):
             logits = m(x)

@@ -657,3 +657,16 @@ def test_hyperboloid_busemann_tangent_input_far_point_f32(layer_cls, c):
         assert _max_rel(g32, g64) < 1e-5, (t, _max_rel(g32, g64))
         for p32, p64 in zip(params32, params64, strict=True):
             assert _max_rel(p32, p64) < 1e-5, (t, _max_rel(p32, p64))
+
+
+@pytest.mark.parametrize("shape", [(5,), (2, 3, 5)], ids=["1d", "3d"])
+def test_busemann_fc_poincare_output_accepts_any_leading_shape(shape):
+    """``busemann_fc_poincare_output`` maps any ``(..., O)`` array row by row: a single row and a
+    (2, 3, O) stack equal the 2D call on the flattened rows. v1.5.2 indexed ``[:, 0]`` and crashed."""
+    from hyperbolix.nn_layers import busemann_fc_poincare_output
+
+    u = 3.0 * jax.random.normal(jax.random.PRNGKey(0), shape, dtype=jnp.float64)
+    got = busemann_fc_poincare_output(u, C, 10.0)
+    flat = busemann_fc_poincare_output(u.reshape(-1, shape[-1]), C, 10.0)
+    assert got.shape == shape
+    assert jnp.array_equal(got.reshape(-1, shape[-1]), flat)

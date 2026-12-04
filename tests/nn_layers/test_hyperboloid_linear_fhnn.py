@@ -49,13 +49,16 @@ def _fhnn_reference(x_BI, kernel_OI, bias_1O, scale, c, eps=1e-5):
     return np.concatenate([y0_B1, ys_BD], axis=-1)
 
 
-def _fhcnn_normalize_reference(x_BI, kernel_OI, bias_1O, scale, c, eps=1e-5):
+def _fhcnn_normalize_reference(x_BI, kernel_OI, bias_1O, scale, c):
     """NumPy transcription of the FHCNN ``normalize=True`` forward (Bdeir et al. 2023).
 
     z   = W x + b
     s   = exp(scale) * sigmoid(z0)               (spatial-primary: norm is learned)
     ys  = s * z_s / ||z_s||
-    y0  = sqrt(s^2 + 1/c + eps)                  (time from the constraint)
+    y0  = sqrt(s^2 + 1/c)                        (time from the constraint)
+
+    The HyperbolicCV code adds ``1e-5`` under that square root, which moves the point off the
+    hyperboloid by ``1e-5``; the library builds the point on it, so the transcription does too.
     """
     z_BO = np.asarray(x_BI, dtype=np.float64) @ np.asarray(kernel_OI, dtype=np.float64).T
     z_BO = z_BO + np.asarray(bias_1O, dtype=np.float64)
@@ -63,7 +66,7 @@ def _fhcnn_normalize_reference(x_BI, kernel_OI, bias_1O, scale, c, eps=1e-5):
 
     s_B1 = np.exp(float(scale)) * _sigmoid(z0_B1)
     ys_BD = s_B1 * zs_BD / np.linalg.norm(zs_BD, axis=-1, keepdims=True)
-    y0_B1 = np.sqrt(s_B1**2 + 1.0 / c + eps)
+    y0_B1 = np.sqrt(s_B1**2 + 1.0 / c)
     return np.concatenate([y0_B1, ys_BD], axis=-1)
 
 
@@ -374,6 +377,94 @@ def test_fhcnn_normalize_matches_numpy_transcription(c):
     layer.bias[...] = jax.random.normal(jax.random.PRNGKey(5), (1, out_dim), dtype=dtype) * 0.2
 
     y = layer(x, c=c)
-    expected = _fhcnn_normalize_reference(x, layer.kernel[...], layer.bias[...], init_scale, c, eps=eps)
+    expected = _fhcnn_normalize_reference(x, layer.kernel[...], layer.bias[...], init_scale, c)
 
-    assert np.allclose(np.asarray(y), expected, atol=1e-12)
+    # rtol too: np.allclose's default rtol=1e-5 hid the eps offset of the time coordinate (~1e-6).
+    np.testing.assert_allclose(np.asarray(y), expected, rtol=1e-12, atol=1e-12)
+
+
+# --------------------------------------------------------------------------- #
+# FHCNN normalize=True builds its output on the hyperboloid, and `eps` is the
+# origin threshold. The time coordinate was sqrt(s^2 + 1/c + eps), which puts
+# the point off the sheet by eps (65x the float64 default tolerance), and the
+# origin mask compared ||z_s|| with a hard-coded 1e-5 instead of eps.
+# --------------------------------------------------------------------------- #
+def _fhcnn_normalize_layer(dtype, c, eps=1e-5):
+    layer = HypLinearHyperboloidFHCNN(
+        get_hyperboloid(dtype), 6, 7, rngs=nnx.Rngs(0), normalize=True, eps=eps, param_dtype=dtype
+    )
+    layer.kernel[...] = jax.random.normal(jax.random.PRNGKey(4), (7, 6), dtype=dtype) * 0.4
+    layer.bias[...] = jax.random.normal(jax.random.PRNGKey(5), (1, 7), dtype=dtype) * 0.2
+    return layer
+
+
+@pytest.mark.parametrize("c", [0.1, 1.0, 2.0])
+def test_fhcnn_normalize_output_on_the_hyperboloid_float64(c):
+    layer = _fhcnn_normalize_layer(jnp.float64, c)
+    x = _hyperboloid_points(jax.random.PRNGKey(3), 16, 6, c, jnp.float64)
+    y = layer(x, c=c)
+    manifold = get_hyperboloid(jnp.float64)
+    assert bool(jnp.all(jax.vmap(manifold.is_in_manifold, in_axes=(0, None))(y, c)))
+    y64 = np.asarray(y, dtype=np.float64)
+    residual = np.abs(-(y64[:, 0] ** 2) + np.sum(y64[:, 1:] ** 2, axis=-1) + 1.0 / c) / y64[:, 0] ** 2
+    assert np.max(residual) < 1e-14
+
+
+@pytest.mark.parametrize("c", [0.1, 1.0])
+def test_fhcnn_normalize_float32_matches_float64(c):
+    layer64 = _fhcnn_normalize_layer(jnp.float64, c)
+    layer32 = _fhcnn_normalize_layer(jnp.float32, c)
+    layer32.kernel[...] = layer64.kernel[...].astype(jnp.float32)
+    layer32.bias[...] = layer64.bias[...].astype(jnp.float32)
+    x64 = _hyperboloid_points(jax.random.PRNGKey(3), 16, 6, c, jnp.float64)
+    y64 = np.asarray(layer64(x64, c=c))
+    y32 = np.asarray(layer32(x64.astype(jnp.float32), c=c), dtype=np.float64)
+    np.testing.assert_allclose(y32, y64, rtol=2e-6, atol=2e-6)
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_fhcnn_normalize_origin_threshold_is_eps(dtype):
+    """A linear output with spatial norm 5e-4 maps to the origin at eps = 1e-3 (the mask was a fixed 1e-5)."""
+    c, eps = 0.5, 1e-3
+    layer = _fhcnn_normalize_layer(dtype, c, eps=eps)
+    layer.kernel[...] = jnp.zeros((7, 6), dtype=dtype)
+    layer.bias[...] = jnp.asarray([[0.3, 3e-4, 4e-4, 0.0, 0.0, 0.0, 0.0]], dtype=dtype)
+    x = _hyperboloid_points(jax.random.PRNGKey(0), 3, 6, c, dtype)
+    y = layer(x, c=c)
+    origin = np.zeros((3, 7))
+    origin[:, 0] = 1.0 / np.sqrt(c)
+    np.testing.assert_allclose(np.asarray(y, dtype=np.float64), origin, rtol=1e-6, atol=0)
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+@pytest.mark.parametrize("eps", [0.0, 1e-20])
+def test_fhcnn_normalize_zero_output_maps_to_the_origin_for_eps_below_the_norm_floor(dtype, eps):
+    """An exactly zero linear output still maps to the origin when eps is below the 1e-15 norm floor.
+
+    The floored norm is 1e-15, so a mask ``norm <= eps`` missed it for eps = 0 and returned
+    ``(hypot(scale, 1/sqrt(c)), 0, ...)``, a point off the hyperboloid (relative residual 0.96).
+    """
+    c = 1.0
+    layer = _fhcnn_normalize_layer(dtype, c, eps=eps)
+    layer.kernel[...] = jnp.zeros((7, 6), dtype=dtype)
+    layer.bias[...] = jnp.zeros((1, 7), dtype=dtype)
+    x = _hyperboloid_points(jax.random.PRNGKey(0), 3, 6, c, dtype)
+    y = layer(x, c=c)
+    origin = np.zeros((3, 7))
+    origin[:, 0] = 1.0 / np.sqrt(c)
+    np.testing.assert_array_equal(np.asarray(y, dtype=np.float64), origin)
+
+
+@pytest.mark.parametrize("normalize", [False, True])
+def test_fhcnn_inverse_curvature_in_float64(normalize):
+    """A float32 curvature (a LearnableCurvature's output) does not cost a float64 forward its digits.
+
+    ``1/c`` ran in float32 before the cast to the input dtype (relative error ~1e-8).
+    """
+    c32 = np.float32(0.3)
+    layer = HypLinearHyperboloidFHCNN(get_hyperboloid(jnp.float64), 7, 5, rngs=nnx.Rngs(0), normalize=normalize)
+    x = _hyperboloid_points(jax.random.PRNGKey(6), 6, 7, float(c32), jnp.float64)
+    out = layer(x, jnp.asarray(c32))
+    ref = layer(x, float(c32))
+    assert out.dtype == jnp.float64
+    np.testing.assert_allclose(np.asarray(out), np.asarray(ref), rtol=1e-15, atol=0)

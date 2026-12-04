@@ -48,45 +48,62 @@ def _get_max_norm_eps(x: Float[Array, "dim"]) -> float:
 
 
 def _max_norm(x: Float[Array, "..."], c: ScalarCurvature) -> Float[Array, ""]:
-    """Largest row norm :func:`_proj` admits: ``1/√|c| - eps**0.75`` for ``c > 0``, else unbounded.
+    """Largest row norm :func:`_proj` admits: ``(1 - eps**0.75)/√c`` for ``c > 0``, else unbounded.
+
+    The margin is **relative**: a capped point sits at ``√c‖x‖ = 1 - eps**0.75``, scaled radius
+    ``2·atanh(1 - eps**0.75)`` = 12.65 (float32) / 27.73 (float64) at every ``c``. It used to be the
+    absolute ``1/√c - eps**0.75``, i.e. ``√c‖x‖ = 1 - √c·eps**0.75``, whose margin shrank with
+    ``√c``: in float32 it rounded away entirely for ``c ≲ 6e-5`` (the cap evaluated to ``1/√c``, a
+    point on the boundary with a zero radial gradient), and for ``c ≤ 0.035`` it fell below the
+    ``atanh`` wrapper's ``1 - 10·eps`` clip, so ``logmap_0``/``dist_0`` of a capped point stopped at
+    14.33 while the point lay farther out. The ceiling moved with ``-ln√c`` (13.80 at ``c = 0.1``,
+    10.35 at ``c = 100``).
+
+    At ``c = 1`` the two forms have the same value bit for bit: the spelling below,
+    ``1/√c - eps**0.75·(1/√c)``, rounds exactly as the old ``1/√c - eps**0.75`` there, for an array
+    ``c`` of the manifold's dtype and for a weakly typed Python float alike. Their derivatives in
+    ``c`` differ, also at ``c = 1``: a capped point now sits at a ``c``-independent scaled radius, so
+    ``d dist_0/dc`` of a capped Poincaré point is ``-atanh(1 - eps**0.75)/c**1.5``, where the
+    absolute cap added ``-1/(2c**1.5)`` (-13.86 against -14.36 in float64, -6.33 against -6.83 in
+    float32, at ``c = 1``). A learnable curvature with points on the cap gets that gradient.
 
     Factored out of :func:`_proj` so a caller that already knows the norm it is about to produce can
     apply the same bound *on the scalar* instead of re-reducing over a ``(…, dim)`` result — see
     ``poincare._expmap_0``. Same ``√|c|`` floor at ``√MIN_NORM`` and same ``1e15`` stand-in for the
-    boundary-free ``c ≤ 0`` case as the historical inline expression, so :func:`_proj` is unchanged
-    bit-for-bit. Only ``x``'s dtype is read, never its values.
+    boundary-free ``c ≤ 0`` case as before. Only ``x``'s dtype is read, never its values.
     """
     max_norm_eps = _get_max_norm_eps(x)
     sqrt_abs_c = jnp.sqrt(floor_at(jnp.abs(jnp.asarray(c)), MIN_NORM))
-    return jnp.where(jnp.asarray(c) > 0, (1.0 / sqrt_abs_c) - max_norm_eps, jnp.asarray(1e15, dtype=x.dtype))
+    inv_sqrt_c = 1.0 / sqrt_abs_c
+    return jnp.where(jnp.asarray(c) > 0, inv_sqrt_c - max_norm_eps * inv_sqrt_c, jnp.asarray(1e15, dtype=x.dtype))
 
 
 def _boundary_floor(x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
     """Smallest value ``1 - c‖x‖²`` can take on a :func:`_proj`-projected point, for ``c > 0``.
 
-    ``_proj`` caps the radius at ``max_norm = 1/√c - eps**0.75`` (:func:`_max_norm`), so
-    ``1 - c‖x‖² ≥ 1 - c·max_norm² = 2√c·eps**0.75 - c·eps**1.5`` — that is this expression. It is
-    the *analytic* minimum of the quantity, so anything below it on a projected point is rounding
-    noise, and that is what makes it the right floor rather than a dtype-blind constant. At
-    ``c = 1`` it is 1.3e-5 (float32) / 3.6e-12 (float64); ``MIN_NORM = 1e-15`` sits below both (it
-    corresponds to geodesic radius 36/√c, which no float64 ball point reaches), so on this
-    quantity the old floor never bit and a float32 cancellation could reach the divisor.
+    ``_proj`` caps the radius at ``max_norm = (1 - eps**0.75)/√c`` (:func:`_max_norm`), so
+    ``1 - c‖x‖² ≥ 1 - c·max_norm² = 2·eps**0.75 - eps**1.5`` — that is this expression, the same at
+    every ``c``. It is the *analytic* minimum of the quantity, so anything below it on a projected
+    point is rounding noise, and that is what makes it the right floor rather than a dtype-blind
+    constant. It is 1.3e-5 (float32) / 3.6e-12 (float64); ``MIN_NORM = 1e-15`` sits below both (it
+    corresponds to scaled radius 36, which no float64 ball point reaches), so on this quantity the
+    old floor never bit and a float32 cancellation could reach the divisor.
 
     The direction flips once the value is **squared** into the Möbius denominator: 1.6e-10
     (float32) is above ``MIN_NORM`` but 1.3e-23 (float64) is eight orders below it, so there the
     old floor was the one clamping legitimate pairs — from scaled radius √c·d ≈ 18, well inside the
-    float64 chart itself, which ends at √c·d ≈ 27.7 at c = 1. See :func:`_mobius_denominator`.
+    float64 chart itself, which ends at √c·d ≈ 27.7. See :func:`_mobius_denominator`.
 
-    Only ``x``'s dtype is read, never its values. Factored out of :func:`_conformal_factor`, whose
-    historical spelling this is verbatim. No site floors at it any more: the floored divisors
-    (:func:`_conformal_factor`, :func:`_mobius_denominator` squared, the Poincaré ``B``'s and
-    ``poincare._busemann``), the Klein chart's gap and the gaps the isometry maps read off a
-    Poincaré or Klein point take half of it, :func:`_boundary_divisor_floor`.
+    With the absolute margin it was ``2√c·eps**0.75 - c·eps**1.5``; at ``c = 1`` the two agree bit
+    for bit. The value is built on ``ones_like(|c|)`` so its dtype and weak type follow ``c`` as
+    they did. Only ``x``'s dtype is read, never its values. No site floors at it any more: the
+    floored divisors (:func:`_conformal_factor`, :func:`_mobius_denominator` squared, the Poincaré
+    ``B``'s and ``poincare._busemann``), the Klein chart's gap and the gaps the isometry maps read
+    off a Poincaré or Klein point take half of it, :func:`_boundary_divisor_floor`.
     """
     max_norm_eps = _get_max_norm_eps(x)
-    abs_c = jnp.abs(jnp.asarray(c))
-    sqrt_abs_c = jnp.sqrt(floor_at(abs_c, MIN_NORM))
-    return 2.0 * sqrt_abs_c * max_norm_eps - abs_c * max_norm_eps**2
+    one = jnp.ones_like(jnp.abs(jnp.asarray(c)))
+    return 2.0 * one * max_norm_eps - one * max_norm_eps**2
 
 
 def _boundary_divisor_floor(x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
@@ -104,12 +121,15 @@ def _boundary_divisor_floor(x: Float[Array, "dim"], c: ScalarCurvature) -> Float
     relative error 1.0. CO-SNE, which throws most points onto the float64 cap, then diverged
     between two runs 1e-15 apart (``tests/test_cosne.py``).
 
-    Half the analytic floor sits ``√c·eps**0.75`` below the cap value, 54 eps (float32) / 8192 eps
-    (float64) at c = 1. No projected point reaches it: with this floor the float64 ``dist``
-    gradient at capped points is bit-identical to the unfloored one. Only a point outside the
-    ball, one that was never projected, still meets the floor, which keeps the divisor positive
-    for it. The float32 margin exceeds the measured band only for c ≳ 0.013; below that a capped
-    point can reach this floor too.
+    Half the analytic floor sits ``eps**0.75`` below the cap value, 54 eps (float32) / 8192 eps
+    (float64), at every ``c`` since the margin is relative (:func:`_max_norm`). No projected point
+    reaches it: with this floor the float64 ``dist`` gradient at capped points is bit-identical to
+    the unfloored one. Only a point that was never projected still meets the floor: one outside the
+    ball, for which it keeps the divisor positive, or one past the cap, such as a point that 1.5.2
+    capped at ``c < 1`` (gap ``2√c·eps**0.75``, below this floor for ``c < 1/4``). There the floor
+    drops the radial term of the point's gradients until ``proj`` maps it back. With the absolute
+    margin the distance shrank
+    with ``√c`` and the float32 one exceeded the measured band only for c ≳ 0.013.
     """
     return 0.5 * _boundary_floor(x, c)
 
@@ -127,9 +147,9 @@ def _conformal_factor(x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array
 
     ``λ`` grows like ``e^a`` at scaled radius ``a``, and every quantity that inherits it — the Möbius
     operations, the Poincaré MLR score, ``_conformal_factor_batch`` — shares this ball chart's
-    representation ceiling (``a ≈ 12.6`` float32 / ``27.7`` float64 at c = 1, 13.8 / 28.9 at
-    c = 0.1); the library adds no guard beyond that floor, by design (loud divergence over silent
-    saturation, see CLAUDE.md).
+    representation ceiling (``a ≈ 12.65`` float32 / ``27.73`` float64 at every c, :func:`_max_norm`);
+    the library adds no guard beyond that floor, by design (loud divergence over silent saturation,
+    see CLAUDE.md).
     """
     x2 = jnp.dot(x, x, precision=MATMUL_PRECISION)
     denom = floor_at(1.0 - c * x2, jnp.where(jnp.asarray(c) > 0, _boundary_divisor_floor(x, c), MIN_NORM))
@@ -143,74 +163,132 @@ def _mobius_denominator(
     sign: int,
     x_sqnorm: Float[Array, ""] | None = None,
     y_sqnorm: Float[Array, ""] | None = None,
+    signed_sum_sqnorm: Float[Array, ""] | None = None,
+    positive_c: bool = False,
 ) -> Float[Array, ""]:
     """The Möbius denominator ``1 + sign·2c⟨x,y⟩ + c²‖x‖²‖y‖²``, formed without cancellation.
 
     ``sign`` is a **static** Python ``+1``/``-1``: ``+1`` is the denominator of ``⊕`` and of
     ``gyr[x,y]``, ``-1`` the one under ``dist``/``logmap``'s ``(-x) ⊕ y``.
 
-    Why not the literal spelling: with ``r_x = ‖x‖``, ``r_y = ‖y‖`` and ``x̂``, ``ŷ`` the unit
-    directions, ``2(1 ± cos) = ‖x̂ ± ŷ‖²`` and ``1 + t² = (1 - t)² + 2t`` give, for ``t = |c|r_x r_y``::
+    Why not the literal spelling: near the boundary the result is ``O(e^{-2a})`` while the literal
+    terms are ``O(1)``, so float32 loses it entirely from scaled radius ≈ 8.
 
-        1 + sign·2c⟨x,y⟩ + c²r_x²r_y² = (1 - t)² + t·‖x̂ + τ·ŷ‖²,   τ = sign·sgn(c)
+    **c > 0: the closed form.** With ``B_x = 1 - c‖x‖²`` (``= 2/λ_x``), expanding both sides shows::
 
-    (for ``c > 0`` the ``-`` denominator takes the chord ``‖x̂ - ŷ‖`` and the ``+`` denominator the
-    sum ``‖x̂ + ŷ‖``; for ``c < 0`` the two swap, which is what ``τ`` encodes). Every term on the
-    right is non-negative and the subtraction ``1 - t`` happens *before* the square, so an O(1)
-    result stops being the difference of two O(e^{2a}) terms. Measured on a radial pair 0.1 apart
-    at ``c = 1`` (``logs/2026-09-08_hyperboloid_tangent_primitives/step3_equivalence.py``): at
-    geodesic radius 10 in float32 ``dist`` is 2.9e-2 wrong as-is and 4.3e-6 here. At radius 20 in
-    float64, ``dist`` is 7.519e-02 wrong as-is and 5.367e-10 here
-    (``probe_poincare_mobius_ebebd09.out``, table D.i).
+        1 + sign·2c⟨x,y⟩ + c²‖x‖²‖y‖² = B_x·B_y + c‖x + sign·y‖²
+
+    Inside the ball both terms are non-negative, so nothing cancels, and the right side is a
+    polynomial in ``(x, y, c)``: no norm, floor, square root or division, hence exact derivatives of
+    every order at every input, the origin included. The form it replaces factored the polynomial
+    through the unit directions ``x/‖x‖``, ``y/‖y‖`` with both norms floored at ``MIN_NORM = 1e-15``.
+    The floor left a spurious ``(c·‖y‖/MIN_NORM)‖x‖²`` term, so for an operand of norm strictly
+    between 0 and 1e-15 the gradient was wrong by O(1) (-0.1 for an exact -1.0 at ``‖x‖ = 9e-16``,
+    ``c = 1``, and 25 % on an entry of ``jacrev(Poincare.logmap)``), and at an exact zero operand
+    the Hessian was 1e15 where the exact entry is ``2c²‖y‖²`` (audit B4). The closed form is just
+    as cancellation-free near the boundary: ``B`` is stored to absolute ``eps``, the same chart floor
+    the factored ``(1 - c‖x‖‖y‖)²`` had, and ``x + sign·y`` is exact for nearly coincident (``-``)
+    and nearly antipodal (``+``) pairs, where it is small.
+
+    **c ≤ 0: the factored form near the antipode, the literal polynomial elsewhere.** With
+    ``r_x = ‖x‖``, ``r_y = ‖y‖``, ``x̂``, ``ŷ`` the unit directions and ``t = c·r_x r_y``::
+
+        1 + sign·2c⟨x,y⟩ + c²r_x²r_y² = (1 + t)² - t·‖x̂ - sign·ŷ‖²
+
+    Every term on the right is non-negative for ``t ≤ 0``, so the spherical antipode (``t = -1``),
+    where the denominator is legitimately 0, comes out without cancellation; ``B_x·B_y + c‖·‖²``
+    would cancel there. That form is used where ``|t| ≥ 1/4``. Below, the literal left side is used:
+    there it is at least ``(1 - |t|)² > 1/2`` and its terms are at most ``1 + 2|t| + t²``, so it
+    cannot cancel, and as a polynomial it has exact derivatives of every order. The factored form
+    does not: its second derivative in an operand is a difference of terms of order
+    ``|c|·r_x/r_y`` that cancel to ``O(c²r_x²)``, a relative error of about ``eps·r_x/r_y``. Before
+    1.6.0 the float32 Hessian of ``x ⊕ y`` in ``y`` next to ``‖x‖ = 0.3`` (``c = -1``, ``y`` along
+    ``x``, error relative to the Hessian's largest entry) was 3 to 6 % off at ``‖y‖ = 1e-6``, 3 to 6
+    times its size at ``1e-8``, 240 to 470 times at ``1e-10`` and NaN from about ``1e-13`` down (where
+    the ``1/r³`` terms overflow); the ``MIN_NORM`` floors also gave its first derivatives an error for
+    operands of norm below 1e-15. Values move by rounding only (at most 4.5 float32 eps of the largest
+    entry), except float64 ``0 ⊕ x`` with a zero or tiny first operand, where the polynomial is the
+    more accurate one: the old form was off by about ``4.5·r`` eps for ``x`` at radius ``r/√|c|``
+    through the norm floor. Both forms give the literal slope ``∂D/∂c = 2·sign·⟨x,y⟩`` at ``c = 0``.
+    A small operand reaches the factored form only next to one at ``1/(4|c|·r_y)`` or farther, that
+    is near the spherical pole, where float32 second derivatives are poor under either form (23 %
+    off at ``‖x‖ = 1e3``, ``|t| = 0.24``, literal form; NaN at ``‖x‖ = 1e6``).
+
+    Measured on a radial pair 0.1 apart at ``c = 1``
+    (``logs/2026-09-08_hyperboloid_tangent_primitives/step3_equivalence.py``): at geodesic radius 10
+    in float32 ``dist`` was 2.9e-2 wrong with the literal spelling and 4.3e-6 with the factored one;
+    at radius 20 in float64, 7.519e-02 and 5.367e-10 (``probe_poincare_mobius_ebebd09.out``, table
+    D.i). The closed form keeps that accuracy (``tests/test_gyrovector_core.py``).
 
     The floor is :func:`_boundary_divisor_floor` **squared**, a quarter of the analytic minimum of
-    the denominator over projected points: both radii at the cap, with the directions that zero the
-    ``‖x̂ + τŷ‖`` term (``x = y`` for the ``-`` denominator, antipodal for the ``+`` one). At
-    ``c = 1`` that minimum is 1.6e-10 (float32) / 1.3e-23 (float64). The minimum itself sat inside
-    the capped points' rounding band. It bound not only at exact coincidence but for capped pairs up
-    to ``√c·d ≈ 0.29-0.45`` (float32) / ``0.02-0.04`` (float64) from coincidence or antipodality.
-    There it dropped ``∂D/∂x`` from ``logmap``, ``ptransp`` and ``⊕``: float64 gradients off by
-    1.5e-3 to 9.4e-3 relative, against a chart floor of 6e-5 to 1.1e-4
-    (``logs/2026-09-29_cancellation-free/floorfix/``). The quartered floor is slack for every capped
-    pair. For ``c ≤ 0`` the denominator legitimately reaches 0 (the sphere's antipode), so
-    ``MIN_NORM`` is kept there.
+    the denominator over projected points (both radii at the cap, ``x + sign·y = 0``). No projected
+    pair reaches it: the minimum itself sat inside the capped points' rounding band and, as a floor,
+    dropped ``∂D/∂x`` from ``logmap``, ``ptransp`` and ``⊕`` for capped pairs up to ``√c·d ≈ 0.29-0.45``
+    (float32) / ``0.02-0.04`` (float64) from coincidence or antipodality
+    (``logs/2026-09-29_cancellation-free/floorfix/``); the quartered floor is slack for every capped
+    pair. It stays for a point outside the ball, which was never projected and could drive ``B_x·B_y``
+    negative. For ``c ≤ 0`` the floor is ``MIN_NORM``.
 
-    ``x_sqnorm``/``y_sqnorm`` let a caller that already reduced ``⟨x,x⟩``/``⟨y,y⟩`` for its
-    numerator hand them over; the chord/sum is then the only extra reduction this costs.
+    ``x_sqnorm``/``y_sqnorm``/``signed_sum_sqnorm`` (``‖x + sign·y‖²``) let a caller that already
+    reduced them for its numerator hand them over. ``_addition`` and ``_gyration`` reduce all three,
+    so the ``c > 0`` form costs them no reduction.
+
+    ``positive_c`` (static) is for a caller whose curvature is positive by contract, the Poincaré
+    ball: it returns the ``c > 0`` form alone. ``c`` is traced, so otherwise both branches run under
+    a ``where``, and the ``c ≤ 0`` one costs a reduction and the unit-direction temporaries; dropping
+    it made Poincaré ``logmap``'s ``value_and_grad`` 0.55-0.74x as long (float32, B = 2048, CPU).
+    ``_gyration`` does not take it: there the static path made the forward slower.
+    The value is the same either way for ``c > 0``. The closed form is the same polynomial at every
+    ``c``, so a non-positive ``c`` under ``positive_c`` is not wrong, only exposed to cancellation
+    at the spherical antipode.
     """
     c_arr = jnp.asarray(c)
     if x_sqnorm is None:
         x_sqnorm = jnp.dot(x_D, x_D, precision=MATMUL_PRECISION)
     if y_sqnorm is None:
         y_sqnorm = jnp.dot(y_D, y_D, precision=MATMUL_PRECISION)
-    # `floor_at(safe_sqrt(·), MIN_NORM)`, the `_proj` idiom: the floor sits *outside* the sqrt
-    # because `r_x` divides below, and `safe_sqrt` supplies the finite derivative at an exact 0
-    # that the floor alone would not. The floored value is deliberately used for the product `t`
-    # as well: at `x = 0` the 1e-15 in `t` cancels the 1e15 the normalization puts into
-    # `d‖x̂ + τŷ‖²/dx`, so the gradient of the denominator at the origin stays the exact `2·sign·c·y`
-    # instead of collapsing to 0 (the value there is 1 ∓ O(1e-15·|c|·r_y), i.e. 1 in float32).
-    r_x = floor_at(safe_sqrt(x_sqnorm), MIN_NORM)
-    r_y = floor_at(safe_sqrt(y_sqnorm), MIN_NORM)
-    x_hat_D = x_D / r_x
-    y_hat_D = y_D / r_y
-    # `(r_x * r_y)` must keep its parentheses: `c_arr * r_x * r_y` associates as
-    # `(c_arr * r_x) * r_y`, which is *not* invariant under swapping x and y, and `1 - t` turns
-    # that 1-ulp asymmetry into a relative one of eps/(1 - t) — enough to break `d(x, y) ==
-    # d(y, x)` in float32 past geodesic radius ~5 (test_dist_properties). Everything else here is
-    # already swap-symmetric: `r_x*r_y` and `x̂ + ŷ` are commutative, `x̂ - ŷ` is the exact
-    # negation of `ŷ - x̂`, and the floor reads only the dtype.
-    # Keep both factorizations directly in signed `c`. Besides avoiding cancellation at either sign,
-    # this gives both branches the literal origin slope d(denom)/dc = 2·sign·⟨x,y⟩. Using
-    # `abs(c)` plus a sign-selected direction has the same values away from zero but differentiates
-    # with the wrong one-sided sign at exactly c = 0.
-    signed_t = c_arr * (r_x * r_y)
-    positive_gap = 1.0 - signed_t
-    positive_w_D = x_hat_D + sign * y_hat_D
-    positive_denom = positive_gap * positive_gap + signed_t * jnp.sum(positive_w_D**2)
+    if signed_sum_sqnorm is None:
+        signed_sum_D = x_D + sign * y_D
+        signed_sum_sqnorm = jnp.dot(signed_sum_D, signed_sum_D, precision=MATMUL_PRECISION)
+    # c > 0. `B_x * B_y` is one product of two O(B) terms, symmetric in x and y, so `d(x, y) ==
+    # d(y, x)` holds bitwise as it must (test_dist_properties); `‖x - y‖²` is symmetric too, since
+    # `x - y` is the exact negation of `y - x`.
+    positive_denom = (1.0 - c_arr * x_sqnorm) * (1.0 - c_arr * y_sqnorm) + c_arr * signed_sum_sqnorm
+    if positive_c:
+        return floor_at(positive_denom, _boundary_divisor_floor(x_D, c) ** 2)
 
+    # c ≤ 0 and |t| < 1/4: the literal polynomial. `t² = (c‖x‖²)(c‖y‖²)` needs no root, is 0 at c = 0
+    # even for norms whose product overflows, and commutes, so the form stays bitwise symmetric in x
+    # and y (`dist`). It reads `c` through `where(c > 0, 0, c)`, the same value wherever it is used,
+    # with exact derivatives at c = 0. Reading `c` itself would let XLA merge `c·‖x‖²` here with the
+    # one in the c > 0 form above and round that form's `1 - c‖x‖²` without its fused multiply-add,
+    # which moved c > 0 values by ulps.
+    c_nonpos = jnp.where(c_arr > 0, jnp.zeros_like(c_arr), c_arr)
+    t_sq = (c_nonpos * x_sqnorm) * (c_nonpos * y_sqnorm)
+    # c ≤ 0 and |t| ≥ 1/4: the factored form, as it was. Wherever it is not selected (c > 0, or
+    # |t| < 1/4) it reads squared norms sanitised to 1 (double `where`), so its derivatives stay
+    # finite there and no `0·inf` reaches the `where`s below. `floor_at(safe_sqrt(·), MIN_NORM)`, the
+    # `_proj` idiom: the floor sits *outside* the sqrt because `r_x` divides below.
+    # `(r_x * r_y)` keeps its parentheses: `c_arr * r_x * r_y` associates as `(c_arr * r_x) * r_y`,
+    # which is not invariant under swapping x and y.
+    use_factored = (c_arr <= 0) & (t_sq >= 0.0625)
+    r_x = floor_at(safe_sqrt(jnp.where(use_factored, x_sqnorm, jnp.ones_like(x_sqnorm))), MIN_NORM)
+    r_y = floor_at(safe_sqrt(jnp.where(use_factored, y_sqnorm, jnp.ones_like(y_sqnorm))), MIN_NORM)
+    signed_t = c_arr * (r_x * r_y)
     negative_gap = 1.0 + signed_t
-    negative_w_D = x_hat_D - sign * y_hat_D
-    negative_denom = negative_gap * negative_gap - signed_t * jnp.sum(negative_w_D**2)
+    negative_w_D = x_D / r_x - sign * (y_D / r_y)
+    # One reduction serves both forms: `‖w‖²` where the factored form is used, `⟨x,y⟩` elsewhere. A
+    # separate `⟨x,y⟩` reduction would cost one more pass, and it changed how XLA fused the other
+    # reductions, moving c > 0 `dist` values by an ulp. The `where` picks between the two products, not
+    # between their factors: the backward pass then keeps `w` (as the factored form always did) and the
+    # inputs, where `where(·, w, x) * where(·, w, y)` kept both selected vectors as well. That spelling
+    # had the same values but `value_and_grad` of Poincaré `ptransp` and Stereographic `addition` used
+    # 1.18-1.29x the compiled temp memory of 1.5.2 (float32, B = 2048, d16 and d512); this one 1.00-1.02x.
+    gram = jnp.sum(jnp.where(use_factored, negative_w_D * negative_w_D, x_D * y_D))
+    factored_denom = negative_gap * negative_gap - signed_t * gram
+    literal_denom = 1.0 + (2.0 * sign) * (c_nonpos * gram) + t_sq
+    negative_denom = jnp.where(use_factored, factored_denom, literal_denom)
+
     denom = jnp.where(c_arr > 0, positive_denom, negative_denom)
     return floor_at(denom, jnp.where(c_arr > 0, _boundary_divisor_floor(x_D, c) ** 2, MIN_NORM))
 
@@ -218,12 +296,8 @@ def _mobius_denominator(
 def _proj(x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
     """Project onto the manifold. A boundary exists only for ``c > 0`` (``‖x‖ < 1/√c``); for ``c ≤ 0``
     (Euclidean / spherical) the space is all of R^d and this is the identity."""
-    # One reduction: `safe_sqrt(sum(x**2))`, wrapped in the `floor_at`. This runs on every sample
-    # of every Poincare/stereographic forward, so it reads `x` once.
-    # `safe_sqrt`, not a plain `sqrt`: `x` can be exactly the origin, where `sqrt'(0) = inf` meets
-    # the *untaken* `where` branch's zero cotangent as 0*inf = NaN.
-    # The `floor_at` is deliberate and must stay *around* the sqrt: `norm` divides in the untaken
-    # branch too, and `floor_at` under the sqrt would not stop that branch's infinite derivative.
+    # One reduction, `sum(x**2)`: this runs on every sample of every Poincare/stereographic forward,
+    # so it reads `x` once; the clamp itself is :func:`_clamp_norm`.
     # `sum(x**2)` overflows float32 past coordinate 1.8e19 (`x` here is unprojected, so it is the
     # one site where an out-of-range input is conceivable); that is far outside the ball of any
     # curvature this library is used at, so a network feeding it is already diverging. There
@@ -235,10 +309,35 @@ def _proj(x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
     # is a shape-(1,) scalar and the result is bit-identical either way; it is the (B, dim) inputs
     # that several call sites and tests pass anyway that need it, and they get the per-row clamp
     # instead of the pre-sweep whole-array Frobenius one.
-    norm = floor_at(safe_sqrt(jnp.sum(x**2, axis=-1, keepdims=True)), MIN_NORM)
+    return _clamp_norm(x, jnp.sum(x**2, axis=-1, keepdims=True), c)
+
+
+def _clamp_norm(x: Float[Array, "... dim"], sq_norm: Float[Array, "... 1"], c: ScalarCurvature) -> Float[Array, "... dim"]:
+    """The clamp of :func:`_proj` and :func:`_proj_batch`, given ``sq_norm = sum(x**2)`` over the last axis.
+
+    The test ``norm > max_norm`` reads ``norm = floor_at(safe_sqrt(sq_norm), MIN_NORM)``, as before
+    1.6.0; no derivative flows through it. The division branch takes its norm from a second root, of
+    ``sq_norm`` sanitised to 1 wherever the branch is not selected (double ``where``). That is every
+    small norm, where the derivatives of ``sqrt`` and of ``max_norm/norm`` overflow float32 (the
+    second derivative of ``max_norm/norm`` is ``2·max_norm/norm³``) and would meet the ``where``'s
+    zero cotangent as ``0·inf = NaN``. Before 1.6.0 the branch divided by the tested ``norm``, which
+    made the float32 second derivatives (in ``x`` and ``c``) of ``proj`` and of the ops it closes
+    (Poincaré and Klein ``scalar_mul``, Stereographic ``expmap_0`` and ``scalar_mul``) NaN at norms
+    of about 1e-15 to 1e-13 (to 1e-12 for ``c ≤ 0``, whose ``max_norm`` is the ``1e15`` stand-in).
+    Where the branch is selected the two roots are the same number, and the ``MIN_NORM`` floor
+    (binding only if ``max_norm < MIN_NORM``, i.e. ``c > 1e30``) is the tested norm's, so projected
+    values are unchanged bit for bit. The second root is a ``safe_sqrt`` too: past ``c ≈ 1e30`` the
+    floored tested norm selects the branch at the origin itself, where a plain ``sqrt``'s infinite
+    derivative would meet the floor's zero cotangent as NaN. First derivatives past the cap equal
+    the pre-1.6.0 ones when run eagerly; under ``jit`` XLA rounds them differently, by a few ulps
+    of the row's gradient scale at most.
+    """
+    # `safe_sqrt` and the floor outside it: the tested norm's value as before 1.6.0.
+    norm = floor_at(safe_sqrt(sq_norm), MIN_NORM)  # (..., 1)
     max_norm = _max_norm(x, c)
     cond = norm > max_norm
-    return jnp.where(cond, x * (max_norm / norm), x)
+    norm_clamped = floor_at(safe_sqrt(jnp.where(cond, sq_norm, jnp.ones_like(sq_norm))), MIN_NORM)  # (..., 1)
+    return jnp.where(cond, x * (max_norm / norm_clamped), x)
 
 
 def _proj_batch(x: Float[Array, "... dim"], c: ScalarCurvature) -> Float[Array, "... dim"]:
@@ -252,20 +351,19 @@ def _proj_batch(x: Float[Array, "... dim"], c: ScalarCurvature) -> Float[Array, 
     it reads only ``x``'s dtype, so it is a scalar either way and the clamp is bit-identical (probed
     over a (64, 16) batch, both dtypes, ``c`` in {0.3, 1, 2.5}, rows inside and past the boundary).
     """
-    # One reduction, `floor_at(safe_sqrt(sum(x**2)), MIN_NORM)` over the last axis; see
-    # :func:`_proj` for why the sqrt is `safe_sqrt`, why the floor sits outside it, and what
-    # happens past float32 coordinate 1.8e19.
-    norm = floor_at(safe_sqrt(jnp.sum(x**2, axis=-1, keepdims=True)), MIN_NORM)  # (..., 1)
-    max_norm = _max_norm(x, c)
-    cond = norm > max_norm
-    return jnp.where(cond, x * (max_norm / norm), x)
+    # One reduction, `sum(x**2)` over the last axis; see :func:`_proj` for what happens past float32
+    # coordinate 1.8e19 and :func:`_clamp_norm` for the clamp.
+    return _clamp_norm(x, jnp.sum(x**2, axis=-1, keepdims=True), c)
 
 
-def _addition(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
+def _addition(
+    x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature, positive_c: bool = False
+) -> Float[Array, "dim"]:
     """Möbius gyrovector addition ``x ⊕ y`` (curvature-generic; non-commutative, non-associative).
 
     Result is kept on the manifold by the same boundary clamp :func:`_proj` applies, but computed
-    from reductions over the *inputs* — see the implementation notes below.
+    from reductions over the *inputs* — see the implementation notes below. ``positive_c`` (static)
+    promises ``c > 0`` and is passed on to :func:`_mobius_denominator`.
 
     References:
         Ungar. "A gyrovector space approach to hyperbolic geometry." 2022.
@@ -290,9 +388,9 @@ def _addition(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature
     num_D = coef_b * s_D + coef_g * x
     # `_mobius_denominator` replaces `1 + 2c·xy + c²·x2·y2`: near-antipodal boundary operands make
     # that an O(ε²) difference of O(1) terms, which float32 cannot resolve at all (the whole value
-    # is rounding noise from geodesic radius ≈ 8). It reuses `x2`/`y2` and drops the `xy` reduction
-    # in exchange for the chord/sum one, so the op still costs five reductions over the inputs.
-    denom = _mobius_denominator(x, y, c, sign=1, x_sqnorm=x2, y_sqnorm=y2)
+    # is rounding noise from geodesic radius ≈ 8). For c > 0 it is `B_x·B_y + c·s2` from `x2`, `y2`
+    # and `s2` above; the c ≤ 0 branch adds one reduction, so the op costs five over the inputs.
+    denom = _mobius_denominator(x, y, c, sign=1, x_sqnorm=x2, y_sqnorm=y2, signed_sum_sqnorm=s2, positive_c=positive_c)
 
     # ‖num‖² expanded in the same two coefficients that built `num_D`, so the clamp decision is
     # consistent with the vector it is applied to (an independently derived norm, e.g. the equally
@@ -317,8 +415,28 @@ def _addition(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature
     norm = jnp.sqrt(norm2_safe) / denom
     max_norm = _max_norm(num_D, c)
     cond = jnp.logical_not(degenerate) & (norm > max_norm)
+    # The clamp branch divides by its own norm, from `norm2_safe` sanitised to 1 wherever the row is
+    # not clamped (double `where`, as in :func:`_clamp_norm`, which does not fit here: its norm is a
+    # floored root of the vector's own square, this one is `√norm2_safe/denom`). `norm` above only
+    # feeds the test. Dividing by it made the float32 second derivatives (in the points and in `c`)
+    # NaN for a result of norm about 1e-15 to 1e-13: `max_norm/norm` and `sqrt` have second
+    # derivatives of order `1/norm³` there, which overflow and meet the `where`'s zero cotangent as
+    # `0·inf`. Where the row is clamped the two norms are the same number, so eager values are
+    # unchanged bit for bit. Under `jit`, XLA:CPU fuses this clamp differently from 1.5.2's and 1 to
+    # 10 of about 2400 capped rows in 4096 round differently, by at most 2 eps of the row's largest
+    # entry (expmap, addition, `HypLinearPoincare`); 1.5.2's own jitted values differ from eager in
+    # most rows and change with the number of cores XLA:CPU splits a fusion over.
+    # The floor at 0 never binds (a root is non-negative). It keeps XLA dividing by the root, as it
+    # did by the tested norm's, instead of rewriting `max_norm·denom / sqrt(·)` into
+    # `max_norm·denom·rsqrt(·)`, which rounds differently: without it about half the capped rows
+    # moved by up to 3 eps. Testing the cap in squared form (`norm2_safe > (max_norm·denom)²`) would
+    # save this second root but flips the decision for rows on the cap, whose gradients then change
+    # outright. The `HypLinearPoincare` forward at width 16 on tangent input takes about 1.17x as
+    # long on a multi-core CPU as in 1.5.2, with or without this second root: XLA:CPU splits its
+    # fusions over threads differently. On one core the two take the same time.
+    root_clamped = floor_at(jnp.sqrt(jnp.where(cond, norm2_safe, jnp.ones_like(norm2_safe))), 0.0)
     # Rows that are not clamped are multiplied by an exact 1.0, i.e. they are exactly `num_D/denom`.
-    scale = jnp.where(cond, max_norm / norm, jnp.ones_like(norm))
+    scale = jnp.where(cond, max_norm / (root_clamped / denom), jnp.ones_like(norm))
     return scale * (num_D / denom)
 
 
@@ -358,9 +476,11 @@ def _gyration(
     coeff_s = -c * (sz - (1 - c * x_sqnorm) * yz)  # B, scalar
     num_D = 2 * (coeff_x * x + coeff_s * s_D)  # (dim,)
     # Same denominator, and the same cancellation, as `_addition`; see `_mobius_denominator`. The
-    # five reductions above replace ‖x‖², ‖y‖², ⟨x,y⟩, ⟨x,z⟩, ⟨y,z⟩ one for one, so the op still
-    # costs the five plus the denominator's chord/sum.
-    denom = _mobius_denominator(x, y, c, sign=1, x_sqnorm=x_sqnorm, y_sqnorm=y_sqnorm)  # scalar
+    # five reductions above replace ‖x‖², ‖y‖², ⟨x,y⟩, ⟨x,z⟩, ⟨y,z⟩ one for one; the c > 0
+    # denominator reuses ‖x‖², ‖y‖², ‖s‖², and its c ≤ 0 branch adds one reduction.
+    # Always the signed `where` dispatch: Poincaré's static `positive_c` path made `ptransp`'s
+    # forward 1.09-1.15x as long at D = 512-2048 (float32, B = 2048, CPU), against 0.85-0.95x here.
+    denom = _mobius_denominator(x, y, c, sign=1, x_sqnorm=x_sqnorm, y_sqnorm=y_sqnorm, signed_sum_sqnorm=s_sqnorm)
 
     return z + num_D / denom
 

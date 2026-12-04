@@ -32,7 +32,7 @@ from hyperbolix.manifolds.hyperboloid import Hyperboloid
 from hyperbolix.utils.curvature import _inv_softplus
 from hyperbolix.utils.math_utils import MIN_NORM, floor_at, safe_hypot, safe_norm, safe_sqrt
 
-from ._helpers import init_dtype, validate_hyperboloid_manifold
+from ._helpers import init_dtype, quotient_in_input_dtype, validate_hyperboloid_manifold
 from .hyperboloid_core import MATMUL_PRECISION, build_spacelike_V, htc, sinh_lift_to_hyperboloid
 
 
@@ -52,6 +52,9 @@ def _fhcnn_forward(
 
     Used by both HypLinearHyperboloidFHCNN and HypConv2DHyperboloid.
     """
+    # The manifold's dtype decides: a manifold-space input is cast to it, as `expmap_0` casts a
+    # tangent one (a no-op for an input already in that dtype).
+    x_BI = manifold._cast(x_BI)
     # Map to manifold if needed (static branch - JIT friendly)
     if input_space == "tangent":
         x_BI = jax.vmap(manifold.expmap_0, in_axes=(0, None), out_axes=0)(x_BI, c)
@@ -82,8 +85,8 @@ def _fhcnn_forward(
         # One reduction: `safe_sqrt(sum(x_rem**2))` inside the `floor_at`. `safe_sqrt`, not a plain
         # `sqrt`: the spatial part is exactly zero at the origin, where `sqrt'(0) = inf` would meet
         # a zero cotangent as NaN. The floor is deliberate and stays *around* the sqrt
-        # (`x_rem_norm_B1` is a divisor two lines down); the origin mask below still fires (the
-        # floored norm is 1e-15 <= 1e-5). `sum(x_rem**2)` overflows float32 past spatial coordinate
+        # (`x_rem_norm_B1` is a divisor two lines down); the origin mask below still fires (its
+        # threshold is at least the 1e-15 floor). `sum(x_rem**2)` overflows float32 past spatial coordinate
         # 1.8e19 -- geodesic radius ~45 at c = 1, ~139 at c = 0.1. Not loud here: the inf norm only
         # divides, so `res_rem` becomes 0 while the time slot `hypot(scale, 1/√c)` stays finite -- a
         # finite point off the hyperboloid; its spatial part has zero gradient (the time slot's
@@ -95,19 +98,27 @@ def _fhcnn_forward(
         # that step -- the intended signal, rather than a finite saturation with zero gradient.
         scale_B1 = jnp.exp(scale_val) * jax.nn.sigmoid(x0_B1)  # (B, 1)
 
-        # sqrt(scale^2 + 1/c + eps) as a two-leg hypot: nothing squared, so a finite scale past
-        # sqrt(FLT_MAX) cannot overflow the time slot. Same value to rounding.
-        res0_B1 = safe_hypot(scale_B1, jnp.sqrt(jnp.asarray(1 / c + eps, dtype=x_BO.dtype)))  # (B, 1)
+        # `1/c` in x's dtype, so a float64 `c` cannot promote the output under x64, divided in the
+        # wider of the two so a float32 `c` does not cost a float64 input its digits.
+        inv_c = quotient_in_input_dtype(1.0, c, x_BO.dtype)
+
+        # sqrt(scale^2 + 1/c) as a two-leg hypot: nothing squared, so a finite scale past
+        # sqrt(FLT_MAX) cannot overflow the time slot. The spatial part has norm `scale`, so the
+        # point is on the hyperboloid to rounding. (The HyperbolicCV reference adds 1e-5 under this
+        # square root, and so did this layer up to 1.5.2: that moved every output off the sheet by
+        # `eps`, 65x the float64 membership tolerance.)
+        res0_B1 = safe_hypot(scale_B1, jnp.sqrt(inv_c))  # (B, 1)
         res_rem_BD = scale_B1 * x_rem_BD / x_rem_norm_B1  # (B, D)
 
         res_BA = jnp.concatenate([res0_B1, res_rem_BD], axis=-1)  # (B, A)
 
-        # Cast near-zero-norm vectors to origin. `1 / c` is cast to x's dtype as in `res0_B1` above,
-        # so a float64 `c` cannot promote the output under x64.
-        origin_time_B1 = jnp.sqrt(jnp.asarray(1 / c, dtype=x_BO.dtype)) * jnp.ones_like(res0_B1)
+        # Cast near-zero-norm vectors to origin.
+        origin_time_B1 = jnp.sqrt(inv_c) * jnp.ones_like(res0_B1)
         origin_BA = jnp.concatenate([origin_time_B1, jnp.zeros_like(res_rem_BD)], axis=-1)
 
-        mask_B1 = x_rem_norm_B1 <= 1e-5
+        # The threshold is at least the norm floor: the floored norm of an exactly zero spatial part
+        # is MIN_NORM, which a smaller eps (eps = 0) would not catch.
+        mask_B1 = x_rem_norm_B1 <= max(eps, MIN_NORM)
         res_BA = jnp.where(mask_B1, origin_BA, res_BA)
     else:
         # Reconstruct time from space in ONE reduction: x0 = sqrt(sum(x_rem**2) + 1/c). Same
@@ -143,6 +154,8 @@ def _fhnn_forward(
     sigmoid with an additive floor at 1/sqrt(c), and spatial coordinates are
     rescaled so the output lies on the hyperboloid.
     """
+    # The manifold's dtype decides (see `_fhcnn_forward`).
+    x_BI = manifold._cast(x_BI)
     # Map to manifold if needed (static branch - JIT friendly)
     if input_space == "tangent":
         x_BI = jax.vmap(manifold.expmap_0, in_axes=(0, None), out_axes=0)(x_BI, c)
@@ -272,8 +285,16 @@ def _assert_v_max_safe(v_max: float) -> None:
     The check compares ``v_max`` with ``asinh`` of the bound in plain Python, with no JAX op, so the
     layers can be built inside ``jax.jit`` (a ``jnp`` op there returns a tracer, which ``float()``
     rejects). ``math.sinh(v_max)`` would raise ``OverflowError`` above ~710 instead.
+
+    A ``v_max <= 0`` is rejected too: the clip to ``[-v_max, v_max]`` then maps every score to one
+    constant (``-5.0`` gave ``-5`` everywhere), so the layer would send every input to one point.
     """
-    if not v_max < _V_MAX_LIMIT:  # `not <` also rejects NaN
+    if not v_max > 0.0:  # `not >` also rejects NaN
+        raise ValueError(
+            f"v_max={v_max} must be positive: the clip to [-v_max, v_max] would map every score to one "
+            f"constant. Stay near the default v_max=10."
+        )
+    if not v_max < _V_MAX_LIMIT:
         raise ValueError(
             f"v_max={v_max} is too large: sinh(v_max) alone overflows float32 when squared. Even below "
             f"this bound the hyperboloid time slot overflows to inf once O·sinh²(v_max)/c exceeds the "
@@ -372,8 +393,16 @@ def _get_effective_kernel(
     kernel_scale: Array | None,
     use_weight_norm: bool,
     eps: float,
+    dtype: DTypeLike | None = None,
 ) -> Array:
-    """Compute effective weight matrix, handling weight normalization."""
+    """Compute effective weight matrix, handling weight normalization.
+
+    ``dtype``, when given, is the dtype the parameters are cast to before anything is computed
+    from them (the FGG layers pass the wider of the parameter and input dtypes); None computes in
+    the parameters' own dtype.
+    """
+    if dtype is not None:
+        kernel, kernel_dir, kernel_scale = (None if p is None else p.astype(dtype) for p in (kernel, kernel_dir, kernel_scale))
     if use_weight_norm:
         assert kernel_scale is not None and kernel_dir is not None
         g_pos_O = jax.nn.softplus(kernel_scale)  # (O,) force positive magnitudes
@@ -395,9 +424,14 @@ def _fgg_linear_forward(
     eps: float,
 ) -> Float[Array, "batch out_features"]:
     """Pure-function FGG forward: build_spacelike_V -> matmul -> activation -> time reconstruct."""
-    # Build V_mink from (kernel, bias) -- Minkowski metric absorbed
-    V_AiO = build_spacelike_V(U_IO, bias_O, c, eps)  # (Ai, O)
-    # Cast V to match input dtype (avoids float32/float64 scatter warnings)
+    # Build V_mink from (kernel, bias) -- Minkowski metric absorbed -- in the wider of the parameter
+    # and input dtypes, then round it to the input dtype once. In the parameters' own dtype, float32
+    # parameters cost a float64 input ~9 digits of V (relative error ~5e-8) and bfloat16 parameters
+    # rounded a float32 forward's V to bfloat16; formed in the input dtype, a bfloat16 forward with
+    # float32 parameters (the usual mixed precision) would run the sinh/cosh in bfloat16. For equal
+    # dtypes the casts are no-ops and V is the same bit for bit.
+    v_dtype = jnp.promote_types(U_IO.dtype, x_BAi.dtype)
+    V_AiO = build_spacelike_V(U_IO.astype(v_dtype), bias_O.astype(v_dtype), c, eps)  # (Ai, O)
     V_AiO = V_AiO.astype(x_BAi.dtype)
 
     # Minkowski inner products via matmul (metric in V), pinned HIGHEST. The Minkowski metric is
@@ -458,7 +492,9 @@ class HypLinearHyperboloidFHCNN(nnx.Module):
     learnable_scale : bool
         Whether the scale parameter should be learnable (default: False)
     eps : float
-        Small value to ensure that the time coordinate is bigger than 1/sqrt(c) (default: 1e-5)
+        Origin threshold of the ``normalize=True`` branch: a row whose linear output has a spatial
+        part of norm at most ``max(eps, 1e-15)`` (the norm floor) maps to the hyperboloid origin
+        (default: 1e-5). Unused when ``normalize=False``.
     activation : callable or None
         Activation function to apply before the linear transformation (default: None).
         Note: This is a static configuration - changing it after initialization requires recompilation.
@@ -1175,14 +1211,18 @@ class FGGLinear(nnx.Module):
         # Bias: init to init_bias
         self.bias = nnx.Param(jnp.full((out_spatial,), init_bias, dtype=param_dtype))  # (O,)
 
-    def _get_kernel(self) -> jax.Array:
-        """Return the effective weight matrix, handling weight normalization."""
+    def _get_kernel(self, dtype: DTypeLike | None = None) -> jax.Array:
+        """Return the effective weight matrix, handling weight normalization.
+
+        ``dtype``: compute (and return) it in this dtype instead of the parameters' own.
+        """
         return _get_effective_kernel(
             self.kernel[...] if not self.use_weight_norm else None,
             self.kernel_dir[...] if self.use_weight_norm else None,
             self.kernel_scale[...] if self.use_weight_norm else None,
             self.use_weight_norm,
             self.eps,
+            dtype=dtype,
         )
 
     def __call__(
@@ -1206,5 +1246,7 @@ class FGGLinear(nnx.Module):
             Output points on the hyperboloid with curvature ``c``.
             Ao = out_features (ambient dimension).
         """
-        U_IO = self._get_kernel()  # (I, O)
+        # The weight-norm kernel (softplus, column norms) in the wider of the parameter and input
+        # dtypes, like V in `_fgg_linear_forward`; a no-op for equal dtypes.
+        U_IO = self._get_kernel(dtype=jnp.promote_types(self.bias[...].dtype, x_BAi.dtype))  # (I, O)
         return _fgg_linear_forward(x_BAi, U_IO, self.bias[...], c, self.activation, self.eps)

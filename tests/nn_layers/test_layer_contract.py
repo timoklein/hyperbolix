@@ -46,7 +46,9 @@ embedding, whose input is token ids, and for the layers that take a tangent vect
 (``PoincareBatchNorm2D``, the VQ layers).  The same holds for the Hypformer attention layers (one
 curvature for ``c_in``/``c_attn``/``c_out``), ``LorentzResidual`` (its second input is the batch
 rolled by one), ``HyperbolicRoPE`` (positions ``0 .. S-1``), the VQ layers (their ``quantized``
-output) and the functional activations.  Rows without parameters (``grad_paths=()``) are left out
+output), the functional activations, the ``(x, c_in, c_out)`` layers (``HTCLinear``, the HRC norms,
+``FGGMeanOnlyBatchNorm``; run at ``c_in = c_out``) and ``HRCDropout`` (train mode, rebuilt with a
+fixed seed on every call so that eager and jit draw the same mask).  Rows without parameters (``grad_paths=()``) are left out
 of the gradient contract; a row that exposes a known library bug carries a strict xfail on that
 one test (``_KNOWN_FAILURES``).
 
@@ -68,6 +70,15 @@ from flax import nnx
 
 from hyperbolix.manifolds import Hyperboloid, Poincare, ProperVelocity
 from hyperbolix.nn_layers import (
+    FGGConv2D,
+    FGGLinear,
+    FGGLorentzMLR,
+    FGGMeanOnlyBatchNorm,
+    HRCBatchNorm,
+    HRCDropout,
+    HRCLayerNorm,
+    HRCRMSNorm,
+    HTCLinear,
     HypConv2DHyperboloid,
     HypConv2DHyperboloidFHNN,
     HypConv2DHyperboloidILNN,
@@ -82,6 +93,7 @@ from hyperbolix.nn_layers import (
     HyperPPFeatureScaling,
     HypformerPositionalEncoding,
     HypLinearHyperboloidBusemann,
+    HypLinearHyperboloidFHCNN,
     HypLinearHyperboloidFHNN,
     HypLinearHyperboloidPLFC,
     HypLinearPoincare,
@@ -96,6 +108,7 @@ from hyperbolix.nn_layers import (
     HypRegressionPV,
     HypVQEmbeddingPoincare,
     HypVQMLRPoincare,
+    LorentzConv2D,
     LorentzEmbedding,
     LorentzMLA,
     LorentzMoE,
@@ -279,6 +292,26 @@ class _VQQuantized(nnx.Module):
         return self.vq(x, c).quantized
 
 
+class _AtOneCurvature(nnx.Module):
+    """The HRC/HTC layers take ``(x, c_in, c_out)``; the contract uses one ``c`` for both."""
+
+    def __init__(self, layer):
+        self.layer = layer
+
+    def __call__(self, x, c=1.0):
+        return self.layer(x, c, c)
+
+
+class _DropoutFreshMask(nnx.Module):
+    """``HRCDropout`` in train mode, rebuilt with ``Rngs(0)`` on every call so eager and jit draw the same mask."""
+
+    def __init__(self, rate: float):
+        self.rate = rate
+
+    def __call__(self, x, c=1.0):
+        return HRCDropout(self.rate, rngs=nnx.Rngs(0))(x, c, c)
+
+
 class _Activation(nnx.Module):
     """A functional activation ``fn(x, c)`` as a parameter-free module."""
 
@@ -401,10 +434,16 @@ def _conv_spec(
     out_channels=3,
     grad_paths=("kernel", "bias"),
     zero_time=False,
+    has_input_space=True,
 ):
-    """Spec for a conv layer with the keyword ``(manifold_module, in_channels, ...)`` signature."""
+    """Spec for a conv layer with the keyword ``(manifold_module, in_channels, ...)`` signature.
+
+    ``has_input_space=False`` for the convs without an ``input_space`` option (``LorentzConv2D``,
+    ``FGGConv2D``): they take manifold points only.
+    """
 
     def make_conv(dtype, kernel_size, padding, stride, input_space="manifold"):
+        space_kwargs = {"input_space": input_space} if has_input_space else {}
         return layer_cls(
             manifold_module=manifold_fn(dtype),
             in_channels=in_channels,
@@ -412,8 +451,8 @@ def _conv_spec(
             kernel_size=kernel_size,
             stride=stride,
             padding=padding,
-            input_space=input_space,
             rngs=nnx.Rngs(0),
+            **space_kwargs,
         )
 
     return LayerSpec(
@@ -424,10 +463,21 @@ def _conv_spec(
         grad_paths=grad_paths,
         manifold_fn=manifold_fn,
         output_is_manifold_point=True,
+        has_input_space=has_input_space,
         make_conv=make_conv,
         conv_in_channels=in_channels,
         conv_out_channels=out_channels,
     )
+
+
+def _lorentz_conv2d_pairs(*, kernel_size, stride, **kwargs):
+    """``LorentzConv2D`` with ``kernel_size`` and ``stride`` spelled as pairs.
+
+    It hands an int ``kernel_size``/``stride`` to ``nnx.Conv`` unchanged, which makes it a 1-D
+    convolution over the width axis (``test_lorentz_conv2d_int_kernel_size_convolves_both_axes``);
+    the pair spelling is the 2-D convolution the row checks.
+    """
+    return LorentzConv2D(kernel_size=(kernel_size, kernel_size), stride=(stride, stride), **kwargs)
 
 
 SPECS: tuple[LayerSpec, ...] = (
@@ -568,6 +618,94 @@ SPECS: tuple[LayerSpec, ...] = (
     ),
     _conv_spec(HypConv2DHyperboloidILNN, id_="conv_ilnn", manifold_fn=_hyperboloid, zero_time=True),
     _conv_spec(HypConv2DHyperboloid, id_="conv_hyperboloid", manifold_fn=_hyperboloid, zero_time=True),
+    _conv_spec(
+        _lorentz_conv2d_pairs,
+        id_="conv_lorentz",
+        manifold_fn=_hyperboloid,
+        grad_paths=("conv.kernel", "conv.bias"),
+        zero_time=True,
+        has_input_space=False,
+    ),
+    _conv_spec(FGGConv2D, id_="conv_fgg", manifold_fn=_hyperboloid, zero_time=True, has_input_space=False),
+    _linear_spec(
+        HypLinearHyperboloidFHCNN,
+        id_="linear_fhcnn",
+        manifold_fn=_hyperboloid,
+        in_dim=6,
+        out_dim=10,
+        output_is_manifold_point=True,
+        zero_time=True,
+    ),
+    # --- Hyperboloid layers with (x, c_in, c_out) or (x, c): ambient in, ambient out (HTCLinear: spatial
+    #     out_features), the HRC norms and dropout on the spatial part (num_features = ambient - 1) ---
+    _module_spec(
+        "fgg_linear",
+        lambda dtype: FGGLinear(6, 8, rngs=nnx.Rngs(0), param_dtype=dtype),
+        (8, 6),
+        manifold_fn=_hyperboloid,
+        grad_paths=("kernel", "bias"),
+        zero_time=True,
+        out_shape=(8, 8),
+    ),
+    _module_spec(
+        "fgg_lorentz_mlr",
+        lambda dtype: FGGLorentzMLR(6, 3, rngs=nnx.Rngs(0), param_dtype=dtype),
+        (8, 6),
+        manifold_fn=_hyperboloid,
+        grad_paths=("kernel", "bias"),
+        output_is_manifold_point=False,
+        zero_time=True,
+        out_shape=(8, 3),
+    ),
+    _module_spec(
+        "htc_linear",
+        lambda dtype: _AtOneCurvature(HTCLinear(6, 7, rngs=nnx.Rngs(0), param_dtype=dtype)),
+        (8, 6),
+        manifold_fn=_hyperboloid,
+        grad_paths=("layer.kernel", "layer.bias"),
+        zero_time=True,
+        out_shape=(8, 8),
+    ),
+    # Train mode for the two batch norms (their default), so the batch statistics are in the forward.
+    _module_spec(
+        "fgg_mean_only_batchnorm",
+        lambda dtype: _AtOneCurvature(FGGMeanOnlyBatchNorm(5, param_dtype=dtype)),
+        (8, 6),
+        manifold_fn=_hyperboloid,
+        grad_paths=("layer.bias",),
+        zero_time=True,
+    ),
+    _module_spec(
+        "hrc_batchnorm",
+        lambda dtype: _AtOneCurvature(HRCBatchNorm(5, rngs=nnx.Rngs(0), param_dtype=dtype)),
+        (8, 6),
+        manifold_fn=_hyperboloid,
+        grad_paths=("layer.bn.scale", "layer.bn.bias"),
+        zero_time=True,
+    ),
+    _module_spec(
+        "hrc_layernorm",
+        lambda dtype: _AtOneCurvature(HRCLayerNorm(5, rngs=nnx.Rngs(0), param_dtype=dtype)),
+        (8, 6),
+        manifold_fn=_hyperboloid,
+        grad_paths=("layer.ln.scale", "layer.ln.bias"),
+        zero_time=True,
+    ),
+    _module_spec(
+        "hrc_rmsnorm",
+        lambda dtype: _AtOneCurvature(HRCRMSNorm(5, rngs=nnx.Rngs(0), param_dtype=dtype)),
+        (8, 6),
+        manifold_fn=_hyperboloid,
+        grad_paths=("layer.rms.scale",),
+        zero_time=True,
+    ),
+    _module_spec(
+        "hrc_dropout",
+        lambda dtype: _DropoutFreshMask(0.3),
+        (8, 6),
+        manifold_fn=_hyperboloid,
+        zero_time=True,
+    ),
     # --- Hybrid: Euclidean feature scaling, no manifold and no input_space ---
     LayerSpec(
         id="hyperpp_feature_scaling",
@@ -1018,3 +1156,19 @@ def test_conv_spatial_shape(spec, kernel_size, padding, stride):
 
     assert y.shape == (CONV_B, expected_h, expected_w, spec.conv_out_channels)
     assert jnp.isfinite(y).all()
+
+
+def test_lorentz_conv2d_int_kernel_size_convolves_both_axes():
+    """``LorentzConv2D(..., kernel_size=3)`` is a 3x3 convolution, as its docstring says (int or pair).
+
+    Up to 1.5.2 the int went to ``nnx.Conv`` unchanged, and Flax reads an int as a 1-tuple: a 1-D
+    convolution over the width axis with kernel ``(3, C_in - 1, C_out - 1)``.
+    """
+    dtype = jnp.float32
+    layer = LorentzConv2D(_hyperboloid(dtype), 3, 3, 3, rngs=nnx.Rngs(0), padding="VALID")
+    v = _tangent((CONV_B, 8, 8, 3), dtype, zero_time=True, scale=0.2)
+    y = layer(_lift(v, _hyperboloid(dtype), 1.0), c=1.0)
+    assert y.shape == (CONV_B, 6, 6, 3)
+    assert layer.conv.kernel[...].shape == (3, 3, 2, 2)
+    strided = LorentzConv2D(_hyperboloid(dtype), 3, 3, 3, rngs=nnx.Rngs(0), stride=2, padding="VALID")
+    assert strided(_lift(v, _hyperboloid(dtype), 1.0), c=1.0).shape == (CONV_B, 3, 3, 3)
