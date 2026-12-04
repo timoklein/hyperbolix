@@ -11,6 +11,7 @@ from collections.abc import Callable
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 from flax import nnx
 from jax.typing import DTypeLike
 from jaxtyping import Array, Float
@@ -185,6 +186,117 @@ class LorentzConv2D(nnx.Module):
 
         # Apply HRC with curvature-preserving transformation (c_in = c_out = c)
         return hrc(x, conv_fn, c_in=c, c_out=c, eps=1e-8)
+
+
+# --------------------------------------------------------------------------- #
+# Native HCat convolution: an HCat of each k x k patch followed by a linear map, without the patch
+# tensor. HCat's point is [t, x_1[1:], ..., x_K[1:]] with t = sqrt(1/c + sum ||x_k[1:]||^2) (plus
+# 0 * sum of the input times, see `_hcat_conv_operands`), and the K = kh*kw blocks in the
+# point-major (kh, kw) order of `extract_patches`. A linear map W applied to it is therefore
+#   conv(spatial map, W's spatial rows reshaped to (kh, kw, D, O)) + t * W's time row,
+# and t is a window sum (`lax.reduce_window`) of the per-pixel spatial squared norms.
+# --------------------------------------------------------------------------- #
+def _hcat_conv_operands(
+    x_BHWC: Float[Array, "batch height width in_channels"],
+    manifold: Hyperboloid,
+    kernel_size: tuple[int, int],
+    stride: tuple[int, int],
+    padding: str,
+    pad_mode: str,
+    c: float | Array,
+) -> tuple[Float[Array, "batch padded_h padded_w spatial"], Float[Array, "batch out_height out_width 1"]]:
+    """Padded spatial map and per-patch HCat time coordinate of a hyperboloid feature map.
+
+    Pads as :func:`~hyperbolix.nn_layers.hyperboloid_core.extract_patches` does (``"SAME"`` with
+    the same split of the padding, ``pad_mode="edge"`` replicates the border points,
+    ``pad_mode="origin"`` fills with the origin, whose spatial part is zero), so a ``"VALID"``
+    convolution of the returned spatial map with stride ``stride`` reads exactly the patches
+    ``extract_patches`` would build.
+
+    Returns
+    -------
+    xs_BPQD : Array, shape (B, H_pad, W_pad, D)
+        Spatial coordinates (``D = in_channels - 1``) of the padded map, in the manifold's dtype.
+    time_BHW1 : Array, shape (B, H_out, W_out, 1)
+        The time coordinate ``Hyperboloid.hcat`` gives each patch: ``sqrt(1/c + sum of the
+        patch's spatial squares) + 0 * sum of the patch's input time coordinates``. The second
+        term is zero for finite inputs and carries an ``inf`` or NaN input time coordinate into
+        the output, as ``hcat`` does (loud divergence).
+    """
+    # Dimension key: B batch, H/W input height/width, P/Q padded height/width, D input spatial dim
+    if padding not in ("SAME", "VALID"):
+        raise ValueError(f"padding must be 'SAME' or 'VALID', got {padding!r}")
+    if pad_mode not in ("edge", "origin"):
+        raise ValueError(f"pad_mode must be 'edge' or 'origin', got {pad_mode!r}")
+    # The manifold's dtype decides, as `hcat` casts its points and `c`.
+    x_BHWC = manifold._cast(x_BHWC)
+    c_arr = manifold._cast_c(c)
+    kernel_h, kernel_w = kernel_size
+    stride_h, stride_w = stride
+
+    if padding == "SAME":
+        # The split of extract_patches (and of XLA's SAME): the smaller half before.
+        height, width = x_BHWC.shape[1], x_BHWC.shape[2]
+        pad_h = max((-(-height // stride_h) - 1) * stride_h + kernel_h - height, 0)
+        pad_w = max((-(-width // stride_w) - 1) * stride_w + kernel_w - width, 0)
+        widths = ((0, 0), (pad_h // 2, pad_h - pad_h // 2), (pad_w // 2, pad_w - pad_w // 2), (0, 0))
+        if pad_mode == "edge":
+            x_BHWC = jnp.pad(x_BHWC, widths, mode="edge")
+            time_BPQ1, xs_BPQD = x_BHWC[..., :1], x_BHWC[..., 1:]
+        else:
+            # The origin's spatial part is zero, so zero padding of the spatial map is exact. Its
+            # time coordinate only enters through `0 * sum(time)`, where any finite fill gives 0.
+            time_BPQ1 = jnp.pad(x_BHWC[..., :1], widths)
+            xs_BPQD = jnp.pad(x_BHWC[..., 1:], widths)
+    else:
+        time_BPQ1, xs_BPQD = x_BHWC[..., :1], x_BHWC[..., 1:]
+
+    # Window sums of the per-pixel spatial squared norm and of the input time coordinate, in one
+    # reduce_window (plain adds, no matmul unit, so no TF32 rounding of the squares).
+    sq_BPQ1 = jnp.sum(xs_BPQD**2, axis=-1, keepdims=True)  # (B, P, Q, 1)
+    sums_BHW2 = jax.lax.reduce_window(
+        jnp.concatenate([sq_BPQ1, time_BPQ1], axis=-1),  # (B, P, Q, 2)
+        # A concrete NumPy zero, not `jnp.zeros`: under jit the latter is a tracer, and JAX then
+        # does not recognize the add-monoid and emits the generic reduce_window, which has no
+        # transpose rule (reverse-mode autodiff fails under jit).
+        np.zeros((), dtype=xs_BPQD.dtype),
+        jax.lax.add,
+        window_dimensions=(1, kernel_h, kernel_w, 1),
+        window_strides=(1, stride_h, stride_w, 1),
+        padding="VALID",
+    )  # (B, H_out, W_out, 2)
+    inv_c = jnp.asarray(1.0, dtype=xs_BPQD.dtype) / c_arr
+    # sqrt needs no floor: the argument is at least 1/c (the same spelling as `_hcat`).
+    time_BHW1 = jnp.sqrt(inv_c + sums_BHW2[..., :1]) + 0.0 * sums_BHW2[..., 1:]  # (B, H_out, W_out, 1)
+    return xs_BPQD, time_BHW1
+
+
+def _hcat_spatial_conv(
+    xs_BPQD: Float[Array, "batch padded_h padded_w spatial"],
+    kernel_KD_O: Float[Array, "hcat_spatial out"],
+    kernel_size: tuple[int, int],
+    stride: tuple[int, int],
+    precision: jax.lax.Precision | None,
+) -> Float[Array, "batch out_height out_width out"]:
+    """``VALID`` convolution of the padded spatial map with the spatial rows of an HCat-space kernel.
+
+    ``kernel_KD_O`` holds the weights of the HCat point's spatial coordinates: row ``k * D + d``
+    for block ``k = i * kw + j`` (the patch position) and spatial channel ``d``, the order of
+    ``extract_patches`` followed by ``hcat``. ``precision`` is the precision of the product the
+    convolution replaces.
+    """
+    # Dimension key: K kernel positions (kh*kw), D input spatial dim, O output columns
+    kernel_h, kernel_w = kernel_size
+    dim_d = xs_BPQD.shape[-1]
+    kernel_HWDO = kernel_KD_O.reshape(kernel_h, kernel_w, dim_d, kernel_KD_O.shape[-1])  # (kh, kw, D, O)
+    return jax.lax.conv_general_dilated(
+        xs_BPQD,
+        kernel_HWDO,
+        window_strides=stride,
+        padding="VALID",
+        dimension_numbers=("NHWC", "HWIO", "NHWC"),
+        precision=precision,
+    )  # (B, H_out, W_out, O)
 
 
 class HypConv2DHyperboloid(nnx.Module):

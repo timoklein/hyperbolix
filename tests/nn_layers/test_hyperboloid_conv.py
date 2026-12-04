@@ -536,3 +536,61 @@ def test_extract_patches_rejects_invalid_pad_mode(pad_mode):
 
     with pytest.raises(ValueError, match="pad_mode"):
         extract_patches(_feature_map(1.0), (3, 3), (1, 1), "SAME", pad_mode, 1.0)
+
+
+# --------------------------------------------------------------------------- #
+# Native HCat convolution (1.7): conv of the spatial map + window-summed time, no patch tensor
+# --------------------------------------------------------------------------- #
+# (kernel, stride, padding, pad_mode, input height/width): odd and even kernels, non-square kernels
+# and inputs, stride 1 and 2, SAME and VALID, both pad modes.
+NATIVE_CONV_GEOMETRIES = [
+    ((3, 3), (1, 1), "SAME", "edge", (5, 6)),
+    ((3, 3), (1, 1), "SAME", "origin", (5, 6)),
+    ((3, 3), (2, 2), "SAME", "edge", (7, 6)),
+    ((3, 3), (2, 2), "SAME", "origin", (7, 6)),
+    ((2, 2), (1, 1), "SAME", "edge", (5, 4)),
+    ((2, 2), (1, 1), "SAME", "origin", (5, 4)),
+    ((2, 3), (2, 1), "SAME", "origin", (6, 5)),
+    ((4, 2), (1, 2), "SAME", "edge", (6, 5)),
+    ((3, 3), (1, 1), "VALID", "edge", (5, 6)),
+    ((2, 2), (2, 2), "VALID", "origin", (6, 7)),
+    ((1, 1), (1, 1), "SAME", "origin", (3, 4)),
+]
+
+
+def _hcat_of_patches(x, manifold, kernel_size, stride, padding, pad_mode, c):
+    """The 1.6 route: explicit patches, then one `hcat` per patch. Returns (B, H', W', A)."""
+    from hyperbolix.nn_layers import extract_patches
+
+    patches = extract_patches(x, kernel_size, stride, padding, pad_mode, c)
+    batch, out_h, out_w, kh, kw, in_c = patches.shape
+    hcat_NA = jax.vmap(manifold.hcat, in_axes=(0, None))(patches.reshape(-1, kh * kw, in_c), c)
+    return hcat_NA.reshape(batch, out_h, out_w, -1)
+
+
+@pytest.mark.parametrize("geometry", NATIVE_CONV_GEOMETRIES, ids=str)
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_native_hcat_conv_equals_linear_map_of_hcat_patches(geometry, dtype):
+    """conv(spatial map, W[1:]) + t * W[0] equals hcat(patches) @ W, patch by patch.
+
+    Pins the reshape order of the kernel (point-major (kh, kw) blocks of D spatial channels), the
+    padding split and fill of both pad modes, and the strides against `extract_patches` + `hcat`.
+    """
+    from hyperbolix.nn_layers.hyperboloid_conv import _hcat_conv_operands, _hcat_spatial_conv
+
+    kernel_size, stride, padding, pad_mode, (height, width) = geometry
+    c = 0.7
+    manifold = Hyperboloid(dtype=dtype)
+    x = _feature_map(c, dtype=dtype, shape=(2, height, width, 4), seed=3)
+    hcat_BHWA = _hcat_of_patches(x, manifold, kernel_size, stride, padding, pad_mode, c)
+    W_AO = jnp.asarray(np.random.default_rng(1).standard_normal((hcat_BHWA.shape[-1], 5)), dtype=dtype)
+    expected = jnp.einsum("bhwa,ao->bhwo", hcat_BHWA, W_AO, precision=jax.lax.Precision.HIGHEST)
+
+    xs, time = _hcat_conv_operands(x, manifold, kernel_size, stride, padding, pad_mode, c)
+    got = _hcat_spatial_conv(xs, W_AO[1:], kernel_size, stride, jax.lax.Precision.HIGHEST) + time * W_AO[0]
+
+    assert got.dtype == dtype and got.shape == expected.shape
+    rtol = 1e-12 if dtype == jnp.float64 else 2e-6
+    np.testing.assert_allclose(np.asarray(time[..., 0]), np.asarray(hcat_BHWA[..., 0]), rtol=rtol)
+    scale = float(np.max(np.abs(np.asarray(expected))))
+    np.testing.assert_allclose(np.asarray(got), np.asarray(expected), rtol=0, atol=rtol * scale)
