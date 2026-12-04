@@ -354,6 +354,7 @@ def _core_cases():
         "core.hyp_avg_pool2d": lambda c: hyp_avg_pool2d(x_BHWA, c),
         "core.hrc": lambda c: hrc(x_BA, jax.nn.relu, c, c),
         "core.htc": lambda c: htc(x_BA, lambda z_BA: z_BA @ W_AD, c, c),
+        "core.htc[return_space]": lambda c: htc(x_BA, lambda z_BA: z_BA @ W_AD, c, c, return_space=True),
         # np.float64 c used to raise a JAX FutureWarning here; the test turns it into an error.
         "core.extract_patches[origin]": lambda c: extract_patches(x_BHWA, (3, 3), (1, 1), "SAME", "origin", c),
     }
@@ -376,8 +377,12 @@ def _hyperboloid_layer_cases():
         "hyp.FHCNN[normalize]": lambda c: HypLinearHyperboloidFHCNN(H32, 6, 8, rngs=_rngs(), normalize=True)(x_BA, c),
         "hyp.PLFC": lambda c: HypLinearHyperboloidPLFC(H32, 6, 8, rngs=_rngs())(x_BA, c),
         "hyp.HTCLinear": lambda c: HTCLinear(6, 7, rngs=_rngs())(x_BA, c, c),
+        "hyp.HTCLinear[return_space]": lambda c: HTCLinear(6, 7, rngs=_rngs())(x_BA, c, c, return_space=True),
         "hyp.LorentzConv2D": lambda c: LorentzConv2D(H32, 4, 5, 3, rngs=_rngs())(x_BHWA, c),
         "hyp.HypConv2DHyperboloid": lambda c: HypConv2DHyperboloid(H32, 4, 5, 3, rngs=_rngs())(x_BHWA, c),
+        "hyp.HypConv2DHyperboloid[origin]": lambda c: HypConv2DHyperboloid(H32, 4, 5, 3, rngs=_rngs(), pad_mode="origin")(
+            x_BHWA, c
+        ),
         "hyp.ILNN": lambda c: HypConv2DHyperboloidILNN(H32, 4, 5, 3, rngs=_rngs())(x_BHWA, c),
         "hyp.FGGLinear": lambda c: FGGLinear(6, 8, rngs=_rngs())(x_BA, c),
         "hyp.FGGConv2D": lambda c: FGGConv2D(H32, 4, 5, 3, rngs=_rngs())(x_BHWA, c),
@@ -472,6 +477,10 @@ def _manifold_layer_cases():
         "poincare.poincare_weighted_midpoint[gemm]": lambda c: poincare_weighted_midpoint(p_MC, w_NM, P32, c, form="gemm"),
         "hyp.FHNN": lambda c: HypLinearHyperboloidFHNN(H32, 6, 8, rngs=_rngs())(x_BA, c),
         "hyp.HypConv2DHyperboloidFHNN": lambda c: HypConv2DHyperboloidFHNN(H32, 4, 5, 3, rngs=_rngs())(x_BHWA, c),
+        # An activation keeps the patch path (the default above runs the native convolution).
+        "hyp.HypConv2DHyperboloidFHNN[patches]": lambda c: HypConv2DHyperboloidFHNN(
+            H32, 4, 5, 3, rngs=_rngs(), activation=jnp.tanh
+        )(x_BHWA, c),
         "hyp.HypRegressionHyperboloid": lambda c: HypRegressionHyperboloid(H32, 6, 3, rngs=_rngs())(x_BA, c),
         "poincare.HypLinearPoincare": lambda c: HypLinearPoincare(P32, 5, 3, rngs=_rngs())(x5_BI, c),
         "poincare.HypRegressionPoincarePP": lambda c: HypRegressionPoincarePP(P32, 5, 3, rngs=_rngs())(x5_BI, c),
@@ -515,14 +524,17 @@ C64_CASE_NAMES = (
     "core.hyp_avg_pool2d",
     "core.hrc",
     "core.htc",
+    "core.htc[return_space]",
     "core.extract_patches[origin]",
     *(f"act.{f.__name__}" for f in (hyp_relu, hyp_leaky_relu, hyp_tanh, hyp_swish, hyp_gelu)),
     *(f"act.{f.__name__}" for f in (hrc_relu, hrc_leaky_relu, hrc_tanh, hrc_swish, hrc_gelu)),
     "hyp.FHCNN[normalize]",
     "hyp.PLFC",
     "hyp.HTCLinear",
+    "hyp.HTCLinear[return_space]",
     "hyp.LorentzConv2D",
     "hyp.HypConv2DHyperboloid",
+    "hyp.HypConv2DHyperboloid[origin]",
     "hyp.ILNN",
     "hyp.FGGLinear",
     "hyp.FGGConv2D",
@@ -557,6 +569,7 @@ C64_CASE_NAMES = (
     "hybrid.HyperPPFeatureScaling[alpha]",
     "hyp.FHNN",
     "hyp.HypConv2DHyperboloidFHNN",
+    "hyp.HypConv2DHyperboloidFHNN[patches]",
     "hyp.HypRegressionHyperboloid",
     "poincare.HypLinearPoincare",
     "poincare.HypRegressionPoincarePP",
@@ -622,7 +635,15 @@ FLOAT64_INPUT_CASES = {
     "HypLinearHyperboloidPLFC": lambda: (HypLinearHyperboloidPLFC(H32, 6, 8, rngs=_rngs()), _h((4, 6))),
     "HypRegressionHyperboloid": lambda: (HypRegressionHyperboloid(H32, 6, 3, rngs=_rngs()), _h((4, 6))),
     "HypConv2DHyperboloid": lambda: (HypConv2DHyperboloid(H32, 4, 5, 3, rngs=_rngs()), _h((2, 4, 4, 4), seed=2)),
+    "HypConv2DHyperboloid[origin]": lambda: (
+        HypConv2DHyperboloid(H32, 4, 5, 3, rngs=_rngs(), pad_mode="origin"),
+        _h((2, 4, 4, 4), seed=2),
+    ),
     "HypConv2DHyperboloidFHNN": lambda: (HypConv2DHyperboloidFHNN(H32, 4, 5, 3, rngs=_rngs()), _h((2, 4, 4, 4), seed=2)),
+    "HypConv2DHyperboloidFHNN[patches]": lambda: (
+        HypConv2DHyperboloidFHNN(H32, 4, 5, 3, rngs=_rngs(), activation=jnp.tanh),
+        _h((2, 4, 4, 4), seed=2),
+    ),
     "HypConv2DHyperboloidILNN": lambda: (HypConv2DHyperboloidILNN(H32, 4, 5, 3, rngs=_rngs()), _h((2, 4, 4, 4), seed=2)),
     "FGGConv2D": lambda: (FGGConv2D(H32, 4, 5, 3, rngs=_rngs()), _h((2, 4, 4, 4), seed=2)),
     "HyperboloidGyroBatchNorm": lambda: (HyperboloidGyroBatchNorm(H32, 5), _h((8, 6))),
@@ -830,7 +851,9 @@ def test_param_dtype_float64_opt_in():
 # Builds every layer whose init scale was a JAX op on Python numbers (`jnp.sqrt(k / n)`), at a size
 # where float32 and float64 round that scale differently (`np.float32(np.sqrt(k / n))` against
 # `np.sqrt(np.float32(k / n))`), plus the LogCat digamma scale and the two sites that took `jnp.sqrt`
-# of a Python-float `c`, at c = 0.9, which float32 and float64 round differently there.
+# of a Python-float `c`, at c = 0.9, which float32 and float64 round differently there. The forward passes
+# of the 1.7.0 sites follow at the same c: the native hyperboloid convolutions (window-summed HCat and LogCat
+# time coordinates), the `lorentz_midpoint` gemm floor, `htc(return_space=True)` and the one-pass gyro norms.
 # Run once in this process (x64 on) and once in a fresh interpreter (x64 off).
 _SEEDED_X64_BUILD = """
 import jax
@@ -838,12 +861,22 @@ import jax.numpy as jnp
 import numpy as np
 from flax import nnx
 from hyperbolix.distributions import uniform_poincare
-from hyperbolix.manifolds import Hyperboloid, Poincare
+from hyperbolix.manifolds import Hyperboloid, Poincare, ProperVelocity
 from hyperbolix.nn_layers import (
-    FGGConv2D, FGGLinear, FGGLorentzMLR, HypConv2DHyperboloid, HypConv2DPoincare, HypLinearHyperboloidFHNN,
-    HypLinearPoincare, HypLinearPoincarePP, HypRegressionHyperboloid, HypRegressionPoincare,
-    HypRegressionPoincarePP, poincare_weighted_midpoint,
+    FGGConv2D, FGGLinear, FGGLorentzMLR, HypConv2DHyperboloid, HypConv2DHyperboloidFHNN, HypConv2DHyperboloidILNN,
+    HypConv2DPoincare, HypLinearHyperboloidFHNN, HypLinearPoincare, HypLinearPoincarePP, HypRegressionHyperboloid,
+    HypRegressionPoincare, HypRegressionPoincarePP, HyperboloidGyroBatchNorm, HyperboloidGyroRMSNorm,
+    PoincareGyroRMSNorm, ProperVelocityGyroBatchNorm, ProperVelocityGyroRMSNorm, htc, lorentz_midpoint,
+    poincare_weighted_midpoint,
 )
+
+
+def on_sheet(space, c):
+    # Hyperboloid points from a NumPy spatial part, time coordinate in NumPy float32.
+    space = np.asarray(space, dtype=np.float32)
+    inv_c = np.float32(1) / np.float32(c)
+    time = np.sqrt(inv_c + np.sum(space**2, axis=-1, keepdims=True, dtype=np.float32))
+    return jnp.asarray(np.concatenate([time, space], -1))
 
 
 def build():
@@ -888,12 +921,38 @@ def build():
     w_NM = np.float32([[1, 1, 1, 1, 0, 0, 0], [0, 0, 0.5, 0, 1, 1, 0], [0.2, 0, 0, 0, 0, 0, 1]])
     for form in ("variance", "gemm"):
         out[f"poincare_weighted_midpoint-{form}"] = poincare_weighted_midpoint(pts_MC, w_NM, poi, 0.9, form=form)
+    # 1.7.0 forward paths at c = 0.9, on NumPy-built float32 hyperboloid points.
+    x_BHWA = on_sheet(np.linspace(-0.6, 0.8, 2 * 5 * 5 * 3).reshape(2, 5, 5, 3), 0.9)
+    for pad_mode in ("edge", "origin"):
+        out[f"HypConv2DHyperboloid-{pad_mode}"] = HypConv2DHyperboloid(hyp, 4, 5, 3, rngs=r(), pad_mode=pad_mode)(x_BHWA, 0.9)
+    out["HypConv2DHyperboloidFHNN"] = HypConv2DHyperboloidFHNN(hyp, 4, 5, 3, rngs=r())(x_BHWA, 0.9)
+    out["FGGConv2D-forward"] = FGGConv2D(hyp, 4, 5, 3, rngs=r())(x_BHWA, 0.9)
+    out["HypConv2DHyperboloidILNN"] = HypConv2DHyperboloidILNN(hyp, 4, 5, 3, rngs=r(), use_gyro_bias=True)(x_BHWA, 0.9)
+    # A tight cluster at scaled radius 8 (the gemm floor binds there) and a spread group near the origin.
+    dir_MD = np.array([[0.6, -0.48, 0.64]] * 3 + [[0.6, -0.47, 0.64], [0.1, 0.5, -0.3], [-0.4, 0.2, 0.1]])
+    dir_MD = dir_MD / np.linalg.norm(dir_MD, axis=-1, keepdims=True)
+    radius_M1 = np.array([8.0, 8.0, 8.0, 8.0, 0.5, 1.0])[:, None]
+    x_1MA = on_sheet((np.sinh(radius_M1) / np.sqrt(0.9) * dir_MD)[None], 0.9)
+    w_1NM = jnp.asarray(np.float32([[[1, 1, 1, 1, 0, 0], [0, 0, 0, 0, 1, 1], [0.5, 0, 0, 0.2, 0.3, 0]]]))
+    for form in ("variance", "gemm"):
+        out[f"lorentz_midpoint-{form}"] = lorentz_midpoint(x_1MA, w_1NM, 0.9, form=form)
+    x_BA = x_BHWA.reshape(-1, 4)
+    W_AO = jnp.asarray(np.linspace(-0.5, 0.5, 4 * 6, dtype=np.float32).reshape(4, 6))
+    out["htc-return_space"] = htc(x_BA, lambda z: z @ W_AO, 0.9, 0.4, return_space=True)
+    pv_BD = jnp.asarray(np.linspace(-1.5, 2.0, 50 * 3, dtype=np.float32).reshape(50, 3))
+    p_BD = jnp.asarray(np.linspace(-0.5, 0.55, 50 * 3, dtype=np.float32).reshape(50, 3))  # ball radius < 0.95 / sqrt(0.9)
+    pv = ProperVelocity(dtype=jnp.float32)
+    out["HyperboloidGyroRMSNorm"] = HyperboloidGyroRMSNorm(hyp, 3, use_bias=True)(x_BA, 0.9)
+    out["PoincareGyroRMSNorm"] = PoincareGyroRMSNorm(poi, 3, use_bias=True)(p_BD, 0.9)
+    out["ProperVelocityGyroRMSNorm"] = ProperVelocityGyroRMSNorm(pv, 3, use_bias=True)(pv_BD, 0.9)
+    out["HyperboloidGyroBatchNorm-train"] = HyperboloidGyroBatchNorm(hyp, 3)(x_BA, 0.9)
+    out["ProperVelocityGyroBatchNorm-train"] = ProperVelocityGyroBatchNorm(pv, 3)(pv_BD, 0.9)
     return out
 """
 
 
 def test_seeded_init_and_logcat_scale_same_with_and_without_x64():
-    """Seeded inits and the LogCat scale give the same float32 values with and without x64.
+    """Seeded inits, the LogCat scale and the 1.7.0 forward paths give the same float32 values with and without x64.
 
     Their scales were JAX ops on Python numbers (``jnp.sqrt(5.0 / in_features)``, ``digamma(d / 2)``):
     float32 without x64 and float64 rounded afterwards with it, so at 12-23 % of layer sizes a
