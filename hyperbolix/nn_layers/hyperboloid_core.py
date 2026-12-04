@@ -849,27 +849,6 @@ def lorentz_residual(
     Proceedings of the 31st ACM SIGKDD Conference on Knowledge Discovery and Data Mining V. 1. 2025.
     (Also adopted as the residual connection in HELM, He et al. 2025.)
     """
-    spatial_D, c = _lorentz_residual_spatial(x, y, w_y, c)  # (..., d)
-    # The identity above assumes *exactly* on-sheet inputs, which float storage cannot guarantee at
-    # large radius (eps*x_0^2 > 1/c beyond ||s|| ~ 3e3 in float32 / ~1e8 in float64): for such inputs
-    # the identity's scale is right but z_A itself lands off the sheet, whereas the old naive
-    # h/sqrt(-c<h,h>_L) was self-normalizing. Reconstructing the time coordinate from the (correctly
-    # scaled) spatial part restores that invariant — cancellation-free, and the same convention as
-    # hrc/htc.
-    return spatial_to_hyperboloid(spatial_D, c_in=c, c_out=c, eps=eps)  # (..., A)
-
-
-def _lorentz_residual_spatial(
-    x: Float[Array, "... dim_plus_1"],
-    y: Float[Array, "... dim_plus_1"],
-    w_y: float | Float[Array, "..."],
-    c: ScalarCurvature,
-) -> tuple[Float[Array, "... dim"], Array]:
-    """Spatial part of :func:`lorentz_residual`'s output, before its time coordinate is rebuilt.
-
-    Returns it with ``c`` cast to ``x``'s dtype. :func:`lorentz_residual` rebuilds the time coordinate from it;
-    ``LorentzResidual`` with ``scale=True`` scales it first, so the time coordinate is rebuilt once.
-    """
     # The input's dtype decides: a strongly typed weight (a float64 parameter in a float32 network,
     # a NumPy scalar) is cast to it, or `x + w_y * y` would promote the output. A weakly typed one
     # (a Python number, also once traced as a jit argument) never promotes and is left alone, which
@@ -907,7 +886,13 @@ def _lorentz_residual_spatial(
     # -c*mink < 0 and the sqrt returns NaN, the intended signal.
     denom_1 = jnp.sqrt(-c * mink_1)  # (..., 1)
     z_A = ave_A / denom_1  # (..., A)
-    return z_A[..., 1:], c  # (..., d), and c in x's dtype
+    # The identity above assumes *exactly* on-sheet inputs, which float storage cannot guarantee at
+    # large radius (eps*x_0^2 > 1/c beyond ||s|| ~ 3e3 in float32 / ~1e8 in float64): for such inputs
+    # the identity's scale is right but z_A itself lands off the sheet, whereas the old naive
+    # h/sqrt(-c<h,h>_L) was self-normalizing. Reconstructing the time coordinate from the (correctly
+    # scaled) spatial part restores that invariant — cancellation-free, and the same convention as
+    # hrc/htc.
+    return spatial_to_hyperboloid(z_A[..., 1:], c_in=c, c_out=c, eps=eps)  # (..., A)
 
 
 def lorentz_scale(
