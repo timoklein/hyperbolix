@@ -23,7 +23,7 @@ from hyperbolix.utils.math_utils import MIN_NORM, floor_at
 from hyperbolix.utils.precision import MATMUL_PRECISION
 
 from ._helpers import _cast_params_to_input_dtype, as_pair, init_dtype, validate_hyperboloid_manifold
-from .hyperboloid_core import MATMUL_PRECISION, extract_patches, hcat_ambient_dim, hrc
+from .hyperboloid_core import extract_patches, hcat_ambient_dim, hrc
 from .hyperboloid_linear import (
     _assert_v_max_safe,
     _fgg_point_from_product,
