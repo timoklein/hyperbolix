@@ -244,7 +244,13 @@ class HypVQEmbeddingPoincare(nnx.Module):
         # Copy-gradient STE in the tangent space at the origin (§3.2): forward
         # value is logmap_0(q); backward, the gradient bypasses the argmin and
         # flows to the encoder via x_NC. Both operands are tangent vectors.
-        q_tangent_NC = jax.vmap(manifold.logmap_0, in_axes=(0, None))(q_NC, c)  # (N, C)
+        # logmap_0 runs over the K codes and is gathered when there are no more codes than tokens, else over
+        # the N selected codes: the same per-row map either way.
+        logmap_0 = jax.vmap(manifold.logmap_0, in_axes=(0, None))
+        if codebook_KC.shape[0] <= z_NC.shape[0]:
+            q_tangent_NC = logmap_0(codebook_KC, c)[indices_N]  # (K, C) -> (N, C)
+        else:
+            q_tangent_NC = logmap_0(q_NC, c)  # (N, C)
         quantized_NC = x_NC + jax.lax.stop_gradient(q_tangent_NC - x_NC)
 
         # Commitment loss — pulls the encoder toward the codes. HVQ-VAE uses the
