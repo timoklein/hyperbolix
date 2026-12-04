@@ -1176,7 +1176,7 @@ def _logmap_direction(frame: _PolarFrame) -> tuple[Float[Array, ""], Float[Array
       norm is ``r_y·sin ψ``.
 
     Every consumer's own prefactor cancels the remaining ``S``, so neither return needs one (see
-    :func:`_logmap`, :func:`_ptransp`, :func:`_gyro_difference`). By the hyperbolic law of sines
+    :func:`_logmap`, :func:`_gyro_difference`). By the hyperbolic law of sines
     ``sin φ/sinh b = sin ψ/sinh θ``, so the angular leg of the frame is::
 
         sin φ · n̂ = (√c·r_y/(2·S·C))·(ŷ_s - cos ψ·x̂_s) = (√c/(2·S·C))·perp_y
@@ -1870,7 +1870,7 @@ def _tangent_norm(v: Float[Array, "dim_plus_1"], x: Float[Array, "dim_plus_1"], 
         Riemannian norm ||v||_x, scalar
     """
     sqrt_c = jnp.sqrt(c)
-    # The radial/perp split is shared with `_tangent_inner` and `_ptransp` (and, outside this
+    # The radial/perp split is shared with `_tangent_inner` (and, outside this
     # module, with the Lorentz midpoint and the proper-velocity metric); it carries the same
     # `floor_at(‖x_s‖, MIN_NORM)` guard on x̂ this function has always used.
     radial, perp_D = radial_perp_decomposition(v[1:], x[1:])
