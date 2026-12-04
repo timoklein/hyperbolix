@@ -121,19 +121,28 @@ def _fhcnn_forward(
         mask_B1 = x_rem_norm_B1 <= max(eps, MIN_NORM)
         res_BA = jnp.where(mask_B1, origin_BA, res_BA)
     else:
-        # Reconstruct time from space in ONE reduction: x0 = sqrt(sum(x_rem**2) + 1/c). Same
-        # spelling as Hyperboloid._proj, and for the same reason: keeping the sum of squares intact
-        # under the sqrt is what makes the Minkowski constraint check cancel its own rounding.
-        # Plain `jnp.sqrt` -- the argument is >= 1/c > 0, so there is no infinite derivative to
-        # guard. `sum(x_rem**2)` overflows float32 past spatial coordinate 1.8e19 -- geodesic radius
-        # ~45 at c = 1, ~139 at c = 0.1 -- where the network producing it is already diverging, and
-        # returns an infinite time slot there, the intended signal, rather than a saturated one.
         # `normalize` is a static bool, so only one of the two branches is ever traced.
-        inv_c = jnp.asarray(1.0, dtype=x_BO.dtype) / jnp.asarray(c, dtype=x_BO.dtype)
-        res0_B1 = jnp.sqrt(jnp.sum(x_rem_BD**2, axis=-1, keepdims=True) + inv_c)  # (B, 1)
-        res_BA = jnp.concatenate([res0_B1, x_rem_BD], axis=-1)  # (B, A)
+        res_BA = _fhcnn_point_from_space(x_rem_BD, c)  # (B, A)
 
     return res_BA
+
+
+def _fhcnn_point_from_space(x_rem_BD: Float[Array, "batch out_spatial"], c: float | Array) -> Float[Array, "batch out_dim"]:
+    """The unnormalized FHCNN output point: the spatial part as given, time from the constraint.
+
+    Shared by ``_fhcnn_forward(normalize=False)`` and the native convolution of
+    ``HypConv2DHyperboloid``, which forms ``x_rem`` without the discarded time logit.
+    """
+    # Reconstruct time from space in ONE reduction: x0 = sqrt(sum(x_rem**2) + 1/c). Same
+    # spelling as Hyperboloid._proj, and for the same reason: keeping the sum of squares intact
+    # under the sqrt is what makes the Minkowski constraint check cancel its own rounding.
+    # Plain `jnp.sqrt` -- the argument is >= 1/c > 0, so there is no infinite derivative to
+    # guard. `sum(x_rem**2)` overflows float32 past spatial coordinate 1.8e19 -- geodesic radius
+    # ~45 at c = 1, ~139 at c = 0.1 -- where the network producing it is already diverging, and
+    # returns an infinite time slot there, the intended signal, rather than a saturated one.
+    inv_c = jnp.asarray(1.0, dtype=x_rem_BD.dtype) / jnp.asarray(c, dtype=x_rem_BD.dtype)
+    res0_B1 = jnp.sqrt(jnp.sum(x_rem_BD**2, axis=-1, keepdims=True) + inv_c)  # (B, 1)
+    return jnp.concatenate([res0_B1, x_rem_BD], axis=-1)  # (B, A)
 
 
 def _fhnn_forward(

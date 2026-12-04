@@ -26,7 +26,7 @@ from .hyperboloid_linear import (
     _fgg_point_from_product,
     _fgg_spacelike_V,
     _fgg_weight_init,
-    _fhcnn_forward,
+    _fhcnn_point_from_space,
     _fhnn_forward,
     _get_effective_kernel,
     _hyperboloid_plfc_forward,
@@ -307,10 +307,16 @@ class HypConv2DHyperboloid(nnx.Module):
     This layer implements fully hyperbolic convolution as described in
     "Fully Hyperbolic Convolutional Neural Networks for Computer Vision".
 
-    Computation steps:
+    Computation steps (the math):
         1) Extract receptive field (kernel_size x kernel_size) of hyperbolic points
         2) Apply HCat (Lorentz direct concatenation) to combine receptive field points
         3) Pass through hyperbolic linear layer (LFC)
+
+    Since 1.7 the layer computes this without building the patches: the linear map of the HCat
+    point is a convolution of the spatial coordinates with the kernel's spatial columns plus the
+    patch's HCat time coordinate, a window sum, times the kernel's time column. The value is that
+    of steps 1-3 up to rounding; parameter shapes are unchanged (kernel row 0, whose time logit
+    the layer discards, is kept and not read).
 
     Parameters
     ----------
@@ -453,34 +459,30 @@ class HypConv2DHyperboloid(nnx.Module):
         # Map to manifold if needed (static branch - JIT friendly)
         x = _map_input_to_manifold(x, self.manifold, self.input_space, c)
 
-        # Extract patches: (B, H, W, kh, kw, C)
-        patches_BHWkhkwC = extract_patches(x, self.kernel_size, self.stride, self.padding, self.pad_mode, c)
-        batch, out_h, out_w, kh, kw, in_c = patches_BHWkhkwC.shape
+        # Native HCat convolution (1.7): HCat of each patch followed by the FHCNN linear map (no
+        # normalization) is conv(spatial map, kernel's spatial columns) + (patch time) * (kernel's
+        # time column) + bias, without building the (B, H', W', kh*kw, C) patch tensor. Same value
+        # as `extract_patches` + `hcat` + `_fhcnn_forward(normalize=False)` up to rounding.
+        xs_BPQD, time_BHW1 = _hcat_conv_operands(
+            x, self.manifold, self.kernel_size, self.stride, self.padding, self.pad_mode, c
+        )
+        # Kernel row 0 gives the time logit, which `normalize=False` discards: the views skip it.
+        # Parameters in the manifold's dtype, as in `_fhcnn_forward`.
+        kernel_OA = self.kernel[...].astype(xs_BPQD.dtype)  # (O, A), A = hcat ambient
+        bias_O = self.bias[...].astype(xs_BPQD.dtype)[0]  # (O,)
+        # Layer weight GEMM, now a convolution: no `precision` kwarg, as on the einsum it replaces.
+        x_rem_BHWD = (
+            _hcat_spatial_conv(xs_BPQD, kernel_OA[1:, 1:].T, self.kernel_size, self.stride, None)
+            + time_BHW1 * kernel_OA[1:, 0]
+            + bias_O[1:]
+        )  # (B, H', W', O-1)
+        batch, out_h, out_w, out_spatial = x_rem_BHWD.shape
 
-        # Flatten batch+spatial for parallel processing: (B*H*W, K, C)
-        patches_flat_NKC = patches_BHWkhkwC.reshape(-1, kh * kw, in_c)
-
-        # HCat: (K, C) -> (hcat_dim,) per patch
-        hcat_out_NA = jax.vmap(self.manifold.hcat, in_axes=(0, None))(patches_flat_NKC, c)  # (B*H*W, hcat_dim)
-
-        # Linear: (hcat_dim,) -> (out_channels,)
-        linear_out_NC = _fhcnn_forward(
-            hcat_out_NA,
-            self.kernel[...],
-            self.bias[...],
-            self.manifold,
-            c,
-            "manifold",
-            None,
-            False,
-            self.scale,
-            1e-5,
-        )  # (B*H*W, out_channels)
+        # Time from the constraint, as `_fhcnn_forward(normalize=False)` rebuilds it.
+        linear_out_NC = _fhcnn_point_from_space(x_rem_BHWD.reshape(-1, out_spatial), c)  # (B*H'*W', O)
 
         # Reshape back to spatial
-        output_BHWC = linear_out_NC.reshape(batch, out_h, out_w, self.out_channels)
-
-        return output_BHWC
+        return linear_out_NC.reshape(batch, out_h, out_w, self.out_channels)
 
 
 class HypConv2DHyperboloidFHNN(nnx.Module):

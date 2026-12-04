@@ -558,6 +558,11 @@ NATIVE_CONV_GEOMETRIES = [
 ]
 
 
+def _geometry_id(geometry):
+    kernel, stride, padding, pad_mode, (height, width) = geometry
+    return f"k{kernel}-s{stride}-{padding}-{pad_mode}-{height}x{width}"
+
+
 def _hcat_of_patches(x, manifold, kernel_size, stride, padding, pad_mode, c):
     """The 1.6 route: explicit patches, then one `hcat` per patch. Returns (B, H', W', A)."""
     from hyperbolix.nn_layers import extract_patches
@@ -568,7 +573,7 @@ def _hcat_of_patches(x, manifold, kernel_size, stride, padding, pad_mode, c):
     return hcat_NA.reshape(batch, out_h, out_w, -1)
 
 
-@pytest.mark.parametrize("geometry", NATIVE_CONV_GEOMETRIES, ids=str)
+@pytest.mark.parametrize("geometry", NATIVE_CONV_GEOMETRIES, ids=_geometry_id)
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 def test_native_hcat_conv_equals_linear_map_of_hcat_patches(geometry, dtype):
     """conv(spatial map, W[1:]) + t * W[0] equals hcat(patches) @ W, patch by patch.
@@ -594,3 +599,136 @@ def test_native_hcat_conv_equals_linear_map_of_hcat_patches(geometry, dtype):
     np.testing.assert_allclose(np.asarray(time[..., 0]), np.asarray(hcat_BHWA[..., 0]), rtol=rtol)
     scale = float(np.max(np.abs(np.asarray(expected))))
     np.testing.assert_allclose(np.asarray(got), np.asarray(expected), rtol=0, atol=rtol * scale)
+
+
+# --------------------------------------------------------------------------- #
+# HypConv2DHyperboloid native convolution (1.7) against the 1.6 patch path
+# --------------------------------------------------------------------------- #
+def _hypconv_patch_path(conv, x, c):
+    """HypConv2DHyperboloid as computed up to 1.6: patches, `hcat`, `_fhcnn_forward(normalize=False)`."""
+    from hyperbolix.nn_layers.hyperboloid_conv import _map_input_to_manifold
+    from hyperbolix.nn_layers.hyperboloid_linear import _fhcnn_forward
+
+    x = _map_input_to_manifold(x, conv.manifold, conv.input_space, c)
+    hcat_BHWA = _hcat_of_patches(x, conv.manifold, conv.kernel_size, conv.stride, conv.padding, conv.pad_mode, c)
+    batch, out_h, out_w, hcat_dim = hcat_BHWA.shape
+    out_NC = _fhcnn_forward(
+        hcat_BHWA.reshape(-1, hcat_dim),
+        conv.kernel[...],
+        conv.bias[...],
+        conv.manifold,
+        c,
+        "manifold",
+        None,
+        False,
+        conv.scale,
+        1e-5,
+    )
+    return out_NC.reshape(batch, out_h, out_w, conv.out_channels)
+
+
+def _max_rel_diff(a, b):
+    a, b = np.asarray(a, dtype=np.float64), np.asarray(b, dtype=np.float64)
+    return float(np.max(np.abs(a - b)) / max(np.max(np.abs(b)), 1e-300))
+
+
+def _hypconv(geometry, dtype, seed=0, reset_params="fan_in"):
+    kernel, stride, padding, pad_mode, _ = geometry
+    conv = HypConv2DHyperboloid(
+        Hyperboloid(dtype=dtype),
+        4,
+        6,
+        kernel,
+        rngs=nnx.Rngs(seed),
+        stride=stride,
+        padding=padding,
+        pad_mode=pad_mode,
+        reset_params=reset_params,
+        param_dtype=dtype,
+    )
+    # A nonzero bias, so the bias term of the native path is exercised (the init is zero).
+    conv.bias[...] = jnp.asarray(np.linspace(-0.2, 0.3, 6)[None, :], dtype=dtype)
+    return conv
+
+
+@pytest.mark.parametrize("geometry", NATIVE_CONV_GEOMETRIES, ids=_geometry_id)
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_hypconv_hyperboloid_native_matches_patch_path(geometry, dtype):
+    """The native convolution gives the 1.6 patch-path output: float64 to 1e-12, float32 to rounding."""
+    c = 0.7
+    conv = _hypconv(geometry, dtype)
+    x = _feature_map(c, dtype=dtype, shape=(2, *geometry[4], 4), seed=1)
+    got, expected = conv(x, c), _hypconv_patch_path(conv, x, c)
+    assert got.dtype == expected.dtype == dtype and got.shape == expected.shape
+    assert _max_rel_diff(got, expected) <= (1e-12 if dtype == jnp.float64 else 2e-6)
+
+
+def test_hypconv_hyperboloid_native_matches_patch_path_uniform_init_and_tangent_input():
+    """The same with the "uniform" init and tangent input (expmap_0 before the convolution)."""
+    c, dtype = 0.4, jnp.float64
+    geometry = NATIVE_CONV_GEOMETRIES[2]
+    conv = HypConv2DHyperboloid(
+        Hyperboloid(dtype=dtype), 4, 6, 3, rngs=nnx.Rngs(3), stride=2, input_space="tangent", reset_params="uniform"
+    )
+    x = jnp.asarray(np.random.default_rng(2).standard_normal((2, *geometry[4], 4)) * 0.5, dtype=dtype).at[..., 0].set(0.0)
+    assert _max_rel_diff(conv(x, c), _hypconv_patch_path(conv, x, c)) <= 1e-12
+
+
+@pytest.mark.parametrize("geometry", NATIVE_CONV_GEOMETRIES[:4] + NATIVE_CONV_GEOMETRIES[9:10], ids=_geometry_id)
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_hypconv_hyperboloid_native_gradients_match_patch_path(geometry, dtype):
+    """d/dx, d/d(kernel, bias) and d/dc of a weighted output sum equal those of the patch path."""
+    c = jnp.asarray(0.7, dtype=dtype)
+    conv = _hypconv(geometry, dtype)
+    x = _feature_map(0.7, dtype=dtype, shape=(2, *geometry[4], 4), seed=1)
+    graphdef, params = nnx.split(conv)
+    probe = jnp.asarray(np.random.default_rng(5).standard_normal(conv(x, c).shape), dtype=dtype)
+
+    def grads(forward):
+        def loss(params, x, c):
+            return jnp.sum(forward(nnx.merge(graphdef, params), x, c) * probe)
+
+        return jax.jit(jax.grad(loss, argnums=(0, 1, 2)))(params, x, c)  # jit: the training case
+
+    g_new = grads(lambda m, x, c: m(x, c))
+    g_old = grads(_hypconv_patch_path)
+    tol = 1e-11 if dtype == jnp.float64 else 2e-5
+    for new, old in zip(jax.tree.leaves(g_new), jax.tree.leaves(g_old), strict=True):
+        assert np.all(np.isfinite(np.asarray(new)))
+        assert _max_rel_diff(new, old) <= tol
+    # The dead kernel row 0 gets an exactly zero gradient on both paths.
+    kernel_grad = np.asarray(g_new[0]["kernel"][...])
+    assert np.array_equal(kernel_grad[0], np.zeros_like(kernel_grad[0]))
+
+
+def test_hypconv_hyperboloid_native_jit_and_vmap_over_parameters():
+    """A vmap over stacked parameter sets (a grouped convolution) compiles and matches each set alone."""
+    c, dtype = 0.7, jnp.float64
+    geometry = NATIVE_CONV_GEOMETRIES[0]
+    convs = [_hypconv(geometry, dtype, seed=s) for s in range(3)]
+    graphdef = nnx.split(convs[0])[0]
+    stacked = jax.tree.map(lambda *a: jnp.stack(a), *[nnx.split(m)[1] for m in convs])
+    x = _feature_map(c, dtype=dtype, shape=(2, *geometry[4], 4), seed=1)
+
+    batched = jax.jit(jax.vmap(lambda p: nnx.merge(graphdef, p)(x, c)))(stacked)
+    for i, conv in enumerate(convs):
+        assert _max_rel_diff(batched[i], _hypconv_patch_path(conv, x, c)) <= 1e-12
+    xs = jnp.stack([_feature_map(c, dtype=dtype, shape=(2, *geometry[4], 4), seed=s) for s in range(3)])
+    both = jax.jit(jax.vmap(lambda p, x: nnx.merge(graphdef, p)(x, c)))(stacked, xs)
+    for i, conv in enumerate(convs):
+        assert _max_rel_diff(both[i], _hypconv_patch_path(conv, xs[i], c)) <= 1e-12
+
+
+@pytest.mark.parametrize("bad", [np.inf, np.nan])
+@pytest.mark.parametrize("pad_mode", ["origin", "edge"])
+def test_hypconv_hyperboloid_non_finite_time_coordinate_stays_non_finite(bad, pad_mode):
+    """An inf or NaN time coordinate in one pixel makes every output that reads it NaN, as with `hcat`."""
+    c, dtype = 1.0, jnp.float32
+    conv = HypConv2DHyperboloid(Hyperboloid(dtype=dtype), 4, 6, 3, rngs=nnx.Rngs(0), pad_mode=pad_mode)
+    x = _feature_map(c, dtype=dtype, shape=(1, 5, 5, 4)).at[0, 2, 2, 0].set(bad)
+    got, expected = np.asarray(conv(x, c)), np.asarray(_hypconv_patch_path(conv, x, c))
+    reads_bad = np.zeros((5, 5), dtype=bool)
+    reads_bad[1:4, 1:4] = True  # the 3x3 windows (stride 1, SAME) that contain pixel (2, 2)
+    assert np.all(np.isnan(got[0][reads_bad]))
+    assert np.all(np.isfinite(got[0][~reads_bad]))
+    np.testing.assert_array_equal(np.isnan(got), np.isnan(expected))
