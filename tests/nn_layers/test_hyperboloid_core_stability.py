@@ -1054,6 +1054,47 @@ def test_lorentz_midpoint_gemm_floor_skips_signed_weight_rows_and_nonpositive_c(
         )
 
 
+@pytest.mark.parametrize("a", [8.0, 10.0])
+def test_lorentz_midpoint_gemm_floor_keeps_the_curvature_derivative(a):
+    """Float32 far coincident clusters lifted with ``spatial_to_hyperboloid(s, c)``: ``d/dc`` is right where the floor binds.
+
+    The midpoint of coincident points is the point itself, so its spatial part is ``s`` at every ``c``
+    and the true ``d/dc`` of ``G . midpoint_s`` is 0 (reference: the float64 variance form at the float32
+    inputs). Flooring ``-c<h,h>_L`` itself left its explicit ``c``-derivative ``h_0^2 - |h_s|^2`` at the
+    rounded GEMM value, so ``d/dc`` was off by ~``(gemm - bound)/c``: 0.07 at ``a = 8`` and 4.5 at
+    ``a = 10`` in units of ``|G| |s| / c`` (v1.6.0: 0.2 and 0.3). Flooring the ``c``-free factor gives
+    ~3e-8. ``logs/2026-12-04_v1.7/L-mid/review_floor1_cderiv*.out``.
+    """
+    m, d, c = 4, 8, 1.0
+    g_D = jnp.asarray(np.random.default_rng(5).standard_normal(d))
+
+    def loss(form, dtype):
+        def f(s_MD, w_M, c_):
+            out_A = lorentz_midpoint(spatial_to_hyperboloid(s_MD, c_, c_), w_M[None], c_, form=form)[0]
+            return jnp.dot(g_D.astype(dtype), out_A[1:])
+
+        return f
+
+    binding = 0
+    for seed in range(12):
+        rng = np.random.default_rng(seed)
+        u_D = rng.standard_normal(d)
+        u_D /= np.linalg.norm(u_D)
+        s32_MD = jnp.asarray(np.tile(np.sinh(a) / np.sqrt(c) * u_D, (m, 1)), jnp.float32)
+        w32_M = jnp.asarray(rng.dirichlet(np.ones(m)), jnp.float32)
+        gemm, bound = _gemm_value_and_bound(spatial_to_hyperboloid(s32_MD, c, c), w32_M[None], c)
+        if not bool(gemm[0] < bound[0]):
+            continue
+        binding += 1
+        truth = float(
+            jax.grad(loss("variance", jnp.float64), argnums=2)(s32_MD.astype(jnp.float64), w32_M.astype(jnp.float64), c)
+        )
+        got = float(jax.grad(loss("gemm", jnp.float32), argnums=2)(s32_MD, w32_M, jnp.float32(c)))
+        scale = float(jnp.linalg.norm(g_D)) * float(jnp.linalg.norm(s32_MD[0])) / c
+        assert abs(got - truth) < 1e-4 * scale, f"seed {seed}: d/dc {got:.3e}, float64 variance form {truth:.3e}"
+    assert binding >= 2, f"the floor binds in only {binding} of 12 clusters; the test lost its point"
+
+
 @pytest.mark.parametrize("form", ["variance", "gemm"])
 def test_lorentz_midpoint_non_finite_input_stays_non_finite(form):
     """An ``inf`` or NaN time coordinate, or a NaN weight, gives a non-finite midpoint (no silent finite point).

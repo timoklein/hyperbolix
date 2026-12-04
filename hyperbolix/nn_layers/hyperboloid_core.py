@@ -619,8 +619,8 @@ def lorentz_midpoint(
     if form == "gemm":
         # Literal -c<h,h>_L from h alone: O(N*A) elementwise work, no (..., N, M, D) intermediate.
         # Cancels as eps*cosh²(a) at large radius (docstring); elementwise, so no TF32 either.
-        neg_c_mink_N1 = c * (h_NA[..., :1] ** 2 - jnp.sum(h_NA[..., 1:] ** 2, axis=-1, keepdims=True))  # (..., N, 1)
-        neg_c_mink_N1 = _floor_gemm_normalizer(neg_c_mink_N1, h_NA[..., :1], points, weights, c)  # (..., N, 1)
+        neg_mink_N1 = h_NA[..., :1] ** 2 - jnp.sum(h_NA[..., 1:] ** 2, axis=-1, keepdims=True)  # (..., N, 1)
+        neg_c_mink_N1 = c * _floor_gemm_normalizer(neg_mink_N1, h_NA[..., :1], points, weights, c)  # (..., N, 1)
     else:
         time_M = points[..., 0]  # (..., M), positive on the upper sheet
         velocity_MD = points[..., 1:] / time_M[..., None]  # (..., M, D)
@@ -670,26 +670,30 @@ def lorentz_midpoint(
 
 
 def _floor_gemm_normalizer(
-    neg_c_mink_N1: Float[Array, "... N 1"],
+    neg_mink_N1: Float[Array, "... N 1"],
     time_N1: Float[Array, "... N 1"],
     points_MA: Float[Array, "... M A"],
     weights_NM: Float[Array, "... N M"],
     c: Array,
 ) -> Float[Array, "... N 1"]:
-    """Raise the GEMM value of ``-c<h,h>_L`` to its exact lower bound ``T * sum_m w_m / t_m`` (value only).
+    """Raise the GEMM value of ``-<h,h>_L`` to its exact lower bound ``T * sum_m w_m / t_m / c`` (value only).
 
     For points on the ``c``-sheet, ``-c<h,h>_L = T * sum_m w_m (1/t_m + c t_m |z_m - zbar|²)`` exactly
     (``T = h_0``, Klein ``z_m = s_m/t_m``, ``zbar = h_s/T``), so with non-negative weights it is at least
     ``T * sum_m w_m / t_m``, with equality for coincident points. That bound has no cancellation, while
     the literal square loses ``eps*cosh²(a)`` relative: where rounding takes the GEMM value below the
     bound, the bound is the closer of the two. Rows with a negative weight, and ``c <= 0``, keep the
-    GEMM value (the bound does not hold there).
+    GEMM value (the bound does not hold there). The caller multiplies the result by ``c``.
 
     Value only: the derivative stays the GEMM form's (``stop_gradient`` on the correction). Differentiating
     the bound instead drops the spread term's derivatives where the floor binds: the pure second
     derivative in the points loses that term entirely, even at coincident points in float64, and the
-    first derivative at a tight cluster (measured, ``logs/2026-12-04_v1.7/L-mid/``). Where the floor does
-    not bind the correction is exactly zero, so values and gradients equal the unfloored form's bit for bit.
+    first derivative at a tight cluster (measured, ``logs/2026-12-04_v1.7/L-mid/``). The floor sits on the
+    ``c``-free factor ``-<h,h>_L``, so the explicit ``c``-derivative of ``-c<h,h>_L`` is the corrected
+    factor, not the rounded GEMM one (flooring ``-c<h,h>_L`` itself left ``d/dc`` off by about
+    ``(bound - gemm)/c``: 4.5 at scaled radius 10 against v1.6.0's 0.3, in units of ``|G| |s| / c``;
+    ``review_floor1_cderiv*.out``). Where the floor does not bind the correction is exactly zero, so
+    values and gradients equal the unfloored form's bit for bit.
     """
     # sum_m w_nm / t_m: one more weights contraction, pinned like the GEMM above (the bound must be float32-exact).
     inv_time_sum_N1 = jnp.einsum("...nm,...m->...n", weights_NM, 1.0 / points_MA[..., 0], precision=MATMUL_PRECISION)[
@@ -700,8 +704,9 @@ def _floor_gemm_normalizer(
     # path at small widths (A = 4) even where the floor does not bind; the former leaves them bit for bit.
     # A NaN weight gives min = NaN, so the row keeps its (NaN) GEMM value.
     nonneg_N1 = jnp.min(weights_NM, axis=-1, keepdims=True) >= 0  # (..., N, 1)
-    binds_N1 = (c > 0) & nonneg_N1 & (neg_c_mink_N1 < bound_N1)  # (..., N, 1)
-    return neg_c_mink_N1 + jax.lax.stop_gradient(jnp.where(binds_N1, bound_N1 - neg_c_mink_N1, 0.0))
+    binds_N1 = (c > 0) & nonneg_N1 & (c * neg_mink_N1 < bound_N1)  # (..., N, 1)
+    # bound / c is evaluated (and discarded) where c <= 0; the stop_gradient keeps that branch out of every derivative.
+    return neg_mink_N1 + jax.lax.stop_gradient(jnp.where(binds_N1, bound_N1 / c - neg_mink_N1, 0.0))
 
 
 def lorentz_residual(
