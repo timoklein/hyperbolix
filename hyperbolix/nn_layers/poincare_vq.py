@@ -227,6 +227,10 @@ class HypVQEmbeddingPoincare(nnx.Module):
         that each ``(rows, K, C)`` block of query-code pairs holds about 2^24 elements
         (64 MiB in float32); 1.6.0 formed the whole ``(N, K, C)`` tensor at once (1 GiB at
         N = 8192, K = 512, C = 64). The indices are those of the dense search, ties included.
+        The block size is set per call, so under ``vmap`` the memory grows with the mapped size:
+        on XLA:CPU at K = 512, C = 64 in float32 one call over 8192 tokens needs 66 MiB of
+        temporary memory, a ``vmap`` over 4 sequences of 2048 tokens 266 MiB and over 16
+        sequences of 512 tokens 1056 MiB, as much as 1.6.0's single call.
         """
         manifold = self.manifold
 
