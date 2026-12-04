@@ -24,8 +24,8 @@ follows the geoopt/Bachmann formulas verbatim. **This is sign-flipped from the p
 other hyperbolix manifold and so ``Stereographic(c)`` matches ``Poincare(c)`` for ``c > 0``. ``addition``, ``gyration``,
 ``proj``, the conformal factor, ``ptransp``, ``ptransp_0``, ``tangent_inner``, ``tangent_norm``, ``egrad2rgrad``,
 ``retraction`` and ``dist_0`` return ``Poincare``'s bits; ``dist``, ``logmap``, ``expmap``, ``expmap_0``, ``logmap_0``
-and ``scalar_mul`` agree only to rounding (float32: ``logmap`` within 4.3e-7 relative up to scaled radius 12, the others
-within 3.7e-7).
+and ``scalar_mul`` agree only to rounding (float32: ``logmap`` within 5.2e-7 relative up to scaled radius 12, the
+largest over 1.2 million random pairs at ``c`` from 0.01 to 10 in dimension 2 to 512; the others within 3.7e-7).
 
 Euclidean-limit factor of 2 (a classic gyrovector-space gotcha)
 ---------------------------------------------------------------
