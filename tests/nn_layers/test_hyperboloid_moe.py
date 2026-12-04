@@ -592,3 +592,18 @@ def test_balance_loss_gradient_reaches_gate_only_through_affinity():
     assert loss.shape == () and np.isfinite(float(loss))
     assert float(jnp.abs(grads["gate"]["kernel"][...]).sum()) > 0
     assert float(jnp.abs(grads["experts"]["w1"]["kernel"][...]).sum()) == 0.0
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64, jnp.bfloat16], ids=["f32", "f64", "bf16"])
+@pytest.mark.parametrize("score_func", ["softmax", "sigmoid"])
+def test_moe_dense_gate_weights_from_the_shared_one_hot(dtype, score_func):
+    """The gate builds the selection one-hot once and returns the dense (N, E) gate weights LorentzMoE uses
+    (1.7.0); they equal v1.6.0's second one-hot construction bit for bit, and the public gate call is unchanged."""
+    gate = LorentzMoEGate(9, 6, 2, rngs=nnx.Rngs(3), score_func=score_func, route_scale=1.5)
+    x_NA = spatial_to_hyperboloid(jax.random.normal(jax.random.PRNGKey(4), (17, 8), dtype=dtype), 1.0, 1.0)
+    weights_NK, indices_NK, gate_NE, stats = jax.jit(gate._route)(x_NA)
+    expected_NE = jnp.sum(jax.nn.one_hot(indices_NK, 6, dtype=weights_NK.dtype) * weights_NK[..., None], axis=-2)
+    np.testing.assert_array_equal(np.asarray(gate_NE), np.asarray(expected_NE))
+    public = jax.jit(gate)(x_NA)
+    for got, expected in zip(jax.tree.leaves(public), jax.tree.leaves((weights_NK, indices_NK, stats)), strict=True):
+        np.testing.assert_array_equal(np.asarray(got), np.asarray(expected))
