@@ -464,7 +464,7 @@ def _logmap(y: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) 
       there (before 1.7.0 the floored denominators returned the zero vector).
 
     For ``c < 0`` with ``4‖y‖² < ‖x‖²`` the direction is spelled ``y - p·x`` with ``p = 1 + q =
-    (1 - 2c⟨x,y⟩ + c‖y‖²)/B_x`` from its own dot product: for a base point far out in the sphere chart
+    (1 + c(‖y‖² - 2⟨x,y⟩))/B_x`` from its own dot product: for a base point far out in the sphere chart
     ``q → -1`` and ``d - q·x`` cancels by up to ``B_x``. The two spellings are one function, so the switch is
     no seam for derivatives.
 
@@ -491,8 +491,10 @@ def _logmap(y: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) 
     # n = rho·(d - q·x); for c < 0 and 4‖y‖² < ‖x‖² as rho·(y - p·x), p = 1 + q from its own dot product
     xy = jnp.dot(x, y, precision=MATMUL_PRECISION)
     use_y = (c < 0) & (4.0 * y_sq < x_sq)
-    # 1 + q without the cancellation of 1 - k‖d‖²/B_x; c*y_sq is not formed here, since sharing that product with gap_y
-    # lets the compiled fwd-over-rev graph round it before 1 - c*y_sq and loses float32 accuracy in d2/(dc dy)
+    # 1 + q without the cancellation of 1 - k|d|^2/B_x. c*y_sq is not formed here: sharing that product with
+    # gap_y = 1 - c*y_sq lets the compiler fuse it into a multiply-add in one use and round it in the other (FMA
+    # contraction, seen on XLA's CPU backend), which costs float32 accuracy in the forward-over-reverse d2/(dc dy)
+    # at far pairs near the boundary. The effect depends on the backend.
     p = (1.0 + c * (y_sq - 2.0 * xy)) / gap_x
     num_D = rho * jnp.where(use_y, y, diff_D) - (rho * jnp.where(use_y, p, q)) * x
 

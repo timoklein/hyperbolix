@@ -1197,7 +1197,9 @@ def test_stereographic_logmap_mixed_curvature_derivative_far_pair_float32(c):
 
     Median over the copies 3.4e-4 (c = 0.1) and 2.8e-4 (c = 2.5) measured, as in 1.6.0 (2.7e-4, 2.1e-4). The 1.7 body
     before the fix shared the product ``c*|y|^2`` between ``p`` and ``gap_y``, which rounded ``gap_y`` in the compiled
-    graph: 1.9e-3 and 1.2e-3. Bound 1e-3 on the median (logs/2026-12-04_v1.7/P-slog-mixed).
+    graph: 1.9e-3 and 1.2e-3. Bound 1e-3 on the median (logs/2026-12-04_v1.7/P-slog-mixed). The unfixed spelling
+    fails this test only where the backend contracts the shared product into a fused multiply-add (FMA): with
+    ``XLA_FLAGS=--xla_cpu_max_isa=SSE4_2`` it passes.
     """
     errors = _far_pair_mixed_errors(c)
     assert np.all(np.isfinite(errors))
