@@ -346,3 +346,41 @@ def test_fgg_minkowski_product_lowers_at_highest_with_the_jax_default_unset(laye
     else:
         assert dot_precisions == []
         assert conv_precisions == [("HIGHEST", "HIGHEST")]
+
+
+@pytest.mark.parametrize("transform", ["value_and_grad", "vmap_over_parameters"])
+def test_fgg_conv2d_backward_and_grouped_convolutions_lower_at_highest(transform):
+    """The pin reaches the convolutions that autodiff and a vmap over parameter sets derive.
+
+    `FGGConv2D`'s product is one pinned convolution; its transposes (the gradients in the input and
+    in `V`) and the grouped convolution of a vmap over stacked parameters are new convolutions that
+    must inherit the pin, or the backward pass or a population of agents would run `x @ V` at the
+    JAX default (TF32 on Ampere/Hopper). Every convolution in the lowered graph is HIGHEST and no
+    product on points is a `dot_general`.
+    """
+    manifold = Hyperboloid(dtype=jnp.float32)
+    x_BHWC = jnp.zeros((2, 6, 6, 5), dtype=jnp.float32).at[..., 0].set(1.0)  # origin map, curvature 1
+    with jax.default_matmul_precision(None):  # unset, whatever JAX_DEFAULT_MATMUL_PRECISION says
+        if transform == "value_and_grad":
+            conv = FGGConv2D(manifold, 5, 7, kernel_size=3, rngs=nnx.Rngs(0), param_dtype=jnp.float32)
+            graphdef, params = nnx.split(conv)
+
+            def loss(params, x):
+                return jnp.sum(nnx.merge(graphdef, params)(x, 1.0)[..., 1:] ** 2)
+
+            text = jax.jit(jax.value_and_grad(loss, argnums=(0, 1))).lower(params, x_BHWC).as_text()
+            expected_count = 3  # forward, gradient in the input, gradient in V
+        else:
+            convs = [FGGConv2D(manifold, 5, 7, kernel_size=3, rngs=nnx.Rngs(s), param_dtype=jnp.float32) for s in range(3)]
+            graphdef = nnx.split(convs[0])[0]
+            stacked = jax.tree.map(lambda *a: jnp.stack(a), *[nnx.split(m)[1] for m in convs])
+            apply = jax.vmap(lambda p, x: nnx.merge(graphdef, p)(x, 1.0), in_axes=(0, None))
+            text = jax.jit(apply).lower(stacked, x_BHWC).as_text()
+            expected_count = 1  # one grouped convolution
+    conv_precisions = re.findall(
+        r"stablehlo\.convolution\b[^\n]*\bprecision_config = \[#stablehlo<precision (\w+)>, #stablehlo<precision (\w+)>\]",
+        text,
+    )
+    assert len(conv_precisions) == text.count("stablehlo.convolution") == expected_count
+    assert all(p == ("HIGHEST", "HIGHEST") for p in conv_precisions)
+    assert "stablehlo.dot_general" not in text
