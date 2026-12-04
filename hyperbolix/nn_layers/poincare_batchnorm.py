@@ -23,6 +23,8 @@ Dimension key:
   K: segments (codes) of a one-hot midpoint
 """
 
+from typing import Literal
+
 import jax
 import jax.numpy as jnp
 from flax import nnx
@@ -75,7 +77,7 @@ def poincare_midpoint(
         Gyromidpoint on the Poincaré ball.
     """
     weights_1N = jnp.ones((1, x_NC.shape[0]), dtype=x_NC.dtype)  # (1, N) uniform
-    return poincare_weighted_midpoint(x_NC, weights_1N, manifold, c, eps)[0]
+    return poincare_weighted_midpoint(x_NC, weights_1N, manifold, c, eps, form="variance")[0]
 
 
 def poincare_weighted_midpoint(
@@ -84,6 +86,7 @@ def poincare_weighted_midpoint(
     manifold: Poincare,
     c: float,
     eps: float = 1e-6,
+    form: Literal["variance", "gemm"] = "variance",
 ) -> Float[Array, "N C"]:
     """Weighted Poincaré gyromidpoint over M points (GGBall Eq. 41).
 
@@ -121,6 +124,43 @@ def poincare_weighted_midpoint(
     The block size is set per call, so under ``vmap`` the memory grows with the mapped size:
     8 heads of N = M = 1024, C = 64 need 566 MiB in the forward on XLA:CPU (1.5.2: 2.1 MiB).
 
+    **``form="gemm"``** (opt-in) takes ``S_n²`` from the contractions instead: the GEMM value
+    ``D_n² - c‖A_n‖²`` and one more matrix-vector contraction ``Σ_m w_nm/gamma_m``, with no
+    ``(N, M, C)`` intermediate. On XLA:CPU in float32, at N = 512, M = 8192, C = 64 the forward needs
+    2.1 MiB of temporary memory and 10 ms (``"variance"``: 68 MiB, 340 ms) and ``value_and_grad``
+    2.3 MiB and 30 ms (151 MiB, 960 ms); under ``vmap`` over 8 heads of N = M = 1024 the forward
+    needs 2.2 MiB and 15 ms (566 MiB, 860 ms). The GEMM value cancels: its rounding is about ``eps·D_n²``,
+    so for weight on a tight group at scaled radius ``a`` (``D_n ≈ cosh(a)·Σ_m w_nm``,
+    ``S_n² ≈ (Σ_m w_nm)²``) its relative error in ``S_n²`` is about ``eps·e^(2a)/4`` (float32: 0.26 at
+    ``a = 8``, 14 at ``a = 10``). Rounded down, it puts the midpoint too far out.
+
+    The form therefore takes ``max(D_n² - c‖A_n‖², D_n·Σ_m w_nm/gamma_m)``. The second term is the
+    identity's first term alone: for ``c > 0`` and a row without negative weights every dropped term
+    ``c·D_n·w_nm·gamma_m·‖k_m - k̄_n‖²`` is non-negative, so it is a lower bound on ``S_n²``, exact
+    when the row's weight sits on coincident points (one point, in particular). Elsewhere (a negative
+    weight in the row, or ``c ≤ 0``, e.g. a ``Stereographic`` sphere) the form keeps the GEMM value.
+    In float32 (c = 1, C = 64, M = N = 64, against the float64 ``"variance"`` result of the same
+    inputs):
+
+    - no midpoint lies farther out than the exact one by more than the dropped spread term allows:
+      at most 1.6e-2 past it for coincident points, single points and groups of spread 0.1 at ``a``
+      up to 12 (about the float32 ``"variance"`` form's own error there), 0.31 for groups of spread
+      1, where the plain GEMM value lies up to 2.6 past it;
+    - rows whose GEMM value rounds below the floor (about half of the rows on coincident points past
+      ``a ≈ 4``) are exact, with the exact first derivative; the other rows keep the GEMM value and
+      its inward error. The floor thus fixes the median and the outward side, not the tail: for one
+      cluster of coincident points the error is 2.4e-4 / 0.15 / 0.26 (median / 90th percentile / max)
+      at ``a = 8`` and 1.5e-3 / 1.3 / 1.8 at ``a = 10`` (plain GEMM value: 5.8e-2 / 0.23 / 1.6 and
+      1.0 / 1.6 / 2.0; ``"variance"``: at most 2.9e-4 and 2.3e-3);
+    - for points spread around the origin out to ``a = 12`` nothing cancels and the form matches
+      ``"variance"``.
+
+    Rows that take the floor take its derivatives. On coincident points their first derivatives in
+    the points, the weights and ``c`` and their second derivatives in ``c`` are exact, but the second
+    derivative in the points misses the spread term's, whose value and first derivative vanish there:
+    an error the size of that second derivative, in float64 too. A tie keeps the GEMM value, so the
+    all-origin cloud and ``c = 0`` use the GEMM value's derivatives.
+
     This is the codebook-centroid operator of the hyperbolic-EMA VQ update
     (GGBall, Bu et al. 2026): pass the assigned encoder points as ``points`` and
     the transposed one-hot assignment matrix ``(num_codes, N)`` as ``weights`` to
@@ -143,25 +183,30 @@ def poincare_weighted_midpoint(
         Curvature (positive).
     eps : float
         Denominator floor guarding the empty-row 0/0 (default: 1e-6).
+    form : {"variance", "gemm"}
+        How ``S_n²`` is evaluated; a static Python choice (default: ``"variance"``, exact; ``"gemm"``
+        is the cheaper form from the contractions, see above).
 
     Returns
     -------
     Array, shape (N, C)
         Weighted gyromidpoints on the Poincaré ball.
-    """
-    points_MC = manifold._cast(jnp.asarray(points_MC))
-    weights_NM = manifold._cast(jnp.asarray(weights_NM))
-    c_arr = manifold._cast_c(c)  # scalar in the manifold's dtype
-    lambda_M, gamma_M, inv_gamma_M, klein_MC = _klein_lift(points_MC, manifold, c_arr)
 
-    # A_n = Σ_m w_nm λ_m x_m and D_n = Σ_m w_nm gamma_m. Both contractions are pinned HIGHEST: this is the
-    # Poincaré counterpart of `lorentz_midpoint`, and λ grows without bound near the boundary, so a
-    # TF32 ~1e-3 relative error on either sum lands directly on the midpoint (see hyperbolix.utils.precision).
-    numerator_NC = jnp.einsum("nm,mc->nc", weights_NM, lambda_M[:, None] * points_MC, precision=MATMUL_PRECISION)  # (N, C)
-    denom_N = jnp.einsum("nm,m->n", weights_NM, gamma_M, precision=MATMUL_PRECISION)  # (N,)
-    # Empty row (all-zero weights) -> denom 0 and numerator 0; map to origin rather than 0/0.
-    # λ ≥ 2 keeps denom > 0 for any row with mass.
-    denom_safe_N = jnp.where(jnp.abs(denom_N) < eps, jnp.ones_like(denom_N), denom_N)  # (N,)
+    Raises
+    ------
+    ValueError
+        If ``form`` is not ``"variance"`` or ``"gemm"``.
+    """
+    if form not in ("variance", "gemm"):
+        raise ValueError(f"form must be 'variance' or 'gemm', got {form!r}")
+    weights_NM, gamma_M, inv_gamma_M, klein_MC, numerator_NC, denom_safe_N, c_arr = _weighted_moments(
+        points_MC, weights_NM, manifold, c, eps
+    )
+    if form == "gemm":
+        raw_N, floor_N = _gemm_spread_sq_terms(weights_NM, inv_gamma_M, numerator_NC, denom_safe_N, c_arr)
+        spread_sq_N = _floored_spread_sq(raw_N, floor_N, weights_NM, c_arr)  # (N,), S_n²
+        # abs: negative weights are unsupported, but keep the square root real for them.
+        return _midpoint_from_spread(numerator_NC, denom_safe_N, safe_sqrt(jnp.abs(spread_sq_N)), manifold, c_arr)
     klein_mean_NC = numerator_NC / denom_safe_N[:, None]  # (N, C), Einstein midpoint k̄_n in Klein
 
     # Σ_m w_nm (1/gamma_m + c·gamma_m·‖k_m - k̄_n‖²), the differences taken directly (no expanded squares).
@@ -182,6 +227,57 @@ def poincare_weighted_midpoint(
     return _midpoint_from_moments(numerator_NC, denom_safe_N, var_N, manifold, c_arr)
 
 
+def _weighted_moments(
+    points_MC: Array, weights_NM: Array, manifold: Poincare, c: float, eps: float
+) -> tuple[Array, Array, Array, Array, Array, Array, Array]:
+    """Cast the inputs and form ``A_n``, ``D_n`` (empty rows set to 1) and the per-point lift.
+
+    Returns ``(weights_NM, gamma_M, 1/gamma_M, klein_MC, A_NC, D_safe_N, c)``, all in the manifold's dtype.
+    """
+    points_MC = manifold._cast(jnp.asarray(points_MC))
+    weights_NM = manifold._cast(jnp.asarray(weights_NM))
+    c_arr = manifold._cast_c(c)  # scalar in the manifold's dtype
+    lambda_M, gamma_M, inv_gamma_M, klein_MC = _klein_lift(points_MC, manifold, c_arr)
+
+    # A_n = Σ_m w_nm λ_m x_m and D_n = Σ_m w_nm gamma_m. Both contractions are pinned HIGHEST: this is the
+    # Poincaré counterpart of `lorentz_midpoint`, and λ grows without bound near the boundary, so a
+    # TF32 ~1e-3 relative error on either sum lands directly on the midpoint (see hyperbolix.utils.precision).
+    numerator_NC = jnp.einsum("nm,mc->nc", weights_NM, lambda_M[:, None] * points_MC, precision=MATMUL_PRECISION)  # (N, C)
+    denom_N = jnp.einsum("nm,m->n", weights_NM, gamma_M, precision=MATMUL_PRECISION)  # (N,)
+    # Empty row (all-zero weights) -> denom 0 and numerator 0; map to origin rather than 0/0.
+    # λ ≥ 2 keeps denom > 0 for any row with mass.
+    denom_safe_N = jnp.where(jnp.abs(denom_N) < eps, jnp.ones_like(denom_N), denom_N)  # (N,)
+    return weights_NM, gamma_M, inv_gamma_M, klein_MC, numerator_NC, denom_safe_N, c_arr
+
+
+def _gemm_spread_sq_terms(
+    weights_NM: Array, inv_gamma_M: Array, numerator_NC: Array, denom_N: Array, c_arr: Array
+) -> tuple[Array, Array]:
+    """``(D_n² - c‖A_n‖², D_n·Σ_m w_nm/gamma_m)``: ``S_n²`` from the contractions, and its floor.
+
+    The floor is the variance identity's first term alone. For non-negative weights every dropped
+    term is non-negative, so it is a lower bound on ``S_n²``, and it is exact when a row's weight
+    sits on coincident points (one point, in particular).
+    """
+    raw_N = denom_N * denom_N - c_arr * jnp.sum(numerator_NC * numerator_NC, axis=-1)  # (N,), cancels far out
+    inv_sum_N = jnp.einsum("nm,m->n", weights_NM, inv_gamma_M, precision=MATMUL_PRECISION)  # (N,)
+    return raw_N, denom_N * inv_sum_N
+
+
+def _floored_spread_sq(raw_N: Array, floor_N: Array, weights_NM: Array, c_arr: Array) -> Array:
+    """``max(D_n² - c‖A_n‖², D_n·Σ_m w_nm/gamma_m)`` where the floor is a lower bound, else the GEMM value.
+
+    The floor bounds ``S_n²`` from below only for ``c > 0`` and a row without negative weights. At ``c = 0``
+    the two agree for every cloud (each dropped term carries a factor ``c``) and only the GEMM value has
+    the right derivative in ``c``; for ``c < 0`` (a ``Stereographic`` sphere) the dropped terms are not
+    signed. A tie keeps the GEMM value and its derivative (``where``, not ``maximum``, whose derivative
+    splits a tie between the two).
+    """
+    # (N,): the row's smallest weight. It only selects, so no derivative flows through it.
+    floor_valid_N = (c_arr > 0) & (jnp.min(weights_NM, axis=-1) >= 0)
+    return jnp.where(floor_valid_N & (raw_N < floor_N), floor_N, raw_N)  # (N,)
+
+
 def _klein_lift(points_MC: Array, manifold: Poincare, c_arr: Array) -> tuple[Array, Array, Array, Array]:
     """``(λ_m, gamma_m, 1/gamma_m, k_m)`` of ball points, with ``gamma = λ - 1`` and ``k = λ·x/gamma`` (Klein)."""
     # λ per point (conformal_factor is batched and returns (M, 1)), then gamma = λ - 1 = (1 + c‖x‖²)·λ/2
@@ -198,6 +294,11 @@ def _midpoint_from_moments(numerator_NC: Array, denom_N: Array, var_N: Array, ma
     """``mu_n = A_n/(D_n + S_n)`` with ``S_n = sqrt(D_n·var_n)``, projected onto the ball."""
     # S_n² = D_n·var_n. abs: negative weights are unsupported, but keep the square roots real for them.
     spread_N = safe_sqrt(jnp.abs(denom_N)) * safe_sqrt(jnp.abs(var_N))  # (N,), S_n
+    return _midpoint_from_spread(numerator_NC, denom_N, spread_N, manifold, c_arr)
+
+
+def _midpoint_from_spread(numerator_NC: Array, denom_N: Array, spread_N: Array, manifold: Poincare, c_arr: Array) -> Array:
+    """``mu_n = A_n/(D_n + S_n)``, projected onto the ball."""
     mu_NC = numerator_NC / (denom_N + spread_N)[:, None]  # (N, C)
     return jax.vmap(manifold.proj, in_axes=(0, None))(mu_NC, c_arr)
 

@@ -109,6 +109,7 @@ from hyperbolix.nn_layers import (
     lorentz_midpoint,
     lorentz_residual,
     lorentz_scale,
+    poincare_weighted_midpoint,
     sinh_lift_to_hyperboloid,
     spatial_to_hyperboloid,
 )
@@ -465,7 +466,10 @@ def _manifold_layer_cases():
     pv_BHWC = _t((2, 4, 4, 3), seed=17, scale=1.0)
     v_NC = _t((16, 5), seed=18)
     v_BHWC = _t((2, 4, 4, 3), seed=19)
+    p_MC, w_NM = _p((6, 5), seed=20), jnp.abs(_t((3, 6), seed=21))
     return {
+        "poincare.poincare_weighted_midpoint[variance]": lambda c: poincare_weighted_midpoint(p_MC, w_NM, P32, c),
+        "poincare.poincare_weighted_midpoint[gemm]": lambda c: poincare_weighted_midpoint(p_MC, w_NM, P32, c, form="gemm"),
         "hyp.FHNN": lambda c: HypLinearHyperboloidFHNN(H32, 6, 8, rngs=_rngs())(x_BA, c),
         "hyp.HypConv2DHyperboloidFHNN": lambda c: HypConv2DHyperboloidFHNN(H32, 4, 5, 3, rngs=_rngs())(x_BHWA, c),
         "hyp.HypRegressionHyperboloid": lambda c: HypRegressionHyperboloid(H32, 6, 3, rngs=_rngs())(x_BA, c),
@@ -556,6 +560,8 @@ C64_CASE_NAMES = (
     "hyp.HypRegressionHyperboloid",
     "poincare.HypLinearPoincare",
     "poincare.HypRegressionPoincarePP",
+    "poincare.poincare_weighted_midpoint[variance]",
+    "poincare.poincare_weighted_midpoint[gemm]",
     "poincare.PoincareBatchNorm2D",
     "poincare.HypVQEmbeddingPoincare",
     "poincare.HypVQMLRPoincare",
@@ -836,7 +842,7 @@ from hyperbolix.manifolds import Hyperboloid, Poincare
 from hyperbolix.nn_layers import (
     FGGConv2D, FGGLinear, FGGLorentzMLR, HypConv2DHyperboloid, HypConv2DPoincare, HypLinearHyperboloidFHNN,
     HypLinearPoincare, HypLinearPoincarePP, HypRegressionHyperboloid, HypRegressionPoincare,
-    HypRegressionPoincarePP,
+    HypRegressionPoincarePP, poincare_weighted_midpoint,
 )
 
 
@@ -873,6 +879,15 @@ def build():
     space_ND = np.linspace(-0.9, 1.3, 12, dtype=np.float32).reshape(3, 4)
     time_N1 = np.sqrt(np.float32(1) + np.sum(space_ND**2, axis=-1, keepdims=True, dtype=np.float32))
     out["Hyperboloid.log_radius_concat"] = hyp.log_radius_concat(jnp.asarray(np.concatenate([time_N1, space_ND], -1)), 1.0)
+    # Weighted midpoint at c = 0.9: 4 copies of a point at scaled radius 9 (the gemm form's floor competes with the
+    # GEMM value there), a spread far group and one point near the origin, as NumPy float32 so both processes get the
+    # same input.
+    u_MC = np.array([[0.6, -0.48, 0.64]] * 4 + [[0.62, -0.48, 0.64], [0.6, -0.51, 0.64], [0.6, -0.48, 0.64]])
+    radii_M1 = np.array([9.0, 9.0, 9.0, 9.0, 8.5, 9.5, 1.0])[:, None]
+    pts_MC = (np.tanh(radii_M1 / 2) / np.sqrt(0.9) * u_MC / np.linalg.norm(u_MC, axis=-1, keepdims=True)).astype(np.float32)
+    w_NM = np.float32([[1, 1, 1, 1, 0, 0, 0], [0, 0, 0.5, 0, 1, 1, 0], [0.2, 0, 0, 0, 0, 0, 1]])
+    for form in ("variance", "gemm"):
+        out[f"poincare_weighted_midpoint-{form}"] = poincare_weighted_midpoint(pts_MC, w_NM, poi, 0.9, form=form)
     return out
 """
 
