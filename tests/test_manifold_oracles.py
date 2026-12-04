@@ -2599,12 +2599,14 @@ def test_hyperboloid_ptransp_along_an_axis_toward_the_origin_matches_float64(a: 
 
 
 @pytest.mark.parametrize("a", [10.0, 12.0])
-@pytest.mark.parametrize("target", ["origin", "near"])
+@pytest.mark.parametrize("target", ["ray1", "near"])
 def test_hyperboloid_ptransp_returns_a_tangent_time_slot(a: float, target: str):
     """The returned time slot is ``⟨y_s, w_s⟩/y₀`` to rounding, measured in float64 on the float32 output.
 
-    Bound 1e-6 relative to ``‖w_s‖`` (measured at most 3.7e-9). 1.6 carried the time slot through the
-    closed form and gave 8.0e-4 / 4.6e-3 for the near target.
+    Targets: scaled radius 1 on x's ray, and scaled radius 0.05 in a random direction (at the origin
+    itself both sides are exactly 0, so that target could not fail). Bound 1e-6 relative to ``‖w_s‖``
+    (measured at most 1.3e-7 for the ray target, 3.7e-9 for the near one). 1.6 carried the time slot
+    through the closed form and gave 9.0e-4 / 6.8e-3 for the ray target and 8.0e-4 / 4.6e-3 for the near one.
     """
     tangency = max(_inward_ptransp_errors(a, target, seed)["tangency"] for seed in range(_PT_DRAWS))
     assert tangency <= 1e-6, f"a={a}, target={target}: tangency residual {tangency:.2e}"
