@@ -724,39 +724,6 @@ def test_causal_linear_attention_contraction_in_scan_matches_stacked_states(dtyp
     assert float(jnp.max(jnp.abs(grad_got - grad_expected))) <= 10 * atol * float(jnp.max(jnp.abs(grad_expected)))
 
 
-@pytest.mark.parametrize("cls", [HyperbolicLinearAttention, HyperbolicSoftmaxAttention, HyperbolicFullAttention])
-@pytest.mark.parametrize("dtype,rtol", [(jnp.float32, 1e-6), (jnp.float64, 1e-14)], ids=["f32", "f64"])
-def test_project_qkv_one_gemm_matches_per_head_htclinear(cls, dtype, rtol):
-    """``_project_qkv`` concatenates the per-head kernels into one GEMM (1.7.0); it gives the values and parameter
-    gradients of applying each head's HTCLinear and stacking (v1.6.0), across curvatures, jitted."""
-    model = cls(7, 5, num_heads=3, param_dtype=dtype, rngs=nnx.Rngs(4))
-    raw = jax.random.normal(jax.random.PRNGKey(32), (2, 9, 7), dtype=dtype) * 0.7
-    x = jax.vmap(jax.vmap(Hyperboloid(dtype=dtype).proj, in_axes=(0, None)), in_axes=(0, None))(raw, 0.8)
-    graphdef, state = nnx.split(model)
-
-    def per_head(state, x):
-        m = nnx.merge(graphdef, state)
-        return tuple(
-            jnp.stack([proj(x, 0.8, 1.3) for proj in projections], axis=2)  # (B, N, H, A)
-            for projections in (m.query_projections, m.key_projections, m.value_projections)
-        )
-
-    def one_gemm(state, x):
-        return nnx.merge(graphdef, state)._project_qkv(x, 0.8, 1.3)
-
-    for got, expected in zip(jax.jit(one_gemm)(state, x), jax.jit(per_head)(state, x), strict=True):
-        assert got.shape == expected.shape == (2, 9, 3, 6) and got.dtype == dtype
-        assert float(jnp.max(jnp.abs(got - expected))) <= rtol * float(jnp.max(jnp.abs(expected)))
-
-    def loss(fn):
-        return lambda state, x: sum(jnp.sum(jnp.sin(t)) for t in fn(state, x))
-
-    grads_got = jax.jit(jax.grad(loss(one_gemm), argnums=(0, 1)))(state, x)
-    grads_expected = jax.jit(jax.grad(loss(per_head), argnums=(0, 1)))(state, x)
-    for got, expected in zip(jax.tree.leaves(grads_got), jax.tree.leaves(grads_expected), strict=True):
-        assert float(jnp.max(jnp.abs(got - expected))) <= 10 * rtol * float(jnp.max(jnp.abs(expected)))
-
-
 @pytest.mark.parametrize("dtype,rtol", [(jnp.float32, 1e-6), (jnp.float64, 1e-14)], ids=["f32", "f64"])
 @pytest.mark.parametrize("centroid_form", ["variance", "gemm"])
 def test_full_attention_one_head_skips_the_head_average(dtype, rtol, centroid_form):

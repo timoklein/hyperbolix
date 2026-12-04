@@ -15,7 +15,6 @@ H : number of attention heads
 M : key sequence length (``N``; a separate letter for the key axis of pairwise arrays)
 D : spatial dimension per head (``out_features``)
 A : ambient dimension (``D + 1``)
-R : role of a projection (query, key, value)
 
 References
 ----------
@@ -186,26 +185,15 @@ class _HyperbolicAttentionBase(nnx.Module):
         c_in: float,
         c_attn: float,
     ) -> tuple[Float[Array, "B N H A"], Float[Array, "B N H A"], Float[Array, "B N H A"]]:
-        """Project input to query, key, value and stack across heads.
-
-        The ``3 H`` per-head :class:`HTCLinear` kernels and biases are concatenated at call time and applied as
-        one weight GEMM, followed by one shared ``htc`` tail (curvature scale and time rebuild); the parameter
-        tree keeps one ``HTCLinear`` per head and role. The GEMM follows JAX's default matmul precision, as each
-        ``HTCLinear``'s does. The values are those of applying each ``HTCLinear`` and stacking.
-        """
-        H, D = self.num_heads, self.out_features
-        dtype = x_BNA.dtype
-        projections = [*self.query_projections, *self.key_projections, *self.value_projections]
-        biases = [p.bias for p in projections]
-        assert all(b is not None for b in biases)  # this class builds every projection with a bias
-        # Parameters cast to the working dtype, as HTCLinear does, so float64 storage does not promote.
-        kernel_AF = jnp.concatenate([p.kernel[...] for p in projections], axis=-1).astype(dtype)  # (A_in, 3*H*D)
-        bias_F = jnp.concatenate([b[...] for b in biases if b is not None], axis=-1).astype(dtype)  # (3*H*D,)
-        # Layer weight GEMM: no `precision` kwarg, as in HTCLinear (see hyperbolix.utils.precision).
-        spatial_BNF = jnp.matmul(x_BNA, kernel_AF) + bias_F  # (B, N, 3*H*D)
-        spatial_BNRHD = spatial_BNF.reshape(*spatial_BNF.shape[:-1], 3, H, D)  # (B, N, 3, H, D), R = role
-        qkv_BNRHA = spatial_to_hyperboloid(spatial_BNRHD, c_in, c_attn, self.eps)  # (B, N, 3, H, A)
-        return qkv_BNRHA[:, :, 0], qkv_BNRHA[:, :, 1], qkv_BNRHA[:, :, 2]  # each (B, N, H, A)
+        """Project input to query, key, value and stack across heads."""
+        query_per_head = [self.query_projections[h](x_BNA, c_in, c_attn) for h in range(self.num_heads)]
+        key_per_head = [self.key_projections[h](x_BNA, c_in, c_attn) for h in range(self.num_heads)]
+        value_per_head = [self.value_projections[h](x_BNA, c_in, c_attn) for h in range(self.num_heads)]
+        return (
+            jnp.stack(query_per_head, axis=2),  # (B, N, H, A)
+            jnp.stack(key_per_head, axis=2),
+            jnp.stack(value_per_head, axis=2),
+        )
 
     def __call__(
         self,
