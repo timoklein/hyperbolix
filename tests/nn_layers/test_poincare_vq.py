@@ -806,9 +806,11 @@ def test_embedding_ste_forward_identity(dtype, dim, c):
 @pytest.mark.parametrize("dtype", DTYPES, ids=["f32", "f64"])
 @pytest.mark.parametrize("num_tokens", [24, 8], ids=["codes-then-gather", "gather-then-codes"])
 def test_embedding_quantized_matches_logmap_of_the_gathered_codes(dtype, num_tokens):
-    """The STE's forward value is ``logmap_0`` of the gathered codes (the 1.6 order) to rounding, whether the
-    layer maps the K = 16 codes and gathers (K <= N) or maps the N gathered codes (K > N). Codes spread out to
-    scaled radius 9 (c = 1)."""
+    """The STE's forward value is ``logmap_0`` of the gathered codes (the 1.6 order), whether the layer maps
+    the K = 16 codes and gathers (K <= N) or maps the N gathered codes (K > N). Codes spread out to scaled
+    radius 9 (c = 1). Against the 1.6 path computed the same way, STE sum ``x + (q - x)`` included, the output
+    is bit-identical, eager and under ``jit``; against ``logmap_0`` of the codes alone it differs by the STE
+    sum's rounding (at most 1 ulp in float32)."""
     c, dim = 1.0, 8
     manifold, layer = _embedding(dtype, dim, num_codes=16, out_dtype=dtype)
     rng = np.random.default_rng(24)
@@ -816,12 +818,22 @@ def test_embedding_quantized_matches_logmap_of_the_gathered_codes(dtype, num_tok
     layer.codebook[...] = jnp.asarray(codes_KC, layer.codebook[...].dtype)
     picks_N = np.arange(num_tokens) % 16  # tokens near codes 0, 1, 2, ...: near and far codes are in use
     near_codes_NC = jax.vmap(Poincare(dtype=jnp.float64).logmap_0, in_axes=(0, None))(jnp.asarray(codes_KC[picks_N]), c)
-    out = layer(jnp.asarray(np.asarray(near_codes_NC) + 0.01 * rng.standard_normal((num_tokens, dim)), dtype), c)
+    x_NC = jnp.asarray(np.asarray(near_codes_NC) + 0.01 * rng.standard_normal((num_tokens, dim)), dtype)
+    out = layer(x_NC, c)
     codebook_KC = jax.vmap(manifold.proj, in_axes=(0, None))(layer.codebook[...], c)
     expected_NC = jax.vmap(manifold.logmap_0, in_axes=(0, None))(codebook_KC[out.indices], c)
     tol = 1e-6 if dtype == jnp.float32 else 1e-14  # measured: at most 1 ulp of the STE sum x + (q - x) in float32
     assert jnp.allclose(out.quantized, expected_NC, rtol=tol, atol=tol), jnp.max(jnp.abs(out.quantized - expected_NC))
     assert len(set(np.asarray(out.indices).tolist())) > 3  # several codes, near and far, are in use
+
+    def quantized_1_6(x_NC, codebook_KC, indices_N):
+        q_tangent_NC = jax.vmap(manifold.logmap_0, in_axes=(0, None))(codebook_KC[indices_N], c)  # (N, C)
+        return x_NC + jax.lax.stop_gradient(q_tangent_NC - x_NC)
+
+    assert jnp.array_equal(out.quantized, quantized_1_6(x_NC, codebook_KC, out.indices))
+    graph, state = nnx.split(layer)
+    jitted = jax.jit(lambda s, x: nnx.merge(graph, s)(x, c).quantized)(state, x_NC)
+    assert jnp.array_equal(jitted, jax.jit(quantized_1_6)(x_NC, codebook_KC, out.indices))
 
 
 @pytest.mark.parametrize("dtype", DTYPES, ids=["f32", "f64"])
