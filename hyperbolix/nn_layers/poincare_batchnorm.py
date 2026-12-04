@@ -137,8 +137,14 @@ def poincare_weighted_midpoint(
     The form therefore takes ``max(D_n² - c‖A_n‖², D_n·Σ_m w_nm/gamma_m)``. The second term is the
     identity's first term alone: for ``c > 0`` and a row without negative weights every dropped term
     ``c·D_n·w_nm·gamma_m·‖k_m - k̄_n‖²`` is non-negative, so it is a lower bound on ``S_n²``, exact
-    when the row's weight sits on coincident points (one point, in particular). Elsewhere (a negative
-    weight in the row, or ``c ≤ 0``, e.g. a ``Stereographic`` sphere) the form keeps the GEMM value.
+    when the row's weight sits on coincident points (one point, in particular). The floor is taken only
+    in rows whose GEMM value cancels at least half of ``D_n²`` (``c‖A_n‖² ≥ D_n²/2``; a tight group
+    passes it from scaled radius ``a = atanh(1/√2) ≈ 0.88``): elsewhere the GEMM value is accurate,
+    and a spread term below its rounding (a small ``c``, a small cloud near the origin) would let
+    rounding pick the floor, whose derivative in ``c`` misses the spread term's, an O(1) share of
+    ``d mu/dc`` there (float32, ``c`` from 1e-8 to 2e-7 or a cloud of radius 1e-4 at ``c = 1``:
+    relative error up to 2.9 before this condition, 2e-6 with it). Rows with a negative weight, and
+    ``c ≤ 0`` (e.g. a ``Stereographic`` sphere), keep the GEMM value too.
     In float32 (c = 1, C = 64, M = N = 64, against the float64 ``"variance"`` result of the same
     inputs):
 
@@ -204,7 +210,7 @@ def poincare_weighted_midpoint(
     )
     if form == "gemm":
         raw_N, floor_N = _gemm_spread_sq_terms(weights_NM, inv_gamma_M, numerator_NC, denom_safe_N, c_arr)
-        spread_sq_N = _floored_spread_sq(raw_N, floor_N, weights_NM, c_arr)  # (N,), S_n²
+        spread_sq_N = _floored_spread_sq(raw_N, floor_N, weights_NM, numerator_NC, denom_safe_N, c_arr)  # (N,), S_n²
         # abs: negative weights are unsupported, but keep the square root real for them.
         return _midpoint_from_spread(numerator_NC, denom_safe_N, safe_sqrt(jnp.abs(spread_sq_N)), manifold, c_arr)
     klein_mean_NC = numerator_NC / denom_safe_N[:, None]  # (N, C), Einstein midpoint k̄_n in Klein
@@ -264,17 +270,24 @@ def _gemm_spread_sq_terms(
     return raw_N, denom_N * inv_sum_N
 
 
-def _floored_spread_sq(raw_N: Array, floor_N: Array, weights_NM: Array, c_arr: Array) -> Array:
-    """``max(D_n² - c‖A_n‖², D_n·Σ_m w_nm/gamma_m)`` where the floor is a lower bound, else the GEMM value.
+def _floored_spread_sq(
+    raw_N: Array, floor_N: Array, weights_NM: Array, numerator_NC: Array, denom_N: Array, c_arr: Array
+) -> Array:
+    """``max(D_n² - c‖A_n‖², D_n·Σ_m w_nm/gamma_m)`` in rows whose GEMM value cancels, else the GEMM value.
 
     The floor bounds ``S_n²`` from below only for ``c > 0`` and a row without negative weights. At ``c = 0``
     the two agree for every cloud (each dropped term carries a factor ``c``) and only the GEMM value has
     the right derivative in ``c``; for ``c < 0`` (a ``Stereographic`` sphere) the dropped terms are not
-    signed. A tie keeps the GEMM value and its derivative (``where``, not ``maximum``, whose derivative
-    splits a tie between the two).
+    signed. A row takes the floor only where the GEMM value cancels at least half of ``D_n²``
+    (``c‖A_n‖² ≥ D_n²/2``, a fixed ratio that implies ``c > 0``): elsewhere it is accurate to a few
+    rounding errors, but a spread term below that rounding (a small ``c``, or a small cloud near the
+    origin) would let rounding pick the floor, whose derivative in ``c`` misses the spread term's, an
+    O(1) share of the total there. A tie keeps the GEMM value and its derivative (``where``, not
+    ``maximum``, whose derivative splits a tie between the two).
     """
-    # (N,): the row's smallest weight. It only selects, so no derivative flows through it.
-    floor_valid_N = (c_arr > 0) & (jnp.min(weights_NM, axis=-1) >= 0)
+    # (N,) selectors only: no derivative flows through them.
+    cancels_N = 2.0 * c_arr * jnp.sum(numerator_NC * numerator_NC, axis=-1) >= denom_N * denom_N  # c‖A‖² ≥ D²/2
+    floor_valid_N = cancels_N & (jnp.min(weights_NM, axis=-1) >= 0)  # the row's smallest weight
     return jnp.where(floor_valid_N & (raw_N < floor_N), floor_N, raw_N)  # (N,)
 
 

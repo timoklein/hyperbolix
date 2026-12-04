@@ -582,6 +582,41 @@ def test_weighted_midpoint_gemm_second_derivatives_match_central_differences():
     _assert_matches_central_differences(jax.jacrev(lambda p: mid(p, 1e-6)), cloud_MC, atol=1e-6)
 
 
+@pytest.mark.parametrize(
+    ("dtype", "c", "radius"),
+    [
+        (jnp.float32, 1.0, 1e-4),
+        (jnp.float32, 5.6e-8, 0.4),
+        (jnp.float32, 1e-7, 0.4),
+        (jnp.float64, 1e-16, 0.4),
+    ],
+    ids=["f32-c1-r1e-4", "f32-c5.6e-8", "f32-c1e-7", "f64-c1e-16"],
+)
+def test_weighted_midpoint_gemm_c_derivative_where_nothing_cancels(dtype, c, radius):
+    """``form="gemm"`` under ``jit``: d(midpoint)/dc of 16 random clouds (8 points in dimension 4, 8 rows of
+    weights in [0, 1]) where ``D² - c‖A‖²`` does not cancel (a small c, or a cloud of Euclidean radius 1e-4 at
+    c = 1). There the spread term is below the GEMM value's rounding, so rounding alone would pick the floor in
+    some rows; the floor's c-derivative misses the spread term's ``D·Σ w·gamma·‖k - k̄‖²``, an O(1) share of the
+    total. Oracle: float64 ``"variance"`` autodiff (it agrees with central differences in c to 1e-4 where those
+    resolve). Before the floor was limited to rows that cancel, the relative error per row reached 1.0 to 2.2;
+    the float32 ``"variance"`` form is at 1e-6."""
+    manifold, manifold64 = Poincare(dtype=dtype), Poincare(dtype=jnp.float64)
+    rng = np.random.default_rng(3)
+    points_BMC = rng.uniform(-radius, radius, (16, 8, 4))
+    weights_BNM = rng.uniform(0.0, 1.0, (16, 8, 8))
+
+    def dmid_dc(manifold, form):
+        def one(p_MC, w_NM, c):
+            return jax.jacfwd(lambda c: poincare_weighted_midpoint(p_MC, w_NM, manifold, c, form=form))(c)
+
+        return jax.jit(jax.vmap(one, in_axes=(0, 0, None)))
+
+    got_BNC = dmid_dc(manifold, "gemm")(jnp.asarray(points_BMC, dtype), jnp.asarray(weights_BNM, dtype), jnp.asarray(c, dtype))
+    ref_BNC = dmid_dc(manifold64, "variance")(jnp.asarray(points_BMC), jnp.asarray(weights_BNM), jnp.asarray(c, jnp.float64))
+    rel_err_BN = jnp.max(jnp.abs(got_BNC.astype(jnp.float64) - ref_BNC), axis=-1) / jnp.max(jnp.abs(ref_BNC), axis=-1)
+    assert float(jnp.max(rel_err_BN)) < (1e-4 if dtype == jnp.float32 else 1e-10), float(jnp.max(rel_err_BN))
+
+
 @pytest.mark.parametrize("dtype", DTYPES, ids=["f32", "f64"])
 def test_weighted_midpoint_gemm_empty_row_and_negative_weights(dtype):
     """An all-zero row maps to the origin with a finite gradient w.r.t. the points; negative weights
