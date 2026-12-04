@@ -73,14 +73,24 @@ def _np_expmap(v_D: np.ndarray, x_D: np.ndarray, c) -> np.ndarray:
     return _np_mobius_add(x_D, _np_tan_c(lam * v_norm / 2, c) * v_D / v_norm, c)
 
 
+def _np_artan_c(s, c):
+    """The inverse of :func:`_np_tan_c`: ``artanh(√c·s)/√c``, ``arctan(√-c·s)/√-c``, ``s`` at ``c = 0``."""
+    if c > 0:
+        return np.arctanh(np.sqrt(c) * s) / np.sqrt(c)
+    if c < 0:
+        return np.arctan(np.sqrt(-c) * s) / np.sqrt(-c)
+    return s
+
+
 def _np_logmap(y_D: np.ndarray, x_D: np.ndarray, c) -> np.ndarray:
-    """``(2/(√c·λ_x))·artanh(√c‖(-x) ⊕ y‖)·((-x) ⊕ y)/‖(-x) ⊕ y‖``, the textbook form (c > 0)."""
+    """``(2/λ_x)·artan_κ(‖(-x) ⊕ y‖)·((-x) ⊕ y)/‖(-x) ⊕ y‖``, the textbook form (signed c, so that the finite
+    differences in ``c`` can step across ``c = 0``)."""
     u_D = _np_mobius_add(-x_D, y_D, c)
     u_norm = _np_norm(u_D)
     if u_norm == 0:
         return np.zeros_like(x_D)
     lam = 2 / (1 - c * (x_D @ x_D))
-    return 2 / (np.sqrt(c) * lam) * np.arctanh(np.sqrt(c) * u_norm) * u_D / u_norm
+    return 2 / lam * _np_artan_c(u_norm, c) * u_D / u_norm
 
 
 _NP_MAPS = {"expmap": _np_expmap, "logmap": _np_logmap}
@@ -199,9 +209,26 @@ def _block_errors(
 
 _D2 = 2
 _TINY_NORMS = (0.0, 1e-20, 1e-15, 1e-13, 1e-8, 1e-3)
-_SIDES = (("-", 1 - 2e-6), ("+", 1 + 2e-6))
-# float32 to 1e-3 (the spec's criterion; measured at most 3e-4), float64 to what the finite differences resolve
-_DERIV_TOL = {jnp.float32: 1e-3, jnp.float64: 1e-6}
+# Relative offset of the two cases next to a seam. It has to exceed the rounding of the gap B_x in the stored inputs
+# (eps/B_x, 1.2e-5 in float32 at scaled radius 6), or both cases land on one side; `_seam_side` checks that they do not.
+_SIDES = (("-", 1 - 5e-4), ("+", 1 + 5e-4))
+_SIGMA_SIDES = (("-", 1e-5), ("+", -1e-5))  # angle offsets from v ⟂ x
+# float32 to 1e-3 (the spec's criterion; measured at most 3e-4). Float64 to 3e-8, more than three times the largest
+# error measured where the points' gaps are at least 0.1 (4.7e-9). Next to the boundary (scaled radius 6, gap 0.01) the
+# long-double finite differences themselves are off by up to 6.9e-6 (expmap) and 1.1e-6 (logmap), while the library is
+# right to 2e-13 there (spec, mpmath; no step size does better: logs/2026-12-04_v1.7/P-ball/review/probe_fd_rel_a6.txt),
+# so float64 keeps 1e-6 there. A block also passes within three times the finite differences' noise (the change from
+# twice the step) where that is larger.
+_DERIV_TOL = {jnp.float32: 1e-3, jnp.float64: 3e-8}
+_DERIV_TOL_NEAR_BOUNDARY = {jnp.float32: 1e-3, jnp.float64: 1e-6}
+
+
+def _case_gap(op: str, p_P: np.ndarray, c: float) -> float:
+    """The smaller gap ``1 - c‖·‖²`` of the points of a case (the base point, and ``y`` for logmap)."""
+    gaps = [1 - c * p_P[_D2 : 2 * _D2] @ p_P[_D2 : 2 * _D2]]
+    if op == "logmap":
+        gaps.append(1 - c * p_P[:_D2] @ p_P[:_D2])
+    return float(min(gaps))
 
 
 def _unit2(angle: float) -> np.ndarray:
@@ -232,13 +259,38 @@ def _bisect(f: Callable[[float], float], lo: float, hi: float) -> float | None:
     return 0.5 * (lo + hi)
 
 
+def _seam_side(label: str, p_P: np.ndarray, c: float, dtype) -> tuple[float, float] | None:
+    """For a seam case: the signed distance of the stored inputs ``p_P`` from the seam, relative to the seam's
+    threshold, and the margin it needs so that the library's ``dtype`` rounding of the same predicate keeps its sign.
+
+    Computed in long double from the stored inputs: ``16·half_sq - 1`` (near/far), ``4·kappa - 1`` (vector form),
+    ``⟨x̂, v̂⟩`` (sigma) and ``16·u² - 1`` (logmap's arsinhc seam). The margin is ``20·eps/B``, ``B`` the smaller gap: the
+    gap ``1 - c‖x‖²`` carries an absolute rounding of a few eps, relative ``eps/B`` (``20·eps`` for sigma).
+    """
+    if "seam" not in label:
+        return None
+    a_D, x_D = np.asarray(p_P[:_D2], dtype=_LD), np.asarray(p_P[_D2 : 2 * _D2], dtype=_LD)
+    c_ = _LD(c)
+    eps = float(np.finfo(np.dtype(dtype)).eps)
+    gap = float(1 - c_ * (x_D @ x_D))
+    if "near/far" in label:  # |half_sq| = |c|·‖v‖²/B_x², the signed one's magnitude
+        return float(16 * abs(c_) * (a_D @ a_D) / _LD(gap) ** 2 - 1), 20 * eps / gap
+    if "frame" in label:
+        return float(4 * _frame_switch(a_D, x_D, c_)), 20 * eps / gap
+    if "sigma" in label:
+        return float((x_D @ a_D) / (_np_norm(x_D) * _np_norm(a_D))), 20 * eps
+    gap_y = float(1 - c_ * (a_D @ a_D))  # arsinhc: a_D is y
+    diff_D = a_D - x_D
+    return float(16 * c_ * (diff_D @ diff_D) / _LD(gap * gap_y) - 1), 20 * eps / min(gap, gap_y)
+
+
 def _expmap_cases(c: float) -> list[tuple[str, np.ndarray]]:
     """``(label, p)`` with ``p = (v, x, c)``: base points at scaled radius 0, 1, 6 (0, 1, 2.5 on the sphere)."""
     if c != 0 and abs(c) < 1e-2:
-        # the curvature crossing 0: base point 0.5, steps of norm 1 and 30 (near region), and 1000 at |c| = 1e-6 (θ ≈ 2,
-        # far region; at |c| = 1e-3 that step leaves the float64 chart)
+        # the curvature crossing 0: base point 0.5, v = 0, tiny steps and steps of norm 1 and 30 (near region), and
+        # 1000 at |c| = 1e-6 (θ ≈ 2, far region; at |c| = 1e-3 that step leaves the float64 chart)
         x_D = 0.5 * _unit2(0.7)
-        norms = (1.0, 30.0, 1000.0) if abs(c) < 1e-5 else (1.0, 30.0)
+        norms = (0.0, 1e-13, 1e-8, 1.0, 30.0, 1000.0) if abs(c) < 1e-5 else (0.0, 1e-13, 1e-8, 1.0, 30.0)
         return [(f"|v|={n:g}", np.concatenate([n * _unit2(2.3), x_D, [c]])) for n in norms]
     k = abs(c) if c != 0 else 1.0
     cases = []
@@ -257,7 +309,7 @@ def _expmap_cases(c: float) -> list[tuple[str, np.ndarray]]:
             steps += [(f"seam near/far {s}", step(0.5 * m, _unit2(2.3))) for s, m in _SIDES]
         if c > 0 and a > 0:
             # sigma = 0: v orthogonal to x, the switch between the two spellings of k±
-            steps += [(f"seam sigma {s}", step(3.0, _unit2(0.7 + np.pi / 2 + d))) for s, d in (("-", 1e-6), ("+", -1e-6))]
+            steps += [(f"seam sigma {s}", step(3.0, _unit2(0.7 + np.pi / 2 + d))) for s, d in _SIGMA_SIDES]
             # kappa = 1/4: the switch from the Cartesian to the frame vector form, on an inward step
             inward = _unit2(0.7 + np.pi + 1e-3)
             t0 = _bisect(lambda t, x_D=x_D, step=step, inward=inward: _frame_switch(step(t, inward), x_D, c), 0.5, 40.0)
@@ -269,10 +321,15 @@ def _expmap_cases(c: float) -> list[tuple[str, np.ndarray]]:
 
 def _check_derivative_cases(manifold: str, op: str, cases: list[tuple[str, np.ndarray]], c: float, dtype) -> None:
     suite = _ad_suite(manifold, op, dtype, _D2)
-    tol = _DERIV_TOL[dtype]
     failures = []
+    seam_signs: dict[str, dict[str, float]] = {}
     for label, p_P in cases:
         p_stored_P = np.asarray(p_P.astype(np.dtype(dtype)), dtype=np.float64)  # what the AD side sees
+        side = _seam_side(label, p_stored_P, c, dtype)
+        if side is not None:  # the stored inputs lie on the labelled side, far enough for the library's rounding
+            pred, margin = side
+            assert abs(pred) >= margin, f"{label}: {pred:.2e} from the seam, needs {margin:.2e}"
+            seam_signs.setdefault(label[:-1], {})[label[-1]] = pred
         got = suite(jnp.asarray(p_stored_P, dtype=dtype))
         want = _fd_oracle(op, p_stored_P, _D2, rel=5e-4)
         errors = _block_errors(*got, want=want, c=c, dim=_D2)
@@ -280,14 +337,18 @@ def _check_derivative_cases(manifold: str, op: str, cases: list[tuple[str, np.nd
         # float64 tolerance only next to the boundary (radius 6, long inward steps: up to about 5e-5).
         coarse = _fd_oracle(op, p_stored_P, _D2, rel=1e-3)
         noise = _block_errors(coarse[0], coarse[1], coarse[2], coarse[2], want=want, c=c, dim=_D2)
+        tol = (_DERIV_TOL if _case_gap(op, p_stored_P, c) >= 0.1 else _DERIV_TOL_NEAR_BOUNDARY)[dtype]
         bad = {k: f"{e:.1e}" for k, e in errors.items() if not e <= max(tol, 3 * noise[k])}
         if bad:
             failures.append(f"{label}: {bad}")
-    assert not failures, f"{manifold}.{op} c={c} ({len(failures)} of {len(cases)} cases, tol {tol}):\n" + "\n".join(failures)
+    for seam, preds in seam_signs.items():
+        assert preds["-"] * preds["+"] < 0, f"{seam}: both cases on one side ({preds})"
+    assert not failures, f"{manifold}.{op} c={c} ({len(failures)} of {len(cases)} cases):\n" + "\n".join(failures)
 
 
 # Stereographic at c > 0 runs the same hyperbolic regions as Poincaré, without `positive_c`: c = 0.1 only
-_EXPMAP_DERIV_CASES = [("poincare", 1.0), ("poincare", 0.1)] + [
+# Poincaré at c = 0 and 1e-6: `LearnableCurvature(init_c=0.0, parameterization="identity")` reaches them
+_EXPMAP_DERIV_CASES = [("poincare", 1.0), ("poincare", 0.1), ("poincare", 0.0), ("poincare", 1e-6)] + [
     ("stereographic", c) for c in (0.1, -0.1, -1.0, 0.0, 1e-6, -1e-6, 1e-3, -1e-3)
 ]
 
@@ -683,14 +744,21 @@ def test_stereographic_expmap_geodesic_length(c, dim, dtype):
 # Poincaré logmap: derivatives at and near coincidence, and the values of the 1.6 body
 # --------------------------------------------------------------------------------------------------
 
-_LOGMAP_DERIV_CURVATURES = (1.0, 0.1)
+_LOGMAP_DERIV_CURVATURES = (1.0, 0.1, 0.0, 1e-6)
 
 
 def _logmap_cases(c: float) -> list[tuple[str, np.ndarray]]:
-    """``(label, p)`` with ``p = (y, x, c)``: base points at scaled radius 0, 1, 6; ``y - x`` from 0 to 3·B_x.
+    """``(label, p)`` with ``p = (y, x, c)``: base points at scaled radius 0, 1, 6; ``y - x`` from 0 to 3·B_x (c = 0
+    and 1e-6: base point 0.5, ``y - x`` from 0 to 1, and 300 at 1e-6).
 
     Also both sides of `_arsinhc`'s seam ``u² = c‖y - x‖²/(B_x·B_y) = 1/16``.
     """
+    if abs(c) < 1e-2:
+        # c = 0 and the curvature next to it: base point 0.5, y - x from 0 to 1 (near region), and 300 at c = 1e-6
+        # (u² ≈ 0.1, far region)
+        x_D = 0.5 * _unit2(0.7)
+        norms = (*_TINY_NORMS, 1.0) + ((300.0,) if c > 0 else ())
+        return [(f"|y-x|={n:g}", np.concatenate([x_D + n * _unit2(2.3), x_D, [c]])) for n in norms]
     cases = []
     for a in (0.0, 1.0, 6.0):
         x_D = np.tanh(a / 2) / np.sqrt(c) * _unit2(0.7)
