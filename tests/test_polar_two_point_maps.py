@@ -121,12 +121,15 @@ def _richardson(fn: Callable[[float], np.ndarray], h) -> np.ndarray:
     return (4 * central(h / 2) - central(h)) / 3
 
 
-def _fd_oracle(op: str, p_P: np.ndarray, dim: int, rel: float = 1e-3) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def _fd_oracle(
+    op: str, p_P: np.ndarray, dim: int, rel: float = 1e-3, h_c: float | None = None, point_scale: float = 1.0
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Value ``(D,)``, Jacobian ``(D, P)`` and Hessian ``(D, P, P)`` of the textbook map at ``p_P``, in long double.
 
     The steps follow the scale on which the map varies: ``rel·B/√k`` for the points (``B`` the smaller gap
     ``1 - c‖·‖²`` of the points involved, at most 1) and ``rel·B·k/(1 + k·s)`` for ``c``, with ``k = |c|`` (1 for
     ``|c| < 1e-2``) and ``s = (λ_x‖step‖/2)²`` the squared Euclidean length of the step, through which ``c`` acts.
+    ``h_c`` replaces the step in ``c``; ``point_scale`` multiplies the steps of the points.
     """
     np_map = _NP_MAPS[op]
     p_P = np.asarray(p_P, dtype=_LD)
@@ -139,8 +142,8 @@ def _fd_oracle(op: str, p_P: np.ndarray, dim: int, rel: float = 1e-3) -> tuple[n
         gaps.append(1 - float(c0 * (p_P[:dim] @ p_P[:dim])))
     gap = min(min(gaps), 1.0)
     s = float(step_D @ step_D) / gaps[0] ** 2
-    h_P = np.full(p_P.size, rel * gap / np.sqrt(k), dtype=_LD)
-    h_P[-1] = rel * gap * k / (1 + k * s)
+    h_P = np.full(p_P.size, rel * gap / np.sqrt(k) * point_scale, dtype=_LD)
+    h_P[-1] = rel * gap * k / (1 + k * s) if h_c is None else h_c
     e_PP = np.eye(p_P.size, dtype=_LD)
 
     def g(q_P: np.ndarray) -> np.ndarray:
@@ -975,14 +978,18 @@ def _stereo_seam_side(label: str, p_P: np.ndarray, c: float, dtype) -> tuple[flo
 
 
 # float32 scaled error: 3e-5 (measured 9e-6 against mpmath, design spec 6.1 item 1), 3e-3 at a base point at scaled
-# radius 6 (B_x ≈ 1e-2; 9.5e-4), 1e-5 on both sides of a seam (3e-6). float64: what the long-double finite
-# differences resolve, `_DERIV_TOL` / `_DERIV_TOL_NEAR_BOUNDARY` (the library is right to 1.7e-12 against mpmath).
+# radius 6 (B_x ≈ 1e-2; 9.5e-4 there, 1.8e-3 in this file's 'a=6 far' pair at c = 0.1), 1e-5 on both sides of a seam
+# (3e-6). float64: what the long-double finite differences resolve (the library is right to 1.7e-12 against mpmath):
+# 1e-12 where the gaps are at least 0.1 (largest error not covered by the noise rule below: 5.1e-14), and
+# `_DERIV_TOL_NEAR_BOUNDARY` next to the boundary (radius 6: 2e-7, the oracle's own rounding). Without a 64-bit
+# long-double mantissa the oracle resolves less, and `_DERIV_TOL` applies.
 # One exception: at |c| < 1e-2 with |u²| ≥ 1/16 (`|y-x|=300` and `seam far +`) the block ∂²/∂c² is the second derivative
 # of `_arsinhc`'s / `_arctanc`'s closed form alone, which float32 gets to 1.8e-4 relative just past the seam (the
 # chain rule through z = √z2 cancels; logs/2026-12-04_v1.7/P-slog/probe_arsinhc_seam.txt). Measured up to 6.7e-5 there,
 # and 7.4e-5 for the 1.6 body at the same inputs (probe_deriv_errors.txt), so 2e-4. The design spec's 3e-5 / 1e-5 did
 # not see it: its unit for ∂²/∂c² at c = 1e-6 is 1/√|c|^5 = 1e15, this file's is 1.
 _STEREO_LOGMAP_TOL32 = {"default": 3e-5, "radius 6": 3e-3, "seam": 1e-5, "closed form at small c": 2e-4}
+_STEREO_LOGMAP_TOL64 = 1e-12 if np.finfo(_LD).eps < 1e-18 else _DERIV_TOL[jnp.float64]
 
 
 def _stereo_tol32(label: str, c: float) -> float:
@@ -991,6 +998,34 @@ def _stereo_tol32(label: str, c: float) -> float:
     if "seam" in label:
         return _STEREO_LOGMAP_TOL32["seam"]
     return _STEREO_LOGMAP_TOL32["radius 6" if label.startswith("a=6") else "default"]
+
+
+def _stereo_fd_oracle(p_P: np.ndarray, c: float, rel: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """:func:`_fd_oracle` of the logmap, with steps that follow the map's own scale next to its two singularities.
+
+    Ball (``c ≥ 1e-2``): the step in ``c`` is ``rel·B·c``. The default ``rel·B·k/(1 + k·s)`` shrinks with
+    ``s = ‖y - x‖²/B_x²``, which reaches 4e4 for a pair near opposite sides of the ball, and gives a step of 1e-10.
+    The textbook ``artanh`` next to its pole carries a long-double rounding of ``eps·(1 + u²)`` relative, which
+    that step squared turned into errors of order 1 in ``∂²/∂c²`` (the radius-6 'mod' and 'far' pairs). ``c`` acts
+    through ``B = 1 - c‖·‖²`` (scale ``B/‖·‖² ≥ B·c``) and through ``u² ∝ c`` (scale at least ``c``).
+
+    Sphere (``c ≤ -1e-2``): the steps of the points shrink by ``√(1 + u²)``, the cosine of half the angle, which
+    is the distance to the antipode on the scale of the chart. At 0.01 rad short of it the default steps came to
+    a tenth of that distance, and the second differences in the points were off by up to 1e-3.
+    """
+    if c >= 1e-2:
+        gap = min(_case_gap("logmap", p_P, c), 1.0)
+        return _fd_oracle("logmap", p_P, _D2, rel=rel, h_c=rel * gap * c)
+    if c <= -1e-2:
+        cos_half = float(np.sqrt(1 + _np_u_sq(p_P[:_D2], p_P[_D2 : 2 * _D2], c)))
+        return _fd_oracle("logmap", p_P, _D2, rel=rel, point_scale=cos_half)
+    return _fd_oracle("logmap", p_P, _D2, rel=rel)
+
+
+# A block passes within three times the finite differences' noise where that exceeds its tolerance; the noise itself must
+# stay below this cap, so that a case the oracle cannot resolve fails instead of passing on its own noise. Measured at
+# most 1.4e-5 (radius-6 pairs; 0.07 to 2.6 there before the step in c followed the map's scale).
+_STEREO_FD_NOISE_CAP = 1e-4
 
 
 def _check_stereo_logmap_cases(cases: list[tuple[str, np.ndarray]], c: float, dtype) -> None:
@@ -1005,14 +1040,18 @@ def _check_stereo_logmap_cases(cases: list[tuple[str, np.ndarray]], c: float, dt
             assert abs(pred) >= margin, f"{label}: {pred:.2e} from the seam, needs {margin:.2e}"
             seam_signs.setdefault(label[:-1], {})[label[-1]] = pred
         got = suite(jnp.asarray(p_stored_P, dtype=dtype))
-        want = _fd_oracle("logmap", p_stored_P, _D2, rel=5e-4)
+        want = _stereo_fd_oracle(p_stored_P, c, rel=5e-4)
         errors = _block_errors(*got, want=want, c=c, dim=_D2)
-        coarse = _fd_oracle("logmap", p_stored_P, _D2, rel=1e-3)
+        coarse = _stereo_fd_oracle(p_stored_P, c, rel=1e-3)
         noise = _block_errors(coarse[0], coarse[1], coarse[2], coarse[2], want=want, c=c, dim=_D2)
+        unresolved = {k: f"{3 * e:.1e}" for k, e in noise.items() if not 3 * e <= _STEREO_FD_NOISE_CAP}
+        if unresolved:
+            failures.append(f"{label}: oracle noise above {_STEREO_FD_NOISE_CAP:g}: {unresolved}")
         if dtype == jnp.float32:
             tol = _stereo_tol32(label, c)
         else:
-            tol = (_DERIV_TOL if _case_gap("logmap", p_stored_P, c) >= 0.1 else _DERIV_TOL_NEAR_BOUNDARY)[dtype]
+            near = _case_gap("logmap", p_stored_P, c) < 0.1
+            tol = _DERIV_TOL_NEAR_BOUNDARY[dtype] if near else _STEREO_LOGMAP_TOL64
         bad = {k: f"{e:.1e}" for k, e in errors.items() if not e <= max(tol, 3 * noise[k])}
         if bad:
             failures.append(f"{label}: {bad}")
