@@ -1054,8 +1054,9 @@ def test_lorentz_midpoint_gemm_floor_skips_signed_weight_rows_and_nonpositive_c(
         )
 
 
+@pytest.mark.parametrize("c", [0.3, 1.0, 2.5])
 @pytest.mark.parametrize("a", [8.0, 10.0])
-def test_lorentz_midpoint_gemm_floor_keeps_the_curvature_derivative(a):
+def test_lorentz_midpoint_gemm_floor_keeps_the_curvature_derivative(a, c):
     """Float32 far coincident clusters lifted with ``spatial_to_hyperboloid(s, c)``: ``d/dc`` is right where the floor binds.
 
     The midpoint of coincident points is the point itself, so its spatial part is ``s`` at every ``c``
@@ -1063,9 +1064,10 @@ def test_lorentz_midpoint_gemm_floor_keeps_the_curvature_derivative(a):
     inputs). Flooring ``-c<h,h>_L`` itself left its explicit ``c``-derivative ``h_0^2 - |h_s|^2`` at the
     rounded GEMM value, so ``d/dc`` was off by ~``(gemm - bound)/c``: 0.07 at ``a = 8`` and 4.5 at
     ``a = 10`` in units of ``|G| |s| / c`` (v1.6.0: 0.2 and 0.3). Flooring the ``c``-free factor gives
-    ~3e-8. ``logs/2026-12-04_v1.7/L-mid/review_floor1_cderiv*.out``.
+    ~3e-8. ``logs/2026-12-04_v1.7/L-mid/review_floor1_cderiv*.out``. At ``c`` = 0.3 and 2.5 the error is at most
+    4.2e-7 (``logs/2026-12-04_v1.7/merge1/probe_cderiv_over_c.out``).
     """
-    m, d, c = 4, 8, 1.0
+    m, d = 4, 8
     g_D = jnp.asarray(np.random.default_rng(5).standard_normal(d))
 
     def loss(form, dtype):
