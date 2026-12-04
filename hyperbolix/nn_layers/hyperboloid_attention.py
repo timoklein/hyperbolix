@@ -632,7 +632,8 @@ class HyperbolicFullAttention(_HyperbolicAttentionBase):
     and 1.1e-5 / 4.9e-4 / 2.7e-2 with the island, and the largest attention-weight
     error 7.5e-5 / 0.21 / 1.0 against 9.4e-7 / 3.4e-5 / 1.7e-3; other draws move
     these maxima by up to a factor of 2. The value aggregation stays in the working
-    dtype: in self-attention at ``a = 8`` and ``a = 12`` the island's float32 output
+    dtype and follows ``centroid_form``: in self-attention at ``a = 8`` and ``a = 12``, with
+    ``centroid_form="variance"``, the island's float32 output
     lies 1.2e-4 and 7.7e-3 nats from the float64 output, against 6e-4 to 1e-2
     (depending on the draw) and 4.2 by default. The exact pairwise polar-frame
     evaluation, which would remove the cancellation in float32, is O(N·M·D) in memory
@@ -695,6 +696,9 @@ class HyperbolicFullAttention(_HyperbolicAttentionBase):
         opt-in float64 island against the floor above: the scores equal a float64
         layer's on the same stored spatial coordinates, and at ``a = 8`` the largest
         attention-weight error drops from 0.21 to 3.4e-5 (see "Float32 score floor").
+        The island covers the scores only, not the value aggregation: at large radius pair it
+        with ``centroid_form="variance"``, because the ``"gemm"`` centroid cancels there (median
+        output error 2.4e-2 at ``a = 8`` in float32; see "Centroid form").
         ``jnp.float64`` needs ``jax.config.update("jax_enable_x64", True)``; without it
         JAX computes in float32. ``None`` (the default) computes the similarity from the
         stored points in the working dtype and the rest of the score in at least float32.
