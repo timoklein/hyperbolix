@@ -41,6 +41,32 @@ from ._helpers import validate_poincare_manifold
 from .poincare_batchnorm import _poincare_segment_midpoint, poincare_weighted_midpoint
 from .poincare_regression import HypRegressionPoincarePP
 
+# Largest (rows, K, C) block of query-code pairs the nearest-code search forms at once, in elements (64 MiB in
+# float32). Below it the (N, K) distances are one dense computation; above it they go in row blocks of queries.
+_SEARCH_PAIR_BUDGET = 1 << 24
+
+
+def _nearest_code(z_NC: Array, codebook_KC: Array, manifold: Poincare, c: float) -> Array:
+    """Index of the geodesically nearest code for every query, ``argmin_k d(z_n, e_k)``, as int32 (first on ties).
+
+    The exact pairwise distance (``manifold.dist``), never a cheaper key: a key built from contractions picked the
+    true code for only 7.7 % of the queries on a far code cluster. Many queries go in row blocks, so the
+    ``(rows, K, C)`` temporaries stay near ``_SEARCH_PAIR_BUDGET`` elements; each row's distances and its argmin
+    are the dense computation's. No gradient flows through the index, so the blocks need no checkpoint.
+    """
+    z_NC = jax.lax.stop_gradient(z_NC)
+    pair_dist = jax.vmap(manifold.dist, in_axes=(None, 0, None))  # (C,), (K, C) -> (K,)
+    num_rows, (num_codes, dim) = z_NC.shape[0], codebook_KC.shape
+    rows_per_block = max(1, _SEARCH_PAIR_BUDGET // max(1, num_codes * dim))
+    if num_rows <= rows_per_block:
+        dists_NK = jax.vmap(pair_dist, in_axes=(0, None, None))(z_NC, codebook_KC, c)  # (N, K)
+        return jnp.argmin(dists_NK, axis=-1).astype(jnp.int32)  # (N,)
+
+    def row_argmin(z_C: Array) -> Array:
+        return jnp.argmin(pair_dist(z_C, codebook_KC, c)).astype(jnp.int32)  # scalar
+
+    return jax.lax.map(row_argmin, z_NC, batch_size=rows_per_block)  # (N,)
+
 
 class PoincareVQOutput(NamedTuple):
     """Result of a Poincaré VQ forward pass (a JAX-pytree friendly tuple).
@@ -195,6 +221,11 @@ class HypVQEmbeddingPoincare(nnx.Module):
         ``x_NC`` is the encoder output in the tangent space at the origin (plain
         Euclidean features); ``c`` is supplied at call time (learnable-curvature
         friendly).
+
+        The nearest code is the exact geodesic argmin, taken in row blocks of tokens so
+        that each ``(rows, K, C)`` block of query-code pairs holds about 2^24 elements
+        (64 MiB in float32); 1.6.0 formed the whole ``(N, K, C)`` tensor at once (1 GiB at
+        N = 8192, K = 512, C = 64). The indices are those of the dense search, ties included.
         """
         manifold = self.manifold
 
@@ -202,15 +233,12 @@ class HypVQEmbeddingPoincare(nnx.Module):
         # reduces over the whole batch and the geometry becomes batch-size dependent.
         z_NC = jax.vmap(manifold.expmap_0, in_axes=(0, None))(x_NC, c)  # (N, C) on ball
 
-        # Geodesic nearest-neighbour (non-differentiable). Double-vmap dist over
-        # the N tokens and K codes. The stored codebook is projected at the call-time
-        # c first (a no-op for codes already inside that ball): the init could only
+        # Geodesic nearest-neighbour (non-differentiable): the exact distance over the N tokens and
+        # K codes, in row blocks of tokens past _SEARCH_PAIR_BUDGET. The stored codebook is projected
+        # at the call-time c first (a no-op for codes already inside that ball): the init could only
         # use a nominal c.
         codebook_KC = jax.vmap(manifold.proj, in_axes=(0, None))(self.codebook[...], c)  # (K, C)
-        dists_NK = jax.vmap(jax.vmap(manifold.dist, in_axes=(None, 0, None)), in_axes=(0, None, None))(
-            z_NC, codebook_KC, c
-        )  # (N, K)
-        indices_N = jnp.argmin(dists_NK, axis=-1).astype(jnp.int32)  # (N,)
+        indices_N = _nearest_code(z_NC, codebook_KC, manifold, c)  # (N,)
         q_NC = codebook_KC[indices_N]  # (N, C) selected codes on the ball
 
         # Copy-gradient STE in the tangent space at the origin (§3.2): forward

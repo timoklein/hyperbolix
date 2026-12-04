@@ -786,6 +786,71 @@ def test_embedding_selects_geodesic_nearest_code(dtype, dim, c):
 
 
 @pytest.mark.parametrize("dtype", DTYPES, ids=["f32", "f64"])
+def test_embedding_search_in_row_blocks_matches_the_dense_search(dtype, monkeypatch):
+    """The nearest-code search in row blocks (forced by a tiny pair budget: blocks of 3 tokens with a remainder)
+    picks the index of the dense search, ``argmin`` over the full (N, K) ``manifold.dist`` matrix (the search
+    before 1.7), for every token: exact ties between duplicated codes (first index wins), tokens sitting on a
+    code, and a far code cluster at scaled radius 8 whose codes lie within distance 1 of each other."""
+    from hyperbolix.nn_layers import poincare_vq
+
+    c, dim = 1.0, 8
+    manifold, layer = _embedding(dtype, dim, num_codes=16)
+    manifold64 = Poincare(dtype=jnp.float64)
+    rng = np.random.default_rng(23)
+    near_KC = np.stack([_ball_point_at(a, rng.standard_normal(dim), c, jnp.float64) for a in rng.uniform(0.0, 3.0, 8)])
+    centre_C = _ball_point_at(8.0, rng.standard_normal(dim), c, jnp.float64)
+
+    def around_centre(n, radius):  # centre ⊕ offsets: within geodesic distance `radius` of the centre
+        offsets = [_ball_point_at(radius * rng.uniform(0.2, 1.0), rng.standard_normal(dim), c, jnp.float64) for _ in range(n)]
+        return np.stack([np.asarray(manifold64.addition(centre_C, o, c)) for o in offsets])
+
+    codes_KC = np.concatenate([near_KC, around_centre(4, 0.5), near_KC[:4]])  # codes 12..15 duplicate codes 0..3
+    layer.codebook[...] = jnp.asarray(codes_KC, layer.codebook[...].dtype)
+    tokens_on_ball = np.concatenate([codes_KC[:4], around_centre(13, 0.5)])
+    x_NC = np.concatenate(
+        [
+            rng.standard_normal((20, dim)) * 0.6,
+            np.asarray(jax.vmap(manifold64.logmap_0, in_axes=(0, None))(jnp.asarray(tokens_on_ball), c)),
+        ]
+    )
+    x_NC = jnp.asarray(x_NC, dtype)
+
+    def dense_indices(z_NC):
+        codebook_KC = jax.vmap(manifold.proj, in_axes=(0, None))(layer.codebook[...], c)
+        dist_NK = jax.vmap(jax.vmap(manifold.dist, in_axes=(None, 0, None)), in_axes=(0, None, None))(z_NC, codebook_KC, c)
+        return jnp.argmin(dist_NK, axis=-1).astype(jnp.int32)
+
+    monkeypatch.setattr(poincare_vq, "_SEARCH_PAIR_BUDGET", 3 * 16 * dim)
+    for run in (layer, jax.jit(lambda x: layer(x, c))):
+        out = run(x_NC, c) if run is layer else run(x_NC)
+        assert jnp.array_equal(out.indices, dense_indices(out.z))
+    assert set(np.asarray(out.indices[20:24]).tolist()) == {0, 1, 2, 3}  # ties resolve to the first copy
+    assert np.any(np.asarray(out.indices[24:]) >= 8)  # the far tokens pick far codes
+
+
+def test_embedding_search_memory_is_bounded():
+    """The compiled forward and ``value_and_grad`` of ``HypVQEmbeddingPoincare`` at N = 8192, K = 512, C = 64
+    (float32) need less temporary memory than one (N, K, C) block of query-code pairs (1 GiB): the search goes
+    in row blocks of at most 2^24 pair elements (64 MiB)."""
+    manifold = Poincare(dtype=jnp.float32)
+    vq = HypVQEmbeddingPoincare(manifold, 512, 64, rngs=nnx.Rngs(0))
+    graphdef, state = nnx.split(vq)
+    x_NC = jax.ShapeDtypeStruct((8192, 64), jnp.float32)
+
+    def fwd(state, x_NC):
+        return nnx.merge(graphdef, state)(x_NC, 1.0).quantized
+
+    def vag(state, x_NC):
+        return jax.value_and_grad(lambda x: jnp.sum(nnx.merge(graphdef, state)(x, 1.0).quantized))(x_NC)
+
+    for fn in (fwd, vag):
+        analysis = jax.jit(fn).lower(state, x_NC).compile().memory_analysis()
+        if analysis is None:
+            pytest.skip("backend reports no memory analysis")
+        assert analysis.temp_size_in_bytes < 256 * 2**20, (fn.__name__, analysis.temp_size_in_bytes)
+
+
+@pytest.mark.parametrize("dtype", DTYPES, ids=["f32", "f64"])
 @pytest.mark.parametrize("dim", [2, 8], ids=["dim2", "dim8"])
 @pytest.mark.parametrize("c", [0.1, 1.0], ids=["c0.1", "c1.0"])
 def test_embedding_gradient_routes_to_encoder_not_codebook(dtype, dim, c):
