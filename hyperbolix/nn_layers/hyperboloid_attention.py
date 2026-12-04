@@ -364,25 +364,23 @@ class HyperbolicLinearAttention(_HyperbolicAttentionBase):
 
             def scan_step(carry, inputs):
                 S_BHDE, z_BHD = carry
-                q_BHD, k_BHD, v_BHD = inputs
+                k_BHD, v_BHD = inputs
                 # Attention geometry, pinned HIGHEST: this outer product accumulates across the
                 # whole prefix, so a TF32 rounding of each term compounds along the scan and the
                 # numerator/denominator ratio below inherits it (see hyperbolix.utils.precision).
                 S_BHDE = S_BHDE + jnp.einsum("bhd,bhe->bhde", k_BHD, v_BHD, precision=MATMUL_PRECISION)
                 z_BHD = z_BHD + k_BHD
-                # output_n = Q_n @ S_n / (Q_n @ z_n), contracted inside the step so the scan emits
-                # (B, H, E) per step instead of the whole (B, H, D, E) state: the stacked states were
-                # N*B*H*D*E elements (2 GiB in float32 at N = 2048, B = 8, H = 8, D = 64). Attention
-                # geometry, pinned HIGHEST — the causal-mask properties the tests assert (no future
-                # leakage, first token attends to itself alone) are exact identities that TF32 breaks.
-                num_BHE = jnp.einsum("bhd,bhde->bhe", q_BHD, S_BHDE, precision=MATMUL_PRECISION)
-                den_BH = jnp.einsum("bhd,bhd->bh", q_BHD, z_BHD, precision=MATMUL_PRECISION)
-                return (S_BHDE, z_BHD), (num_BHE, den_BH)
+                return (S_BHDE, z_BHD), (S_BHDE, z_BHD)
 
             init_S = jnp.zeros((B_size, H, D, D), dtype=focused_key_BNHD.dtype)
             init_z = jnp.zeros((B_size, H, D), dtype=focused_key_BNHD.dtype)
-            _, (num_NBHD, den_NBH) = jax.lax.scan(scan_step, (init_S, init_z), (fq_NBHD, fk_NBHD, fv_NBHD))
-            den_NBH1 = den_NBH[..., None]  # (N, B, H, 1)
+            _, (S_cum_NBHDE, z_cum_NBHD) = jax.lax.scan(scan_step, (init_S, init_z), (fk_NBHD, fv_NBHD))
+
+            # output_n = Q_n @ S_n / (Q_n @ z_n); attention geometry, pinned HIGHEST — the
+            # causal-mask properties the tests assert (no future leakage, first token attends to
+            # itself alone) are exact identities that TF32 breaks.
+            num_NBHD = jnp.einsum("nbhd,nbhde->nbhe", fq_NBHD, S_cum_NBHDE, precision=MATMUL_PRECISION)  # (N, B, H, D)
+            den_NBH1 = jnp.einsum("nbhd,nbhd->nbh", fq_NBHD, z_cum_NBHD, precision=MATMUL_PRECISION)[..., None]  # (N, B, H, 1)
             output_spatial_BNHD = jnp.transpose(_kernel_ratio(num_NBHD, den_NBH1), (1, 0, 2, 3))  # (B, N, H, D)
         else:
             # 2. Bidirectional linear attention via kernel trick: φ(Q)(φ(K)^T V) / φ(Q)(φ(K)^T 1)
