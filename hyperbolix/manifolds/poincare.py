@@ -844,6 +844,67 @@ def _scaled_sinh_cosh(
     return sinh_scaled, cosh_scaled, m, jnp.exp(-2.0 * m), jnp.expm1(-2.0 * m)
 
 
+def _scaled_asinh_hyp(arg: Array, e_neg2m: Array) -> Array:
+    """``sqrt(Ã² + e^{-2m})``, the scaled ``sqrt(1 + A²)``: shared by :func:`_scaled_asinh` and its JVP rule."""
+    return jnp.sqrt(arg * arg + e_neg2m)
+
+
+@jax.custom_jvp
+def _scaled_asinh(arg: Array, m: Array, e_neg2m: Array, em1: Array) -> Array:
+    """``asinh(e^m·Ã)`` from ``Ã = arg``, ``m >= 0``, ``e_neg2m = e^{-2m}`` (plus ``tiny``) and ``em1 = e^{-2m} - 1``.
+
+    Value: ``sign(Ã)·(m + log1p(|Ã| + (Ã² + em1)/(1 + hyp)))`` with ``hyp = sqrt(Ã² + e^{-2m})``, the second
+    line of the identity in :func:`_compute_mlr_pp_tangent`; for ``m = 0`` this is ``jnp.arcsinh``'s own
+    expansion. ``sign`` is a ``where`` (+1 at ``Ã = 0``), and the log1p argument is floored one ulp above -1.
+    It rounds to -1 once ``|Ã| + hyp`` falls below half a rounding step, that is for ``|Ã| ≲ e^{-m}`` at
+    ``m > 16.6`` (float32) or ``36.7`` (float64); the value is then the floor's ``m + log(epsneg)``, not
+    ``asinh(A)``. A computed ``Ã`` carries rounding of about ``eps``, so ``A`` is unknown to more than 1 there
+    anyway; an exactly zero ``Ã`` (an input exactly on the hyperplane, that far past the seam) returns the
+    same floor value instead of 0.
+
+    Derivative (the JVP rule below): ``(dÃ + Ã·dm)/hyp``, the exact total derivative of ``asinh(e^m·Ã)``
+    (``dA/sqrt(1 + A²)`` with ``A = e^m·Ã``, both sides divided by ``e^m``), with ``Ã/hyp`` spelled
+    ``sign·(1 - q)``, ``q = e^{-2m}/(hyp·(hyp + |Ã|))``. The tangents of ``e_neg2m`` and ``em1`` are dropped:
+    they are functions of ``m``, whose whole dependence the ``dm`` term already carries. The rule is therefore
+    exact only for consistent arguments, which every caller passes. ``hyp`` and ``q`` are taken from the
+    primals, so differentiating the rule again (second derivatives) goes through ``e_neg2m``'s own derivative
+    ``-2·e^{-2m}·dm``, which the caller's ``exp(-2m)`` supplies. The value inside the rule is this function
+    again, so every order of derivative of the value comes from this rule, and it is the derivative of
+    ``asinh(e^m·Ã)`` (at the floored values above too, where it is therefore not the derivative of the
+    returned value). At an exactly zero ``Ã`` the second derivatives are finite and correct in
+    forward-over-reverse and forward-over-forward mode; reverse-over-reverse (``grad(grad)``) returns NaN
+    there once ``hyp³ = e^{-3m}`` underflows (``m > 29.6`` in float32, ``236`` in float64), because the
+    transposed ``dÃ/hyp`` forms ``1/hyp³`` before it multiplies by ``Ã = 0``. One ``log1p`` per element and
+    no derivative through the ``log1p`` argument, whose ``1 + (...)`` cancels where ``m > 0`` and
+    ``|Ã| ≲ e^{-m}``.
+    """
+    sign = jnp.where(arg >= 0, 1.0, -1.0).astype(arg.dtype)
+    abs_arg = sign * arg
+    hyp = _scaled_asinh_hyp(arg, e_neg2m)
+    neg_one_up = jnp.asarray(-1.0 + float(jnp.finfo(arg.dtype).epsneg), dtype=arg.dtype)
+    log1p_arg = floor_at(abs_arg + (arg * arg + em1) / (hyp + 1.0), neg_one_up)  # |Ã| + hyp - 1
+    return sign * (m + jnp.log1p(log1p_arg))
+
+
+@_scaled_asinh.defjvp
+def _scaled_asinh_jvp(primals, tangents):
+    arg, m, e_neg2m, em1 = primals
+    d_arg, d_m, _, _ = tangents  # e_neg2m, em1: functions of m, carried by d_m (see the docstring)
+    sign = jnp.where(arg >= 0, 1.0, -1.0).astype(arg.dtype)
+    hyp = _scaled_asinh_hyp(arg, e_neg2m)
+    # (dÃ + Ã·dm)/hyp with the dm coefficient Ã/hyp spelled sign·(1 - q), q = e^{-2m}/(hyp·(hyp + |Ã|))
+    # (from hyp² - Ã² = e^{-2m}). Differentiated again, sign·(1 - q) gives -sign·dq, computed to relative
+    # accuracy; Ã/hyp gives dÃ/hyp - Ã²·dÃ/hyp³, two terms that cancel at large |Ã| (measured: the mixed
+    # d²/dv dr past the seam then lost up to ~2 float32 rounding steps of the gradient). q is formed from
+    # the primals only, so the linearized map never divides a cotangent by hyp twice (which overflowed
+    # float32 at an exactly zero Ã once e^{-2m} underflowed to `tiny`). Two divisions rather than one by
+    # hyp·(hyp + |Ã|): q's own derivative then squares hyp, not hyp², so it stays finite at Ã = 0 down to
+    # e^{-2m} ≈ the dtype's smallest normal (float64 at m = 180 underflowed hyp⁴ to 0).
+    q = (e_neg2m / hyp) / (hyp + sign * arg)  # 1 - |Ã|/hyp, in (0, 1]
+    tangent = sign * (1.0 - q) * d_m + d_arg / hyp
+    return _scaled_asinh(arg, m, e_neg2m, em1), tangent
+
+
 def _compute_mlr_pp_tangent(
     v: Float[Array, "batch in_dim"],
     z: Float[Array, "out_dim in_dim"],
@@ -941,27 +1002,15 @@ def _compute_mlr_pp_tangent(
     # No clamp on the asinh argument, as in `_compute_mlr_pp`. e^{-2m} and e^{-2m} - 1 from the row
     # and column factors (no per-element exp): e^{-2m} = e_T·e_d, e^{-2m} - 1 = (e_T - 1)·e_d + (e_d - 1),
     # exactly 1 and 0 where m = 0. `tiny` (the smallest normal) keeps sqrt(Ã² + e^{-2m}) positive once
-    # e^{-2m} underflows (m > 44 in float32); it changes nothing else. `where` signs, so the
-    # derivative 1/sqrt(Ã² + e^{-2m}) survives at Ã = 0. |Ã| <= e^{2·seam}/2, so Ã² is finite.
+    # e^{-2m} underflows (m > 44 in float32); it changes nothing else. |Ã| <= e^{2·seam}/2, so Ã² is
+    # finite. The value is the log1p form (it keeps a small asinh's relative accuracy where
+    # log(1 + small) loses it); every derivative comes from `_scaled_asinh`'s JVP rule,
+    # (dÃ + Ã·dm)/sqrt(Ã² + e^{-2m}), which is exact at Ã = 0 and needs no second transcendental.
     m_BP = m_T_B1 + m_d_1P  # (B, P), >= 0
     tiny = jnp.asarray(jnp.finfo(asinh_arg_BP.dtype).tiny, dtype=asinh_arg_BP.dtype)
     e_neg2m_BP = e_T_B1 * e_d_1P + tiny  # (B, P)
     em1_BP = em1_T_B1 * e_d_1P + em1_d_1P  # (B, P): e^{-2m} - 1, no cancellation (both terms <= 0)
-    sign_BP = jnp.where(asinh_arg_BP >= 0, 1.0, -1.0).astype(asinh_arg_BP.dtype)
-    abs_arg_BP = sign_BP * asinh_arg_BP
-    arg2_BP = asinh_arg_BP * asinh_arg_BP  # (B, P)
-    hyp_BP = jnp.sqrt(arg2_BP + e_neg2m_BP)  # (B, P)
-    # Derivatives (all orders) come from the log form, 1/hyp and its own derivatives: its backward is
-    # the cheaper one. The value is the log1p form, which keeps a small asinh's relative accuracy
-    # where log(1 + small) loses it; the two differ by rounding only, so the difference carries no
-    # gradient. The log1p argument is floored one ulp above -1: it reaches -1 only for an exactly
-    # zero Ã with e^{-2m} underflowed (an exact-hyperplane point far past the seam, where Ã's own
-    # rounding is many orders larger than the floor's effect).
-    neg_one_up = jnp.asarray(-1.0 + float(jnp.finfo(asinh_arg_BP.dtype).epsneg), dtype=asinh_arg_BP.dtype)
-    log_form_BP = jnp.log(abs_arg_BP + hyp_BP)  # (B, P)
-    log1p_arg_BP = floor_at(abs_arg_BP + (arg2_BP + em1_BP) / (hyp_BP + 1.0), neg_one_up)  # (B, P): |Ã| + hyp - 1
-    log_value_BP = log_form_BP + jax.lax.stop_gradient(jnp.log1p(log1p_arg_BP) - log_form_BP)  # (B, P)
-    asinh_BP = sign_BP * (m_BP + log_value_BP)  # (B, P): asinh(A)
+    asinh_BP = _scaled_asinh(asinh_arg_BP, m_BP, e_neg2m_BP, em1_BP)  # (B, P): asinh(A)
 
     signed_dist2hyp_BP = asinh_BP / sqrt_c  # (B, P)
     res_BP = 2 * z_norm_P1.T * signed_dist2hyp_BP  # z_norm.T broadcasts (1, P) over (B, P)
