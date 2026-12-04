@@ -1265,10 +1265,12 @@ def _cosh_sqrt(z2: Float[Array, "..."], z: Float[Array, "..."] | None = None) ->
 def _arsinhc(z2: Float[Array, "..."], z: Float[Array, "..."] | None = None) -> Float[Array, "..."]:
     """``arsinh(z)/z`` as a smooth function of ``z2 = z²``, with every derivative finite and exact at 0.
 
-    The closed form is :func:`asinh`, whose derivative does not overflow.
+    The closed form is :func:`asinh`, whose derivative does not overflow. A negative ``z2`` with
+    ``-1/16 < z2 < 0`` is valid too: the series gives ``arcsin(w)/w`` at ``z2 = -w²``, the same analytic
+    function (the closed form would be wrong for ``z2 ≤ -1/16``).
 
     Args:
-        z2: Squared argument, ``z2 ≥ 0``
+        z2: Squared argument, ``z2 ≥ 0``, or ``-1/16 < z2 < 0``
         z: Optional ``√z2`` for the closed form (see :func:`_tanhc`)
 
     Returns:

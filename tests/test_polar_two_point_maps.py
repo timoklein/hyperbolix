@@ -632,6 +632,9 @@ _PRIVATE_MAPS = {
     "stereographic._expmap c=1": (stereographic_module._expmap, Stereographic, "expmap", 1.0),
     "stereographic._expmap c=-1": (stereographic_module._expmap, Stereographic, "expmap", -1.0),
     "poincare._logmap": (poincare_module._logmap, Poincare, "logmap", 1.0),
+    # c = -1: scale 0.1 is in the main region, scale 1 in the far sphere region (u² ≈ -0.13)
+    "stereographic._logmap c=1": (stereographic_module._logmap, Stereographic, "logmap", 1.0),
+    "stereographic._logmap c=-1": (stereographic_module._logmap, Stereographic, "logmap", -1.0),
 }
 
 
@@ -861,3 +864,327 @@ def test_logmap_values_equal_the_1_6_body(c, dim, dtype):
     gap_min_B = np.minimum(1 - c * np.sum(x64_BD**2, axis=1), 1 - c * np.sum(y64_BD**2, axis=1))
     scaled_B = rel_B * gap_min_B / float(jnp.finfo(dtype).eps)
     assert float(np.max(scaled_B)) <= _LOGMAP_PIN_EPS, f"largest difference {np.max(scaled_B):.1f} eps/min(B)"
+
+
+# --------------------------------------------------------------------------------------------------
+# Stereographic logmap: derivatives at coincidence, across c = 0 and at both seams; the sphere's far base points and
+# antipode; round trip and length
+# --------------------------------------------------------------------------------------------------
+
+_E1_2 = _unit2(0.7)
+_E2_2 = _unit2(2.3)
+
+
+def _chart_radius(a: float, c: float) -> float:
+    """Chart radius of a point at scaled radius ``a`` (c > 0), angle ``a`` from the chart origin (c < 0), or ``a/2``."""
+    if c > 0:
+        return float(np.tanh(a / 2) / np.sqrt(c))
+    if c < 0:
+        return float(np.tan(a / 2) / np.sqrt(-c))
+    return a / 2
+
+
+def _np_u_sq(y_D: np.ndarray, x_D: np.ndarray, c) -> float:
+    """The signed ``u² = c‖y - x‖²/(B_x·B_y)`` in long double: ``sinh²`` (c > 0) or ``-sin²`` (c < 0) of half the angle."""
+    y_D, x_D = np.asarray(y_D, dtype=_LD), np.asarray(x_D, dtype=_LD)
+    d_D = y_D - x_D
+    return float(_LD(c) * (d_D @ d_D) / ((1 - _LD(c) * (x_D @ x_D)) * (1 - _LD(c) * (y_D @ y_D))))
+
+
+def _seam_step(x_D: np.ndarray, c: float, target: float, hi: float) -> float:
+    """``t`` with ``|u²(x + t·E2, x)| = target``, by bisection on ``[0, hi]``, where ``|u²|`` grows with ``t``."""
+    lo = 0.0
+    for _ in range(200):
+        mid = 0.5 * (lo + hi)
+        if abs(_np_u_sq(x_D + mid * _E2_2, x_D, c)) < target:
+            lo = mid
+        else:
+            hi = mid
+    return 0.5 * (lo + hi)
+
+
+_SEAM_REL = 1e-4  # |u²| = (1 ± 1e-4)/16 on the two sides of `_arsinhc`'s seam (the switch to the far sphere form)
+_USE_Y_REL = 1e-5  # ‖y‖ = ‖x‖/2·(1 ± 1e-5) on the two sides of the switch of the direction's spelling
+
+
+def _stereo_logmap_cases(c: float) -> list[tuple[str, np.ndarray]]:
+    """``(label, p)`` with ``p = (y, x, c)`` in dimension 2, after the design's case list (dimension 3 there).
+
+    ``|c| ≥ 1e-2``: base points at scaled radius 0, 1, 6 (angle 0, 1, 2.5 on the sphere) along E1; ``y = x``, ``y - x``
+    of scaled length 1e-20 to 1e-3, a moderate and a far second point, and both sides of the seam ``|u²| = 1/16`` (base
+    radius 0 and 1). The sphere adds both sides of the direction's switch ``4‖y‖² = ‖x‖²`` and a pair 0.01 rad short of
+    the antipode. ``|c| < 1e-2`` (the curvature crossing 0): base points 0 and 0.5·E1, ``y - x`` from 0 to 1 and 300
+    (the far region on both sides of ``c = 0``), and the seam; the long-double finite differences in ``c`` step across
+    ``c = 0`` there.
+    """
+    cases = []
+
+    def add(label, y_D, x_D):
+        cases.append((label, np.concatenate([y_D, x_D, [c]])))
+
+    if abs(c) < 1e-2:
+        for x_D in (np.zeros(2), 0.5 * _E1_2):
+            tag = f"|x|={np.linalg.norm(x_D):g}"
+            norms = (*_TINY_NORMS, 1.0) + ((300.0,) if c != 0 else ())
+            for n in norms:
+                add(f"{tag} |y-x|={n:g}", x_D + n * _E2_2, x_D)
+            if c != 0:
+                for s, m in (("-", 1 - _SEAM_REL), ("+", 1 + _SEAM_REL)):
+                    add(f"{tag} seam far {s}", x_D + _seam_step(x_D, c, m / 16, 0.9 / np.sqrt(abs(c))) * _E2_2, x_D)
+        return cases
+    k = abs(c)
+    for a in (0.0, 1.0, 6.0) if c > 0 else (0.0, 1.0, 2.5):
+        x_D = _chart_radius(a, c) * _E1_2
+        gap = 1 - c * x_D @ x_D
+        tag = f"a={a:g}"
+        add(f"{tag} coinc", x_D.copy(), x_D)
+        for s in _TINY_NORMS[1:]:
+            add(f"{tag} sep{s:g}", x_D + s * gap / (2 * np.sqrt(k)) * _E2_2, x_D)
+        add(f"{tag} mod", _chart_radius(1.5, c) * _E2_2, x_D)
+        if c > 0:
+            far_D = -_E1_2 + 0.05 * _E2_2
+            add(f"{tag} far", _chart_radius(6.0, c) * far_D / np.linalg.norm(far_D), x_D)
+        else:
+            add(f"{tag} far", _chart_radius(2.5, c) * _E2_2, x_D)
+        if a < 2:
+            for s, m in (("-", 1 - _SEAM_REL), ("+", 1 + _SEAM_REL)):
+                add(f"{tag} seam far {s}", x_D + _seam_step(x_D, c, m / 16, 0.9 / np.sqrt(k)) * _E2_2, x_D)
+    if c < 0:
+        x_D = _chart_radius(2.5, c) * _E1_2
+        for s, m in (("-", 1 - _USE_Y_REL), ("+", 1 + _USE_Y_REL)):
+            add(f"a=2.5 seam use_y {s}", 0.5 * np.linalg.norm(x_D) * m * _E2_2, x_D)
+        anti_D = -_E1_2 + 0.003 * _E2_2
+        add("a=1 anti", _chart_radius(np.pi - 1.0 - 0.01, c) * anti_D / np.linalg.norm(anti_D), _chart_radius(1.0, c) * _E1_2)
+    return cases
+
+
+def _stereo_seam_side(label: str, p_P: np.ndarray, c: float, dtype) -> tuple[float, float] | None:
+    """Signed relative distance of the stored inputs from a seam, and the margin the ``dtype`` rounding needs.
+
+    ``16·|u²| - 1`` for the far seam, ``4‖y‖²/‖x‖² - 1`` for the direction's switch (negative = the ``y - p·x``
+    spelling). The margin is ``20·eps/min(B, 1)``.
+    """
+    if "seam" not in label:
+        return None
+    y_D, x_D = np.asarray(p_P[:_D2], dtype=_LD), np.asarray(p_P[_D2 : 2 * _D2], dtype=_LD)
+    eps = float(np.finfo(np.dtype(dtype)).eps)
+    gap = min(_case_gap("logmap", np.asarray(p_P, np.float64), c), 1.0)
+    if "use_y" in label:
+        return float(4 * (y_D @ y_D) / (x_D @ x_D) - 1), 20 * eps
+    return float(16 * abs(_np_u_sq(y_D, x_D, c)) - 1), 20 * eps / gap
+
+
+# float32 scaled error: 3e-5 (measured 9e-6 against mpmath, design spec 6.1 item 1), 3e-3 at a base point at scaled
+# radius 6 (B_x ≈ 1e-2; 9.5e-4), 1e-5 on both sides of a seam (3e-6). float64: what the long-double finite
+# differences resolve, `_DERIV_TOL` / `_DERIV_TOL_NEAR_BOUNDARY` (the library is right to 1.7e-12 against mpmath).
+# One exception: at |c| < 1e-2 with |u²| ≥ 1/16 (`|y-x|=300` and `seam far +`) the block ∂²/∂c² is the second derivative
+# of `_arsinhc`'s / `_arctanc`'s closed form alone, which float32 gets to 1.8e-4 relative just past the seam (the
+# chain rule through z = √z2 cancels; logs/2026-12-04_v1.7/P-slog/probe_arsinhc_seam.txt). Measured up to 6.7e-5 there,
+# and 7.4e-5 for the 1.6 body at the same inputs (probe_deriv_errors.txt), so 2e-4. The design spec's 3e-5 / 1e-5 did
+# not see it: its unit for ∂²/∂c² at c = 1e-6 is 1/√|c|^5 = 1e15, this file's is 1.
+_STEREO_LOGMAP_TOL32 = {"default": 3e-5, "radius 6": 3e-3, "seam": 1e-5, "closed form at small c": 2e-4}
+
+
+def _stereo_tol32(label: str, c: float) -> float:
+    if abs(c) < 1e-2 and ("seam far +" in label or "|y-x|=300" in label):
+        return _STEREO_LOGMAP_TOL32["closed form at small c"]
+    if "seam" in label:
+        return _STEREO_LOGMAP_TOL32["seam"]
+    return _STEREO_LOGMAP_TOL32["radius 6" if label.startswith("a=6") else "default"]
+
+
+def _check_stereo_logmap_cases(cases: list[tuple[str, np.ndarray]], c: float, dtype) -> None:
+    suite = _ad_suite("stereographic", "logmap", dtype, _D2)
+    failures = []
+    seam_signs: dict[str, dict[str, float]] = {}
+    for label, p_P in cases:
+        p_stored_P = np.asarray(p_P.astype(np.dtype(dtype)), dtype=np.float64)
+        side = _stereo_seam_side(label, p_stored_P, c, dtype)
+        if side is not None:
+            pred, margin = side
+            assert abs(pred) >= margin, f"{label}: {pred:.2e} from the seam, needs {margin:.2e}"
+            seam_signs.setdefault(label[:-1], {})[label[-1]] = pred
+        got = suite(jnp.asarray(p_stored_P, dtype=dtype))
+        want = _fd_oracle("logmap", p_stored_P, _D2, rel=5e-4)
+        errors = _block_errors(*got, want=want, c=c, dim=_D2)
+        coarse = _fd_oracle("logmap", p_stored_P, _D2, rel=1e-3)
+        noise = _block_errors(coarse[0], coarse[1], coarse[2], coarse[2], want=want, c=c, dim=_D2)
+        if dtype == jnp.float32:
+            tol = _stereo_tol32(label, c)
+        else:
+            tol = (_DERIV_TOL if _case_gap("logmap", p_stored_P, c) >= 0.1 else _DERIV_TOL_NEAR_BOUNDARY)[dtype]
+        bad = {k: f"{e:.1e}" for k, e in errors.items() if not e <= max(tol, 3 * noise[k])}
+        if bad:
+            failures.append(f"{label}: {bad}")
+    for seam, preds in seam_signs.items():
+        assert preds["-"] * preds["+"] < 0, f"{seam}: both cases on one side ({preds})"
+    assert not failures, f"stereographic.logmap c={c} ({len(failures)} of {len(cases)} cases):\n" + "\n".join(failures)
+
+
+# The design's curvatures without ±1e-3 (the crossing of 0 is covered by 0 and ±1e-6, the far sphere by -0.1 and -1)
+_STEREO_LOGMAP_DERIV_CURVATURES = (1.0, 0.1, 1e-6, 0.0, -1e-6, -0.1, -1.0)
+
+
+@pytest.mark.parametrize("dtype", _DTYPES, ids=_DTYPE_IDS)
+@pytest.mark.parametrize("c", _STEREO_LOGMAP_DERIV_CURVATURES)
+def test_stereographic_logmap_derivatives_match_finite_differences(c, dtype):
+    """Value, ``jacrev``, ``jacfwd(jacrev)`` and ``jacrev(jacrev)`` of ``Stereographic.logmap`` in ``(y, x, c)``.
+
+    Before 1.7.0 (float32) every second derivative was NaN at ``y = x``, at every curvature and base point, and NaN or
+    wrong (error up to 2e8) at ``‖y - x‖`` of 1e-20 to 1e-8; float64 was wrong (up to 1.5) at 1e-15 to 1e-8. At
+    ``c = 0`` and ``±1e-6`` the blocks in ``c`` are checked against differences that step across ``c = 0``.
+    """
+    _check_stereo_logmap_cases(_stereo_logmap_cases(c), c, dtype)
+
+
+def _sphere_scaled_error(v32_D, v64_D, x_D, c: float) -> float:
+    """``√k·λ_x·‖v32 - v64‖``: the scaled Riemannian length at ``x`` of the difference of two tangent vectors."""
+    x_D = np.asarray(x_D, np.float64)
+    lam = 2 / (1 - c * x_D @ x_D)
+    return float(np.sqrt(abs(c)) * lam * np.linalg.norm(np.asarray(v32_D, np.float64) - np.asarray(v64_D, np.float64)))
+
+
+def _logmap_32_64(y_D: np.ndarray, x_D: np.ndarray, c: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The float32 result, the float64 result on the same float32-valued inputs, and the stored base point."""
+    y32_D, x32_D = jnp.asarray(y_D, jnp.float32), jnp.asarray(x_D, jnp.float32)
+    v32_D = np.asarray(Stereographic(dtype=jnp.float32).logmap(y32_D, x32_D, c), np.float64)
+    y64_D, x64_D = jnp.asarray(y32_D, jnp.float64), jnp.asarray(x32_D, jnp.float64)
+    v64_D = np.asarray(Stereographic(dtype=jnp.float64).logmap(y64_D, x64_D, c))
+    return v32_D, v64_D, np.asarray(x32_D, np.float64)
+
+
+@pytest.mark.parametrize("dim", [16, 512])
+@pytest.mark.parametrize("c", [-1.0, -0.1])
+def test_stereographic_logmap_near_the_antipode_float32(c, dim):
+    """Base point at angle 3, target on the opposite ray 0.01 rad short of its antipode: float32 against float64.
+
+    Scaled error at most 1.2e-6 measured; before 1.7.0 2.8e-4 to 3.3e-4 (the floored denominators). Bound 1.5e-5.
+    """
+    k = -c
+    g_D = np.random.default_rng(dim).standard_normal(dim)
+    g_D /= np.linalg.norm(g_D)
+    x_D = _chart_radius(3.0, c) * g_D
+    y_D = -_chart_radius(np.pi - 3.0 - 0.01, c) * g_D
+    v32_D, v64_D, x32_D = _logmap_32_64(y_D, x_D, c)
+    assert np.all(np.isfinite(v32_D))
+    # the result is a step of angle about π - 0.01 inward
+    assert abs(np.sqrt(k) * 2 / (1 - c * x32_D @ x32_D) * np.linalg.norm(v64_D) - (np.pi - 0.01)) < 1e-4
+    err = _sphere_scaled_error(v32_D, v64_D, x32_D, c)
+    assert err < 1.5e-5, f"scaled error {err:.1e}"
+
+
+@pytest.mark.parametrize(("kind", "radius"), [("far base", 1e4), ("far base", 1e8), ("far target", 1e4), ("far target", 1e12)])
+@pytest.mark.parametrize("c", [-1.0, -0.1])
+def test_stereographic_logmap_far_out_in_the_sphere_chart_float32(kind, radius, c):
+    """One point at chart radius ``R/√k``, the other at ``0.5/√k`` in an independent direction: float32 against
+    float64 on the same inputs, relative error.
+
+    Measured at most 2.9e-7 (far base, R up to 1e8) and 9.0e-8 (far target, R = 1e12). Before 1.7.0 a far base point
+    lost the direction to cancellation: 7e-4 to 1e-3 at R = 1e4, 1.6 at 1e8 (on these inputs); a far target at 1e12
+    gave 1.0. Bound 1e-6 (probe_values.txt in logs/2026-12-04_v1.7/P-slog).
+    """
+    k = -c
+    rng = np.random.default_rng(16)
+    e1_D, e2_D = rng.standard_normal(16), rng.standard_normal(16)
+    far_D = radius / np.sqrt(k) * e1_D / np.linalg.norm(e1_D)
+    near_D = 0.5 / np.sqrt(k) * e2_D / np.linalg.norm(e2_D)
+    x_D, y_D = (far_D, near_D) if kind == "far base" else (near_D, far_D)
+    v32_D, v64_D, _ = _logmap_32_64(y_D, x_D, c)
+    assert np.all(np.isfinite(v32_D)) and np.all(np.isfinite(v64_D))
+    rel = np.linalg.norm(v32_D - v64_D) / np.linalg.norm(v64_D)
+    assert rel < 1e-6, f"relative error {rel:.1e}"
+
+
+@pytest.mark.parametrize("dtype", _DTYPES, ids=_DTYPE_IDS)
+@pytest.mark.parametrize("c", [-1.0, -0.25])
+def test_stereographic_logmap_at_the_exact_antipode_is_not_finite(c, dtype):
+    """The map is singular at the antipode ``x/(c‖x‖²)``; before 1.7.0 it returned the zero vector there."""
+    x_D = jnp.asarray([0.5, 0.0, 0.0], dtype)
+    y_D = x_D / (c * jnp.sum(x_D * x_D))  # -2·e1 or -8·e1, exact
+    v_D = Stereographic(dtype=dtype).logmap(y_D, x_D, c)
+    assert not np.all(np.isfinite(np.asarray(v_D)))
+
+
+def test_stereographic_logmap_next_to_the_antipode_float64():
+    """``x = tan(0.5)·e1``, ``y = -tan((π - 1 - δ)/2)·e1``, ``δ = 1e-8``, c = -1: against ``-(θ_x + θ_y)·B_x/2·e1``
+    with the angles ``θ = 2·arctan(|·|)`` of the stored inputs. Relative error 2.2e-16 measured; before 1.7.0 the
+    floored denominators cost 1.4e-7 (1.4e-3 at δ = 1e-12).
+    """
+    x_D = np.array([np.tan(0.5), 0.0, 0.0])
+    y_D = np.array([-np.tan((np.pi - 1.0 - 1e-8) / 2), 0.0, 0.0])
+    v_D = np.asarray(Stereographic(dtype=jnp.float64).logmap(jnp.asarray(y_D), jnp.asarray(x_D), -1.0))
+    angle = 2 * np.arctan(np.abs(x_D[0])) + 2 * np.arctan(np.abs(y_D[0]))
+    want_D = np.array([-angle * (1 + x_D @ x_D) / 2, 0.0, 0.0])
+    rel = np.linalg.norm(v_D - want_D) / np.linalg.norm(want_D)
+    assert rel < 1e-8, f"relative error {rel:.1e}"
+
+
+def test_stereographic_logmap_tiny_separation_far_out_float32():
+    """c = 0.1, base point at scaled radius 12, ``y - x`` tangential of chart length 4e-20: float32 against float64 on
+    the same inputs. 5e-16 relative measured; 0.37 before 1.7.0 (``(-x) ⊕ y`` formed and normalised)."""
+    c = 0.1
+    x_D = np.array([np.tanh(6.0) / np.sqrt(c), 0.0])
+    y_D = x_D + np.array([0.0, 4e-20])
+    v32_D, v64_D, _ = _logmap_32_64(y_D, x_D, c)
+    rel = np.linalg.norm(v32_D - v64_D) / np.linalg.norm(v64_D)
+    assert rel < 1e-5, f"relative error {rel:.1e}"
+
+
+@pytest.mark.parametrize("dtype", _DTYPES, ids=_DTYPE_IDS)
+@pytest.mark.parametrize("dim", [2, 16, 512])
+@pytest.mark.parametrize("c", [1.0, 0.1, 0.0, -0.1, -1.0])
+def test_stereographic_logmap_round_trip_and_length(c, dim, dtype):
+    """``exp_x(log_x(y)) = y`` and ``d(x, y) = λ_x‖log_x(y)‖``, points at scaled radius (angle) up to 2.5, at the
+    suite's tolerances."""
+    tol = 4e-3 if dtype == jnp.float32 else 1e-7
+    rng = np.random.default_rng(dim)
+    rows = 64
+
+    def chart_points():
+        g_BD = rng.standard_normal((rows, dim))
+        radius_B1 = np.array([[_chart_radius(a, c)] for a in rng.uniform(0, 2.5, rows)])
+        return jnp.asarray(radius_B1 * g_BD / np.linalg.norm(g_BD, axis=1, keepdims=True), dtype)
+
+    manifold = Stereographic(dtype=dtype)
+    x_BD, y_BD = chart_points(), chart_points()
+    v_BD = jax.vmap(manifold.logmap, in_axes=(0, 0, None))(y_BD, x_BD, c)
+    back_BD = jax.vmap(manifold.expmap, in_axes=(0, 0, None))(v_BD, x_BD, c)
+    np.testing.assert_allclose(np.asarray(back_BD), np.asarray(y_BD), rtol=tol, atol=tol)
+    dist_B = jax.vmap(manifold.dist, in_axes=(0, 0, None))(x_BD, y_BD, c)
+    length_B = jax.vmap(manifold.tangent_norm, in_axes=(0, 0, None))(v_BD, x_BD, c)
+    np.testing.assert_allclose(np.asarray(length_B), np.asarray(dist_B), rtol=tol, atol=tol)
+
+
+def _stereographic_logmap_1_6(y_D, x_D, c):
+    """The 1.6 body of ``Stereographic._logmap``, kept as the reference its ``c > 0`` values are pinned to."""
+    from hyperbolix.manifolds._gyrovector_core import _addition, _conformal_factor
+    from hyperbolix.utils.math_utils import MIN_NORM, floor_at, safe_norm
+
+    sub_D = _addition(-x_D, y_D, c)
+    sub_norm = floor_at(safe_norm(sub_D)[..., None], MIN_NORM)
+    lam = _conformal_factor(x_D, c)
+    half_dist = stereographic_module._artan_k_pair(sub_norm, stereographic_module._sin_k_half_dist(x_D, y_D, c), -c)
+    return 2.0 * half_dist * (sub_D / (lam * sub_norm))
+
+
+# Measured: 4.3 (float32) and 6.0 (float64) eps/min(B); as raw relative differences 4.4e-3 and 3.9e-5, at the pairs
+# nearest the cap (scaled radius 12 / 26, where eps/B is about 5e-3 / 1e-5).
+_STEREO_LOGMAP_PIN_EPS = 18.0
+
+
+@pytest.mark.parametrize("dtype", _DTYPES, ids=_DTYPE_IDS)
+@pytest.mark.parametrize("dim", [2, 16, 512])
+@pytest.mark.parametrize("c", [1.0, 0.1])
+def test_stereographic_logmap_values_equal_the_1_6_body(c, dim, dtype):
+    """For ``c > 0`` the new body moves values by rounding only: ``‖new - old‖/‖old‖`` in units of ``eps/min(B)``
+    on the pairs of the Poincaré pin above (scaled radius up to 12 / 26, every fourth pair nearly coincident)."""
+    x_BD, y_BD = _logmap_pin_pairs(c, dim, dtype)
+    manifold = Stereographic(dtype=dtype)
+    c_arr = jnp.asarray(c, dtype)
+    new_BD = np.asarray(jax.jit(jax.vmap(manifold.logmap, in_axes=(0, 0, None)))(y_BD, x_BD, c_arr), np.float64)
+    old_BD = np.asarray(jax.jit(jax.vmap(_stereographic_logmap_1_6, in_axes=(0, 0, None)))(y_BD, x_BD, c_arr), np.float64)
+    rel_B = np.linalg.norm(new_BD - old_BD, axis=1) / np.maximum(np.linalg.norm(old_BD, axis=1), 1e-300)
+    x64_BD, y64_BD = np.asarray(x_BD, np.float64), np.asarray(y_BD, np.float64)
+    gap_min_B = np.minimum(1 - c * np.sum(x64_BD**2, axis=1), 1 - c * np.sum(y64_BD**2, axis=1))
+    scaled_B = rel_B * gap_min_B / float(jnp.finfo(dtype).eps)
+    assert float(np.max(scaled_B)) <= _STEREO_LOGMAP_PIN_EPS, f"largest difference {np.max(scaled_B):.1f} eps/min(B)"
