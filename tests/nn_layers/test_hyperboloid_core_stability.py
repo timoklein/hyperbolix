@@ -848,3 +848,206 @@ def test_lorentz_midpoint_degenerate_clouds_return_the_point(form):
     for w_NM in (uniform_NM, softmax_NM):
         out_NA = lorentz_midpoint(same_MA, w_NM, c, form=form)
         assert _geodesic_err(out_NA, jnp.broadcast_to(x_A, out_NA.shape), c) < 1e-12
+
+
+# ---------------------------------------------------------------------------------------
+# 12. form="gemm": the exact lower bound T * sum_m w_m / t_m as a floor on -c<h,h>_L
+# ---------------------------------------------------------------------------------------
+
+
+def _gemm_midpoint_before_floor(points, weights, c, eps=1e-7):
+    """Verbatim ``form="gemm"`` body of ``lorentz_midpoint`` before the floor (v1.6.0)."""
+    c = jnp.asarray(c, dtype=points.dtype)
+    h_NA = jnp.einsum("...nm,...ma->...na", weights, points, precision=MATMUL_PRECISION)
+    neg_c_mink_N1 = c * (h_NA[..., :1] ** 2 - jnp.sum(h_NA[..., 1:] ** 2, axis=-1, keepdims=True))
+    denom_N1 = jnp.sqrt(floor_at(jnp.abs(neg_c_mink_N1), eps))
+    z_NA = h_NA / denom_N1
+    return spatial_to_hyperboloid(z_NA[..., 1:], c_in=c, c_out=c, eps=eps)
+
+
+def _gemm_value_and_bound(points, weights, c):
+    """The unfloored ``-c<h,h>_L`` of the GEMM form and its lower bound ``T * sum_m w_m / t_m``, per row."""
+    c = jnp.asarray(c, dtype=points.dtype)
+    h_NA = jnp.einsum("...nm,...ma->...na", weights, points, precision=MATMUL_PRECISION)
+    gemm_N = c * (h_NA[..., 0] ** 2 - jnp.sum(h_NA[..., 1:] ** 2, axis=-1))
+    bound_N = h_NA[..., 0] * jnp.einsum("...nm,...m->...n", weights, 1.0 / points[..., 0], precision=MATMUL_PRECISION)
+    return gemm_N, bound_N
+
+
+@pytest.mark.parametrize("m", [1, 2, 3, 9])
+@pytest.mark.parametrize("d", [1, 3, 6])
+def test_lorentz_midpoint_gemm_floor_identity_exact(m, d):
+    """``-c<h,h>_L = T * sum_m w_m (1/t_m + c t_m |z_m - zbar|^2)`` exactly, so ``>= T * sum_m w_m / t_m`` for ``w >= 0``.
+
+    Rational sheet points of curvature ``c = 1/q^2``, Klein coordinates ``z_m = s_m / t_m``,
+    ``T = sum_m w_m t_m``, ``zbar = h_s / T``. Equality with the bound holds for coincident points.
+    For signed weights the identity still holds but the bound does not (checked to occur), which is
+    why the floor applies only to rows with non-negative weights.
+    """
+    rnd = random.Random(27182 + 100 * m + d)
+    signed_violations = 0
+    for trial in range(15):
+        q = Fraction(rnd.randint(1, 5), rnd.randint(1, 5))
+        c = 1 / (q * q)
+        pts = [_rational_sheet_point(rnd, d, q) for _ in range(m)]
+        if trial == 0:
+            pts = [pts[0]] * m  # coincident points
+        signed = trial % 3 == 2
+        weights = [_rational_weight(rnd) if signed else abs(_rational_weight(rnd)) for _ in range(m)]
+        h = [sum(w * p[i] for w, p in zip(weights, pts, strict=True)) for i in range(d + 1)]
+        big_t = h[0]
+        if big_t == 0:
+            continue
+        gemm = -c * _mink(h, h)
+        zbar = [hi / big_t for hi in h[1:]]
+        spread = sum(
+            w * (1 / p[0] + c * p[0] * sum((p[1 + k] / p[0] - zbar[k]) ** 2 for k in range(d)))
+            for w, p in zip(weights, pts, strict=True)
+        )
+        assert gemm == big_t * spread, f"d={d}, m={m}: identity fails"
+        bound = big_t * sum(w / p[0] for w, p in zip(weights, pts, strict=True))
+        if not signed:
+            assert gemm >= bound, f"d={d}, m={m}: bound exceeds -c<h,h>_L for non-negative weights"
+            if trial == 0:
+                assert gemm == bound
+        else:
+            signed_violations += int(gemm < bound)
+    if m >= 2:
+        assert signed_violations > 0, "no signed-weight case where the bound fails; the test lost its point"
+
+
+@pytest.mark.parametrize("weights", ["one_hot", "uniform", "softmax"])
+@pytest.mark.parametrize("k", [12, 14])
+def test_lorentz_midpoint_gemm_float32_light_cone_point_keeps_the_centroid(weights, k):
+    """A float32 point stored on the light cone no longer throws the gemm centroid off.
+
+    ``s = (2^k, 0, ...)`` at ``c = 1`` (scaled radius 9.0 and 10.4): its float32 time coordinate rounds
+    to exactly ``2^k``, so the stored ``-c<h,h>_L`` of any combination of copies is exactly 0 and the
+    unfloored gemm form normalizes by ``sqrt(eps)``, returning a point at scaled radius ~17 to ~18.6
+    instead of 9 or 10.4. The floor ``T * sum_m w_m / t_m`` equals ``(sum w)^2``, the exact value for
+    coincident points, so the result is the point itself. Reference: the float64 variance form of the
+    float64 point. Fails on v1.6.0 (geodesic error ~8).
+    """
+    c, m, d = 1.0, 8, 5
+    s_D = jnp.zeros(d, dtype=jnp.float64).at[0].set(2.0**k)
+    pts64_MA = spatial_to_hyperboloid(jnp.broadcast_to(s_D, (m, d)), c, c)
+    pts32_MA = spatial_to_hyperboloid(pts64_MA[..., 1:].astype(jnp.float32), c, c)  # the float32 lift itself
+    assert float(pts32_MA[0, 0]) == 2.0**k, "the float32 time coordinate is no longer on the light cone"
+    if weights == "one_hot":
+        w64_NM = jnp.eye(m, dtype=jnp.float64)[:3]
+    elif weights == "uniform":
+        w64_NM = jnp.full((1, m), 1.0 / m, dtype=jnp.float64)
+    else:
+        w64_NM = _softmax_weights(5, 3, m)
+    truth_NA = lorentz_midpoint(pts64_MA, w64_NM, c)
+    got_NA = lorentz_midpoint(pts32_MA, w64_NM.astype(jnp.float32), c, form="gemm")
+    assert got_NA.dtype == jnp.float32
+    err = _geodesic_err(got_NA, truth_NA, c)
+    assert err < 1e-3, f"float32 gemm midpoint {err:.2e} geodesic from the float64 variance one"
+
+
+@pytest.mark.parametrize("a", [8.0, 10.0, 12.0])
+@pytest.mark.parametrize("shape", ["coincident", "radial"])
+def test_lorentz_midpoint_gemm_floor_repairs_far_rows_and_changes_nothing_else(a, shape):
+    """Float32 far clusters: each row is either v1.6.0's value bit for bit, or floored and as accurate as the variance form.
+
+    64 rows, each a cluster of 16 points (D = 32, c = 1) at scaled radius ``a``: coincident, or on one
+    ray with radii spread 0.3. Softmax weights. Where the gemm value of ``-c<h,h>_L`` rounds below its
+    exact lower bound ``T * sum_m w_m / t_m``, the floor takes over. For these clusters the bound misses
+    at most a ~5e-7 share of the true value (the bound holds the radial spread, not an angular one), so a
+    floored row lands within twice the float32 variance form's own error of the float64 result (measured:
+    at most 1.57x, errors up to 9.7e-3 at ``a = 12``), where v1.6.0 was off by up to 8.2 on the same rows
+    (``logs/2026-12-04_v1.7/L-mid/population_margin.out``). Rows whose gemm value is not below the bound
+    are unchanged bit for bit. Fails on v1.6.0: no row is floored.
+    """
+    c, rows, m, d = 1.0, 64, 16, 32
+    k_dir, k_rad, k_w = jax.random.split(jax.random.PRNGKey(int(a) + (100 if shape == "radial" else 0)), 3)
+    base_RD = jax.random.normal(k_dir, (rows, d), dtype=jnp.float64)
+    base_RD = base_RD / jnp.linalg.norm(base_RD, axis=-1, keepdims=True)
+    a_RM = a + (0.3 if shape == "radial" else 0.0) * jax.random.normal(k_rad, (rows, m), dtype=jnp.float64)
+    pts64_RMA = _polar_points(a_RM, jnp.broadcast_to(base_RD[:, None, :], (rows, m, d)), c)
+    w64_R1M = jax.nn.softmax(jax.random.normal(k_w, (rows, 1, m), dtype=jnp.float64), axis=-1)
+    pts32_RMA, w32_R1M = pts64_RMA.astype(jnp.float32), w64_R1M.astype(jnp.float32)
+
+    truth_RA = lorentz_midpoint(pts64_RMA, w64_R1M, c)[:, 0]
+    got_RA = np.asarray(lorentz_midpoint(pts32_RMA, w32_R1M, c, form="gemm")[:, 0])
+    before_RA = np.asarray(_gemm_midpoint_before_floor(pts32_RMA, w32_R1M, c)[:, 0])
+    variance_RA = lorentz_midpoint(pts32_RMA, w32_R1M, c)[:, 0]
+    gemm_R1, bound_R1 = _gemm_value_and_bound(pts32_RMA, w32_R1M, c)
+    below_R = np.asarray(gemm_R1 < bound_R1)[:, 0]
+    floored_R = np.any(got_RA != before_RA, axis=-1)
+
+    np.testing.assert_array_equal(got_RA[~below_R], before_RA[~below_R])
+    assert not np.any(floored_R & ~below_R)
+    assert floored_R.sum() >= 10, f"only {floored_R.sum()} of {rows} rows floored"
+    for r in np.flatnonzero(floored_R):
+        err, err_var = _geodesic_err(got_RA[r], truth_RA[r], c), _geodesic_err(variance_RA[r], truth_RA[r], c)
+        assert err < 2 * max(err_var, 1e-6), f"row {r}: floored {err:.2e}, float32 variance form {err_var:.2e} geodesic"
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_lorentz_midpoint_gemm_unchanged_where_the_floor_does_not_bind(dtype):
+    """Where the gemm value is above the bound, values and gradients are v1.6.0's bit for bit (eager and jit).
+
+    Inputs of ``test_lorentz_midpoint_gemm_matches_variance`` and a batched case; the floor binds
+    nowhere there (asserted).
+    """
+    cases = [(*_mixed_cloud_and_weights(seed, a, c), c) for seed, a, c in [(3, 5.0, 0.5), (0, 1.0, 1.0), (2, 4.0, 1.0)]]
+    pts_MA, w_NM = _mixed_cloud_and_weights(7, 3.0, 1.0, m=16, n=3)
+    lead_w = jnp.linspace(0.5, 1.5, 6, dtype=jnp.float64).reshape(2, 3, 1, 1)
+    cases.append((jnp.broadcast_to(pts_MA, (2, 3, *pts_MA.shape)), jnp.broadcast_to(w_NM, (2, 3, *w_NM.shape)) * lead_w, 1.0))
+    for pts, w, c in cases:
+        pts, w = pts.astype(dtype), w.astype(dtype)
+        gemm, bound = _gemm_value_and_bound(pts, w, c)
+        assert bool(jnp.all(gemm >= bound)), "the floor binds here; pick another input"
+
+        def new(p, w, c=c):
+            return lorentz_midpoint(p, w, c, form="gemm")
+
+        def old(p, w, c=c):
+            return _gemm_midpoint_before_floor(p, w, c)
+
+        def loss(fn):
+            return lambda p_, w_: jnp.sum(fn(p_, w_)[..., 1:] ** 2)
+
+        for wrap in (lambda f: f, jax.jit):
+            np.testing.assert_array_equal(np.asarray(wrap(new)(pts, w)), np.asarray(wrap(old)(pts, w)))
+            g_new = wrap(jax.grad(loss(new), argnums=(0, 1)))(pts, w)
+            g_old = wrap(jax.grad(loss(old), argnums=(0, 1)))(pts, w)
+            for a_, b_ in zip(g_new, g_old, strict=True):
+                np.testing.assert_array_equal(np.asarray(a_), np.asarray(b_))
+
+
+def test_lorentz_midpoint_gemm_floor_skips_signed_weight_rows_and_nonpositive_c():
+    """The bound holds only for non-negative weights and ``c > 0``; elsewhere the value is v1.6.0's bit for bit.
+
+    Two points at scaled radius 3, 0.5 apart, with weights ``(1, -0.5)``: ``-c<h,h>_L = 1.25 - cosh(0.5)
+    = 0.12`` lies below ``T * sum_m w_m / t_m = 0.25``, so a floor would move it. In float32 that row
+    sits next to a non-negative row on light-cone copies, which is floored in the same call. At
+    ``c = 0`` and ``c < 0`` nothing is floored (the result there is v1.6.0's, non-finite at ``c = 0``).
+    """
+    c = 1.0
+    angle = 0.5 / float(np.sinh(3.0))  # chord 0.5 at radius 3 (to first order)
+    u_MD = jnp.array([[1.0, 0.0, 0.0, 0.0], [np.cos(angle), np.sin(angle), 0.0, 0.0]], dtype=jnp.float64)
+    pts64_MA = _polar_points(jnp.full((2,), 3.0, dtype=jnp.float64), u_MD, c)
+    w64_NM = jnp.array([[1.0, -0.5]], dtype=jnp.float64)
+    gemm, bound = _gemm_value_and_bound(pts64_MA, w64_NM, c)
+    assert float(gemm[0]) < float(bound[0]), "the signed row no longer lies below the bound; the test lost its point"
+    np.testing.assert_array_equal(
+        np.asarray(lorentz_midpoint(pts64_MA, w64_NM, c, form="gemm")),
+        np.asarray(_gemm_midpoint_before_floor(pts64_MA, w64_NM, c)),
+    )
+
+    pts32_MA = spatial_to_hyperboloid(jnp.zeros((2, 4), dtype=jnp.float32).at[:, 0].set(4096.0), c, c)
+    w32_NM = jnp.array([[1.0, -0.5], [0.5, 0.5]], dtype=jnp.float32)
+    got_NA = np.asarray(lorentz_midpoint(pts32_MA, w32_NM, c, form="gemm"))
+    before_NA = np.asarray(_gemm_midpoint_before_floor(pts32_MA, w32_NM, c))
+    np.testing.assert_array_equal(got_NA[0], before_NA[0])
+    assert not np.array_equal(got_NA[1], before_NA[1]), "the non-negative light-cone row was not floored"
+    np.testing.assert_allclose(got_NA[1, 1:], [4096.0, 0.0, 0.0, 0.0])
+
+    for c_bad in (0.0, -0.5):
+        np.testing.assert_array_equal(
+            np.asarray(lorentz_midpoint(pts32_MA, w32_NM, c_bad, form="gemm")),
+            np.asarray(_gemm_midpoint_before_floor(pts32_MA, w32_NM, c_bad)),
+        )

@@ -504,7 +504,26 @@ def lorentz_midpoint(
     the same order (measured, float32, M = 16: 1.2e-4 at ``a = 4``, 0.35 at ``a = 8``;
     ``logs/2026-09-30_helm-centroid/accuracy_probe.out``). Spread clouds lose less, as
     ``-c<h,h>_L`` grows with the spread. The default, ``"variance"``, is unchanged bit for
-    bit. The error depends on the radius of the ``points`` alone, not on how the weights
+    bit.
+
+    Since 1.7.0 the gemm value is floored at its exact lower bound: by the identity above,
+    ``-c<h,h>_L >= T * sum_m w_m / t_m`` for non-negative weights, with equality for coincident
+    points, and the bound has no cancellation (one more contraction, ``weights @ (1/t)``). Where
+    rounding takes the GEMM value below the bound, the bound replaces it; that removes the
+    catastrophic rows (a value rounded to or below zero, normalized by ``sqrt(eps)``), and the bound
+    is nearly exact for coincident points and for spread along one ray (it misses only the angular
+    part of the spread). Float32, 64 clusters of 16 points, largest geodesic error over the rows: at
+    ``a = 8`` 8.1 before and 0.28 after for coincident points, at ``a = 10`` 8.1 before and 1.7 to
+    2.1 after; median of radial clusters at ``a = 10``: 1.5 before, 8.9e-4 after (``"variance"``:
+    6.8e-4; ``logs/2026-12-04_v1.7/L-mid/values_probe.out``). Rows whose GEMM value rounds *above*
+    the bound keep the ``eps*cosh²(a)`` error, so the advice below stands. Where the floor does not
+    bind, values and gradients are the unfloored form's bit for bit. Rows with a negative weight, and
+    ``c <= 0``, are never floored (the bound does not hold there). The floor corrects the value only:
+    derivatives are the GEMM form's, evaluated at the corrected value. Differentiating the bound
+    instead would drop the spread term's derivatives wherever the floor binds, which loses the whole
+    second derivative in the points even at coincident points in float64.
+
+    The error depends on the radius of the ``points`` alone, not on how the weights
     were formed: in attention, float32 ``"gemm"`` loses the centroid of values at ``a = 9``
     (5.7 to 11 nats from the float64 run, against 5e-7 to 4.5e-4 for ``"variance"``) even
     when queries and keys sit near the origin and the scores are accurate
@@ -590,6 +609,7 @@ def lorentz_midpoint(
         # Literal -c<h,h>_L from h alone: O(N*A) elementwise work, no (..., N, M, D) intermediate.
         # Cancels as eps*cosh²(a) at large radius (docstring); elementwise, so no TF32 either.
         neg_c_mink_N1 = c * (h_NA[..., :1] ** 2 - jnp.sum(h_NA[..., 1:] ** 2, axis=-1, keepdims=True))  # (..., N, 1)
+        neg_c_mink_N1 = _floor_gemm_normalizer(neg_c_mink_N1, h_NA[..., :1], points, weights, c)  # (..., N, 1)
     else:
         time_M = points[..., 0]  # (..., M), positive on the upper sheet
         velocity_MD = points[..., 1:] / time_M[..., None]  # (..., M, D)
@@ -610,6 +630,41 @@ def lorentz_midpoint(
     # scaled) spatial part restores that invariant — cancellation-free, and the same convention as
     # hrc/htc.
     return spatial_to_hyperboloid(z_NA[..., 1:], c_in=c, c_out=c, eps=eps)  # (..., N, A)
+
+
+def _floor_gemm_normalizer(
+    neg_c_mink_N1: Float[Array, "... N 1"],
+    time_N1: Float[Array, "... N 1"],
+    points_MA: Float[Array, "... M A"],
+    weights_NM: Float[Array, "... N M"],
+    c: Array,
+) -> Float[Array, "... N 1"]:
+    """Raise the GEMM value of ``-c<h,h>_L`` to its exact lower bound ``T * sum_m w_m / t_m`` (value only).
+
+    For points on the ``c``-sheet, ``-c<h,h>_L = T * sum_m w_m (1/t_m + c t_m |z_m - zbar|²)`` exactly
+    (``T = h_0``, Klein ``z_m = s_m/t_m``, ``zbar = h_s/T``), so with non-negative weights it is at least
+    ``T * sum_m w_m / t_m``, with equality for coincident points. That bound has no cancellation, while
+    the literal square loses ``eps*cosh²(a)`` relative: where rounding takes the GEMM value below the
+    bound, the bound is the closer of the two. Rows with a negative weight, and ``c <= 0``, keep the
+    GEMM value (the bound does not hold there).
+
+    Value only: the derivative stays the GEMM form's (``stop_gradient`` on the correction). Differentiating
+    the bound instead drops the spread term's derivatives where the floor binds: the pure second
+    derivative in the points loses that term entirely, even at coincident points in float64, and the
+    first derivative at a tight cluster (measured, ``logs/2026-12-04_v1.7/L-mid/``). Where the floor does
+    not bind the correction is exactly zero, so values and gradients equal the unfloored form's bit for bit.
+    """
+    # sum_m w_nm / t_m: one more weights contraction, pinned like the GEMM above (the bound must be float32-exact).
+    inv_time_sum_N1 = jnp.einsum("...nm,...m->...n", weights_NM, 1.0 / points_MA[..., 0], precision=MATMUL_PRECISION)[
+        ..., None
+    ]  # (..., N, 1)
+    bound_N1 = time_N1 * inv_time_sum_N1  # (..., N, 1)
+    # min >= 0, not all(w >= 0): on XLA:CPU the latter changed the compiled second derivatives of the GEMM
+    # path at small widths (A = 4) even where the floor does not bind; the former leaves them bit for bit.
+    # A NaN weight gives min = NaN, so the row keeps its (NaN) GEMM value.
+    nonneg_N1 = jnp.min(weights_NM, axis=-1, keepdims=True) >= 0  # (..., N, 1)
+    binds_N1 = (c > 0) & nonneg_N1 & (neg_c_mink_N1 < bound_N1)  # (..., N, 1)
+    return neg_c_mink_N1 + jax.lax.stop_gradient(jnp.where(binds_N1, bound_N1 - neg_c_mink_N1, 0.0))
 
 
 def lorentz_residual(

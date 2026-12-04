@@ -610,9 +610,9 @@ _HIGHEST2 = (jax.lax.Precision.HIGHEST,) * 2
 _DEFAULT2 = (jax.lax.Precision.DEFAULT,) * 2
 
 
-# gemm form: two score einsums + one centroid GEMM; variance form: two score einsums + the weighted
-# sum and the weighted-variance sum of `lorentz_midpoint`.
-@pytest.mark.parametrize(("centroid_form", "n_centroid"), [("gemm", 1), ("variance", 2)])
+# gemm form: two score einsums + the centroid GEMM and the sum_m w_m / t_m of its floor (1.7.0); variance
+# form: two score einsums + the weighted sum and the weighted-variance sum of `lorentz_midpoint`.
+@pytest.mark.parametrize(("centroid_form", "n_centroid"), [("gemm", 2), ("variance", 2)])
 def test_score_precision_defaults_to_highest(centroid_form, n_centroid):
     c = 1.0
     layer = _make_layer(centroid_form=centroid_form)
@@ -622,7 +622,7 @@ def test_score_precision_defaults_to_highest(centroid_form, n_centroid):
     assert all(p == _HIGHEST2 for p in precisions)
 
 
-@pytest.mark.parametrize(("centroid_form", "n_centroid"), [("gemm", 1), ("variance", 2)])
+@pytest.mark.parametrize(("centroid_form", "n_centroid"), [("gemm", 2), ("variance", 2)])
 def test_score_precision_reaches_only_the_score_einsums(centroid_form, n_centroid):
     c = 1.0
     layer = _make_layer(centroid_form=centroid_form, score_precision=jax.lax.Precision.DEFAULT)
