@@ -1151,19 +1151,64 @@ def test_lorentz_midpoint_variance_blocks_match_dense(dtype, monkeypatch):
         grads = jax.jit(jax.grad(loss, argnums=(0, 1, 2)))(pts_LMA, w_HNM, c)
         directional = lambda p, c_: jnp.vdot(jax.grad(loss)(p, w_HNM, c_), tangent_LMA)  # noqa: E731
         second = jax.jit(jax.grad(directional, argnums=(0, 1)))(pts_LMA, c)
+        directional_w = lambda p, w: jnp.vdot(jax.grad(loss, argnums=1)(p, w, c), tangent_HNM)  # noqa: E731
+        second_w = jax.jit(jax.grad(directional_w, argnums=(0, 1)))(pts_LMA, w_HNM)
         stacked = jnp.stack([pts_LMA, pts_LMA * 1.01])
         mapped = jax.jit(jax.vmap(lorentz_midpoint, in_axes=(0, None, None)))(stacked, w_HNM, c)
-        return (value, *grads, *second, mapped)
+        return (value, *grads, *second, *second_w, mapped)
 
+    tangent_HNM = jnp.linspace(-0.1, 0.1, w_HNM.size, dtype=dtype).reshape(w_HNM.shape)
     per_row = 2 * 3 * pts_LMA.shape[-2] * (pts_LMA.shape[-1] - 1)
     dense = all_outputs()
     assert not _uses_scan(lorentz_midpoint, pts_LMA, w_HNM, c)
     monkeypatch.setattr(hyperboloid_core, "_MIDPOINT_VARIANCE_BUDGET", 2 * per_row)
     assert _uses_scan(lorentz_midpoint, pts_LMA, w_HNM, c)
     blocked = all_outputs()
-    names = ("value", "d/dpoints", "d/dweights", "d/dc", "d2/dpoints2", "d2/dpoints dc", "vmap")
+    names = (
+        "value",
+        "d/dpoints",
+        "d/dweights",
+        "d/dc",
+        "d2/dpoints2",
+        "d2/dpoints dc",
+        "d2/dweights dpoints",
+        "d2/dweights2",
+        "vmap",
+    )
     for name, got, want in zip(names, blocked, dense, strict=True):
         np.testing.assert_allclose(got, want, rtol=rtol, atol=rtol * float(jnp.max(jnp.abs(want))), err_msg=name)
+
+
+@pytest.mark.parametrize("c", [0.7, 1e-6])
+def test_lorentz_midpoint_variance_blocks_match_finite_differences(c, monkeypatch):
+    """Float64 blocked path against central finite differences, independent of the dense code.
+
+    Points lifted from fixed spatial parts at the call's ``c`` (so ``c`` reaches them as in
+    ``LearnableCurvature`` use), one direction that moves spatial parts, weights and ``c`` together.
+    First derivative against a central difference of the loss, second against a central difference
+    of the autodiff first derivative, at ``c = 0.7`` and near the ``c -> 0+`` end.
+    """
+    spatial_LMD = jax.random.normal(jax.random.PRNGKey(5), (2, 3, 5, 4), dtype=jnp.float64)
+    _, w_HNM, _ = _blocked_case(jnp.float64)
+    k_s, k_w = jax.random.split(jax.random.PRNGKey(9))
+    dir_s = jax.random.normal(k_s, spatial_LMD.shape, dtype=jnp.float64)
+    dir_w = 0.1 * jax.random.normal(k_w, w_HNM.shape, dtype=jnp.float64)
+    dir_c = 0.3 * c
+
+    def along(t):
+        c_t = c + t * dir_c
+        pts = spatial_to_hyperboloid(spatial_LMD + t * dir_s, c_t, c_t)
+        return jnp.sum(lorentz_midpoint(pts, w_HNM + t * dir_w, c_t)[..., 1:] ** 2)
+
+    monkeypatch.setattr(hyperboloid_core, "_MIDPOINT_VARIANCE_BUDGET", 2 * 2 * 3 * 5 * 4)  # 2 rows per block
+    assert _uses_scan(along, jnp.float64(0.0))
+    first = jax.jit(jax.grad(along))
+    second = jax.jit(jax.grad(jax.grad(along)))
+    h = 1e-5
+    fd_first = (along(h) - along(-h)) / (2 * h)
+    fd_second = (first(h) - first(-h)) / (2 * h)
+    np.testing.assert_allclose(float(first(0.0)), float(fd_first), rtol=1e-7)
+    np.testing.assert_allclose(float(second(0.0)), float(fd_second), rtol=1e-6)
 
 
 def test_lorentz_midpoint_single_row_never_blocks(monkeypatch):
