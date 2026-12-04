@@ -192,14 +192,6 @@ class LorentzMoEGate(nnx.Module):
         stats : MoERoutingStats
             ``affinity`` and ``mask``, each ``(N, E)``.
         """
-        weights_NK, indices_NK, _, stats = self._route(x_NA)
-        return weights_NK, indices_NK, stats
-
-    def _route(
-        self, x_NA: Float[Array, "N A"]
-    ) -> tuple[Float[Array, "N K"], Int[Array, "N K"], Float[Array, "N E"], MoERoutingStats]:
-        """:meth:`__call__`, plus the dense ``(N, E)`` gate weights (``g_i`` for the selected experts, 0 for the
-        rest) that :class:`LorentzMoE` combines its experts with."""
         score_dtype = jnp.promote_types(x_NA.dtype, jnp.float32)
         space_NO = x_NA[..., 1:].astype(score_dtype)  # (N, O)
         # Gate GEMM: a layer weight GEMM, following JAX's default matmul precision.
@@ -216,13 +208,10 @@ class LorentzMoEGate(nnx.Module):
         # are then 0 instead of 0/0.
         tiny = jnp.asarray(jnp.finfo(score_dtype).tiny, dtype=score_dtype)
         weights_NK = self.route_scale * selected_NK / floor_at(jnp.sum(selected_NK, axis=-1, keepdims=True), tiny)
-        # One one-hot of the selection gives both the mask and LorentzMoE's dense (N, E) gate weights.
-        one_hot_NKE = jax.nn.one_hot(indices_NK, self.num_experts, dtype=score_dtype)  # (N, K, E)
-        mask_NE = jnp.sum(one_hot_NKE, axis=-2)  # (N, E)
-        gate_NE = jnp.sum(one_hot_NKE * weights_NK[..., None], axis=-2)  # (N, E), g_i selected, 0 otherwise
+        mask_NE = jnp.sum(jax.nn.one_hot(indices_NK, self.num_experts, dtype=score_dtype), axis=-2)  # (N, E)
         # DeepSeek-V3's s'_{i,t}: affinities normalised per token (a no-op for softmax up to rounding).
         affinity_NE = scores_NE / floor_at(jnp.sum(scores_NE, axis=-1, keepdims=True), tiny)
-        return weights_NK, indices_NK, gate_NE, MoERoutingStats(affinity=affinity_NE, mask=mask_NE)
+        return weights_NK, indices_NK, MoERoutingStats(affinity=affinity_NE, mask=mask_NE)
 
     def update_bias(self, mask: Float[Array, "... E"], speed: float) -> None:
         """Auxiliary-loss-free bias update from the step's routing mask.
@@ -675,8 +664,9 @@ class LorentzMoE(nnx.Module):
         # Fixed curvatures reach a float64 forward unrounded, not through float32.
         c_expert_E = self.routed_curvatures(dtype=work_dtype)  # (E,)
 
+        weights_NK, indices_NK, gate_stats = self.gate(x_NA)
         # Dense (N, E) gate weights: g_i for the selected experts, 0 for the rest.
-        _, _, gate_NE, gate_stats = self.gate._route(x_NA)
+        gate_NE = jnp.sum(jax.nn.one_hot(indices_NK, self.num_routed, dtype=weights_NK.dtype) * weights_NK[..., None], axis=-2)
 
         outputs_ENA = _run_stacked_experts(self.experts, c_expert_E, x_NA, c_work)  # (E, N, A)
         weights_NM = gate_NE.astype(work_dtype)  # (N, E)
