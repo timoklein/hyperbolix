@@ -1169,6 +1169,42 @@ def test_stereographic_logmap_tiny_separation_far_out_float32():
     assert rel < 1e-5, f"relative error {rel:.1e}"
 
 
+def _far_pair_mixed_errors(c: float, radius: float = 6.0, copies: int = 32) -> np.ndarray:
+    """Error of the float32 ``jacfwd(jacrev)`` block d2/(dc dy) of ``Stereographic.logmap`` against float64 on the same
+    float32-stored inputs, scaled as in ``_block_errors``, over rotated copies of a far pair: both points at scaled
+    radius ``radius``, the target nearly opposite the base point (tilted 0.02 to 0.08 rad off the antipodal ray)."""
+    rng = np.random.default_rng(0)
+    phis, tilts = rng.uniform(0, 2 * np.pi, copies), rng.uniform(0.02, 0.08, copies)
+    chart = np.tanh(radius / 2) / np.sqrt(c)
+    suite32 = _ad_suite("stereographic", "logmap", jnp.float32, _D2)
+    suite64 = _ad_suite("stereographic", "logmap", jnp.float64, _D2)
+    errors = []
+    for phi, tilt in zip(phis, tilts, strict=True):
+        e1_D, e2_D = np.array([np.cos(phi), np.sin(phi)]), np.array([-np.sin(phi), np.cos(phi)])
+        far_D = -e1_D + tilt * e2_D
+        p_P = np.concatenate([chart * far_D / np.linalg.norm(far_D), chart * e1_D, [c]]).astype(np.float32)
+        got = suite32(jnp.asarray(p_P))
+        value_D, jac_DP, _, hess_DPP = suite64(jnp.asarray(p_P, jnp.float64))
+        want = (np.asarray(value_D), np.asarray(jac_DP), np.asarray(hess_DPP))
+        errors.append(_block_errors(*got, want=want, c=c, dim=_D2)["fwd-rev d2/dcda"])
+    return np.array(errors)
+
+
+@pytest.mark.parametrize("c", [0.1, 2.5])
+def test_stereographic_logmap_mixed_curvature_derivative_far_pair_float32(c):
+    """Forward-over-reverse d2/(dc dy) of ``Stereographic.logmap`` at 32 rotated copies of a far pair at scaled radius
+    6 near the boundary, float32 against float64, at curvatures where ``c*|y|^2`` is not exactly representable.
+
+    Median over the copies 3.4e-4 (c = 0.1) and 2.8e-4 (c = 2.5) measured, as in 1.6.0 (2.7e-4, 2.1e-4). The 1.7 body
+    before the fix shared the product ``c*|y|^2`` between ``p`` and ``gap_y``, which rounded ``gap_y`` in the compiled
+    graph: 1.9e-3 and 1.2e-3. Bound 1e-3 on the median (logs/2026-12-04_v1.7/P-slog-mixed).
+    """
+    errors = _far_pair_mixed_errors(c)
+    assert np.all(np.isfinite(errors))
+    median = float(np.median(errors))
+    assert median < 1e-3, f"median {median:.1e}, max {np.max(errors):.1e}"
+
+
 @pytest.mark.parametrize("dtype", _DTYPES, ids=_DTYPE_IDS)
 @pytest.mark.parametrize("dim", [2, 16, 512])
 @pytest.mark.parametrize("c", [1.0, 0.1, 0.0, -0.1, -1.0])

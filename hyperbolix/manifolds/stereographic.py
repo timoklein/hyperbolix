@@ -491,7 +491,9 @@ def _logmap(y: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) 
     # n = rho·(d - q·x); for c < 0 and 4‖y‖² < ‖x‖² as rho·(y - p·x), p = 1 + q from its own dot product
     xy = jnp.dot(x, y, precision=MATMUL_PRECISION)
     use_y = (c < 0) & (4.0 * y_sq < x_sq)
-    p = (1.0 - 2.0 * c * xy + c * y_sq) / gap_x  # 1 + q without the cancellation of 1 - k‖d‖²/B_x
+    # 1 + q without the cancellation of 1 - k‖d‖²/B_x; c*y_sq is not formed here, since sharing that product with gap_y
+    # lets the compiled fwd-over-rev graph round it before 1 - c*y_sq and loses float32 accuracy in d2/(dc dy)
+    p = (1.0 + c * (y_sq - 2.0 * xy)) / gap_x
     num_D = rho * jnp.where(use_y, y, diff_D) - (rho * jnp.where(use_y, p, q)) * x
 
     # main region; a far-sphere row sees u² = 0 (else sqrt(1 + u²) meets a negative number next to the antipode)
