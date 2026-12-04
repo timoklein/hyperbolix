@@ -2071,6 +2071,44 @@ def _compute_mlr(
         Ahmad Bdeir et al. "Fully hyperbolic convolutional neural networks."
             arXiv:2303.15919 (2023).
     """
+    x0_B1 = x[:, 0:1]  # time coordinate
+    x_rem_BD = x[:, 1:]  # space coordinates, D = in_dim-1
+    # Pinned HIGHEST: this feeds the alpha_BP difference in `_compute_mlr_from_products`, and the
+    # MLR logits are a decision quantity. Measured on an A100, the eager float32 gradient of
+    # _compute_mlr goes from 1.5e-4 (TF32, the XLA:GPU default on Ampere/Hopper) to 2.7e-7 relative
+    # vs a float64 reference.
+    zx_rem_BP = jnp.einsum("bi,oi->bo", x_rem_BD, z, precision=MATMUL_PRECISION)
+    return _compute_mlr_from_products(x0_B1, zx_rem_BP, z, r, c, min_enorm)
+
+
+def _compute_mlr_from_products(
+    x0_B1: Float[Array, "batch 1"],
+    zx_rem_BP: Float[Array, "batch out_dim"],
+    z: Float[Array, "out_dim in_dim_minus_1"],
+    r: Float[Array, "out_dim 1"],
+    c: ScalarCurvature,
+    min_enorm: float = 1e-15,
+) -> Float[Array, "batch out_dim"]:
+    """:func:`_compute_mlr` from the time coordinate and the spatial product, op for op.
+
+    :func:`_compute_mlr` forms ``zx_rem_BP = x[:, 1:] @ z.T`` and calls this, so its value and
+    derivatives are unchanged. A caller that already holds the two quantities without the points
+    themselves calls it directly: ``HypConv2DHyperboloidILNN`` computes the LogCat time coordinate
+    of every patch with a window sum and the spatial product with a convolution, never building
+    the LogCat point. Such a caller must form ``zx_rem_BP`` at ``MATMUL_PRECISION``, as
+    :func:`_compute_mlr` does.
+
+    Args:
+        x0_B1: Time coordinates of the points, shape (batch, 1).
+        zx_rem_BP: ``⟨x_s, z_p⟩`` for every point and hyperplane, shape (batch, out_dim).
+        z: Hyperplane tangent normals at origin (time coord omitted), shape (out_dim, in_dim-1).
+        r: Hyperplane translations, shape (out_dim, 1).
+        c: Manifold curvature (positive).
+        min_enorm: Minimum norm to avoid division by zero.
+
+    Returns:
+        MLR scores, shape (batch, out_dim).
+    """
     sqrt_c = jnp.sqrt(c)
     sqrt_cr_1P = sqrt_c * r.T  # r:(P,1) → r.T:(1,P)
     # `safe_norm`, not `jnp.linalg.norm`: an all-zero hyperplane normal (one dead output channel,
@@ -2097,12 +2135,6 @@ def _compute_mlr(
     # stays because the library supports `jax>=0.9`; the fixed `maximum` would be no cheaper.
     z_enorm_P1 = safe_norm(z)[:, None]  # (P,1)
     z_norm_1P = floor_at(z_enorm_P1, min_enorm).T  # (1,P)
-    x0_B1 = x[:, 0:1]  # time coordinate
-    x_rem_BD = x[:, 1:]  # space coordinates, D = in_dim-1
-    # Pinned HIGHEST: this feeds the alpha_BP difference below, and the MLR logits are a decision
-    # quantity. Measured on an A100, the eager float32 gradient of _compute_mlr goes from 1.5e-4
-    # (TF32, the XLA:GPU default on Ampere/Hopper) to 2.7e-7 relative vs a float64 reference.
-    zx_rem_BP = jnp.einsum("bi,oi->bo", x_rem_BD, z, precision=MATMUL_PRECISION)
     alpha_BP = -x0_B1 * sinh(sqrt_cr_1P) * z_norm_1P + cosh(sqrt_cr_1P) * zx_rem_BP
     asinh_arg_BP = sqrt_c * alpha_BP / z_norm_1P
 
