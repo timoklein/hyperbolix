@@ -966,6 +966,14 @@ class HypConv2DHyperboloidILNN(nnx.Module):
         This layer is designed to work with nnx.jit. Configuration parameters (padding, pad_mode,
         input_space, v_max) are treated as static and baked into the compiled function.
 
+    Manifold methods:
+        The forward pass forms LogCat and the MLR scores with the ``Hyperboloid`` formulas directly
+        (a window sum, a convolution and ``_compute_mlr_from_products``), without calling
+        ``manifold_module.log_radius_concat`` or ``manifold_module.compute_mlr``. A ``Hyperboloid``
+        subclass that overrides either method does not change this layer's output. The layer calls
+        ``expmap_0`` (tangent input and the gyro bias), ``embed_spatial_0`` and ``addition`` (the
+        gyro bias) on ``manifold_module``.
+
     See Also
     --------
     HypLinearHyperboloidPLFC : The underlying PLFC linear layer.
@@ -1004,9 +1012,11 @@ class HypConv2DHyperboloidILNN(nnx.Module):
             raise ValueError(f"input_space must be either 'tangent' or 'manifold', got '{input_space}'")
 
         # Static configuration
-        required_methods = ("expmap_0", "compute_mlr", "log_radius_concat")
+        # Only the methods the forward pass calls on the instance: LogCat and the MLR scores use the
+        # Hyperboloid formulas directly (see `_ilnn_conv_forward`).
+        required_methods = ("expmap_0",)
         if use_gyro_bias:
-            required_methods = ("expmap_0", "compute_mlr", "log_radius_concat", "embed_spatial_0", "addition")
+            required_methods = ("expmap_0", "embed_spatial_0", "addition")
         validate_hyperboloid_manifold(manifold_module, required_methods=required_methods)
         self.manifold = manifold_module
         self.in_channels = in_channels
