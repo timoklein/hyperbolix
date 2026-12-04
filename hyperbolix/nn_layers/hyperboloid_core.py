@@ -22,6 +22,7 @@ Hyperbolic Space", 2025.
 Klis et al. "Fast and Geometrically Grounded Lorentz Neural Networks" (2026)
 """
 
+import math
 from collections.abc import Callable
 from typing import Literal, cast
 
@@ -51,6 +52,11 @@ from hyperbolix.utils.precision import MATMUL_PRECISION as MATMUL_PRECISION  # r
 # importers; see hyperbolix/utils/precision.py for which sites are pinned, the TF32 rationale
 # and the measurements. The layer weight GEMMs that are not on that list (the FGG product
 # `x @ V` is on it) pass no `precision` kwarg and follow JAX's own `jax_default_matmul_precision`.
+
+# Largest (..., N, M, D) deviation intermediate lorentz_midpoint(form="variance") builds at once (elements, per call,
+# i.e. per vmapped example); larger inputs are reduced in blocks of rows. The same pattern and value as
+# poincare_batchnorm's _MIDPOINT_DEVIATION_BUDGET.
+_MIDPOINT_VARIANCE_BUDGET = 1 << 24
 
 
 def build_spacelike_V(
@@ -488,8 +494,13 @@ def lorentz_midpoint(
 
     Cost is ``O(N*M*D)``: the direct variance uses one ``(..., N, M, D)``
     broadcast and reduction. For batch means and head averages, ``N = 1`` and
-    this is linear in the number of points. All contractions use HIGHEST
-    precision. Output time is reconstructed from the normalized spatial part.
+    this is linear in the number of points. Since 1.7.0, an intermediate of more than
+    ``2**24`` elements (per call, so per example under ``vmap``) is reduced in blocks of rows
+    (``lax.map`` over a checkpointed row function), which bounds the compiled memory: float32,
+    attention at 8 x 8 heads of width 64 and S = 512, forward and backward 4.7 GiB dense, 0.56 GiB
+    blocked (``logs/2026-12-04_v1.7/L-mid/a2_memory.out``). Smaller inputs, and every ``N = 1``
+    call, keep the dense path bit for bit; blocked results equal it to rounding. All contractions
+    use HIGHEST precision. Output time is reconstructed from the normalized spatial part.
 
     ``form="gemm"`` instead evaluates ``-c<h,h>_L = c*(h_0² - ||h_s||²)`` on ``h`` itself,
     the literal HELM centroid ``h / sqrt(c*|<h,h>_L|)`` (floored at ``eps``), with the same
@@ -616,10 +627,30 @@ def lorentz_midpoint(
         time_N = h_NA[..., 0]  # (..., N)
         safe_time_N = jnp.where(time_N != 0, time_N, 1.0)
         mean_ND = h_NA[..., 1:] / safe_time_N[..., None]  # (..., N, D)
-        # Direct variance: expanding these squares reintroduces large-radius cancellation.
-        dev_sq_NM = jnp.sum((velocity_MD[..., None, :, :] - mean_ND[..., :, None, :]) ** 2, axis=-1)
-        terms_NM = 1.0 / time_M[..., None, :] + c * time_M[..., None, :] * dev_sq_NM
-        weighted_N = jnp.einsum("...nm,...nm->...n", weights, terms_NM, precision=MATMUL_PRECISION)
+        # The direct variance broadcasts a (..., N, M, D) intermediate; above _MIDPOINT_VARIANCE_BUDGET
+        # elements it is taken in blocks of rows (N = 1 callers, batch means and head averages, never block).
+        lead = mean_ND.shape[:-2]  # broadcast leading dims of points and weights
+        num_rows, num_points, dim = mean_ND.shape[-2], time_M.shape[-1], velocity_MD.shape[-1]
+        rows_per_block = max(1, _MIDPOINT_VARIANCE_BUDGET // max(1, math.prod(lead) * num_points * dim))
+        if num_rows <= rows_per_block:
+            # Direct variance: expanding these squares reintroduces large-radius cancellation.
+            dev_sq_NM = jnp.sum((velocity_MD[..., None, :, :] - mean_ND[..., :, None, :]) ** 2, axis=-1)
+            terms_NM = 1.0 / time_M[..., None, :] + c * time_M[..., None, :] * dev_sq_NM
+            weighted_N = jnp.einsum("...nm,...nm->...n", weights, terms_NM, precision=MATMUL_PRECISION)
+        else:
+            # The same sum, one row of every leading index at a time, `batch_size` rows per step; `checkpoint`
+            # keeps the backward from storing every block's deviations (as in poincare_batchnorm).
+            def row_variance(mean_and_weights: tuple[Array, Array]) -> Array:
+                mean_LD, w_LM = mean_and_weights
+                dev_sq_LM = jnp.sum((velocity_MD - mean_LD[..., None, :]) ** 2, axis=-1)  # (..., M)
+                terms_LM = 1.0 / time_M + c * time_M * dev_sq_LM  # (..., M)
+                return jnp.einsum("...m,...m->...", w_LM, terms_LM, precision=MATMUL_PRECISION)  # (...)
+
+            weights_NLM = jnp.moveaxis(jnp.broadcast_to(weights, (*lead, num_rows, num_points)), -2, 0)  # (N, ..., M)
+            weighted_NL = jax.lax.map(
+                jax.checkpoint(row_variance), (jnp.moveaxis(mean_ND, -2, 0), weights_NLM), batch_size=rows_per_block
+            )  # (N, ...)
+            weighted_N = jnp.moveaxis(weighted_NL, 0, -1)  # (..., N)
         neg_c_mink_N1 = (time_N * weighted_N)[..., None]  # (..., N, 1), = -c*<h,h>_L
     denom_N1 = jnp.sqrt(floor_at(jnp.abs(neg_c_mink_N1), eps))  # (..., N, 1)
     z_NA = h_NA / denom_N1  # (..., N, A)

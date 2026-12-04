@@ -40,6 +40,7 @@ jax.config.update("jax_enable_x64", True)
 from hyperbolix.decomposition.frechet import frechet_mean  # noqa: E402
 from hyperbolix.manifolds import Hyperboloid, Poincare  # noqa: E402
 from hyperbolix.manifolds.isometry_mappings import poincare_to_hyperboloid  # noqa: E402
+from hyperbolix.nn_layers import hyperboloid_core  # noqa: E402
 from hyperbolix.nn_layers.hyperboloid_core import (  # noqa: E402
     MATMUL_PRECISION,
     lorentz_midpoint,
@@ -1070,3 +1071,65 @@ def test_lorentz_midpoint_non_finite_input_stays_non_finite(form):
         assert not bool(jnp.all(jnp.isfinite(out_NA))), f"finite output {out_NA} from a non-finite input"
         out_jit_NA = jax.jit(lambda p, w: lorentz_midpoint(p, w, 1.0, form=form))(bad_MA, bad_NM)
         assert not bool(jnp.all(jnp.isfinite(out_jit_NA))), f"finite output {out_jit_NA} under jit"
+
+
+def _blocked_case(dtype):
+    """Points (2, 3, M, A) and weights (3, N, M): broadcast leading dims (2, 3), N = 7 rows, spread cloud near a = 3."""
+    m, n, d, c = 5, 7, 4, 0.7
+    k_p, k_w = jax.random.split(jax.random.PRNGKey(5))
+    spatial_LMD = jax.random.normal(k_p, (2, 3, m, d), dtype=jnp.float64) * 3.0
+    pts_LMA = spatial_to_hyperboloid(spatial_LMD, c, c).astype(dtype)
+    w_HNM = jax.nn.softmax(jax.random.normal(k_w, (3, n, m), dtype=jnp.float64), axis=-1).astype(dtype)
+    return pts_LMA, w_HNM, jnp.asarray(c, dtype)
+
+
+def _uses_scan(fn, *args):
+    # a fresh lambda: make_jaxpr caches traces per function, and the budget is read at trace time
+    return "scan" in str(jax.make_jaxpr(lambda *a: fn(*a))(*args))
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_lorentz_midpoint_variance_blocks_match_dense(dtype, monkeypatch):
+    """The row-blocked variance form (above ``_MIDPOINT_VARIANCE_BUDGET``) equals the dense one to rounding.
+
+    Budget lowered to 2 rows per block (7 rows: three blocks and a remainder row), broadcast leading dims
+    (2, 3) from points (2, 3, M, A) and weights (3, N, M). Values; gradients in points, weights and c; second
+    derivatives (reverse over reverse in the points, and the mixed points-c one), each under jit; and the whole
+    function under vmap.
+    """
+    pts_LMA, w_HNM, c = _blocked_case(dtype)
+    rtol = 2e-6 if dtype == jnp.float32 else 1e-13
+    tangent_LMA = jnp.full_like(pts_LMA, 0.1)
+
+    def loss(p, w, c_):
+        return jnp.sum(lorentz_midpoint(p, w, c_)[..., 1:] ** 2)
+
+    def all_outputs():
+        # Fresh callables throughout: jit caches traces per function, and the budget is read at trace time.
+        value = jax.jit(lambda p, w, c_: lorentz_midpoint(p, w, c_))(pts_LMA, w_HNM, c)
+        grads = jax.jit(jax.grad(loss, argnums=(0, 1, 2)))(pts_LMA, w_HNM, c)
+        directional = lambda p, c_: jnp.vdot(jax.grad(loss)(p, w_HNM, c_), tangent_LMA)  # noqa: E731
+        second = jax.jit(jax.grad(directional, argnums=(0, 1)))(pts_LMA, c)
+        stacked = jnp.stack([pts_LMA, pts_LMA * 1.01])
+        mapped = jax.jit(jax.vmap(lorentz_midpoint, in_axes=(0, None, None)))(stacked, w_HNM, c)
+        return (value, *grads, *second, mapped)
+
+    per_row = 2 * 3 * pts_LMA.shape[-2] * (pts_LMA.shape[-1] - 1)
+    dense = all_outputs()
+    assert not _uses_scan(lorentz_midpoint, pts_LMA, w_HNM, c)
+    monkeypatch.setattr(hyperboloid_core, "_MIDPOINT_VARIANCE_BUDGET", 2 * per_row)
+    assert _uses_scan(lorentz_midpoint, pts_LMA, w_HNM, c)
+    blocked = all_outputs()
+    names = ("value", "d/dpoints", "d/dweights", "d/dc", "d2/dpoints2", "d2/dpoints dc", "vmap")
+    for name, got, want in zip(names, blocked, dense, strict=True):
+        np.testing.assert_allclose(got, want, rtol=rtol, atol=rtol * float(jnp.max(jnp.abs(want))), err_msg=name)
+
+
+def test_lorentz_midpoint_single_row_never_blocks(monkeypatch):
+    """N = 1 (batch means, head averages) stays on the dense path bit for bit, whatever the budget."""
+    pts_LMA, w_HNM, c = _blocked_case(jnp.float32)
+    w_H1M = w_HNM[:, :1]
+    dense_LNA = np.asarray(lorentz_midpoint(pts_LMA, w_H1M, c))
+    monkeypatch.setattr(hyperboloid_core, "_MIDPOINT_VARIANCE_BUDGET", 1)
+    assert not _uses_scan(lorentz_midpoint, pts_LMA, w_H1M, c)
+    np.testing.assert_array_equal(np.asarray(lorentz_midpoint(pts_LMA, w_H1M, c)), dense_LNA)
