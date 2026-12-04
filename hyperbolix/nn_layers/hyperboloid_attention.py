@@ -364,25 +364,23 @@ class HyperbolicLinearAttention(_HyperbolicAttentionBase):
 
             def scan_step(carry, inputs):
                 S_BHDE, z_BHD = carry
-                q_BHD, k_BHD, v_BHD = inputs
+                k_BHD, v_BHD = inputs
                 # Attention geometry, pinned HIGHEST: this outer product accumulates across the
                 # whole prefix, so a TF32 rounding of each term compounds along the scan and the
                 # numerator/denominator ratio below inherits it (see hyperbolix.utils.precision).
                 S_BHDE = S_BHDE + jnp.einsum("bhd,bhe->bhde", k_BHD, v_BHD, precision=MATMUL_PRECISION)
                 z_BHD = z_BHD + k_BHD
-                # output_n = Q_n @ S_n / (Q_n @ z_n), contracted inside the step so the scan emits
-                # (B, H, E) per step instead of the whole (B, H, D, E) state: the stacked states were
-                # N*B*H*D*E elements (2 GiB in float32 at N = 2048, B = 8, H = 8, D = 64). Attention
-                # geometry, pinned HIGHEST — the causal-mask properties the tests assert (no future
-                # leakage, first token attends to itself alone) are exact identities that TF32 breaks.
-                num_BHE = jnp.einsum("bhd,bhde->bhe", q_BHD, S_BHDE, precision=MATMUL_PRECISION)
-                den_BH = jnp.einsum("bhd,bhd->bh", q_BHD, z_BHD, precision=MATMUL_PRECISION)
-                return (S_BHDE, z_BHD), (num_BHE, den_BH)
+                return (S_BHDE, z_BHD), (S_BHDE, z_BHD)
 
             init_S = jnp.zeros((B_size, H, D, D), dtype=focused_key_BNHD.dtype)
             init_z = jnp.zeros((B_size, H, D), dtype=focused_key_BNHD.dtype)
-            _, (num_NBHD, den_NBH) = jax.lax.scan(scan_step, (init_S, init_z), (fq_NBHD, fk_NBHD, fv_NBHD))
-            den_NBH1 = den_NBH[..., None]  # (N, B, H, 1)
+            _, (S_cum_NBHDE, z_cum_NBHD) = jax.lax.scan(scan_step, (init_S, init_z), (fk_NBHD, fv_NBHD))
+
+            # output_n = Q_n @ S_n / (Q_n @ z_n); attention geometry, pinned HIGHEST — the
+            # causal-mask properties the tests assert (no future leakage, first token attends to
+            # itself alone) are exact identities that TF32 breaks.
+            num_NBHD = jnp.einsum("nbhd,nbhde->nbhe", fq_NBHD, S_cum_NBHDE, precision=MATMUL_PRECISION)  # (N, B, H, D)
+            den_NBH1 = jnp.einsum("nbhd,nbhd->nbh", fq_NBHD, z_cum_NBHD, precision=MATMUL_PRECISION)[..., None]  # (N, B, H, 1)
             output_spatial_BNHD = jnp.transpose(_kernel_ratio(num_NBHD, den_NBH1), (1, 0, 2, 3))  # (B, N, H, D)
         else:
             # 2. Bidirectional linear attention via kernel trick: φ(Q)(φ(K)^T V) / φ(Q)(φ(K)^T 1)
@@ -821,14 +819,9 @@ class HyperbolicFullAttention(_HyperbolicAttentionBase):
         # 3. Average heads via Lorentzian midpoint (uniform weights). Always the variance form: its
         #    (B, N, 1, H, D) intermediate is the size of the input, and the GEMM form would cancel
         #    when the H head aggregates of a token lie close together (class docstring).
-        #    With one head the average is the midpoint of a single point at weight 1, which only divides its
-        #    spatial part by sqrt(t * (1/t)) = 1 up to rounding: it is skipped (values equal to rounding).
-        if H == 1:
-            output_BNA = midpoint_BNHA[:, :, 0]  # (B, N, A)
-        else:
-            uniform_BN1H = jnp.ones((B, N, 1, H), dtype=midpoint_BNHA.dtype) / H
-            averaged_BN1A = lorentz_midpoint(midpoint_BNHA, uniform_BN1H, c_attn, eps)  # (B, N, 1, A)
-            output_BNA = averaged_BN1A.squeeze(axis=2)  # (B, N, A)
+        uniform_BN1H = jnp.ones((B, N, 1, H), dtype=midpoint_BNHA.dtype) / H
+        averaged_BN1A = lorentz_midpoint(midpoint_BNHA, uniform_BN1H, c_attn, eps)  # (B, N, 1, A)
+        output_BNA = averaged_BN1A.squeeze(axis=2)  # (B, N, A)
 
         # 4. Curvature change via spatial rescaling + time reconstruction
         output_spatial_BND = output_BNA[..., 1:]  # (B, N, D)
