@@ -489,6 +489,7 @@ _PRIVATE_MAPS = {
     "poincare._expmap": (poincare_module._expmap, Poincare, "expmap", 1.0),
     "stereographic._expmap c=1": (stereographic_module._expmap, Stereographic, "expmap", 1.0),
     "stereographic._expmap c=-1": (stereographic_module._expmap, Stereographic, "expmap", -1.0),
+    "poincare._logmap": (poincare_module._logmap, Poincare, "logmap", 1.0),
 }
 
 
@@ -595,3 +596,119 @@ def test_stereographic_expmap_geodesic_length(c, dim, dtype):
     x64_BD, v64_BD = np.asarray(x_BD, np.float64), np.asarray(v_BD, np.float64)
     theta_B = 2 * np.sqrt(k) * np.linalg.norm(v64_BD, axis=1) / (1 - c * np.sum(x64_BD**2, axis=1))
     np.testing.assert_allclose(np.asarray(dist_B), theta_B / np.sqrt(k), rtol=tol, atol=tol)
+
+
+# --------------------------------------------------------------------------------------------------
+# Poincaré logmap: derivatives at and near coincidence, and the values of the 1.6 body
+# --------------------------------------------------------------------------------------------------
+
+_LOGMAP_DERIV_CURVATURES = (1.0, 0.1)
+
+
+def _logmap_cases(c: float) -> list[tuple[str, np.ndarray]]:
+    """``(label, p)`` with ``p = (y, x, c)``: base points at scaled radius 0, 1, 6; ``y - x`` from 0 to 3·B_x.
+
+    Also both sides of `_arsinhc`'s seam ``u² = c‖y - x‖²/(B_x·B_y) = 1/16``.
+    """
+    cases = []
+    for a in (0.0, 1.0, 6.0):
+        x_D = np.tanh(a / 2) / np.sqrt(c) * _unit2(0.7)
+        gap = 1 - c * x_D @ x_D
+
+        def second(n, x_D=x_D):
+            return x_D + n * _unit2(2.3)
+
+        for n in (*_TINY_NORMS, 0.3 * gap, 3.0 * gap):
+            if c * second(n) @ second(n) < 0.999999:
+                cases.append((f"a={a:g} |y-x|={n:.3g}", np.concatenate([second(n), x_D, [c]])))
+        n0 = _bisect(
+            lambda n, second=second, gap=gap: c * n * n / (gap * (1 - c * second(n) @ second(n))) - 0.0625,
+            1e-6 * gap,
+            0.5 * gap / np.sqrt(c),
+        )
+        assert n0 is not None
+        cases += [(f"a={a:g} seam arsinhc {s}", np.concatenate([second(n0 * m), x_D, [c]])) for s, m in _SIDES]
+    return cases
+
+
+@pytest.mark.parametrize("dtype", _DTYPES, ids=_DTYPE_IDS)
+@pytest.mark.parametrize("c", _LOGMAP_DERIV_CURVATURES)
+def test_logmap_derivatives_match_finite_differences(c, dtype):
+    """Value, ``jacrev``, ``jacfwd(jacrev)`` and ``jacrev(jacrev)`` of ``Poincare.logmap`` in ``(y, x, c)``.
+
+    Before 1.7.0 the normalised ``(-x) ⊕ y`` made second derivatives NaN (float32) or wrong (float64, off by up to
+    1) at ``‖y - x‖`` of 1e-15 to 1e-8.
+    """
+    _check_derivative_cases("poincare", "logmap", _logmap_cases(c), c, dtype)
+
+
+def _logmap_1_6(y_D, x_D, c):
+    """The 1.6 body of ``Poincare._logmap``, kept as the reference its values are pinned to."""
+    from hyperbolix.manifolds._gyrovector_core import _addition, _boundary_divisor_floor, _mobius_denominator
+    from hyperbolix.utils.math_utils import MIN_NORM, asinh, floor_at, safe_sqrt
+    from hyperbolix.utils.precision import MATMUL_PRECISION
+
+    c = jnp.asarray(c, dtype=x_D.dtype)
+    sub_D = _addition(-x_D, y_D, c, positive_c=True)
+    diff_sqnorm = jnp.sum((y_D - x_D) ** 2)
+    x_sqnorm = jnp.dot(x_D, x_D, precision=MATMUL_PRECISION)
+    y_sqnorm = jnp.dot(y_D, y_D, precision=MATMUL_PRECISION)
+    denom = jnp.sqrt(
+        _mobius_denominator(
+            x_D, y_D, c, sign=-1, x_sqnorm=x_sqnorm, y_sqnorm=y_sqnorm, signed_sum_sqnorm=diff_sqnorm, positive_c=True
+        )
+    )
+    c_norm_prod = floor_at(jnp.sqrt(c) * safe_sqrt(diff_sqnorm) / denom, MIN_NORM)
+    floor_b = _boundary_divisor_floor(x_D, c)
+    one_minus_cx = floor_at(1.0 - c * x_sqnorm, floor_b)
+    one_minus_cy = floor_at(1.0 - c * y_sqnorm, floor_b)
+    half_dist = asinh(c_norm_prod * denom / jnp.sqrt(one_minus_cx * one_minus_cy))
+    return one_minus_cx * half_dist / c_norm_prod * sub_D
+
+
+def _logmap_pin_pairs(c: float, dim: int, dtype) -> tuple[jax.Array, jax.Array]:
+    """Base points and second points at scaled radius 0 to 12 (float32) or 26 (float64), projected; every fourth
+    pair nearly coincident (``y - x`` of 1e-6 to 1e-1 of the gap)."""
+    rng = np.random.default_rng(dim)
+    rows = 512
+    max_radius = 12.0 if dtype == jnp.float32 else 26.0
+
+    def ball_points():
+        g_BD = rng.standard_normal((rows, dim))
+        radius_B1 = rng.uniform(0, max_radius, (rows, 1))
+        return np.tanh(radius_B1 / 2) / np.sqrt(c) * g_BD / np.linalg.norm(g_BD, axis=1, keepdims=True)
+
+    x_BD, y_BD = ball_points(), ball_points()
+    near = slice(0, rows, 4)
+    gap_B1 = 1 - c * np.sum(x_BD[near] ** 2, axis=1, keepdims=True)
+    step_BD = rng.standard_normal(x_BD[near].shape)
+    size_B1 = np.exp(rng.uniform(np.log(1e-6), np.log(1e-1), gap_B1.shape)) * gap_B1
+    y_BD[near] = x_BD[near] + size_B1 * step_BD / np.linalg.norm(step_BD, axis=1, keepdims=True)
+    proj = jax.vmap(Poincare(dtype=dtype).proj, in_axes=(0, None))
+    return proj(jnp.asarray(x_BD, dtype), c), proj(jnp.asarray(y_BD, dtype), c)
+
+
+# Measured: 2.2 (float32) and 1.8 (float64) eps/min(B); as raw relative differences 6.7e-6 and 1.8e-12, at the
+# pairs nearest the cap.
+_LOGMAP_PIN_EPS = 7.0
+
+
+@pytest.mark.parametrize("dtype", _DTYPES, ids=_DTYPE_IDS)
+@pytest.mark.parametrize("dim", [2, 16, 512])
+@pytest.mark.parametrize("c", [1.0, 0.1])
+def test_logmap_values_equal_the_1_6_body(c, dim, dtype):
+    """The three-reduction body against the 1.6 body: the same values up to rounding, under ``jit(vmap)``.
+
+    Rounding here is relative to the conditioning of a logmap at a point with gap ``B = 1 - c‖·‖²``: ``eps/B``.
+    The largest difference, ``‖new - old‖/‖old‖`` in units of ``eps/min(B_x, B_y)``, is measured in the comment
+    below; the bound is 3x that.
+    """
+    x_BD, y_BD = _logmap_pin_pairs(c, dim, dtype)
+    manifold = Poincare(dtype=dtype)
+    new_BD = np.asarray(jax.jit(jax.vmap(manifold.logmap, in_axes=(0, 0, None)))(y_BD, x_BD, c), np.float64)
+    old_BD = np.asarray(jax.jit(jax.vmap(_logmap_1_6, in_axes=(0, 0, None)))(y_BD, x_BD, c), np.float64)
+    rel_B = np.linalg.norm(new_BD - old_BD, axis=1) / np.maximum(np.linalg.norm(old_BD, axis=1), 1e-300)
+    x64_BD, y64_BD = np.asarray(x_BD, np.float64), np.asarray(y_BD, np.float64)
+    gap_min_B = np.minimum(1 - c * np.sum(x64_BD**2, axis=1), 1 - c * np.sum(y64_BD**2, axis=1))
+    scaled_B = rel_B * gap_min_B / float(jnp.finfo(dtype).eps)
+    assert float(np.max(scaled_B)) <= _LOGMAP_PIN_EPS, f"largest difference {np.max(scaled_B):.1f} eps/min(B)"
