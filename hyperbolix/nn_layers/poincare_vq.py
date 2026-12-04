@@ -38,7 +38,7 @@ from jaxtyping import Array, Float
 from hyperbolix.manifolds.poincare import Poincare
 
 from ._helpers import validate_poincare_manifold
-from .poincare_batchnorm import _poincare_segment_midpoint, poincare_weighted_midpoint
+from .poincare_batchnorm import _poincare_pair_midpoint, _poincare_segment_midpoint
 from .poincare_regression import HypRegressionPoincarePP
 
 # Largest (rows, K, C) block of query-code pairs the nearest-code search forms at once, in elements (64 MiB in
@@ -330,14 +330,10 @@ class HypVQEmbeddingPoincare(nnx.Module):
         # two-point case of the Eq. 41 weighted gyromidpoint — evaluating the
         # brackets per-operand and gluing with Möbius addition breaks the fixed
         # point blend(x, x) = x and drifts the codebook toward the boundary.
+        # All K two-point midpoints at once, elementwise (the same moments as K calls of
+        # poincare_weighted_midpoint with the weights (β, 1-β)).
         beta = jnp.asarray(decay, dtype=dtype)
-        weights_12 = jnp.stack([beta, 1.0 - beta])[None, :]  # (1, 2)
-
-        def blend(old_C: Array, mu_C: Array) -> Array:
-            pair_2C = jnp.stack([old_C, mu_C])  # (2, C)
-            return poincare_weighted_midpoint(pair_2C, weights_12, manifold, c)[0]
-
-        new_KC = jax.vmap(blend)(old_KC, mu_KC)  # (K, C)
+        new_KC = _poincare_pair_midpoint(old_KC, mu_KC, beta, manifold, c)  # (K, C)
 
         # Empty codes keep their old position.
         updated_KC = jnp.where(has_pts_K[:, None], new_KC, old_KC)  # (K, C)

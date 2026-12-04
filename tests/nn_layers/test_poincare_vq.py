@@ -215,6 +215,40 @@ def test_segment_midpoint_matches_the_dense_one_hot_midpoint(dtype):
     assert float(jnp.max(dist_K)) < (2e-4 if dtype == jnp.float32 else 1e-12), dist_K
 
 
+@pytest.mark.parametrize("dtype", DTYPES, ids=["f32", "f64"])
+@pytest.mark.parametrize("beta", [0.0, 0.5, 0.99, 1.0])
+def test_pair_midpoint_matches_the_two_point_weighted_midpoint(dtype, beta):
+    """The VQ EMA blend's row-wise pair midpoint equals ``poincare_weighted_midpoint`` of each pair
+    ``{x_k, y_k}`` with the weights ``(β, 1-β)`` (the blend before 1.7, under ``vmap``) to rounding, and keeps
+    the fixed point ``blend(x, x) = x``: pairs at the origin, far pairs (scaled radius 9, opposite and nearby
+    directions), and one point at the origin with one far out."""
+    from hyperbolix.nn_layers.poincare_batchnorm import _poincare_pair_midpoint
+
+    c = 1.0
+    manifold = Poincare(dtype=dtype)
+    rng = np.random.default_rng(4)
+    u_C, v_C = rng.standard_normal(4), rng.standard_normal(4)
+    x_KC = jnp.stack(
+        [_ball_point_at(a, u_C, c, dtype) for a in (0.0, 1.0, 9.0, 9.0, 0.0, 5.0)]
+        + [_ball_point_at(a, rng.standard_normal(4), c, dtype) for a in rng.uniform(0.0, 8.0, 6)]
+    )
+    y_KC = jnp.stack(
+        [_ball_point_at(a, w, c, dtype) for a, w in ((0.0, v_C), (2.0, v_C), (9.0, -u_C), (9.0, u_C + 1e-3 * v_C))]
+        + [_ball_point_at(9.0, v_C, c, dtype), _ball_point_at(5.0, u_C, c, dtype)]
+        + [_ball_point_at(a, rng.standard_normal(4), c, dtype) for a in rng.uniform(0.0, 8.0, 6)]
+    )
+    weights_12 = jnp.asarray([[beta, 1.0 - beta]], dtype)
+    reference_KC = jax.vmap(lambda x_C, y_C: poincare_weighted_midpoint(jnp.stack([x_C, y_C]), weights_12, manifold, c)[0])(
+        x_KC, y_KC
+    )
+    got_KC = _poincare_pair_midpoint(x_KC, y_KC, jnp.asarray(beta, dtype), manifold, c)
+    assert got_KC.dtype == dtype
+    dist_K = jax.vmap(manifold.dist, in_axes=(0, 0, None))(got_KC, reference_KC, c)
+    assert float(jnp.max(dist_K)) < (2e-4 if dtype == jnp.float32 else 1e-12), dist_K
+    # x_5 = y_5 (radius 5 along u): the fixed point holds to rounding.
+    assert float(manifold.dist(got_KC[5], x_KC[5], c)) < (2e-4 if dtype == jnp.float32 else 1e-12)
+
+
 def test_ema_update_memory_is_linear_in_points():
     """The EMA update's compiled temporary memory stays O(N·C + N·K): no (K, N, C) deviation tensor,
     which is 128 MiB at K = 256, N = 4096, C = 32 in float32 (the dense midpoint form)."""

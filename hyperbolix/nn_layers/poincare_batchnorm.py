@@ -333,6 +333,38 @@ def _poincare_segment_midpoint(
     return _midpoint_from_moments(numerator_KC, denom_safe_K, var_K, manifold, c_arr)
 
 
+def _poincare_pair_midpoint(
+    x_KC: Float[Array, "K C"],
+    y_KC: Float[Array, "K C"],
+    weight_x: float | Array,
+    manifold: Poincare,
+    c: float,
+    eps: float = 1e-6,
+) -> Float[Array, "K C"]:
+    """Row-wise two-point :func:`poincare_weighted_midpoint` of ``{x_k, y_k}`` with weights ``(weight_x, 1 - weight_x)``.
+
+    The same moments, sums of two terms taken elementwise over all K rows at once instead of K two-point
+    contractions under ``vmap``. Used by the VQ codebook EMA blend.
+    """
+    x_KC = manifold._cast(jnp.asarray(x_KC))
+    y_KC = manifold._cast(jnp.asarray(y_KC))
+    c_arr = manifold._cast_c(c)  # scalar in the manifold's dtype
+    w_x = manifold._cast(jnp.asarray(weight_x))  # scalar in the manifold's dtype
+    w_y = 1.0 - w_x  # scalar
+    lambda_x_K, gamma_x_K, inv_gamma_x_K, klein_x_KC = _klein_lift(x_KC, manifold, c_arr)
+    lambda_y_K, gamma_y_K, inv_gamma_y_K, klein_y_KC = _klein_lift(y_KC, manifold, c_arr)
+
+    numerator_KC = w_x * lambda_x_K[:, None] * x_KC + w_y * lambda_y_K[:, None] * y_KC  # (K, C)
+    denom_K = w_x * gamma_x_K + w_y * gamma_y_K  # (K,)
+    denom_safe_K = jnp.where(jnp.abs(denom_K) < eps, jnp.ones_like(denom_K), denom_K)  # (K,)
+    klein_mean_KC = numerator_KC / denom_safe_K[:, None]  # (K, C)
+
+    sq_dev_x_K = jnp.sum((klein_x_KC - klein_mean_KC) ** 2, axis=-1)  # (K,)
+    sq_dev_y_K = jnp.sum((klein_y_KC - klein_mean_KC) ** 2, axis=-1)  # (K,)
+    var_K = w_x * (inv_gamma_x_K + c_arr * gamma_x_K * sq_dev_x_K) + w_y * (inv_gamma_y_K + c_arr * gamma_y_K * sq_dev_y_K)
+    return _midpoint_from_moments(numerator_KC, denom_safe_K, var_K, manifold, c_arr)
+
+
 def frechet_variance(
     x_NC: Float[Array, "N C"],
     mean_C: Float[Array, "C"],
