@@ -129,15 +129,20 @@ hyperbolix splits its float32 dot products in two:
 
 - **Geometry is pinned** to `jax.lax.Precision.HIGHEST` and is not configurable, with one named exception
   (`LorentzMLA(score_precision=...)`, for its two score einsums only; the default keeps the pin): the manifold
-  vector dots, the Lorentz and Poincaré midpoints, the conv patch extraction, the attention
+  vector dots, the Lorentz and Poincaré midpoints, the conv patch extraction (used by the Poincaré
+  and proper-velocity convolutions and by `HypConv2DHyperboloidFHNN` with an activation or active
+  dropout; the other hyperboloid convolutions build no patches since 1.7.0), the attention
   score and aggregation einsums, the point-to-hyperplane einsums of the MLR heads and of the
-  PLFC, Poincaré++ and proper-velocity linear and conv layers, and the Minkowski product `x @ V`
-  of `FGGLinear`/`FGGConv2D`. These dots cancel, and apart from the FGG product they are not
+  PLFC, Poincaré++ and proper-velocity linear and conv layers (`HypConv2DHyperboloidILNN`'s
+  product is one pinned convolution), and the Minkowski product `x @ V`
+  of `FGGLinear`/`FGGConv2D` (in `FGGConv2D` one pinned convolution of the spatial coordinates
+  with `V`'s spatial rows, plus the time term added elementwise in float32). These dots cancel, and apart from the FGG product they are not
   where the throughput is. The FGG pin measured 2 % on the forward pass and 9 % on forward plus
   backward for an IMPALA-ResNet of FGG layers at batch 1,024 (one H100; single layers 5 to 16 %
   on forward plus backward).
 - **The other layer weight GEMMs follow JAX**: `HTCLinear` (the attention Q/K/V projections
-  included), the FHCNN/FHNN linears, `HypLinearPoincare`, `LorentzConv2D`'s convolution, the VQ
+  included), the FHCNN/FHNN linears and the convolutions of `HypConv2DHyperboloid` and
+  `HypConv2DHyperboloidFHNN` that replace their patch einsum since 1.7.0, `HypLinearPoincare`, `LorentzConv2D`'s convolution, the VQ
   codebook matmul. On an Ampere or Hopper card these run in TF32 unless you say otherwise.
 
 To run everything in full float32, set JAX's own knob:
@@ -208,7 +213,11 @@ and the places that still lose accuracy are listed below.
 
 #### Known Limitations {#hyperboloid-known-limitations}
 
-`expmap`, `ptransp`, `tangent_inner` and `busemann` are also cancellation-free. `tangent_proj`
+`ptransp`, `tangent_inner` and `busemann` are also cancellation-free. So is `expmap`, with one
+exception that costs nothing in practice: the coordinate of an inward step along the base point's ray
+still cancels, but for a base point in a general direction that loss stays below the conditioning of
+the step itself, `eps·e^(a+θ)/4` for a step of scaled length `θ`, so only inputs aligned with a
+coordinate axis see it. `tangent_proj`
 and `egrad2rgrad` are a different case. They take an arbitrary ambient vector `v` and compute
 the Minkowski product $\langle x, v\rangle_L$ directly. At large radius that product loses
 digits, but only digits that `v` did not carry in the first place, so no other formula would do
@@ -233,10 +242,15 @@ Six places still lose accuracy at large radius:
    `lorentz_midpoint(form="gemm")`, the default centroid of `LorentzMLA`, normalizes the weighted
    sum `h` of the values by the literal `c·(h_0² − ‖h_s‖²)`, whose relative error grows as
    `eps·cosh²(a)` with the radius `a` of the values; `form="variance"` avoids it (see the
-   paragraph on the value aggregation in that section).
-3. **Transport to the origin from a far point.** The generic
-   `Hyperboloid.ptransp(v, far_point, origin)` still cancels: its radial component has a float32
-   error of 1.95e-3 at scaled radius 10. The wrapped-normal `log_prob` does not use it: it reads
+   paragraph on the value aggregation in that section). Since 1.7.0 that normalizer is floored at
+   its cancellation-free lower bound, which repairs the rows whose value rounds below it; rows that
+   round above it keep the error.
+3. **Transport to the origin from a far point.** Since 1.7.0 the generic
+   `Hyperboloid.ptransp(v, far_point, origin)` no longer cancels: the component along the result is
+   at rounding (float32, unit radial-inward tangent in a random direction: 7.2e-8 at scaled radius 10
+   and 3.9e-8 at 12), and the isometry error is 2.2e-7 and 4.1e-6 there. The total error, 1.7e-4 at
+   `a = 10` and 1.5e-3 at 12 (1.6.0: 9.2e-4 and 7.2e-3), lies across the result: it is the rounding
+   of the stored tangent itself, below the floor `eps·sinh(a)`. The wrapped-normal `log_prob` does not use it: it reads
    the origin-tangent vector off `gyro_difference` and never stores a tangent vector at the mean.
    What limits it is the storage of the two points. With `z` within O(1) of a mean at scaled
    radius $a$, the stored float32 points are themselves rounded at $\varepsilon\sinh a$, and no
@@ -323,9 +337,26 @@ against 9 s (jax 0.9.1) and did not finish at S = 2048 in 10 min; a forward-only
 takes about 9 min against 3 s. `HyperbolicFullAttention` at N = 512 takes 15 s against 5 s
 (forward only: 12 s against 2 s). `"gemm"` (the default of
 `LorentzMLA`, as in HELM) is one GEMM, but in float32 it loses the centroid once the *values* pass
-`a ≈ 6`, even when the scores are accurate: values at `a ≈ 9` that lie on one geodesic ray
-(measured at `c = 0.5`) put the centroid 11.4 off in geodesic distance, against 6.4e-4 for
+`a ≈ 6`, even when the scores are accurate: in 1.6.0, values at `a ≈ 9` that lie on one geodesic
+ray (measured at `c = 0.5`) put the centroid 11.4 off in geodesic distance, against 6.4e-4 for
 `"variance"`. bfloat16 activations (`eps` 2^16 times float32's) make both worse.
+
+Since 1.7.0 `"gemm"` floors its normalizer at an exact lower bound. With `t_m` the values' time
+coordinates and `T` the time coordinate of their weighted sum, `c·(h_0² − ‖h_s‖²) ≥ T·Σ_m w_m/t_m`
+for non-negative weights and `c > 0`, with equality for coincident values, and the bound has no
+cancellation. Where float32 rounding takes the GEMM value below the bound, the bound replaces it; the
+correction applies to the value only, so the derivatives are the GEMM form's, evaluated at the
+corrected value. This removes the catastrophic rows (a value rounded to or below zero): over 64
+clusters of 16 values (dimension 32, `c = 1`), the largest geodesic error of coincident clusters at
+`a = 8` drops from 8.1 to 0.28, the median of clusters spread along one ray at `a = 10` from 1.5 to
+8.9e-4 (`"variance"`: 6.8e-4), and `LorentzMLA`'s centroid at `a = 10` from 11 to 2.9. Rows whose value
+rounds above the bound keep the `eps·cosh²(a)` error, and the bound does not see angular spread, so
+medians at `a = 10` are still 1.4 for coincident and for angularly spread clusters, against 7e-4 for
+`"variance"`: the advice to use `"variance"` for values past `a ≈ 6` in float32 stands. In floored
+rows the first derivatives improve and the second derivative in the weights gets worse (2.3 against
+0.58 at `a = 8`). Rows where the floor does not bind are bit-identical to 1.6.0. The bound is one more
+pinned contraction (`weights @ (1/t)`): `LorentzMLA` at S = 128 takes 1.07× forward and 1.05×
+`value_and_grad` on an A100.
 
 `LorentzMLA(score_precision=...)` sets the precision of its two score einsums only. The default keeps
 them at `HIGHEST`. A lower value (`DEFAULT` is TF32 on Ampere/Hopper) adds its own rounding to the
@@ -470,7 +501,7 @@ coordinate ceiling `√FLT_MAX ≈ 1.84e19` (see [Norms](#safe-norms)), which on
 model reaches, so the code is left as it is.
 
 - **Poincaré and κ-stereographic `proj`:** a finite `x` with `‖x‖ > 1.84e19` becomes the zero vector.
-- **`Poincare.expmap`, `Klein.expmap`:** `‖v‖ > 1.84e19` returns the base point.
+- **`Poincare.expmap`, `Klein.expmap`:** `‖v‖ > 1.84e19` returns a finite point: Klein the base point, Poincaré the capped Möbius double of the base point, $(1 - \varepsilon^{0.75})\,2x/(1 + c\lVert x\rVert^2)$.
 - **`Hyperboloid.expmap_0`:** `‖v‖ > 1.84e19` returns the origin; a shorter `v` whose image passes the ceiling gets an `inf` time slot, as intended.
 - **`HyperPPFeatureScaling`:** the mean of squares in its Flax `RMSNorm` overflows for a row with `‖x‖ > 1.84e19`; the row becomes zero, i.e. the origin after `expmap_0`.
 - **`HRCBatchNorm` (train mode):** a feature whose batch sum of squares overflows equals its BatchNorm bias in every row, and its running variance becomes `inf` for good, so eval mode does the same. This starts below the ceiling, at `1.84e19/√N` for `N` rows near one value (1.15e18 at `N = 256`).
@@ -529,7 +560,7 @@ $\approx 89$ / $710$. Typical embeddings sit far inside these limits. Past the c
 | `spatial_to_hyperboloid` (`HTCLinear`), FHCNN linear forward | $x_0 = \infty$, no NaN |
 | FGG linear forward | non-finite (NaN or $\infty$, depending on the input) |
 | Poincaré and $\kappa$-stereographic `proj` (the boundary clamp) | the **origin**, a finite point with a finite (exactly zero) gradient |
-| `Poincare.expmap` | the **base point**, a finite point (the origin, when the base is the origin) |
+| `Poincare.expmap` | the capped Möbius double of the **base point**, $(1 - \varepsilon^{0.75})\,2x/(1 + c\lVert x\rVert^2)$, a finite point (the origin, when the base is the origin) |
 
 At the small end, the float32 square of a coordinate below $1.1\times10^{-19}$ (the square root of
 the smallest normal float32) is flushed to zero (measured on CPU), so for a point whose coordinates
@@ -704,7 +735,11 @@ cannot store the point.
   $B_x = 1 - c\lVert x\rVert^2$: inside the ball a sum of two non-negative terms, so nothing
   cancels near the boundary, and a polynomial in $x$, $y$ and $c$, so its derivatives of every
   order are exact, at tiny and exactly zero operands too. `logmap` takes its length from the same
-  `arcsinh` argument as `dist`. For $c \le 0$ (`Stereographic`) it uses the same polynomial
+  `arcsinh` argument as `dist`: since 1.7.0 Poincaré `logmap` is
+  $\operatorname{arsinhc}\bigl(c\lVert d\rVert^2/(B_x B_y)\bigr)\sqrt{B_x/(B_y D_-)}\,(B_x d - c\lVert d\rVert^2 x)$
+  with $d = y - x$ and $D_- = B_x B_y + c\lVert d\rVert^2$, from three reductions and without a
+  normalized direction, and it no longer inherits `addition`'s clamp for pairs farther apart than the
+  cap distance (their length grows by up to $\varepsilon^{0.75}$ relative, to the right value). For $c \le 0$ (`Stereographic`) it uses the same polynomial
   wherever $\lvert t\rvert = \lvert c\rvert r_x r_y < 1/4$ ($r_x = \lVert x\rVert$), where it is
   at least $(1 - \lvert t\rvert)^2$ and cannot cancel, and near the spherical antipode only the
   factored form $(1 + t)^2 - t\,\lVert\hat x - s\,\hat y\rVert^2$ with $t = c\,r_x r_y$ and both
@@ -723,12 +758,37 @@ cannot store the point.
   $\lVert x\rVert = 10^6$). Until
   1.5.2 the same held for $c > 0$, the Poincaré ball included (`addition` Jacobian 0.42 off at
   norm 9e-16, a Hessian 3e14 off at a zero operand, and an `expmap` Jacobian 7.9 off at a tangent of norm
-  1e-20 at a base point at scaled radius 8). In float32 the Hessian of `expmap` in a small tangent
-  is unreliable in general: NaN for norms of 1e-15 to 1e-13, wrong by orders of magnitude at
-  1e-10, off by up to order 1 at 1e-6 (0.003 to 1.4, depending on direction and model) and by up
-  to a few 1e-4 at 1e-3 (float64 at norm 1e-10: 2e-6 on the Poincaré ball, 5e-5 for
-  Stereographic). The float32 Hessian of Stereographic `logmap` in its base point is
-  NaN at coincident points.
+  1e-20 at a base point at scaled radius 8). Up to 1.6.0, in float32 the Hessian of `expmap` in a
+  small tangent was unreliable in general: NaN for norms of 1e-15 to 1e-13, wrong by orders of
+  magnitude at 1e-10, off by up to order 1 at 1e-6 (0.003 to 1.4, depending on direction and model)
+  and by up to a few 1e-4 at 1e-3 (float64 at norm 1e-10: 2e-6 on the Poincaré ball, 5e-5 for
+  Stereographic), and the float32 Hessian of Stereographic `logmap` in its base point was NaN at
+  coincident points. Since 1.7.0 Poincaré and Stereographic `expmap` evaluate short steps
+  ($\theta < 1/2$, below) as a series in the signed $c\lVert v\rVert^2/B_x^2$, with no norm or
+  root: every first and second derivative in $(v, x, c)$ is finite and right at $v = 0$ and at
+  tangent norms 1e-20 to 1e-3, and across $c = 0$ for Stereographic; the largest error against
+  finite differences is 2e-5 in float32. Neither model's `logmap` normalizes a direction any more
+  (below), so their derivatives are finite and right at coincident points too.
+- **Exponential map.** `Poincare.expmap` and `Stereographic.expmap` share one body. With
+  $\theta = \sqrt{\lvert c\rvert}\,\lambda_x\lVert v\rVert$ the scaled length of the step, a short
+  step ($\theta < 1/2$) is $x \oplus u$ written out, with $\tanh(\theta/2)/(\theta/2)$ as a series. A
+  long step on the ball is assembled in the frame of $\hat v$ and the part of $x$ across it, from
+  scalars in $e^{-\theta}$, and never forms the ball point $\tanh(\theta/2)\,\hat v/\sqrt c$, whose
+  gap $1 - \tanh(\theta/2)$ float cannot hold. On the sphere a long step uses half angles and has no
+  $\tan$ pole at $\theta = \pi$. Up to 1.6.0 `expmap` added that ball point with `addition` and
+  saturated from $\theta \approx 14.3$ (float32) / 34.4 (float64), the `tanh` clip at $1 - 10\varepsilon$:
+  in float32 an inward step of length 18 from scaled radius 10 landed at radius 4.34 instead of 8.0.
+  It now lands at 8.0 to within 2e-3 (on a coordinate axis, step lengths 12 to 18), and in float64
+  steps of 36 and 40 from radius 20 are right to 1e-8. What remains is the rounding of the inputs:
+  $\varepsilon/B_x$ relative in distance ($\varepsilon\,e^a/4$, 6.6e-4 at radius 10 in float32), and
+  $\varepsilon\sinh(\theta)/2$ from the direction of $v$ relative to $x$, which the stored inputs fix only to
+  about $\varepsilon$ radians and which matters for nearly antiparallel steps (0.16 at radius 10 and step 15;
+  measured 5e-2 there, where 1.6.0 was 0.4 to 1.0 off). A capped result is clamped on the scalar
+  $1 - c\lVert y\rVert^2$ instead of by a trailing `proj`, so its norm can exceed `proj`'s bound by a few
+  eps that grow with the dimension: 2.5 / 5.5 / 11 / 19 eps at dimension 16 / 512 / 2,048 / 4,096 (float32;
+  the ball's edge is 54 eps above the bound, and a later `proj` moves the point by as many ulp). On the
+  sphere, float32 against float64 is at most 6e-6 in scaled spherical distance for base radius 0 to 3.1 and
+  $\theta$ from 1 to $2\pi - 0.1$ (1.6.0: 1e-4).
 - **Transport.** `ptransp` uses the gyration regrouped in $s = x + y$ ($= y - x$ for the transport), where each coefficient is
   $O(1 - c\lVert x\rVert^2)$ on its own; `ptransp(v, x, x)` returns `v` exactly. In
   dimension 1, where the gyration is exactly the identity, `gyration` of two operands on opposite
@@ -744,12 +804,18 @@ cap (`_boundary_divisor_floor`), which no projected point reaches, so the floor 
 gradients of capped points. Some float32 gradients at capped points stay wrong, with relative error
 up to 1.0 (1.3 for Klein `addition`): Poincaré `expmap` with respect to its base point, Poincaré `addition` with respect to
 $y$, Klein `expmap` with respect to its base point, and Klein `addition` on pairs of one capped and
-one free point. The floor is not the cause.
+one free point. The floor is not the cause. For Poincaré `expmap` this is the rounding of the capped
+inputs, not the formula: at capped base points (dimension 4, steps of length 0.1 to 3) the float32
+Jacobian in the base point has median relative error 0.18 to 0.23 and maximum 0.81 to 0.84 in 1.7.0,
+against 0.14 to 0.23 and 0.66 to 0.85 in 1.6.0.
 
 Below the cap, the Jacobian of Poincaré `expmap` with respect to the tangent carries a relative
 error of the order of $\varepsilon\lambda_x$, with $\lambda_x = 2/(1 - c\lVert x\rVert^2)$ the conformal
-factor at the base point: about 1e-4 at scaled radius 8, 1e-3 at 10 and 5e-3 at 12 in float32 (for
-steps whose result stays below the cap), and 5e-8 at 20 and 2e-5 at 26 in float64.
+factor at the base point. Median relative error in float32 (for steps whose result stays below the cap,
+$c = 1$ and 0.1): 2.4e-5 to 2.8e-5 at scaled radius 8, 7.8e-5 to 9.6e-5 at 10 and 2.8e-4 to 6.3e-4 at 12
+(largest 3.6e-3); in float64 4.8e-9 to 6.3e-9 at 20 and 1.2e-6 to 1.5e-6 at 26. In 1.6.0 the medians were
+2 to 11 times larger (float32 3.0e-3 to 3.8e-3 at 12). For long steps the limit is now the direction's
+rounding, $\varepsilon\sinh(\theta)/2$, not a saturation.
 
 ### Tangent Inputs to the HNN++ and Busemann Layers {#poincare-tangent-input}
 
@@ -892,6 +958,23 @@ $C = 64$, `vmap` over the heads), the compiled forward needs 566 MiB and `value_
 2.1 and 11 MiB in 1.5.2 (XLA:CPU). No library layer calls it with more than one weight row. For one-hot weights (a codebook update) the VQ layer uses segment sums instead:
 `HypVQEmbeddingPoincare.ema_update` at $K = 512$ codes, $N = 8192$, $C = 64$ takes 18 MiB and 5.4 ms
 (1.5.2: 34 MiB and 28.6 ms; CPU, measured before the release merge).
+Since 1.7.0 the update blends each code with its batch midpoint in one row-wise two-point midpoint
+instead of $K$ separate calls, and the layer's nearest-code search runs in row blocks of tokens (the
+exact geodesic argmin, with the same indices and ties as before); under `vmap` the search's memory
+grows with the mapped size.
+
+`form="gemm"` (opt-in, since 1.7.0) needs no $(N, M, C)$ tensor: it takes
+$S^2 = D^2 - c\lVert A\rVert^2$ from the contractions that form $A$ and $D$. That difference cancels far
+out, with a float32 relative rounding of about $\varepsilon\,e^{2a}/4$. In rows where it cancels
+($c\lVert A\rVert^2 \ge D^2/2$, $c > 0$, non-negative weights) it is floored at the exact lower bound
+$D\sum w/\gamma$, the second form above without its spread term, which is exact on coincident points.
+The floor repairs the median and the outward error, not the tail: for one cluster of coincident points
+(float32, $c = 1$) the median / 90th percentile / largest distance error is 2.4e-4 / 0.15 / 0.26 at
+$a = 8$ and 1.5e-3 / 1.3 / 1.8 at $a = 10$, where `"variance"` stays at or below 2.9e-4 and 2.3e-3. Rows
+that take the floor on tight far clusters lose the spread term's derivatives, in float64 too: the first
+derivatives in the points are about 7e-5 relative off, the mixed second derivative in $c$ and the points
+is off by order 1 (0.31 against 0.52 at $a = 10$), and the point Hessian lacks the spread term. Use
+`"variance"` for tight groups past $a \approx 8$ or wherever second derivatives in the points matter.
 
 ## Init Scale vs. Depth
 
@@ -945,6 +1028,18 @@ same for both. With the input points held fixed, the partial derivative in $c$ d
 gradient only for inputs that do not depend on the trained $c$. `log_radius_concat` keeps its 1.5.2
 formula: its block scaling by about $1/\sqrt{N}$ damps the cancellation (at most 2.2 eps for up to 64
 blocks of up to 16 coordinates).
+
+Since 1.7.0 the hyperboloid convolutions apply these formulas without building the patches.
+`HypConv2DHyperboloid`, `HypConv2DHyperboloidFHNN` (without an activation and with dropout inactive)
+and `FGGConv2D` take each patch's HCat time coordinate as $\sqrt{1/c + S}$, with $S$ a window sum of
+the pixels' squared spatial norms, and multiply it by the kernel's time row next to a convolution of
+the spatial coordinates; they add $0 \cdot$ (the window sum of the input time coordinates), so a
+non-finite input time coordinate still makes every output that reads it NaN, as `hcat` does.
+`HypConv2DHyperboloidILNN` takes each patch's LogCat time coordinate from a window sum of
+$t_i^2 - 1/c$ and its spatial product from one pinned convolution. Values equal the patch path's to
+rounding (float32 outputs within 2.4e-7 relative, gradients within 4.1e-6). In bfloat16 and float16 the
+window sums and the time term are summed in float32 and rounded once, which keeps the native path's
+median error against float64 within about 13 % of the patch path's.
 
 The inflation is a dimension effect. For Gaussian-ish spatial parts
 $\|v\|^2 \sim \chi^2_k$, so
@@ -1106,6 +1201,12 @@ the right sign on its flat step.
 ### Spherical Regime ($c < 0$) Cautions
 
 - **The chart has no boundary, but it has a pole.** Stereographic coordinates cover the sphere minus one point; near-antipodal pairs have chart norms $\sim 1/\sqrt{\lvert c\rvert}$ and the metric shrinks accordingly. `antipode` itself is exact (closed form $x/(c\lVert x\rVert^2)$), but *optimizing through* near-antipodal configurations concentrates precision loss the same way the Poincaré boundary does.
+- **`logmap` at the exact antipode of the base point is NaN** (until 1.7.0 the zero vector, a finite
+  wrong answer: the map is singular there). Next to the antipode the result is accurate up to the
+  conditioning, $1/\sin$ of the angle: in float32 0.01 rad short of the antipode the scaled error is
+  1.2e-6 (1.6.0: 3.3e-4), and in float64 1e-8 rad short on a coordinate axis it is 2.2e-16 relative (1.6.0:
+  1.4e-7). A base point far out in the chart keeps its accuracy: float32 relative error 1e-7 to 3e-7 at
+  chart radius 1e4 to 1e8, where 1.6.0 was 7e-4 off at 1e4 and 1.5 at 1e8.
 - **Distances saturate at $\pi R = \pi/\sqrt{\lvert c\rvert}$.** Gradients of `dist` vanish as a pair approaches antipodal, analogous to `atanh` saturation in the hyperbolic regime.
 
 ### Recommendations
@@ -1364,14 +1465,26 @@ these floors, while the boost's error at $a = 9$ is 0.9 to 2.6 nats whatever the
 boost's error there is finite and plausible, not a NaN: centering 32 points at $a = 9$ with it
 gives output errors up to 5.2 nats, against 4e-3 with `gyro_difference`.
 
+Since 1.7.0 both layers centre each point once and read the batch variance and the radius they
+rescale from one norm of the centred point's spatial part, with no trailing `proj`. For points on the
+sheet of the call's `c` the result agrees with 1.6.0 to rounding (2.3e-13 in float64). For points whose
+time coordinate was built at another curvature it does not: `c = 1` points called at `c = 0.8`
+(dimension 8, batch 64) give a batch variance of 2.029 against 2.071 in 1.6.0, and outputs up to 2.2e-2
+apart. The second derivative of the variance at a batch point exactly at the origin, about 1e15 in 1.6.0
+(through `dist`), is now right.
+
 ### Origin derivatives and the Cartesian chart {#origin-derivatives}
 
 <a id="geodesic-frame"></a>
 
-`gyro_difference` and `ptransp` use Cartesian formulas when either endpoint's scaled spatial
-radius is at most 1e-1: the difference is the inverse Lorentz boost with reconstructed time, and
-transport is the closed-form geodesic transport, with the input tangent's time coordinate taken as
-$v_0=\langle x_s,v_s\rangle/x_0$. Otherwise both use the stable geodesic frame.
+`gyro_difference` uses a Cartesian formula when either endpoint's scaled spatial radius is at most
+1e-1, the inverse Lorentz boost with reconstructed time, and the stable geodesic frame otherwise.
+`ptransp` (since 1.7.0) uses the closed-form geodesic transport when the base point's scaled radius
+is at most 1e-1, with the input tangent's time coordinate taken as
+$v_0=\langle x_s,v_s\rangle/x_0$; the base point's radial split with plain products of the target when
+only the target is that close; and the geodesic frame otherwise. In the last two, the coordinate along
+the base point's ray is set to its closed form where the plain form would lose more than a factor 2.
+The output's time coordinate is the tangency value $\langle y_s, w_s\rangle/y_0$.
 
 `logmap` uses the Cartesian expression when either endpoint is exactly the origin and the polar
 frame otherwise. With the frame's separation $S=\sinh(\sqrt c\,d(x,y)/2)$, it uses the equivalent
@@ -1412,7 +1525,13 @@ of scaled length 10, with a correct value; now it is within 1e-6. The reparamete
 The polar frame never normalizes a direction that vanishes on a collinear pair (two points on one
 ray, $y = x$ included). Its angular leg is a non-negative combination of $\hat y_s - \hat x_s$ and
 $\hat x_s + \hat y_s$, which is exactly zero on both degenerate rays, so `logmap`, `ptransp` and
-`gyro_difference` have correct gradients there as well as correct values.
+`gyro_difference` have correct gradients there as well as correct values. `ptransp`'s Hessian is right on
+one ray too since 1.7.0 (1.6.0: 0.42 off at $y = x$ and 1.0 on the ray). Three second-derivative defects
+of the frame remain, with values and first derivatives right: on one ray, the Hessian in $y$ of `dist`,
+`logmap` and `gyro_difference` has relative error 0.70, 0.76 and 0.26 (float64; it is right 1e-3 off the
+ray); at an input exactly at the origin, the pure second derivative of `dist` is $-4.8\cdot10^{14}$ where
+finite differences give $-0.885$ (relative error 4e-5 at radius 1e-12); and at a coincident pair away from
+the origin the second derivative of `gyro_difference` is 6e-2 off. Proper velocity inherits all three.
 
 PV `logmap`, `gyro_difference` and `ptransp` inherit this through their exact lifts (below). The
 tests check these derivatives against analytic or finite-difference references.
@@ -1443,18 +1562,47 @@ finite map at $c = 0$. `scalar_mul` with a huge $r$ and a tiny $x$ is right ($r 
 $\lVert x\rVert = 10^{-25}$ in float32 gives 4.8e-6, the float64 value, where 1.5.2 gave 4.8e-11 on the
 Poincaré ball and `inf` or NaN in proper velocity).
 
-Some float32 second derivatives remain NaN while the values and first derivatives are right. All
-sit at a zero or tiny tangent or difference vector away from the origin, where the maps still
-normalize a direction ($v/\lVert v\rVert$), which overflows float32 in the second derivative.
-For `expmap(x, v)` at a base point $x \neq 0$: at $v = 0$, $\partial^2/\partial c^2$ and the
-reverse-over-reverse $\partial^2/\partial c\,\partial v$ are NaN for Poincaré, proper velocity and
-the hyperboloid, and for tangents of norm about 1e-15 to 1e-13 nearly every second derivative is
-NaN for those three models and $\partial^2/\partial v^2$ for Stereographic. For `logmap(y, x)` with
-$y - x$ of norm about 1e-15 to 1e-13, every second derivative is NaN for Poincaré and
-Stereographic, and $\partial^2/\partial y^2$ and $\partial^2/\partial c\,\partial y$ for proper
-velocity; at $y = x = 0$, Stereographic's $\partial^2/\partial c^2$ and reverse-mode
-$\partial^2/\partial c\,\partial y$ are NaN at every $c$. Measured at $c = 1$ and 0.1 (and 0 and
-$-1$ for Stereographic). Release 1.7 rewrites these maps in polar form.
+Up to 1.6.0 some float32 second derivatives were NaN while the values and first derivatives were
+right. All sat at a zero or tiny tangent or difference vector away from the origin, where the maps
+normalized a direction ($v/\lVert v\rVert$), which overflows float32 in the second derivative. For
+`expmap(x, v)` at a base point $x \neq 0$: at $v = 0$, $\partial^2/\partial c^2$ and the
+reverse-over-reverse $\partial^2/\partial c\,\partial v$ were NaN for Poincaré, proper velocity and
+the hyperboloid, and for tangents of norm about 1e-15 to 1e-13 nearly every second derivative was
+NaN for those three models and $\partial^2/\partial v^2$ for Stereographic; the hyperboloid's Hessian
+was wrong in float64 as well (error 0.65 to 1.0). For `logmap(y, x)` with $y - x$ of norm about 1e-15
+to 1e-13, every second derivative was NaN for Poincaré and Stereographic, and at $y = x = 0$
+Stereographic's $\partial^2/\partial c^2$ and reverse-mode $\partial^2/\partial c\,\partial y$ were NaN
+at every $c$ (measured at $c = 1$ and 0.1, and 0 and $-1$ for Stereographic). Release 1.7.0 removes
+these, per model:
+
+- **Poincaré and Stereographic `expmap`** evaluate short steps as a series in the signed
+  $c\lVert v\rVert^2/B_x^2$ ([Pairwise Operations Near the Boundary](#factored-mobius-denominator)):
+  every first and second derivative in $(v, x, c)$ is finite and right at $v = 0$ and at tangent norms
+  1e-20 to 1e-3, and across $c = 0$ for Stereographic (largest error against finite differences 2e-5 in
+  float32).
+- **Poincaré and Stereographic `logmap`** normalize no direction: second derivatives are finite and
+  right at coincident points and tiny separations, at every $c$ and in both dtypes (Stereographic,
+  float32, $c = 0.1$, base point at scaled radius 12, $y - x$ of length 4e-20: relative error 5e-16,
+  where 1.6.0 was 0.39 off).
+- **Hyperboloid and proper-velocity `expmap`** feed $\theta^2$ as a polynomial in $v$ into the smooth
+  $\cosh(\sqrt{\cdot})$ and $\sinh(\sqrt{\cdot})/\sqrt{\cdot}$: the Hessian at $v = 0$ and at tiny tangents
+  is within 1.7e-11 (float64) and 7.4e-8 (float32) of finite differences, and right for an exactly
+  radial tangent, where 1.6.0 was 0.32 to 0.56 off at scaled radius 1.
+
+What remains:
+
+- **Proper-velocity `logmap`** goes through the hyperboloid's polar frame: for $y - x$ of norm about
+  1e-15 to 1e-13, its float32 $\partial^2/\partial y^2$ and $\partial^2/\partial c\,\partial y$ are NaN.
+  The frame's second-derivative defects on one ray, at the exact origin and at a coincident pair are
+  listed above.
+- **The float32 mixed curvature derivative of Stereographic `logmap` near the boundary.**
+  $\partial^2/\partial c\,\partial y$ of a far pair loses accuracy like $\varepsilon/B^2$, from the rounding
+  of $\lVert y\rVert^2$: about 1e-4 to 1e-3 at scaled radius 6 and 1e-2 at 8, in 1.6.0 as well.
+- **The closed forms of $\operatorname{arsinh}(z)/z$ and $\arctan(z)/z$ just past their series seam**
+  ($\lvert z^2\rvert = 1/16$) lose float32 accuracy in the second derivative (1.8e-4 relative just past it,
+  2.3e-7 just before), in 1.6.0 too. Poincaré and Stereographic `logmap` and the origin maps use them; at
+  $\lvert c\rvert < 10^{-2}$, just past the seam, $\partial^2/\partial c^2$ of Stereographic `logmap` is right
+  to about 7e-5.
 
 ### ProperVelocity Through the Hyperboloid Lift {#pv-operation-lifts}
 
@@ -1467,9 +1615,11 @@ $$
 X = \Big(\sqrt{1/c + \lVert x\rVert^2},\; x\Big)
 $$
 
-is exact, and a PV tangent $v$ lifts to $(\langle x,v\rangle/X_0,\,v)$. PV `dist`, `logmap`,
-`expmap`, gyro `addition`, `gyro_difference` and `ptransp` lift their inputs, run the hyperboloid
-operation, and return its spatial part; no Poincaré chart conversion is involved.
+is exact, and a PV tangent $v$ lifts to $(\langle x,v\rangle/X_0,\,v)$. PV `dist`, `logmap` and gyro
+`addition` lift their inputs, run the hyperboloid operation, and return its spatial part; PV `expmap`,
+`ptransp` and `gyro_difference` (since 1.7.0) lift only the points and call the hyperboloid's spatial
+helpers on them, so they form neither the tangent's nor the result's time coordinate. No Poincaré
+chart conversion is involved.
 `tangent_inner`/`tangent_norm` share the hyperboloid's `radial_perp_decomposition`. So PV has the
 hyperboloid's accuracy and its remaining limits, including transport of directions below float32
 angular resolution.
@@ -1479,8 +1629,9 @@ error 8e-7 along a coordinate axis, about the storage floor of the input pair (1
 random direction, whose floor is 1.4e-5), and the unit radial tangent's
 $\lvert\langle v,v\rangle - 1\rvert$ has median 5.2e-5 at $a = 12$. `dist(x, x)` and `logmap(x, x)` are
 exactly 0, with a finite gradient. Code built on PV `dist` inherits this, e.g.
-`utils.helpers.compute_pairwise_distances` and `nn_layers.poincare_batchnorm.frechet_variance`
-(called by `ProperVelocityGyroBatchNorm`).
+`utils.helpers.compute_pairwise_distances` and `nn_layers.poincare_batchnorm.frechet_variance`.
+`ProperVelocityGyroBatchNorm` no longer calls it since 1.7.0: it reads the batch variance from the norm
+of the centred points.
 
 ## Version Parameters
 
