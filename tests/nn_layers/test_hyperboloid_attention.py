@@ -18,6 +18,8 @@ from hyperbolix.nn_layers import (
     lorentz_residual,
     spatial_to_hyperboloid,
 )
+from hyperbolix.nn_layers.hyperboloid_attention import _kernel_ratio
+from hyperbolix.nn_layers.hyperboloid_core import MATMUL_PRECISION
 
 hyperboloid = Hyperboloid()
 # Separate float64 instance for the naive-reference oracles: ``proj`` casts to the
@@ -673,6 +675,106 @@ def test_causal_linear_attention_matches_naive_quadratic_form(seq_len):
     assert jnp.allclose(got, expected, rtol=0, atol=1e-12)
     # The causal mask is load-bearing: the bidirectional reference is a different function.
     assert not jnp.allclose(got, _ref_linear_attention(model, x, c, c, c), atol=1e-4)
+
+
+def _ref_causal_scan_emitting_state(model, x_BNA, c):
+    """Causal linear attention of v1.6.0: the scan emits the whole (S, z) state at every step and the
+    focused query is contracted with the stacked states afterwards."""
+    q, k, v = (
+        jnp.stack([proj(x_BNA, c, c) for proj in projections], axis=2)  # (B, N, H, A), per-head HTCLinear
+        for projections in (model.query_projections, model.key_projections, model.value_projections)
+    )
+    one = jnp.asarray(1.0, dtype=x_BNA.dtype)
+    fq_NBHD = jnp.transpose(focus_transform(q[..., 1:], one, model.power, model.eps), (1, 0, 2, 3))
+    fk_NBHD = jnp.transpose(focus_transform(k[..., 1:], one, model.power, model.eps), (1, 0, 2, 3))
+    fv_NBHD = jnp.transpose(v[..., 1:], (1, 0, 2, 3))
+    _N, B, H, D = fk_NBHD.shape
+
+    def step(carry, inputs):
+        S_BHDE, z_BHD = carry
+        k_BHD, v_BHD = inputs
+        S_BHDE = S_BHDE + jnp.einsum("bhd,bhe->bhde", k_BHD, v_BHD, precision=MATMUL_PRECISION)
+        z_BHD = z_BHD + k_BHD
+        return (S_BHDE, z_BHD), (S_BHDE, z_BHD)
+
+    init = (jnp.zeros((B, H, D, D), dtype=x_BNA.dtype), jnp.zeros((B, H, D), dtype=x_BNA.dtype))
+    _, (S_NBHDE, z_NBHD) = jax.lax.scan(step, init, (fk_NBHD, fv_NBHD))
+    num_NBHD = jnp.einsum("nbhd,nbhde->nbhe", fq_NBHD, S_NBHDE, precision=MATMUL_PRECISION)
+    den_NBH1 = jnp.einsum("nbhd,nbhd->nbh", fq_NBHD, z_NBHD, precision=MATMUL_PRECISION)[..., None]
+    out_BNHD = jnp.transpose(_kernel_ratio(num_NBHD, den_NBH1), (1, 0, 2, 3)) + model.residual_proj(v[..., 1:])
+    return spatial_to_hyperboloid(out_BNHD.mean(axis=2), c, c, model.eps)
+
+
+@pytest.mark.parametrize("dtype,atol", [(jnp.float32, 1e-6), (jnp.float64, 1e-14)], ids=["f32", "f64"])
+def test_causal_linear_attention_contraction_in_scan_matches_stacked_states(dtype, atol):
+    """Contracting the query inside the scan step (1.7.0) gives the v1.6.0 values, which stacked every
+    step's (S, z) state and contracted afterwards; forward and input gradient, jitted."""
+    c = 1.0
+    model = HyperbolicLinearAttention(5, 4, num_heads=3, param_dtype=dtype, rngs=nnx.Rngs(2))
+    raw = jax.random.normal(jax.random.PRNGKey(31), (2, 37, 5), dtype=dtype) * 0.5
+    x = jax.vmap(jax.vmap(Hyperboloid(dtype=dtype).proj, in_axes=(0, None)), in_axes=(0, None))(raw, c)
+
+    got = jax.jit(lambda x: model(x, c, causal=True))(x)
+    expected = jax.jit(lambda x: _ref_causal_scan_emitting_state(model, x, c))(x)
+    assert got.dtype == dtype
+    assert float(jnp.max(jnp.abs(got - expected))) <= atol
+
+    grad_got = jax.jit(jax.grad(lambda x: jnp.sum(model(x, c, causal=True) ** 2)))(x)
+    grad_expected = jax.jit(jax.grad(lambda x: jnp.sum(_ref_causal_scan_emitting_state(model, x, c) ** 2)))(x)
+    assert float(jnp.max(jnp.abs(grad_got - grad_expected))) <= 10 * atol * float(jnp.max(jnp.abs(grad_expected)))
+
+
+@pytest.mark.parametrize("dtype,rtol", [(jnp.float32, 1e-6), (jnp.float64, 1e-14)], ids=["f32", "f64"])
+@pytest.mark.parametrize("centroid_form", ["variance", "gemm"])
+def test_full_attention_one_head_skips_the_head_average(dtype, rtol, centroid_form):
+    """With ``num_heads=1`` the head average (a midpoint of one point at weight 1) is skipped (1.7.0): output and
+    gradients equal v1.6.0's path, which applied it, to rounding; at a scaled radius up to ~5."""
+    c_in, c_attn, c_out = 0.8, 0.6, 1.2
+    model = HyperbolicFullAttention(7, 6, num_heads=1, param_dtype=dtype, centroid_form=centroid_form, rngs=nnx.Rngs(5))
+    raw = jax.random.normal(jax.random.PRNGKey(33), (2, 11, 7), dtype=dtype) * 1.5
+    x = jax.vmap(jax.vmap(Hyperboloid(dtype=dtype).proj, in_axes=(0, None)), in_axes=(0, None))(raw, c_in)
+    graphdef, state = nnx.split(model)
+
+    def with_head_average(state, x):
+        m = nnx.merge(graphdef, state)
+        q, k, v = m._project_qkv(x, c_in, c_attn)
+        weights_BHNM = jnp.transpose(m._attention_weights(q, k, c_attn, True), (0, 2, 1, 3))
+        mid_BHNA = lorentz_midpoint(jnp.transpose(v, (0, 2, 1, 3)), weights_BHNM, c_attn, m.eps, form=centroid_form)
+        mid_BNHA = jnp.transpose(mid_BHNA, (0, 2, 1, 3))  # (B, N, 1, A)
+        ones_BN11 = jnp.ones((*mid_BNHA.shape[:2], 1, 1), dtype=dtype)
+        avg_BNA = lorentz_midpoint(mid_BNHA, ones_BN11, c_attn, m.eps)[:, :, 0]
+        return spatial_to_hyperboloid(avg_BNA[..., 1:], c_attn, c_out, m.eps)
+
+    def layer(state, x):
+        return nnx.merge(graphdef, state)(x, c_in, c_attn, c_out, causal=True)
+
+    got, expected = jax.jit(layer)(state, x), jax.jit(with_head_average)(state, x)
+    assert float(jnp.max(jnp.abs(got - expected))) <= rtol * float(jnp.max(jnp.abs(expected)))
+
+    def loss(fn):
+        return lambda state, x: jnp.sum(jnp.sin(fn(state, x)))
+
+    grads_got = jax.jit(jax.grad(loss(layer), argnums=(0, 1)))(state, x)
+    grads_expected = jax.jit(jax.grad(loss(with_head_average), argnums=(0, 1)))(state, x)
+    largest = max(float(jnp.max(jnp.abs(g))) for g in jax.tree.leaves(grads_expected))
+    for g_got, g_expected in zip(jax.tree.leaves(grads_got), jax.tree.leaves(grads_expected), strict=True):
+        assert float(jnp.max(jnp.abs(g_got - g_expected))) <= 10 * rtol * largest
+
+
+def test_causal_linear_attention_bfloat16_error_does_not_grow_with_the_sequence():
+    """The causal scan's running sums accumulate in at least float32 (1.7.0). With a bfloat16 carry the prefix sum
+    is rounded at every step and the bfloat16 output drifts from the float32 run of the same layer as the sequence
+    grows: max relative error of the spatial part 1.2e-2 at S = 512 and 8.6e-2 at S = 2048 (v1.6.0), against
+    4.3e-3 and 4.8e-3 with the float32 carry (logs/2026-12-04_v1.7/L-seq/a3_bf16_*.out)."""
+    model = HyperbolicLinearAttention(17, 16, num_heads=2, rngs=nnx.Rngs(0))
+    raw = 0.5 * jax.random.normal(jax.random.PRNGKey(10), (1, 2048, 16), dtype=jnp.float32)
+    x_bf16 = spatial_to_hyperboloid(raw, 1.0, 1.0).astype(jnp.bfloat16)
+    forward = jax.jit(lambda x: model(x, 1.0, causal=True))
+    y_bf16 = forward(x_bf16)
+    y_f32 = forward(x_bf16.astype(jnp.float32))
+    assert y_bf16.dtype == jnp.bfloat16
+    rel = jnp.max(jnp.abs(y_bf16[..., 1:].astype(jnp.float32) - y_f32[..., 1:])) / jnp.max(jnp.abs(y_f32[..., 1:]))
+    assert float(rel) < 8e-3
 
 
 def test_linear_attention_has_no_temperature_parameter():

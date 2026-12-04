@@ -592,3 +592,18 @@ def test_balance_loss_gradient_reaches_gate_only_through_affinity():
     assert loss.shape == () and np.isfinite(float(loss))
     assert float(jnp.abs(grads["gate"]["kernel"][...]).sum()) > 0
     assert float(jnp.abs(grads["experts"]["w1"]["kernel"][...]).sum()) == 0.0
+
+
+def test_moe_routes_through_the_gate_call():
+    """LorentzMoE routes through the gate's public ``__call__``, so a subclassed gate that overrides it is used."""
+    calls = []
+
+    class RecordingGate(LorentzMoEGate):
+        def __call__(self, x_NA):
+            calls.append(x_NA.shape)
+            return super().__call__(x_NA)
+
+    moe = _make_moe()
+    moe.gate = RecordingGate(DIM, NUM_ROUTED, TOP_K, rngs=nnx.Rngs(0))
+    moe(_make_points(jax.random.PRNGKey(0), 1.0), 1.0)
+    assert len(calls) == 1

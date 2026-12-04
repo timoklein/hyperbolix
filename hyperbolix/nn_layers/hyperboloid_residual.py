@@ -38,7 +38,7 @@ from jaxtyping import Array, Float
 
 from hyperbolix.utils.curvature import _inv_softplus
 
-from .hyperboloid_core import lorentz_residual, lorentz_scale
+from .hyperboloid_core import _lorentz_residual_spatial, lorentz_residual, spatial_to_hyperboloid
 
 
 class LorentzResidual(nnx.Module):
@@ -241,15 +241,19 @@ class LorentzResidual(nnx.Module):
             w_y = self._w_y
         else:
             w_y = jax.nn.softplus(widened(self.w_y_raw[...]))
-        out = lorentz_residual(x, y, w_y=jnp.asarray(w_y, dtype=x.dtype), c=c, eps=self.eps)
+        w_y = jnp.asarray(w_y, dtype=x.dtype)
+        if not self.use_scale:
+            return lorentz_residual(x, y, w_y=w_y, c=c, eps=self.eps)
 
-        if self.use_scale:
-            if self.gamma_raw is None:
-                gamma = self._gamma
-            elif self.scale_parameterization == "softplus":
-                gamma = jax.nn.softplus(widened(self.gamma_raw[...]))
-            else:
-                gamma = jnp.exp(widened(self.gamma_raw[...]))
-            out = lorentz_scale(out, gamma=jnp.asarray(gamma, dtype=x.dtype), c=c, eps=self.eps)
-
-        return out
+        if self.gamma_raw is None:
+            gamma = self._gamma
+        elif self.scale_parameterization == "softplus":
+            gamma = jax.nn.softplus(widened(self.gamma_raw[...]))
+        else:
+            gamma = jnp.exp(widened(self.gamma_raw[...]))
+        # lorentz_scale(lorentz_residual(x, y), gamma) with one time-coordinate rebuild instead of two: the
+        # residual's rebuilt time coordinate is discarded by lorentz_scale, which reads the spatial part only.
+        # Bit for bit the same values (the residual's rebuild scales its spatial part by sqrt(c/c) = 1).
+        spatial_D, _ = _lorentz_residual_spatial(x, y, w_y, c)  # (..., d)
+        gamma = jnp.asarray(gamma, dtype=spatial_D.dtype)
+        return spatial_to_hyperboloid(gamma * spatial_D, c_in=c, c_out=c, eps=self.eps)  # (..., d+1)

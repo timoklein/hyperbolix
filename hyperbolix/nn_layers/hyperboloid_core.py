@@ -849,6 +849,27 @@ def lorentz_residual(
     Proceedings of the 31st ACM SIGKDD Conference on Knowledge Discovery and Data Mining V. 1. 2025.
     (Also adopted as the residual connection in HELM, He et al. 2025.)
     """
+    spatial_D, c = _lorentz_residual_spatial(x, y, w_y, c)  # (..., d)
+    # The identity above assumes *exactly* on-sheet inputs, which float storage cannot guarantee at
+    # large radius (eps*x_0^2 > 1/c beyond ||s|| ~ 3e3 in float32 / ~1e8 in float64): for such inputs
+    # the identity's scale is right but z_A itself lands off the sheet, whereas the old naive
+    # h/sqrt(-c<h,h>_L) was self-normalizing. Reconstructing the time coordinate from the (correctly
+    # scaled) spatial part restores that invariant — cancellation-free, and the same convention as
+    # hrc/htc.
+    return spatial_to_hyperboloid(spatial_D, c_in=c, c_out=c, eps=eps)  # (..., A)
+
+
+def _lorentz_residual_spatial(
+    x: Float[Array, "... dim_plus_1"],
+    y: Float[Array, "... dim_plus_1"],
+    w_y: float | Float[Array, "..."],
+    c: ScalarCurvature,
+) -> tuple[Float[Array, "... dim"], Array]:
+    """Spatial part of :func:`lorentz_residual`'s output, before its time coordinate is rebuilt.
+
+    Returns it with ``c`` cast to ``x``'s dtype. :func:`lorentz_residual` rebuilds the time coordinate from it;
+    ``LorentzResidual`` with ``scale=True`` scales it first, so the time coordinate is rebuilt once.
+    """
     # The input's dtype decides: a strongly typed weight (a float64 parameter in a float32 network,
     # a NumPy scalar) is cast to it, or `x + w_y * y` would promote the output. A weakly typed one
     # (a Python number, also once traced as a jit argument) never promotes and is left alone, which
@@ -886,13 +907,7 @@ def lorentz_residual(
     # -c*mink < 0 and the sqrt returns NaN, the intended signal.
     denom_1 = jnp.sqrt(-c * mink_1)  # (..., 1)
     z_A = ave_A / denom_1  # (..., A)
-    # The identity above assumes *exactly* on-sheet inputs, which float storage cannot guarantee at
-    # large radius (eps*x_0^2 > 1/c beyond ||s|| ~ 3e3 in float32 / ~1e8 in float64): for such inputs
-    # the identity's scale is right but z_A itself lands off the sheet, whereas the old naive
-    # h/sqrt(-c<h,h>_L) was self-normalizing. Reconstructing the time coordinate from the (correctly
-    # scaled) spatial part restores that invariant — cancellation-free, and the same convention as
-    # hrc/htc.
-    return spatial_to_hyperboloid(z_A[..., 1:], c_in=c, c_out=c, eps=eps)  # (..., A)
+    return z_A[..., 1:], c  # (..., d), and c in x's dtype
 
 
 def lorentz_scale(
@@ -1240,7 +1255,9 @@ def htc(
     c_in: float,
     c_out: float,
     eps: float = 1e-7,
-) -> Float[Array, "... out_dim_plus_1"]:
+    *,
+    return_space: bool = False,
+) -> Float[Array, "... out_dim_plus_1"] | Float[Array, "... out_dim"]:
     """Hyperbolic Transformation Component.
 
     Applies a Euclidean linear transformation f_t to the full hyperboloid point
@@ -1270,11 +1287,15 @@ def htc(
         Output curvature parameter (must be positive, c > 0).
     eps : float, optional
         Small value for numerical stability (default: 1e-7).
+    return_space : bool, optional
+        If True, return only the spatial part ``sqrt(c_in/c_out) * f_t(x)``, shape ``(..., out_dim)``,
+        without computing the time coordinate: the same values as ``htc(...)[..., 1:]``, bit for bit
+        (default: False).
 
     Returns
     -------
-    y : Array of shape (..., out_dim+1)
-        Output point(s) on the hyperboloid manifold with curvature c_out.
+    y : Array of shape (..., out_dim+1), or (..., out_dim) if return_space
+        Output point(s) on the hyperboloid manifold with curvature c_out, or their spatial part.
 
     Notes
     -----
@@ -1318,5 +1339,10 @@ def htc(
     # f_t: (..., A_in) → (..., D_out) where A_in = in_dim+1
     out_D = f_t(x)
 
+    if return_space:
+        # The scaled spatial part alone, as spatial_to_hyperboloid scales it. Slicing the full output instead
+        # leaves the time coordinate's cotangent chain (zeros times its derivative) in the backward, which XLA
+        # does not remove: a float `0 * x` is not 0 for a non-finite x.
+        return jnp.sqrt(quotient_in_input_dtype(c_in, c_out, out_D.dtype)) * out_D  # (..., D_out)
     # Curvature scaling sqrt(c_in/c_out) + time reconstruction (shared hrc/htc tail).
     return spatial_to_hyperboloid(out_D, c_in, c_out, eps)  # (..., D_out+1)
