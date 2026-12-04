@@ -1045,7 +1045,9 @@ def _expmap(v: Float[Array, "dim_plus_1"], x: Float[Array, "dim_plus_1"], c: Sca
     instead of the floored norm ``θ`` dividing ``sinh(θ)·v``. Values move by rounding; the second
     derivatives at ``v = 0`` and for tiny tangents, which were NaN in float32 (tangent norms up to 1e-13,
     every base point) and wrong in float64 (relative error 1.0 at ``v = 0`` to 1e-15 away from the origin),
-    are finite and right in both dtypes (``logs/2026-12-04_v1.7/polar-spec-hyp/spec.md`` section 3.1,
+    and at an exactly radial tangent of any length, whose component across ``x̂`` is exactly 0 in floating
+    point (1.6.0 took ``safe_norm`` of it; relative error 0.3 to 1.0, both dtypes), are finite and right
+    in both dtypes (``logs/2026-12-04_v1.7/polar-spec-hyp/spec.md`` section 3.1,
     ``derivs_expmap_cartesian_only.txt``). The Jacobian at ``x`` = origin, ``v = 0`` is the identity for
     every ``c``, pinned by ``tests/test_manifold_oracles.py::
     test_hyperboloid_expmap_at_the_origin_has_the_identity_jacobian``.
