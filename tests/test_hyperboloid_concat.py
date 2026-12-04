@@ -44,7 +44,9 @@ def test_concat_time_near_origin_matches_float64(op: str, c: float, spatial_scal
     for scale 1e-4 (error 1.28e-6 relative at c = 1, about 11 eps) and off by up to 70 eps at 1e-3
     (``logs/2026-12-03_gemini-audit/1d-gyro-core/probe_b11_old.out``). ``log_radius_concat``'s old
     spelling cancels too, but its ``s² ≈ 1/N`` factor keeps the error within 2.2 eps, so it keeps
-    that spelling (rebuilding from the space part cost 1.3x the ILNN conv forward); its rows guard it.
+    that spelling (rebuilding from the space part cost 1.3x the patch-based ILNN conv forward of
+    1.6.0; ``HypConv2DHyperboloidILNN`` now forms the same time formula as a window sum over
+    ``t_i^2 - 1/c``); its rows guard it.
     """
     rng = np.random.default_rng(11)
     spatial_ND = (spatial_scale / np.sqrt(c) * rng.choice([-1.0, 1.0], size=(64, 4))).astype(np.float32)

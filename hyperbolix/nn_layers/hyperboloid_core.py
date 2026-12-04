@@ -136,10 +136,12 @@ def extract_patches(
 ) -> Float[Array, "batch out_height out_width kernel_h kernel_w in_channels"]:
     """Extract receptive-field patches for hyperboloid convolutions.
 
-    Shared by all hyperboloid conv layers (``HypConv2DHyperboloid``,
-    ``HypConv2DHyperboloidFHNN``, ``FGGConv2D``, ``HypConv2DHyperboloidILNN``). The
+    The one layer that calls it is ``HypConv2DHyperboloidFHNN``, on its patch path (with an
+    activation or an active dropout). ``HypConv2DHyperboloid``, ``FGGConv2D``,
+    ``HypConv2DHyperboloidILNN`` and the FHNN conv's other path form their products with a
+    native convolution and a window sum instead, and pad as this function does. The
     patches are returned in **point-major** ``(kh, kw, C)`` order so that the
-    downstream per-point ops (``hcat`` / ``log_radius_concat``) can consume them as
+    downstream per-point op (``hcat``) can consume them as
     ``(K, C)`` after flattening; this is why the channel-major output of
     ``jax.lax.conv_general_dilated_patches`` is transposed.
 

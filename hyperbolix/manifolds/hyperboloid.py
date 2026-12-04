@@ -1991,7 +1991,9 @@ def _log_radius_concat(
     cancellation: 6.4 eps at ``N = 256``, ``d = 64`` and 3.9 eps at ``N = 1024``, ``d = 8`` (block
     radius 5, ``c = 1``). So this keeps the reference spelling, which reads only the ``N`` time
     coordinates: rebuilding the time from the flattened scaled space part with ``_time_slot`` gave
-    the same ILNN conv outputs bit for bit and cost 1.3x the layer's forward (float32, CPU).
+    the same LogCat outputs bit for bit and cost 1.3x the patch-based ILNN conv forward of
+    hyperbolix 1.6.0 (float32, CPU). ``HypConv2DHyperboloidILNN`` now forms this same time formula
+    as a window sum over ``t_i^2 - 1/c`` (``_ilnn_conv_forward``).
 
     When ``N = 1`` the scale is ``1`` and this reduces exactly to ``_hcat``.
 
