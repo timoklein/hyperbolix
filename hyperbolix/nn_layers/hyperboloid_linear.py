@@ -250,7 +250,21 @@ def _hyperboloid_plfc_forward(
 
     # Compute multinomial logistic regression scores: (B, O) where O = out_dim-1
     v_BO = manifold.compute_mlr(x_BAi, kernel_OI, bias_O1, c)
+    return _hyperboloid_plfc_lift(v_BO, gyro_bias_O, manifold, c, v_max)
 
+
+def _hyperboloid_plfc_lift(
+    v_BO: Float[Array, "batch out_spatial"],
+    gyro_bias_O: Array | None,
+    manifold: Hyperboloid,
+    c: float,
+    v_max: float,
+) -> Float[Array, "batch out_dim"]:
+    """The PLFC output stage: MLR scores -> sinh lift onto the hyperboloid -> optional gyro-bias.
+
+    The tail of :func:`_hyperboloid_plfc_forward`, split out so that ``HypConv2DHyperboloidILNN``,
+    which forms the MLR scores natively from a convolution, applies the same output stage.
+    """
     # Output-side guard + sinh diffeomorphism + time reconstruction (shared with the Busemann FC
     # layer). The score v ∝ ‖kernel_row‖ is unbounded (compute_mlr bounds nothing -- its
     # smooth_clamp was removed in this release) and the element-wise sinh exponentiates it, so
