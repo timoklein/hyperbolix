@@ -871,10 +871,12 @@ def _scaled_asinh(arg: Array, m: Array, e_neg2m: Array, em1: Array) -> Array:
     ``-2·e^{-2m}·dm``, which the caller's ``exp(-2m)`` supplies. The value inside the rule is this function
     again, so every order of derivative of the value comes from this rule, and it is the derivative of
     ``asinh(e^m·Ã)`` (at the floored values above too, where it is therefore not the derivative of the
-    returned value). At an exactly zero ``Ã`` the second derivatives are finite and correct in
-    forward-over-reverse and forward-over-forward mode; reverse-over-reverse (``grad(grad)``) returns NaN
-    there once ``hyp³ = e^{-3m}`` underflows (``m > 29.6`` in float32, ``236`` in float64), because the
-    transposed ``dÃ/hyp`` forms ``1/hyp³`` before it multiplies by ``Ã = 0``. One ``log1p`` per element and
+    returned value). At an exactly zero ``Ã`` the second derivatives are finite in forward-over-reverse and
+    forward-over-forward mode, and correct while ``e^{-2m}`` stays well above ``tiny`` (``m ≲ 40`` in
+    float32); reverse-over-reverse (``grad(grad)``) returns ``inf`` or NaN there once ``1/hyp³ = e^{3m}``
+    overflows (``m > 29.6`` in float32, ``236.6`` in float64), because the transposed ``dÃ/hyp`` forms
+    ``1/hyp³`` before it multiplies by ``Ã = 0``; in :func:`_compute_mlr_pp_tangent`, whose ``dÃ`` carries a
+    factor of about ``e^{seam}/2``, from ``m ≈ 24`` (float32) and ``232`` (float64). One ``log1p`` per element and
     no derivative through the ``log1p`` argument, whose ``1 + (...)`` cancels where ``m > 0`` and
     ``|Ã| ≲ e^{-m}``.
     """

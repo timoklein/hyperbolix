@@ -794,6 +794,22 @@ between float32 and float64 outputs is 1.0000, where 1.5.2 gave row cosines as l
 score gives a NaN output row. At a row with $v = 0$ exactly, the Hessian of the score and its mixed
 derivative in $c$ and $v$ are exact.
 
+The log-space $\mathrm{asinh}$ carries its own derivative rule, as `math_utils.asinh` does: with
+$m = \max(T - 20, 0) + \max(\lvert d\rvert - 20, 0)$ and $\tilde A = e^{-m}A$, the differential of
+$\mathrm{asinh}(e^{m}\tilde A)$ is $(d\tilde A + \tilde A\,dm)/\sqrt{\tilde A^2 + e^{-2m}}$, which
+never forms $A$.
+
+One input is an exception to the numbers above: an input exactly on a hyperplane ($A = 0$ exactly)
+past the seam. Its float32 score is not 0 but off by about $\varepsilon\,e^{m}$ (8e-4 at $m = 10$,
+0.3 at $m = 15$, for $\lVert z\rVert = c = 1$), and for $m > m_0$, with $m_0 = 16.6$ in float32 and
+36.7 in float64, it is $2\lVert z\rVert\,(m - m_0)/\sqrt{c}$, about the score of an input within one
+rounding step of the hyperplane. Its derivatives degrade as well: reverse-over-reverse second
+derivatives in $v$ and $r$ (`jax.grad` of `jax.grad`, `jax.jacrev` of `jax.grad`) are non-finite
+from $m \approx 24$ (232 in float64), and in float32 the first derivatives and the
+forward-over-reverse second derivatives (`jax.jacfwd` of `jax.grad`) lose accuracy from
+$m \approx 38$ (1e-3 at $m = 40$, wrong by order 1 from $m \approx 44$), where $e^{-2m}$ approaches
+the smallest normal number.
+
 The Hyperboloid Busemann layers place $v = (0, v_s)$ at scaled radius $t = \sqrt{c}\,\lVert v_s\rVert$
 and score $\sqrt{c}\,B^\omega = \log(\cosh t - \sinh t\,\langle\omega, \hat v\rangle)$. For random $\omega$ their float32 outputs and gradients stay within 1.2e-6 of float64 from
 $t = 1$ to $t = 50$. One limit remains on every route: for $\omega$ within float32 rounding of
