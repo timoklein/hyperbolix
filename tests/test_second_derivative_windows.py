@@ -613,6 +613,25 @@ def test_expmap_second_derivatives_at_a_zero_or_tiny_step_float32(model, case):
     assert max(errors.values()) <= 3e-5, f"{model} {case}: {errors}"
 
 
+# An exactly radial tangent of ordinary length: base point and tangent on a coordinate axis, so the tangent's component
+# across x̂ is exactly 0 in floating point. 1.6 took ``safe_norm`` of that component, whose square has a zero Hessian
+# there where the true one is ``2·I``.
+_HP_AXIS_D = np.array([0.0, 0.0, 1.0])
+
+
+@pytest.mark.parametrize("dtype", _DTYPES, ids=_DTYPE_IDS)
+@pytest.mark.parametrize("model", ["hyperboloid", "pv"])
+@pytest.mark.parametrize("radius", [1.0, np.sinh(8.0)], ids=["x=1", "x=sinh8"])
+@pytest.mark.parametrize("sign", [1.0, -1.0], ids=["outward", "inward"])
+def test_expmap_second_derivatives_for_an_exactly_radial_tangent(sign, radius, model, dtype):
+    """``v = ±x̂`` with ``‖v‖ = 1``: bound 1e-6 in float64 and 3e-5 in float32 against the float64 oracle
+    (measured at most 5.1e-9 / 1.2e-7; 1.6: 0.32 to 0.56 at radius 1 and 1.0 at sinh 8, both dtypes, both models)."""
+    z0 = np.concatenate([sign * _HP_AXIS_D, _hp_point(radius, _HP_AXIS_D), [_HP_C]])
+    errors = _hp_derivative_errors(functools.partial(_hp_expmap_loss, model), z0, dtype)
+    bound = 1e-6 if dtype == jnp.float64 else 3e-5
+    assert max(errors.values()) <= bound, f"{model} radius={radius:.3g} sign={sign}: {errors}"
+
+
 def _hp_expmap_seam_errors(model: str, side: str) -> dict[str, float]:
     """Float32 value and Jacobian against float64 for a step of length 3 at base radius 0.1·(1 ± 1e-3)."""
     factor = 1.0 - 1e-3 if side == "-" else 1.0 + 1e-3
