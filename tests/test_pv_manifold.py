@@ -1104,8 +1104,10 @@ def test_pv_ptransp_to_the_origin_is_an_isometry_in_float32(a: float) -> None:
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 def test_pv_gyro_difference_is_the_spatial_part_of_the_hyperboloid_one(dtype) -> None:
     """PV ``gyro_difference`` calls the hyperboloid's spatial helper on the lifted points (1.7.0); without jit it is
-    bit-identical to the spatial part of the hyperboloid ``gyro_difference``, the 1.6 spelling, in both charts
-    (scaled radii on both sides of the 1e-1 Cartesian threshold, far pairs, coincident points)."""
+    bit-identical to the spatial part of the hyperboloid ``gyro_difference`` in both charts (scaled radii on both
+    sides of the 1e-1 Cartesian threshold, far pairs, coincident points). Since both run the same helper, this pins
+    the PV wrapper only; ``test_hyperboloid_gyro_difference_matches_the_1_6_spelling`` in
+    ``tests/test_manifold_oracles.py`` pins the helper to the 1.6 spelling."""
     c, dim = 0.7, 6
     pv, hyp = ProperVelocity(dtype=dtype), Hyperboloid(dtype=dtype)
     gen = np.random.default_rng(11)
