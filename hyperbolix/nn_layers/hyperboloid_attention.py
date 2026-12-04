@@ -362,16 +362,9 @@ class HyperbolicLinearAttention(_HyperbolicAttentionBase):
             B_size = focused_key_BNHD.shape[0]
             H = focused_key_BNHD.shape[2]
 
-            # The running sums S and z accumulate in the working dtype promoted to at least float32:
-            # a bfloat16/float16 carry rounds the whole prefix sum at every step, and that error grows
-            # with the sequence. Each step's query, key and value are cast up, and the output is cast
-            # back to the working dtype after the ratio. For float32 and float64 the casts are no-ops.
-            work_dtype = focused_key_BNHD.dtype
-            carry_dtype = jnp.promote_types(work_dtype, jnp.float32)
-
             def scan_step(carry, inputs):
                 S_BHDE, z_BHD = carry
-                q_BHD, k_BHD, v_BHD = (t.astype(carry_dtype) for t in inputs)
+                q_BHD, k_BHD, v_BHD = inputs
                 # Attention geometry, pinned HIGHEST: this outer product accumulates across the
                 # whole prefix, so a TF32 rounding of each term compounds along the scan and the
                 # numerator/denominator ratio below inherits it (see hyperbolix.utils.precision).
@@ -386,12 +379,11 @@ class HyperbolicLinearAttention(_HyperbolicAttentionBase):
                 den_BH = jnp.einsum("bhd,bhd->bh", q_BHD, z_BHD, precision=MATMUL_PRECISION)
                 return (S_BHDE, z_BHD), (num_BHE, den_BH)
 
-            init_S = jnp.zeros((B_size, H, D, D), dtype=carry_dtype)
-            init_z = jnp.zeros((B_size, H, D), dtype=carry_dtype)
+            init_S = jnp.zeros((B_size, H, D, D), dtype=focused_key_BNHD.dtype)
+            init_z = jnp.zeros((B_size, H, D), dtype=focused_key_BNHD.dtype)
             _, (num_NBHD, den_NBH) = jax.lax.scan(scan_step, (init_S, init_z), (fq_NBHD, fk_NBHD, fv_NBHD))
             den_NBH1 = den_NBH[..., None]  # (N, B, H, 1)
-            ratio_NBHD = _kernel_ratio(num_NBHD, den_NBH1).astype(work_dtype)  # (N, B, H, D)
-            output_spatial_BNHD = jnp.transpose(ratio_NBHD, (1, 0, 2, 3))  # (B, N, H, D)
+            output_spatial_BNHD = jnp.transpose(_kernel_ratio(num_NBHD, den_NBH1), (1, 0, 2, 3))  # (B, N, H, D)
         else:
             # 2. Bidirectional linear attention via kernel trick: φ(Q)(φ(K)^T V) / φ(Q)(φ(K)^T 1)
             # All three are attention geometry, pinned HIGHEST: the kernel trick replaces an

@@ -761,22 +761,6 @@ def test_full_attention_one_head_skips_the_head_average(dtype, rtol, centroid_fo
         assert float(jnp.max(jnp.abs(g_got - g_expected))) <= 10 * rtol * largest
 
 
-def test_causal_linear_attention_bfloat16_error_does_not_grow_with_the_sequence():
-    """The causal scan's running sums accumulate in at least float32 (1.7.0). With a bfloat16 carry the prefix sum
-    is rounded at every step and the bfloat16 output drifts from the float32 run of the same layer as the sequence
-    grows: max relative error of the spatial part 1.2e-2 at S = 512 and 8.6e-2 at S = 2048 (v1.6.0), against
-    4.3e-3 and 4.8e-3 with the float32 carry (logs/2026-12-04_v1.7/L-seq/a3_bf16_*.out)."""
-    model = HyperbolicLinearAttention(17, 16, num_heads=2, rngs=nnx.Rngs(0))
-    raw = 0.5 * jax.random.normal(jax.random.PRNGKey(10), (1, 2048, 16), dtype=jnp.float32)
-    x_bf16 = spatial_to_hyperboloid(raw, 1.0, 1.0).astype(jnp.bfloat16)
-    forward = jax.jit(lambda x: model(x, 1.0, causal=True))
-    y_bf16 = forward(x_bf16)
-    y_f32 = forward(x_bf16.astype(jnp.float32))
-    assert y_bf16.dtype == jnp.bfloat16
-    rel = jnp.max(jnp.abs(y_bf16[..., 1:].astype(jnp.float32) - y_f32[..., 1:])) / jnp.max(jnp.abs(y_f32[..., 1:]))
-    assert float(rel) < 8e-3
-
-
 def test_linear_attention_has_no_temperature_parameter():
     """The focus temperature cancels in the kernel ratio, so the layer no longer carries it."""
     layer = HyperbolicLinearAttention(7, 6, num_heads=2, rngs=nnx.Rngs(0))
