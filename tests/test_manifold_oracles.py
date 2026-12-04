@@ -39,12 +39,14 @@ from hyperbolix.manifolds import (
     ProperVelocity,
     Stereographic,
 )
+from hyperbolix.manifolds import hyperboloid as hyp_impl
 from hyperbolix.manifolds import isometry_mappings as iso
 from hyperbolix.manifolds._gyrovector_core import _conformal_factor, _conformal_factor_batch, _proj
 from hyperbolix.manifolds.hyperboloid import _polar_frame
 from hyperbolix.nn_layers.hyperboloid_core import sinh_lift_to_hyperboloid, spatial_to_hyperboloid
-from hyperbolix.utils.math_utils import MIN_NORM, clamp_to
+from hyperbolix.utils.math_utils import MIN_NORM, clamp_to, floor_at
 from hyperbolix.utils.math_utils import sinh as safe_sinh
+from hyperbolix.utils.precision import MATMUL_PRECISION
 
 jax.config.update("jax_enable_x64", True)
 
@@ -4497,3 +4499,90 @@ def test_halfspace_dist_0_matches_the_decimal_oracle(dtype, c: float):
         got = float(dist_0(jnp.asarray(x_D)))
         bound = _HS_K_DIST * eps * max(1.0, sqrt_c * want)
         assert sqrt_c * abs(got - want) <= bound, f"x={x_D}: {got} vs {want} ({sqrt_c * abs(got - want) / eps:.2f} eps)"
+
+
+def _gyro_difference_1_6(x_A, y_A, c, close_pairs: bool = False):
+    """Hyperboloid ``gyro_difference`` as 1.6.0 spelled it (Cartesian boost near the origin, polar frame elsewhere),
+    on the library's own primitives: the reference that pins the 1.7.0 rebuild on ``_gyro_difference_spatial``."""
+    use_cartesian = hyp_impl._pair_near_origin(x_A, y_A, c)
+    origin_A = hyp_impl._create_origin(c, x_A.shape[0] - 1, dtype=x_A.dtype)
+    cart_x_A = jnp.where(use_cartesian, x_A, origin_A)
+    cart_y_A = jnp.where(use_cartesian, y_A, origin_A)
+    cartesian_A = hyp_impl._addition(cart_x_A.at[1:].multiply(-1), cart_y_A, c)
+    frame = hyp_impl._polar_frame(x_A, y_A, c)
+    s_cos_phi, perp_y_D = hyp_impl._logmap_direction(frame)
+    radial_far = (-2.0 / frame.sqrt_c) * frame.cosh_half * s_cos_phi
+    inv_c = jnp.asarray(1.0, dtype=x_A.dtype) / jnp.asarray(c, dtype=x_A.dtype)
+    if not close_pairs:
+        res_s_D = radial_far * frame.x_hat_D + perp_y_D
+    else:
+        close_pair = frame.sinh_half <= 0.5
+        small_s = jnp.where(close_pair, frame.sinh_half, 0.0)
+        diff_D = y_A[1:] - x_A[1:]
+        diff_radial = jnp.dot(diff_D, frame.x_hat_D, precision=MATMUL_PRECISION)
+        perp_close_D = diff_D - diff_radial * frame.x_hat_D
+        radial_close = (diff_radial - (2.0 * small_s**2) * frame.r_x) / floor_at(frame.sqrt_c * frame.x_time, MIN_NORM)
+        perp_D = jnp.where(close_pair & (frame.chord > 0), perp_close_D, perp_y_D)
+        radial = jnp.where(close_pair, radial_close, radial_far)
+        residue = jnp.dot(perp_D, frame.x_hat_D, precision=MATMUL_PRECISION)
+        res_s_D = perp_D + (radial - residue) * frame.x_hat_D
+    frame_A = jnp.concatenate([hyp_impl._time_slot(res_s_D, inv_c)[None], res_s_D])
+    return jnp.where(use_cartesian, cartesian_A, frame_A)
+
+
+def _gyro_difference_1_6_gaps(dtype, close_pairs: bool) -> dict[str, float]:
+    """Hyperboloid ``gyro_difference`` against :func:`_gyro_difference_1_6`: asserts bit-identity without jit, returns
+    the ``jit(vmap)`` gaps in eps of each pair's largest entry (value, and ``jacfwd`` in ``x, y``)."""
+    c, dim = 0.7, 6
+    c_typed = jnp.asarray(c, dtype)
+    gen = np.random.default_rng(12)
+    radii = [0.0, 1e-3, 0.0999, 0.1001, 1.0, 6.0]
+    xs, ys = [], []
+    for r1 in radii:
+        for r2 in [*radii, "close", None]:
+            d1 = gen.normal(size=dim)
+            x_D = np.sinh(r1) / np.sqrt(c) * d1 / np.linalg.norm(d1)
+            if r2 is None:
+                y_D = x_D
+            elif r2 == "close":
+                y_D = x_D + 1e-2 / np.sqrt(c) * gen.normal(size=dim)
+            else:
+                d2 = gen.normal(size=dim)
+                y_D = np.sinh(r2) / np.sqrt(c) * d2 / np.linalg.norm(d2)
+            xs.append(iso.pv_to_hyperboloid(jnp.asarray(x_D, dtype), c))
+            ys.append(iso.pv_to_hyperboloid(jnp.asarray(y_D, dtype), c))
+    x_NA, y_NA = jnp.stack(xs), jnp.stack(ys)
+
+    def new(x_A, y_A):
+        return hyp_impl._gyro_difference(x_A, y_A, c_typed, close_pairs)
+
+    def old(x_A, y_A):
+        return _gyro_difference_1_6(x_A, y_A, c_typed, close_pairs)
+
+    with jax.disable_jit():
+        for x_A, y_A in zip(xs, ys, strict=True):
+            assert np.asarray(new(x_A, y_A)).tobytes() == np.asarray(old(x_A, y_A)).tobytes()
+    eps = float(jnp.finfo(dtype).eps)
+    gaps = {}
+    for name, fn in (("value", lambda f: f), ("jacobian", lambda f: jax.jacfwd(f, argnums=(0, 1)))):
+        got = jax.jit(jax.vmap(fn(new)))(x_NA, y_NA)
+        want = jax.jit(jax.vmap(fn(old)))(x_NA, y_NA)
+        gaps[name] = 0.0
+        for g, w in zip(jax.tree.leaves(got), jax.tree.leaves(want), strict=True):
+            g, w = np.asarray(g, np.float64).reshape(len(xs), -1), np.asarray(w, np.float64).reshape(len(xs), -1)
+            scale = np.maximum(np.max(np.abs(w), axis=1), 1e-30)
+            gaps[name] = max(gaps[name], float(np.max(np.max(np.abs(g - w), axis=1) / scale)) / eps)
+    return gaps
+
+
+@pytest.mark.parametrize("close_pairs", [False, True], ids=["default", "close_pairs"])
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_hyperboloid_gyro_difference_matches_the_1_6_spelling(dtype, close_pairs: bool) -> None:
+    """The hyperboloid ``gyro_difference``, rebuilt in 1.7.0 on ``_gyro_difference_spatial`` (shared with PV), against
+    the 1.6.0 spelling above: bit-identical without jit, and under ``jit(vmap)`` within 5 eps of each pair's largest
+    entry in value and 10 eps in the ``jacfwd`` Jacobian in ``x, y`` (XLA fuses the two programs differently; measured
+    at most 1.5 / 2.0 eps, both dtypes; 1.6 itself gives 0). Pairs on both sides of the 1e-1 Cartesian threshold, close
+    pairs and coincident points."""
+    gaps = _gyro_difference_1_6_gaps(dtype, close_pairs)
+    assert gaps["value"] <= 5.0, gaps
+    assert gaps["jacobian"] <= 10.0, gaps
