@@ -277,6 +277,13 @@ class _GyroBatchNormBase(nnx.Module):
         ``addition``, ``proj`` to rounding, first derivatives included; the variance's second derivative in an
         input at the exact origin is finite and right, where ``dist``'s was not.
 
+        The variance reads only the spatial part of each centred point, as ``dist_0`` reads a radius, so it is the
+        same number the scaling divides by. For points off the sheet of the ``c`` they are called with (a time
+        coordinate built at another curvature, not float32 rounding) it therefore differs from 1.6's
+        ``frechet_variance``, which read the stored time coordinates through ``dist``: points on the ``c = 1``
+        sheet called at ``c = 0.8`` give a batch variance of 2.029 against 2.071 (dimension 8, batch 64). On the
+        sheet the two agree to rounding.
+
         Parameters
         ----------
         x : Array, shape (..., F)
