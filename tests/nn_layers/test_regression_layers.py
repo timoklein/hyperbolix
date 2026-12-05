@@ -725,11 +725,15 @@ def test_hyp_regression_poincare_pp_tangent_second_derivatives_at_small_norms(c,
 
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
-def test_hyp_regression_poincare_pp_tangent_scores_unchanged_below_the_seam(dtype):
+def test_hyp_regression_poincare_pp_tangent_scores_unchanged_below_the_seam(dtype, on_gpu):
     """Below the seam (T <= 20, |d| <= 20) the score is the v1.5.2 direct formula: bit for bit at
     c = 1, and within a few roundings at other c (measured: 1 ulp in ~35 % of the cells). Rows with
     0 < T < 1/4 take ``sinh(T)/‖v‖`` from its series in T² instead of the division (smooth second
-    derivatives), which moves a few cells by up to 2 ulps at c = 1 (measured: ≤ 0.5 % of the cells)."""
+    derivatives), which moves a few cells by up to 2 ulps at c = 1 (measured: ≤ 0.5 % of the cells).
+
+    On a GPU the two separately jitted programs are fused and contracted differently, so "bit for bit" becomes
+    2 eps times the largest score: the A100 gives 7.63e-6 in float32 at c = 1 (0.69 eps times the largest score,
+    93.2; 1.6.0 gives the same value)."""
     from hyperbolix.utils.math_utils import MIN_NORM, asinh, cosh, floor_at, safe_norm, sinh
     from hyperbolix.utils.precision import MATMUL_PRECISION
 
@@ -753,7 +757,10 @@ def test_hyp_regression_poincare_pp_tangent_scores_unchanged_below_the_seam(dtyp
         cc = jnp.asarray(c, dtype)
         new_BP = jax.jit(manifold._compute_mlr_pp_tangent)(v_BI, z_PI, r_P1, cc)
         old_BP = jax.jit(v152_score)(v_BI, z_PI, r_P1, cc)
-        if c == 1.0:
+        if c == 1.0 and on_gpu and dtype == jnp.float32:
+            bound = 2 * float(jnp.finfo(dtype).eps) * float(jnp.max(jnp.abs(old_BP)))
+            assert float(jnp.max(jnp.abs(new_BP - old_BP))) <= bound, jnp.max(jnp.abs(new_BP - old_BP))
+        elif c == 1.0:
             assert jnp.array_equal(new_BP, old_BP), jnp.max(jnp.abs(new_BP - old_BP))
         else:
             assert jnp.allclose(new_BP, old_BP, rtol=4 * float(jnp.finfo(dtype).eps), atol=0.0), jnp.max(
@@ -772,13 +779,17 @@ def test_hyp_regression_poincare_pp_tangent_scores_unchanged_below_the_seam(dtyp
 
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
-def test_hyp_regression_poincare_pp_tangent_scores_match_v160_on_both_sides_of_the_seam(dtype):
+def test_hyp_regression_poincare_pp_tangent_scores_match_v160_on_both_sides_of_the_seam(dtype, on_gpu):
     """The score reads ‖v‖ and ‖v‖² from one rescaled reduction (1.7) instead of `safe_norm` plus a
     separate pass over the floor rows (1.6.0, kept below as the reference). Under jit, wherever
     T = 2√c‖v‖ >= 1/4, across and far past the log seam (T up to 64, |d| up to 40), the scores equal
     1.6.0's bit for bit at c = 1 and within 2 ulp at other c (XLA associates the √c products
     differently; measured 1 ulp). Rows with T < 1/4 take sinh(T)/‖v‖ and cosh(T) from their series
-    and move by at most 4 ulp."""
+    and move by at most 4 ulp.
+
+    On a GPU the autotuner picks the two programs' fusion emitters per launch, so "bit for bit" becomes 2 eps
+    times the largest score: the A100 gave 4.58e-5 in float32 at c = 1 in 2 of 4 launches (1.13 eps times the
+    largest score, 340) and bit equality in the others."""
     from hyperbolix.manifolds.poincare import _mlr_pp_log_seam, _scaled_asinh, _scaled_sinh_cosh
     from hyperbolix.utils.math_utils import MIN_NORM, floor_at, safe_norm
     from hyperbolix.utils.precision import MATMUL_PRECISION
@@ -817,7 +828,10 @@ def test_hyp_regression_poincare_pp_tangent_scores_match_v160_on_both_sides_of_t
         old_BP = np.asarray(jax.jit(v160_score)(v_BI, z_PI, r_P1, cc), np.float64)
         T_B = 2 * np.sqrt(c) * np.linalg.norm(np.asarray(v_BI, np.float64), axis=-1)
         far = T_B >= 0.26  # clear of the 1/4 switch by more than the norm's rounding
-        if c == 1.0:
+        if c == 1.0 and on_gpu and dtype == jnp.float32:
+            bound = 2 * eps * np.max(np.abs(old_BP[far]))
+            assert np.max(np.abs(new_BP[far] - old_BP[far])) <= bound, np.max(np.abs(new_BP[far] - old_BP[far]))
+        elif c == 1.0:
             assert np.array_equal(new_BP[far], old_BP[far]), np.max(np.abs(new_BP[far] - old_BP[far]))
         else:
             assert np.allclose(new_BP[far], old_BP[far], rtol=2 * eps, atol=0.0), np.max(
