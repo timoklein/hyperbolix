@@ -417,8 +417,12 @@ def test_fhcnn_normalize_float32_matches_float64(c):
     layer32.kernel[...] = layer64.kernel[...].astype(jnp.float32)
     layer32.bias[...] = layer64.bias[...].astype(jnp.float32)
     x64 = _hyperboloid_points(jax.random.PRNGKey(3), 16, 6, c, jnp.float64)
-    y64 = np.asarray(layer64(x64, c=c))
-    y32 = np.asarray(layer32(x64.astype(jnp.float32), c=c), dtype=np.float64)
+    # Under matmul precision "highest": the weight GEMM follows the JAX default on purpose (TF32 on an A100,
+    # measured 2.1e-3 and 1.4e-2 relative at c = 0.1 and 1 against this bound of 2e-6), and this test is about the
+    # normalization's float32 rounding, not about the precision mode. A no-op on CPU.
+    with jax.default_matmul_precision("highest"):
+        y64 = np.asarray(layer64(x64, c=c))
+        y32 = np.asarray(layer32(x64.astype(jnp.float32), c=c), dtype=np.float64)
     np.testing.assert_allclose(y32, y64, rtol=2e-6, atol=2e-6)
 
 

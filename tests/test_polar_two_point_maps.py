@@ -520,7 +520,8 @@ def _primitive_names(jaxpr) -> list[str]:
 
 def _barrier_sites(jaxpr, roles: dict) -> list[tuple]:
     """Every ``optimization_barrier`` equation of a (closed) jaxpr and its sub-jaxprs, with the map from each variable
-    to the equation that defines it and from each variable to the equations that read it, in that barrier's jaxpr.
+    to the equation that defines it, from each variable to the equations that read it, and the output variables, all
+    of that barrier's jaxpr.
 
     ``roles`` names input variables (``{var: "v"}``); it follows them into sub-jaxprs through the calling equation.
     """
@@ -531,7 +532,8 @@ def _barrier_sites(jaxpr, roles: dict) -> list[tuple]:
         for var in eqn.invars:
             if not hasattr(var, "val"):  # literals are not variables
                 users.setdefault(var, []).append(eqn)
-    sites = [(eqn, defs, users, roles) for eqn in jaxpr.eqns if eqn.primitive.name == "optimization_barrier"]
+    outs = [var for var in jaxpr.outvars if not hasattr(var, "val")]
+    sites = [(eqn, defs, users, roles, outs) for eqn in jaxpr.eqns if eqn.primitive.name == "optimization_barrier"]
     for eqn in jaxpr.eqns:
         for param in eqn.params.values():
             for sub in param if isinstance(param, list | tuple) else [param]:
@@ -554,10 +556,14 @@ def test_expmap_keeps_the_optimization_barrier_on_the_orthogonal_component(manif
     the first pass with other rounding; float32 results then left the ball by up to 13 % on an A100, in processes
     that compiled the call while the GPU was busy. Second pass: the scalar clamp (through ``‖x_⊥‖²``) and the
     returned point must read one copy; without that barrier XLA:GPU recomputed ``x_⊥`` per consumer fusion and
-    results left the ball by up to 16 %. Both defects are GPU-only (on CPU the results are bit-identical with and
-    without the barriers), so this jaxpr check is the CPU guard against deleting either: exactly two barriers, the
-    first on ``x - s·v``, read by the ``⟨·, v⟩`` reduction and by the second pass, the second on that second pass,
-    read by the ``‖·‖²`` reduction.
+    results left the ball by up to 16 %. Both defects are GPU-only: on CPU, ``expmap`` compiled on its own gives
+    bit-identical values and first derivatives with and without the barriers, and its jitted second derivatives of
+    unbatched calls move at rounding level only (at most 1.1e-6 relative in float32, 2.4e-15 in float64, from the
+    second barrier); inside a larger jitted program the barriers change XLA's fusion of the surrounding operations,
+    so results move at rounding level there too. So this jaxpr check
+    is the CPU guard against deleting either: exactly two barriers, the first on ``x - s·v``, read by the ``⟨·, v⟩``
+    reduction and by the second pass, the second on that second pass, read by the ``‖·‖²`` reduction and by the
+    ``where(frame, x_⊥, x)`` from which the returned point is built.
     """
     expmap = _MANIFOLDS[manifold](dtype=jnp.float32).expmap
     v_D, x_D = jnp.full((3,), 0.1, jnp.float32), jnp.full((3,), 0.2, jnp.float32)
@@ -585,7 +591,7 @@ def test_expmap_keeps_the_optimization_barrier_on_the_orthogonal_component(manif
         assert mul is not None and mul.primitive.name == "mul", "the subtrahend is not a product s·v"
         return operand(sub.invars[0], defs, roles), {operand(o, defs, roles) for o in mul.invars}
 
-    (first, defs1, users1, roles1), (second, defs2, users2, roles2) = sites
+    (first, defs1, users1, roles1, _), (second, defs2, users2, roles2, outs2) = sites
     # the first barrier wraps the first pass x - s·v ...
     minuend, factors = subtracted(first, defs1, roles1)
     assert minuend == "x" and "v" in factors, f"first barrier wraps {minuend} - s·{factors}, not x - s·v"
@@ -599,6 +605,25 @@ def test_expmap_keeps_the_optimization_barrier_on_the_orthogonal_component(manif
     assert minuend == "barrier0" and "v" in factors, f"second barrier wraps {minuend} - s·{factors}"
     readers = users2.get(second.outvars[0], [])
     assert any(e.primitive.name == "dot_general" and e.invars[0] is e.invars[1] for e in readers), "no ‖x_⊥‖² read"
+    # ... and by w = where(frame, x_⊥, x), from which the returned point is built: the clamp and the output must
+    # read the same copy, so a w built from the second pass before the barrier fails here
+    wheres = [e for e in readers if e.primitive.name == "select_n" or e.params.get("name") == "_where"]
+    picks = [e for e in wheres if "x" in {operand(o, defs2, roles2) for o in e.invars}]
+    assert picks, "the returned point does not read the second barrier: no where(frame, x_⊥, x) on its output"
+
+    def reaches_output(vars_) -> bool:
+        """Whether a path of equations leads from one of ``vars_`` to an output of the second barrier's jaxpr."""
+        seen, todo = set(), list(vars_)
+        while todo:
+            var = todo.pop()
+            if var in outs2:
+                return True
+            if var not in seen:
+                seen.add(var)
+                todo += [out for eqn in users2.get(var, []) for out in eqn.outvars]
+        return False
+
+    assert any(reaches_output(e.outvars) for e in picks), "where(frame, x_⊥, x) does not reach the returned point"
 
 
 def _unprojected_batch(dim: int, dtype, rows: int, seed: int) -> tuple[np.ndarray, np.ndarray]:
@@ -1129,11 +1154,16 @@ def _stereo_seam_side(label: str, p_P: np.ndarray, c: float, dtype) -> tuple[flo
 # chain rule through z = √z2 cancels; logs/2026-12-04_v1.7/P-slog/probe_arsinhc_seam.txt). Measured up to 6.7e-5 there,
 # and 7.4e-5 for the 1.6 body at the same inputs (probe_deriv_errors.txt), so 2e-4. The design spec's 3e-5 / 1e-5 did
 # not see it: its unit for ∂²/∂c² at c = 1e-6 is 1/√|c|^5 = 1e15, this file's is 1.
-_STEREO_LOGMAP_TOL32 = {"default": 3e-5, "radius 6": 3e-3, "seam": 1e-5, "closed form at small c": 2e-4}
+# On a GPU the sphere's 'a=1 anti' pair (0.01 rad short of the antipode, condition about 100) gets 7e-5: the A100's
+# float32 logmap value there is 5.9e-6 off (CPU 1.1e-6), and its blocks in c reach 3.6e-5 (d/dc) and 4.4e-5 (d²/dc²)
+# at c = -1 (CPU at most 3.9e-6).
+_STEREO_LOGMAP_TOL32 = {"default": 3e-5, "radius 6": 3e-3, "seam": 1e-5, "closed form at small c": 2e-4, "antipode GPU": 7e-5}
 _STEREO_LOGMAP_TOL64 = 1e-12 if np.finfo(_LD).eps < 1e-18 else _DERIV_TOL[jnp.float64]
 
 
-def _stereo_tol32(label: str, c: float) -> float:
+def _stereo_tol32(label: str, c: float, on_gpu: bool) -> float:
+    if on_gpu and c < 0 and label == "a=1 anti":
+        return _STEREO_LOGMAP_TOL32["antipode GPU"]
     if abs(c) < 1e-2 and ("seam far +" in label or "|y-x|=300" in label):
         return _STEREO_LOGMAP_TOL32["closed form at small c"]
     if "seam" in label:
@@ -1169,7 +1199,7 @@ def _stereo_fd_oracle(p_P: np.ndarray, c: float, rel: float) -> tuple[np.ndarray
 _STEREO_FD_NOISE_CAP = 1e-4
 
 
-def _check_stereo_logmap_cases(cases: list[tuple[str, np.ndarray]], c: float, dtype) -> None:
+def _check_stereo_logmap_cases(cases: list[tuple[str, np.ndarray]], c: float, dtype, on_gpu: bool) -> None:
     suite = _ad_suite("stereographic", "logmap", dtype, _D2)
     failures = []
     seam_signs: dict[str, dict[str, float]] = {}
@@ -1189,7 +1219,7 @@ def _check_stereo_logmap_cases(cases: list[tuple[str, np.ndarray]], c: float, dt
         if unresolved:
             failures.append(f"{label}: oracle noise above {_STEREO_FD_NOISE_CAP:g}: {unresolved}")
         if dtype == jnp.float32:
-            tol = _stereo_tol32(label, c)
+            tol = _stereo_tol32(label, c, on_gpu)
         else:
             near = _case_gap("logmap", p_stored_P, c) < 0.1
             tol = _DERIV_TOL_NEAR_BOUNDARY[dtype] if near else _STEREO_LOGMAP_TOL64
@@ -1207,14 +1237,14 @@ _STEREO_LOGMAP_DERIV_CURVATURES = (1.0, 0.1, 1e-6, 0.0, -1e-6, -0.1, -1.0)
 
 @pytest.mark.parametrize("dtype", _DTYPES, ids=_DTYPE_IDS)
 @pytest.mark.parametrize("c", _STEREO_LOGMAP_DERIV_CURVATURES)
-def test_stereographic_logmap_derivatives_match_finite_differences(c, dtype):
+def test_stereographic_logmap_derivatives_match_finite_differences(c, dtype, on_gpu):
     """Value, ``jacrev``, ``jacfwd(jacrev)`` and ``jacrev(jacrev)`` of ``Stereographic.logmap`` in ``(y, x, c)``.
 
     Before 1.7.0 (float32) every second derivative was NaN at ``y = x``, at every curvature and base point, and NaN or
     wrong (error up to 2e8) at ``‖y - x‖`` of 1e-20 to 1e-8; float64 was wrong (up to 1.5) at 1e-15 to 1e-8. At
     ``c = 0`` and ``±1e-6`` the blocks in ``c`` are checked against differences that step across ``c = 0``.
     """
-    _check_stereo_logmap_cases(_stereo_logmap_cases(c), c, dtype)
+    _check_stereo_logmap_cases(_stereo_logmap_cases(c), c, dtype, on_gpu)
 
 
 def _sphere_scaled_error(v32_D, v64_D, x_D, c: float) -> float:

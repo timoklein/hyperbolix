@@ -1228,8 +1228,12 @@ _RATIO_NAMES = list(_RATIOS)
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64], ids=["f32", "f64"])
 @pytest.mark.parametrize("name", _RATIO_NAMES)
-def test_even_ratios_match_a_longdouble_reference(name, dtype):
-    """Within 3 eps of ``f(z)/z`` in longdouble on z2 from 1e-30 to the domain cap, seam included."""
+def test_even_ratios_match_a_longdouble_reference(name, dtype, on_gpu):
+    """Within 3 eps of ``f(z)/z`` in longdouble on z2 from 1e-30 to the domain cap, seam included.
+
+    On a GPU ``_tanc`` and ``_cosh_sqrt`` in float32 are held to 6 eps: the A100's float32 transcendentals give
+    4.008e-7 and 3.580e-7 (3.4 and 3.0 eps; 1.6.0 gives the same values).
+    """
     fn, ref, cap, _, _ = _RATIOS[name]
     z2 = np.concatenate([np.logspace(-30, np.log10(cap), 3000), [0.0625 * (1 - 1e-6), 0.0625, 0.0625 * (1 + 1e-6)]])
     z2 = np.asarray(jnp.asarray(z2, dtype=dtype))  # the rounded inputs are the reference's inputs
@@ -1237,7 +1241,9 @@ def test_even_ratios_match_a_longdouble_reference(name, dtype):
     z = np.sqrt(z2.astype(_LD))
     want = ref(z)
     rel = np.abs(got - want) / np.abs(want)
-    assert float(np.max(rel)) <= 3.0 * float(jnp.finfo(dtype).eps), f"max rel err {float(np.max(rel)):.3e}"
+    gpu_rounding = on_gpu and dtype == jnp.float32 and name in ("_tanc", "_cosh_sqrt")
+    bound = (6.0 if gpu_rounding else 3.0) * float(jnp.finfo(dtype).eps)
+    assert float(np.max(rel)) <= bound, f"max rel err {float(np.max(rel)):.3e}"
     assert float(fn(jnp.asarray(0.0, dtype=dtype))) == 1.0
 
 
