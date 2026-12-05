@@ -121,19 +121,28 @@ def _fhcnn_forward(
         mask_B1 = x_rem_norm_B1 <= max(eps, MIN_NORM)
         res_BA = jnp.where(mask_B1, origin_BA, res_BA)
     else:
-        # Reconstruct time from space in ONE reduction: x0 = sqrt(sum(x_rem**2) + 1/c). Same
-        # spelling as Hyperboloid._proj, and for the same reason: keeping the sum of squares intact
-        # under the sqrt is what makes the Minkowski constraint check cancel its own rounding.
-        # Plain `jnp.sqrt` -- the argument is >= 1/c > 0, so there is no infinite derivative to
-        # guard. `sum(x_rem**2)` overflows float32 past spatial coordinate 1.8e19 -- geodesic radius
-        # ~45 at c = 1, ~139 at c = 0.1 -- where the network producing it is already diverging, and
-        # returns an infinite time slot there, the intended signal, rather than a saturated one.
         # `normalize` is a static bool, so only one of the two branches is ever traced.
-        inv_c = jnp.asarray(1.0, dtype=x_BO.dtype) / jnp.asarray(c, dtype=x_BO.dtype)
-        res0_B1 = jnp.sqrt(jnp.sum(x_rem_BD**2, axis=-1, keepdims=True) + inv_c)  # (B, 1)
-        res_BA = jnp.concatenate([res0_B1, x_rem_BD], axis=-1)  # (B, A)
+        res_BA = _fhcnn_point_from_space(x_rem_BD, c)  # (B, A)
 
     return res_BA
+
+
+def _fhcnn_point_from_space(x_rem_BD: Float[Array, "batch out_spatial"], c: float | Array) -> Float[Array, "batch out_dim"]:
+    """The unnormalized FHCNN output point: the spatial part as given, time from the constraint.
+
+    Shared by ``_fhcnn_forward(normalize=False)`` and the native convolution of
+    ``HypConv2DHyperboloid``, which forms ``x_rem`` without the discarded time logit.
+    """
+    # Reconstruct time from space in ONE reduction: x0 = sqrt(sum(x_rem**2) + 1/c). Same
+    # spelling as Hyperboloid._proj, and for the same reason: keeping the sum of squares intact
+    # under the sqrt is what makes the Minkowski constraint check cancel its own rounding.
+    # Plain `jnp.sqrt` -- the argument is >= 1/c > 0, so there is no infinite derivative to
+    # guard. `sum(x_rem**2)` overflows float32 past spatial coordinate 1.8e19 -- geodesic radius
+    # ~45 at c = 1, ~139 at c = 0.1 -- where the network producing it is already diverging, and
+    # returns an infinite time slot there, the intended signal, rather than a saturated one.
+    inv_c = jnp.asarray(1.0, dtype=x_rem_BD.dtype) / jnp.asarray(c, dtype=x_rem_BD.dtype)
+    res0_B1 = jnp.sqrt(jnp.sum(x_rem_BD**2, axis=-1, keepdims=True) + inv_c)  # (B, 1)
+    return jnp.concatenate([res0_B1, x_rem_BD], axis=-1)  # (B, A)
 
 
 def _fhnn_forward(
@@ -180,6 +189,20 @@ def _fhnn_forward(
     # `jax_default_matmul_precision` (TF32 on Ampere/Hopper). See hyperbolix.utils.precision.
     z_BO = jnp.einsum("bi,oi->bo", x_BI, kernel_OI) + bias_1O  # (B, O)
 
+    return _fhnn_point_from_logits(z_BO, c, scale_val, eps)
+
+
+def _fhnn_point_from_logits(
+    z_BO: Float[Array, "batch out_dim"],
+    c: float | Array,
+    scale_val: Array,
+    eps: float,
+) -> Float[Array, "batch out_dim"]:
+    """FHNN output point from the linear map's output ``z`` (time logit first, then spatial).
+
+    Shared by ``_fhnn_forward`` and the native convolution of ``HypConv2DHyperboloidFHNN``.
+    ``scale_val`` must already be in ``z``'s dtype.
+    """
     # Split into time logit and spatial components
     z0_B1 = z_BO[:, 0:1]  # (B, 1)
     z_rem_BD = z_BO[:, 1:]  # (B, D) where D = out_dim - 1
@@ -250,7 +273,21 @@ def _hyperboloid_plfc_forward(
 
     # Compute multinomial logistic regression scores: (B, O) where O = out_dim-1
     v_BO = manifold.compute_mlr(x_BAi, kernel_OI, bias_O1, c)
+    return _hyperboloid_plfc_lift(v_BO, gyro_bias_O, manifold, c, v_max)
 
+
+def _hyperboloid_plfc_lift(
+    v_BO: Float[Array, "batch out_spatial"],
+    gyro_bias_O: Array | None,
+    manifold: Hyperboloid,
+    c: float,
+    v_max: float,
+) -> Float[Array, "batch out_dim"]:
+    """The PLFC output stage: MLR scores -> sinh lift onto the hyperboloid -> optional gyro-bias.
+
+    The tail of :func:`_hyperboloid_plfc_forward`, split out so that ``HypConv2DHyperboloidILNN``,
+    which forms the MLR scores natively from a convolution, applies the same output stage.
+    """
     # Output-side guard + sinh diffeomorphism + time reconstruction (shared with the Busemann FC
     # layer). The score v ∝ ‖kernel_row‖ is unbounded (compute_mlr bounds nothing -- its
     # smooth_clamp was removed in this release) and the element-wise sinh exponentiates it, so
@@ -424,15 +461,7 @@ def _fgg_linear_forward(
     eps: float,
 ) -> Float[Array, "batch out_features"]:
     """Pure-function FGG forward: build_spacelike_V -> matmul -> activation -> time reconstruct."""
-    # Build V_mink from (kernel, bias) -- Minkowski metric absorbed -- in the wider of the parameter
-    # and input dtypes, then round it to the input dtype once. In the parameters' own dtype, float32
-    # parameters cost a float64 input ~9 digits of V (relative error ~5e-8) and bfloat16 parameters
-    # rounded a float32 forward's V to bfloat16; formed in the input dtype, a bfloat16 forward with
-    # float32 parameters (the usual mixed precision) would run the sinh/cosh in bfloat16. For equal
-    # dtypes the casts are no-ops and V is the same bit for bit.
-    v_dtype = jnp.promote_types(U_IO.dtype, x_BAi.dtype)
-    V_AiO = build_spacelike_V(U_IO.astype(v_dtype), bias_O.astype(v_dtype), c, eps)  # (Ai, O)
-    V_AiO = V_AiO.astype(x_BAi.dtype)
+    V_AiO = _fgg_spacelike_V(U_IO, bias_O, c, eps, x_BAi.dtype)  # (Ai, O)
 
     # Minkowski inner products via matmul (metric in V), pinned HIGHEST. The Minkowski metric is
     # absorbed into V, so the -x0*V0 + <x_s, V_s> cancellation happens *inside* this single
@@ -445,6 +474,40 @@ def _fgg_linear_forward(
     # hyperbolix.utils.precision.
     z_BO = jnp.matmul(x_BAi, V_AiO, precision=MATMUL_PRECISION)  # (B, O)
 
+    return _fgg_point_from_product(z_BO, c, activation)
+
+
+def _fgg_spacelike_V(
+    U_IO: Array,
+    bias_O: Array,
+    c: float | Array,
+    eps: float,
+    x_dtype: DTypeLike,
+) -> Float[Array, "in_features out_spatial"]:
+    """FGG's ``V`` (Minkowski metric absorbed into the time row) in the input dtype ``x_dtype``.
+
+    Shared by ``_fgg_linear_forward`` and the native convolution of ``FGGConv2D``.
+    """
+    # Build V_mink from (kernel, bias) -- Minkowski metric absorbed -- in the wider of the parameter
+    # and input dtypes, then round it to the input dtype once. In the parameters' own dtype, float32
+    # parameters cost a float64 input ~9 digits of V (relative error ~5e-8) and bfloat16 parameters
+    # rounded a float32 forward's V to bfloat16; formed in the input dtype, a bfloat16 forward with
+    # float32 parameters (the usual mixed precision) would run the sinh/cosh in bfloat16. For equal
+    # dtypes the casts are no-ops and V is the same bit for bit.
+    v_dtype = jnp.promote_types(U_IO.dtype, x_dtype)
+    V_AiO = build_spacelike_V(U_IO.astype(v_dtype), bias_O.astype(v_dtype), c, eps)  # (Ai, O)
+    return V_AiO.astype(x_dtype)
+
+
+def _fgg_point_from_product(
+    z_BO: Float[Array, "batch out_spatial"],
+    c: float | Array,
+    activation: Callable[[jax.Array], jax.Array] | None,
+) -> Float[Array, "batch out_features"]:
+    """FGG output point from the product ``z = x @ V``: activation, then time from the constraint.
+
+    Shared by ``_fgg_linear_forward`` and the native convolution of ``FGGConv2D``.
+    """
     # Apply Euclidean activation (Lorentzian wrapping implicit via cancellation)
     if activation is not None:
         z_BO = activation(z_BO)
@@ -1056,8 +1119,7 @@ class HTCLinear(nnx.Module):
             If True, return only the spatial components ``(batch, out_features)``
             of the output point, already scaled by ``sqrt(c_in / c_out)``, i.e.
             exactly ``y[..., 1:]`` of the full output (HELM ``LorentzLinear``'s
-            ``return_space``). Under ``jit`` the unused time coordinate is
-            dead code and is not computed (default: False).
+            ``return_space``). The time coordinate is not computed (default: False).
 
         Returns
         -------
@@ -1077,12 +1139,9 @@ class HTCLinear(nnx.Module):
                 out = out + self.bias[...].astype(z.dtype)
             return out
 
-        y = htc(x, linear_fn, c_in, c_out, self.eps)  # (..., out_features+1)
-        if return_space:
-            # Slice rather than re-derive the sqrt(c_in/c_out) scaling, so the spatial part is
-            # htc's by construction; XLA drops the dead time reduction under jit.
-            return y[..., 1:]  # (..., out_features)
-        return y
+        # return_space: the scaled spatial part without the time coordinate, bit for bit y[..., 1:] of the full
+        # output. Under jit the forward already dropped the dead time reduction; the backward did not.
+        return htc(x, linear_fn, c_in, c_out, self.eps, return_space=return_space)  # (..., out_features[+1])
 
 
 class FGGLinear(nnx.Module):

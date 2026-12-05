@@ -35,12 +35,14 @@ above); the per-sample radial RMSNorm covers all three.
   running statistics for evaluation (`use_running_average`). Both use the closed-form
   Lorentz centroid as the batch mean (the PV layer on the exact hyperboloid lift of
   its points) and center with `gyro_difference`, so the output's Fréchet mean lies
-  close to the bias point. Use for faithful hyperbolic ResNets.
+  close to the bias point. Since 1.7.0 each point is centred once, and the batch variance
+  and the radius the scaling acts on come from one norm of the centred point's spatial part. Use for faithful hyperbolic ResNets.
 - **Gyro radial RMSNorm** (`HyperboloidGyroRMSNorm`, `ProperVelocityGyroRMSNorm`,
   `PoincareGyroRMSNorm`) — a *per-sample*, batch-independent normalizer (no running
   statistics, identical in train and eval, valid at batch size 1 — the properties RL
   workloads want). Each point's geodesic radius is rescaled to a learned target `gamma`
-  via a single gyro scalar-multiplication, with optional gyro-bias (`use_bias`). The
+  along its own ray, the effect of one gyro scalar-multiplication, computed since 1.7.0 in one
+  pass from a single read of the radius, with optional gyro-bias (`use_bias`). The
   manifold analog of RMSNorm: normalizes magnitude (hierarchy *depth*) while preserving
   direction. Möbius `scalar_mul` (Poincaré) and Lorentz/PV `scalar_mul` scale geodesic
   radius identically, so the same layer body serves all three models.

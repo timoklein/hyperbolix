@@ -18,7 +18,8 @@ import numpy as np
 import pytest
 
 import hyperbolix.manifolds.proper_velocity as pv_impl
-from hyperbolix.manifolds import ProperVelocity
+from hyperbolix.manifolds import Hyperboloid, ProperVelocity
+from hyperbolix.manifolds.isometry_mappings import pv_to_hyperboloid
 
 # ---------------------------------------------------------------------------
 # Fixtures (local to PV tests)
@@ -1060,3 +1061,64 @@ def test_pv_distance_gradients_are_finite_at_coincident_points(
     grads = grad_x(pv_points, pv_points)
 
     assert bool(jnp.all(jnp.isfinite(grads)))
+
+
+@pytest.mark.parametrize("a", [10.0, 12.0])
+def test_pv_ptransp_to_the_origin_is_an_isometry_in_float32(a: float) -> None:
+    """A unit radial-inward tangent carried from scaled radius ``a`` to the origin keeps its length, float32.
+
+    The same construction as the hyperboloid's
+    ``tests/test_manifold_oracles.py::test_hyperboloid_ptransp_to_the_origin_is_an_isometry_in_float32``
+    (``c = 1``, ``D = 8``, 8 seeded base directions, PV coordinates being the lift's spatial part) and its bounds,
+    2e-6 / 4e-5 on the largest defect. ``‖·‖`` is taken in float64 in the split form ``‖perp‖² + rho²/(c·X₀²)``,
+    which does not cancel. 1.6 lifted ``v`` and transported it with the closed form, whose coordinate along ``x``'s
+    ray cancels for a target closer to the origin: 9.8e-4 at a = 10 and 2.5e-2 at a = 12 (now 1.7e-7 and 6.9e-6).
+    """
+    c, dim = 1.0, 8
+    pv32 = ProperVelocity(dtype=jnp.float32)
+
+    def norm64(w_D: np.ndarray, p_D: np.ndarray) -> float:
+        r = float(np.linalg.norm(p_D))
+        if r == 0.0:
+            return float(np.linalg.norm(w_D))
+        p_hat = p_D / r
+        rho = float(w_D @ p_hat)
+        perp = w_D - rho * p_hat
+        return float(np.sqrt(perp @ perp + rho * rho / (c * (1.0 / c + r * r))))
+
+    defects = []
+    for seed in range(8):
+        gen = np.random.default_rng(7000 + seed)
+        e_D = gen.normal(size=dim)
+        e_D /= np.linalg.norm(e_D)
+        x_D = ((np.sinh(a) / np.sqrt(c)) * e_D).astype(np.float32)
+        v_D = (-np.cosh(a) * e_D).astype(np.float32)
+        y_D = np.zeros(dim, dtype=np.float32)
+        w_D = np.asarray(pv32.ptransp(jnp.asarray(v_D), jnp.asarray(x_D), jnp.asarray(y_D), c), dtype=np.float64)
+        v64, x64 = v_D.astype(np.float64), x_D.astype(np.float64)
+        defects.append(abs(norm64(w_D, y_D.astype(np.float64)) / norm64(v64, x64) - 1.0))
+    bound = 2e-6 if a == 10.0 else 4e-5
+    assert max(defects) <= bound, f"a={a}: isometry defect {max(defects):.2e}"
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_pv_gyro_difference_is_the_spatial_part_of_the_hyperboloid_one(dtype) -> None:
+    """PV ``gyro_difference`` calls the hyperboloid's spatial helper on the lifted points (1.7.0); without jit it is
+    bit-identical to the spatial part of the hyperboloid ``gyro_difference`` in both charts (scaled radii on both
+    sides of the 1e-1 Cartesian threshold, far pairs, coincident points). Since both run the same helper, this pins
+    the PV wrapper only; ``test_hyperboloid_gyro_difference_matches_the_1_6_spelling`` in
+    ``tests/test_manifold_oracles.py`` pins the helper to the 1.6 spelling."""
+    c, dim = 0.7, 6
+    pv, hyp = ProperVelocity(dtype=dtype), Hyperboloid(dtype=dtype)
+    gen = np.random.default_rng(11)
+    radii = [0.0, 1e-3, 0.0999, 0.1001, 1.0, 6.0]
+    with jax.disable_jit():
+        for r1 in radii:
+            for r2 in [*radii, None]:
+                d1, d2 = gen.normal(size=dim), gen.normal(size=dim)
+                x_D = jnp.asarray(np.sinh(r1) / np.sqrt(c) * d1 / np.linalg.norm(d1), dtype)
+                y_D = x_D if r2 is None else jnp.asarray(np.sinh(r2) / np.sqrt(c) * d2 / np.linalg.norm(d2), dtype)
+                got_D = pv.gyro_difference(x_D, y_D, c)
+                want_D = hyp.gyro_difference(pv_to_hyperboloid(x_D, c), pv_to_hyperboloid(y_D, c), c)[1:]
+                assert got_D.dtype == want_D.dtype
+                assert np.asarray(got_D).tobytes() == np.asarray(want_D).tobytes(), (r1, r2)

@@ -175,6 +175,17 @@ def tolerance(dtype: jnp.dtype) -> tuple[float, float]:
     return 1e-7, 1e-7  # float64
 
 
+@pytest.fixture(scope="session")
+def on_gpu() -> bool:
+    """True when this run computes on a GPU (JAX's default backend), False on CPU.
+
+    The few tests whose float32 bound or bit-equality check cannot hold on a GPU take a GPU bound or
+    reference from this, each with the measured A100 value beside it; on CPU they check exactly what
+    they checked before. List and reasons: ``docs/user-guide/numerical-stability.md#gpu-test-suite``.
+    """
+    return jax.default_backend() == "gpu"
+
+
 def _make_manifold_and_c(manifold_name: str, dtype: jnp.dtype, seed: int, draw: int = 0):
     """Build a (manifold_instance, curvature) pair with a sampled curvature.
 

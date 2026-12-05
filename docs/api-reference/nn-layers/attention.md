@@ -15,6 +15,13 @@ transformation component `HTCLinear` (used for MLP sublayers) is on the
 
 ## Attention modules
 
+`HyperbolicFullAttention` aggregates each head's values with `lorentz_midpoint`. Since 1.7.0 its
+default is the single-GEMM centroid (`centroid_form="gemm"`), several times faster and leaner than
+the cancellation-free `"variance"` form, the default before; in float32 it loses accuracy once the
+values pass scaled radius about 6. Pass `centroid_form="variance"` for far values, together with
+`score_dtype`, or to reproduce 1.6.0's outputs bit for bit (see "Centroid form" in the class
+docstring and [the attention score floor](../../user-guide/numerical-stability.md#attention-score-floor)).
+
 ::: hyperbolix.nn_layers.HyperbolicLinearAttention
     options:
       heading_level: 3
@@ -55,7 +62,9 @@ All three variants support `causal=True`: position `n` attends only to positions
       value `-1e18` — O(N²) in both modes.
     - **`HyperbolicLinearAttention`**: a cumulative-sum recurrence (`jax.lax.scan`,
       Katharopoulos et al. 2020): `S_i = Σ_{j≤i} φ(K_j) V_jᵀ`, O(1) per step →
-      **O(N) total**, well-suited to long autoregressive sequences.
+      **O(N) total**, well-suited to long autoregressive sequences. Since 1.7.0 the running
+      sums are carried in at least float32 when the layer runs in bfloat16 or float16, so the
+      bfloat16 error no longer grows with the sequence (see the class docstring).
 
 ## Example
 
