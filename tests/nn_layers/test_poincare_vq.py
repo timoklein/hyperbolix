@@ -467,7 +467,7 @@ def _outward_excess(got_NC, ref_NC, c):
 
 @pytest.mark.parametrize("kind", ["coincident", "one-hot"])
 @pytest.mark.parametrize("a", [8.0, 10.0])
-def test_weighted_midpoint_gemm_floor_is_exact_on_coincident_points_far_out_f32(kind, a):
+def test_weighted_midpoint_gemm_floor_is_exact_on_coincident_points_far_out_f32(kind, a, on_gpu):
     """float32, c = 1, scaled radius 8 and 10, rows whose weight sits on coincident points or on one point (8
     directions in dimension 5). There ``D² - c‖A‖²`` is rounding noise of about eps·D² (eps·cosh²(a): 0.26 at
     a = 8, 14 at a = 10) around the true ``(Σw)²``, and the floor ``D·Σ w/gamma`` equals the true value.
@@ -494,7 +494,10 @@ def test_weighted_midpoint_gemm_floor_is_exact_on_coincident_points_far_out_f32(
     dist_N = jax.vmap(manifold64.dist, in_axes=(0, 0, None))(got_NC.astype(jnp.float64), ref_NC, 1.0)
     slope_err_N = jnp.abs(jax.jacfwd(radii_N)(t) - 2.0)
 
-    assert int(jnp.sum(floored_N)) >= 3, floored_N  # measured 4 or 5 of 8 rows
+    # How many rows' GEMM noise falls below the floor is itself rounding: CPU 4 or 5 of 8 rows. On an A100 the count
+    # varies between processes, 2 to 6 of 8 (2 for [8.0-coincident] and [8.0-one-hot] in some processes), while every
+    # assertion on the floored rows below held; a GPU run requires one floored row, so those assertions still run.
+    assert int(jnp.sum(floored_N)) >= (1 if on_gpu else 3), floored_N
     assert float(jnp.max(jnp.where(floored_N, dist_N, 0.0))) < 5e-3, dist_N
     assert float(jnp.max(jnp.where(floored_N, slope_err_N, 0.0))) < 2e-2, slope_err_N
     assert jnp.array_equal(got_NC[~floored_N], plain_NC[~floored_N])
