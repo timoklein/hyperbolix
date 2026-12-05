@@ -189,6 +189,21 @@ within **1.03e-4**. The relative error entered at the first conv stage (4e-4) an
 
 `HIGHEST` is a no-op on CPU (there is no TF32 path) and for float64 anywhere.
 
+### Running the test suite on a GPU {#gpu-test-suite}
+
+The float32 bounds in the tests are measured on CPU, which CI uses. On an A100 the 1.7.0 suite has 18 known
+failing ids, 14 of which fail in 1.6.0 too, with the same values:
+
+- a weight product that runs in TF32: `tests/nn_layers/test_hyperboloid_linear_fhnn.py::test_fhcnn_normalize_float32_matches_float64[0.1]` and `[1.0]`;
+- float32 bounds missed by a small factor through GPU rounding: `tests/nn_layers/test_poincare_vq.py::test_weighted_midpoint_far_identical_points_f32[11.0]` and `::test_weighted_midpoint_is_the_lorentz_centroid_f64[0.3]`; the four `log_radius_concat` cases of `tests/test_hyperboloid_concat.py::test_concat_time_near_origin_matches_float64`; `tests/test_math_utils.py::test_even_ratios_match_a_longdouble_reference[_tanc-f32]` and `[_cosh_sqrt-f32]`; `tests/test_manifold_oracles.py::test_hyperboloid_mlr_values_pinned[float32]`; the near-antipode case of `tests/test_polar_two_point_maps.py::test_stereographic_logmap_derivatives_match_finite_differences[-1.0-f32]`;
+- bit-equality between separately compiled programs or separate processes: `tests/nn_layers/test_regression_layers.py::test_hyp_regression_poincare_pp_tangent_scores_unchanged_below_the_seam[float32]` and `::test_hyp_regression_poincare_pp_tangent_scores_match_v160_on_both_sides_of_the_seam[float32]` (the second fails only in some launches and is not counted in the 18); `tests/test_wrapped_normal.py::test_sigma_is_deprecated_and_keeps_its_meaning[hyperboloid]` and `[poincare]`; `tests/nn_layers/test_dtype_respected_x64.py::test_seeded_init_and_logcat_scale_same_with_and_without_x64`, on gyro-norm forward entries;
+- subnormals (next paragraph): `tests/test_second_derivative_windows.py::test_proj_derivatives_where_the_cap_is_below_the_norm_floor[1e-20-f32]` and `tests/nn_layers/test_gyro_normalization.py::test_rms_derivatives_at_and_near_the_origin[poincare]`.
+
+An A100 keeps float32 subnormal numbers; XLA on CPU flushes them to zero. A squared norm that is subnormal
+(radii of about 1e-22 to 3e-20 in float32) therefore has a non-finite second derivative through `safe_sqrt` on
+a GPU: the second derivatives of `Poincare.proj` and `PoincareGyroRMSNorm` are NaN at those radii, as in
+1.6.0. First derivatives and values are finite there, float64 is unaffected, and so is an exactly zero input.
+
 ### The Hyperboloid's Two-Point Cancellation Failure Mode
 
 The table above is for the Poincaré ball. For the hyperboloid, being far from the origin is not
@@ -801,12 +816,14 @@ cannot store the point.
   about $\varepsilon$ radians and which matters for nearly antiparallel steps (0.16 at radius 10 and step 15;
   measured 5e-2 there, where 1.6.0 was 0.4 to 1.0 off). A capped result is clamped on the scalar
   $1 - c\lVert y\rVert^2$ instead of by a trailing `proj`, so its norm can exceed `proj`'s bound by a few
-  eps that grow with the dimension: 2.5 / 5.5 / 11 / 19 eps at dimension 16 / 512 / 2,048 / 4,096 (float32;
+  eps that grow with the dimension: 2.5 / 5.8 / 11.0 / 18.6 eps at dimension 16 / 512 / 2,048 / 4,096 (float32;
   the ball's edge is 54 eps above the bound, and a later `proj` moves the point by as many ulp). The scalar
   describes the returned vector because the component $x_\perp$ both read is materialized once (an
   `optimization_barrier`); without it an A100 recomputed $x_\perp$ in each fusion, and tiny steps exactly
-  antiparallel to a base point at the cap landed up to 16 % outside the ball. With it the bound holds on
-  the GPU too (A100: TODO-A100 eps). On the
+  antiparallel to a base point at the cap landed up to 16 % outside the ball (1.3e6 eps above the bound).
+  With it the bound holds on the GPU too: on an A100 the same test batches (tiny antiparallel steps from
+  projected and unprojected base points, dimension 16 and 512) exceed it by at most 0.77 eps, and the cap
+  excess above is at most 2.5 eps at dimension 16 to 4,096 (CPU: the figures above). On the
   sphere, float32 against float64 is at most 6e-6 in scaled spherical distance for base radius 0 to 3.1 and
   $\theta$ from 1 to $2\pi - 0.1$.
 - **Transport.** `ptransp` uses the gyration regrouped in $s = x + y$ ($= y - x$ for the transport), where each coefficient is
