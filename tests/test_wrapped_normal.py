@@ -1558,12 +1558,17 @@ def test_sample_with_a_batch_of_scales_or_covariances_spreads_each_mean_by_its_o
 
 
 @pytest.mark.parametrize("module", _MODULES, ids=_MODULE_IDS)
-def test_sigma_is_deprecated_and_keeps_its_meaning(module) -> None:
+def test_sigma_is_deprecated_and_keeps_its_meaning(module, on_gpu) -> None:
     """``sigma`` warns (naming ``scale=`` and ``cov=``) and means what it meant; the keywords give the same numbers.
 
     A scalar or 1-D ``sigma`` is a standard deviation (``scale=``), a matrix is a covariance (``cov=``). The
     draws are bit-identical (the diagonal path multiplies the same normal draws by the standard deviations,
     which is what the Cholesky factor of a diagonal covariance does), and ``log_prob`` agrees to rounding.
+
+    On a GPU the ``sigma`` route and the keyword route do not round identically (a Cholesky factor of a diagonal
+    covariance against the standard deviations, for one), so the draws are held to 2 eps times the largest draw
+    coordinate instead: the A100 gives float64 differences of 2.2e-16 (hyperboloid) and 1.1e-16 (Poincaré),
+    at most 0.68 and 1.28 eps times the largest coordinate of the case with the smallest draws.
     """
     n, c = 3, 1.0
     manifold, mu_BX, z_BX = _means_and_points(module, n, 1)
@@ -1585,7 +1590,11 @@ def test_sigma_is_deprecated_and_keeps_its_meaning(module) -> None:
             warnings.simplefilter("error", DeprecationWarning)
             z_new_SX = module.sample(key, mu_X, c=c, sample_shape=(6,), manifold_module=manifold, **{name: sigma})
             lp_new = module.log_prob(z_X, mu_X, c=c, manifold_module=manifold, **{name: sigma})
-        np.testing.assert_array_equal(np.asarray(z_new_SX), np.asarray(z_old_SX))
+        if on_gpu:
+            bound = 2 * float(jnp.finfo(_F64).eps) * float(np.max(np.abs(np.asarray(z_old_SX))))
+            np.testing.assert_allclose(np.asarray(z_new_SX), np.asarray(z_old_SX), rtol=0, atol=bound)
+        else:
+            np.testing.assert_array_equal(np.asarray(z_new_SX), np.asarray(z_old_SX))
         np.testing.assert_allclose(float(lp_new), float(lp_old), rtol=1e-13)
 
 

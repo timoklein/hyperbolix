@@ -925,32 +925,36 @@ def build():
     w_NM = np.float32([[1, 1, 1, 1, 0, 0, 0], [0, 0, 0.5, 0, 1, 1, 0], [0.2, 0, 0, 0, 0, 0, 1]])
     for form in ("variance", "gemm"):
         out[f"poincare_weighted_midpoint-{form}"] = poincare_weighted_midpoint(pts_MC, w_NM, poi, 0.9, form=form)
-    # 1.7.0 forward paths at c = 0.9, on NumPy-built float32 hyperboloid points.
-    x_BHWA = on_sheet(np.linspace(-0.6, 0.8, 2 * 5 * 5 * 3).reshape(2, 5, 5, 3), 0.9)
-    for pad_mode in ("edge", "origin"):
-        out[f"HypConv2DHyperboloid-{pad_mode}"] = HypConv2DHyperboloid(hyp, 4, 5, 3, rngs=r(), pad_mode=pad_mode)(x_BHWA, 0.9)
-    out["HypConv2DHyperboloidFHNN"] = HypConv2DHyperboloidFHNN(hyp, 4, 5, 3, rngs=r())(x_BHWA, 0.9)
-    out["FGGConv2D-forward"] = FGGConv2D(hyp, 4, 5, 3, rngs=r())(x_BHWA, 0.9)
-    out["HypConv2DHyperboloidILNN"] = HypConv2DHyperboloidILNN(hyp, 4, 5, 3, rngs=r(), use_gyro_bias=True)(x_BHWA, 0.9)
-    # A tight cluster at scaled radius 8 (the gemm floor binds there) and a spread group near the origin.
-    dir_MD = np.array([[0.6, -0.48, 0.64]] * 3 + [[0.6, -0.47, 0.64], [0.1, 0.5, -0.3], [-0.4, 0.2, 0.1]])
-    dir_MD = dir_MD / np.linalg.norm(dir_MD, axis=-1, keepdims=True)
-    radius_M1 = np.array([8.0, 8.0, 8.0, 8.0, 0.5, 1.0])[:, None]
-    x_1MA = on_sheet((np.sinh(radius_M1) / np.sqrt(0.9) * dir_MD)[None], 0.9)
-    w_1NM = jnp.asarray(np.float32([[[1, 1, 1, 1, 0, 0], [0, 0, 0, 0, 1, 1], [0.5, 0, 0, 0.2, 0.3, 0]]]))
-    for form in ("variance", "gemm"):
-        out[f"lorentz_midpoint-{form}"] = lorentz_midpoint(x_1MA, w_1NM, 0.9, form=form)
-    x_BA = x_BHWA.reshape(-1, 4)
-    W_AO = jnp.asarray(np.linspace(-0.5, 0.5, 4 * 6, dtype=np.float32).reshape(4, 6))
-    out["htc-return_space"] = htc(x_BA, lambda z: z @ W_AO, 0.9, 0.4, return_space=True)
-    pv_BD = jnp.asarray(np.linspace(-1.5, 2.0, 50 * 3, dtype=np.float32).reshape(50, 3))
-    p_BD = jnp.asarray(np.linspace(-0.5, 0.55, 50 * 3, dtype=np.float32).reshape(50, 3))  # ball radius < 0.95 / sqrt(0.9)
-    pv = ProperVelocity(dtype=jnp.float32)
-    out["HyperboloidGyroRMSNorm"] = HyperboloidGyroRMSNorm(hyp, 3, use_bias=True)(x_BA, 0.9)
-    out["PoincareGyroRMSNorm"] = PoincareGyroRMSNorm(poi, 3, use_bias=True)(p_BD, 0.9)
-    out["ProperVelocityGyroRMSNorm"] = ProperVelocityGyroRMSNorm(pv, 3, use_bias=True)(pv_BD, 0.9)
-    out["HyperboloidGyroBatchNorm-train"] = HyperboloidGyroBatchNorm(hyp, 3)(x_BA, 0.9)
-    out["ProperVelocityGyroBatchNorm-train"] = ProperVelocityGyroBatchNorm(pv, 3)(pv_BD, 0.9)
+    # 1.7.0 forward paths at c = 0.9, on NumPy-built float32 hyperboloid points. They run on the CPU device in
+    # both processes: on a GPU two launches of the same program may round differently (up to 735 ulp measured on
+    # an A100 between two x64-off processes), which says nothing about x64. A no-op where the CPU is the default.
+    with jax.default_device(jax.devices("cpu")[0]):
+        x_BHWA = on_sheet(np.linspace(-0.6, 0.8, 2 * 5 * 5 * 3).reshape(2, 5, 5, 3), 0.9)
+        for pad_mode in ("edge", "origin"):
+            conv = HypConv2DHyperboloid(hyp, 4, 5, 3, rngs=r(), pad_mode=pad_mode)
+            out[f"HypConv2DHyperboloid-{pad_mode}"] = conv(x_BHWA, 0.9)
+        out["HypConv2DHyperboloidFHNN"] = HypConv2DHyperboloidFHNN(hyp, 4, 5, 3, rngs=r())(x_BHWA, 0.9)
+        out["FGGConv2D-forward"] = FGGConv2D(hyp, 4, 5, 3, rngs=r())(x_BHWA, 0.9)
+        out["HypConv2DHyperboloidILNN"] = HypConv2DHyperboloidILNN(hyp, 4, 5, 3, rngs=r(), use_gyro_bias=True)(x_BHWA, 0.9)
+        # A tight cluster at scaled radius 8 (the gemm floor binds there) and a spread group near the origin.
+        dir_MD = np.array([[0.6, -0.48, 0.64]] * 3 + [[0.6, -0.47, 0.64], [0.1, 0.5, -0.3], [-0.4, 0.2, 0.1]])
+        dir_MD = dir_MD / np.linalg.norm(dir_MD, axis=-1, keepdims=True)
+        radius_M1 = np.array([8.0, 8.0, 8.0, 8.0, 0.5, 1.0])[:, None]
+        x_1MA = on_sheet((np.sinh(radius_M1) / np.sqrt(0.9) * dir_MD)[None], 0.9)
+        w_1NM = jnp.asarray(np.float32([[[1, 1, 1, 1, 0, 0], [0, 0, 0, 0, 1, 1], [0.5, 0, 0, 0.2, 0.3, 0]]]))
+        for form in ("variance", "gemm"):
+            out[f"lorentz_midpoint-{form}"] = lorentz_midpoint(x_1MA, w_1NM, 0.9, form=form)
+        x_BA = x_BHWA.reshape(-1, 4)
+        W_AO = jnp.asarray(np.linspace(-0.5, 0.5, 4 * 6, dtype=np.float32).reshape(4, 6))
+        out["htc-return_space"] = htc(x_BA, lambda z: z @ W_AO, 0.9, 0.4, return_space=True)
+        pv_BD = jnp.asarray(np.linspace(-1.5, 2.0, 50 * 3, dtype=np.float32).reshape(50, 3))
+        p_BD = jnp.asarray(np.linspace(-0.5, 0.55, 50 * 3, dtype=np.float32).reshape(50, 3))  # ball radius < 0.95 / sqrt(0.9)
+        pv = ProperVelocity(dtype=jnp.float32)
+        out["HyperboloidGyroRMSNorm"] = HyperboloidGyroRMSNorm(hyp, 3, use_bias=True)(x_BA, 0.9)
+        out["PoincareGyroRMSNorm"] = PoincareGyroRMSNorm(poi, 3, use_bias=True)(p_BD, 0.9)
+        out["ProperVelocityGyroRMSNorm"] = ProperVelocityGyroRMSNorm(pv, 3, use_bias=True)(pv_BD, 0.9)
+        out["HyperboloidGyroBatchNorm-train"] = HyperboloidGyroBatchNorm(hyp, 3)(x_BA, 0.9)
+        out["ProperVelocityGyroBatchNorm-train"] = ProperVelocityGyroBatchNorm(pv, 3)(pv_BD, 0.9)
     return out
 """
 
@@ -963,6 +967,12 @@ def test_seeded_init_and_logcat_scale_same_with_and_without_x64():
     seed gave weights 1 ulp apart. They are now computed in float32 (float64 for float64
     parameters), which leaves every value without x64 as it was. The FHNN origin fallback and the
     Poincaré-ball rejection sampler took ``jnp.sqrt`` of a Python-float ``c`` the same way.
+
+    Every entry is compared bit for bit. The inits and the 1.6.0 entries (FHNN origin, sampler, LogCat, Poincaré
+    midpoints) run on the default device, a GPU included; the 1.7.0 forward paths run on the CPU device in both
+    processes, because on an A100 two launches of one program differ by up to
+    735 ulp (``lorentz_midpoint`` gemm form) with x64 off in both, and a tolerance that covers that would miss the
+    1-ulp differences this test exists for.
     """
     code = _SEEDED_X64_BUILD + (
         "\nimport json\n"

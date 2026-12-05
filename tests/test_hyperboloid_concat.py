@@ -36,7 +36,7 @@ def _blocks(dtype, spatial_ND: np.ndarray, c: float) -> jnp.ndarray:
 @pytest.mark.parametrize("op", _OPS)
 @pytest.mark.parametrize("c", [1.0, 0.1])
 @pytest.mark.parametrize("spatial_scale", [1e-4, 1e-3])
-def test_concat_time_near_origin_matches_float64(op: str, c: float, spatial_scale: float) -> None:
+def test_concat_time_near_origin_matches_float64(op: str, c: float, spatial_scale: float, on_gpu: bool) -> None:
     """Float32 time coordinate against float64 of the same spatial inputs, 64 near-origin blocks.
 
     The spatial coordinates are float32 values, so both dtypes start from the same point; the
@@ -47,6 +47,9 @@ def test_concat_time_near_origin_matches_float64(op: str, c: float, spatial_scal
     that spelling (rebuilding from the space part cost 1.3x the patch-based ILNN conv forward of
     1.6.0; ``HypConv2DHyperboloidILNN`` now forms the same time formula as a window sum over
     ``t_i^2 - 1/c``); its rows guard it.
+
+    On a GPU the space part of ``log_radius_concat`` is held to 6 eps instead of 2: the A100 gives 3.5e-7 to
+    4.1e-7 relative (3.0 to 3.5 eps) in all four cases, the same values as 1.6.0.
     """
     rng = np.random.default_rng(11)
     spatial_ND = (spatial_scale / np.sqrt(c) * rng.choice([-1.0, 1.0], size=(64, 4))).astype(np.float32)
@@ -56,7 +59,8 @@ def test_concat_time_near_origin_matches_float64(op: str, c: float, spatial_scal
     eps = float(np.finfo(np.float32).eps)
     time_rel = abs(float(out32_A[0]) - float(out64_A[0])) / float(out64_A[0])
     assert time_rel <= 2 * eps, f"{op}, c={c}: time relative error {time_rel / eps:.1f} eps"
-    np.testing.assert_allclose(np.asarray(out32_A[1:], np.float64), np.asarray(out64_A[1:]), rtol=2 * eps, atol=0)
+    space_rtol = 6 * eps if on_gpu and op == "log_radius_concat" else 2 * eps
+    np.testing.assert_allclose(np.asarray(out32_A[1:], np.float64), np.asarray(out64_A[1:]), rtol=space_rtol, atol=0)
 
 
 @pytest.mark.parametrize("op", _OPS)

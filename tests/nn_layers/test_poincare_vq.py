@@ -136,13 +136,16 @@ def _ball_point_at(a: float, direction: np.ndarray, c: float, dtype) -> jax.Arra
 
 
 @pytest.mark.parametrize("a", [9.0, 11.0])
-def test_weighted_midpoint_far_identical_points_f32(a):
+def test_weighted_midpoint_far_identical_points_f32(a, on_gpu):
     """float32, c = 1: the midpoint of 4 copies of a point at scaled radius a is that point, and the
     radial derivative is 1.
 
     v1.5.2 formed the Klein mean and called ``proj`` on it before ``½ ⊗``; a float32 Klein point
     cannot hold more than half the ball's radius, so every midpoint past a ≈ 6.32 landed at 6.3233
     with a zero radial gradient.
+
+    The radius bound is 2e-3 on CPU and 4e-3 on a GPU: the A100's float32 rounding near the chart's ceiling
+    gives 2.513e-3 at a = 11 (1.6.0 gives the same value there).
     """
     c, dtype = 1.0, jnp.float32
     manifold = Poincare(dtype=dtype)
@@ -155,16 +158,17 @@ def test_weighted_midpoint_far_identical_points_f32(a):
         return manifold.dist_0(mid_C, c)
 
     t = jnp.asarray(a / 2, dtype)
-    assert abs(float(mid_radius(t)) - a) < 2e-3, float(mid_radius(t))
+    assert abs(float(mid_radius(t)) - a) < (4e-3 if on_gpu else 2e-3), float(mid_radius(t))
     assert abs(float(jax.grad(mid_radius)(t)) - 2.0) < 2e-2, float(jax.grad(mid_radius)(t))
 
 
 @pytest.mark.parametrize("c", [0.3, 1.0])
-def test_weighted_midpoint_is_the_lorentz_centroid_f64(c):
+def test_weighted_midpoint_is_the_lorentz_centroid_f64(c, on_gpu):
     """float64: the weighted gyromidpoint equals the Lorentz centroid of the lifted points
     (``hyperboloid_to_poincare(lorentz_midpoint(...))``) to 1e-12, for clouds out to scaled radius 9
     with zero weights in some rows. float32 agrees with that float64 result to 5e-4 in distance:
-    rounding a point at radius 9 to float32 alone moves it by up to λ·eps·‖x‖ ≈ 2.4e-4."""
+    rounding a point at radius 9 to float32 alone moves it by up to λ·eps·‖x‖ ≈ 2.4e-4. On a GPU the
+    float32 bound is 1e-3: the A100 gives 6.146e-4 at c = 0.3 (1.6.0 gives the same value there)."""
     from hyperbolix.manifolds.isometry_mappings import hyperboloid_to_poincare, poincare_to_hyperboloid
     from hyperbolix.nn_layers import lorentz_midpoint
 
@@ -188,7 +192,7 @@ def test_weighted_midpoint_is_the_lorentz_centroid_f64(c):
     manifold32 = Poincare(dtype=jnp.float32)
     got32_NC = poincare_weighted_midpoint(points64_MC.astype(jnp.float32), weights64_NM.astype(jnp.float32), manifold32, c)
     dist32_N = jax.vmap(manifold64.dist, in_axes=(0, 0, None))(got32_NC.astype(jnp.float64), ref_NC, c)
-    assert float(jnp.max(dist32_N)) < 5e-4, dist32_N
+    assert float(jnp.max(dist32_N)) < (1e-3 if on_gpu else 5e-4), dist32_N
 
 
 @pytest.mark.parametrize("dtype", DTYPES, ids=["f32", "f64"])
