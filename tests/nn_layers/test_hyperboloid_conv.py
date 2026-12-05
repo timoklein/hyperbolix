@@ -654,11 +654,17 @@ def _hypconv(geometry, dtype, seed=0, reset_params="fan_in"):
 @pytest.mark.parametrize("geometry", NATIVE_CONV_GEOMETRIES, ids=_geometry_id)
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 def test_hypconv_hyperboloid_native_matches_patch_path(geometry, dtype):
-    """The native convolution gives the 1.6 patch-path output: float64 to 1e-12, float32 to rounding."""
+    """The native convolution gives the 1.6 patch-path output: float64 to 1e-12, float32 to rounding.
+
+    Both paths run under matmul precision "highest": the patch path's weight GEMM follows the JAX default on
+    purpose (TF32 on an A100, ~1e-4 relative), and this test is about the two paths computing the same
+    function, not about the precision mode. A no-op on CPU.
+    """
     c = 0.7
     conv = _hypconv(geometry, dtype)
     x = _feature_map(c, dtype=dtype, shape=(2, *geometry[4], 4), seed=1)
-    got, expected = conv(x, c), _hypconv_patch_path(conv, x, c)
+    with jax.default_matmul_precision("highest"):
+        got, expected = conv(x, c), _hypconv_patch_path(conv, x, c)
     assert got.dtype == expected.dtype == dtype and got.shape == expected.shape
     assert _max_rel_diff(got, expected) <= (1e-12 if dtype == jnp.float64 else 2e-6)
 
@@ -677,7 +683,12 @@ def test_hypconv_hyperboloid_native_matches_patch_path_uniform_init_and_tangent_
 @pytest.mark.parametrize("geometry", NATIVE_CONV_GEOMETRIES[:4] + NATIVE_CONV_GEOMETRIES[9:10], ids=_geometry_id)
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 def test_hypconv_hyperboloid_native_gradients_match_patch_path(geometry, dtype):
-    """d/dx, d/d(kernel, bias) and d/dc of a weighted output sum equal those of the patch path."""
+    """d/dx, d/d(kernel, bias) and d/dc of a weighted output sum equal those of the patch path.
+
+    Both paths run under matmul precision "highest": the patch path's weight GEMM follows the JAX default on
+    purpose (TF32 on an A100, ~1e-4 relative), and this test is about the two paths computing the same
+    function, not about the precision mode. A no-op on CPU.
+    """
     c = jnp.asarray(0.7, dtype=dtype)
     conv = _hypconv(geometry, dtype)
     x = _feature_map(0.7, dtype=dtype, shape=(2, *geometry[4], 4), seed=1)
@@ -690,8 +701,9 @@ def test_hypconv_hyperboloid_native_gradients_match_patch_path(geometry, dtype):
 
         return jax.jit(jax.grad(loss, argnums=(0, 1, 2)))(params, x, c)  # jit: the training case
 
-    g_new = grads(lambda m, x, c: m(x, c))
-    g_old = grads(_hypconv_patch_path)
+    with jax.default_matmul_precision("highest"):  # set while the jitted gradients are traced
+        g_new = grads(lambda m, x, c: m(x, c))
+        g_old = grads(_hypconv_patch_path)
     tol = 1e-11 if dtype == jnp.float64 else 2e-5
     for new, old in zip(jax.tree.leaves(g_new), jax.tree.leaves(g_old), strict=True):
         assert np.all(np.isfinite(np.asarray(new)))
