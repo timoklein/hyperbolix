@@ -230,7 +230,8 @@ class HypVQEmbeddingPoincare(nnx.Module):
         The nearest code is the exact geodesic argmin. Up to 2^28 query-code pair elements
         ``N * K * C`` (1 GiB in float32; N = 8192, K = 512, C = 64 is exactly 2^28) it is one
         dense computation, as in 1.6.0; past that it goes in row blocks of tokens so that each
-        ``(rows, K, C)`` block holds at most 2^28 elements. The indices are those of the dense
+        ``(rows, K, C)`` block holds at most 2^28 elements, or one row of ``K * C`` elements when
+        ``K * C`` alone exceeds 2^28. The indices are those of the dense
         search, ties included. On XLA:CPU at K = 512, C = 64 in float32 one call over 8192 tokens
         needs 1056 MiB of temporary memory (as in 1.6.0) and one over 32768 tokens 1058 MiB
         (1.6.0: 4224 MiB). The block size is set per call, so under ``vmap`` the memory grows
