@@ -282,8 +282,8 @@ class HyperbolicLinearAttention(_HyperbolicAttentionBase):
     A bfloat16 sum would be rounded at every step, so its error would grow with the sequence:
     bfloat16 against float32 on the same input (2 sequences, 4 heads of width 32, inputs at
     scaled radius up to about 2), the median geodesic output error at ``N = 128 / 512 / 2048``
-    is 9.0e-3 / 9.1e-3 / 9.0e-3, where a bfloat16 sum (1.6.0) gives 1.2e-2 / 1.8e-2 / 9.3e-2. In
-    float32 and float64 nothing changes.
+    (worst of three seeds' medians) is 9.0e-3 / 9.1e-3 / 9.0e-3, where a bfloat16 sum (1.6.0)
+    gives 1.2e-2 / 1.8e-2 / 9.3e-2. In float32 and float64 nothing changes.
 
     Parameters
     ----------
@@ -646,12 +646,17 @@ class HyperbolicFullAttention(_HyperbolicAttentionBase):
     GEMM plus ``O(N)`` work per head. ``"variance"`` (the default before 1.7.0) is the
     cancellation-free direct variance, accurate to the storage floor, at the cost of an
     elementwise ``(B, H, N, M, D)`` intermediate: ``O(N M D)`` work outside the GEMMs, held in
-    memory where XLA does not fuse it away. Float32, batch 8, 8 heads of width 64, the two forms
-    timed in one run: on the CPU ``"gemm"`` takes 0.15x the forward time and 0.29x the
+    memory where XLA does not fuse it away. Float32, batch 8, 8 heads of width 64, ``"gemm"`` on
+    the 1.7 tree against ``"variance"`` on the 1.6.0 tree. On the CPU, both rows from one
+    interleaved timing run, ``"gemm"`` takes 0.15x the forward time and 0.29x the
     forward+backward time of ``"variance"`` at ``N = 128`` and 0.12x and 0.21x at ``N = 512``,
-    with compiled temporaries 312 -> 50 MiB and 4705 -> 473 MiB for forward+backward; on an A100
-    0.63x forward and forward+backward at ``N = 128`` and 0.24x and 0.37x at ``N = 1024``
-    (1428 -> 882 MiB).
+    with compiled temporaries 312 -> 50 MiB and 4705 -> 473 MiB for forward+backward. On an
+    A100 the two rows come from one timing campaign but from different jobs: at ``N = 128`` two
+    jobs on the same node (3 pairs; the forward+backward pair ratios spread from 0.60 to 0.89),
+    at ``N = 1024`` two jobs on two different A100 nodes, so the difference between the cards is
+    not measured. There ``"gemm"`` takes about 0.63x forward and forward+backward at
+    ``N = 128``, and about 0.24x forward and 0.37x forward+backward at ``N = 1024`` (XLA's
+    compiled temporaries 1428 -> 882 MiB).
 
     The price of ``"gemm"`` is cancellation in the normalizer, relative error up to
     ``eps cosh^2(a)`` at value radius ``a``; it depends on the values' radius alone, not on the
@@ -659,8 +664,8 @@ class HyperbolicFullAttention(_HyperbolicAttentionBase):
     (batch 8, 128 tokens, 8 heads of width 64, inputs at scaled radius ``a`` with spread
     directions, values at about ``a + 0.35``), median geodesic error, worst of three seeds:
     ``"gemm"`` 4.2e-8 / 2.4e-5 / 5.1e-4 / 2.1e-2 / 0.18 at ``a = 2 / 4 / 6 / 8 / 10``, against
-    1.1e-6 or less for ``"variance"`` (3.2e-6 or less with directions within about 0.1 rad of
-    one another). Pass ``centroid_form="variance"`` when the values go past ``a ≈ 6`` in
+    1.1e-6 or less for ``"variance"`` (inputs with spread directions; 3.2e-6 or less with
+    directions within 0.1 rad). Pass ``centroid_form="variance"`` when the values go past ``a ≈ 6`` in
     float32, together with ``score_dtype`` (whose island covers the scores only), or for the
     aggregation of 1.6 and earlier bit for bit (its far-value accuracy is pinned by
     ``test_full_attention_aggregates_far_values_accurately`` and its per-head-ray sibling).

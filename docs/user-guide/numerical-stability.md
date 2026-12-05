@@ -366,11 +366,15 @@ ray (measured at `c = 0.5`) put the centroid 11.4 off in geodesic distance, agai
 `HyperbolicFullAttention` (float32 against float64 on the same stored input, batch 8, 128 tokens,
 8 heads of width 64, inputs at scaled radius `a` with spread directions, values at about
 `a + 0.35`), the median output error of `"gemm"` is 4.2e-8 / 2.4e-5 / 5.1e-4 / 2.1e-2 / 0.18 at
-`a = 2 / 4 / 6 / 8 / 10`, the worst of three seeds, against 1.1e-6 or less for `"variance"`.
-In the same layer `"gemm"` takes 0.15× the forward time and 0.29× the `value_and_grad` time of
-`"variance"` at S = 128 and 0.12× and 0.21× at S = 512 on the CPU, and on an A100 0.63× (both
-modes) at S = 128 and 0.24× and 0.37× at S = 1024; each ratio compares two rows of one timing
-run. Pass `centroid_form="variance"` when the values go past `a ≈ 6` in float32.
+`a = 2 / 4 / 6 / 8 / 10`, the worst of three seeds, against 1.1e-6 or less for `"variance"`
+(inputs with spread directions; 3.2e-6 or less with directions within 0.1 rad).
+In the same layer `"gemm"` on the 1.7 tree takes 0.15× the forward time and 0.29× the
+`value_and_grad` time of `"variance"` on the 1.6.0 tree at S = 128 and 0.12× and 0.21× at S = 512
+on the CPU, both rows from one interleaved timing run. On an A100 the two rows come from one timing
+campaign but from different jobs: at S = 128 two jobs on the same node (3 pairs; the
+`value_and_grad` pair ratios spread from 0.60 to 0.89), at S = 1024 two jobs on two different A100
+nodes, so the difference between the cards is not measured. There `"gemm"` takes about 0.63× (both
+modes) at S = 128, and about 0.24× forward and 0.37× `value_and_grad` at S = 1024. Pass `centroid_form="variance"` when the values go past `a ≈ 6` in float32.
 
 Since 1.7.0 `"gemm"` floors its normalizer at an exact lower bound. With `t_m` the values' time
 coordinates and `T` the time coordinate of their weighted sum, `c·(h_0² − ‖h_s‖²) ≥ T·Σ_m w_m/t_m`
