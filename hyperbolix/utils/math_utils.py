@@ -503,9 +503,13 @@ def safe_sqrt(x: Float[Array, "..."]) -> Float[Array, "..."]:
         x: Non-negative input array of any shape
 
     Returns:
-        ``sqrt(x)``, with derivative ``0`` (not ``inf``) wherever ``x == 0``
+        ``sqrt(x)``, with derivative ``0`` (not ``inf``) wherever ``x == 0``; a subnormal ``x`` counts as zero
+        on every backend
     """
-    is_zero = x == 0.0
+    # Zero test below the smallest normal, not `x == 0`: a float32 subnormal (a squared norm of 1e-20, say) is
+    # flushed to zero by XLA:CPU but kept by a GPU, where sqrt'(x) ~ 1/sqrt(1e-40) then turned second derivatives
+    # downstream inf/NaN. `abs`, so a negative x still yields NaN.
+    is_zero = jnp.abs(x) < jnp.finfo(x.dtype).tiny
     # Double-where, first half: sqrt'(0) = inf would become 0*inf = NaN in the VJP below.
     x_safe = jnp.where(is_zero, jnp.ones_like(x), x)
     # Double-where, second half: exact 0 forward, exactly-zero VJP at x = 0.
