@@ -403,6 +403,9 @@ def _sequence_cases():
     positions_S = jnp.arange(5)
     return {
         "seq.HyperbolicFullAttention": lambda c: HyperbolicFullAttention(a, a - 1, num_heads=2, rngs=_rngs())(x_BSA, c, c, c),
+        "seq.HyperbolicFullAttention[variance]": lambda c: HyperbolicFullAttention(
+            a, a - 1, num_heads=2, centroid_form="variance", rngs=_rngs()
+        )(x_BSA, c, c, c),
         "seq.HyperbolicLinearAttention": lambda c: HyperbolicLinearAttention(a, a - 1, num_heads=2, rngs=_rngs())(
             x_BSA, c, c, c
         ),
@@ -545,6 +548,7 @@ C64_CASE_NAMES = (
     "hyp.HRCBatchNorm",
     "hyp.FGGMeanOnlyBatchNorm",
     "seq.HyperbolicFullAttention",
+    "seq.HyperbolicFullAttention[variance]",
     "seq.HyperbolicLinearAttention",
     "seq.HyperbolicSoftmaxAttention",
     "seq.LorentzMLA",

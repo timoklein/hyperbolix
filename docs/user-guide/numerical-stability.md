@@ -159,8 +159,9 @@ What TF32 costs on one layer was measured on the FGG product before it was pinne
 (float32 against a float64 reference), the relative error of `FGGLinear` was **2.6e-4** at TF32
 against **6.8e-8** under `HIGHEST`. `HIGHEST` replaces one TF32 pass with a three-pass float32
 emulation, measured **+10 % to +25 %** on a jitted `HyperbolicFullAttention` forward on an A100
+with `centroid_form="variance"`, the default before 1.7.0
 (B = 8, N = 256, 4 heads of 64; the two ends come from two sessions on the same card and code),
-and +1 to +3 % with `centroid_form="gemm"`, inside the run-to-run spread.
+and +1 to +3 % with `centroid_form="gemm"`, the default since 1.7.0, inside the run-to-run spread.
 
 **Depth decides whether you need it.** At depth 2 the default and `HIGHEST` train identically; the
 float32 gradient error grows with depth (1.5 % at depth 16 for an `HTCLinear` stack against 2.5e-6
@@ -254,10 +255,11 @@ Six places still lose accuracy at large radius:
    `HyperbolicFullAttention` and `LorentzMLA` forms `2/c + 2⟨Q,K⟩_L` from a matrix product, and a
    GEMM cannot be made cancellation-free the way a single pairwise `dist` can — see
    [Full Attention's Float32 Score Floor](#attention-score-floor) below. The value aggregation
-   `lorentz_midpoint(form="gemm")`, the default centroid of `LorentzMLA`, normalizes the weighted
+   `lorentz_midpoint(form="gemm")`, the default centroid of `LorentzMLA` and, since 1.7.0, of
+   `HyperbolicFullAttention`, normalizes the weighted
    sum `h` of the values by the literal `c·(h_0² − ‖h_s‖²)`, whose relative error grows as
-   `eps·cosh²(a)` with the radius `a` of the values; `form="variance"` avoids it (see the
-   paragraph on the value aggregation in that section). Since 1.7.0 that normalizer is floored at
+   `eps·cosh²(a)` with the radius `a` of the values; `form="variance"` (`centroid_form="variance"`
+   on both layers) avoids it (see the paragraph on the value aggregation in that section). Since 1.7.0 that normalizer is floored at
    its cancellation-free lower bound, which repairs the rows whose value rounds below it; rows that
    round above it keep the error.
 3. **Transport to the origin from a far point.** Since 1.7.0 the generic
@@ -340,23 +342,35 @@ the unrounded points (`c = 1`, `τ = 1`, 16 spatial dimensions, 12 tokens, query
 scaled radius `a` whose directions lie within about `8/sinh(a)` of each other, worst of three
 draws), the largest attention-weight error at `a = 4 / 8 / 12` is 7.5e-5 / 0.21 / 1.0 by default
 and 9.4e-7 / 3.4e-5 / 1.7e-3 with the island; other draws move these maxima by up to a factor
-of 2. The value aggregation still runs in float32: in self-attention the island's output lies
+of 2. The value aggregation still runs in float32: with `centroid_form="variance"`, in
+self-attention the island's output lies
 1.2e-4 from the float64 output at `a = 8` and 7.7e-3 at `a = 12` (geodesic distance), against
-6e-4 to 1e-2 (depending on the draw) and 4.2 by default. Up to 1.5.0 the island also cast the
+6e-4 to 1e-2 (depending on the draw) and 4.2 without the island. The island does not reach the
+`"gemm"` centroid, the default since 1.7.0, whose float32 error depends on the values' radius alone
+(next paragraph): pair `score_dtype` with `centroid_form="variance"`. Up to 1.5.0 the island also cast the
 stored float32 time coordinates, which carry their own rounding into the cancelling difference,
 and gained at most about 2× over the default (nothing in the attention weights at `a = 12`).
 
 The value aggregation has its own form, `lorentz_midpoint(form=...)`, set by `centroid_form` on
-`HyperbolicFullAttention` and `LorentzMLA`. `"variance"` (the default of `lorentz_midpoint` and
-`HyperbolicFullAttention`) is accurate for far-out values but costs `O(N·M·D)` work and compiles
+`HyperbolicFullAttention` and `LorentzMLA`. `"variance"` (the default of `lorentz_midpoint`, and of
+`HyperbolicFullAttention` before 1.7.0) is accurate for far-out values but costs `O(N·M·D)` work and compiles
 slowly on an A100. The forward-plus-backward step of `LorentzMLA` at S = 512 takes about 55 s
 against 9 s (jax 0.9.1) and did not finish at S = 2048 in 10 min; a forward-only jit at S = 512
 takes about 9 min against 3 s. `HyperbolicFullAttention` at N = 512 takes 15 s against 5 s
 (forward only: 12 s against 2 s). `"gemm"` (the default of
-`LorentzMLA`, as in HELM) is one GEMM, but in float32 it loses the centroid once the *values* pass
+`LorentzMLA`, as in HELM, and of `HyperbolicFullAttention` since 1.7.0) is one GEMM, but in float32
+it loses the centroid once the *values* pass
 `a ≈ 6`, even when the scores are accurate: in 1.6.0, values at `a ≈ 9` that lie on one geodesic
 ray (measured at `c = 0.5`) put the centroid 11.4 off in geodesic distance, against 6.4e-4 for
-`"variance"`. bfloat16 activations (`eps` 2^16 times float32's) make both worse.
+`"variance"`. bfloat16 activations (`eps` 2^16 times float32's) make both worse. For
+`HyperbolicFullAttention` (float32 against float64 on the same stored input, batch 8, 128 tokens,
+8 heads of width 64, inputs at scaled radius `a` with spread directions, values at about
+`a + 0.35`), the median output error of `"gemm"` is 4.2e-8 / 2.4e-5 / 5.1e-4 / 2.1e-2 / 0.18 at
+`a = 2 / 4 / 6 / 8 / 10`, the worst of three seeds, against 1.1e-6 or less for `"variance"`.
+In the same layer `"gemm"` takes 0.15× the forward time and 0.29× the `value_and_grad` time of
+`"variance"` at S = 128 and 0.12× and 0.21× at S = 512 on the CPU, and on an A100 0.63× (both
+modes) at S = 128 and 0.24× and 0.37× at S = 1024; each ratio compares two rows of one timing
+run. Pass `centroid_form="variance"` when the values go past `a ≈ 6` in float32.
 
 Since 1.7.0 `"gemm"` floors its normalizer at an exact lower bound. With `t_m` the values' time
 coordinates and `T` the time coordinate of their weighted sum, `c·(h_0² − ‖h_s‖²) ≥ T·Σ_m w_m/t_m`

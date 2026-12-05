@@ -201,12 +201,21 @@ def test_focus_temperature_gradient_finite():
 
 ATTN_CLASSES = [HyperbolicLinearAttention, HyperbolicSoftmaxAttention, HyperbolicFullAttention]
 CURVATURE_COMBOS = [(1.0, 1.0, 1.0), (1.0, 2.0, 1.0), (0.5, 1.0, 2.0)]
+# HyperbolicFullAttention once per centroid form, the other classes once (centroid_form=None).
+ATTN_VARIANTS = [
+    pytest.param(HyperbolicLinearAttention, None, id="HyperbolicLinearAttention"),
+    pytest.param(HyperbolicSoftmaxAttention, None, id="HyperbolicSoftmaxAttention"),
+    pytest.param(HyperbolicFullAttention, "gemm", id="HyperbolicFullAttention-gemm"),
+    pytest.param(HyperbolicFullAttention, "variance", id="HyperbolicFullAttention-variance"),
+]
 
 
-def _make_attn(cls, in_features, out_features, num_heads, rngs):
+def _make_attn(cls, in_features, out_features, num_heads, rngs, centroid_form=None):
     """Instantiate attention module with correct kwargs per class."""
     if cls is HyperbolicLinearAttention:
         return cls(in_features, out_features, num_heads=num_heads, power=2.0, rngs=rngs)
+    if centroid_form is not None:
+        return cls(in_features, out_features, num_heads=num_heads, centroid_form=centroid_form, rngs=rngs)
     return cls(in_features, out_features, num_heads=num_heads, rngs=rngs)
 
 
@@ -562,7 +571,7 @@ class _AttentionClassifier(nnx.Module):
         return self.head(pooled_BA, c)  # (B, num_classes)
 
 
-def _run_overfit(attn_cls, num_steps=300, learning_rate=3e-3, causal=False):
+def _run_overfit(attn_cls, num_steps=300, learning_rate=3e-3, causal=False, centroid_form=None):
     """Train a tiny attention classifier to memorise 16 random examples.
 
     Returns (initial_loss, final_loss).
@@ -575,7 +584,7 @@ def _run_overfit(attn_cls, num_steps=300, learning_rate=3e-3, causal=False):
     x_BNA = _make_hyp_points(jax.random.PRNGKey(99), B, N, A_in, c)
     labels_B = jax.random.randint(jax.random.PRNGKey(100), (B,), 0, num_classes)
 
-    attn = _make_attn(attn_cls, A_in, D_out, num_heads=2, rngs=rngs)
+    attn = _make_attn(attn_cls, A_in, D_out, num_heads=2, rngs=rngs, centroid_form=centroid_form)
     model = _AttentionClassifier(attn, D_out + 1, num_classes, rngs=rngs, causal=causal)
     optimizer = nnx.Optimizer(model, optax.adam(learning_rate), wrt=nnx.Param)
 
@@ -601,10 +610,10 @@ def _run_overfit(attn_cls, num_steps=300, learning_rate=3e-3, causal=False):
     return initial_loss, final_loss
 
 
-@pytest.mark.parametrize("cls", ATTN_CLASSES, ids=lambda c: c.__name__)
-def test_attn_overfit(cls):
+@pytest.mark.parametrize(("cls", "centroid_form"), ATTN_VARIANTS)
+def test_attn_overfit(cls, centroid_form):
     """Each attention variant can memorise a tiny dataset (loss drops >50%)."""
-    initial_loss, final_loss = _run_overfit(cls)
+    initial_loss, final_loss = _run_overfit(cls, centroid_form=centroid_form)
     assert final_loss < initial_loss * 0.5, f"Loss did not drop enough: {initial_loss:.4f} → {final_loss:.4f}"
 
 
@@ -673,6 +682,26 @@ def test_causal_linear_attention_matches_naive_quadratic_form(seq_len):
     assert jnp.allclose(got, expected, rtol=0, atol=1e-12)
     # The causal mask is load-bearing: the bidirectional reference is a different function.
     assert not jnp.allclose(got, _ref_linear_attention(model, x, c, c, c), atol=1e-4)
+
+
+def test_causal_linear_attention_bfloat16_error_does_not_grow_with_the_sequence():
+    """The causal scan accumulates its running sums in at least float32 (1.7.0).
+
+    With a bfloat16 carry the prefix sum is rounded at every step, so the bfloat16 output drifts
+    from the float32 run of the same layer as the sequence grows. At S = 2048 the largest relative
+    error of the spatial part was 6.93e-2 with the bfloat16 carry and is 4.45e-3 with the float32
+    carry; the bound 8e-3 lies between the two (rounding of the bfloat16 input and output alone).
+    """
+    model = HyperbolicLinearAttention(17, 16, num_heads=2, rngs=nnx.Rngs(0))
+    raw_BND = 0.5 * jax.random.normal(jax.random.PRNGKey(10), (1, 2048, 16), dtype=jnp.float32)
+    x_bf16_BNA = spatial_to_hyperboloid(raw_BND, 1.0, 1.0).astype(jnp.bfloat16)
+    forward = jax.jit(lambda x: model(x, 1.0, causal=True))
+    y_bf16_BNA = forward(x_bf16_BNA)
+    y_f32_BNA = forward(x_bf16_BNA.astype(jnp.float32))
+    assert y_bf16_BNA.dtype == jnp.bfloat16
+    err = jnp.max(jnp.abs(y_bf16_BNA[..., 1:].astype(jnp.float32) - y_f32_BNA[..., 1:]))
+    rel = float(err / jnp.max(jnp.abs(y_f32_BNA[..., 1:])))
+    assert rel < 8e-3, f"bfloat16 output is {rel:.3e} (relative) from the float32 run at S = 2048"
 
 
 def test_linear_attention_has_no_temperature_parameter():
@@ -893,10 +922,10 @@ def test_causal_first_token_self_only(cls):
     )
 
 
-@pytest.mark.parametrize("cls", ATTN_CLASSES, ids=lambda c: c.__name__)
-def test_causal_overfit(cls):
+@pytest.mark.parametrize(("cls", "centroid_form"), ATTN_VARIANTS)
+def test_causal_overfit(cls, centroid_form):
     """Causal attention can still overfit a tiny dataset."""
-    initial_loss, final_loss = _run_overfit(cls, causal=True)
+    initial_loss, final_loss = _run_overfit(cls, causal=True, centroid_form=centroid_form)
     assert final_loss < initial_loss * 0.5, f"Causal loss did not drop: {initial_loss:.4f} → {final_loss:.4f}"
 
 
@@ -1042,7 +1071,10 @@ def test_full_attention_score_dtype_float64_rebuilds_time_coordinate():
     eye_AD = jnp.concatenate([jnp.zeros((1, D)), jnp.eye(D)], axis=0).astype(jnp.float32)  # (A, D)
 
     def make(score_dtype):
-        layer = HyperbolicFullAttention(D + 1, D, init_tau=1.0, score_dtype=score_dtype, rngs=nnx.Rngs(0))
+        # Values at radius 8 need the variance centroid (the gemm default cancels there); the subject is the scores.
+        layer = HyperbolicFullAttention(
+            D + 1, D, init_tau=1.0, score_dtype=score_dtype, centroid_form="variance", rngs=nnx.Rngs(0)
+        )
         for projections in (layer.query_projections, layer.key_projections, layer.value_projections):
             for projection in projections:
                 projection.kernel[...] = eye_AD  # q = k = v = x
@@ -1120,7 +1152,8 @@ def test_full_attention_score_dtype_float64_tracks_the_unrounded_float64_layer(s
 
 
 @pytest.mark.usefixtures("full_float32_matmul")
-def test_full_attention_score_dtype_float64_with_mixed_curvatures():
+@pytest.mark.parametrize("centroid_form", ["gemm", "variance"])
+def test_full_attention_score_dtype_float64_with_mixed_curvatures(centroid_form):
     """The island rebuilds the time coordinates at ``c_attn``, the curvature the scores use.
 
     With ``c_in != c_attn != c_out`` the float32 layer with the island must still agree with the
@@ -1131,8 +1164,10 @@ def test_full_attention_score_dtype_float64_with_mixed_curvatures():
         pytest.skip("score_dtype=float64 needs jax_enable_x64")
 
     N, D, c_in, c_attn, c_out = 6, 8, 0.7, 0.4, 1.3
-    island = HyperbolicFullAttention(D + 1, D, num_heads=2, score_dtype=jnp.float64, rngs=nnx.Rngs(0))
-    default = HyperbolicFullAttention(D + 1, D, num_heads=2, rngs=nnx.Rngs(0))
+    island = HyperbolicFullAttention(
+        D + 1, D, num_heads=2, score_dtype=jnp.float64, centroid_form=centroid_form, rngs=nnx.Rngs(0)
+    )
+    reference = HyperbolicFullAttention(D + 1, D, num_heads=2, centroid_form=centroid_form, rngs=nnx.Rngs(0))
     s_ND = np.random.default_rng(0).standard_normal((N, D)).astype(np.float32)
 
     def forward(layer, dtype, causal):
@@ -1141,7 +1176,7 @@ def test_full_attention_score_dtype_float64_with_mixed_curvatures():
 
     for causal in (False, True):
         out_island_NA = forward(island, jnp.float32, causal)
-        out_ref_NA = forward(default, jnp.float64, causal)
+        out_ref_NA = forward(reference, jnp.float64, causal)
         assert out_island_NA.dtype == jnp.float32
         np.testing.assert_allclose(np.asarray(out_island_NA), np.asarray(out_ref_NA), rtol=2e-5, atol=2e-5)
         sheet_N = -(out_island_NA[:, 0] ** 2) + jnp.sum(out_island_NA[:, 1:] ** 2, axis=-1)  # <y, y>_L = -1/c_out
@@ -1195,7 +1230,7 @@ def test_full_attention_aggregates_far_values_accurately(seed):
     value_BNHA = _polar_points(a_v_BNH, jnp.broadcast_to(ray_D, (B, N, H, D)), c)
 
     # tau = 1, the temperature the measurements in the docstring were taken at.
-    layer = HyperbolicFullAttention(D + 1, D, num_heads=H, init_tau=1.0, rngs=nnx.Rngs(0))
+    layer = HyperbolicFullAttention(D + 1, D, num_heads=H, init_tau=1.0, centroid_form="variance", rngs=nnx.Rngs(0))
     ref_BNA = layer._attend(query_BNHA, key_BNHA, value_BNHA, c_attn=c, c_out=c)
     got_BNA = layer._attend(*(x.astype(jnp.float32) for x in (query_BNHA, key_BNHA, value_BNHA)), c_attn=c, c_out=c)
 
@@ -1273,7 +1308,7 @@ def test_full_attention_head_averages_far_values_on_different_rays_accurately(se
     value_BNHA = _polar_points(a_v_BNH, jnp.broadcast_to(rays_HD, (B, N, H, D)), c)
 
     # tau = 1, the temperature the measurements in the docstring were taken at.
-    layer = HyperbolicFullAttention(D + 1, D, num_heads=H, init_tau=1.0, rngs=nnx.Rngs(0))
+    layer = HyperbolicFullAttention(D + 1, D, num_heads=H, init_tau=1.0, centroid_form="variance", rngs=nnx.Rngs(0))
     ref_BNA = layer._attend(query_BNHA, key_BNHA, value_BNHA, c_attn=c, c_out=c)
     got_BNA = layer._attend(*(x.astype(jnp.float32) for x in (query_BNHA, key_BNHA, value_BNHA)), c_attn=c, c_out=c)
 
@@ -1300,14 +1335,14 @@ def test_full_attention_head_averages_far_values_on_different_rays_accurately(se
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64], ids=["float32", "float64"])
 @pytest.mark.parametrize("causal", [False, True])
-def test_full_attention_default_centroid_form_is_variance_bit_for_bit(dtype, causal):
-    """The default aggregation is the variance form, so outputs of earlier releases are unchanged."""
+def test_full_attention_default_centroid_form_is_gemm_bit_for_bit(dtype, causal):
+    """The default aggregation is the gemm form (since 1.7.0): the default layer equals centroid_form="gemm"."""
     c_in, c_attn, c_out = 1.0, 0.5, 2.0
     x_BNA = _make_hyp_points(jax.random.PRNGKey(5), 2, 6, 7, c=c_in).astype(dtype)
     default = HyperbolicFullAttention(7, 6, num_heads=2, rngs=nnx.Rngs(0))
-    explicit = HyperbolicFullAttention(7, 6, num_heads=2, rngs=nnx.Rngs(0), centroid_form="variance")
+    explicit = HyperbolicFullAttention(7, 6, num_heads=2, rngs=nnx.Rngs(0), centroid_form="gemm")
 
-    assert default.centroid_form == "variance"
+    assert default.centroid_form == "gemm"
     out_default = default(x_BNA, c_in, c_attn, c_out, causal=causal)
     out_explicit = explicit(x_BNA, c_in, c_attn, c_out, causal=causal)
     assert out_default.dtype == dtype
@@ -1469,12 +1504,13 @@ def test_full_attention_tau_stays_positive_where_raw_scale_would_turn_negative()
     assert bool(jnp.all(jnp.isfinite(layer(x_BNA))))
 
 
-def test_full_attention_bfloat16_softmax_runs_in_float32():
+@pytest.mark.parametrize("centroid_form", ["gemm", "variance"])
+def test_full_attention_bfloat16_softmax_runs_in_float32(centroid_form):
     """A bfloat16 input gets float32 scores and a float32 softmax; the weights come back in bfloat16.
 
     Non-vacuity: a softmax of the same scores rounded to bfloat16 gives different weights.
     """
-    layer = HyperbolicFullAttention(7, 6, num_heads=2, rngs=nnx.Rngs(0))
+    layer = HyperbolicFullAttention(7, 6, num_heads=2, centroid_form=centroid_form, rngs=nnx.Rngs(0))
     x_BNA = _make_hyp_points(jax.random.PRNGKey(6), 2, 16, 7, c=1.0).astype(jnp.bfloat16)
     query_BNHA, key_BNHA, _ = layer._project_qkv(x_BNA, 1.0, 1.0)
     assert query_BNHA.dtype == jnp.bfloat16
@@ -1522,14 +1558,15 @@ def test_softmax_attention_bfloat16_softmax_runs_in_float32(causal):
 
 @pytest.mark.parametrize("causal", [False, True])
 @pytest.mark.parametrize("low_dtype", [jnp.bfloat16, jnp.float16], ids=["bfloat16", "float16"])
-@pytest.mark.parametrize("layer_cls", ATTN_CLASSES)
-def test_attention_low_precision_output_keeps_input_dtype(layer_cls, low_dtype, causal):
+@pytest.mark.parametrize(("layer_cls", "centroid_form"), ATTN_VARIANTS)
+def test_attention_low_precision_output_keeps_input_dtype(layer_cls, centroid_form, low_dtype, causal):
     """The output keeps a bfloat16/float16 input's dtype under the default float32 parameters.
 
     Compute follows the input dtype (the class docstrings), so no parameter may promote it,
     including the ``residual_proj`` of the linear and softmax variants.
     """
-    layer = layer_cls(7, 6, num_heads=2, rngs=nnx.Rngs(0))
+    kwargs = {} if centroid_form is None else {"centroid_form": centroid_form}
+    layer = layer_cls(7, 6, num_heads=2, rngs=nnx.Rngs(0), **kwargs)
     x_BNA = _make_hyp_points(jax.random.PRNGKey(6), 2, 16, 7, c=1.0).astype(low_dtype)
     out_BNA = layer(x_BNA, causal=causal)
     assert out_BNA.dtype == low_dtype

@@ -97,8 +97,8 @@ Both are quantizer *bottlenecks*: feed them encoder tangent features, add `outpu
 
 | Use case | Layer |
 |---|---|
-| Long sequences, linear-complexity attention | `HyperbolicLinearAttention` (O(N)) |
-| Most geometrically faithful attention | `HyperbolicFullAttention` (O(N²)) |
+| Long sequences, linear-complexity attention | `HyperbolicLinearAttention` (O(N)). Its causal scan sums in at least float32 when the layer runs in bfloat16/float16 |
+| Most geometrically faithful attention | `HyperbolicFullAttention` (O(N²)). Aggregates values with the single-GEMM centroid by default since 1.7.0 (`centroid_form="gemm"`); pass `"variance"` for values far from the origin (float32 median output error 2.1e-2 at scaled radius 8 with `"gemm"`), together with `score_dtype`, or for 1.6.0's outputs bit for bit ([numerical stability](numerical-stability.md#attention-score-floor)) |
 | Softmax attention with hyperbolic queries/keys | `HyperbolicSoftmaxAttention` |
 | Language-model attention: low-rank latent keys/values, decoupled HOPE slice, causal/segment/padding masks (HELM) | `LorentzMLA`. Aggregates values with the single-GEMM centroid by default (`centroid_form="gemm"`, as HELM does); pass `"variance"` for short sequences or values far from the origin ([numerical stability](numerical-stability.md#attention-score-floor)) |
 | Feed-forward block of a language model: top-k mixture of experts, one curvature per expert (HELM-MiCE) | `LorentzMoE` (with `LorentzMoEGate`, `LorentzSwiGLU`); balance with `moe_sequence_balance_loss` and `update_bias` |

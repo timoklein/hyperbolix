@@ -795,6 +795,21 @@ SPECS: tuple[LayerSpec, ...] = (
         zero_time=True,
     ),
     _module_spec(
+        "hypformer_full_attention_variance",
+        lambda dtype: _AttentionAtOneCurvature(
+            HyperbolicFullAttention(9, 8, num_heads=2, rngs=nnx.Rngs(0), param_dtype=dtype, centroid_form="variance")
+        ),
+        (2, 5, 9),
+        manifold_fn=_hyperboloid,
+        grad_paths=(
+            "attention.query_projections.0.kernel",
+            "attention.key_projections.1.kernel",
+            "attention.value_projections.0.kernel",
+            "attention.log_tau",
+        ),
+        zero_time=True,
+    ),
+    _module_spec(
         "hypformer_linear_attention",
         lambda dtype: _AttentionAtOneCurvature(
             HyperbolicLinearAttention(9, 8, num_heads=2, rngs=nnx.Rngs(0), param_dtype=dtype)
