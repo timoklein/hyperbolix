@@ -41,18 +41,21 @@ from ._helpers import validate_poincare_manifold
 from .poincare_batchnorm import _poincare_pair_midpoint, _poincare_segment_midpoint
 from .poincare_regression import HypRegressionPoincarePP
 
-# Largest (rows, K, C) block of query-code pairs the nearest-code search forms at once, in elements (64 MiB in
-# float32). Below it the (N, K) distances are one dense computation; above it they go in row blocks of queries.
-_SEARCH_PAIR_BUDGET = 1 << 24
+# Largest (rows, K, C) block of query-code pairs the nearest-code search forms at once, in elements (1 GiB in
+# float32). Up to it the (N, K) distances are one dense computation, as in 1.6.0 (N = 8192, K = 512, C = 64 is
+# exactly 2^28); above it they go in row blocks of queries. A smaller budget made that size 22 % slower in the A100
+# forward, where XLA fuses the dense tensor away and the blocks save no memory.
+_SEARCH_PAIR_BUDGET = 1 << 28
 
 
 def _nearest_code(z_NC: Array, codebook_KC: Array, manifold: Poincare, c: float) -> Array:
     """Index of the geodesically nearest code for every query, ``argmin_k d(z_n, e_k)``, as int32 (first on ties).
 
     The exact pairwise distance (``manifold.dist``), never a cheaper key: a key built from contractions picked the
-    true code for only 7.7 % of the queries on a far code cluster. Many queries go in row blocks, so the
-    ``(rows, K, C)`` temporaries stay near ``_SEARCH_PAIR_BUDGET`` elements; each row's distances and its argmin
-    are the dense computation's. No gradient flows through the index, so the blocks need no checkpoint.
+    true code for only 7.7 % of the queries on a far code cluster. Up to ``_SEARCH_PAIR_BUDGET`` query-code pair
+    elements the search is one dense computation; past it the queries go in row blocks, so the ``(rows, K, C)``
+    temporaries stay near the budget. Each row's distances and its argmin are the dense computation's. No gradient
+    flows through the index, so the blocks need no checkpoint.
     """
     z_NC = jax.lax.stop_gradient(z_NC)
     pair_dist = jax.vmap(manifold.dist, in_axes=(None, 0, None))  # (C,), (K, C) -> (K,)
@@ -224,14 +227,14 @@ class HypVQEmbeddingPoincare(nnx.Module):
         Euclidean features); ``c`` is supplied at call time (learnable-curvature
         friendly).
 
-        The nearest code is the exact geodesic argmin, taken in row blocks of tokens so
-        that each ``(rows, K, C)`` block of query-code pairs holds about 2^24 elements
-        (64 MiB in float32); 1.6.0 formed the whole ``(N, K, C)`` tensor at once (1 GiB at
-        N = 8192, K = 512, C = 64). The indices are those of the dense search, ties included.
-        The block size is set per call, so under ``vmap`` the memory grows with the mapped size:
-        on XLA:CPU at K = 512, C = 64 in float32 one call over 8192 tokens needs 66 MiB of
-        temporary memory, a ``vmap`` over 4 sequences of 2048 tokens 266 MiB and over 16
-        sequences of 512 tokens 1056 MiB, as much as 1.6.0's single call.
+        The nearest code is the exact geodesic argmin. Up to 2^28 query-code pair elements
+        ``N * K * C`` (1 GiB in float32; N = 8192, K = 512, C = 64 is exactly 2^28) it is one
+        dense computation, as in 1.6.0; past that it goes in row blocks of tokens so that each
+        ``(rows, K, C)`` block holds at most 2^28 elements. The indices are those of the dense
+        search, ties included. On XLA:CPU at K = 512, C = 64 in float32 one call over 8192 tokens
+        needs 1056 MiB of temporary memory (as in 1.6.0) and one over 32768 tokens 1058 MiB
+        (1.6.0: 4224 MiB). The block size is set per call, so under ``vmap`` the memory grows
+        with the mapped size: a ``vmap`` over 4 sequences of 8192 tokens needs 4224 MiB.
         """
         manifold = self.manifold
 
@@ -240,9 +243,9 @@ class HypVQEmbeddingPoincare(nnx.Module):
         z_NC = jax.vmap(manifold.expmap_0, in_axes=(0, None))(x_NC, c)  # (N, C) on ball
 
         # Geodesic nearest-neighbour (non-differentiable): the exact distance over the N tokens and
-        # K codes, in row blocks of tokens past _SEARCH_PAIR_BUDGET. The stored codebook is projected
-        # at the call-time c first (a no-op for codes already inside that ball): the init could only
-        # use a nominal c.
+        # K codes, dense up to _SEARCH_PAIR_BUDGET pair elements and in row blocks of tokens past it.
+        # The stored codebook is projected at the call-time c first (a no-op for codes already inside
+        # that ball): the init could only use a nominal c.
         codebook_KC = jax.vmap(manifold.proj, in_axes=(0, None))(self.codebook[...], c)  # (K, C)
         indices_N = _nearest_code(z_NC, codebook_KC, manifold, c)  # (N,)
         q_NC = codebook_KC[indices_N]  # (N, C) selected codes on the ball
