@@ -53,8 +53,9 @@ the FHCNN and FHNN linears, the convolutions of ``HypConv2DHyperboloid`` and
 ``HypVQMLRPoincare``'s implicit-codebook matmul and ``hybrid_regularization``'s ``nnx.Linear``
 — carry no ``precision`` keyword. These are sites where ``HIGHEST`` actually costs
 throughput (it replaces one TF32 pass with a three-pass float32 emulation; measured +10 % to
-+25 % on a jitted ``HyperbolicFullAttention`` forward on an A100, the two ends from two sessions
-on the same card), and whether to pay that is the user's call, not the library's.
++25 % on a jitted ``HyperbolicFullAttention`` forward with the variance centroid, its default before
+1.7.0, on an A100, the two ends from two sessions on the same card), and whether to pay that is the
+user's call, not the library's.
 
 To run **everything** in full float32, set JAX's own knob — one line, and jit-cache aware, so
 changing it re-traces::
