@@ -357,8 +357,13 @@ only when more than half the rows take the floor, and 0.74 on independent cluste
 rounds above the bound keep the `eps·cosh²(a)` error, and the bound does not see angular spread, so
 medians at `a = 10` are still 1.4 for coincident and for angularly spread clusters, against 7e-4 for
 `"variance"`: the advice to use `"variance"` for values past `a ≈ 6` in float32 stands. In floored
-rows the first derivatives improve and the second derivative in the weights gets worse (2.3 against
-0.58 at `a = 8`). Rows where the floor does not bind are bit-identical to 1.6.0. The bound is one more
+rows the first derivatives improve. The second derivative in the weights was measured on coincident
+clusters (4 values of dimension 8, on the seeds out of 80 where the floor binds). At `a = 8` it shows no
+systematic change: over 19 seeds the median error is 0.29 and the largest 3.15, against 0.29 and 7.05
+in 1.6.0. At `a = 10` the Hessian in the weights is lost in floored rows: over 53 seeds the median error
+is 345 and the largest 2.5e3, against 0.14 and 3.8 in 1.6.0, whose centroid value was wrong there.
+Code that needs second derivatives through a far, tight cluster should use `form="variance"`. Rows
+where the floor does not bind are bit-identical to 1.6.0. The bound is one more
 pinned contraction (`weights @ (1/t)`), and that is the price of the accuracy above. On an A100 against
 1.6.0, the bare `lorentz_midpoint(form="gemm")` (64 groups of 512 weight rows over 512 points of ambient
 dimension 65) takes 1.47× forward, on an operation that took 0.37 ms, and 1.10× `value_and_grad`.
@@ -992,11 +997,14 @@ out, with a float32 relative rounding of about $\varepsilon\,e^{2a}/4$. In rows 
 ($c\lVert A\rVert^2 \ge D^2/2$, $c > 0$, non-negative weights) it is floored at the exact lower bound
 $D\sum w/\gamma$, the second form above without its spread term, which is exact on coincident points.
 The floor repairs the median and the outward error, not the tail: for one cluster of coincident points
-(float32, $c = 1$) the median / 90th percentile / largest distance error is 2.4e-4 / 0.15 / 0.26 at
-$a = 8$ and 1.5e-3 / 1.3 / 1.8 at $a = 10$, where `"variance"` stays at or below 2.9e-4 and 2.3e-3. Rows
-that take the floor on tight far clusters lose the spread term's derivatives, in float64 too: the first
-derivatives in the points are about 7e-5 relative off, the mixed second derivative in $c$ and the points
-is off by order 1 (0.31 against 0.52 at $a = 10$), and the point Hessian lacks the spread term. Use
+(float32, $c = 1$) the median distance error is 2.4e-4 at $a = 8$ and 1.5e-3 at $a = 10$. The 90th
+percentile and the largest error depend on the draw: one draw gave 0.15 / 0.26 (90th percentile / largest) at $a = 8$ and
+1.3 / 1.8 at $a = 10$, another 0.20 / 0.35 and 1.39 / 1.84, where `"variance"` stays at or below about
+3e-4 and 2.2e-3 to 2.3e-3. Rows that take the floor on tight far clusters lose the spread term's
+derivatives. In float64 the floor binds only in a narrow window, angular spreads of about 1e-9 to 1e-8
+at $a = 10$: there the first derivative in the points is off by at most 7.2e-5 relative, the mixed
+second derivative in $c$ and the points by up to 0.68, and the point Hessian lacks the spread term; at
+spreads of 3e-8 and more `"gemm"` equals `"variance"` in float64. Use
 `"variance"` for tight groups past $a \approx 8$ or wherever second derivatives in the points matter.
 
 ## Init Scale vs. Depth
@@ -1060,7 +1068,9 @@ the spatial coordinates; they add $0 \cdot$ (the window sum of the input time co
 non-finite input time coordinate still makes every output that reads it NaN, as `hcat` does.
 `HypConv2DHyperboloidILNN` takes each patch's LogCat time coordinate from a window sum of
 $t_i^2 - 1/c$ and its spatial product from one pinned convolution. Values equal the patch path's to
-rounding (float32 outputs within 2.4e-7 relative, gradients within 4.1e-6). In bfloat16 and float16 the
+rounding: measured as the largest difference over the array's largest entry, float32 outputs are within
+5e-7 and gradients within 4.1e-6; element by element, small entries differ by up to 2.4e-3 in the
+outputs and 0.25 in the gradients. In bfloat16 and float16 the
 window sums and the time term are summed in float32 and rounded once, which keeps the native path's
 median error against float64 within about 13 % of the patch path's.
 
@@ -1492,11 +1502,13 @@ gives output errors up to 5.2 nats, against 4e-3 with `gyro_difference`.
 
 Since 1.7.0 both layers centre each point once and read the batch variance and the radius they
 rescale from one norm of the centred point's spatial part, with no trailing `proj`. For points on the
-sheet of the call's `c` the result agrees with 1.6.0 to rounding (2.3e-13 in float64). For points whose
+sheet of the call's `c` the result agrees with 1.6.0 to rounding (2.3e-13 in float64, the largest
+difference over the array's largest entry). For points whose
 time coordinate was built at another curvature it does not: for `c = 1` points called at `c = 0.8`
 the batch variance and the outputs differ from 1.6.0's, by an amount that depends on the distribution
-of the input points. The second derivative of the variance at a batch point exactly at the origin, about 2e15 in 1.6.0
-(through `dist`), is now right.
+of the input points. At a batch point exactly at the origin, the Hessian of the batch-variance statistic, about 2e15 in
+1.6.0 (through `dist`), is now right; measured through the layer output, the second derivative was
+3.7e14 in 1.6.0 and is 0.876 now.
 
 ### Origin derivatives and the Cartesian chart {#origin-derivatives}
 
@@ -1639,8 +1651,9 @@ What remains:
   on these pairs its median is 3e-4 to 6e-4 at radius 6, 1.5 to 3 times smaller than 1.7.0's, and 3e-2
   at radius 8, the same as 1.7.0's. With FMA disabled the errors stay in the same range.
 - **The closed forms of $\operatorname{arsinh}(z)/z$ and $\arctan(z)/z$ just past their series seam**
-  ($\lvert z^2\rvert = 1/16$) lose float32 accuracy in the second derivative (1.8e-4 relative just past it,
-  2.3e-7 just before), in 1.6.0 too. Poincaré and Stereographic `logmap` and the origin maps use them; at
+  ($\lvert z^2\rvert = 1/16$) lose float32 accuracy in the second derivative in $z^2$ (1.8e-4 relative
+  just past it, 2.3e-7 just before; the second derivative in $z$ is off by about 1e-5 just past it), in
+  1.6.0 too. Poincaré and Stereographic `logmap` and the origin maps use them; at
   $\lvert c\rvert < 10^{-2}$, just past the seam, $\partial^2/\partial c^2$ of Stereographic `logmap` is right
   to about 7e-5.
 
