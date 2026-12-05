@@ -518,20 +518,87 @@ def _primitive_names(jaxpr) -> list[str]:
     return names
 
 
+def _barrier_sites(jaxpr, roles: dict) -> list[tuple]:
+    """Every ``optimization_barrier`` equation of a (closed) jaxpr and its sub-jaxprs, with the map from each variable
+    to the equation that defines it and from each variable to the equations that read it, in that barrier's jaxpr.
+
+    ``roles`` names input variables (``{var: "v"}``); it follows them into sub-jaxprs through the calling equation.
+    """
+    jaxpr = getattr(jaxpr, "jaxpr", jaxpr)
+    defs = {out: eqn for eqn in jaxpr.eqns for out in eqn.outvars}
+    users: dict = {}
+    for eqn in jaxpr.eqns:
+        for var in eqn.invars:
+            if not hasattr(var, "val"):  # literals are not variables
+                users.setdefault(var, []).append(eqn)
+    sites = [(eqn, defs, users, roles) for eqn in jaxpr.eqns if eqn.primitive.name == "optimization_barrier"]
+    for eqn in jaxpr.eqns:
+        for param in eqn.params.values():
+            for sub in param if isinstance(param, list | tuple) else [param]:
+                inner = getattr(sub, "jaxpr", sub)
+                if hasattr(inner, "eqns"):
+                    sub_roles = {}
+                    if len(inner.invars) == len(eqn.invars):
+                        pairs = zip(inner.invars, eqn.invars, strict=True)
+                        sub_roles = {i: roles[o] for i, o in pairs if not hasattr(o, "val") and o in roles}
+                    sites += _barrier_sites(inner, sub_roles)
+    return sites
+
+
 @pytest.mark.parametrize(("manifold", "c"), [("poincare", 1.0), ("stereographic", 1.0), ("stereographic", -1.0)])
 def test_expmap_keeps_the_optimization_barrier_on_the_orthogonal_component(manifold, c):
-    """``_expmap_polar`` materialises ``x_⊥`` behind ``jax.lax.optimization_barrier``, so the scalar clamp and the
-    returned point read the same vector.
+    """``_expmap_polar`` materialises both Gram-Schmidt passes' ``x_⊥`` behind ``jax.lax.optimization_barrier``.
 
-    Without it XLA:GPU recomputes ``x_⊥`` inside each consumer's fusion with its own rounding, and float32 results
-    left the ball by up to 16 % on an A100 (a tiny step antiparallel to a base point at the cap). The defect is
-    GPU-only: on CPU the results are the same with and without the barrier, so this jaxpr check is the CPU guard
-    against deleting it.
+    First pass, ``x - (⟨x,v⟩/‖v‖²)·v``: the reduction ``resid = ⟨x_⊥, v⟩`` and the second pass must read one copy.
+    Without that barrier, XLA:GPU's fusion autotuner can emit ``resid`` with the Triton emitter, which recomputes
+    the first pass with other rounding; float32 results then left the ball by up to 13 % on an A100, in processes
+    that compiled the call while the GPU was busy. Second pass: the scalar clamp (through ``‖x_⊥‖²``) and the
+    returned point must read one copy; without that barrier XLA:GPU recomputed ``x_⊥`` per consumer fusion and
+    results left the ball by up to 16 %. Both defects are GPU-only (on CPU the results are bit-identical with and
+    without the barriers), so this jaxpr check is the CPU guard against deleting either: exactly two barriers, the
+    first on ``x - s·v``, read by the ``⟨·, v⟩`` reduction and by the second pass, the second on that second pass,
+    read by the ``‖·‖²`` reduction.
     """
     expmap = _MANIFOLDS[manifold](dtype=jnp.float32).expmap
     v_D, x_D = jnp.full((3,), 0.1, jnp.float32), jnp.full((3,), 0.2, jnp.float32)
-    names = _primitive_names(jax.make_jaxpr(expmap)(v_D, x_D, c))
-    assert "optimization_barrier" in names, f"no optimization_barrier in the jaxpr of {manifold}.expmap"
+    closed = jax.make_jaxpr(expmap)(v_D, x_D, c)
+    roles = dict(zip(closed.jaxpr.invars, ("v", "x", "c"), strict=True))
+    sites = _barrier_sites(closed, roles)
+    assert len(sites) == 2, f"{len(sites)} optimization_barrier(s) in the jaxpr of {manifold}.expmap, expected 2"
+
+    def operand(var, defs, roles):
+        """The role ("v", "x"), the barrier index, or the defining primitive of a variable."""
+        if hasattr(var, "val"):  # a literal
+            return "literal"
+        if var in roles:
+            return roles[var]
+        for i, (eqn, *_) in enumerate(sites):
+            if var in eqn.outvars:
+                return f"barrier{i}"
+        return defs[var].primitive.name if var in defs else "?"
+
+    def subtracted(barrier_eqn, defs, roles) -> tuple[str, str]:
+        """For a barrier on ``a - s·v``: the operand ``a`` and what ``s·v`` multiplies (must be ``v``)."""
+        sub = defs.get(barrier_eqn.invars[0])
+        assert sub is not None and sub.primitive.name == "sub", "a barrier wraps something other than a subtraction"
+        mul = defs.get(sub.invars[1])
+        assert mul is not None and mul.primitive.name == "mul", "the subtrahend is not a product s·v"
+        return operand(sub.invars[0], defs, roles), {operand(o, defs, roles) for o in mul.invars}
+
+    (first, defs1, users1, roles1), (second, defs2, users2, roles2) = sites
+    # the first barrier wraps the first pass x - s·v ...
+    minuend, factors = subtracted(first, defs1, roles1)
+    assert minuend == "x" and "v" in factors, f"first barrier wraps {minuend} - s·{factors}, not x - s·v"
+    # ... which the reduction <x_⊥, v> and the second pass read
+    readers = users1.get(first.outvars[0], [])
+    dots = [e for e in readers if e.primitive.name == "dot_general"]
+    assert any("v" in {operand(o, defs1, roles1) for o in e.invars} for e in dots), "resid does not read the barrier"
+    assert any(e.primitive.name == "sub" for e in readers), "the second pass does not read the first barrier"
+    # the second barrier wraps the second pass (first barrier's output) - s·v, read by ‖x_⊥‖²
+    minuend, factors = subtracted(second, defs2, roles2)
+    assert minuend == "barrier0" and "v" in factors, f"second barrier wraps {minuend} - s·{factors}"
+    readers = users2.get(second.outvars[0], [])
+    assert any(e.primitive.name == "dot_general" and e.invars[0] is e.invars[1] for e in readers), "no ‖x_⊥‖² read"
 
 
 def _unprojected_batch(dim: int, dtype, rows: int, seed: int) -> tuple[np.ndarray, np.ndarray]:

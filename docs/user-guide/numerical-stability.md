@@ -205,6 +205,15 @@ An A100 keeps float32 subnormal numbers; XLA on CPU flushes them to zero. A squa
 a GPU: the second derivatives of `Poincare.proj` and `PoincareGyroRMSNorm` are NaN at those radii, as in
 1.6.0. First derivatives and values are finite there, float64 is unaffected, and so is an exactly zero input.
 
+A compiled program on a GPU can depend on the load at compile time: XLA:GPU's fusion autotuner times the
+native and the Triton emitter for each reduction fusion while it compiles, so a process that compiles while
+other work keeps the GPU busy can get a different program, with different rounding, from the same code, and
+keeps it for every later call of that shape (the `expmap` overshoot that the barrier on its first Gram-Schmidt
+pass removes arose this way). `XLA_FLAGS=--xla_gpu_experimental_enable_fusion_autotuner=false` switches the
+autotuner off and gives one program per input program (for each of the two `expmap` test calls, all 120
+processes compiling under an 8-way load on an A100 got the same program), for users who want compile
+results that do not depend on GPU load.
+
 ### The Hyperboloid's Two-Point Cancellation Failure Mode
 
 The table above is for the Poincaré ball. For the hyperboloid, being far from the origin is not
@@ -836,12 +845,25 @@ cannot store the point.
   $1 - c\lVert y\rVert^2$ instead of by a trailing `proj`, so its norm can exceed `proj`'s bound by a few
   eps that grow with the dimension: 2.5 / 5.8 / 11.0 / 18.6 eps at dimension 16 / 512 / 2,048 / 4,096 (float32;
   the ball's edge is 54 eps above the bound, and a later `proj` moves the point by as many ulp). The scalar
-  describes the returned vector because the component $x_\perp$ both read is materialized once (an
-  `optimization_barrier`); without it an A100 recomputed $x_\perp$ in each fusion, and tiny steps exactly
-  antiparallel to a base point at the cap landed up to 16 % outside the ball (1.3e6 eps above the bound).
-  With it the bound holds on the GPU too: on an A100 the same test batches (tiny antiparallel steps from
-  projected and unprojected base points, dimension 16 and 512) exceed it by at most 0.77 eps, and the cap
-  excess above is at most 2.5 eps at dimension 16 to 4,096 (CPU: the figures above). On the
+  describes the returned vector only if every consumer of $x_\perp$ reads one copy, so both Gram-Schmidt
+  passes that form it are materialized (two `optimization_barrier`s). The second pass's result is read by
+  the clamp (through $\lVert x_\perp\rVert^2$) and by the result; without its barrier an A100 recomputed
+  $x_\perp$ in each fusion, and tiny steps exactly antiparallel to a base point at the cap landed up to 16 %
+  outside the ball (1.3e6 eps above the bound). The first pass's result is read by the reduction
+  $\langle x_\perp, v\rangle$ and by the second pass. When a process compiles `expmap` while the GPU is
+  busy, XLA's fusion autotuner, which picks the native or the Triton emitter for each reduction by timing
+  it, can choose Triton for that reduction, and the Triton kernel recomputes the first pass with other
+  rounding; without a barrier on the first pass the second pass then no longer removes the component along $v$,
+  and float32 results left the ball by up to 13 % (1.1e6 eps) in those processes, on every call of the
+  compiled shape. With both barriers the bound holds on the GPU too: on an A100 the same test batches (tiny
+  antiparallel steps from projected and unprojected base points, dimension 16 and 512) exceed it by at most
+  0.77 eps; under an 8-way load, 165 freshly compiling processes per batch at dimension 16, 3 and 5 of them
+  with Triton on that reduction, stayed within 0.77 and 0.44 eps (the code without the first-pass barrier,
+  in 131 processes under the same load: every one of its 3 and 7 processes with that choice over the
+  bound, by 1.1e6 and 8.0e5 eps); the cap excess above is at most 2.5 eps at dimension 16 to 4,096 (CPU:
+  the figures above). The two barriers cost 1.08 to 1.11× in `value_and_grad` at dimension 512 on an A100
+  against the same code without them, with 1.50× the compiled memory there; the forward pass and
+  dimension 16 are not measurably slower. On CPU they change no value or derivative. On the
   sphere, float32 against float64 is at most 6e-6 in scaled spherical distance for base radius 0 to 3.1 and
   $\theta$ from 1 to $2\pi - 0.1$.
 - **Transport.** `ptransp` uses the gyration regrouped in $s = x + y$ ($= y - x$ for the transport), where each coefficient is
@@ -855,7 +877,7 @@ cannot store the point.
 The 1.7.0 forms of these maps, and of the hyperboloid and proper-velocity maps, were tuned on an A100.
 On CPU some of them are slower than in 1.6.0, mostly rows that are faster or not measurably different
 on the A100. In `value_and_grad` at dimension
-512, `Poincare.expmap` runs at 1.15× (A100 1.03×) and `Hyperboloid.expmap` at 1.49× (A100 0.67×);
+512, `Poincare.expmap` runs at 1.15× (A100 1.03×, measured before the two barriers above) and `Hyperboloid.expmap` at 1.49× (A100 0.67×);
 proper velocity's `ptransp` and `gyro_difference` run at 1.30 to 2.02× at dimensions 16 and 512 (A100
 0.72 to 0.80× at 512, not measurably different at 16). The full list is in the 1.7.0 changelog.
 
