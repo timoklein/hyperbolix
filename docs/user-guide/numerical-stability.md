@@ -247,9 +247,11 @@ Six places still lose accuracy at large radius:
    round above it keep the error.
 3. **Transport to the origin from a far point.** Since 1.7.0 the generic
    `Hyperboloid.ptransp(v, far_point, origin)` no longer cancels: the component along the result is
-   at rounding (float32, unit radial-inward tangent in a random direction: 7.2e-8 at scaled radius 10
-   and 3.9e-8 at 12), and the isometry error is 2.2e-7 and 4.1e-6 there. The total error, 1.7e-4 at
-   `a = 10` and 1.5e-3 at 12 (1.6.0: 9.2e-4 and 7.2e-3), lies across the result: it is the rounding
+   at rounding (float32, unit radial-inward tangent, largest over 8 random base-point directions:
+   1.95e-7 at scaled radius 10 and 1.2e-7 at 12), and the isometry error is 2.2e-7 and 7.0e-6 there
+   (1.6.0: 1.8e-3 and 1.45e-2). A tangent with a component across the ray keeps its norm to 6.4e-5
+   at radius 10 (1.6.0: 4.9e-4). The total error against a high-precision reference, at most 4.3e-4
+   at `a = 10` and 3.75e-3 at 12 over the same directions (1.6.0: 1.8e-3 and 1.45e-2), lies across the result: it is the rounding
    of the stored tangent itself, below the floor `eps·sinh(a)`. The wrapped-normal `log_prob` does not use it: it reads
    the origin-tangent vector off `gyro_difference` and never stores a tangent vector at the mean.
    What limits it is the storage of the two points. With `z` within O(1) of a mean at scaled
@@ -347,9 +349,11 @@ for non-negative weights and `c > 0`, with equality for coincident values, and t
 cancellation. Where float32 rounding takes the GEMM value below the bound, the bound replaces it; the
 correction applies to the value only, so the derivatives are the GEMM form's, evaluated at the
 corrected value. This removes the catastrophic rows (a value rounded to or below zero): over 64
-clusters of 16 values (dimension 32, `c = 1`), the largest geodesic error of coincident clusters at
-`a = 8` drops from 8.1 to 0.28, the median of clusters spread along one ray at `a = 10` from 1.5 to
-8.9e-4 (`"variance"`: 6.8e-4), and `LorentzMLA`'s centroid at `a = 10` from 11 to 2.9. Rows whose value
+clusters of 16 values (dimension 32, `c = 1`) and over 13 seeds, the largest geodesic error of
+coincident clusters at `a = 8` drops from 0.69–8.06 to 0.28–0.35. For clusters spread along one ray at
+`a = 10` the median error drops from 1.36–1.63 to 8.3e-4–1.01 (`"variance"`: 6.8e-4): it is about 1e-3
+only when more than half the rows take the floor, and 0.74 on independent clusters.
+`LorentzMLA`'s centroid at `a = 10` drops from 11 to 2.9. Rows whose value
 rounds above the bound keep the `eps·cosh²(a)` error, and the bound does not see angular spread, so
 medians at `a = 10` are still 1.4 for coincident and for angularly spread clusters, against 7e-4 for
 `"variance"`: the advice to use `"variance"` for values past `a ≈ 6` in float32 stands. In floored
@@ -785,7 +789,8 @@ cannot store the point.
   saturated from $\theta \approx 14.3$ (float32) / 34.4 (float64), the `tanh` clip at $1 - 10\varepsilon$:
   in float32 an inward step of length 18 from scaled radius 10 landed at radius 4.34 instead of 8.0.
   It now lands at 8.0 to within 2e-3 (on a coordinate axis, step lengths 12 to 18), and in float64
-  steps of 36 and 40 from radius 20 are right to 1e-8. What remains is the rounding of the inputs:
+  steps of 36 and 40 from radius 20 are right to about 7e-8, about 6 ulp of the output (1.6.0: 5.6
+  for step 40). What remains is the rounding of the inputs:
   $\varepsilon/B_x$ relative in distance ($\varepsilon\,e^a/4$, 6.6e-4 at radius 10 in float32), and
   $\varepsilon\sinh(\theta)/2$ from the direction of $v$ relative to $x$, which the stored inputs fix only to
   about $\varepsilon$ radians and which matters for nearly antiparallel steps (0.16 at radius 10 and step 15;
@@ -794,7 +799,7 @@ cannot store the point.
   eps that grow with the dimension: 2.5 / 5.5 / 11 / 19 eps at dimension 16 / 512 / 2,048 / 4,096 (float32;
   the ball's edge is 54 eps above the bound, and a later `proj` moves the point by as many ulp). On the
   sphere, float32 against float64 is at most 6e-6 in scaled spherical distance for base radius 0 to 3.1 and
-  $\theta$ from 1 to $2\pi - 0.1$ (1.6.0: 1e-4).
+  $\theta$ from 1 to $2\pi - 0.1$.
 - **Transport.** `ptransp` uses the gyration regrouped in $s = x + y$ ($= y - x$ for the transport), where each coefficient is
   $O(1 - c\lVert x\rVert^2)$ on its own; `ptransp(v, x, x)` returns `v` exactly. In
   dimension 1, where the gyration is exactly the identity, `gyration` of two operands on opposite
@@ -804,7 +809,8 @@ cannot store the point.
   non-negative terms.
 
 The 1.7.0 forms of these maps, and of the hyperboloid and proper-velocity maps, were tuned on an A100.
-On CPU some of them are slower than in 1.6.0 where the A100 is not. In `value_and_grad` at dimension
+On CPU some of them are slower than in 1.6.0, mostly rows that are faster or not measurably different
+on the A100. In `value_and_grad` at dimension
 512, `Poincare.expmap` runs at 1.15× (A100 1.03×) and `Hyperboloid.expmap` at 1.49× (A100 0.67×);
 proper velocity's `ptransp` and `gyro_difference` run at 1.30 to 2.02× at dimensions 16 and 512 (A100
 0.72 to 0.80× at 512, not measurably different at 16). The full list is in the 1.7.0 changelog.
@@ -975,8 +981,10 @@ instead of $K$ separate calls. The layer's nearest-code search (the exact geodes
 same indices and ties as before) is one dense computation up to $2^{28}$ query-code pair elements
 $N K C$ (1 GiB in float32) and runs in row blocks of tokens above that: at $K = 512$, $C = 64$ it needs
 1,056 MiB of compiled temporaries for $N = 8192$, as in 1.6.0, and 1,058 MiB for $N = 32768$, where
-1.6.0 needs 4,224 MiB (XLA:CPU). On an A100 the forward at $N = 8192$ is not measurably different from
-1.6.0. The block size is set per call, so under `vmap` the search's memory grows with the mapped size.
+1.6.0 needs 4,224 MiB (XLA:CPU). On an A100 the forward at $N = 8192$ over 12 pairs has median ratio
+1.07× against 1.01× for the A/A run, whose range spans 0.85 to 1.28. The per-process forward time is
+bimodal, 0.64 or 0.82 ms, and the dense 1.7.0 search ran in the slow mode in 7 of 12 processes, 1.6.0
+in 6 of 24, so this measurement cannot tell the two releases apart. The block size is set per call, so under `vmap` the search's memory grows with the mapped size.
 
 `form="gemm"` (opt-in, since 1.7.0) needs no $(N, M, C)$ tensor: it takes
 $S^2 = D^2 - c\lVert A\rVert^2$ from the contractions that form $A$ and $D$. That difference cancels far
@@ -1219,7 +1227,9 @@ the right sign on its flat step.
 - **`logmap` at the exact antipode of the base point is NaN** (until 1.7.0 the zero vector, a finite
   wrong answer: the map is singular there). Next to the antipode the result is accurate up to the
   conditioning, $1/\sin$ of the angle: in float32 0.01 rad short of the antipode the scaled error is
-  1.2e-6 (1.6.0: 3.3e-4), and in float64 1e-8 rad short on a coordinate axis it is 2.2e-16 relative (1.6.0:
+  1.2e-6 (1.6.0: 3.3e-4) for a target on the ray through the origin opposite the base point; for
+  random directions it is at most 5.7e-5, with medians 6.5e-6 to 1.1e-5 (1.6.0: up to 1.3e-4).
+  In float64 1e-8 rad short on a coordinate axis it is 2.2e-16 relative (1.6.0:
   1.4e-7). A base point far out in the chart keeps its accuracy: float32 relative error 1e-7 to 3e-7 at
   chart radius 1e4 to 1e8, where 1.6.0 was 7e-4 off at 1e4 and 1.5 at 1e8.
 - **Distances saturate at $\pi R = \pi/\sqrt{\lvert c\rvert}$.** Gradients of `dist` vanish as a pair approaches antipodal, analogous to `atanh` saturation in the hyperbolic regime.
@@ -1483,9 +1493,9 @@ gives output errors up to 5.2 nats, against 4e-3 with `gyro_difference`.
 Since 1.7.0 both layers centre each point once and read the batch variance and the radius they
 rescale from one norm of the centred point's spatial part, with no trailing `proj`. For points on the
 sheet of the call's `c` the result agrees with 1.6.0 to rounding (2.3e-13 in float64). For points whose
-time coordinate was built at another curvature it does not: `c = 1` points called at `c = 0.8`
-(dimension 8, batch 64) give a batch variance of 2.029 against 2.071 in 1.6.0, and outputs up to 2.2e-2
-apart. The second derivative of the variance at a batch point exactly at the origin, about 2e15 in 1.6.0
+time coordinate was built at another curvature it does not: for `c = 1` points called at `c = 0.8`
+the batch variance and the outputs differ from 1.6.0's, by an amount that depends on the distribution
+of the input points. The second derivative of the variance at a batch point exactly at the origin, about 2e15 in 1.6.0
 (through `dist`), is now right.
 
 ### Origin derivatives and the Cartesian chart {#origin-derivatives}
@@ -1542,11 +1552,19 @@ ray, $y = x$ included). Its angular leg is a non-negative combination of $\hat y
 $\hat x_s + \hat y_s$, which is exactly zero on both degenerate rays, so `logmap`, `ptransp` and
 `gyro_difference` have correct gradients there as well as correct values. `ptransp`'s Hessian is right on
 one ray too since 1.7.0 (1.6.0: 0.42 off at $y = x$ and 1.0 on the ray). Three second-derivative defects
-of the frame remain, with values and first derivatives right: on one ray, the Hessian in $y$ of `dist`,
-`logmap` and `gyro_difference` has relative error 0.70, 0.76 and 0.26 (float64; it is right 1e-3 off the
-ray); at an input exactly at the origin, the pure second derivative of `dist` is $-4.8\cdot10^{14}$ where
-finite differences give $-0.885$ (relative error 4e-5 at radius 1e-12); and at a coincident pair away from
-the origin the second derivative of `gyro_difference` is 6e-2 off. Proper velocity inherits all three.
+of the frame remain, all present in 1.6.0 as well, with values and first derivatives right:
+
+- On one ray, the Hessian in $y$ of `dist`, `logmap` and `gyro_difference` has relative error 0.3 to 0.8
+  (float64; it is right 1e-3 off the ray).
+- At an exactly coincident pair away from the origin, the Hessian of `logmap` has relative error 1.0 in
+  float32 and float64 (measured at radius 1 and 0.3), and the second derivative of `gyro_difference`
+  0.60 (radius 1).
+- At and near the origin, the pure second derivative of `dist` is wrong: exactly at the origin it is
+  $-4.8\cdot10^{14}$ where finite differences give $-0.885$, and at radius 1e-12 its relative error is
+  5.6e-4 in float64 and 1.5e5 in float32, so in float32 the defect covers a neighbourhood of the
+  origin, not only the origin itself.
+
+Proper velocity inherits all three.
 
 PV `logmap`, `gyro_difference` and `ptransp` inherit this through their exact lifts (below). The
 tests check these derivatives against analytic or finite-difference references.
@@ -1597,22 +1615,29 @@ these, per model:
   float32).
 - **Poincaré and Stereographic `logmap`** normalize no direction: second derivatives are finite and
   right at coincident points and tiny separations, at every $c$ and in both dtypes (Stereographic,
-  float32, $c = 0.1$, base point at scaled radius 12, $y - x$ of length 4e-20: relative error 5e-16,
-  where 1.6.0 was 0.39 off).
+  float32, $c = 0.1$, base point $x = \tanh(6)/\sqrt c\;e_1$ at scaled radius 12 and
+  $y = x + 4\cdot10^{-20}\,e_2$: relative error 5e-16, where 1.6.0 was 0.39 off).
 - **Hyperboloid and proper-velocity `expmap`** feed $\theta^2$ as a polynomial in $v$ into the smooth
   $\cosh(\sqrt{\cdot})$ and $\sinh(\sqrt{\cdot})/\sqrt{\cdot}$: the Hessian at $v = 0$ and at tiny tangents
   is within 1.7e-11 (float64) and 7.4e-8 (float32) of finite differences, and right for an exactly
-  radial tangent, where 1.6.0 was 0.32 to 0.56 off at scaled radius 1.
+  radial tangent, where 1.6.0 was off by 0.99 (float32) and 1.0 to 1.72 (float64) at scaled radius 1.
+  In float32, 1.6.0's Hessian was NaN at tangent norms 1e-15 and 1e-13, finite but wrong (error 1.0)
+  at 0 and 1e-20, and off by 1.9e3 at 1e-10, 6.7 at 1e-8 and 0.15 at 1e-6.
 
 What remains:
 
 - **Proper-velocity `logmap`** goes through the hyperboloid's polar frame: for $y - x$ of norm about
   1e-15 to 1e-13, its float32 $\partial^2/\partial y^2$ and $\partial^2/\partial c\,\partial y$ are NaN.
-  The frame's second-derivative defects on one ray, at the exact origin and at a coincident pair are
-  listed above.
+  The frame's second-derivative defects on one ray, at and near the origin and at a coincident pair
+  are listed above.
 - **The float32 mixed curvature derivative of Stereographic `logmap` near the boundary.**
-  $\partial^2/\partial c\,\partial y$ of a far pair loses accuracy like $\varepsilon/B^2$, from the rounding
-  of $\lVert y\rVert^2$: about 1e-4 to 1e-3 at scaled radius 6 and 1e-2 at 8, in 1.6.0 as well.
+  $\partial^2/\partial c\,\partial y$ of a far pair loses accuracy like
+  $\varepsilon/B^2 \approx \varepsilon\,e^{2a}/16$, from the rounding of $\lVert y\rVert^2$; the law gives
+  1.2e-3 at scaled radius 6 and 6.6e-2 at 8. Measured on 12 far pairs per $c$ ($c$ = 0.1, 1 and 2.5,
+  dimension 4): at radius 6 the median error is 8e-4 to 1.0e-3 and the maximum up to 1.4e-2, at
+  radius 8 the median is 2.7e-2 to 3.5e-2 and the maximum 8.2e-2 to 9.5e-2. 1.6.0 has the same limit:
+  on these pairs its median is 3e-4 to 6e-4 at radius 6, 1.5 to 3 times smaller than 1.7.0's, and 3e-2
+  at radius 8, the same as 1.7.0's. With FMA disabled the errors stay in the same range.
 - **The closed forms of $\operatorname{arsinh}(z)/z$ and $\arctan(z)/z$ just past their series seam**
   ($\lvert z^2\rvert = 1/16$) lose float32 accuracy in the second derivative (1.8e-4 relative just past it,
   2.3e-7 just before), in 1.6.0 too. Poincaré and Stereographic `logmap` and the origin maps use them; at

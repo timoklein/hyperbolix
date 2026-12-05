@@ -43,7 +43,7 @@ from .poincare_regression import HypRegressionPoincarePP
 
 # Largest (rows, K, C) block of query-code pairs the nearest-code search forms at once, in elements (1 GiB in
 # float32). Up to it the (N, K) distances are one dense computation, as in 1.6.0 (N = 8192, K = 512, C = 64 is
-# exactly 2^28); above it they go in row blocks of queries. A smaller budget made that size 22 % slower in the A100
+# exactly 2^28); above it they go in row blocks of queries. A smaller budget made that size about 20 % slower in the A100
 # forward, where XLA fuses the dense tensor away and the blocks save no memory.
 _SEARCH_PAIR_BUDGET = 1 << 28
 

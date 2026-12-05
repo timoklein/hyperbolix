@@ -21,8 +21,9 @@ the patch tensor: a convolution of the spatial coordinates with the kernel's spa
 patch's time coordinate, a window sum, times the kernel's time row. Values equal the patch
 computation's to rounding; on an A100 they run in 0.21 to 0.31 of 1.6.0's forward time and 0.26 to
 0.48 of its `value_and_grad` time (FGG, FHNN, ILNN; `HypConv2DHyperboloid` 0.25 to 0.31 and 0.24 to
-0.29; see the
-[changelog](../../changelog.md)). `HypConv2DHyperboloidFHNN` with an activation or active dropout
+0.29). Under `vmap` over 8 parameter sets the A100 ratios are 0.37 to 0.74, and on CPU the
+`value_and_grad` under `vmap` is slower than in 1.6.0 (1.09 to 1.37×) while the forward is faster; see
+the [changelog](../../changelog.md). `HypConv2DHyperboloidFHNN` with an activation or active dropout
 keeps the patches, because both act on the concatenated point. It and `HypConv2DHyperboloidFHNN` pad `"SAME"` borders by replicating the
 edge pixels (`pad_mode="edge"`, the default until 2.0) or with the origin (`pad_mode="origin"`).
 `HypConv2DHyperboloidILNN` is the intrinsic Lorentz conv (Shi
