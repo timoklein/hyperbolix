@@ -931,13 +931,14 @@ def test_embedding_search_in_row_blocks_matches_the_dense_search(dtype, monkeypa
 
 
 def test_embedding_search_memory_is_bounded():
-    """The compiled forward and ``value_and_grad`` of ``HypVQEmbeddingPoincare`` at N = 8192, K = 512, C = 64
-    (float32) need less temporary memory than one (N, K, C) block of query-code pairs (1 GiB): the search goes
-    in row blocks of at most 2^24 pair elements (64 MiB)."""
+    """The compiled forward and ``value_and_grad`` of ``HypVQEmbeddingPoincare`` at N = 32768, K = 512, C = 64
+    (float32) need less than half the temporary memory of one (N, K, C) block of query-code pairs (4 GiB): past
+    2^28 pair elements the search goes in row blocks of at most 2^28 elements (1 GiB). (XLA:CPU measured 1058 MiB
+    forward and 1066 MiB for ``value_and_grad``; one dense search, as in 1.6.0, needs 4224 MiB for both.)"""
     manifold = Poincare(dtype=jnp.float32)
     vq = HypVQEmbeddingPoincare(manifold, 512, 64, rngs=nnx.Rngs(0))
     graphdef, state = nnx.split(vq)
-    x_NC = jax.ShapeDtypeStruct((8192, 64), jnp.float32)
+    x_NC = jax.ShapeDtypeStruct((32768, 64), jnp.float32)
 
     def fwd(state, x_NC):
         return nnx.merge(graphdef, state)(x_NC, 1.0).quantized
@@ -949,7 +950,7 @@ def test_embedding_search_memory_is_bounded():
         analysis = jax.jit(fn).lower(state, x_NC).compile().memory_analysis()
         if analysis is None:
             pytest.skip("backend reports no memory analysis")
-        assert analysis.temp_size_in_bytes < 256 * 2**20, (fn.__name__, analysis.temp_size_in_bytes)
+        assert analysis.temp_size_in_bytes < 2048 * 2**20, (fn.__name__, analysis.temp_size_in_bytes)
 
 
 @pytest.mark.parametrize("dtype", DTYPES, ids=["f32", "f64"])
