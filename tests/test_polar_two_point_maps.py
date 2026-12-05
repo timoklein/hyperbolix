@@ -549,6 +549,51 @@ def test_expmap_from_unprojected_base_points_lands_at_the_bound(manifold, dim, d
     assert excess <= _CAP_EXCESS_EPS[dim], f"largest excess {excess:.1f} eps"
 
 
+def _projected_antiparallel_batch(manifold, dim: int, rows: int, seed: int) -> tuple[np.ndarray, np.ndarray]:
+    """Base points as in :func:`_unprojected_batch` (past the cap, on the boundary, outside the ball), projected with
+    the manifold's ``proj``, c = 1, float32; steps of norm 7e-5 to 1.2e-4 exactly antiparallel to the stored ``x``
+    (``-s·x/‖x‖`` from the float32 ``x``). Their scaled length is 11 to 19, so the results lie well inside the ball,
+    and ``x_⊥`` is rounding noise of about ``eps·‖x‖`` that the far branch's ``beta`` amplifies by ~6e5. Followed by
+    the ``rows`` of :func:`_unprojected_batch` with projected base points, in which the A100 found the failure."""
+    v_un_BD, x_un_BD = _unprojected_batch(dim, jnp.float32, rows=rows, seed=seed)
+    x_un_BD = np.asarray(jax.jit(jax.vmap(manifold.proj, in_axes=(0, None)))(jnp.asarray(x_un_BD), 1.0))
+    rng = np.random.default_rng(seed)
+    g_BD = rng.standard_normal((rows, dim))
+    g_BD /= np.linalg.norm(g_BD, axis=1, keepdims=True)
+    radius_B1 = np.where(rng.uniform(size=(rows, 1)) < 0.8, np.tanh(rng.uniform(13.5, 16.5, (rows, 1)) / 2), 1.0)
+    radius_B1 = np.where(rng.uniform(size=(rows, 1)) < 0.1, 1.2247, radius_B1)
+    x_BD = jnp.asarray(radius_B1 * g_BD, jnp.float32)
+    x_BD = np.asarray(jax.jit(jax.vmap(manifold.proj, in_axes=(0, None)))(x_BD, 1.0), dtype=np.float64)
+    step_B1 = np.exp(rng.uniform(np.log(7e-5), np.log(1.2e-4), (rows, 1)))
+    v_BD = -step_B1 * x_BD / np.linalg.norm(x_BD, axis=1, keepdims=True)
+    v_BD = np.concatenate([v_BD.astype(np.float32), v_un_BD])
+    x_BD = np.concatenate([x_BD.astype(np.float32), x_un_BD])
+    return v_BD, x_BD
+
+
+@pytest.mark.parametrize("dim", [16, 512])
+@pytest.mark.parametrize("manifold", sorted(_MANIFOLDS))
+def test_expmap_tiny_antiparallel_step_from_projected_base_points_lands_at_the_bound(manifold, dim):
+    """Float32: tiny steps exactly antiparallel to projected base points at the cap stay within ``_CAP_EXCESS_EPS``.
+
+    On these rows ``x_⊥`` is rounding noise amplified by ~6e5 in the frame form, so the clamp's scalar (from
+    ``‖x_⊥‖²``) describes the returned vector only if both read the same copy of ``x_⊥``. Without the
+    ``optimization_barrier`` that materialises it, the A100 recomputed ``x_⊥`` per fusion and returned points up to
+    6.2e5 eps above the bound (``‖y‖ ≈ 1.074``; Stereographic, dimension 16, two rows of the second half of the
+    batch) where the true result lies well inside the ball. The CPU computes ``x_⊥`` once either way: this test
+    passes on CPU before and after the fix and fails only on a GPU without it.
+    """
+    m = _MANIFOLDS[manifold](dtype=jnp.float32)
+    v_BD, x_BD = _projected_antiparallel_batch(m, dim, rows=600, seed=dim)
+    expmap_batch = jax.jit(jax.vmap(m.expmap, in_axes=(0, 0, None)))
+    y_BD = np.asarray(expmap_batch(jnp.asarray(v_BD), jnp.asarray(x_BD), 1.0), dtype=np.float64)
+    norm_B = np.linalg.norm(y_BD, axis=1)
+    assert np.all(np.isfinite(norm_B))
+    eps = float(np.finfo(np.float32).eps)
+    excess = float(np.max(norm_B - (1 - _EPS_MN[jnp.float32]))) / eps
+    assert excess <= _CAP_EXCESS_EPS[dim], f"largest excess {excess:.1f} eps"
+
+
 @pytest.mark.parametrize("radius", ["past-cap", "outside"])
 @pytest.mark.parametrize("c", [1.0, 0.1])
 @pytest.mark.parametrize("manifold", sorted(_MANIFOLDS))

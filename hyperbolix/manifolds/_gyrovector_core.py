@@ -38,6 +38,9 @@ Dimension key:
     dim: manifold (ambient == spatial for these models) dimension; D in shape suffixes (``v_D``)
 """
 
+from typing import cast
+
+import jax
 import jax.numpy as jnp
 from jaxtyping import Array, Float
 
@@ -524,6 +527,11 @@ def _expmap_polar(
     perp_D = x_D - (xv_far * inv_sq) * v_D
     resid = jnp.where(hyp_far, jnp.dot(perp_D, v_D, precision=MATMUL_PRECISION), zero)
     perp_D = perp_D - (resid * inv_sq) * v_D
+    # Materialised once: the clamp below reads perp_sq, the output reads perp_D, and both must see the same
+    # vector. Without the barrier XLA:GPU recomputes perp_D inside each consumer's fusion with its own rounding;
+    # where x_⊥ is itself rounding noise (a tiny step exactly antiparallel to a base point at the cap, ~eps·‖x‖
+    # amplified by beta ~ 6e5) the copies differed by percents and results left the ball by up to 16 % on an A100.
+    perp_D = cast(Array, jax.lax.optimization_barrier(perp_D))
     perp_sq = jnp.dot(perp_D, perp_D, precision=MATMUL_PRECISION)
 
     # ---- far, c > 0: every other row sees c = 1, x = 0, ‖v‖ = 1 ----
@@ -579,7 +587,9 @@ def _expmap_polar(
         coef_w = jnp.where(sph_far, ((cz - sz) * (cz + sz) - cross) / den_s, coef_w)
 
     # Scalar clamp to the bound `_proj` applies: ‖y‖² = (1 - gap_y)/c exactly, so no reduction over y.
-    # That identity needs the true B_x. A base point that was never projected, past the cap with its gap
+    # The scalar describes the returned vector only if both read the same perp_D (through perp_sq and w_D);
+    # the barrier above guarantees it, the GPU otherwise recomputes perp_D per fusion.
+    # The identity also needs the true B_x. A base point that was never projected, past the cap with its gap
     # below `floor_b` or outside the ball, has a floored gap_x, and gap_y then describes a point other than
     # the one built (it put the result 26 eps above the bound past the cap and left a point outside the ball
     # outside it). Those rows take c‖y‖² from the coefficients instead, ‖coef_v·v + coef_w·w‖² over the

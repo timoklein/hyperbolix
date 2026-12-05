@@ -802,7 +802,11 @@ cannot store the point.
   measured 5e-2 there, where 1.6.0 was 0.4 to 1.0 off). A capped result is clamped on the scalar
   $1 - c\lVert y\rVert^2$ instead of by a trailing `proj`, so its norm can exceed `proj`'s bound by a few
   eps that grow with the dimension: 2.5 / 5.5 / 11 / 19 eps at dimension 16 / 512 / 2,048 / 4,096 (float32;
-  the ball's edge is 54 eps above the bound, and a later `proj` moves the point by as many ulp). On the
+  the ball's edge is 54 eps above the bound, and a later `proj` moves the point by as many ulp). The scalar
+  describes the returned vector because the component $x_\perp$ both read is materialized once (an
+  `optimization_barrier`); without it an A100 recomputed $x_\perp$ in each fusion, and tiny steps exactly
+  antiparallel to a base point at the cap landed up to 16 % outside the ball. With it the bound holds on
+  the GPU too (A100: TODO-A100 eps). On the
   sphere, float32 against float64 is at most 6e-6 in scaled spherical distance for base radius 0 to 3.1 and
   $\theta$ from 1 to $2\pi - 0.1$.
 - **Transport.** `ptransp` uses the gyration regrouped in $s = x + y$ ($= y - x$ for the transport), where each coefficient is
