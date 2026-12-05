@@ -1052,7 +1052,10 @@ def _ilnn_conv_forward(
         dimension_numbers=("NHWC", "HWIO", "NHWC"),
         precision=MATMUL_PRECISION,
     )  # (B, H', W', O)
-    zx_rem_BHWO = scale * conv_BHWO
+    # The barrier keeps the constant factor out of the convolution. Under vmap XLA:GPU otherwise folds it into cuDNN's
+    # fused convolution (conv_result_scale), which applies it in float32: float64 outputs were off by up to 6.6e-7
+    # relative on an A100. Folding the scale into the kernel also avoids it but costs 1.7-1.9x forward under vmap there.
+    zx_rem_BHWO = scale * jax.lax.optimization_barrier(conv_BHWO)
 
     batch, out_h, out_w, _ = conv_BHWO.shape
     v_NO = _compute_mlr_from_products(

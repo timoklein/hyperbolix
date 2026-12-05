@@ -193,11 +193,17 @@ def _fhnn_conv(geometry, dtype, seed=0, **kwargs):
 @pytest.mark.parametrize("geometry", FHNN_NATIVE_GEOMETRIES, ids=_geometry_id)
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 def test_native_matches_patch_path(geometry, dtype):
-    """The native convolution gives the patch-path output: float64 to 1e-12, float32 to rounding."""
+    """The native convolution gives the patch-path output: float64 to 1e-12, float32 to rounding.
+
+    Both paths run under matmul precision "highest": the patch path's weight GEMM follows the JAX default on
+    purpose (TF32 on an A100, ~1e-4 relative), and this test is about the two paths computing the same
+    function, not about the precision mode. A no-op on CPU.
+    """
     c = 0.7
     conv = _fhnn_conv(geometry, dtype)
     x = _image((2, *geometry[4], 4), c, dtype)
-    got, expected = conv(x, c), conv._patch_forward(x, c, None)
+    with jax.default_matmul_precision("highest"):
+        got, expected = conv(x, c), conv._patch_forward(x, c, None)
     assert got.dtype == expected.dtype == dtype and got.shape == expected.shape
     assert _max_rel_diff(got, expected) <= (1e-12 if dtype == jnp.float64 else 2e-6)
 
@@ -237,7 +243,12 @@ def test_native_path_is_taken_only_without_activation_and_active_dropout(monkeyp
 @pytest.mark.parametrize("geometry", FHNN_NATIVE_GEOMETRIES[:3] + FHNN_NATIVE_GEOMETRIES[6:], ids=_geometry_id)
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 def test_native_gradients_match_patch_path(geometry, dtype):
-    """d/dx, d/d(kernel, bias, scale) and d/dc of a weighted output sum equal those of the patch path."""
+    """d/dx, d/d(kernel, bias, scale) and d/dc of a weighted output sum equal those of the patch path.
+
+    Both paths run under matmul precision "highest": the patch path's weight GEMM follows the JAX default on
+    purpose (TF32 on an A100, ~1e-4 relative), and this test is about the two paths computing the same
+    function, not about the precision mode. A no-op on CPU.
+    """
     c = jnp.asarray(0.7, dtype=dtype)
     conv = _fhnn_conv(geometry, dtype)
     x = _image((2, *geometry[4], 4), 0.7, dtype)
@@ -250,8 +261,9 @@ def test_native_gradients_match_patch_path(geometry, dtype):
 
         return jax.jit(jax.grad(loss, argnums=(0, 1, 2)))(params, x, c)  # jit: the training case
 
-    g_new = grads(lambda m, x, c: m(x, c))
-    g_old = grads(lambda m, x, c: m._patch_forward(x, c, None))
+    with jax.default_matmul_precision("highest"):  # set while the jitted gradients are traced
+        g_new = grads(lambda m, x, c: m(x, c))
+        g_old = grads(lambda m, x, c: m._patch_forward(x, c, None))
     tol = 1e-11 if dtype == jnp.float64 else 2e-5
     for new, old in zip(jax.tree.leaves(g_new), jax.tree.leaves(g_old), strict=True):
         assert np.all(np.isfinite(np.asarray(new)))

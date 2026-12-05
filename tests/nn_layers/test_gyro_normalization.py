@@ -1268,7 +1268,9 @@ def test_rms_derivatives_at_and_near_the_origin(model):
     size at the origin: gamma/eps for ``d_x``, gamma/eps² for ``d_xx``, 1/eps for ``d_g``, 1 for the c-derivatives);
     measured ≤ 1e-13, as the composition. Float32 finite and no further from the oracle than the composition
     plus 1e-4: the composition itself is 0.34 (hyperboloid, which this improves to 1e-8) and 0.42 (Poincaré, the
-    squared norm underflows in both) off ``d_xx`` at radius 1e-20.
+    squared norm underflows in both) off ``d_xx`` at radius 1e-20. Where the composition's value is not finite it
+    gives no bound and the layer is held to the oracle within 1e-4 (never on CPU; on an A100 the hyperboloid
+    composition's ``d_xx`` is NaN at radius 1e-20, where the layer's equals the CPU value).
     """
     eps = 1e-6
     scale = {"d_x": _RMS_GAMMA / eps, "d_g": 1.0 / eps, "d_c": 1.0, "d_cx": 1.0, "d_xx": _RMS_GAMMA / eps**2}
@@ -1289,8 +1291,12 @@ def test_rms_derivatives_at_and_near_the_origin(model):
                     assert np.isfinite(new[k]), where
                     if dtype == jnp.float64:
                         assert err_new <= 1e-10, where
-                    else:
+                    elif np.isfinite(err_old):
                         assert err_new <= err_old + 1e-4, where
+                    else:
+                        # The composition is not finite (a GPU keeps the float32 subnormal squared norms at radius
+                        # 1e-22 to 1e-20 that the CPU flushes to zero): no bound from it; the oracle with the same 1e-4.
+                        assert err_new <= 1e-4, where
 
 
 @pytest.mark.parametrize("dtype", DTYPES)
