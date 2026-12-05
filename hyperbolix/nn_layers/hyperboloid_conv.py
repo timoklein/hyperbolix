@@ -1003,7 +1003,7 @@ def _ilnn_conv_forward(
 
     Everything is computed in the manifold's dtype. Against the patch path (``extract_patches``,
     ``log_radius_concat``, ``_hyperboloid_plfc_forward``) the result differs by rounding only: the
-    two sums run in a different order, ``s`` multiplies the product instead of each coordinate, and
+    two sums run in a different order, ``s`` multiplies the kernel instead of each coordinate, and
     an origin padding pixel contributes an exact 0 instead of the rounding residue of
     ``sqrt(1/c)² - 1/c``.
 
@@ -1042,19 +1042,21 @@ def _ilnn_conv_forward(
     time_sq_BHW = 1.0 / c_m + scale_sq * window_sum_BHW
     time_BHW = jnp.sqrt(floor_at(time_sq_BHW, MIN_NORM))
 
-    # ⟨LogCat spatial part, z_o⟩ for every patch: a convolution with the kernel in LogCat's block order.
+    # ⟨LogCat spatial part, z_o⟩ = s·⟨u, z_o⟩ for every patch: a convolution with the kernel in LogCat's
+    # block order. The scale multiplies the kernel operand, not the convolution's output: under vmap XLA:GPU
+    # folds a constant factor on the output into cuDNN's fused convolution (`conv_result_scale`), which
+    # applies it in float32, and float64 outputs were then off by up to 6.6e-7 relative on an A100.
     kernel_HWDO = kernel_OI.reshape(out_spatial, kernel_h, kernel_w, spatial_dim).transpose(1, 2, 3, 0)
-    conv_BHWO = jax.lax.conv_general_dilated(
+    zx_rem_BHWO = jax.lax.conv_general_dilated(
         x_BHWA[..., 1:],
-        kernel_HWDO,
+        kernel_HWDO * scale,
         window_strides=stride,
         padding=pads_hw,
         dimension_numbers=("NHWC", "HWIO", "NHWC"),
         precision=MATMUL_PRECISION,
     )  # (B, H', W', O)
-    zx_rem_BHWO = scale * conv_BHWO
 
-    batch, out_h, out_w, _ = conv_BHWO.shape
+    batch, out_h, out_w, _ = zx_rem_BHWO.shape
     v_NO = _compute_mlr_from_products(
         time_BHW.reshape(-1, 1), zx_rem_BHWO.reshape(-1, out_spatial), kernel_OI, bias_O1, c_m
     )  # (N, O), N = B*H'*W'
