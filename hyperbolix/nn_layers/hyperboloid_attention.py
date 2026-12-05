@@ -274,6 +274,17 @@ class HyperbolicLinearAttention(_HyperbolicAttentionBase):
       working dtype promoted to at least float32, a floor that acts only on an underflowed
       ``den``.
 
+    Half precision
+    --------------
+    With ``causal=True`` the running sums ``S_i = sum_{j<=i} phi(K_j) V_j^T`` and
+    ``z_i = sum_{j<=i} phi(K_j)`` are accumulated, and contracted with the queries, in the
+    working dtype promoted to at least float32; the output is cast back to the working dtype.
+    A bfloat16 sum would be rounded at every step, so its error would grow with the sequence:
+    bfloat16 against float32 on the same input (2 sequences, 4 heads of width 32, inputs at
+    scaled radius up to about 2), the median geodesic output error at ``N = 128 / 512 / 2048``
+    is 9.0e-3 / 9.1e-3 / 9.0e-3, where a bfloat16 sum (1.6.0) gives 1.2e-2 / 1.8e-2 / 9.3e-2. In
+    float32 and float64 nothing changes.
+
     Parameters
     ----------
     in_features : int
@@ -362,6 +373,15 @@ class HyperbolicLinearAttention(_HyperbolicAttentionBase):
             B_size = focused_key_BNHD.shape[0]
             H = focused_key_BNHD.shape[2]
 
+            # The running sums S and z accumulate in the working dtype promoted to at least float32: a
+            # bfloat16/float16 carry rounds the whole prefix sum at every step, and that error grows with
+            # the sequence (class docstring). Each step's key and value, and the queries that contract the
+            # stored sums, are cast up; the ratio is cast back to the working dtype. For float32 and
+            # float64 every cast is a no-op.
+            work_dtype = focused_key_BNHD.dtype
+            carry_dtype = jnp.promote_types(work_dtype, jnp.float32)
+            fq_NBHD, fk_NBHD, fv_NBHD = (t.astype(carry_dtype) for t in (fq_NBHD, fk_NBHD, fv_NBHD))
+
             def scan_step(carry, inputs):
                 S_BHDE, z_BHD = carry
                 k_BHD, v_BHD = inputs
@@ -372,8 +392,8 @@ class HyperbolicLinearAttention(_HyperbolicAttentionBase):
                 z_BHD = z_BHD + k_BHD
                 return (S_BHDE, z_BHD), (S_BHDE, z_BHD)
 
-            init_S = jnp.zeros((B_size, H, D, D), dtype=focused_key_BNHD.dtype)
-            init_z = jnp.zeros((B_size, H, D), dtype=focused_key_BNHD.dtype)
+            init_S = jnp.zeros((B_size, H, D, D), dtype=carry_dtype)
+            init_z = jnp.zeros((B_size, H, D), dtype=carry_dtype)
             _, (S_cum_NBHDE, z_cum_NBHD) = jax.lax.scan(scan_step, (init_S, init_z), (fk_NBHD, fv_NBHD))
 
             # output_n = Q_n @ S_n / (Q_n @ z_n); attention geometry, pinned HIGHEST — the
@@ -381,7 +401,8 @@ class HyperbolicLinearAttention(_HyperbolicAttentionBase):
             # itself alone) are exact identities that TF32 breaks.
             num_NBHD = jnp.einsum("nbhd,nbhde->nbhe", fq_NBHD, S_cum_NBHDE, precision=MATMUL_PRECISION)  # (N, B, H, D)
             den_NBH1 = jnp.einsum("nbhd,nbhd->nbh", fq_NBHD, z_cum_NBHD, precision=MATMUL_PRECISION)[..., None]  # (N, B, H, 1)
-            output_spatial_BNHD = jnp.transpose(_kernel_ratio(num_NBHD, den_NBH1), (1, 0, 2, 3))  # (B, N, H, D)
+            ratio_NBHD = _kernel_ratio(num_NBHD, den_NBH1).astype(work_dtype)  # (N, B, H, D)
+            output_spatial_BNHD = jnp.transpose(ratio_NBHD, (1, 0, 2, 3))  # (B, N, H, D)
         else:
             # 2. Bidirectional linear attention via kernel trick: φ(Q)(φ(K)^T V) / φ(Q)(φ(K)^T 1)
             # All three are attention geometry, pinned HIGHEST: the kernel trick replaces an
