@@ -556,9 +556,11 @@ def test_expmap_keeps_the_optimization_barrier_on_the_orthogonal_component(manif
     the first pass with other rounding; float32 results then left the ball by up to 13 % on an A100, in processes
     that compiled the call while the GPU was busy. Second pass: the scalar clamp (through ``‖x_⊥‖²``) and the
     returned point must read one copy; without that barrier XLA:GPU recomputed ``x_⊥`` per consumer fusion and
-    results left the ball by up to 16 %. Both defects are GPU-only: on CPU, values and first derivatives are
-    bit-identical with and without the barriers, and jitted second derivatives of unbatched calls move at rounding
-    level only (at most 1.1e-6 relative in float32, 2.4e-15 in float64, from the second barrier). So this jaxpr check
+    results left the ball by up to 16 %. Both defects are GPU-only: on CPU, ``expmap`` compiled on its own gives
+    bit-identical values and first derivatives with and without the barriers, and its jitted second derivatives of
+    unbatched calls move at rounding level only (at most 1.1e-6 relative in float32, 2.4e-15 in float64, from the
+    second barrier); inside a larger jitted program the barriers change XLA's fusion of the surrounding operations,
+    so results move at rounding level there too. So this jaxpr check
     is the CPU guard against deleting either: exactly two barriers, the first on ``x - s·v``, read by the ``⟨·, v⟩``
     reduction and by the second pass, the second on that second pass, read by the ``‖·‖²`` reduction and by the
     ``where(frame, x_⊥, x)`` from which the returned point is built.

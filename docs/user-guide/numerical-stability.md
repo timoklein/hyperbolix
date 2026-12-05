@@ -192,18 +192,28 @@ within **1.03e-4**. The relative error entered at the first conv stage (4e-4) an
 
 ### Running the test suite on a GPU {#gpu-test-suite}
 
-The float32 bounds in the tests are measured on CPU, which CI uses. On an A100 the 1.7.0 suite has 18 known
-failing ids, 14 of which fail in 1.6.0 too, with the same values:
+The float32 bounds in the tests are measured on CPU, which CI uses. Since 1.7.0 the suite also passes on an
+A100 (one full run with 12 xdist workers on an A100-SXM4-40GB, jax 0.9.1, Vega job 52520787: 10,669
+passed, 120 skipped, 0 failed; 72 of the skips are parametrizations that skip on CPU too, the other 48 are
+float32 bit-equality checks that run only on CPU). A few tests cannot hold their CPU bound there; the session fixture `on_gpu`
+(`tests/conftest.py`, true when JAX's default backend is a GPU) gives them a GPU bound or reference, and on
+CPU every test checks what it checked before. Each GPU bound on an error covers the value measured on an A100
+by a factor of about 1.5 to 2, and the test states both:
 
-- a weight product that runs in TF32: `tests/nn_layers/test_hyperboloid_linear_fhnn.py::test_fhcnn_normalize_float32_matches_float64[0.1]` and `[1.0]`;
-- float32 bounds missed by a small factor through GPU rounding: `tests/nn_layers/test_poincare_vq.py::test_weighted_midpoint_far_identical_points_f32[11.0]` and `::test_weighted_midpoint_is_the_lorentz_centroid_f64[0.3]`; the four `log_radius_concat` cases of `tests/test_hyperboloid_concat.py::test_concat_time_near_origin_matches_float64`; `tests/test_math_utils.py::test_even_ratios_match_a_longdouble_reference[_tanc-f32]` and `[_cosh_sqrt-f32]`; `tests/test_manifold_oracles.py::test_hyperboloid_mlr_values_pinned[float32]`; the near-antipode case of `tests/test_polar_two_point_maps.py::test_stereographic_logmap_derivatives_match_finite_differences[-1.0-f32]`;
-- bit-equality between separately compiled programs or separate processes: `tests/nn_layers/test_regression_layers.py::test_hyp_regression_poincare_pp_tangent_scores_unchanged_below_the_seam[float32]` and `::test_hyp_regression_poincare_pp_tangent_scores_match_v160_on_both_sides_of_the_seam[float32]` (the second fails only in some launches and is not counted in the 18); `tests/test_wrapped_normal.py::test_sigma_is_deprecated_and_keeps_its_meaning[hyperboloid]` and `[poincare]`; `tests/nn_layers/test_dtype_respected_x64.py::test_seeded_init_and_logcat_scale_same_with_and_without_x64`, on gyro-norm forward entries;
-- subnormals (next paragraph): `tests/test_second_derivative_windows.py::test_proj_derivatives_where_the_cap_is_below_the_norm_floor[1e-20-f32]` and `tests/nn_layers/test_gyro_normalization.py::test_rms_derivatives_at_and_near_the_origin[poincare]`.
+- a weight product that runs in TF32: `tests/nn_layers/test_hyperboloid_linear_fhnn.py::test_fhcnn_normalize_float32_matches_float64` compares under `jax.default_matmul_precision("highest")` (the FHCNN weight GEMM follows the JAX default on purpose; in TF32 it was off by 2.1e-3 and 1.4e-2 against a bound of 2e-6), as the native-vs-patch convolution tests do; on CPU the compared arrays are bit-identical with and without it;
+- float32 bounds that GPU rounding misses by a small factor (1.6.0 gives the same values where the test exists there): `tests/nn_layers/test_poincare_vq.py::test_weighted_midpoint_far_identical_points_f32` (4e-3 for 2.513e-3; CPU 2e-3) and `::test_weighted_midpoint_is_the_lorentz_centroid_f64`, float32 part (1e-3 for 6.146e-4; CPU 5e-4); the space part of `log_radius_concat` in `tests/test_hyperboloid_concat.py::test_concat_time_near_origin_matches_float64` (6 eps for up to 4.14e-7, 3.5 eps; CPU 2 eps); `_tanc` and `_cosh_sqrt` in `tests/test_math_utils.py::test_even_ratios_match_a_longdouble_reference` (6 eps for 4.008e-7 and 3.580e-7; CPU 3 eps); the float32 logits of `tests/test_manifold_oracles.py::test_hyperboloid_mlr_values_pinned` (2e-6 relative for 1.097e-6; CPU 1e-6); the sphere's near-antipode pair in `tests/test_polar_two_point_maps.py::test_stereographic_logmap_derivatives_match_finite_differences` (7e-5 for 4.4e-5 in the blocks in `c`; CPU 3e-5);
+- bit equality between separately compiled programs or separate processes: the float32 HNN++ tangent scores at `c = 1` in `tests/nn_layers/test_regression_layers.py::test_hyp_regression_poincare_pp_tangent_scores_unchanged_below_the_seam` and `::test_hyp_regression_poincare_pp_tangent_scores_match_v160_on_both_sides_of_the_seam`, and the draws of `tests/test_wrapped_normal.py::test_sigma_is_deprecated_and_keeps_its_meaning` (float64), are held to 2 eps times the array's largest entry (measured 0.69 and 1.13, and 0.68 and 1.28, of that unit; the second HNN++ test differed only in some launches, because the autotuner picks fusion emitters per launch, and its far rows at `c = 0.3` are held to 5 eps relative instead of 2 for 2.77 eps in one launch); `tests/nn_layers/test_dtype_respected_x64.py::test_seeded_init_and_logcat_scale_same_with_and_without_x64` computes its 1.7.0 forward entries on the CPU device in both processes, because two GPU launches of one program differ by up to 735 ulp (the `lorentz_midpoint` gemm form) with x64 off in both, and a tolerance that wide would miss the 1-ulp differences the test is for; the inits stay on the default device and bit-equal;
+- a count of a rounding event: `tests/nn_layers/test_poincare_vq.py::test_weighted_midpoint_gemm_floor_is_exact_on_coincident_points_far_out_f32` requires the gemm floor to bind in at least 3 of 8 rows on CPU (4 or 5 measured), and in at least 1 on a GPU, so that its accuracy assertions on the floored rows still run. Which rows' GEMM value rounds below the floor varies between processes on an A100 (2 to 6 of 8; 2 for `[8.0-coincident]` and `[8.0-one-hot]` in some processes), while every accuracy assertion on the floored rows held.
 
-An A100 keeps float32 subnormal numbers; XLA on CPU flushes them to zero. A squared norm that is subnormal
-(radii of about 1e-22 to 3e-20 in float32) therefore has a non-finite second derivative through `safe_sqrt` on
-a GPU: the second derivatives of `Poincare.proj` and `PoincareGyroRMSNorm` are NaN at those radii, as in
-1.6.0. First derivatives and values are finite there, float64 is unaffected, and so is an exactly zero input.
+On an A100 the two gyro batch norms in training mode give float32 outputs 92 and 56 ulp apart with and without
+x64, in every launch; on CPU they are bit-equal. The cause was not traced, and the x64 test no longer sees it,
+since it runs those entries on the CPU device.
+
+**Subnormals.** An A100 keeps float32 subnormal numbers; XLA on CPU flushes them to zero. Since 1.7.0
+`safe_sqrt` treats a subnormal argument as zero on every backend, as XLA on CPU already did: value, first and
+second derivative are 0 there. Before, a squared norm that was subnormal (float32 radii of about 1e-22 to
+3e-20) had an infinite derivative through `safe_sqrt` on a GPU, and the second derivatives of `Poincare.proj`
+and `PoincareGyroRMSNorm` were NaN at those radii (1.6.0 too). CPU values are bit-identical.
 
 A compiled program on a GPU can depend on the load at compile time: XLA:GPU's fusion autotuner times the
 native and the Triton emitter for each reduction fusion while it compiles, so a process that compiles while
@@ -863,7 +873,12 @@ cannot store the point.
   bound, by 1.1e6 and 8.0e5 eps); the cap excess above is at most 2.5 eps at dimension 16 to 4,096 (CPU:
   the figures above). The two barriers cost 1.08 to 1.11× in `value_and_grad` at dimension 512 on an A100
   against the same code without them, with 1.50× the compiled memory there; the forward pass and
-  dimension 16 are not measurably slower. On CPU they change no value or derivative. On the
+  dimension 16 are not measurably slower. On CPU, `expmap` compiled on its own gives the same values and
+  first derivatives with and without them, and its jitted second derivatives of unbatched calls move at
+  rounding level (at most 1.1e-6 relative in float32 and 2.4e-15 in float64, from the second barrier; the
+  first-pass barrier alone changes nothing there). Inside a larger jitted program the barriers change how XLA
+  fuses the surrounding operations, so results move at rounding level: a 10-step Poincaré ResNet training run
+  on CPU ends at loss 2.0986938 with the first-pass barrier and 2.0986972 without it (1.5e-6 relative). On the
   sphere, float32 against float64 is at most 6e-6 in scaled spherical distance for base radius 0 to 3.1 and
   $\theta$ from 1 to $2\pi - 0.1$.
 - **Transport.** `ptransp` uses the gyration regrouped in $s = x + y$ ($= y - x$ for the transport), where each coefficient is

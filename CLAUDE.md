@@ -26,7 +26,7 @@ uv run mkdocs build --strict
 
 - Run the test files that cover the change (manifolds → `test_manifolds.py`, optimizers → `test_optimizers.py`, FGG layers → `nn_layers/test_hyperboloid_fgg.py`). More than one or two files get `-n auto`; never run the full suite single-process.
 - When someone else's job holds the GPU, set `JAX_PLATFORMS=cpu`. Nothing else is needed on a GPU box: `tests/conftest.py` already stops the xdist workers from preallocating.
-- On a GPU the suite has known failing ids (bounds measured on CPU, bit-equality, subnormals), listed in `docs/user-guide/numerical-stability.md#gpu-test-suite`.
+- The suite is expected to pass on an A100 too. The few tests that need a GPU bound or reference take it from the `on_gpu` fixture (`tests/conftest.py`); which ones and why: `docs/user-guide/numerical-stability.md#gpu-test-suite`.
 
 ## Architecture
 
