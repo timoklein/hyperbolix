@@ -654,6 +654,50 @@ def test_native_conv_under_jit_and_vmap_over_parameters():
         np.testing.assert_allclose(np.asarray(y_vmap[i]), np.asarray(forward(s, x_BHWC, c)), rtol=1e-12, atol=1e-12)
 
 
+def _barrier_operand_sizes(jaxpr) -> list[int]:
+    """Element counts of every ``optimization_barrier`` operand in a (closed) jaxpr, sub-jaxprs included."""
+    jaxpr = getattr(jaxpr, "jaxpr", jaxpr)
+    sizes = []
+    for eqn in jaxpr.eqns:
+        if eqn.primitive.name == "optimization_barrier":
+            sizes += [int(np.prod(v.aval.shape)) for v in eqn.invars]
+        for param in eqn.params.values():
+            for sub in param if isinstance(param, list | tuple) else [param]:
+                if hasattr(sub, "eqns") or hasattr(getattr(sub, "jaxpr", None), "eqns"):
+                    sizes += _barrier_operand_sizes(sub)
+    return sizes
+
+
+def test_native_conv_keeps_the_optimization_barrier_on_the_convolution():
+    """The native path puts the convolution output behind ``jax.lax.optimization_barrier`` before the LogCat scale.
+
+    Without it, under ``jax.vmap`` over parameter sets XLA:GPU folds the constant scale into cuDNN's fused convolution
+    (``conv_result_scale``) and applies it in float32: float64 outputs were off by up to 6.6e-7 relative on an A100.
+    The defect is GPU-only, so this jaxpr check is the CPU guard against deleting the barrier. Checked: the forward
+    pass, and ``jax.vmap`` of ``jax.grad`` over a stack of kernels, where the barrier's transpose keeps a second
+    barrier on the cotangent of the convolution output. Barriers are matched by the size of that output.
+    """
+    c, in_channels, out_channels, dtype = 0.7, 3, 5, jnp.float32
+    layer = HypConv2DHyperboloidILNN(Hyperboloid(dtype=dtype), in_channels, out_channels, 3, rngs=nnx.Rngs(0))
+    x_BHWC = _random_image(dtype, (2, 5, 4, in_channels), c, 0.5, seed=0)
+    conv_size = 2 * 5 * 4 * (out_channels - 1)  # (B, H', W', O) of the SAME convolution, O spatial outputs
+
+    forward_sizes = _barrier_operand_sizes(jax.make_jaxpr(lambda x_BHWC: layer(x_BHWC, c))(x_BHWC))
+    assert forward_sizes.count(conv_size) >= 1, f"forward barrier operand sizes {forward_sizes}"
+
+    graphdef, state = nnx.split(layer)
+
+    def loss(state, x_BHWC):
+        return jnp.sum(nnx.merge(graphdef, state)(x_BHWC, c)[..., 1:])
+
+    kernel_KOI = jnp.stack([layer.kernel[...] * s for s in (1.0, 1.5, 0.5)])
+    stacked = jax.tree.map(lambda a: jnp.stack([a] * 3), state)
+    stacked["kernel"][...] = kernel_KOI
+    grad_jaxpr = jax.make_jaxpr(jax.vmap(jax.grad(loss), in_axes=(0, None)))(stacked, x_BHWC)
+    grad_sizes = _barrier_operand_sizes(grad_jaxpr)
+    assert grad_sizes.count(3 * conv_size) >= 2, f"forward + cotangent barrier operand sizes {grad_sizes}"
+
+
 @pytest.mark.parametrize("image", ["origin", "generic"])
 def test_native_conv_derivatives_match_finite_differences(image):
     """First and second derivatives of the native conv in the input and in c, against central differences.

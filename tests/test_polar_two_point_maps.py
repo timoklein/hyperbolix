@@ -505,6 +505,35 @@ def test_expmap_stays_in_the_ball_float32(dim, kind):
         assert all(bool(jnp.all(jnp.isfinite(j))) for j in jac)
 
 
+def _primitive_names(jaxpr) -> list[str]:
+    """Names of every primitive in a (closed) jaxpr, descending into the sub-jaxprs of ``jit``, ``cond``, ``custom_jvp``."""
+    jaxpr = getattr(jaxpr, "jaxpr", jaxpr)
+    names = []
+    for eqn in jaxpr.eqns:
+        names.append(eqn.primitive.name)
+        for param in eqn.params.values():
+            for sub in param if isinstance(param, list | tuple) else [param]:
+                if hasattr(sub, "eqns") or hasattr(getattr(sub, "jaxpr", None), "eqns"):
+                    names += _primitive_names(sub)
+    return names
+
+
+@pytest.mark.parametrize(("manifold", "c"), [("poincare", 1.0), ("stereographic", 1.0), ("stereographic", -1.0)])
+def test_expmap_keeps_the_optimization_barrier_on_the_orthogonal_component(manifold, c):
+    """``_expmap_polar`` materialises ``x_⊥`` behind ``jax.lax.optimization_barrier``, so the scalar clamp and the
+    returned point read the same vector.
+
+    Without it XLA:GPU recomputes ``x_⊥`` inside each consumer's fusion with its own rounding, and float32 results
+    left the ball by up to 16 % on an A100 (a tiny step antiparallel to a base point at the cap). The defect is
+    GPU-only: on CPU the results are the same with and without the barrier, so this jaxpr check is the CPU guard
+    against deleting it.
+    """
+    expmap = _MANIFOLDS[manifold](dtype=jnp.float32).expmap
+    v_D, x_D = jnp.full((3,), 0.1, jnp.float32), jnp.full((3,), 0.2, jnp.float32)
+    names = _primitive_names(jax.make_jaxpr(expmap)(v_D, x_D, c))
+    assert "optimization_barrier" in names, f"no optimization_barrier in the jaxpr of {manifold}.expmap"
+
+
 def _unprojected_batch(dim: int, dtype, rows: int, seed: int) -> tuple[np.ndarray, np.ndarray]:
     """Base points that were never projected, c = 1: past the cap with the gap below the divisor floor, on the
     boundary and outside the ball; steps of scaled length 0, about 1e-3 and 0 to 60, random, inward and outward."""
