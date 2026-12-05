@@ -355,8 +355,14 @@ medians at `a = 10` are still 1.4 for coincident and for angularly spread cluste
 `"variance"`: the advice to use `"variance"` for values past `a ≈ 6` in float32 stands. In floored
 rows the first derivatives improve and the second derivative in the weights gets worse (2.3 against
 0.58 at `a = 8`). Rows where the floor does not bind are bit-identical to 1.6.0. The bound is one more
-pinned contraction (`weights @ (1/t)`): `LorentzMLA` at S = 128 takes 1.07× forward and 1.05×
-`value_and_grad` on an A100.
+pinned contraction (`weights @ (1/t)`), and that is the price of the accuracy above. On an A100 against
+1.6.0, the bare `lorentz_midpoint(form="gemm")` (64 groups of 512 weight rows over 512 points of ambient
+dimension 65) takes 1.47× forward, on an operation that took 0.37 ms, and 1.10× `value_and_grad`.
+Float32 `LorentzMLA` takes 1.07× forward and 1.05× `value_and_grad` at S = 128, and at S = 512 its
+forward is not measurably different and its `value_and_grad` 0.89×. Bfloat16 `LorentzMLA` at S = 512
+takes 1.17× forward, with `value_and_grad` not measurably different. `HyperbolicFullAttention` with
+`centroid_form="gemm"` and 8 heads is not measurably different at S = 128, 512 and 1024, except
+`value_and_grad` at S = 128 (0.87×).
 
 `LorentzMLA(score_precision=...)` sets the precision of its two score einsums only. The default keeps
 them at `HIGHEST`. A lower value (`DEFAULT` is TF32 on Ampere/Hopper) adds its own rounding to the
@@ -797,6 +803,12 @@ cannot store the point.
 - **`apollonian_dist`** writes its $G^2$ as $B_x B_y + c\lVert x - y\rVert^2$, a sum of two
   non-negative terms.
 
+The 1.7.0 forms of these maps, and of the hyperboloid and proper-velocity maps, were tuned on an A100.
+On CPU some of them are slower than in 1.6.0 where the A100 is not. In `value_and_grad` at dimension
+512, `Poincare.expmap` runs at 1.15× (A100 1.03×) and `Hyperboloid.expmap` at 1.49× (A100 0.67×);
+proper velocity's `ptransp` and `gyro_difference` run at 1.30 to 2.02× at dimensions 16 and 512 (A100
+0.72 to 0.80× at 512, not measurably different at 16). The full list is in the 1.7.0 changelog.
+
 ### Gradients at Capped Points {#poincare-divisor-floors}
 
 Divisors built from $B = 1 - c\lVert x\rVert^2$ are floored at half the value `proj` leaves at the
@@ -959,9 +971,12 @@ $C = 64$, `vmap` over the heads), the compiled forward needs 566 MiB and `value_
 `HypVQEmbeddingPoincare.ema_update` at $K = 512$ codes, $N = 8192$, $C = 64$ takes 18 MiB and 5.4 ms
 (1.5.2: 34 MiB and 28.6 ms; CPU, measured before the release merge).
 Since 1.7.0 the update blends each code with its batch midpoint in one row-wise two-point midpoint
-instead of $K$ separate calls, and the layer's nearest-code search runs in row blocks of tokens (the
-exact geodesic argmin, with the same indices and ties as before); under `vmap` the search's memory
-grows with the mapped size.
+instead of $K$ separate calls. The layer's nearest-code search (the exact geodesic argmin, with the
+same indices and ties as before) is one dense computation up to $2^{28}$ query-code pair elements
+$N K C$ (1 GiB in float32) and runs in row blocks of tokens above that: at $K = 512$, $C = 64$ it needs
+1,056 MiB of compiled temporaries for $N = 8192$, as in 1.6.0, and 1,058 MiB for $N = 32768$, where
+1.6.0 needs 4,224 MiB (XLA:CPU). On an A100 the forward at $N = 8192$ is not measurably different from
+1.6.0. The block size is set per call, so under `vmap` the search's memory grows with the mapped size.
 
 `form="gemm"` (opt-in, since 1.7.0) needs no $(N, M, C)$ tensor: it takes
 $S^2 = D^2 - c\lVert A\rVert^2$ from the contractions that form $A$ and $D$. That difference cancels far
@@ -1470,7 +1485,7 @@ rescale from one norm of the centred point's spatial part, with no trailing `pro
 sheet of the call's `c` the result agrees with 1.6.0 to rounding (2.3e-13 in float64). For points whose
 time coordinate was built at another curvature it does not: `c = 1` points called at `c = 0.8`
 (dimension 8, batch 64) give a batch variance of 2.029 against 2.071 in 1.6.0, and outputs up to 2.2e-2
-apart. The second derivative of the variance at a batch point exactly at the origin, about 1e15 in 1.6.0
+apart. The second derivative of the variance at a batch point exactly at the origin, about 2e15 in 1.6.0
 (through `dist`), is now right.
 
 ### Origin derivatives and the Cartesian chart {#origin-derivatives}
