@@ -19,9 +19,11 @@ Pinned to ``HIGHEST``
 - ``lorentz_midpoint`` and ``poincare_weighted_midpoint`` — the two Fréchet-mean normalizers,
   whose whole design is a cancellation-free identity that only holds to ``O(eps)`` if its
   inputs are float32-accurate;
-- the patch extraction in the hyperboloid, Poincaré and proper-velocity convolutions. XLA
-  implements ``conv_general_dilated_patches`` as a convolution against a 0/1 filter, i.e. a
-  pure data copy, so TF32 there would round every input to a 10-bit mantissa for nothing;
+- the patch extraction in the Poincaré and proper-velocity convolutions and in
+  ``HypConv2DHyperboloidFHNN`` with an activation or active dropout (the other hyperboloid
+  convolutions build no patches since 1.7.0). XLA implements ``conv_general_dilated_patches``
+  as a convolution against a 0/1 filter, i.e. a pure data copy, so TF32 there would round every
+  input to a 10-bit mantissa for nothing;
 - the attention score and aggregation einsums in ``hyperboloid_attention.py`` (the Lorentzian
   similarity, the softmax scores and weighted values, the linear-attention kernel sums) and the
   spatial residual projection that is added to that aggregate;
@@ -31,9 +33,13 @@ Pinned to ``HIGHEST``
   term that cancels. The hidden PLFC, Poincaré++ and proper-velocity linear and convolution
   layers *are* those einsums applied to their own kernel, so their weight GEMM runs at
   ``HIGHEST`` too: ``HypLinearHyperboloidPLFC``, ``HypLinearPoincarePP``, ``HypLinearPV``,
-  ``HypConv2DHyperboloidILNN``, ``HypConv2DPoincare`` and ``HypConv2DPV``;
-- the FGG product ``x @ V`` in ``nn_layers/hyperboloid_linear._fgg_linear_forward``, the one
-  weight GEMM of ``FGGLinear`` and ``FGGConv2D``. ``V`` absorbs the Minkowski metric, so the
+  ``HypConv2DHyperboloidILNN``, ``HypConv2DPoincare`` and ``HypConv2DPV``
+  (``HypConv2DHyperboloidILNN``'s product is one pinned convolution of the spatial coordinates
+  with the kernel);
+- the FGG product ``x @ V``, the one weight product of ``FGGLinear`` and ``FGGConv2D``:
+  in ``FGGLinear`` the matmul in ``nn_layers/hyperboloid_linear._fgg_linear_forward``, in
+  ``FGGConv2D`` one pinned convolution of the spatial coordinates with ``V``'s spatial rows,
+  plus the time term added elementwise. ``V`` absorbs the Minkowski metric, so the
   ``-x0*V0 + <x_s, V_s>`` cancellation happens *inside* a single accumulation — the same
   product ``FGGLorentzMLR`` pins. It followed the default until it was measured on a trained
   network: see "Why the FGG product is pinned" below.
@@ -41,7 +47,9 @@ Pinned to ``HIGHEST``
 Following JAX's default
 -----------------------
 The remaining layer weight GEMMs — ``HTCLinear`` (including the attention Q/K/V projections),
-the FHCNN and FHNN linears, ``HypLinearPoincare``, ``LorentzConv2D``'s Euclidean convolution,
+the FHCNN and FHNN linears, the convolutions of ``HypConv2DHyperboloid`` and
+``HypConv2DHyperboloidFHNN`` that replace their patch einsum since 1.7.0, ``HypLinearPoincare``,
+``LorentzConv2D``'s Euclidean convolution,
 ``HypVQMLRPoincare``'s implicit-codebook matmul and ``hybrid_regularization``'s ``nnx.Linear``
 — carry no ``precision`` keyword. These are sites where ``HIGHEST`` actually costs
 throughput (it replaces one TF32 pass with a three-pass float32 emulation; measured +10 % to
