@@ -789,7 +789,8 @@ def test_hyp_regression_poincare_pp_tangent_scores_match_v160_on_both_sides_of_t
 
     On a GPU the autotuner picks the two programs' fusion emitters per launch, so "bit for bit" becomes 2 eps
     times the largest score: the A100 gave 4.58e-5 in float32 at c = 1 in 2 of 4 launches (1.13 eps times the
-    largest score, 340) and bit equality in the others."""
+    largest score, 340) and bit equality in the others. For the same reason the far rows at c = 0.3 are held to
+    5 eps instead of 2 on a GPU: one A100 launch gave 3.30e-7 relative (2.77 eps) there."""
     from hyperbolix.manifolds.poincare import _mlr_pp_log_seam, _scaled_asinh, _scaled_sinh_cosh
     from hyperbolix.utils.math_utils import MIN_NORM, floor_at, safe_norm
     from hyperbolix.utils.precision import MATMUL_PRECISION
@@ -834,7 +835,8 @@ def test_hyp_regression_poincare_pp_tangent_scores_match_v160_on_both_sides_of_t
         elif c == 1.0:
             assert np.array_equal(new_BP[far], old_BP[far]), np.max(np.abs(new_BP[far] - old_BP[far]))
         else:
-            assert np.allclose(new_BP[far], old_BP[far], rtol=2 * eps, atol=0.0), np.max(
+            far_rtol = 5 * eps if on_gpu and dtype == jnp.float32 else 2 * eps
+            assert np.allclose(new_BP[far], old_BP[far], rtol=far_rtol, atol=0.0), np.max(
                 np.abs(new_BP[far] - old_BP[far]) / np.abs(old_BP[far])
             )
         assert np.allclose(new_BP[~far], old_BP[~far], rtol=4 * eps, atol=0.0), np.max(
