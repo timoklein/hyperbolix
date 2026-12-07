@@ -422,17 +422,23 @@ def test_addition_denominator_small_operand_second_derivatives(model, op, c, rad
 
 
 @pytest.mark.parametrize(
-    ("name", "kept_in_1_5_2"),
-    [("denominator", 2), ("stereographic_addition", 4), ("poincare_ptransp", 5)],
+    ("name", "kept"),
+    [("denominator", 2), ("stereographic_addition", 1), ("poincare_ptransp", 1)],
 )
-def test_denominator_backward_keeps_no_extra_vectors(name, kept_in_1_5_2, capsys):
-    """The literal ``c ≤ 0`` form must not make the backward pass keep more ``(D,)`` vectors than 1.5.2 did.
+def test_denominator_backward_keeps_no_extra_vectors(name, kept, capsys):
+    """The literal ``c ≤ 0`` form must not make the backward pass keep extra ``(D,)`` vectors.
 
     Selecting between the two products of the shared reduction, not between their factors, keeps ``w`` and the
-    inputs only. Selecting the factors (``where(·, w, x) * where(·, w, y)``) kept one more vector per call: the
-    compiled temp memory of ``value_and_grad`` of Poincaré ``ptransp`` and Stereographic ``addition`` rose 1.18-1.29x
-    (float32, B = 2048). Poincaré ``ptransp`` builds the ``c ≤ 0`` branch too (``_gyration`` dispatches on a traced
-    ``c``). Counted from ``jax.ad_checkpoint.print_saved_residuals``, arguments excluded.
+    inputs only (and, called on its own, the signed sum of the ``c > 0`` form). Selecting the factors
+    (``where(·, w, x) * where(·, w, y)``) kept both selected vectors as well: the compiled temp memory of
+    ``value_and_grad`` of Poincaré ``ptransp`` and Stereographic ``addition`` rose 1.18-1.29x (float32, B = 2048).
+    Poincaré ``ptransp`` builds the ``c ≤ 0`` branch too (``_gyration`` dispatches on a traced ``c``).
+
+    Counted from ``jax.ad_checkpoint.print_saved_residuals``: the vectors the denominator itself keeps, arguments
+    and quotients excluded. Which residuals JAX keeps for the rest of an op is its own choice and changes between
+    releases; quotients are the case in point: jax 0.12.1 saves the quotient ``x / r`` of a division (a vector here)
+    where earlier releases saved ``r⁻²`` (a scalar), which added two vectors to every count here and dropped others
+    from the surrounding ops.
     """
     import jax.ad_checkpoint
 
@@ -450,8 +456,13 @@ def test_denominator_backward_keeps_no_extra_vectors(name, kept_in_1_5_2, capsys
     capsys.readouterr()
     jax.ad_checkpoint.print_saved_residuals(fn, *args)
     lines = capsys.readouterr().out.splitlines()
-    vectors = [line for line in lines if line.startswith("f32[16]") and "from the argument" not in line]
-    assert len(vectors) <= kept_in_1_5_2, "\n".join(vectors)
+    vectors = [
+        line
+        for line in lines
+        if line.startswith("f32[16]") and line.endswith("(_mobius_denominator)") and " output of div " not in line
+    ]
+    assert vectors, "no residual attributed to the denominator (it keeps w): the output format changed?\n" + "\n".join(lines)
+    assert len(vectors) <= kept, "\n".join(vectors)
 
 
 # --------------------------------------------------------------------------------------------------
