@@ -1999,7 +1999,7 @@ tables below collapse this into per-task decisions.</p>
 <tr>
 <td><code>HTCLinear</code></td>
 <td>Hyperboloid</td>
-<td><strong>Default</strong> for hyperboloid FC — simple, robust, just works. Also supports cross-curvature (<code>c_in != c_out</code>) for Hypformer blocks; <code>c_out</code> defaults to <code>c_in</code></td>
+<td><strong>Default</strong> for hyperboloid FC — simple, robust, just works. Also supports cross-curvature (<code>c_in != c_out</code>) for Hypformer blocks; <code>c_out</code> defaults to <code>c_in</code>. <code>return_space=True</code> returns the spatial part only, without computing the time coordinate</td>
 </tr>
 <tr>
 <td><code>FGGLinear</code></td>
@@ -2073,14 +2073,28 @@ tables below collapse this into per-task decisions.</p>
 <td>Poincaré</td>
 <td>Standard for Poincaré CNNs (no faster variant exists)</td>
 </tr>
+<tr>
+<td><code>HypConv2DPV</code></td>
+<td>Proper Velocity</td>
+<td>PV CNNs — raw Euclidean patch concatenation, no β-scaling</td>
+</tr>
+<tr>
+<td><code>LorentzConv2D</code></td>
+<td>Hyperboloid</td>
+<td>Legacy / benchmarking only — HRC-based hack kept for comparing against older code. Not recommended for new work</td>
+</tr>
 </tbody>
 </table>
 <p>With <code>padding="SAME"</code>, <code>HypConv2DHyperboloid</code> and <code>HypConv2DHyperboloidFHNN</code> replicate the border
 pixels by default (<code>pad_mode="edge"</code>, the behaviour of earlier releases). <code>pad_mode="origin"</code> fills
 the border with the manifold origin instead, as <code>HypConv2DHyperboloidILNN</code> and <code>FGGConv2D</code> do.
-Version 2.0 makes <code>"origin"</code> the default; pass <code>pad_mode="edge"</code> to keep the current behaviour then.
-| <code>HypConv2DPV</code> | Proper Velocity | PV CNNs — raw Euclidean patch concatenation, no β-scaling |
-| <code>LorentzConv2D</code> | Hyperboloid | Legacy / benchmarking only — HRC-based hack kept for comparing against older code. Not recommended for new work |</p>
+Version 2.0 makes <code>"origin"</code> the default; pass <code>pad_mode="edge"</code> to keep the current behaviour then.</p>
+<p>Since 1.7.0 the four hyperboloid HCat/LogCat convolutions (<code>HypConv2DHyperboloid</code>,
+<code>HypConv2DHyperboloidFHNN</code>, <code>HypConv2DHyperboloidILNN</code>, <code>FGGConv2D</code>) run as a convolution of the
+spatial coordinates plus a window-summed time coordinate and no longer build the patch tensor, with
+values equal to the patch computation's to rounding. <code>HypConv2DHyperboloidFHNN</code> with an <code>activation</code>
+or active dropout keeps the patches. See the
+<a href="../../api-reference/nn-layers/convolutional/#hyperboloid">convolutional API page</a>.</p>
 <h3 id="regression-classification-head">Regression / Classification Head<a class="headerlink" href="#regression-classification-head" title="Permanent link">&para;</a></h3>
 <table>
 <thead>
@@ -2147,11 +2161,11 @@ Version 2.0 makes <code>"origin"</code> the default; pass <code>pad_mode="edge"<
 <tbody>
 <tr>
 <td>Long sequences, linear-complexity attention</td>
-<td><code>HyperbolicLinearAttention</code> (O(N))</td>
+<td><code>HyperbolicLinearAttention</code> (O(N)). Its causal scan sums in at least float32 when the layer runs in bfloat16/float16</td>
 </tr>
 <tr>
 <td>Most geometrically faithful attention</td>
-<td><code>HyperbolicFullAttention</code> (O(N²))</td>
+<td><code>HyperbolicFullAttention</code> (O(N²)). Aggregates values with the single-GEMM centroid by default since 1.7.0 (<code>centroid_form="gemm"</code>); pass <code>"variance"</code> for values far from the origin (float32 median output error 2.1e-2 at scaled radius 8 with <code>"gemm"</code>), together with <code>score_dtype</code>, or for 1.6.0's outputs bit for bit (<a href="../numerical-stability/#attention-score-floor">numerical stability</a>)</td>
 </tr>
 <tr>
 <td>Softmax attention with hyperbolic queries/keys</td>
