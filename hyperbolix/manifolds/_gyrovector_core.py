@@ -30,14 +30,21 @@ All operations act on a single point of shape ``(dim,)``; batch with :func:`jax.
 ``_conformal_factor_batch`` (for the NN layers) and ``_proj_batch`` helpers are the exceptions — they
 broadcast over arbitrary leading dims.
 
+``_expmap_polar`` is the one exponential map of both models (``Poincare._expmap`` and
+``Stereographic._expmap``). It never forms the ball point of the step, ``tanh(θ/2)·v̂/√c``, whose gap
+``1 - tanh(θ/2)`` float cannot hold for long steps.
+
 Dimension key:
-    dim: manifold (ambient == spatial for these models) dimension
+    dim: manifold (ambient == spatial for these models) dimension; D in shape suffixes (``v_D``)
 """
 
+from typing import cast
+
+import jax
 import jax.numpy as jnp
 from jaxtyping import Array, Float
 
-from ..utils.math_utils import MIN_NORM, floor_at, safe_sqrt
+from ..utils.math_utils import _ORIGIN_SERIES_SEAM, MIN_NORM, _tanhc_series, floor_at, safe_sqrt
 from ..utils.precision import MATMUL_PRECISION
 from .protocol import ScalarCurvature
 
@@ -438,6 +445,178 @@ def _addition(
     # Rows that are not clamped are multiplied by an exact 1.0, i.e. they are exactly `num_D/denom`.
     scale = jnp.where(cond, max_norm / (root_clamped / denom), jnp.ones_like(norm))
     return scale * (num_D / denom)
+
+
+def _expmap_polar(
+    v_D: Float[Array, "dim"], x_D: Float[Array, "dim"], c: ScalarCurvature, positive_c: bool = False
+) -> Float[Array, "dim"]:
+    """``exp_x(v)`` on the Poincaré ball (``c > 0``) and the κ-stereographic model (signed ``c``).
+
+    One vector expression, ``y = coef_v·v + coef_w·w`` with ``w = x`` or ``w = x_⊥``, whose two scalars come
+    from one of three regions of the signed ``half_sq = c‖v‖²/B_x²`` (``= ±(θ/2)²``, ``θ = √|c|·λ_x‖v‖`` the
+    scaled geodesic length of the step, ``B_x = 1 - c‖x‖² = 2/λ_x``):
+
+    near (``|half_sq| < 1/16``, i.e. ``θ < 1/2``, any sign of c, always at c = 0)
+        ``x ⊕ u`` with ``u = tanhc(half_sq)·v/B_x`` written out, tanhc by its series in the signed
+        ``half_sq`` (:func:`~hyperbolix.utils.math_utils._tanhc_series`). Rational in ``(x, v, c)``: no norm,
+        no root, so every derivative is finite and right at ``v = 0``, at ``x = 0`` and across ``c = 0``.
+    far, c > 0
+        scalars of the orthogonal frame ``(v̂, x_⊥)``, ``x_⊥ = x - ⟨x,v̂⟩v̂``, in ``E = e^{-θ}``; they never
+        form the ball point ``tanh(θ/2)·v̂/√c`` whose gap ``1 - tanh`` float cannot hold (the form before
+        1.7.0 saturated from θ ≈ 14.3 in float32 and 34.4 in float64). The vector is
+        ``beta·x + kappa·v̂/√c`` while its two terms do not cancel and ``along·v̂/√c + beta·x_⊥`` where they do.
+    far, c < 0 (absent under ``positive_c``)
+        the half-angle form with ``cos(θ/2)`` kept out of the denominator: no ``tan`` pole at ``θ = π``.
+
+    Under ``jnp.where`` every region is evaluated on every point, so each one receives sanitised inputs on
+    the rows it does not own (``half_sq = 0``, ``⟨x,v⟩ = 0``, ``‖v‖ = 1``, ``c = ±1``, ``x = 0``): no unselected
+    branch produces ``inf``/NaN values or derivatives. The result is clamped to :func:`_proj`'s bound on the
+    scalar ``1 - c‖y‖²`` that both hyperbolic regions know, as in :func:`_addition`: no reduction over ``y``,
+    and the norm can exceed the bound by a few eps, growing with the dimension (float32, 3000 rows of long
+    random and nearly antiparallel steps from base points to scaled radius 16 projected to the cap: at most
+    2.5 eps at dimension 16, 5.5 at 512, 11 at 2048, 19 at 4096; a later ``proj`` moves the point by as many
+    ulp of its largest entry; the ball's edge is 54 eps above the bound). A base point that was never
+    projected and whose gap ``1 - c‖x‖²`` lies below the divisor floor (past the cap, on the boundary or
+    outside the ball) has a floored ``B_x``; its row takes ``c‖y‖²`` from the coefficients over the input
+    reductions instead, and lands at the bound to the same few eps (it sat 26 eps above it, and outside the
+    ball for a base point outside it, without this).
+
+    Five reductions over the inputs: ``‖x‖²``, ``‖v‖²``, ``⟨x, v⟩`` and two over ``x_⊥``. ``‖v‖²`` is one plain
+    sum of squares, so a tangent of norm above 1.84e19 overflows float32 (outside the supported range): the
+    result is then ``(1 - eps^0.75)·2x/(1 + c‖x‖²)`` for c > 0 and NaN for c < 0. ``positive_c`` (static)
+    promises ``c > 0`` and drops the spherical region. ``c`` is cast to the points' dtype.
+    """
+    c = jnp.asarray(c, dtype=x_D.dtype)  # the points' dtype decides, also for a Python or float64 c
+    x_sq = jnp.dot(x_D, x_D, precision=MATMUL_PRECISION)
+    v_sq = jnp.sum(v_D * v_D)
+    xv = jnp.dot(x_D, v_D, precision=MATMUL_PRECISION)
+    zero = jnp.zeros_like(x_sq)
+    one = jnp.ones_like(x_sq)
+    if positive_c:
+        floor_b = _boundary_divisor_floor(x_D, c)
+        floor_d = floor_b * floor_b
+    else:
+        hyperbolic = c > 0
+        floor_b = jnp.where(hyperbolic, _boundary_divisor_floor(x_D, c), MIN_NORM)
+        floor_d = jnp.where(hyperbolic, floor_b * floor_b, MIN_NORM)
+    raw_gap_x = 1.0 - c * x_sq
+    gap_x = floor_at(raw_gap_x, floor_b)  # B_x = 2/λ_x
+    half_sq = c * v_sq / (gap_x * gap_x)  # signed (θ/2)², rational in (x, v, c)
+    near = jnp.abs(half_sq) < _ORIGIN_SERIES_SEAM
+    far = jnp.logical_not(near)
+    hyp_far = far if positive_c else far & hyperbolic
+
+    # ---- near: x ⊕ (h·v/B_x) written out; a far row sees half_sq = 0 and ⟨x,v⟩ = 0 ----
+    half_sq_near = jnp.where(near, half_sq, zero)
+    h = _tanhc_series(half_sq_near)
+    xi = c * h * jnp.where(near, xv, zero) / gap_x  # c⟨x,u⟩
+    tau = half_sq_near * h * h  # c‖u‖² = tanh²(θ/2) (-tan²(θ/2) on the sphere)
+    inv_near = 1.0 / floor_at(1.0 + 2.0 * xi + c * x_sq * tau, floor_d)
+    coef_v = h * inv_near
+    coef_w = 1.0 + tau * gap_x * inv_near  # (1 + 2ξ + τ)/den, as 1 + small: keeps the stored x to the last bit
+    gap_y = gap_x * (1.0 - tau) * inv_near  # 1 - c‖y‖²
+
+    # ---- far rows normalise the direction; a near row sees ‖v‖ = 1 ----
+    v_norm = jnp.sqrt(jnp.where(near, one, v_sq))
+    inv_norm = 1.0 / v_norm
+    inv_sq = inv_norm * inv_norm
+    # x_⊥ = x - ⟨x,v̂⟩v̂ in far c > 0 rows (x itself elsewhere), by two Gram-Schmidt passes against v: the
+    # first leaves a component of about eps·‖x‖ along v, which `beta` (up to 4/B_x) amplifies until the
+    # scalar gap_y no longer describes the vector (rows left the ball without the second pass).
+    xv_far = jnp.where(hyp_far, xv, zero)
+    perp_D = x_D - (xv_far * inv_sq) * v_D
+    # Two barriers, one per pass, each because its pass's result has two consumers that must see one copy.
+    # This one: the first pass's x_⊥ feeds the reduction `resid` and the second pass's subtraction below. XLA:GPU
+    # may fuse `x - (xv/‖v‖²)·v` into each consumer; its fusion autotuner times the native and the Triton emitter
+    # per reduction and, when the GPU is busy while the call compiles, can pick Triton for `resid`. The Triton
+    # kernel recomputes x_⊥ with other rounding than the copy the second pass reads, so the second pass no
+    # longer removes the component along v that `resid` measured; beta amplifies what is left, the scalar clamp
+    # misses it, and float32 results left the ball by up to 13 % on an A100 (programs fixed per process).
+    perp_D = cast(Array, jax.lax.optimization_barrier(perp_D))
+    resid = jnp.where(hyp_far, jnp.dot(perp_D, v_D, precision=MATMUL_PRECISION), zero)
+    perp_D = perp_D - (resid * inv_sq) * v_D
+    # The second barrier: the clamp below reads perp_sq, the output reads perp_D, and both must see the same
+    # vector. Without it XLA:GPU recomputes perp_D inside each consumer's fusion with its own rounding; where
+    # x_⊥ is itself rounding noise (a tiny step exactly antiparallel to a base point at the cap, ~eps·‖x‖
+    # amplified by beta ~ 6e5) the copies differed by percents and results left the ball by up to 16 % on an A100.
+    perp_D = cast(Array, jax.lax.optimization_barrier(perp_D))
+    perp_sq = jnp.dot(perp_D, perp_D, precision=MATMUL_PRECISION)
+
+    # ---- far, c > 0: every other row sees c = 1, x = 0, ‖v‖ = 1 ----
+    sqrt_c = jnp.sqrt(jnp.where(hyp_far, c, one))
+    gap_f = jnp.where(hyp_far, gap_x, one)
+    sigma = sqrt_c * xv_far * inv_norm  # √c⟨x, v̂⟩ in (-1, 1)
+    # c‖x_⊥‖² from the vector: c‖x‖² - σ² is known only to absolute eps, and the denominator below can be
+    # as small as B_x²/4
+    q = jnp.where(hyp_far, c * perp_sq, zero)
+    theta = 2.0 * sqrt_c * (v_norm if positive_c else jnp.where(hyp_far, v_norm, one)) / gap_f
+    e1 = jnp.exp(-theta)
+    one_m_e = 1.0 - e1  # θ ≥ 1/2 in far rows: no cancellation
+    # k± = 1 ± sigma. The small one is (B_x + q)/(the large one): 1 - sigma² = B_x + q, a sum of
+    # non-negative terms tied to the stored gap B_x, where 1 - |sigma| would cancel to absolute eps. `where`,
+    # not `abs`: the derivative at sigma = 0 (x = 0, or x ⟂ v) has to be the selected side's.
+    pos = sigma >= 0
+    k_big = jnp.where(pos, 1.0 + sigma, 1.0 - sigma)
+    k_small = (gap_f + q) / k_big
+    k_plus = jnp.where(pos, k_big, k_small)
+    k_minus = jnp.where(pos, k_small, k_big)
+    k_sum = k_plus + e1 * k_minus
+    inv_far = 1.0 / (k_sum * k_sum + one_m_e * one_m_e * q)
+    beta = 1.0 + gap_f * one_m_e * one_m_e * inv_far  # coefficient of x and of x_⊥, as 1 + small
+    kappa = gap_f * one_m_e * (1.0 + e1) * inv_far  # coefficient of v̂/√c next to x
+    # Coefficient of v̂/√c next to x_⊥. The difference cancels only where y's component along v̂ is
+    # itself small against 1.
+    along = ((k_plus - e1 * k_minus) * k_sum - one_m_e * (1.0 + e1) * q) * inv_far
+    # Cartesian, y = beta·x + kappa·v̂/√c, keeps the stored x and is right to rounding while kappa is
+    # small. Past kappa = 1/4 its two terms cancel along v̂ (by up to 1/(1 - √c‖x‖)) and the frame form
+    # y = along·v̂/√c + beta·x_⊥ takes over. The frame form everywhere re-derives x's component along v̂
+    # from a rounded dot product and lost up to 8x the inputs' rounding floor on outward steps.
+    frame = hyp_far & (kappa > 0.25)
+    coef_v = jnp.where(hyp_far, jnp.where(frame, along, kappa) * inv_norm / sqrt_c, coef_v)
+    coef_w = jnp.where(hyp_far, beta, coef_w)
+    gap_y = jnp.where(hyp_far, 4.0 * gap_f * e1 * inv_far, gap_y)
+    w_D = jnp.where(frame, perp_D, x_D)
+
+    # ---- far, c < 0: half-angle trig form; every other row sees k = 1, x = 0, ‖v‖ = 1 ----
+    if not positive_c:
+        sph_far = far & jnp.logical_not(hyperbolic)
+        sqrt_k = jnp.sqrt(jnp.where(sph_far, -c, one))
+        gap_s = jnp.where(sph_far, gap_x, one)
+        half = sqrt_k * jnp.where(sph_far, v_norm, one) / gap_s  # θ/2
+        cz, sz = jnp.cos(half), jnp.sin(half)
+        sig_s = sqrt_k * jnp.where(sph_far, xv, zero) * inv_norm  # √k⟨x, v̂⟩
+        k_x_sq = jnp.where(sph_far, -c * x_sq, zero)  # k‖x‖²
+        cross = 2.0 * sig_s * cz * sz
+        # ‖cos·v̂ - √k·sin·x‖². No floor: it is legitimately as small as cos²(θ/2) ~ 1e-33 (float64, x = 0,
+        # θ = π), where a floor at MIN_NORM returned a point 3.0 away; it is 0 only where the geodesic
+        # reaches the chart's point at infinity, and inf is the right loud answer there.
+        den_s = cz * cz - cross + k_x_sq * sz * sz
+        coef_v = jnp.where(sph_far, gap_s * cz * sz * inv_norm / (sqrt_k * den_s), coef_v)
+        coef_w = jnp.where(sph_far, ((cz - sz) * (cz + sz) - cross) / den_s, coef_w)
+
+    # Scalar clamp to the bound `_proj` applies: ‖y‖² = (1 - gap_y)/c exactly, so no reduction over y.
+    # The scalar describes the returned vector only if both read the same perp_D (through perp_sq and w_D);
+    # the second barrier above guarantees it, the GPU otherwise recomputes perp_D per fusion.
+    # The identity also needs the true B_x. A base point that was never projected, past the cap with its gap
+    # below `floor_b` or outside the ball, has a floored gap_x, and gap_y then describes a point other than
+    # the one built (it put the result 26 eps above the bound past the cap and left a point outside the ball
+    # outside it). Those rows take c‖y‖² from the coefficients instead, ‖coef_v·v + coef_w·w‖² over the
+    # input reductions (⟨v, x_⊥⟩ = 0 after the two passes). The double `where` hands every other row
+    # zeros: in the spherical region coef_v can be ~1e33, and its square would meet the `where`'s zero
+    # cotangent as inf·0. Rows whose gap is not floored, every projected point among them, keep gap_y.
+    floored = raw_gap_x < floor_b
+    coef_v_fl = jnp.where(floored, coef_v, zero)
+    coef_w_fl = jnp.where(floored, coef_w, zero)
+    vw = jnp.where(frame, zero, xv)  # ⟨v, w⟩
+    ww = jnp.where(frame, perp_sq, x_sq)  # ‖w‖²
+    cy_sq_fl = c * (coef_v_fl * coef_v_fl * v_sq + 2.0 * coef_v_fl * coef_w_fl * vw + coef_w_fl * coef_w_fl * ww)
+    gap_y = jnp.where(floored, 1.0 - cy_sq_fl, gap_y)
+    cy_sq = jnp.where(floored, cy_sq_fl, 1.0 - gap_y)
+    capped = gap_y < _boundary_floor(x_D, c)
+    if not positive_c:
+        capped = capped & hyperbolic
+    scale = jnp.where(capped, (1.0 - _get_max_norm_eps(x_D)) / jnp.sqrt(jnp.where(capped, cy_sq, one)), one)
+    return (scale * coef_v) * v_D + (scale * coef_w) * w_D
 
 
 def _gyration(

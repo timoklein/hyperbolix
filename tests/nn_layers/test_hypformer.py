@@ -362,6 +362,30 @@ def test_htc_linear_return_space_matches_full_output(dtype):
     assert jnp.array_equal(forward(layer, x, c_in, c_out, True), forward(layer, x, c_in, c_out, False)[..., 1:])
 
 
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_htc_linear_return_space_gradients_match_sliced_full_output(dtype):
+    """return_space=True skips the time coordinate (1.7.0, ``htc(return_space=True)``); its parameter and input
+    gradients equal those of slicing the full output (v1.6.0) to rounding, jitted, at c_in != c_out."""
+    layer = HTCLinear(in_features=5, out_features=8, param_dtype=dtype, rngs=nnx.Rngs(1))
+    c_in, c_out = 0.7, 2.0
+    x = jax.random.normal(jax.random.PRNGKey(4), (13, 5), dtype=dtype) * 2.0
+    x = jax.vmap(Hyperboloid(dtype=dtype).proj, in_axes=(0, None))(x, c_in)
+    graphdef, state = nnx.split(layer)
+
+    def loss(return_space):
+        def fn(state, x):
+            y = nnx.merge(graphdef, state)(x, c_in, c_out, return_space=return_space)
+            return jnp.sum(jnp.sin(y if return_space else y[..., 1:]))
+
+        return fn
+
+    grads_space = jax.jit(jax.grad(loss(True), argnums=(0, 1)))(state, x)
+    grads_sliced = jax.jit(jax.grad(loss(False), argnums=(0, 1)))(state, x)
+    rtol = 1e-6 if dtype == jnp.float32 else 1e-14
+    for got, expected in zip(jax.tree.leaves(grads_space), jax.tree.leaves(grads_sliced), strict=True):
+        assert float(jnp.max(jnp.abs(got - expected))) <= rtol * float(jnp.max(jnp.abs(expected)))
+
+
 def test_hrc_dropout_training_vs_eval():
     """Test HRCDropout behaves differently in training vs eval mode."""
     dropout = HRCDropout(rate=0.5, rngs=nnx.Rngs(dropout=42))

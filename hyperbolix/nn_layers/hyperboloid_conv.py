@@ -11,23 +11,29 @@ from collections.abc import Callable
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 from flax import nnx
+from jax.scipy.special import digamma
 from jax.typing import DTypeLike
 from jaxtyping import Array, Float
 
-from hyperbolix.manifolds.hyperboloid import Hyperboloid
+from hyperbolix.manifolds.hyperboloid import Hyperboloid, _compute_mlr_from_products
 from hyperbolix.utils.curvature import _inv_softplus
+from hyperbolix.utils.math_utils import MIN_NORM, floor_at
+from hyperbolix.utils.precision import MATMUL_PRECISION
 
 from ._helpers import _cast_params_to_input_dtype, as_pair, init_dtype, validate_hyperboloid_manifold
 from .hyperboloid_core import extract_patches, hcat_ambient_dim, hrc
 from .hyperboloid_linear import (
     _assert_v_max_safe,
-    _fgg_linear_forward,
+    _fgg_point_from_product,
+    _fgg_spacelike_V,
     _fgg_weight_init,
-    _fhcnn_forward,
+    _fhcnn_point_from_space,
     _fhnn_forward,
+    _fhnn_point_from_logits,
     _get_effective_kernel,
-    _hyperboloid_plfc_forward,
+    _hyperboloid_plfc_lift,
 )
 
 
@@ -187,6 +193,137 @@ class LorentzConv2D(nnx.Module):
         return hrc(x, conv_fn, c_in=c, c_out=c, eps=1e-8)
 
 
+# --------------------------------------------------------------------------- #
+# Native HCat convolution: an HCat of each k x k patch followed by a linear map, without the patch
+# tensor. HCat's point is [t, x_1[1:], ..., x_K[1:]] with t = sqrt(1/c + sum ||x_k[1:]||^2) (plus
+# 0 * sum of the input times, see `_hcat_conv_operands`), and the K = kh*kw blocks in the
+# point-major (kh, kw) order of `extract_patches`. A linear map W applied to it is therefore
+#   conv(spatial map, W's spatial rows reshaped to (kh, kw, D, O)) + t * W's time row,
+# and t is a window sum (`lax.reduce_window`) of the per-pixel spatial squared norms.
+# --------------------------------------------------------------------------- #
+def _hcat_conv_operands(
+    x_BHWC: Float[Array, "batch height width in_channels"],
+    manifold: Hyperboloid,
+    kernel_size: tuple[int, int],
+    stride: tuple[int, int],
+    padding: str,
+    pad_mode: str,
+    c: float | Array,
+) -> tuple[Float[Array, "batch padded_h padded_w spatial"], Float[Array, "batch out_height out_width 1"]]:
+    """Padded spatial map and per-patch HCat time coordinate of a hyperboloid feature map.
+
+    Pads as :func:`~hyperbolix.nn_layers.hyperboloid_core.extract_patches` does (``"SAME"`` with
+    the same split of the padding, ``pad_mode="edge"`` replicates the border points,
+    ``pad_mode="origin"`` fills with the origin, whose spatial part is zero), so a ``"VALID"``
+    convolution of the returned spatial map with stride ``stride`` reads exactly the patches
+    ``extract_patches`` would build.
+
+    Returns
+    -------
+    xs_BPQD : Array, shape (B, H_pad, W_pad, D)
+        Spatial coordinates (``D = in_channels - 1``) of the padded map, in the manifold's dtype.
+    time_BHW1 : Array, shape (B, H_out, W_out, 1)
+        The time coordinate ``Hyperboloid.hcat`` gives each patch: ``sqrt(1/c + sum of the
+        patch's spatial squares) + 0 * sum of the patch's input time coordinates``. The second
+        term is zero for finite inputs and carries an ``inf`` or NaN input time coordinate into
+        the output, as ``hcat`` does (loud divergence).
+    """
+    # Dimension key: B batch, H/W input height/width, P/Q padded height/width, D input spatial dim
+    if padding not in ("SAME", "VALID"):
+        raise ValueError(f"padding must be 'SAME' or 'VALID', got {padding!r}")
+    if pad_mode not in ("edge", "origin"):
+        raise ValueError(f"pad_mode must be 'edge' or 'origin', got {pad_mode!r}")
+    # The manifold's dtype decides, as `hcat` casts its points and `c`.
+    x_BHWC = manifold._cast(x_BHWC)
+    c_arr = manifold._cast_c(c)
+    kernel_h, kernel_w = kernel_size
+    stride_h, stride_w = stride
+
+    if padding == "SAME":
+        # The split of extract_patches (and of XLA's SAME): the smaller half before.
+        height, width = x_BHWC.shape[1], x_BHWC.shape[2]
+        pad_h = max((-(-height // stride_h) - 1) * stride_h + kernel_h - height, 0)
+        pad_w = max((-(-width // stride_w) - 1) * stride_w + kernel_w - width, 0)
+        widths = ((0, 0), (pad_h // 2, pad_h - pad_h // 2), (pad_w // 2, pad_w - pad_w // 2), (0, 0))
+        if pad_mode == "edge":
+            x_BHWC = jnp.pad(x_BHWC, widths, mode="edge")
+            time_BPQ1, xs_BPQD = x_BHWC[..., :1], x_BHWC[..., 1:]
+        else:
+            # The origin's spatial part is zero, so zero padding of the spatial map is exact. Its
+            # time coordinate only enters through `0 * sum(time)`, where any finite fill gives 0.
+            time_BPQ1 = jnp.pad(x_BHWC[..., :1], widths)
+            xs_BPQD = jnp.pad(x_BHWC[..., 1:], widths)
+    else:
+        time_BPQ1, xs_BPQD = x_BHWC[..., :1], x_BHWC[..., 1:]
+
+    # Window sums of the per-pixel spatial squared norm and of the input time coordinate, in one
+    # reduce_window (plain adds, no matmul unit, so no TF32 rounding of the squares). Below float32
+    # the two-stage sum (per pixel, then per window) runs in float32 and is rounded once, as
+    # `hcat`'s single sum over the patch is.
+    sum_dtype = jnp.promote_types(xs_BPQD.dtype, jnp.float32)
+    sq_BPQ1 = jnp.sum((xs_BPQD**2).astype(sum_dtype), axis=-1, keepdims=True)  # (B, P, Q, 1)
+    sums_BHW2 = jax.lax.reduce_window(
+        jnp.concatenate([sq_BPQ1, time_BPQ1.astype(sum_dtype)], axis=-1),  # (B, P, Q, 2)
+        # A concrete NumPy zero, not `jnp.zeros`: under jit the latter is a tracer, and JAX then
+        # does not recognize the add-monoid and emits the generic reduce_window, which has no
+        # transpose rule (reverse-mode autodiff fails under jit).
+        np.zeros((), dtype=sum_dtype),
+        jax.lax.add,
+        window_dimensions=(1, kernel_h, kernel_w, 1),
+        window_strides=(1, stride_h, stride_w, 1),
+        padding="VALID",
+    ).astype(xs_BPQD.dtype)  # (B, H_out, W_out, 2)
+    inv_c = jnp.asarray(1.0, dtype=xs_BPQD.dtype) / c_arr
+    # sqrt needs no floor: the argument is at least 1/c (the same spelling as `_hcat`).
+    time_BHW1 = jnp.sqrt(inv_c + sums_BHW2[..., :1]) + 0.0 * sums_BHW2[..., 1:]  # (B, H_out, W_out, 1)
+    return xs_BPQD, time_BHW1
+
+
+def _hcat_conv_product(
+    xs_BPQD: Float[Array, "batch padded_h padded_w spatial"],
+    time_BHW1: Float[Array, "batch out_height out_width 1"],
+    kernel_AO: Float[Array, "hcat_ambient out"],
+    kernel_size: tuple[int, int],
+    stride: tuple[int, int],
+    precision: jax.lax.Precision | None,
+) -> Float[Array, "batch out_height out_width out"]:
+    """The product ``hcat(patch) @ kernel_AO`` of every patch, without the patch tensor.
+
+    ``kernel_AO`` holds the weights of the HCat point's coordinates: row 0 for the time
+    coordinate, row ``1 + k * D + d`` for block ``k = i * kw + j`` (the patch position) and spatial
+    channel ``d``, the order of ``extract_patches`` followed by ``hcat``. The spatial rows become a
+    ``VALID`` convolution of the padded spatial map, and the time row multiplies ``time_BHW1``
+    (from :func:`_hcat_conv_operands`). ``precision`` is the precision of the product the
+    convolution replaces.
+
+    Below float32 (bfloat16, float16) the convolution keeps the input dtype (its accumulation is
+    the backend's, as for the matmul it replaces) and the time term is added to it in float32, so
+    the sum is rounded once more than the one matmul, not twice. A float32 accumulation of the
+    convolution itself (``preferred_element_type``) has no transpose rule for mixed dtypes in JAX
+    0.9, and upcasting its operands would move a half-precision layer off the GPU's half-precision
+    units. float32 and float64 compute in their own dtype.
+    """
+    # Dimension key: A hcat ambient (1 + K*D), K kernel positions (kh*kw), D input spatial dim,
+    # O output columns, B batch, P/Q padded height/width
+    kernel_h, kernel_w = kernel_size
+    dtype = xs_BPQD.dtype
+    acc_dtype = jnp.promote_types(dtype, jnp.float32)
+    dim_d = xs_BPQD.shape[-1]
+    kernel_HWDO = kernel_AO[1:].reshape(kernel_h, kernel_w, dim_d, kernel_AO.shape[-1])  # (kh, kw, D, O)
+    spatial_BHWO = jax.lax.conv_general_dilated(
+        xs_BPQD,
+        kernel_HWDO,
+        window_strides=stride,
+        padding="VALID",
+        dimension_numbers=("NHWC", "HWIO", "NHWC"),
+        precision=precision,
+    )  # (B, H_out, W_out, O)
+    if acc_dtype == dtype:
+        return spatial_BHWO + time_BHW1 * kernel_AO[0]
+    # The time term is added in float32 and the sum rounded once.
+    return (spatial_BHWO.astype(acc_dtype) + time_BHW1.astype(acc_dtype) * kernel_AO[0].astype(acc_dtype)).astype(dtype)
+
+
 class HypConv2DHyperboloid(nnx.Module):
     """
     Hyperbolic 2D Convolutional Layer for Hyperboloid model.
@@ -194,10 +331,16 @@ class HypConv2DHyperboloid(nnx.Module):
     This layer implements fully hyperbolic convolution as described in
     "Fully Hyperbolic Convolutional Neural Networks for Computer Vision".
 
-    Computation steps:
+    Computation steps (the math):
         1) Extract receptive field (kernel_size x kernel_size) of hyperbolic points
         2) Apply HCat (Lorentz direct concatenation) to combine receptive field points
         3) Pass through hyperbolic linear layer (LFC)
+
+    Since 1.7 the layer computes this without building the patches: the linear map of the HCat
+    point is a convolution of the spatial coordinates with the kernel's spatial columns plus the
+    patch's HCat time coordinate, a window sum, times the kernel's time column. The value is that
+    of steps 1-3 up to rounding; parameter shapes are unchanged (kernel row 0, whose time logit
+    the layer discards, is kept and not read).
 
     Parameters
     ----------
@@ -340,34 +483,28 @@ class HypConv2DHyperboloid(nnx.Module):
         # Map to manifold if needed (static branch - JIT friendly)
         x = _map_input_to_manifold(x, self.manifold, self.input_space, c)
 
-        # Extract patches: (B, H, W, kh, kw, C)
-        patches_BHWkhkwC = extract_patches(x, self.kernel_size, self.stride, self.padding, self.pad_mode, c)
-        batch, out_h, out_w, kh, kw, in_c = patches_BHWkhkwC.shape
+        # Native HCat convolution (1.7): HCat of each patch followed by the FHCNN linear map (no
+        # normalization) is conv(spatial map, kernel's spatial columns) + (patch time) * (kernel's
+        # time column) + bias, without building the (B, H', W', kh*kw, C) patch tensor. Same value
+        # as `extract_patches` + `hcat` + `_fhcnn_forward(normalize=False)` up to rounding.
+        xs_BPQD, time_BHW1 = _hcat_conv_operands(
+            x, self.manifold, self.kernel_size, self.stride, self.padding, self.pad_mode, c
+        )
+        # Kernel row 0 gives the time logit, which `normalize=False` discards: the views skip it.
+        # Parameters in the manifold's dtype, as in `_fhcnn_forward`.
+        kernel_OA = self.kernel[...].astype(xs_BPQD.dtype)  # (O, A), A = hcat ambient
+        bias_O = self.bias[...].astype(xs_BPQD.dtype)[0]  # (O,)
+        # Layer weight GEMM, now a convolution: no `precision` kwarg, as on the einsum it replaces.
+        x_rem_BHWD = (
+            _hcat_conv_product(xs_BPQD, time_BHW1, kernel_OA[1:].T, self.kernel_size, self.stride, None) + bias_O[1:]
+        )  # (B, H', W', O-1)
+        batch, out_h, out_w, out_spatial = x_rem_BHWD.shape
 
-        # Flatten batch+spatial for parallel processing: (B*H*W, K, C)
-        patches_flat_NKC = patches_BHWkhkwC.reshape(-1, kh * kw, in_c)
-
-        # HCat: (K, C) -> (hcat_dim,) per patch
-        hcat_out_NA = jax.vmap(self.manifold.hcat, in_axes=(0, None))(patches_flat_NKC, c)  # (B*H*W, hcat_dim)
-
-        # Linear: (hcat_dim,) -> (out_channels,)
-        linear_out_NC = _fhcnn_forward(
-            hcat_out_NA,
-            self.kernel[...],
-            self.bias[...],
-            self.manifold,
-            c,
-            "manifold",
-            None,
-            False,
-            self.scale,
-            1e-5,
-        )  # (B*H*W, out_channels)
+        # Time from the constraint, as `_fhcnn_forward(normalize=False)` rebuilds it.
+        linear_out_NC = _fhcnn_point_from_space(x_rem_BHWD.reshape(-1, out_spatial), c)  # (B*H'*W', O)
 
         # Reshape back to spatial
-        output_BHWC = linear_out_NC.reshape(batch, out_h, out_w, self.out_channels)
-
-        return output_BHWC
+        return linear_out_NC.reshape(batch, out_h, out_w, self.out_channels)
 
 
 class HypConv2DHyperboloidFHNN(nnx.Module):
@@ -382,6 +519,13 @@ class HypConv2DHyperboloidFHNN(nnx.Module):
         2) Extract receptive field (kernel_size x kernel_size) of hyperbolic points
         3) Apply HCat (Lorentz direct concatenation) to combine receptive field points
         4) Pass through FHNN linear (sigmoid time + spatial rescaling)
+
+    Since 1.7, without an ``activation`` and while dropout is inactive (no ``dropout_rate``, or
+    deterministic), the layer computes steps 2-4 without building the patches: the linear map of
+    the HCat point is a convolution of the spatial coordinates with the kernel's spatial columns
+    plus the patch's HCat time coordinate, a window sum, times the kernel's time column. The value
+    is that of steps 2-4 up to rounding. An ``activation`` or active dropout acts on the HCat-ed
+    point itself, so those configurations keep the explicit patches.
 
     Parameters
     ----------
@@ -528,6 +672,52 @@ class HypConv2DHyperboloidFHNN(nnx.Module):
         # Map to manifold if needed (static branch - JIT friendly)
         x = _map_input_to_manifold(x, self.manifold, self.input_space, c)
 
+        # Static choice of the path (Python bools, baked in at trace time). Dropout and the
+        # activation act on the HCat-ed point itself (the activation may be any function of it, such
+        # as a hyperboloid activation that rebuilds the time coordinate), so either one keeps the
+        # patch path. `nnx.Dropout` returns its input unchanged when deterministic, so a
+        # deterministic dropout takes the native path, with the same value.
+        dropout_active = False
+        if self.dropout is not None:
+            dropout_deterministic = deterministic if deterministic is not None else self.dropout.deterministic
+            dropout_active = self.dropout.rate > 0.0 and not dropout_deterministic
+        if self.activation is None and not dropout_active:
+            return self._native_forward(x, c)
+        return self._patch_forward(x, c, deterministic)
+
+    def _native_forward(
+        self,
+        x: Float[Array, "batch height width in_channels"],
+        c: float | Array,
+    ) -> Float[Array, "batch out_height out_width out_channels"]:
+        """HCat + FHNN linear without the patch tensor (no activation, dropout inactive).
+
+        The linear map of the HCat point is conv(spatial map, kernel's spatial columns) + (patch
+        time) * (kernel's time column) + bias; the same value as :meth:`_patch_forward` up to
+        rounding.
+        """
+        xs_BPQD, time_BHW1 = _hcat_conv_operands(
+            x, self.manifold, self.kernel_size, self.stride, self.padding, self.pad_mode, c
+        )
+        # Parameters in the manifold's dtype, as in `_fhnn_forward`.
+        kernel_OA = self.kernel[...].astype(xs_BPQD.dtype)  # (O, A), A = hcat ambient
+        bias_O = self.bias[...].astype(xs_BPQD.dtype)[0]  # (O,)
+        scale_val = jnp.asarray(self.scale[...], dtype=xs_BPQD.dtype)
+        # Layer weight GEMM, now a convolution: no `precision` kwarg, as on the einsum it replaces.
+        z_BHWO = (
+            _hcat_conv_product(xs_BPQD, time_BHW1, kernel_OA.T, self.kernel_size, self.stride, None) + bias_O
+        )  # (B, H', W', O)
+        batch, out_h, out_w, _ = z_BHWO.shape
+        linear_out_NC = _fhnn_point_from_logits(z_BHWO.reshape(-1, self.out_channels), c, scale_val, self.eps)
+        return linear_out_NC.reshape(batch, out_h, out_w, self.out_channels)
+
+    def _patch_forward(
+        self,
+        x: Float[Array, "batch height width in_channels"],
+        c: float,
+        deterministic: bool | None,
+    ) -> Float[Array, "batch out_height out_width out_channels"]:
+        """Explicit patches, one ``hcat`` per patch, then activation, dropout and the FHNN linear map."""
         # Extract patches: (B, H, W, kh, kw, C)
         patches_BHWkhkwC = extract_patches(x, self.kernel_size, self.stride, self.padding, self.pad_mode, c)
         batch, out_h, out_w, kh, kw, in_c = patches_BHWkhkwC.shape
@@ -570,10 +760,15 @@ class FGGConv2D(nnx.Module):
     then applies FGGLinear for the channel mixing. This matches the reference
     implementation pattern from Klis et al. 2026.
 
-    Computation steps:
+    Computation steps (the math):
         1) Extract receptive field patches, pad with manifold origin if needed
         2) Apply HCat (Lorentz direct concatenation) to combine patch points
         3) Pass through FGGLinear for channel transformation
+
+    Since 1.7 the layer computes this without building the patches: the product of the HCat
+    point with FGG's ``V`` is a convolution of the spatial coordinates with ``V``'s spatial rows
+    (pinned ``HIGHEST``, as the matmul it replaces) plus the patch's HCat time coordinate, a
+    window sum, times ``V``'s time row. The value is that of steps 1-3 up to rounding.
 
     Parameters
     ----------
@@ -718,17 +913,14 @@ class FGGConv2D(nnx.Module):
         out : Array, shape (B, H', W', out_channels)
             Output feature map on the hyperboloid.
         """
-        # Extract patches: (B, H', W', kh, kw, C)
-        patches = extract_patches(x, self.kernel_size, self.stride, self.padding, self.pad_mode, c)
-        batch, out_h, out_w, kh, kw, in_c = patches.shape
+        # Native HCat convolution (1.7): the HCat of each patch followed by `x @ V` is computed as
+        # conv(spatial map, V's spatial rows) + (patch time) * (V's time row), without building the
+        # (B, H', W', kh*kw, C) patch tensor. Same value as `extract_patches` + `hcat` +
+        # `_fgg_linear_forward` up to rounding (see `_hcat_conv_operands`).
+        xs_BPQD, time_BHW1 = _hcat_conv_operands(
+            x, self.manifold, self.kernel_size, self.stride, self.padding, self.pad_mode, c
+        )
 
-        # Flatten batch+spatial: (B*H'*W', K, C) where K = kh*kw
-        patches_flat_NKC = patches.reshape(-1, kh * kw, in_c)
-
-        # HCat: (K, C) -> (hcat_dim,) per patch
-        hcat_out_NA = jax.vmap(self.manifold.hcat, in_axes=(0, None))(patches_flat_NKC, c)
-
-        # FGG forward: (hcat_dim,) -> (out_channels,)
         # Unwrap the nnx.Param to a raw array before the helper (matching FGGLinear):
         # _get_effective_kernel is annotated Array | None and only worked here because
         # nnx.Param proxies array ops.
@@ -739,12 +931,138 @@ class FGGConv2D(nnx.Module):
             self.kernel_scale[...] if self.use_weight_norm else None,
             self.use_weight_norm,
             self.eps,
-            dtype=jnp.promote_types(self.bias[...].dtype, hcat_out_NA.dtype),
+            dtype=jnp.promote_types(self.bias[...].dtype, xs_BPQD.dtype),
         )
-        linear_out_NC = _fgg_linear_forward(hcat_out_NA, U_IO, self.bias[...], c, self.activation, self.eps)
+        V_AiO = _fgg_spacelike_V(U_IO, self.bias[...], c, self.eps, xs_BPQD.dtype)  # (Ai, O), Ai = hcat ambient
+
+        # The Minkowski product x @ V: a geometry dot whose terms cancel, so the convolution carries
+        # the pin of the matmul it replaces (MATMUL_PRECISION, HIGHEST; see `_fgg_linear_forward`).
+        # The time term is an elementwise product, which no matmul precision setting touches.
+        z_BHWO = _hcat_conv_product(
+            xs_BPQD, time_BHW1, V_AiO, self.kernel_size, self.stride, MATMUL_PRECISION
+        )  # (B, H', W', O)
+        batch, out_h, out_w, out_spatial = z_BHWO.shape
+
+        # Activation and time reconstruction, as in `_fgg_linear_forward`.
+        linear_out_NC = _fgg_point_from_product(z_BHWO.reshape(-1, out_spatial), c, self.activation)
 
         # Reshape back to spatial
         return linear_out_NC.reshape(batch, out_h, out_w, self.out_channels)
+
+
+def _ilnn_logcat_scale(spatial_dim: int, num_points: int, dtype: DTypeLike) -> tuple[Array, Array]:
+    """LogCat's digamma scale ``s`` and ``s²`` for ``num_points`` blocks of ``spatial_dim`` coordinates.
+
+    The same ops as :func:`hyperbolix.manifolds.hyperboloid._log_radius_concat`: computed in float32
+    (float64 for float64 points), then rounded to ``dtype``, so both give the same bits.
+    """
+    scale_dtype = jnp.float64 if dtype == jnp.float64 else jnp.float32
+    half_d = jnp.asarray(spatial_dim / 2.0, dtype=scale_dtype)
+    half_n = jnp.asarray(num_points * spatial_dim / 2.0, dtype=scale_dtype)
+    scale_wide = jnp.exp(0.5 * (digamma(half_d) - digamma(half_n)))
+    return scale_wide.astype(dtype), (scale_wide**2).astype(dtype)
+
+
+def _ilnn_same_pads(size: int, kernel: int, stride: int) -> tuple[int, int]:
+    """``SAME`` padding ``(before, after)`` along one axis, split as :func:`extract_patches` splits it."""
+    out_size = (size + stride - 1) // stride
+    pad = max((out_size - 1) * stride + kernel - size, 0)
+    return pad // 2, pad - pad // 2
+
+
+def _ilnn_conv_forward(
+    x_BHWA: Float[Array, "batch height width in_channels"],
+    kernel_OI: Array,
+    bias_O1: Array,
+    gyro_bias_O: Array | None,
+    manifold: Hyperboloid,
+    c: float,
+    kernel_size: tuple[int, int],
+    stride: tuple[int, int],
+    padding: str,
+    pad_mode: str,
+    v_max: float,
+) -> Float[Array, "batch out_height out_width out_channels"]:
+    """LogCat + PLFC over every receptive field, without building the patches or the LogCat points.
+
+    Per output pixel, LogCat of the ``K = kh·kw`` patch points ``x_k = (t_k, u_k)`` is the point
+    ``(t', s·u_1, ..., s·u_K)`` with the digamma scale ``s`` and
+    ``t' = sqrt(1/c + s²·Σ_k (t_k² - 1/c))``. The PLFC needs that point only through ``t'`` and the
+    product of its spatial part with each kernel row ``z_o``, ``s·Σ_k ⟨u_k, z_o,k⟩``, which is a
+    convolution of the spatial coordinates with the kernel reshaped to ``(kh, kw, D, O)`` (``z_o,k``
+    is block ``k`` of row ``o``, in the row-major (h, w) order of LogCat). So:
+
+    - ``Σ_k (t_k² - 1/c)`` is a window sum of the per-pixel map ``t² - 1/c``. It reads the time
+      coordinates, as LogCat does: an ``inf`` time coordinate stays ``inf``. The origin gives
+      ``t² - 1/c = 0`` and zero spatial coordinates, so ``pad_mode="origin"`` is the zero padding
+      of both primitives; ``pad_mode="edge"`` pads the input by replication and runs ``VALID``.
+    - the product is ``lax.conv_general_dilated`` at ``MATMUL_PRECISION``, the precision of the
+      product it replaces in :func:`~hyperbolix.manifolds.hyperboloid._compute_mlr`.
+    - the logits come from :func:`~hyperbolix.manifolds.hyperboloid._compute_mlr_from_products`,
+      then the PLFC output stage (sinh lift, gyro-bias) runs as in the linear layer.
+
+    Everything is computed in the manifold's dtype. Against the patch path (``extract_patches``,
+    ``log_radius_concat``, ``_hyperboloid_plfc_forward``) the result differs by rounding only: the
+    two sums run in a different order, ``s`` multiplies the product instead of each coordinate, and
+    an origin padding pixel contributes an exact 0 instead of the rounding residue of
+    ``sqrt(1/c)² - 1/c``.
+
+    Dimension key (beyond the file's): D input spatial dim (A - 1), O output spatial dim
+    (out_channels - 1), N = B·H'·W' output pixels.
+    """
+    x_BHWA = manifold._cast(x_BHWA)
+    c_m = manifold._cast_c(c)
+    kernel_OI = manifold._cast(kernel_OI)
+    bias_O1 = manifold._cast(bias_O1)
+    dtype = x_BHWA.dtype
+    kernel_h, kernel_w = kernel_size
+    _, height, width, ambient = x_BHWA.shape
+    spatial_dim = ambient - 1  # D
+    out_spatial = kernel_OI.shape[0]  # O
+
+    pads_hw = ((0, 0), (0, 0))
+    if padding == "SAME":
+        pads_hw = (_ilnn_same_pads(height, kernel_h, stride[0]), _ilnn_same_pads(width, kernel_w, stride[1]))
+        if pad_mode == "edge":
+            x_BHWA = jnp.pad(x_BHWA, ((0, 0), *pads_hw, (0, 0)), mode="edge")
+            pads_hw = ((0, 0), (0, 0))
+
+    scale, scale_sq = _ilnn_logcat_scale(spatial_dim, kernel_h * kernel_w, dtype)
+
+    # LogCat time coordinate of every patch, from the input time coordinates.
+    time_term_BHW = x_BHWA[..., 0] ** 2 - 1.0 / c_m  # zero at the origin
+    window_sum_BHW = jax.lax.reduce_window(
+        time_term_BHW,
+        np.zeros((), dtype=dtype),  # a concrete 0, so JAX recognizes the window sum (differentiable)
+        jax.lax.add,
+        window_dimensions=(1, kernel_h, kernel_w),
+        window_strides=(1, *stride),
+        padding=((0, 0), *pads_hw),
+    )  # (B, H', W')
+    time_sq_BHW = 1.0 / c_m + scale_sq * window_sum_BHW
+    time_BHW = jnp.sqrt(floor_at(time_sq_BHW, MIN_NORM))
+
+    # ⟨LogCat spatial part, z_o⟩ for every patch: a convolution with the kernel in LogCat's block order.
+    kernel_HWDO = kernel_OI.reshape(out_spatial, kernel_h, kernel_w, spatial_dim).transpose(1, 2, 3, 0)
+    conv_BHWO = jax.lax.conv_general_dilated(
+        x_BHWA[..., 1:],
+        kernel_HWDO,
+        window_strides=stride,
+        padding=pads_hw,
+        dimension_numbers=("NHWC", "HWIO", "NHWC"),
+        precision=MATMUL_PRECISION,
+    )  # (B, H', W', O)
+    # The barrier keeps the constant factor out of the convolution. Under vmap XLA:GPU otherwise folds it into cuDNN's
+    # fused convolution (conv_result_scale), which applies it in float32: float64 outputs were off by up to 6.6e-7
+    # relative on an A100. Folding the scale into the kernel also avoids it but costs 1.7-1.9x forward under vmap there.
+    zx_rem_BHWO = scale * jax.lax.optimization_barrier(conv_BHWO)
+
+    batch, out_h, out_w, _ = conv_BHWO.shape
+    v_NO = _compute_mlr_from_products(
+        time_BHW.reshape(-1, 1), zx_rem_BHWO.reshape(-1, out_spatial), kernel_OI, bias_O1, c_m
+    )  # (N, O), N = B*H'*W'
+    out_NA = _hyperboloid_plfc_lift(v_NO, gyro_bias_O, manifold, c, v_max)  # (N, O+1)
+    return out_NA.reshape(batch, out_h, out_w, out_spatial + 1)
 
 
 class HypConv2DHyperboloidILNN(nnx.Module):
@@ -760,12 +1078,17 @@ class HypConv2DHyperboloidILNN(nnx.Module):
     with their intrinsic Lorentz counterparts. Formerly named
     ``HypConv2DHyperboloidPP``.
 
-    Computation steps:
-        1) Extract receptive field (kernel_size x kernel_size) of hyperbolic points,
-           padding with the manifold origin if needed
+    Computation steps (per receptive field, mathematically):
+        1) Take the receptive field (kernel_size x kernel_size) of hyperbolic points,
+           padding with the manifold origin (or by edge replication) if needed
         2) Apply LogCat (log-radius-preserving concatenation) to combine receptive field points
         3) Pass through PLFC linear (MLR scores -> guard -> sinh -> time reconstruction)
         4) Optionally add an intrinsic gyro-bias ``y <- y (+) exp_0([0, b])``
+
+    Steps 1-3 never build the patches or the LogCat points: the PLFC reads the LogCat point only
+    through its time coordinate, a window sum of ``t² - 1/c`` over the receptive field, and the
+    product of its spatial part with the kernel, a convolution of the spatial coordinates (see
+    ``_ilnn_conv_forward``). The result equals the patch-by-patch computation up to rounding.
 
     Parameters
     ----------
@@ -845,6 +1168,14 @@ class HypConv2DHyperboloidILNN(nnx.Module):
         This layer is designed to work with nnx.jit. Configuration parameters (padding, pad_mode,
         input_space, v_max) are treated as static and baked into the compiled function.
 
+    Manifold methods:
+        The forward pass forms LogCat and the MLR scores with the ``Hyperboloid`` formulas directly
+        (a window sum, a convolution and ``_compute_mlr_from_products``), without calling
+        ``manifold_module.log_radius_concat`` or ``manifold_module.compute_mlr``. A ``Hyperboloid``
+        subclass that overrides either method does not change this layer's output. The layer calls
+        ``expmap_0`` (tangent input and the gyro bias), ``embed_spatial_0`` and ``addition`` (the
+        gyro bias) on ``manifold_module``.
+
     See Also
     --------
     HypLinearHyperboloidPLFC : The underlying PLFC linear layer.
@@ -883,9 +1214,11 @@ class HypConv2DHyperboloidILNN(nnx.Module):
             raise ValueError(f"input_space must be either 'tangent' or 'manifold', got '{input_space}'")
 
         # Static configuration
-        required_methods = ("expmap_0", "compute_mlr", "log_radius_concat")
+        # Only the methods the forward pass calls on the instance: LogCat and the MLR scores use the
+        # Hyperboloid formulas directly (see `_ilnn_conv_forward`).
+        required_methods = ("expmap_0",)
         if use_gyro_bias:
-            required_methods = ("expmap_0", "compute_mlr", "log_radius_concat", "embed_spatial_0", "addition")
+            required_methods = ("expmap_0", "embed_spatial_0", "addition")
         validate_hyperboloid_manifold(manifold_module, required_methods=required_methods)
         self.manifold = manifold_module
         self.in_channels = in_channels
@@ -944,27 +1277,18 @@ class HypConv2DHyperboloidILNN(nnx.Module):
         # Map to manifold if needed (static branch - JIT friendly)
         x = _map_input_to_manifold(x, self.manifold, self.input_space, c)
 
-        # Extract patches: (B, H', W', kh, kw, C)
-        patches_BHWkhkwC = extract_patches(x, self.kernel_size, self.stride, self.padding, self.pad_mode, c)
-        batch, out_h, out_w, kh, kw, in_c = patches_BHWkhkwC.shape
-
-        # Flatten batch+spatial for parallel processing: (B*H'*W', K, C)
-        patches_flat_NKC = patches_BHWkhkwC.reshape(-1, kh * kw, in_c)
-
-        # LogCat: (K, C) -> (logcat_dim,) per patch — log-radius-preserving concatenation (Shi et al. 2026, Eq. 11)
-        logcat_out_NA = jax.vmap(self.manifold.log_radius_concat, in_axes=(0, None))(patches_flat_NKC, c)
-
-        # PLFC linear: (logcat_dim,) -> (out_channels,)
-        linear_out_NC = _hyperboloid_plfc_forward(
-            logcat_out_NA,
+        # LogCat + PLFC per receptive field (Shi et al. 2026, Eq. 11), formed with a window sum and a
+        # convolution instead of explicit patches; see `_ilnn_conv_forward`.
+        return _ilnn_conv_forward(
+            x,
             self.kernel[...],
             self.bias[...],
             self.gyro_bias[...] if self.gyro_bias is not None else None,
             self.manifold,
             c,
-            "manifold",  # LogCat output is already on manifold
+            self.kernel_size,
+            self.stride,
+            self.padding,
+            self.pad_mode,
             self.v_max,
-        )  # (B*H'*W', out_channels)
-
-        # Reshape back to spatial
-        return linear_out_NC.reshape(batch, out_h, out_w, self.out_channels)
+        )

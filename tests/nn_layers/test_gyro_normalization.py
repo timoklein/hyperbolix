@@ -18,6 +18,7 @@ Dimension key:
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 import pytest
 from flax import nnx
 
@@ -29,7 +30,9 @@ from hyperbolix.nn_layers import (
     PoincareGyroRMSNorm,
     ProperVelocityGyroBatchNorm,
     ProperVelocityGyroRMSNorm,
+    frechet_variance,
 )
+from hyperbolix.utils.math_utils import floor_at
 
 # ============================================================================
 # Per-manifold configuration + input helpers
@@ -665,6 +668,250 @@ def test_bn_pv_output_frechet_mean_sits_at_the_bias():
     assert drift_old > 2e-2, f"negative control: the log-Euclidean mean drifts only {drift_old:.3e}"
 
 
+# ----------------------------------------------------------------------------
+# The one-frame train/eval path (1.7) against the composition it replaced
+# ----------------------------------------------------------------------------
+
+BN_MODELS = ["hyperboloid", "pv"]
+
+
+def _bn_composition(bn, x_NF, c, use_running_average, gamma=None, bias=None):
+    """The 1.6 ``_GyroBatchNormBase.__call__``: ``frechet_variance``, ``gyro_difference``, ``scalar_mul``,
+    ``addition``, ``proj``. Returns the output and the running statistics it would store."""
+    m = bn.manifold
+    gamma = bn.gamma[...] if gamma is None else gamma
+    bias = bn.bias[...] if bias is None else bias
+    if use_running_average:
+        mu_F = m.expmap_0(bn._lift(bn.running_mean[...]), c)
+        var = floor_at(bn.running_var[...], bn.min_var)
+        new_mean_D, new_var = bn.running_mean[...], bn.running_var[...]
+    else:
+        mu_F = bn._batch_mean(x_NF, c)
+        var = floor_at(frechet_variance(x_NF, mu_F, m, c), bn.min_var)
+        new_mean_D = bn.momentum * bn.running_mean[...] + (1.0 - bn.momentum) * bn._lower(m.logmap_0(mu_F, c))
+        new_var = bn.momentum * bn.running_var[...] + (1.0 - bn.momentum) * var
+    x_cent_NF = jax.vmap(m.gyro_difference, in_axes=(None, 0, None))(mu_F, x_NF, c)
+    factor = m._cast(gamma) / jnp.sqrt(m._cast(var) + bn.eps)
+    x_scaled_NF = jax.vmap(m.scalar_mul, in_axes=(None, 0, None))(factor, x_cent_NF, c)
+    bias_pt_F = m.expmap_0(bn._lift(bias), c)
+    x_out_NF = jax.vmap(m.addition, in_axes=(None, 0, None))(bias_pt_F, x_scaled_NF, c)
+    return jax.vmap(m.proj, in_axes=(0, None))(x_out_NF, c), new_mean_D, new_var
+
+
+def _bn_cluster(model, a, spread, n, dim, c, dtype, seed):
+    """``n`` points within ``spread`` (geodesic, scaled) of a centre at scaled radius ``a``, built in float64."""
+    key_c, key_d = jax.random.split(jax.random.PRNGKey(seed))
+    centre_D = np.array(jax.random.normal(key_c, (dim,), dtype=jnp.float64))
+    centre_D *= a / np.sqrt(c) / np.linalg.norm(centre_D)
+    m64 = Hyperboloid(dtype=jnp.float64)
+    centre_A = m64.expmap_0(m64.embed_spatial_0(jnp.asarray(centre_D)), c)
+    steps_ND = np.array(jax.random.normal(key_d, (n, dim), dtype=jnp.float64)) * spread / np.sqrt(c) / np.sqrt(dim)
+    tangent_NA = jax.vmap(m64.ptransp_0, in_axes=(0, None, None))(
+        jax.vmap(m64.embed_spatial_0)(jnp.asarray(steps_ND)), centre_A, c
+    )
+    x_NA = jax.vmap(m64.expmap, in_axes=(0, None, None))(tangent_NA, centre_A, c)
+    x_NF = x_NA if model == "hyperboloid" else x_NA[:, 1:]
+    return jnp.asarray(x_NF, dtype=dtype)
+
+
+@pytest.mark.parametrize("use_running_average", [False, True], ids=["train", "eval"])
+@pytest.mark.parametrize("dtype", DTYPES)
+@pytest.mark.parametrize("model", BN_MODELS)
+def test_bn_one_frame_matches_the_composition(model, dtype, use_running_average):
+    """One frame per point equals ``frechet_variance`` + ``gyro_difference`` + ``scalar_mul`` + ``addition`` + ``proj``.
+
+    Clusters of spread 0.05 to 2 centred at scaled radius 0 to 9 (the Cartesian near-origin branch and the polar
+    frame), ``c`` 0.1 and 1, gain 1.3, a nonzero bias, a running mean and variance away from their init; output and
+    stored running statistics (kept in at least float32), eager and under jit. Both are compared with the composition
+    in float64 on the same inputs; float32 may be as far from it as the float32 composition is (times 1.25), which in
+    train mode at scaled radius 9 is 1e-3 (the batch mean's float32 rounding, amplified by the small variance).
+    Measured largest difference, relative to the row's largest coordinate or 1: float32 train 1.8e-3 (composition
+    1.9e-3), eval 1.4e-6 (composition 1.9e-6); float64 2.3e-13 (``logs/2026-12-04_v1.7/C-norms/
+    n2_test_grid_margins.out``).
+    """
+    cfg = CONFIGS[model]
+    tol = 1e-5 if dtype == jnp.float32 else 4e-12
+    for c in (0.1, 1.0):
+        for a, spread in ((0.0, 0.05), (0.02, 0.01), (1.0, 0.5), (4.0, 2.0), (9.0, 0.3)):
+            x_NF = _bn_cluster(model, a, spread, 12, 5, c, dtype, seed=int(10 * a) + int(10 * c))
+            layers = []
+            for dt in (dtype, jnp.float64):
+                bn = cfg["bn"](cfg["make"](dt), num_features=5)
+                bn.gamma[...] = jnp.asarray(1.3, dtype=bn.gamma[...].dtype)
+                bn.bias[...] = jnp.asarray(np.linspace(-0.2, 0.3, 5), dtype=bn.bias[...].dtype)
+                bn.running_mean[...] = jnp.asarray(np.linspace(0.3, -0.1, 5), dtype=bn.running_mean[...].dtype)
+                bn.running_var[...] = jnp.asarray(0.7, dtype=bn.running_var[...].dtype)
+                layers.append(bn)
+            bn, bn64 = layers
+            ref_NF, ref_mean_D, ref_var = _bn_composition(bn64, jnp.asarray(x_NF, jnp.float64), c, use_running_average)
+            ref_NF = np.asarray(ref_NF)
+            scale_N = np.maximum(1.0, np.max(np.abs(ref_NF), axis=-1))
+            stats_before = (bn.running_mean[...], bn.running_var[...])
+            allowed = tol
+            if dtype == jnp.float32:
+                comp_NF = np.asarray(_bn_composition(bn, x_NF, c, use_running_average)[0], np.float64)
+                allowed = max(tol, 1.25 * float(np.max(np.max(np.abs(comp_NF - ref_NF), axis=-1) / scale_N)))
+            for jit in (False, True):
+                bn.running_mean[...], bn.running_var[...] = stats_before  # each call starts from the same statistics
+                if jit:
+                    out_NF = nnx.jit(lambda bn, x, c: bn(x, c=c, use_running_average=use_running_average))(bn, x_NF, c)
+                else:
+                    out_NF = bn(x_NF, c=c, use_running_average=use_running_average)
+                assert out_NF.dtype == dtype
+                err_N = np.max(np.abs(np.asarray(out_NF, dtype=np.float64) - ref_NF), axis=-1)
+                where = (c, a, spread, jit, float(np.max(err_N / scale_N)))
+                assert np.all(err_N <= allowed * scale_N), (*where, allowed)
+                # The statistics are stored in at least float32: compare against the reference as stored.
+                stat_dtype = bn.running_mean[...].dtype
+                stat_tol = max(tol, 4 * float(jnp.finfo(stat_dtype).eps))
+                for got, want in ((bn.running_mean[...], ref_mean_D), (bn.running_var[...], ref_var)):
+                    want = np.asarray(jnp.asarray(want, stat_dtype), np.float64)
+                    assert np.allclose(np.asarray(got, np.float64), want, rtol=stat_tol, atol=stat_tol), where
+
+
+def _bn_loss_fn(model, dtype, one_frame, use_running_average):
+    """``(s, gamma, bias, c) -> <w, out>`` through the layer or the 1.6 composition, float64-jitted.
+
+    The input is the spatial part ``s``; a hyperboloid point gets its time slot ``sqrt(1/c + |s|^2)`` here, as an
+    upstream layer forms it. The ambient gradient's component normal to the sheet is not defined by the layer's
+    values (the one-frame path and the composition read the time slot differently off the sheet,
+    ``logs/2026-12-04_v1.7/C-norms/n2_ambient_split.out``); the derivative along the sheet is.
+    """
+    cfg = CONFIGS[model]
+    manifold = cfg["make"](dtype)
+
+    def loss(s_ND, gamma, bias, c):
+        if cfg["time"]:
+            x_NF = jnp.concatenate([jnp.sqrt(1 / c + jnp.sum(s_ND**2, axis=-1, keepdims=True)), s_ND], axis=-1)
+        else:
+            x_NF = s_ND
+        bn = cfg["bn"](manifold, num_features=bias.shape[0], param_dtype=dtype)  # built at this trace level
+        bn.running_mean[...] = jnp.linspace(0.3, -0.1, bias.shape[0], dtype=dtype)
+        bn.running_var[...] = jnp.asarray(0.7, dtype=dtype)
+        if one_frame:
+            bn.gamma[...] = gamma
+            bn.bias[...] = bias
+            out_NF = bn(x_NF, c=c, use_running_average=use_running_average)
+        else:
+            out_NF = _bn_composition(bn, x_NF, c, use_running_average, gamma=gamma, bias=bias)[0]
+        w_NF = jnp.cos(jnp.arange(out_NF.size, dtype=dtype)).reshape(out_NF.shape)
+        return jnp.sum(w_NF * out_NF)
+
+    return jax.jit(loss)
+
+
+def _bn_batch(model, batch, c, dtype):
+    """Spatial parts of the four-point batches the derivative tests use."""
+    t = CONFIGS[model]["time"]
+    if batch == "coincident":
+        return jnp.broadcast_to(_bn_cluster(model, 1.2, 0.0, 1, 3, c, dtype, seed=1)[:, t:], (4, 3))
+    if batch == "origin":
+        return _bn_cluster(model, 0.0, 0.0, 4, 3, c, dtype, seed=2)[:, t:]
+    s_ND = _bn_cluster(model, 1.5, 0.8, 4, 3, c, dtype, seed=3)[:, t:]
+    return s_ND.at[0].set(0.0) if batch == "mixed" else s_ND
+
+
+BN_BATCHES = ["coincident", "origin", "spread", "mixed"]
+
+
+@pytest.mark.parametrize("use_running_average", [False, True], ids=["train", "eval"])
+@pytest.mark.parametrize("batch", BN_BATCHES)
+@pytest.mark.parametrize("model", BN_MODELS)
+def test_bn_one_frame_gradients_match_finite_differences(model, batch, use_running_average):
+    """Gradients in the input (its spatial part), the gain, the shift and ``c`` at a coincident batch, at the origin,
+    at a spread batch and at a spread batch with one point at the origin: central differences of float64 values, and
+    the composition's autodiff, agree with the layer's.
+
+    At a coincident batch every centred point is the origin (the series of the scaling factor and a floored
+    variance); at the origin batch the mean is the origin (the Cartesian centring branch).
+    """
+    dtype = jnp.float64
+    c = 0.7
+    args = (
+        _bn_batch(model, batch, c, dtype),
+        jnp.asarray(1.3, dtype),
+        jnp.asarray([0.2, -0.1, 0.05], dtype),
+        jnp.asarray(c, dtype),
+    )
+    new = _bn_loss_fn(model, dtype, True, use_running_average)
+    old = _bn_loss_fn(model, dtype, False, use_running_average)
+    grads_new = jax.grad(new, argnums=(0, 1, 2, 3))(*args)
+    grads_old = jax.grad(old, argnums=(0, 1, 2, 3))(*args)
+    h = 1e-6
+    for i, (g_new, g_old) in enumerate(zip(grads_new, grads_old, strict=True)):
+        flat = np.asarray(args[i], np.float64).reshape(-1)
+        fd = np.empty_like(flat)
+        for k in range(flat.size):
+            plus, minus = flat.copy(), flat.copy()
+            plus[k] += h
+            minus[k] -= h
+            args_p, args_m = list(args), list(args)
+            args_p[i] = jnp.asarray(plus.reshape(np.shape(args[i])), dtype)
+            args_m[i] = jnp.asarray(minus.reshape(np.shape(args[i])), dtype)
+            fd[k] = (float(new(*args_p)) - float(new(*args_m))) / (2 * h)
+        g_new = np.asarray(g_new, np.float64).reshape(-1)
+        g_old = np.asarray(g_old, np.float64).reshape(-1)
+        scale = 1.0 + np.max(np.abs(fd))
+        assert np.all(np.isfinite(g_new)), (i, g_new)
+        assert np.max(np.abs(g_new - fd)) <= 1e-6 * scale, (i, g_new, fd)
+        assert np.max(np.abs(g_new - g_old)) <= 1e-11 * scale, (i, g_new, g_old)
+
+
+@pytest.mark.parametrize("use_running_average", [False, True], ids=["train", "eval"])
+@pytest.mark.parametrize("batch", BN_BATCHES)
+@pytest.mark.parametrize("model", BN_MODELS)
+def test_bn_one_frame_second_derivatives(model, batch, use_running_average):
+    """Mixed ``∂²L/∂c∂s``, ``∂²L/∂gamma∂s`` and pure ``∂²L/∂s²`` (along fixed directions) against central differences
+    of the layer's own gradient and against the composition's autodiff, float64.
+
+    Two pre-existing defects of the manifold's ops are excluded, not hidden: at a coincident batch (each point equals
+    the mean, away from the origin) the pure second derivative of ``Hyperboloid.gyro_difference`` is wrong in both
+    spellings (6e-2 relative), so there the layer is only held to the composition; at a batch with one point exactly at
+    the origin, ``dist``'s pure second derivative is ~1e15 (``logs/2026-12-04_v1.7/C-norms/
+    n2_frame_origin_hessian.out``), which the 1.6 variance used and the layer no longer does, so there the layer is
+    only held to the differences.
+    """
+    dtype = jnp.float64
+    c0 = 0.7
+    s_ND = _bn_batch(model, batch, c0, dtype)
+    gamma, bias_D, c = jnp.asarray(1.3, dtype), jnp.asarray([0.2, -0.1, 0.05], dtype), jnp.asarray(c0, dtype)
+    rng = np.random.default_rng(0)
+    u_ND = jnp.asarray(rng.normal(size=s_ND.shape), dtype)
+    v_ND = jnp.asarray(rng.normal(size=s_ND.shape), dtype)
+    h = 1e-5
+
+    def quantities(loss, with_fd):
+        grad_s = jax.grad(loss)
+
+        def gs_u(s, g, c):
+            return jnp.sum(grad_s(s, g, bias_D, c) * u_ND)
+
+        ad = {
+            "d_cx": float(jax.grad(gs_u, 2)(s_ND, gamma, c)),
+            "d_gx": float(jax.grad(gs_u, 1)(s_ND, gamma, c)),
+            "d_xx": float(jnp.sum(jax.jvp(lambda s: grad_s(s, gamma, bias_D, c), (s_ND,), (v_ND,))[1] * u_ND)),
+        }
+        if not with_fd:
+            return ad, None
+        fd = {
+            "d_cx": float(gs_u(s_ND, gamma, c + h) - gs_u(s_ND, gamma, c - h)) / (2 * h),
+            "d_gx": float(gs_u(s_ND, gamma + h, c) - gs_u(s_ND, gamma - h, c)) / (2 * h),
+            "d_xx": float(gs_u(s_ND + h * v_ND, gamma, c) - gs_u(s_ND - h * v_ND, gamma, c)) / (2 * h),
+        }
+        return ad, fd
+
+    ad_new, fd = quantities(_bn_loss_fn(model, dtype, True, use_running_average), with_fd=True)
+    ad_old, _ = quantities(_bn_loss_fn(model, dtype, False, use_running_average), with_fd=False)
+    for k in ("d_cx", "d_gx", "d_xx"):
+        assert np.isfinite(ad_new[k]), (k, ad_new)
+        broken_gyro_difference = batch == "coincident" and not use_running_average and k == "d_xx"
+        broken_dist = batch == "mixed" and not use_running_average and k == "d_xx"
+        if not broken_gyro_difference:
+            assert abs(ad_new[k] - fd[k]) <= 1e-7 * (1 + abs(fd[k])), (k, ad_new[k], fd[k])
+        if not broken_dist:
+            assert abs(ad_new[k] - ad_old[k]) <= 1e-12 * (1 + abs(ad_old[k])), (k, ad_new[k], ad_old[k])
+
+
 # ============================================================================
 # Gyro radial RMSNorm
 # ============================================================================
@@ -841,6 +1088,248 @@ def test_rms_origin_input_stays_finite(cfg_rms, dtype):
     assert jnp.all(jnp.isfinite(out))
     atol, _ = _tol(dtype)
     assert jnp.allclose(out, jnp.broadcast_to(origin, out.shape), atol=atol)
+
+
+# ----------------------------------------------------------------------------
+# The one-pass radial rescale (1.7) against the composition it replaced
+# ----------------------------------------------------------------------------
+
+RMS_MODELS = ["hyperboloid", "pv", "poincare"]
+
+
+def _rms_composition(layer, x_NF, c, gamma=None):
+    """The 1.6 ``_GyroRMSNormBase.__call__``: ``dist_0``, ``scalar_mul`` by ``gamma/(r + eps)``, bias, ``proj``."""
+    m = layer.manifold
+    gamma = layer.gamma[...] if gamma is None else gamma
+    r_N = jax.vmap(m.dist_0, in_axes=(0, None))(x_NF, c)
+    out_NF = jax.vmap(m.scalar_mul, in_axes=(0, 0, None))(gamma / (r_N + layer.eps), x_NF, c)
+    if layer.use_bias:
+        bias_pt_F = m.expmap_0(layer._lift(layer.bias[...]), c)
+        out_NF = jax.vmap(m.addition, in_axes=(None, 0, None))(bias_pt_F, out_NF, c)
+    return jax.vmap(m.proj, in_axes=(0, None))(out_NF, c)
+
+
+def _points_at_scaled_radius(model, a_N, dim, c, dtype, seed):
+    """Points at the scaled radii ``a = √c·dist_0`` along random directions, built in float64 and cast."""
+    dir_ND = np.array(jax.random.normal(jax.random.PRNGKey(seed), (len(a_N), dim), dtype=jnp.float64))
+    dir_ND /= np.linalg.norm(dir_ND, axis=-1, keepdims=True)
+    a_N1 = np.asarray(a_N, dtype=np.float64)[:, None]
+    if model == "poincare":
+        return jnp.asarray(np.tanh(a_N1 / 2) / np.sqrt(c) * dir_ND, dtype=dtype)
+    s_ND = np.sinh(a_N1) / np.sqrt(c) * dir_ND
+    if model == "hyperboloid":
+        s_ND = np.concatenate([np.sqrt(1 / c + np.sum(s_ND**2, axis=-1, keepdims=True)), s_ND], axis=-1)
+    return jnp.asarray(s_ND, dtype=dtype)
+
+
+@pytest.mark.parametrize("use_bias", [False, True], ids=["no_bias", "bias"])
+@pytest.mark.parametrize("dtype", DTYPES)
+@pytest.mark.parametrize("model", RMS_MODELS)
+def test_rms_one_pass_matches_the_composition(model, dtype, use_bias):
+    """The one-pass rescale equals ``dist_0`` + ``scalar_mul`` + ``proj`` to rounding, eager and under jit.
+
+    Scaled input radius 0 to 20 (to the float32 ball ceiling 12 on the Poincaré ball), gains 0.5 and 2, ``c`` 0.1
+    and 1, widths 2 and 64, with and without the gyro-bias. The reference is the composition in float64 on the
+    same (rounded) inputs: the float32 composition's own eager result sits up to 2.8e-4 off it at far Poincaré
+    points, where its two ``atanh`` evaluations round differently (not under jit), so float32 is held to float64,
+    not to the float32 composition. Measured largest difference on this grid, relative to the row's largest
+    coordinate or 1: float32 3.4e-7 (the float32 composition: the same on the hyperboloid and PV), float64 1.7e-14
+    (``logs/2026-12-04_v1.7/C-norms/n1_test_grid_margins.out``).
+    """
+    cfg = CONFIGS[model]
+    manifold, manifold64 = cfg["make"](dtype), cfg["make"](jnp.float64)
+    a_max = 12.0 if model == "poincare" else 20.0
+    a_N = np.repeat([0.0, 1e-20, 1e-9, 1e-4, 0.1, 1.0, 4.0, 8.0, a_max], 2)
+    tol = 1e-6 if dtype == jnp.float32 else 1e-13
+    for c in (0.1, 1.0):
+        for dim in (2, 64):
+            x_NF = _points_at_scaled_radius(model, a_N, dim, c, dtype, seed=dim)
+            for gamma in (0.5, 2.0):
+                layers = []
+                for m in (manifold, manifold64):
+                    rms = cfg["rms"](m, num_features=dim, use_bias=use_bias)
+                    rms.gamma[...] = jnp.asarray(gamma, dtype=rms.gamma[...].dtype)
+                    if use_bias:
+                        rms.bias[...] = jnp.asarray(np.linspace(-0.3, 0.4, dim), dtype=rms.bias[...].dtype)
+                    layers.append(rms)
+                rms, rms64 = layers
+                ref_NF = np.asarray(_rms_composition(rms64, jnp.asarray(x_NF, dtype=jnp.float64), c))
+                for out_NF in (rms(x_NF, c=c), nnx.jit(lambda rms, x, c: rms(x, c=c))(rms, x_NF, c)):
+                    assert out_NF.dtype == dtype
+                    err_N = np.max(np.abs(np.asarray(out_NF, dtype=np.float64) - ref_NF), axis=-1)
+                    scale_N = np.maximum(1.0, np.max(np.abs(ref_NF), axis=-1))
+                    assert np.all(err_N <= tol * scale_N), (c, dim, gamma, float(np.max(err_N / scale_N)))
+
+
+# Oracle of the derivatives: central finite differences, at 150 significant digits (`decimal`), of the layer's closed
+# form written from its definition — independent of autodiff and of the library. With rho = ‖x_s‖:
+#   hyperboloid / PV:  a = asinh(√c·rho), f = gamma/(a/√c + eps),  out_s = sinh(f·a)/(√c·rho)·x_s
+#                      (the hyperboloid adds x0 = sqrt(1/c + ‖out_s‖²))
+#   Poincaré:          a = atanh(√c·rho), f = gamma/(2a/√c + eps), out   = tanh(f·a)/(√c·rho)·x
+# and out = 0 at rho = 0. Float64 differences of float64 values cannot resolve the second derivatives below radius
+# ~1e-12: the steps must stay below rho, and the roundoff eps·|L|/h² then exceeds the derivative.
+_RMS_DIR_D = np.array([0.48, -0.6, 0.64])  # direction of the small-radius points
+_RMS_U_D = np.array([0.6, 0.0, -0.8])  # derivative directions
+_RMS_V_D = np.array([0.0, 0.8, 0.6])
+_RMS_W_D = np.array([0.3, -0.7, 0.5])  # weights of the scalar loss <w, out>
+_RMS_W_TIME = 0.4  # weight of the hyperboloid time slot
+_RMS_GAMMA = 1.5
+
+
+def _rms_decimal_loss(model, x_D, gamma, c, eps):
+    import decimal
+
+    sqrt_c = c.sqrt()
+    rho = sum(t * t for t in x_D).sqrt()
+    if rho == 0:
+        out_D = [decimal.Decimal(0)] * len(x_D)
+    elif model == "poincare":
+        u = sqrt_c * rho
+        a = ((1 + u) / (1 - u)).ln() / 2
+        f = gamma / (2 * a / sqrt_c + eps)
+        e2 = (2 * f * a).exp()
+        out_D = [(e2 - 1) / (e2 + 1) / (sqrt_c * rho) * t for t in x_D]
+    else:
+        u = sqrt_c * rho
+        a = (u + (u * u + 1).sqrt()).ln()
+        f = gamma / (a / sqrt_c + eps)
+        out_D = [((f * a).exp() - (-f * a).exp()) / 2 / (sqrt_c * rho) * t for t in x_D]
+    loss = sum(decimal.Decimal(float(w)) * o for w, o in zip(_RMS_W_D, out_D, strict=True))
+    if model == "hyperboloid":
+        loss += decimal.Decimal(_RMS_W_TIME) * (1 / c + sum(o * o for o in out_D)).sqrt()
+    return loss
+
+
+def _rms_oracle(model, x_D, c, eps):
+    """``d_x = ∂L/∂x·u``, ``d_g = ∂L/∂gamma``, ``d_c = ∂L/∂c``, ``d_cx = ∂²L/∂c∂x·u``, ``d_xx = uᵀ(∂²L/∂x²)v``."""
+    import decimal
+
+    Dec = decimal.Decimal
+    with decimal.localcontext() as ctx:
+        ctx.prec = 150
+        x0_D = [Dec(float(t)) for t in x_D]
+        g0, c0, eps_ = Dec(_RMS_GAMMA), Dec(float(c)), Dec(eps)
+        rho = float(np.linalg.norm(x_D))
+        h = Dec(rho) * Dec("1e-12") if rho > 0 else Dec("1e-40")  # inside the radius: the origin is a cone
+        hc = Dec("1e-15")
+
+        def loss(du=0, dv=0, dg=0, dc=0):
+            p_D = [t + du * Dec(float(u)) + dv * Dec(float(v)) for t, u, v in zip(x0_D, _RMS_U_D, _RMS_V_D, strict=True)]
+            return _rms_decimal_loss(model, p_D, g0 + dg, c0 + dc, eps_)
+
+        out = {
+            "d_x": (loss(du=h) - loss(du=-h)) / (2 * h),
+            "d_g": (loss(dg=hc) - loss(dg=-hc)) / (2 * hc),
+            "d_c": (loss(dc=hc) - loss(dc=-hc)) / (2 * hc),
+            "d_cx": (loss(du=h, dc=hc) - loss(du=h, dc=-hc) - loss(du=-h, dc=hc) + loss(du=-h, dc=-hc)) / (4 * h * hc),
+            "d_xx": (loss(du=h, dv=h) - loss(du=h, dv=-h) - loss(du=-h, dv=h) + loss(du=-h, dv=-h)) / (4 * h * h),
+        }
+        return {k: float(v) for k, v in out.items()}
+
+
+def _rms_ad_suite(model, dtype, one_pass):
+    """Jitted autodiff of the same five quantities, through the layer or through the 1.6 composition."""
+    cfg = CONFIGS[model]
+    manifold = cfg["make"](dtype)
+    time = cfg["time"]
+    w_F = jnp.asarray(np.concatenate([[_RMS_W_TIME], _RMS_W_D]) if time else _RMS_W_D, dtype=dtype)
+    u_D, v_D = jnp.asarray(_RMS_U_D, dtype=dtype), jnp.asarray(_RMS_V_D, dtype=dtype)
+
+    def loss(x_D, gamma, c):
+        x_F = jnp.concatenate([jnp.sqrt(1 / c + jnp.sum(x_D**2))[None], x_D]) if time else x_D
+        rms = cfg["rms"](manifold, num_features=3, param_dtype=dtype)  # built at this trace level
+        rms.gamma[...] = gamma
+        out_F = rms(x_F[None], c=c)[0] if one_pass else _rms_composition(rms, x_F[None], c, gamma=gamma)[0]
+        return jnp.dot(w_F, out_F)
+
+    grad_x = jax.grad(loss, 0)
+
+    def suite(x_D, gamma, c):
+        return {
+            "d_x": jnp.dot(grad_x(x_D, gamma, c), u_D),
+            "d_g": jax.grad(loss, 1)(x_D, gamma, c),
+            "d_c": jax.grad(loss, 2)(x_D, gamma, c),
+            "d_cx": jax.grad(lambda x_D, gamma, c: jnp.dot(grad_x(x_D, gamma, c), u_D), 2)(x_D, gamma, c),
+            "d_xx": jnp.dot(jax.jvp(lambda x_D: grad_x(x_D, gamma, c), (x_D,), (v_D,))[1], u_D),
+        }
+
+    return jax.jit(suite)
+
+
+@pytest.mark.parametrize("model", RMS_MODELS)
+def test_rms_derivatives_at_and_near_the_origin(model):
+    """Derivatives of the one-pass rescale at the origin and at radius 1e-20 to 1e-3 against the decimal oracle.
+
+    A rescale along the ray normalizes a direction, the kind of site that can be value-correct with a zero or
+    wrong derivative at the origin. First derivatives in the input, the gain and ``c``, the mixed ``∂²/∂c∂x`` and
+    the pure ``∂²/∂x²``, at ``c`` = 1 and 0.3. The map depends on the radius ``|x|``, so it is a cone at the origin
+    (its second derivatives do not exist there); the symmetric differences and the zero subgradient of the norm
+    both give the odd part's 0 there. Float64 to 1e-10 relative to ``|oracle| + scale`` (``scale`` the quantity's
+    size at the origin: gamma/eps for ``d_x``, gamma/eps² for ``d_xx``, 1/eps for ``d_g``, 1 for the c-derivatives);
+    measured ≤ 1e-13, as the composition. Float32 finite and no further from the oracle than the composition
+    plus 1e-4: the composition itself is 0.34 (hyperboloid, which this improves to 1e-8) and 0.42 (Poincaré, the
+    squared norm underflows in both) off ``d_xx`` at radius 1e-20. Where the composition's value is not finite it
+    gives no bound and the layer is held to the oracle within 1e-4 (never on CPU; on an A100 the hyperboloid
+    composition's ``d_xx`` is NaN at radius 1e-20, where the layer's equals the CPU value).
+    """
+    eps = 1e-6
+    scale = {"d_x": _RMS_GAMMA / eps, "d_g": 1.0 / eps, "d_c": 1.0, "d_cx": 1.0, "d_xx": _RMS_GAMMA / eps**2}
+    suites = {(dt, one): _rms_ad_suite(model, dt, one) for dt in DTYPES for one in (True, False)}
+    for c in (1.0, 0.3):
+        for radius in (0.0, 1e-20, 1e-12, 1e-6, 1e-3):
+            for dtype in DTYPES:
+                x_D = jnp.asarray(radius * _RMS_DIR_D, dtype=dtype)
+                c_dt = jnp.asarray(c, dtype=dtype)
+                oracle = _rms_oracle(model, np.asarray(x_D, dtype=np.float64), np.asarray(c_dt, dtype=np.float64), eps)
+                gamma = jnp.asarray(_RMS_GAMMA, dtype=dtype)
+                new = {k: float(v) for k, v in suites[(dtype, True)](x_D, gamma, c_dt).items()}
+                old = {k: float(v) for k, v in suites[(dtype, False)](x_D, gamma, c_dt).items()}
+                for k, o in oracle.items():
+                    err_new = abs(new[k] - o) / (abs(o) + scale[k])
+                    err_old = abs(old[k] - o) / (abs(o) + scale[k])
+                    where = (model, c, radius, np.dtype(dtype).name, k, new[k], old[k], o)
+                    assert np.isfinite(new[k]), where
+                    if dtype == jnp.float64:
+                        assert err_new <= 1e-10, where
+                    elif np.isfinite(err_old):
+                        assert err_new <= err_old + 1e-4, where
+                    else:
+                        # The composition is not finite (a GPU keeps the float32 subnormal squared norms at radius
+                        # 1e-22 to 1e-20 that the CPU flushes to zero): no bound from it; the oracle with the same 1e-4.
+                        assert err_new <= 1e-4, where
+
+
+@pytest.mark.parametrize("dtype", DTYPES)
+@pytest.mark.parametrize("model", RMS_MODELS)
+def test_rms_non_finite_input_stays_non_finite(model, dtype):
+    """A row with a NaN or an infinite coordinate comes out non-finite; the finite rows are unaffected."""
+    cfg = CONFIGS[model]
+    rms = cfg["rms"](cfg["make"](dtype), num_features=3, use_bias=True)
+    rows_ND = np.array([[0.1, -0.2, 0.05], [0.1, np.nan, 0.05], [0.1, np.inf, 0.05], [0.1, -np.inf, 0.05]])
+    if cfg["time"]:
+        rows_ND = np.concatenate([np.sqrt(1 + np.sum(rows_ND**2, axis=-1, keepdims=True)), rows_ND], axis=-1)
+    x_NF = jnp.asarray(rows_ND, dtype=dtype)
+    out_NF = np.asarray(rms(x_NF, c=1.0), dtype=np.float64)
+    assert np.all(np.isfinite(out_NF[0]))
+    assert np.allclose(out_NF[0], np.asarray(_rms_composition(rms, x_NF[:1], 1.0)[0], dtype=np.float64), atol=_tol(dtype)[0])
+    for row in out_NF[1:]:
+        assert not np.all(np.isfinite(row))
+
+
+@pytest.mark.parametrize("model", RMS_MODELS)
+@pytest.mark.parametrize("param_dtype", [jnp.float32, jnp.float64, jnp.bfloat16])
+def test_rms_dtypes_follow_the_manifold_and_param_dtype(model, param_dtype):
+    """Float32 points, a float64 ``c`` (x64 on): the output is float32, the gain and its gradient ``param_dtype``."""
+    cfg = CONFIGS[model]
+    rms = cfg["rms"](cfg["make"](jnp.float32), num_features=3, use_bias=True, param_dtype=param_dtype)
+    x_NF = cfg["points"](jax.random.PRNGKey(3), (4, 3), 1.0, jnp.float32)
+    c64 = jnp.asarray(1.0, dtype=jnp.float64)
+    out_NF = rms(x_NF, c=c64)
+    assert out_NF.dtype == jnp.float32
+    assert rms.gamma[...].dtype == param_dtype
+    grads = nnx.grad(lambda rms: jnp.sum(rms(x_NF, c=c64)))(rms)
+    assert grads.gamma[...].dtype == param_dtype
+    assert grads.bias[...].dtype == param_dtype
 
 
 # ============================================================================

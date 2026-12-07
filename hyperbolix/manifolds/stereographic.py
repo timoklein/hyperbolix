@@ -24,8 +24,8 @@ follows the geoopt/Bachmann formulas verbatim. **This is sign-flipped from the p
 other hyperbolix manifold and so ``Stereographic(c)`` matches ``Poincare(c)`` for ``c > 0``. ``addition``, ``gyration``,
 ``proj``, the conformal factor, ``ptransp``, ``ptransp_0``, ``tangent_inner``, ``tangent_norm``, ``egrad2rgrad``,
 ``retraction`` and ``dist_0`` return ``Poincare``'s bits; ``dist``, ``logmap``, ``expmap``, ``expmap_0``, ``logmap_0``
-and ``scalar_mul`` agree only to rounding (float32: ``logmap`` within 1.1e-5 relative at scaled radius 6-11, the others
-within 3.7e-7).
+and ``scalar_mul`` agree only to rounding (float32: ``logmap`` within 5.2e-7 relative up to scaled radius 12, the
+largest over 1.2 million random pairs at ``c`` from 0.01 to 10 in dimension 2 to 512; the others within 3.7e-7).
 
 Euclidean-limit factor of 2 (a classic gyrovector-space gotcha)
 ---------------------------------------------------------------
@@ -74,8 +74,10 @@ import jax.numpy as jnp
 from jaxtyping import Array, Float
 
 from ..utils.math_utils import (
+    _ORIGIN_SERIES_SEAM,
     MIN_NORM,
     _arctanc,
+    _arsinhc,
     _artanhc,
     _origin_series_mask,
     _safe_sq_norm_and_norm,
@@ -96,6 +98,7 @@ from ._gyrovector_core import (
     _boundary_divisor_floor,
     _conformal_factor,
     _conformal_factor_batch,
+    _expmap_polar,
     _gyration,
     _mobius_denominator,
     _proj,
@@ -262,8 +265,8 @@ def _one_minus_c_sqnorm(sqnorm: Float[Array, ""], x: Float[Array, "dim"], c: Sca
 
 
 def _sin_k_half_dist(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
-    """``s = ‖x - y‖/√(B_x·B_y)``, floored at ``MIN_NORM``, for :func:`_artan_k_pair` in the ops that
-    also build ``(-x) ⊕_κ y`` (:func:`_logmap`, :func:`_geodesic`).
+    """``s = ‖x - y‖/√(B_x·B_y)``, floored at ``MIN_NORM``, for :func:`_artan_k_pair` in the op that
+    also builds ``(-x) ⊕_κ y`` (:func:`_geodesic`; :func:`_logmap` has its own form since 1.7.0).
 
     ``‖y - x‖²``, ``‖x‖²`` and ``‖y‖²`` are reduced exactly as :func:`_addition` reduces them for
     ``(-x) ⊕ y`` (the sum ``(-x) + y``, dots at ``MATMUL_PRECISION``), so XLA computes each once for
@@ -273,8 +276,8 @@ def _sin_k_half_dist(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCu
 
     The floor is there because the caller divides by the Möbius-difference norm, floored at
     ``MIN_NORM`` itself: at ``y = x`` both then sit on ``MIN_NORM``, the hyperbolic
-    ``tan_κ⁻¹(r)/r`` is 1 as it was, and the Jacobian in ``y`` keeps its value (the identity for
-    ``log_x``, ``t·I`` for the geodesic) instead of 0. It is applied to the square so that the
+    ``tan_κ⁻¹(r)/r`` is 1 as it was, and the Jacobian in ``y`` keeps its value (``t·I`` for the
+    geodesic) instead of 0. It is applied to the square so that the
     square root never meets an exact 0, whose infinite derivative would reach the gradient as
     ``0·inf``.
     """
@@ -403,13 +406,17 @@ def _dist_0(x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
 
 
 def _expmap(v: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
-    """Exponential map ``exp^κ_x(v) = x ⊕_κ (tan_κ(λ^κ_x‖v‖/2)·v/‖v‖)`` (paper Eq. 6, ``κ = -c``)."""
-    k = -c
-    # `safe_norm` + `floor_at`: `v_norm` divides below, so the floor stays; see _scalar_mul.
-    v_norm = floor_at(safe_norm(v)[..., None], MIN_NORM)
-    lam = _conformal_factor(x, c)
-    second_term = _tan_k(lam * v_norm / 2.0, k) * (v / v_norm)
-    return _addition(x, second_term, c)
+    """Exponential map ``exp^κ_x(v) = x ⊕_κ (tan_κ(λ^κ_x‖v‖/2)·v/‖v‖)`` (paper Eq. 6, ``κ = -c``).
+
+    Evaluated by the shared body :func:`~hyperbolix.manifolds._gyrovector_core._expmap_polar`, the same one
+    as ``Poincare.expmap``: a series in the signed ``c‖v‖²/B_x²`` for short steps (smooth at ``v = 0`` and
+    across ``c = 0``, no κ→0 Taylor band needed), the orthogonal-frame form for long steps at ``c > 0`` (no
+    saturation) and a half-angle form at ``c < 0`` that has no ``tan`` pole at step angle π.
+    """
+    # Before 1.7.0: `x ⊕ tan_κ(λ_x‖v‖/2)·v̂` with `_tan_k` and `_addition`. It saturated like Poincaré's for
+    # long steps at c > 0, had the `tan` pole at step angle π at c < 0, and NaN or wrong second derivatives
+    # at small v (the floored norm and the normalised direction).
+    return _expmap_polar(v, x, c)
 
 
 def _expmap_0(v: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
@@ -436,20 +443,71 @@ def _retraction(v: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvatu
 def _logmap(y: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
     """Logarithmic map ``log^κ_x(y) = (2/λ^κ_x)·tan_κ⁻¹(‖s‖)·s/‖s‖`` with ``s = (-x) ⊕_κ y`` (paper Eq. 7).
 
-    The direction is ``s/‖s‖`` from the stored point, as before. For ``c > 0`` the magnitude
-    ``tan_κ⁻¹(‖s‖)`` is the ``asinh`` form of :func:`_artan_k_pair`, built from
-    ``‖x - y‖/√(B_x·B_y)`` (:func:`_sin_k_half_dist`) rather than from ``‖s‖``: for a far pair ``s``
-    lies past float32's representation ceiling and is capped there, which cost ``‖log_x(y)‖``
-    12 % (two points at scaled radius 7.2 on opposite sides, c = 1) and 30 % (at 9 each). The cap
-    keeps the direction of ``s``, so the direction is unaffected. ``c ≤ 0`` and the Taylor band
-    near ``c = 0`` still read ``‖s‖``, unchanged.
+    Evaluated without forming ``s`` or normalising a direction. With ``d = y - x``, ``B = 1 - c‖·‖²``,
+    ``rho = √(B_x/B_y)``, ``q = c‖d‖²/B_x`` and the signed ``u² = q/B_y = c‖d‖²/(B_x·B_y)`` (``sinh²`` of half
+    the scaled distance for ``c > 0``, ``-sin²`` of half the angle for ``c < 0``; rational in ``(x, y, c)``)::
+
+        log_x(y) = rho·coef·n,        n = rho·(d - q·x)
+
+    ``n`` is the numerator ``B_x·d - c‖d‖²·x`` of ``s`` divided by ``√(B_x·B_y)``; its norm is ``‖d‖·cosh``
+    (``cos`` on the sphere) of half the angle, never above ``‖d‖`` on the sphere, so no intermediate overflows
+    before ``‖d‖²`` does. Two regions, both evaluated on every input and each fed a sanitised argument where
+    the other is selected:
+
+    - main (every ``c ≥ 0``; ``c < 0`` while ``u² > -1/16``, pairs closer than 0.505 rad):
+      ``coef = arsinhc(u²)/√(1 + u²)``, with :func:`~hyperbolix.utils.math_utils._arsinhc` in its series for
+      ``|u²| < 1/16`` (``arcsin(w)/w`` at ``u² = -w²``). Nothing is a root of a quantity that vanishes at
+      ``y = x``, so every derivative is finite and right at ``y = x``, at ``x = y = 0`` and across ``c = 0``.
+    - far on the sphere (``u² ≤ -1/16``): ``coef = arctanc(-u²·S)·S`` with ``S = ‖d‖²/‖n‖²`` (``1/cos²`` of
+      half the angle, so the argument is ``tan²``). ``1 + u²`` cancels towards the antipode; ``‖n‖²`` reduced
+      from the vector does not. Exactly at the antipode ``n = 0`` and the result is NaN: the map is singular
+      there (before 1.7.0 the floored denominators returned the zero vector).
+
+    For ``c < 0`` with ``4‖y‖² < ‖x‖²`` the direction is spelled ``y - p·x`` with ``p = 1 + q =
+    (1 + c(‖y‖² - 2⟨x,y⟩))/B_x`` from its own dot product: for a base point far out in the sphere chart
+    ``q → -1`` and ``d - q·x`` cancels by up to ``B_x``. The two spellings are one function, so the switch is
+    no seam for derivatives.
+
+    Dimension key: D manifold dimension.
     """
-    k = -c
-    sub = _addition(-x, y, c)
-    # `safe_norm` + `floor_at`: `sub_norm` divides below, so the floor stays; see _scalar_mul.
-    sub_norm = floor_at(safe_norm(sub)[..., None], MIN_NORM)
-    lam = _conformal_factor(x, c)
-    return 2.0 * _artan_k_pair(sub_norm, _sin_k_half_dist(x, y, c), k) * (sub / (lam * sub_norm))
+    # Before 1.7.0: `(2/λ_x)·tan_κ⁻¹(‖s‖)·s/‖s‖` with `s = (-x) ⊕ y` formed and normalised. Its second derivatives
+    # were NaN (float32) or wrong (float64) at and near y = x, and on the sphere a far-out base point and the
+    # neighbourhood of the antipode lost accuracy (float32: 3e-3 relative at chart radius 1e4).
+    c = jnp.asarray(c, dtype=x.dtype)  # the points' dtype decides, also for a Python or float64 c
+    diff_D = y - x
+    diff_sq = jnp.sum(diff_D * diff_D)
+    x_sq = jnp.dot(x, x, precision=MATMUL_PRECISION)
+    y_sq = jnp.dot(y, y, precision=MATMUL_PRECISION)
+    zero = jnp.zeros_like(x_sq)
+    one = jnp.ones_like(x_sq)
+    floor_b = jnp.where(c > 0, _boundary_divisor_floor(x, c), MIN_NORM)
+    gap_x = floor_at(1.0 - c * x_sq, floor_b)  # B_x = 2/λ_x
+    gap_y = floor_at(1.0 - c * y_sq, floor_b)
+    rho = jnp.sqrt(gap_x / gap_y)
+    q = c * diff_sq / gap_x
+    u_sq = q / gap_y  # signed; rational in (x, y, c)
+    sph_far = u_sq <= -_ORIGIN_SERIES_SEAM  # implies c < 0; False on NaN
+
+    # n = rho·(d - q·x); for c < 0 and 4‖y‖² < ‖x‖² as rho·(y - p·x), p = 1 + q from its own dot product
+    xy = jnp.dot(x, y, precision=MATMUL_PRECISION)
+    use_y = (c < 0) & (4.0 * y_sq < x_sq)
+    # 1 + q without the cancellation of 1 - k|d|^2/B_x. c*y_sq is not formed here: sharing that product with
+    # gap_y = 1 - c*y_sq lets the compiler fuse it into a multiply-add in one use and round it in the other (FMA
+    # contraction, seen on XLA's CPU backend), which costs float32 accuracy in the forward-over-reverse d2/(dc dy)
+    # at far pairs near the boundary. The effect depends on the backend.
+    p = (1.0 + c * (y_sq - 2.0 * xy)) / gap_x
+    num_D = rho * jnp.where(use_y, y, diff_D) - (rho * jnp.where(use_y, p, q)) * x
+
+    # main region; a far-sphere row sees u² = 0 (else sqrt(1 + u²) meets a negative number next to the antipode)
+    u_sq_main = jnp.where(sph_far, zero, u_sq)
+    coef_main = _arsinhc(u_sq_main) / jnp.sqrt(1.0 + u_sq_main)
+
+    # far on the sphere; every other row sees ‖n‖² = 1 and ‖d‖² = 0, hence S = 0 and tan² = 0 (else ‖n‖² = 0 at y = x)
+    num_sq = jnp.where(sph_far, jnp.dot(num_D, num_D, precision=MATMUL_PRECISION), one)
+    sec_sq = jnp.where(sph_far, diff_sq, zero) / num_sq  # S = ‖d‖²/‖n‖²; no floor: ‖n‖ = 0 only at the antipode
+    coef_far = _arctanc(-u_sq * sec_sq) * sec_sq
+
+    return (rho * jnp.where(sph_far, coef_far, coef_main)) * num_D
 
 
 def _logmap_0(y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:

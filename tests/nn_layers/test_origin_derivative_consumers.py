@@ -197,11 +197,12 @@ def _set_attention_origin_projection_params(layer: HyperbolicFullAttention, valu
 
 @pytest.mark.parametrize("dtype", DTYPES)
 @pytest.mark.parametrize("causal", [False, True])
-def test_full_attention_origin_token_jacobian_matches_literal_masked_means(dtype, causal):
-    """An exact-zero token keeps the literal midpoint derivative through the causal mask."""
+@pytest.mark.parametrize("centroid_form", ["gemm", "variance"])
+def test_full_attention_origin_token_jacobian_matches_literal_masked_means(dtype, causal, centroid_form):
+    """An exact-zero token keeps the literal midpoint derivative through the causal mask, in both centroid forms."""
     N = 3
     value_kernel_AD = jnp.asarray([[0.0, 0.0], [0.7, -0.2], [0.3, 0.6]], dtype=dtype)
-    layer = HyperbolicFullAttention(3, 2, num_heads=1, param_dtype=dtype, rngs=nnx.Rngs(0))
+    layer = HyperbolicFullAttention(3, 2, num_heads=1, param_dtype=dtype, centroid_form=centroid_form, rngs=nnx.Rngs(0))
     _set_attention_origin_projection_params(layer, value_kernel_AD)
     base_ND = jnp.asarray([[0.0, 0.0], [0.25, -0.15], [-0.2, 0.35]], dtype=dtype)
 
