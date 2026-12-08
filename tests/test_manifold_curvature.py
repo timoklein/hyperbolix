@@ -893,31 +893,26 @@ class TestStereographicCurvatureTraining:
 # ===========================================================================
 
 
-_CURVATURE_MODULES = [
-    "hyperbolix.manifolds.isometry_mappings",
-    "hyperbolix.distributions.wrapped_normal_hyperboloid",
-    "hyperbolix.distributions.wrapped_normal_poincare",
-    "hyperbolix.distributions.uniform_poincare",
-    "hyperbolix.utils.helpers",
-    "hyperbolix.utils.curvature",
-    "hyperbolix.utils.math_utils",
-    "hyperbolix.optim.manifold_metadata",
-    "hyperbolix.optim.riemannian_adam",
-    "hyperbolix.optim.riemannian_sgd",
-    "hyperbolix.decomposition.frechet",
-    "hyperbolix.decomposition.horopca",
-    "hyperbolix.decomposition.cosne",
-    "hyperbolix.nn.hyperboloid_core",
-    "hyperbolix.nn.hyperboloid_activations",
-    "hyperbolix.nn.poincare_activations",
-]
+def _package_modules() -> list[str]:
+    import pkgutil
+
+    import hyperbolix
+
+    return sorted(info.name for info in pkgutil.walk_packages(hyperbolix.__path__, "hyperbolix."))
 
 
-@pytest.mark.parametrize("module_name", _CURVATURE_MODULES)
+# The curvature of a call and its spellings in 1.7; none may have a default.
+_CURVATURE_NAMES = ("c", "init_c", "curvature", "c_in")
+# A second curvature of a call may default to ``None``, which means "the same as ``c``", and to nothing else.
+_SECOND_CURVATURE_NAMES = ("c_out", "c_attn", "c_expert")
+
+
+@pytest.mark.parametrize("module_name", _package_modules())
 def test_no_public_callable_gives_the_curvature_a_default(module_name: str):
-    """Signature sweep (spec rule 3): the curvature of a call (``c``) and ``init_c`` have no default on any
-    public function, class constructor or public method defined in these modules. ``c_out`` keeps its
-    ``None`` (= ``c``), and ``LearnableCurvature``'s clamp bounds keep theirs: they are not the curvature."""
+    """Signature sweep (spec rule 3) over every module of the package: no function, constructor, ``__call__``
+    or other public method defined there gives the curvature (``c``, ``init_c``, ``curvature``, ``c_in``) a
+    default. ``c_out``, ``c_attn`` and ``c_expert`` may default to ``None`` (= ``c``) only.
+    ``LearnableCurvature``'s clamp bounds keep their defaults: they are not the curvature."""
     import importlib
     import inspect
 
@@ -928,14 +923,29 @@ def test_no_public_callable_gives_the_curvature_a_default(module_name: str):
             continue
         targets = [(name, obj)] if inspect.isfunction(obj) else []
         if inspect.isclass(obj):
-            targets.append((f"{name}.__init__", obj.__init__))
-            targets += [(f"{name}.{m}", f) for m, f in vars(obj).items() if not m.startswith("_") and inspect.isfunction(f)]
+            for member, fn in vars(obj).items():
+                if member.startswith("_") and member not in ("__init__", "__call__"):
+                    continue
+                if isinstance(fn, (staticmethod, classmethod)):
+                    fn = fn.__func__
+                if inspect.isfunction(fn):
+                    targets.append((f"{name}.{member}", fn))
         for qual, fn in targets:
-            params = inspect.signature(fn).parameters
-            offenders += [
-                f"{qual}({p}=...)" for p in ("c", "init_c") if p in params and params[p].default is not inspect.Parameter.empty
-            ]
+            for p, param in inspect.signature(fn).parameters.items():
+                if param.default is inspect.Parameter.empty:
+                    continue
+                if p in _CURVATURE_NAMES or (p in _SECOND_CURVATURE_NAMES and param.default is not None):
+                    offenders.append(f"{qual}({p}={param.default!r})")
     assert not offenders, offenders
+
+
+def test_the_curvature_sweep_reaches_layers_and_methods():
+    """The sweep above would see a leftover: it walks the layer modules and reads ``__call__``."""
+    modules = _package_modules()
+    assert "hyperbolix.nn.hyperboloid_linear" in modules
+    assert "hyperbolix.manifolds.hyperboloid" in modules
+    assert "hyperbolix.nn._helpers" in modules
+    assert len(modules) > 40
 
 
 def test_learnable_curvature_requires_init_c():
