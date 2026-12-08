@@ -363,6 +363,32 @@ def test_call_at_the_table_curvature_returns_the_old_rows_bit_for_bit(parameteri
     np.testing.assert_array_equal(np.asarray(emb(ids_BL, c)), np.asarray(rows))
 
 
+@pytest.mark.parametrize("parameterization", ["manifold", "spatial"])
+def test_traced_call_curvature_has_a_derivative_at_the_table_curvature(parameterization):
+    """A traced call ``c`` equal to the table's gives the stored rows but a nonzero ``d out/dc``, as the
+    docstring says; the table's own ``emb.c`` as a Python float gives a ``c``-free lookup.
+
+    Oracles: central finite differences, and ``-out/(2c)`` for the manifold table (``out = sqrt(c_table/c)·row``).
+    """
+    c_table = 0.7
+    emb = HyperboloidEmbedding(
+        num_embeddings=V, dim=A, c=c_table, rngs=nnx.Rngs(0), parameterization=parameterization, param_dtype=jnp.float64
+    )
+    ids_N = jnp.array([1, 5, 9])
+
+    def total(c):
+        return jnp.sum(emb(ids_N, c))
+
+    grad = float(jax.grad(total)(jnp.asarray(c_table, dtype=jnp.float64)))
+    h = 1e-6
+    fd = (float(total(jnp.asarray(c_table + h))) - float(total(jnp.asarray(c_table - h)))) / (2 * h)
+    np.testing.assert_allclose(grad, fd, rtol=1e-6)
+    assert abs(grad) > 0.1
+    if parameterization == "manifold":
+        np.testing.assert_allclose(grad, -float(total(emb.c)) / (2 * c_table), rtol=1e-12)
+    np.testing.assert_array_equal(np.asarray(emb(ids_N, emb.c)), np.asarray(emb(ids_N, jnp.asarray(c_table))))
+
+
 def test_dtype_sets_compute_and_output_dtype():
     """``dtype`` casts the table rows; None keeps the table's dtype."""
     emb = HyperboloidEmbedding(num_embeddings=V, dim=A, c=1.0, rngs=nnx.Rngs(0), dtype=jnp.float64, param_dtype=jnp.float32)

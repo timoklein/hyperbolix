@@ -179,7 +179,11 @@ class HyperboloidEmbedding(nnx.Module):
                 Python indices, and return valid rows: a ``-1`` padding id gets the last token's
                 row without an error.
             c: Curvature of the output sheet (positive). Passing the table's own curvature returns
-                the stored rows unchanged. May be a traced value (e.g. from ``LearnableCurvature``).
+                the stored rows unchanged. May be a traced value (e.g. from ``LearnableCurvature``):
+                the output then depends on ``c`` even where ``c`` equals the table's curvature
+                (``d out/dc = -out/(2c)`` for ``"manifold"``), so a learnable curvature passed here
+                receives a gradient from the embedding. To look up the stored rows with no
+                dependence on any curvature, pass the table's own ``emb.c`` (a Python float).
 
         Returns:
             Points of shape ``(..., A)`` on the hyperboloid of curvature ``c``.
