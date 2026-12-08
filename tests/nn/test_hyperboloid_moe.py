@@ -166,6 +166,27 @@ def test_gate_matches_paper_transcription(dtype, score_func, route_scale):
     assert weights_NK.dtype == jnp.promote_types(dtype, jnp.float32)
 
 
+@pytest.mark.parametrize("dtype", [jnp.bfloat16, jnp.float32, jnp.float64], ids=["bfloat16", "float32", "float64"])
+def test_gate_dtype_is_the_output_dtype_of_the_weights(dtype):
+    """``dtype`` is the dtype of the returned weights, as on every layer: the gate casts the input to it,
+    scores in at least float32 as without it, and casts the weights it returns. ``dtype=None`` (the default)
+    returns the weights in the score dtype. The indices and the routing statistics are those of ``None``
+    on the input cast to ``dtype``; the statistics stay in the score dtype."""
+    kw = {"dim": DIM, "num_experts": NUM_ROUTED, "top_k": TOP_K}
+    x = _make_points(jax.random.key(1), 1.0, jnp.float64, shape=(32,), scale=1.0)
+    x_cast = x.astype(dtype)
+    score_dtype = jnp.promote_types(dtype, jnp.float32)
+    ref_weights, ref_indices, ref_stats = HyperboloidMoEGate(**kw, rngs=nnx.Rngs(0))(x_cast)
+    assert ref_weights.dtype == score_dtype  # the default: the score dtype
+
+    weights, indices, stats = HyperboloidMoEGate(**kw, rngs=nnx.Rngs(0), dtype=dtype)(x)
+    assert weights.dtype == dtype
+    assert jnp.array_equal(weights, ref_weights.astype(dtype))
+    assert jnp.array_equal(indices, ref_indices)
+    for got, want in zip(stats, ref_stats, strict=True):
+        assert got.dtype == score_dtype and jnp.array_equal(got, want)
+
+
 @pytest.mark.parametrize("score_func", ["softmax", "sigmoid"])
 def test_gate_bias_changes_selection_not_weights(score_func):
     gate = HyperboloidMoEGate(dim=DIM, num_experts=NUM_ROUTED, top_k=TOP_K, rngs=nnx.Rngs(0), score_func=score_func)
