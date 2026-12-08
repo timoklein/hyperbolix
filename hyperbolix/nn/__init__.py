@@ -20,9 +20,9 @@ from .hyperboloid_activations import (
     hyperboloid_tanh,
 )
 from .hyperboloid_attention import (
-    HyperbolicFullAttention,
-    HyperbolicLinearAttention,
-    HyperbolicSoftmaxAttention,
+    HyperboloidFullAttention,
+    HyperboloidLinearAttention,
+    HyperboloidSoftmaxAttention,
     focus_transform,
 )
 from .hyperboloid_conv import (
@@ -113,11 +113,9 @@ __all__ = [
     "HypVQEmbeddingPoincare",
     "HypVQMLRPoincare",
     "HyperPPFeatureScaling",
-    "HyperbolicFullAttention",
-    "HyperbolicLinearAttention",
     "HyperbolicRoPE",
-    "HyperbolicSoftmaxAttention",
     "HyperboloidFGGBatchNorm",
+    "HyperboloidFullAttention",
     "HyperboloidGyroBatchNorm",
     "HyperboloidGyroRMSNorm",
     "HyperboloidHRCBatchNorm",
@@ -125,6 +123,8 @@ __all__ = [
     "HyperboloidHRCLayerNorm",
     "HyperboloidHRCRMSNorm",
     "HyperboloidHTCLinear",
+    "HyperboloidLinearAttention",
+    "HyperboloidSoftmaxAttention",
     "HypformerPositionalEncoding",
     "LorentzConv2D",
     "LorentzEmbedding",
