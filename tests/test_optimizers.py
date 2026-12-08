@@ -21,7 +21,7 @@ from flax import nnx
 from hyperbolix import LearnableCurvature
 from hyperbolix.manifolds.hyperboloid import Hyperboloid
 from hyperbolix.manifolds.poincare import Poincare
-from hyperbolix.nn import HypLinearPoincare
+from hyperbolix.nn import PoincareGaneaLinear
 from hyperbolix.optim import (
     ManifoldParam,
     get_manifold_info,
@@ -129,12 +129,7 @@ def test_has_manifold_params_in_containers():
 
 def test_has_manifold_params_on_model_state():
     """The documented usage — nnx.state(model, nnx.Param) — and the model itself."""
-    layer = HypLinearPoincare(
-        poincare,
-        in_dim=5,
-        out_dim=3,
-        rngs=nnx.Rngs(0),
-    )
+    layer = PoincareGaneaLinear(in_dim=5, out_dim=3, rngs=nnx.Rngs(0), input_space="manifold", c=1.0, dtype=poincare.dtype)
 
     assert has_manifold_params(nnx.state(layer, nnx.Param))
     assert has_manifold_params(layer)
@@ -166,19 +161,16 @@ def test_learnable_curvature_tag_reads_the_current_value():
 
 
 def test_layer_bias_has_metadata():
-    """Test that HypLinearPoincare bias has manifold metadata."""
-    layer = HypLinearPoincare(
-        poincare,
-        in_dim=5,
-        out_dim=3,
-        rngs=nnx.Rngs(0),
-    )
+    """Test that the PoincareGaneaLinear bias has manifold metadata: a Poincaré ball of the
+    parameters' dtype, whatever the compute dtype."""
+    layer = PoincareGaneaLinear(in_dim=5, out_dim=3, rngs=nnx.Rngs(0), input_space="manifold", c=1.0, dtype=poincare.dtype)
 
     # Check that bias has manifold metadata
     bias_info = get_manifold_info(layer.bias)
     assert bias_info is not None
     manifold_instance, c = bias_info
-    assert manifold_instance is poincare
+    assert isinstance(manifold_instance, Poincare)
+    assert manifold_instance.dtype == jnp.float32 == layer.bias[...].dtype
     assert c == 1.0
 
     # Check that weight does NOT have manifold metadata
@@ -528,12 +520,7 @@ def test_radam_mixed_parameters():
 def test_hyplinear_poincare_with_rsgd():
     """Test HypLinearPoincare with RSGD via nnx.Optimizer."""
     # Create layer
-    layer = HypLinearPoincare(
-        poincare,
-        in_dim=5,
-        out_dim=3,
-        rngs=nnx.Rngs(0),
-    )
+    layer = PoincareGaneaLinear(in_dim=5, out_dim=3, rngs=nnx.Rngs(0), input_space="manifold", c=1.0, dtype=poincare.dtype)
 
     # Create optimizer (smaller LR for stability with scaled weight init)
     tx = riemannian_sgd(learning_rate=0.001, momentum=0.9)
@@ -567,12 +554,7 @@ def test_hyplinear_poincare_with_rsgd():
 
 def test_hyplinear_poincare_with_radam():
     """Test HypLinearPoincare with RAdam via nnx.Optimizer."""
-    layer = HypLinearPoincare(
-        poincare,
-        in_dim=5,
-        out_dim=3,
-        rngs=nnx.Rngs(0),
-    )
+    layer = PoincareGaneaLinear(in_dim=5, out_dim=3, rngs=nnx.Rngs(0), input_space="manifold", c=1.0, dtype=poincare.dtype)
 
     # Smaller LR for stability with scaled weight init
     tx = riemannian_adam(learning_rate=0.001)
@@ -606,7 +588,7 @@ def test_jit_compilation():
     x = jax.random.normal(jax.random.key(1), (8, 5))
 
     def _build():
-        layer = HypLinearPoincare(poincare, in_dim=5, out_dim=3, rngs=nnx.Rngs(0))
+        layer = PoincareGaneaLinear(in_dim=5, out_dim=3, rngs=nnx.Rngs(0), input_space="manifold", c=1.0, dtype=poincare.dtype)
         return layer, nnx.Optimizer(layer, riemannian_sgd(learning_rate=0.01), wrt=nnx.Param)
 
     def loss_fn(m):
