@@ -727,3 +727,14 @@ def test_residual_call_needs_c_and_weight_is_keyword_only():
         module(x, x, 1.0, 0.5)  # weight is keyword-only
     with pytest.raises(TypeError):
         HyperboloidResidual(1.0)  # keyword-only constructor
+
+
+def test_residual_dtype_casts_both_branches_and_none_follows_promotion():
+    """An explicit ``dtype`` casts ``x`` and ``y``; ``None`` leaves both as given (type promotion)."""
+    c = 1.0
+    x32 = _make_points(jax.random.PRNGKey(20), 4, 5, jnp.float32, c)
+    y64 = _make_points(jax.random.PRNGKey(21), 4, 5, jnp.float64, c)
+    assert HyperboloidResidual()(x32, y64, c).dtype == jnp.float64
+    out32 = HyperboloidResidual(dtype=jnp.float32)(x32, y64, c)
+    assert out32.dtype == jnp.float32
+    np.testing.assert_array_equal(out32, HyperboloidResidual()(x32, y64.astype(jnp.float32), c))

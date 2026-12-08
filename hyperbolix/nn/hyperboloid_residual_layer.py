@@ -128,7 +128,8 @@ class HyperboloidResidual(nnx.Module):
         ``scale`` and ``learnable_scale``.
     dtype : DTypeLike or None, optional
         Compute and output dtype; ``x`` and ``y`` are cast to it. ``None`` (the
-        default) is the dtype of ``x``.
+        default) casts neither: the layer computes in the dtype JAX promotes ``x``
+        and ``y`` to, which is their own dtype when they share one.
     param_dtype : DTypeLike, optional
         Storage dtype of any learnable raw parameter (default: ``jnp.float32``),
         pinned so it does not become float64 under global ``jax_enable_x64``.
