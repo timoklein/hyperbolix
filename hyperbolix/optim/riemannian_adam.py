@@ -65,6 +65,7 @@ class RAdamState(NamedTuple):
 
 def riemannian_adam(
     learning_rate: float | optax.Schedule,
+    *,
     beta1: float = 0.9,
     beta2: float = 0.999,
     eps: float = 1e-8,

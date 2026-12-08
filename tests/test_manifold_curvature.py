@@ -880,3 +880,56 @@ class TestStereographicCurvatureTraining:
         assert all(jnp.isfinite(jnp.array(loss_val)) for loss_val in losses)
         assert c_before != c_after, "signed curvature did not update"
         assert jnp.isfinite(jnp.array(c_after))
+
+
+# ===========================================================================
+# Required arguments (2.0): a missing curvature or init_c raises TypeError
+# ===========================================================================
+
+
+def test_learnable_curvature_requires_init_c():
+    with pytest.raises(TypeError):
+        LearnableCurvature()  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        LearnableCurvature(parameterization="softplus")  # type: ignore[call-arg]
+
+
+def test_manifold_param_requires_manifold_and_c():
+    from hyperbolix.optim import ManifoldParam, mark_manifold_param
+
+    value = jnp.zeros((3,))
+    with pytest.raises(TypeError):
+        ManifoldParam(value, manifold=Poincare())  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        ManifoldParam(value, c=1.0)  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        ManifoldParam(value, manifold=Poincare(), curvature=1.0)  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        mark_manifold_param(nnx.Param(value), Poincare())  # type: ignore[call-arg]
+    param = ManifoldParam(value, manifold=Poincare(), c=0.5)
+    assert param.c == 0.5
+    assert mark_manifold_param(nnx.Param(value), Poincare(), c=0.5).c == 0.5
+
+
+def test_geometry_utilities_require_c_and_take_options_by_keyword():
+    from hyperbolix.decomposition import CoSNE, HoroPCA
+    from hyperbolix.utils.helpers import compute_hyperbolic_delta, compute_pairwise_distances, get_delta
+
+    points = jnp.zeros((4, 3)).at[:, 0].set(0.1 * jnp.arange(4))
+    with pytest.raises(TypeError):
+        compute_pairwise_distances(points, Poincare())  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        get_delta(points, Poincare())  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        get_delta(points, Poincare(), 1.0, 1500)  # type: ignore[misc]
+    with pytest.raises(TypeError):
+        compute_hyperbolic_delta(jnp.zeros((4, 4)), "average")  # type: ignore[misc]
+    assert compute_pairwise_distances(points, manifold=Poincare(), c=1.0).shape == (4, 4)
+    with pytest.raises(TypeError):
+        HoroPCA(Poincare())  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        HoroPCA(Poincare(), 2)  # type: ignore[misc]
+    with pytest.raises(TypeError):
+        CoSNE(Poincare(), 2)  # type: ignore[misc]
+    with pytest.raises(TypeError):
+        HoroPCA(Poincare(), n_components=2).fit(points, key=jax.random.PRNGKey(0))  # type: ignore[call-arg]

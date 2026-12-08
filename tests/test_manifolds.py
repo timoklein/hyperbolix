@@ -2689,3 +2689,36 @@ def test_mlr_floor_is_the_keyword_only_eps(name: str) -> None:
         method(x_BI, z_OI, r_O1, 1.0, 1e-15)
     with pytest.raises(TypeError):
         method(x_BI, z_OI, r_O1, 1.0, min_enorm=1e-15)
+
+
+_CURVED_MODELS = ["Poincare", "Hyperboloid", "Klein", "HalfSpace", "ProperVelocity", "Stereographic"]
+
+
+@pytest.mark.parametrize("name", _CURVED_MODELS)
+def test_curved_model_operations_require_c(name: str) -> None:
+    """Every operation of a curved model takes ``c`` without a default (Euclidean keeps ``c=0.0``)."""
+    m = getattr(hj.manifolds, name)(dtype=jnp.float64)
+    x = m.origin(0.5, dim=3)
+    v = jnp.zeros(3)
+    for call in (
+        lambda: m.dist(x, x),
+        lambda: m.dist_0(x),
+        lambda: m.proj(x),
+        lambda: m.expmap_0(v),
+        lambda: m.logmap_0(x),
+        lambda: m.addition(x, x),
+        lambda: m.gyro_difference(x, x),
+        lambda: m.origin(dim=3),
+    ):
+        with pytest.raises(TypeError):
+            call()
+
+
+def test_product_manifold_operations_require_c() -> None:
+    mf = hj.manifolds
+    product = mf.ProductManifold((mf.Poincare(), 2), (mf.Hyperboloid(), 3))
+    x = product.origin((1.0, 1.0), dim=5)
+    with pytest.raises(TypeError):
+        product.dist(x, x)  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        product.gyro_difference(x, x)  # type: ignore[call-arg]

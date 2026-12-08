@@ -498,8 +498,8 @@ class CoSNE:
     def __init__(
         self,
         manifold: Manifold,
-        n_components: int = 2,
         *,
+        n_components: int = 2,
         perplexity: float = 30.0,
         gamma: float = 0.1,
         learning_rate: float = 0.5,

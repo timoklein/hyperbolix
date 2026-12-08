@@ -1787,9 +1787,7 @@ def test_hyperboloid_smoothened_arm_has_a_strictly_positive_floor(dtype):
     assert floor == pytest.approx(expected_floor, rel=1e-5)
 
     y_A = _hyperboloid_point(2.0, c, np.cos(0.4) * e1 + np.sin(0.4) * e2, dtype)
-    assert float(manifold.dist(x_A, y_A, c, smoothed=True)) == pytest.approx(
-        float(manifold.dist(x_A, y_A, c)), rel=1e-6
-    )
+    assert float(manifold.dist(x_A, y_A, c, smoothed=True)) == pytest.approx(float(manifold.dist(x_A, y_A, c)), rel=1e-6)
 
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64], ids=_HYP_DTYPE_IDS)

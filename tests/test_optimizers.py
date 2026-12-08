@@ -91,7 +91,7 @@ def test_mark_and_retrieve_metadata():
     param = mark_manifold_param(
         nnx.Param(jnp.array([0.1, 0.2])),
         manifold=poincare,
-        curvature=1.0,
+        c=1.0,
     )
 
     # Retrieve metadata
@@ -116,13 +116,13 @@ def test_has_manifold_params_bare_param():
     raw array, so an unguarded ``tree_leaves`` unwraps the ManifoldParam into an
     ArrayImpl and the detection returns False for *every* input.
     """
-    param = ManifoldParam(jnp.array([0.1, 0.2]), manifold=poincare, curvature=1.0)
+    param = ManifoldParam(jnp.array([0.1, 0.2]), manifold=poincare, c=1.0)
     assert has_manifold_params(param)
 
 
 def test_has_manifold_params_in_containers():
     """Detection works through plain dict/list containers."""
-    param = ManifoldParam(jnp.array([0.1, 0.2]), manifold=poincare, curvature=1.0)
+    param = ManifoldParam(jnp.array([0.1, 0.2]), manifold=poincare, c=1.0)
     assert has_manifold_params({"bias": param})
     assert has_manifold_params([nnx.Param(jnp.zeros(3)), param])
 
@@ -157,7 +157,7 @@ def test_learnable_curvature_tag_reads_the_current_value():
     (``test_raw_callable_curvature_raises_type_error``).
     """
     curv = LearnableCurvature(init_c=2.0, param_dtype=jnp.float64)
-    param = mark_manifold_param(nnx.Param(jnp.array([0.1, 0.2])), manifold=poincare, curvature=curv)
+    param = mark_manifold_param(nnx.Param(jnp.array([0.1, 0.2])), manifold=poincare, c=curv)
     _, c = cast(tuple, get_manifold_info(param))
     assert jnp.allclose(c, 2.0, rtol=0, atol=1e-12)
     curv.raw[...] = jnp.log(0.5)
@@ -201,7 +201,7 @@ def test_rsgd_single_step_equals_literal_riemannian_step(use_expmap):
     x0 = jnp.array([0.3, -0.4])
     g = jnp.array([0.7, 0.2])
 
-    param = mark_manifold_param(nnx.Param(x0), manifold=poincare, curvature=c)
+    param = mark_manifold_param(nnx.Param(x0), manifold=poincare, c=c)
     tx = riemannian_sgd(learning_rate=lr, momentum=0.0, use_expmap=use_expmap)
     updates, _ = tx.update(g, tx.init(param), param)
 
@@ -229,7 +229,7 @@ def test_rsgd_flat_limit_is_optax_sgd_at_a_quarter_of_the_learning_rate():
     x0 = jnp.array([0.3, -0.4])
     g = jnp.array([0.7, 0.2])
 
-    param = mark_manifold_param(nnx.Param(x0), manifold=poincare, curvature=c)
+    param = mark_manifold_param(nnx.Param(x0), manifold=poincare, c=c)
     tx = riemannian_sgd(learning_rate=lr, momentum=0.0)
     updates, _ = tx.update(g, tx.init(param), param)
 
@@ -258,7 +258,7 @@ def test_retraction_is_a_first_order_approximation_of_the_expmap():
     g = jnp.array([0.7, 0.2])
 
     def endpoint(lr, use_expmap):
-        param = mark_manifold_param(nnx.Param(x0), manifold=poincare, curvature=c)
+        param = mark_manifold_param(nnx.Param(x0), manifold=poincare, c=c)
         tx = riemannian_sgd(learning_rate=lr, momentum=0.0, use_expmap=use_expmap)
         updates, _ = tx.update(g, tx.init(param), param)
         return x0 + updates
@@ -289,7 +289,7 @@ def test_rsgd_convergence_to_target(use_expmap):
     param = mark_manifold_param(
         nnx.Param(x_init),
         manifold=poincare,
-        curvature=c,
+        c=c,
     )
 
     # Create optimizer
@@ -332,7 +332,7 @@ def test_rsgd_momentum_transport(momentum):
     lr = 0.1
     x0 = jnp.array([0.1, 0.1])
 
-    param = mark_manifold_param(nnx.Param(x0), manifold=poincare, curvature=c)
+    param = mark_manifold_param(nnx.Param(x0), manifold=poincare, c=c)
     tx = riemannian_sgd(learning_rate=lr, momentum=momentum, use_expmap=True)
     opt_state = tx.init(param)
 
@@ -375,7 +375,7 @@ def test_rsgd_mixed_parameters():
             self.manifold = mark_manifold_param(
                 nnx.Param(jnp.array([0.1, 0.1])),
                 manifold=poincare,
-                curvature=c,
+                c=c,
             )
 
     model = MixedModel(rngs=nnx.Rngs(0))
@@ -411,7 +411,7 @@ def test_radam_convergence_to_target(use_expmap):
     param = mark_manifold_param(
         nnx.Param(x_init),
         manifold=poincare,
-        curvature=c,
+        c=c,
     )
 
     tx = riemannian_adam(learning_rate=0.1, use_expmap=use_expmap)
@@ -446,7 +446,7 @@ def test_radam_moment_transport():
     beta1, beta2, eps = 0.9, 0.999, 1e-8
     x0 = jnp.array([0.1, 0.1])
 
-    param = mark_manifold_param(nnx.Param(x0), manifold=poincare, curvature=c)
+    param = mark_manifold_param(nnx.Param(x0), manifold=poincare, c=c)
     tx = riemannian_adam(learning_rate=lr, beta1=beta1, beta2=beta2, eps=eps, use_expmap=True)
     opt_state = tx.init(param)
 
@@ -494,7 +494,7 @@ def test_radam_mixed_parameters():
             self.manifold = mark_manifold_param(
                 nnx.Param(jnp.array([0.1, 0.1])),
                 manifold=poincare,
-                curvature=c,
+                c=c,
             )
 
     model = MixedModel(rngs=nnx.Rngs(0))
@@ -635,7 +635,7 @@ def test_params_required_error():
     param = mark_manifold_param(
         nnx.Param(jnp.array([0.1, 0.2])),
         manifold=poincare,
-        curvature=1.0,
+        c=1.0,
     )
 
     tx = riemannian_sgd(learning_rate=0.1)
@@ -661,7 +661,7 @@ def test_no_nan_over_many_updates_near_boundary():
     param = mark_manifold_param(
         nnx.Param(jnp.array([0.5, 0.5])),  # Start closer to boundary
         manifold=poincare,
-        curvature=c,
+        c=c,
     )
 
     tx = riemannian_sgd(learning_rate=0.1, use_expmap=True)
@@ -693,7 +693,7 @@ def test_zero_gradient():
     param = mark_manifold_param(
         nnx.Param(jnp.array([0.1, 0.2])),
         manifold=poincare,
-        curvature=1.0,
+        c=1.0,
     )
 
     tx = riemannian_sgd(learning_rate=0.1)
@@ -733,7 +733,7 @@ def test_nnx_optimizer_boundary_point_stays_on_manifold(make_tx):
             self.x = mark_manifold_param(
                 nnx.Param(jnp.array([0.9, 0.0])),
                 manifold=poincare,
-                curvature=c,
+                c=c,
             )
 
     model = BoundaryModel()
@@ -762,7 +762,7 @@ def test_nnx_optimizer_embedding_table():
         def __init__(self):
             init = jax.random.normal(jax.random.key(0), (8, 4)) * 0.2
             init = jax.vmap(poincare.proj, in_axes=(0, None))(init, c)
-            self.emb = mark_manifold_param(nnx.Param(init), manifold=poincare, curvature=c)
+            self.emb = mark_manifold_param(nnx.Param(init), manifold=poincare, c=c)
             self.head = nnx.Param(jnp.ones((4,)))  # mixed Euclidean param
 
     model = EmbModel()
@@ -885,7 +885,7 @@ def test_lr_schedule_changes_the_step_size_each_update():
             self.manifold = mark_manifold_param(
                 nnx.Param(jnp.array([0.1, -0.05])),
                 manifold=poincare,
-                curvature=c,
+                c=c,
             )
 
     model = SchedModel()
@@ -922,7 +922,7 @@ def test_learnable_curvature_is_reevaluated_on_every_update():
     x0 = jnp.array([0.3, -0.4])
     g = jnp.array([0.7, 0.2])
     curv = LearnableCurvature(init_c=1.0, param_dtype=jnp.float64)
-    params = {"point": mark_manifold_param(nnx.Param(x0), manifold=poincare, curvature=curv), "curv": curv.raw}
+    params = {"point": mark_manifold_param(nnx.Param(x0), manifold=poincare, c=curv), "curv": curv.raw}
     grads = {"point": g, "curv": jnp.zeros(())}
     tx = riemannian_sgd(learning_rate=lr, momentum=0.0)
     state = tx.init(params)
@@ -946,7 +946,7 @@ def test_learnable_curvature_is_reevaluated_on_every_update():
 
 def test_scalar_manifold_param_raises():
     """A 0-d ManifoldParam is not a manifold point and must be rejected, not vmapped."""
-    param = mark_manifold_param(nnx.Param(jnp.array(0.3)), manifold=poincare, curvature=1.0)
+    param = mark_manifold_param(nnx.Param(jnp.array(0.3)), manifold=poincare, c=1.0)
     tx = riemannian_sgd(learning_rate=0.1)
     opt_state = tx.init(param)
 
@@ -962,7 +962,7 @@ def test_leaf_count_mismatch_raises():
     """
     tx = riemannian_sgd(learning_rate=0.1)
     two_leaves = {
-        "a": mark_manifold_param(nnx.Param(jnp.array([0.1, 0.2])), manifold=poincare, curvature=1.0),
+        "a": mark_manifold_param(nnx.Param(jnp.array([0.1, 0.2])), manifold=poincare, c=1.0),
         "b": nnx.Param(jnp.zeros(3)),
     }
     opt_state = tx.init(two_leaves)
@@ -996,7 +996,7 @@ def test_hyperboloid_momentum_stays_minkowski_tangent_after_transport():
     x0 = hyperboloid.proj(jnp.array([1.0, 0.4, -0.3]), c)
     target = hyperboloid.proj(jnp.array([1.0, -0.8, 0.6]), c)
 
-    param = mark_manifold_param(nnx.Param(x0), manifold=hyperboloid, curvature=c)
+    param = mark_manifold_param(nnx.Param(x0), manifold=hyperboloid, c=c)
     tx = riemannian_sgd(learning_rate=lr, momentum=mom, use_expmap=True)
     state = tx.init(param)
 
@@ -1036,7 +1036,7 @@ def test_radam_second_moment_is_the_riemannian_norm_not_the_elementwise_square()
     x0 = hyperboloid.proj(jnp.array([1.0, 0.4, -0.3]), c)
     g = jnp.array([0.9, 0.2, -0.7])
 
-    param = mark_manifold_param(nnx.Param(x0), manifold=hyperboloid, curvature=c)
+    param = mark_manifold_param(nnx.Param(x0), manifold=hyperboloid, c=c)
     tx = riemannian_adam(learning_rate=lr, beta1=beta1, beta2=beta2, eps=eps)
     updates, state = tx.update(g, tx.init(param), param)
 
@@ -1091,7 +1091,7 @@ def _descend_from_large_radius(tx, dtype) -> tuple[jnp.ndarray, list[float], boo
     # 0.5 nats further out along the same ray: a_target = 10 + 0.5·√c.
     target = _hyp_point_at_scaled_radius(10.0 + 0.5 * np.sqrt(c), c, dim, dtype)
 
-    param = mark_manifold_param(nnx.Param(x0), manifold=manifold, curvature=c)
+    param = mark_manifold_param(nnx.Param(x0), manifold=manifold, c=c)
     state = tx.init(param)
 
     def loss_fn(z):
@@ -1167,7 +1167,7 @@ class _CurvedPoint(nnx.Module):
 
     def __init__(self, manifold, x0):
         self.curv = LearnableCurvature(init_c=1.0, param_dtype=jnp.float64)
-        self.point = ManifoldParam(x0, manifold=manifold, curvature=self.curv)
+        self.point = ManifoldParam(x0, manifold=manifold, c=self.curv)
         self.w = nnx.Param(jnp.array([0.5, -1.0]))
 
 
@@ -1296,7 +1296,7 @@ def _carried_step_from_scaled_radius(a: float, dtype) -> tuple[jnp.ndarray, jnp.
     spatial = np.sinh(a) / np.sqrt(c0) * np.ones(dim) / np.sqrt(dim)
     x0 = jnp.asarray(np.concatenate([[np.cosh(a) / np.sqrt(c0)], spatial]).astype(np.float32)).astype(dtype)
     curv = LearnableCurvature(init_c=c0, param_dtype=dtype)
-    params = {"point": mark_manifold_param(nnx.Param(x0), manifold=Hyperboloid(dtype=dtype), curvature=curv), "curv": curv.raw}
+    params = {"point": mark_manifold_param(nnx.Param(x0), manifold=Hyperboloid(dtype=dtype), c=curv), "curv": curv.raw}
     tx = riemannian_adam(learning_rate=0.01)
     state = tx.init(params)
     rng = np.random.default_rng(0)
@@ -1351,7 +1351,7 @@ def test_stereographic_learnable_curvature_crosses_zero_jit_equals_eager():
     class SignedPoint(nnx.Module):
         def __init__(self):
             self.curv = LearnableCurvature(init_c=0.1, parameterization="identity", param_dtype=jnp.float64)
-            self.point = ManifoldParam(jnp.array([0.1, -0.1]), manifold=manifold, curvature=self.curv)
+            self.point = ManifoldParam(jnp.array([0.1, -0.1]), manifold=manifold, c=self.curv)
 
     def loss_fn(model):
         c = model.curv()
@@ -1384,9 +1384,9 @@ def test_raw_callable_curvature_raises_type_error(make_curvature):
     cannot see under jit; it now fails at construction, with the supported spelling in the message.
     """
     with pytest.raises(TypeError, match="LearnableCurvature"):
-        ManifoldParam(jnp.array([0.1, 0.2]), manifold=poincare, curvature=make_curvature())
+        ManifoldParam(jnp.array([0.1, 0.2]), manifold=poincare, c=make_curvature())
     with pytest.raises(TypeError, match="LearnableCurvature"):
-        mark_manifold_param(nnx.Param(jnp.array([0.1, 0.2])), manifold=poincare, curvature=make_curvature())
+        mark_manifold_param(nnx.Param(jnp.array([0.1, 0.2])), manifold=poincare, c=make_curvature())
 
 
 def _mask_out_curvature(params):
@@ -1462,7 +1462,7 @@ class _StaticPoint(nnx.Module):
     """A manifold-valued point at a fixed c = 1 next to a Euclidean weight."""
 
     def __init__(self, manifold, x0):
-        self.point = ManifoldParam(x0, manifold=manifold, curvature=1.0)
+        self.point = ManifoldParam(x0, manifold=manifold, c=1.0)
         self.w = nnx.Param(jnp.array([0.5, -1.0]))
 
 
@@ -1533,7 +1533,7 @@ def test_none_gradient_leaves_keep_every_other_leaf_in_place(frozen, pure):
     x0, g_point = jnp.array([0.1, 0.2]), jnp.array([0.3, -0.4])
     w0, g_w = jnp.array([1.0, 2.0]), jnp.array([0.5, 0.5])
     params = {
-        "point": mark_manifold_param(nnx.Param(x0), manifold=poincare, curvature=1.0),
+        "point": mark_manifold_param(nnx.Param(x0), manifold=poincare, c=1.0),
         "w": nnx.Param(w0),
     }
     tx = riemannian_adam(learning_rate=lr)
@@ -1560,7 +1560,7 @@ def test_none_gradient_leaves_keep_every_other_leaf_in_place(frozen, pure):
 
 class _PointAndWeight(nnx.Module):
     def __init__(self, dtype):
-        self.point = ManifoldParam(jnp.array([0.3, -0.2], dtype=dtype), manifold=Poincare(dtype=dtype), curvature=1.0)
+        self.point = ManifoldParam(jnp.array([0.3, -0.2], dtype=dtype), manifold=Poincare(dtype=dtype), c=1.0)
         self.w = nnx.Param(jnp.array([0.5, -1.0], dtype=dtype))
 
 
@@ -1644,7 +1644,7 @@ def test_radam_second_moment_is_one_scalar_per_manifold_point():
     table0 = jnp.array([[0.1, 0.2, -0.3], [0.4, -0.1, 0.0]])
     g_table = jnp.array([[0.3, -0.4, 0.1], [-0.2, 0.5, 0.7]])
     params = {
-        "table": mark_manifold_param(nnx.Param(table0), manifold=poincare, curvature=c),
+        "table": mark_manifold_param(nnx.Param(table0), manifold=poincare, c=c),
         "w": nnx.Param(jnp.array([1.0, 2.0, 3.0])),
     }
     tx = riemannian_adam(learning_rate=lr, beta2=beta2, eps=eps)
@@ -1672,7 +1672,7 @@ def test_radam_accepts_a_second_moment_saved_with_the_full_point_shape():
     """
     c = 1.0
     table0 = jnp.array([[0.1, 0.2, -0.3], [0.4, -0.1, 0.0]])
-    params = {"table": mark_manifold_param(nnx.Param(table0), manifold=poincare, curvature=c)}
+    params = {"table": mark_manifold_param(nnx.Param(table0), manifold=poincare, c=c)}
     tx = riemannian_adam(learning_rate=0.05)
 
     def loss_fn(t):

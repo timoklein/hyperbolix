@@ -269,12 +269,8 @@ def test_isometry_preserves_distance_from_origin(
     atol, rtol = tolerance
 
     d_pv = jax.vmap(lambda a: pv.dist_0(a, c))(pv_points)
-    d_p = jax.vmap(lambda a: poincare.dist_0(a, c))(
-        _batch(iso.pv_to_poincare)(pv_points, c)
-    )
-    d_h = jax.vmap(lambda a: hyperboloid.dist_0(a, c))(
-        _batch(iso.pv_to_hyperboloid)(pv_points, c)
-    )
+    d_p = jax.vmap(lambda a: poincare.dist_0(a, c))(_batch(iso.pv_to_poincare)(pv_points, c))
+    d_h = jax.vmap(lambda a: hyperboloid.dist_0(a, c))(_batch(iso.pv_to_hyperboloid)(pv_points, c))
 
     assert jnp.allclose(d_pv, d_p, atol=atol, rtol=rtol)
     assert jnp.allclose(d_pv, d_h, atol=atol, rtol=rtol)
@@ -566,12 +562,8 @@ def test_klein_isometry_preserves_distance_from_origin(
     k_np = np.asarray(klein_points, dtype=np.float64)
     d_oracle = np.arctanh(np.sqrt(c) * np.linalg.norm(k_np, axis=-1)) / np.sqrt(c)
 
-    d_p = jax.vmap(lambda a: poincare.dist_0(a, c))(
-        _batch(iso.klein_to_poincare)(klein_points, c)
-    )
-    d_h = jax.vmap(lambda a: hyperboloid.dist_0(a, c))(
-        _batch(iso.klein_to_hyperboloid)(klein_points, c)
-    )
+    d_p = jax.vmap(lambda a: poincare.dist_0(a, c))(_batch(iso.klein_to_poincare)(klein_points, c))
+    d_h = jax.vmap(lambda a: hyperboloid.dist_0(a, c))(_batch(iso.klein_to_hyperboloid)(klein_points, c))
     d_pv = jax.vmap(lambda a: pv.dist_0(a, c))(_batch(iso.klein_to_pv)(klein_points, c))
 
     assert np.allclose(np.asarray(d_p), d_oracle, atol=atol, rtol=rtol)

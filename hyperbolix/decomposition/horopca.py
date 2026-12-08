@@ -371,8 +371,8 @@ class HoroPCA:
     def __init__(
         self,
         manifold: Manifold,
-        n_components: int,
         *,
+        n_components: int,
         lr: float = 1e-3,
         max_steps: int = 100,
         center_data: bool = True,

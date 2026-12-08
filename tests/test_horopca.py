@@ -374,8 +374,8 @@ def test_float64_curvature_keeps_float32_output(model, c_kind):
 
     cls, from_hyp = INPUT_MODELS[model]
     data = _in_model(x_NA, from_hyp, c)
-    out_64 = HoroPCA(cls(dtype=dtype), 2, max_steps=5).fit_transform(data, c_64, key)
-    out_py = HoroPCA(cls(dtype=dtype), 2, max_steps=5).fit_transform(data, c, key)
+    out_64 = HoroPCA(cls(dtype=dtype), n_components=2, max_steps=5).fit_transform(data, c_64, key)
+    out_py = HoroPCA(cls(dtype=dtype), n_components=2, max_steps=5).fit_transform(data, c, key)
     assert out_64.dtype == dtype
     np.testing.assert_allclose(np.asarray(out_64), np.asarray(out_py), rtol=0, atol=1e-6)
 
@@ -394,7 +394,7 @@ def test_transform_shapes_and_models(dtype, k, model):
     x = _in_model(_hyp_points(16, n, dim, c, sigma=0.5, dtype=dtype), from_hyp, c)
     key = jax.random.PRNGKey(0)
 
-    z = HoroPCA(manifold, k, max_steps=30).fit_transform(x, c, key)
+    z = HoroPCA(manifold, n_components=k, max_steps=30).fit_transform(x, c, key)
     assert z.shape == (n, k + 1 if model == "Hyperboloid" else k)
     assert bool(jax.vmap(manifold.is_in_manifold, in_axes=(0, None))(z, c).all())
     if model == "Poincare":
@@ -417,8 +417,8 @@ def test_input_model_equivalence(dtype, c, model):
     x_ball = jax.vmap(iso.hyperboloid_to_poincare, in_axes=(0, None))(x_hyp, c)
     key = jax.random.PRNGKey(0)
 
-    z = HoroPCA(manifold, 2, max_steps=50).fit_transform(_in_model(x_hyp, from_hyp, c), c, key)
-    z_ball = HoroPCA(P, 2, max_steps=50).fit_transform(x_ball, c, key)
+    z = HoroPCA(manifold, n_components=2, max_steps=50).fit_transform(_in_model(x_hyp, from_hyp, c), c, key)
+    z_ball = HoroPCA(P, n_components=2, max_steps=50).fit_transform(x_ball, c, key)
 
     d_model = compute_pairwise_distances(z, manifold, c)
     d_ball = compute_pairwise_distances(z_ball, P, c)
@@ -438,7 +438,7 @@ def test_center_data_flow(dtype, c):
     x = _hyp_points(18, 24, dim, c, sigma=0.5, dtype=dtype)
     key = jax.random.PRNGKey(0)
 
-    model = HoroPCA(H, 2, max_steps=50, center_data=True).fit(x, c, key)
+    model = HoroPCA(H, n_components=2, max_steps=50, center_data=True).fit(x, c, key)
 
     # mean_ is a Karcher mean of the (on-manifold) input.
     logs = jax.vmap(H.logmap, in_axes=(0, None, None))(x, model.mean_, c)
@@ -446,12 +446,12 @@ def test_center_data_flow(dtype, c):
     assert residual < karcher_atol
 
     # Pairwise variance is invariant under the isometric centering boost.
-    model_nc = HoroPCA(H, 2, max_steps=50, center_data=False).fit(x, c, key)
+    model_nc = HoroPCA(H, n_components=2, max_steps=50, center_data=False).fit(x, c, key)
     assert float(model.total_variance_) == pytest.approx(float(model_nc.total_variance_), rel=var_rtol)
 
     # transform(train) reproduces fit_transform.
     z_transform = model.transform(x)
-    z_fit = HoroPCA(H, 2, max_steps=50, center_data=True).fit_transform(x, c, key)
+    z_fit = HoroPCA(H, n_components=2, max_steps=50, center_data=True).fit_transform(x, c, key)
     assert jnp.allclose(z_transform, z_fit, atol=out_atol)
 
 
@@ -470,7 +470,7 @@ def test_centering_matches_boost_in_float64():
     c, dim = 0.5, 5
     H = Hyperboloid(dtype=jnp.float64)
     x = _cluster_at_radius(2.0, c, dim, 24, 0.5, seed=3)
-    model = HoroPCA(H, 2, max_steps=10).fit(x, c, jax.random.PRNGKey(1))
+    model = HoroPCA(H, n_components=2, max_steps=10).fit(x, c, jax.random.PRNGKey(1))
     _, ball_boost_NK = transform_horopca(H.proj_batch(x @ model.boost_.T, c), model.components_, c)
     z_boost = jax.vmap(iso.poincare_to_hyperboloid, in_axes=(0, None))(ball_boost_NK, c)
     np.testing.assert_allclose(np.asarray(model.transform(x)), np.asarray(z_boost), atol=1e-12)
@@ -491,12 +491,12 @@ def test_centering_at_large_radius_matches_float64():
     H32, H64 = Hyperboloid(dtype=jnp.float32), Hyperboloid(dtype=jnp.float64)
     x32 = H32.proj_batch(_cluster_at_radius(8.0, c, dim, 64, 0.3, seed=11).astype(jnp.float32), c)
     x64 = H64.proj_batch(x32.astype(jnp.float64), c)  # the same float32 points, time slot rebuilt in float64
-    model32 = HoroPCA(H32, 2, max_steps=20).fit(x32, c, jax.random.PRNGKey(0))
+    model32 = HoroPCA(H32, n_components=2, max_steps=20).fit(x32, c, jax.random.PRNGKey(0))
 
     var64 = float(jnp.mean(compute_pairwise_distances(x64, H64, c) ** 2))
     assert float(model32.total_variance_) == pytest.approx(var64, rel=1e-3)
 
-    model64 = HoroPCA(H64, 2)
+    model64 = HoroPCA(H64, n_components=2)
     model64.components_ = model32.components_.astype(jnp.float64)
     model64.mean_ = H64.proj(model32.mean_.astype(jnp.float64), c)
     model64.boost_ = H64.lorentz_boost(model64.mean_, c)
@@ -528,7 +528,7 @@ def test_end_to_end_recovery(dtype):
     rot, _ = jnp.linalg.qr(jax.random.normal(jax.random.PRNGKey(3), (dim, dim), dtype=dtype))
     x_rot = jax.vmap(H.proj, in_axes=(0, None))(x_hi.at[:, 1:].set(x_hi[:, 1:] @ rot.T), c)
 
-    model = HoroPCA(H, 2, max_steps=1000, lr=1e-2).fit(x_rot, c, jax.random.PRNGKey(9))
+    model = HoroPCA(H, n_components=2, max_steps=1000, lr=1e-2).fit(x_rot, c, jax.random.PRNGKey(9))
     z = model.transform(x_rot)  # (n, 3) hyperboloid
 
     # Pairwise distances of the recovered 2-D embedding match the original 2-D points.
@@ -561,7 +561,7 @@ def test_poincare_boundary_input_is_finite(dtype):
     boundary_D = jnp.zeros(5, dtype=dtype).at[0].set(1.0 / jnp.sqrt(jnp.asarray(c, dtype=dtype)))
     x_ball = x_ball.at[0].set(boundary_D)  # exactly on the ball boundary
 
-    model = HoroPCA(P, 2, max_steps=30).fit(x_ball, c, jax.random.PRNGKey(0))
+    model = HoroPCA(P, n_components=2, max_steps=30).fit(x_ball, c, jax.random.PRNGKey(0))
     z = model.transform(x_ball)
 
     assert np.isfinite(np.asarray(model.mean_)).all()
@@ -634,14 +634,14 @@ def test_horopca_validation_errors():
     key = jax.random.PRNGKey(0)
 
     with pytest.raises(ValueError, match="supports 'Poincare', 'Hyperboloid', 'ProperVelocity', 'Klein' or 'HalfSpace'"):
-        HoroPCA(Euclidean(dtype=dtype), 2)
+        HoroPCA(Euclidean(dtype=dtype), n_components=2)
 
     with pytest.raises(ValueError, match="Expected a 2D array"):
-        HoroPCA(H, 2).fit(x_NA[0], c, key)
+        HoroPCA(H, n_components=2).fit(x_NA[0], c, key)
 
     for bad_k in (0, 6):  # spatial dim is 5
         with pytest.raises(ValueError, match="n_components must satisfy"):
-            HoroPCA(H, bad_k).fit(x_NA, c, key)
+            HoroPCA(H, n_components=bad_k).fit(x_NA, c, key)
 
     with pytest.raises(ValueError, match="must be fitted before calling transform"):
-        HoroPCA(H, 2).transform(x_NA)
+        HoroPCA(H, n_components=2).transform(x_NA)
