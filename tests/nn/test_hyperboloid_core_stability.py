@@ -41,19 +41,19 @@ from hyperbolix.decomposition.frechet import frechet_mean  # noqa: E402
 from hyperbolix.manifolds import Hyperboloid, Poincare  # noqa: E402
 from hyperbolix.manifolds.isometry_mappings import poincare_to_hyperboloid  # noqa: E402
 from hyperbolix.nn.hyperboloid_core import (  # noqa: E402
-    MATMUL_PRECISION,
-    lorentz_midpoint,
-    lorentz_residual,
+    hyperboloid_midpoint,
+    hyperboloid_residual,
     spatial_to_hyperboloid,
 )
 from hyperbolix.utils.math_utils import floor_at  # noqa: E402
+from hyperbolix.utils.precision import MATMUL_PRECISION  # noqa: E402
 
 # ---------------------------------------------------------------------------------------
 # Anti-reversion oracles: verbatim transcriptions of the pre-fix (naive) bodies.
 # ---------------------------------------------------------------------------------------
 
 
-def _naive_lorentz_residual(x, y, w_y, c, eps=1e-7):
+def _naive_lorentz_residual(x, y, c, *, w_y, eps=1e-7):
     """Old ``lorentz_residual`` body: ``<ave,ave>_L`` as the literal ``-ave_0^2 + ||ave_s||^2``."""
     ave_A = x + w_y * y
     mink_1 = -(ave_A[..., 0:1] ** 2) + jnp.sum(ave_A[..., 1:] ** 2, axis=-1, keepdims=True)
@@ -308,10 +308,10 @@ def test_lorentz_residual_float32_forward_accuracy():
     for seed in _SEEDS:
         x64_A, y64_A = _near_pair(seed, _D, _C, _SNORM)
         x32_A, y32_A = x64_A.astype(jnp.float32), y64_A.astype(jnp.float32)
-        truth_A = lorentz_residual(x64_A, y64_A, 1.0, _C)  # identity is exact -> f64 is the truth
+        truth_A = hyperboloid_residual(x64_A, y64_A, _C, w_y=1.0)  # identity is exact -> f64 is the truth
 
-        lib = _rel_err(lorentz_residual(x32_A, y32_A, 1.0, _C), truth_A)
-        naive = _rel_err(_naive_lorentz_residual(x32_A, y32_A, 1.0, _C), truth_A)
+        lib = _rel_err(hyperboloid_residual(x32_A, y32_A, _C, w_y=1.0), truth_A)
+        naive = _rel_err(_naive_lorentz_residual(x32_A, y32_A, _C, w_y=1.0), truth_A)
         naive_errs.append(naive)
 
         assert lib < 1e-5, f"seed {seed}: library float32 forward rel. error {lib:.2e}"
@@ -329,14 +329,14 @@ def test_lorentz_residual_float32_gradient_accuracy():
 
         def loss(fn, g_A=g64_A):
             def inner(x_A, y_A):
-                return jnp.sum(fn(x_A, y_A, 1.0, _C) * g_A.astype(x_A.dtype))
+                return jnp.sum(fn(x_A, y_A, _C, w_y=1.0) * g_A.astype(x_A.dtype))
 
             return inner
 
-        truth_A = jax.grad(loss(lorentz_residual))(x64_A, y64_A)
+        truth_A = jax.grad(loss(hyperboloid_residual))(x64_A, y64_A)
         x32_A, y32_A = x64_A.astype(jnp.float32), y64_A.astype(jnp.float32)
 
-        lib = _rel_err(jax.grad(loss(lorentz_residual))(x32_A, y32_A), truth_A)
+        lib = _rel_err(jax.grad(loss(hyperboloid_residual))(x32_A, y32_A), truth_A)
         naive = _rel_err(jax.grad(loss(_naive_lorentz_residual))(x32_A, y32_A), truth_A)
         naive_errs.append(naive)
 
@@ -358,9 +358,9 @@ def test_lorentz_residual_no_eps_inflation():
     naive_ratios = []
     for seed in range(8):
         x32_A = _onsheet(jax.random.PRNGKey(seed), _D, _C, snorm, dtype=jnp.float32)
-        out_A = lorentz_residual(x32_A, x32_A, 1.0, _C)
+        out_A = hyperboloid_residual(x32_A, x32_A, _C, w_y=1.0)
         assert _rel_err(out_A, x32_A) < 1e-5, f"seed {seed}: lorentz_residual(x, x, 1) != x"
-        naive_ratios.append(float(_naive_lorentz_residual(x32_A, x32_A, 1.0, _C)[0] / x32_A[0]))
+        naive_ratios.append(float(_naive_lorentz_residual(x32_A, x32_A, _C, w_y=1.0)[0] / x32_A[0]))
 
     assert max(naive_ratios) > 1e3, f"naive time coordinate never inflated: max ratio {max(naive_ratios):.4g}"
 
@@ -380,8 +380,8 @@ def test_lorentz_midpoint_float32_accuracy():
         g64_NA = jax.random.normal(jax.random.PRNGKey(700 + seed), (n, _D + 1), dtype=jnp.float64)
         pts32_MA, w32_NM = pts64_MA.astype(jnp.float32), w64_NM.astype(jnp.float32)
 
-        truth_NA = lorentz_midpoint(pts64_MA, w64_NM, _C)
-        lib = _rel_err(lorentz_midpoint(pts32_MA, w32_NM, _C), truth_NA)
+        truth_NA = hyperboloid_midpoint(pts64_MA, w64_NM, _C)
+        lib = _rel_err(hyperboloid_midpoint(pts32_MA, w32_NM, _C), truth_NA)
         naive = _rel_err(_naive_lorentz_midpoint(pts32_MA, w32_NM, _C), truth_NA)
         naive_errs.append(naive)
         assert lib < 1e-5, f"seed {seed}: library float32 forward rel. error {lib:.2e}"
@@ -393,8 +393,8 @@ def test_lorentz_midpoint_float32_accuracy():
 
             return inner
 
-        grad_truth_MA = jax.grad(loss(lorentz_midpoint))(pts64_MA)
-        lib_grad = _rel_err(jax.grad(loss(lorentz_midpoint))(pts32_MA), grad_truth_MA)
+        grad_truth_MA = jax.grad(loss(hyperboloid_midpoint))(pts64_MA)
+        lib_grad = _rel_err(jax.grad(loss(hyperboloid_midpoint))(pts32_MA), grad_truth_MA)
         assert lib_grad < 3e-3, f"seed {seed}: library float32 gradient rel. error {lib_grad:.2e}"
 
     assert max(naive_errs) > 1e-3, f"naive float32 forward rel. error never exceeded 1e-3: {max(naive_errs):.2e}"
@@ -427,8 +427,8 @@ def test_lorentz_midpoint_radial_cloud_at_radius_9_matches_float64():
         w64_NM = jnp.full((1, m), 1.0 / m, dtype=jnp.float64)
         w32_NM = w64_NM.astype(jnp.float32)
 
-        truth_NA = lorentz_midpoint(pts64_MA, w64_NM, c)
-        lib = _geodesic_err(lorentz_midpoint(pts32_MA, w32_NM, c), truth_NA, c)
+        truth_NA = hyperboloid_midpoint(pts64_MA, w64_NM, c)
+        lib = _geodesic_err(hyperboloid_midpoint(pts32_MA, w32_NM, c), truth_NA, c)
         naive = _geodesic_err(_naive_lorentz_midpoint(pts32_MA, w32_NM, c), truth_NA, c)
         naive_errs.append(naive)
 
@@ -471,8 +471,8 @@ def test_lorentz_midpoint_angular_cloud_matches_float64(sigma_a, a):
         w64_NM = jnp.full((1, m), 1.0 / m, dtype=jnp.float64)
         w32_NM = w64_NM.astype(jnp.float32)
 
-        truth_NA = lorentz_midpoint(pts64_MA, w64_NM, c)
-        lib = _geodesic_err(lorentz_midpoint(pts32_MA, w32_NM, c), truth_NA, c)
+        truth_NA = hyperboloid_midpoint(pts64_MA, w64_NM, c)
+        lib = _geodesic_err(hyperboloid_midpoint(pts32_MA, w32_NM, c), truth_NA, c)
         assert lib < bound, f"seed {seed}: float32 midpoint {lib:.2e} geodesic from the float64 one"
 
 
@@ -499,7 +499,7 @@ def test_lorentz_midpoint_batched_matches_literal_definition_float64(c):
     pts_BHMA = _polar_points(a_BHM, u_BHMD, c)
     w_BHNM = jax.nn.softmax(jax.random.normal(k_w, (b, h, n, m), dtype=jnp.float64), axis=-1)
 
-    got_BHNA = lorentz_midpoint(pts_BHMA, w_BHNM, c)
+    got_BHNA = hyperboloid_midpoint(pts_BHMA, w_BHNM, c)
     assert got_BHNA.shape == (b, h, n, d + 1)
 
     pts_np, w_np = np.asarray(pts_BHMA, dtype=np.float64), np.asarray(w_BHNM, dtype=np.float64)
@@ -546,9 +546,9 @@ def test_lorentz_residual_small_norm_matches_naive(c, snorm):
     for seed in _SEEDS:
         x64_A, y64_A = _near_pair(seed, _D, c, snorm)
         x32_A, y32_A = x64_A.astype(jnp.float32), y64_A.astype(jnp.float32)
-        lib_A = lorentz_residual(x32_A, y32_A, 1.0, c)
-        naive_A = _naive_lorentz_residual(x32_A, y32_A, 1.0, c)
-        truth_A = lorentz_residual(x64_A, y64_A, 1.0, c)
+        lib_A = hyperboloid_residual(x32_A, y32_A, c, w_y=1.0)
+        naive_A = _naive_lorentz_residual(x32_A, y32_A, c, w_y=1.0)
+        truth_A = hyperboloid_residual(x64_A, y64_A, c, w_y=1.0)
 
         assert _rel_err(lib_A, truth_A) < 1e-6, f"c={c}, |s|={snorm}, seed {seed}: library vs f64 truth"
         assert _rel_err(lib_A, naive_A) < tol, f"c={c}, |s|={snorm}, seed {seed}: library vs naive (tol {tol:.1e})"
@@ -567,9 +567,9 @@ def test_lorentz_midpoint_small_norm_matches_naive(c, snorm):
         pts64_MA = _near_points(seed, _D, c, snorm, m)
         w64_NM = _softmax_weights(600 + seed, n, m)
         pts32_MA, w32_NM = pts64_MA.astype(jnp.float32), w64_NM.astype(jnp.float32)
-        lib_NA = lorentz_midpoint(pts32_MA, w32_NM, c)
+        lib_NA = hyperboloid_midpoint(pts32_MA, w32_NM, c)
         naive_NA = _naive_lorentz_midpoint(pts32_MA, w32_NM, c)
-        truth_NA = lorentz_midpoint(pts64_MA, w64_NM, c)
+        truth_NA = hyperboloid_midpoint(pts64_MA, w64_NM, c)
 
         assert _rel_err(lib_NA, truth_NA) < 1e-6, f"c={c}, |s|={snorm}, seed {seed}: library vs f64 truth"
         assert _rel_err(lib_NA, naive_NA) < tol, f"c={c}, |s|={snorm}, seed {seed}: library vs naive (tol {tol:.1e})"
@@ -587,12 +587,12 @@ def test_lorentz_residual_edge_cases():
 
     # x == y with w_y = 1: 2x / sqrt(c * |<2x,2x>_L|) = 2x / 2 = x.
     x_A = _onsheet(jax.random.PRNGKey(11), _D, c, 3.0)
-    assert _rel_err(lorentz_residual(x_A, x_A, 1.0, c), x_A) < 1e-6
+    assert _rel_err(hyperboloid_residual(x_A, x_A, c, w_y=1.0), x_A) < 1e-6
 
     # Near the vertex (tiny spatial norm) the output must still satisfy <z,z>_L = -1/c.
     x_A = _onsheet(jax.random.PRNGKey(12), _D, c, 1e-3)
     y_A = _onsheet(jax.random.PRNGKey(13), _D, c, 1e-3)
-    z_A = lorentz_residual(x_A, y_A, 1.0, c)
+    z_A = hyperboloid_residual(x_A, y_A, c, w_y=1.0)
     lorentz_sq = -(z_A[0] ** 2) + jnp.sum(z_A[1:] ** 2)
     assert abs(float(lorentz_sq) + 1.0 / c) < 1e-9
     assert bool(manifold.is_in_manifold(z_A, c))
@@ -600,7 +600,7 @@ def test_lorentz_residual_edge_cases():
     # w_y = 0: ave = x, and c * |<x,x>_L| = 1, so the result is x unchanged.
     x_A = _onsheet(jax.random.PRNGKey(14), _D, c, 3.0)
     y_A = _onsheet(jax.random.PRNGKey(15), _D, c, 3.0)
-    assert _rel_err(lorentz_residual(x_A, y_A, 0.0, c), x_A) < 1e-6
+    assert _rel_err(hyperboloid_residual(x_A, y_A, c, w_y=0.0), x_A) < 1e-6
 
 
 def test_lorentz_midpoint_broadcasts_points_over_weight_batch():
@@ -609,10 +609,10 @@ def test_lorentz_midpoint_broadcasts_points_over_weight_batch():
     pts_MA = _near_points(21, _D, c, 2.0, m)  # (M, A) — no batch axis
     w_BNM = jax.nn.softmax(jax.random.normal(jax.random.PRNGKey(22), (b, n, m), dtype=jnp.float64), axis=-1)
 
-    out_BNA = lorentz_midpoint(pts_MA, w_BNM, c)
+    out_BNA = hyperboloid_midpoint(pts_MA, w_BNM, c)
     assert out_BNA.shape == (b, n, _D + 1)
 
-    expected_BNA = jnp.stack([lorentz_midpoint(pts_MA, w_BNM[i], c) for i in range(b)])
+    expected_BNA = jnp.stack([hyperboloid_midpoint(pts_MA, w_BNM[i], c) for i in range(b)])
     assert _rel_err(out_BNA, expected_BNA) < 1e-12
 
 
@@ -623,14 +623,14 @@ def test_jit_vmap_smoke():
 
     x_BA = jnp.stack([_onsheet(jax.random.PRNGKey(30 + i), _D, c, 2.0) for i in range(b)])
     y_BA = jnp.stack([_onsheet(jax.random.PRNGKey(40 + i), _D, c, 2.0) for i in range(b)])
-    res_BA = jax.jit(jax.vmap(lambda a, d: lorentz_residual(a, d, 1.0, c)))(x_BA, y_BA)
+    res_BA = jax.jit(jax.vmap(lambda a, d: hyperboloid_residual(a, d, c, w_y=1.0)))(x_BA, y_BA)
     assert res_BA.shape == (b, _D + 1)
     assert bool(jnp.all(jnp.isfinite(res_BA)))
     assert bool(jnp.all(jax.vmap(manifold.is_in_manifold, in_axes=(0, None))(res_BA, c)))
 
     pts_BMA = jnp.stack([_near_points(50 + i, _D, c, 2.0, m) for i in range(b)])
     w_BNM = jax.nn.softmax(jax.random.normal(jax.random.PRNGKey(60), (b, n, m), dtype=jnp.float64), axis=-1)
-    mid_BNA = jax.jit(jax.vmap(lambda p, w: lorentz_midpoint(p, w, c)))(pts_BMA, w_BNM)
+    mid_BNA = jax.jit(jax.vmap(lambda p, w: hyperboloid_midpoint(p, w, c)))(pts_BMA, w_BNM)
     assert mid_BNA.shape == (b, n, _D + 1)
     assert bool(jnp.all(jnp.isfinite(mid_BNA)))
     flat_KA = mid_BNA.reshape(-1, _D + 1)
@@ -701,7 +701,7 @@ def test_lorentz_midpoint_offsheet_extreme_input_stays_on_sheet(extreme_at):
     pts_MA = _points_with_extreme(80 + extreme_at, _D, c, m, extreme_at)
     w_NM = jnp.full((1, m), 1.0 / m, dtype=jnp.float64)
 
-    out_NA = lorentz_midpoint(pts_MA, w_NM, c)
+    out_NA = hyperboloid_midpoint(pts_MA, w_NM, c)
 
     assert bool(jnp.all(jnp.isfinite(out_NA))), f"extreme_at={extreme_at}: non-finite midpoint {out_NA}"
     assert float(out_NA[0, 0]) > 0.0, f"extreme_at={extreme_at}: midpoint not on the upper sheet"
@@ -716,7 +716,7 @@ def test_lorentz_residual_offsheet_extreme_input_stays_on_sheet(w_y):
     x_A = _boundary_lifted_point(_D, c)
     y_A = _onsheet(jax.random.PRNGKey(90), _D, c, 1.5)
 
-    out_A = lorentz_residual(x_A, y_A, w_y, c)
+    out_A = hyperboloid_residual(x_A, y_A, c, w_y=w_y)
 
     assert bool(jnp.all(jnp.isfinite(out_A))), f"w_y={w_y}: non-finite output {out_A}"
     assert float(out_A[0]) > 0.0, f"w_y={w_y}: output not on the upper sheet"
@@ -760,7 +760,7 @@ def _variance_midpoint_before_gemm(points, weights, c, eps=1e-7):
     neg_c_mink_N1 = (time_N * weighted_N)[..., None]
     denom_N1 = jnp.sqrt(floor_at(jnp.abs(neg_c_mink_N1), eps))
     z_NA = h_NA / denom_N1
-    return spatial_to_hyperboloid(z_NA[..., 1:], c_in=c, c_out=c, eps=eps)
+    return spatial_to_hyperboloid(z_NA[..., 1:], c, c_out=c, eps=eps)
 
 
 def _mixed_cloud_and_weights(seed, a, c, m=16, n=4, d=32, temperature=1.0):
@@ -776,14 +776,16 @@ def test_lorentz_midpoint_default_form_is_bitwise_unchanged(dtype):
     pts_MA, w_NM = _mixed_cloud_and_weights(3, 5.0, 0.5)
     pts_MA, w_NM = pts_MA.astype(dtype), w_NM.astype(dtype)
     before_NA = _variance_midpoint_before_gemm(pts_MA, w_NM, 0.5)
-    np.testing.assert_array_equal(np.asarray(lorentz_midpoint(pts_MA, w_NM, 0.5)), np.asarray(before_NA))
-    np.testing.assert_array_equal(np.asarray(lorentz_midpoint(pts_MA, w_NM, 0.5, form="variance")), np.asarray(before_NA))
+    np.testing.assert_array_equal(np.asarray(hyperboloid_midpoint(pts_MA, w_NM, 0.5)), np.asarray(before_NA))
+    np.testing.assert_array_equal(
+        np.asarray(hyperboloid_midpoint(pts_MA, w_NM, 0.5, centroid_form="variance")), np.asarray(before_NA)
+    )
 
 
 def test_lorentz_midpoint_rejects_unknown_form():
     pts_MA, w_NM = _mixed_cloud_and_weights(0, 1.0, 1.0)
     with pytest.raises(ValueError, match="form"):
-        lorentz_midpoint(pts_MA, w_NM, 1.0, form="clamp")
+        hyperboloid_midpoint(pts_MA, w_NM, 1.0, centroid_form="clamp")
 
 
 @pytest.mark.parametrize("temperature", [1.0, 30.0], ids=["soft", "peaked"])
@@ -800,13 +802,13 @@ def test_lorentz_midpoint_gemm_matches_variance(c, a, temperature):
     """
     for seed in _SEEDS:
         pts64_MA, w64_NM = _mixed_cloud_and_weights(seed, a, c, temperature=temperature)
-        truth_NA = lorentz_midpoint(pts64_MA, w64_NM, c)
+        truth_NA = hyperboloid_midpoint(pts64_MA, w64_NM, c)
 
-        gemm64_NA = lorentz_midpoint(pts64_MA, w64_NM, c, form="gemm")
+        gemm64_NA = hyperboloid_midpoint(pts64_MA, w64_NM, c, centroid_form="gemm")
         err64 = _geodesic_err(gemm64_NA, truth_NA, c)
         assert err64 < 1e-11, f"seed {seed}: float64 gemm midpoint {err64:.2e} geodesic from the variance one"
 
-        gemm32_NA = lorentz_midpoint(pts64_MA.astype(jnp.float32), w64_NM.astype(jnp.float32), c, form="gemm")
+        gemm32_NA = hyperboloid_midpoint(pts64_MA.astype(jnp.float32), w64_NM.astype(jnp.float32), c, centroid_form="gemm")
         assert gemm32_NA.dtype == jnp.float32
         err32 = _geodesic_err(gemm32_NA, truth_NA, c)
         assert err32 < 5e-4, f"seed {seed}: float32 gemm midpoint {err32:.2e} geodesic from the float64 variance one"
@@ -826,7 +828,7 @@ def test_lorentz_midpoint_gemm_gradient_matches_finite_differences():
     pts_MA, w_NM = _mixed_cloud_and_weights(5, 1.5, c, m=5, n=3, d=4)
 
     def fn(pts_MA, w_NM):
-        return lorentz_midpoint(pts_MA, w_NM, c, form="gemm")
+        return hyperboloid_midpoint(pts_MA, w_NM, c, centroid_form="gemm")
 
     check_grads(fn, (pts_MA, w_NM), order=2, modes=("fwd", "rev"), atol=1e-6, rtol=1e-6)
 
@@ -838,7 +840,7 @@ def test_lorentz_midpoint_degenerate_clouds_return_the_point(form):
     u_D = _spread_directions(jax.random.PRNGKey(7), jnp.eye(6, dtype=jnp.float64)[0], (), 0.4)
     x_A = _polar_points(jnp.asarray(2.5, dtype=jnp.float64), u_D, c)
 
-    single_NA = lorentz_midpoint(x_A[None], jnp.ones((1, 1), dtype=jnp.float64), c, form=form)
+    single_NA = hyperboloid_midpoint(x_A[None], jnp.ones((1, 1), dtype=jnp.float64), c, centroid_form=form)
     assert _geodesic_err(single_NA, x_A[None], c) < 1e-12
 
     m = 8
@@ -846,7 +848,7 @@ def test_lorentz_midpoint_degenerate_clouds_return_the_point(form):
     uniform_NM = jnp.full((1, m), 1.0 / m, dtype=jnp.float64)
     softmax_NM = _softmax_weights(11, 3, m)
     for w_NM in (uniform_NM, softmax_NM):
-        out_NA = lorentz_midpoint(same_MA, w_NM, c, form=form)
+        out_NA = hyperboloid_midpoint(same_MA, w_NM, c, centroid_form=form)
         assert _geodesic_err(out_NA, jnp.broadcast_to(x_A, out_NA.shape), c) < 1e-12
 
 
@@ -862,7 +864,7 @@ def _gemm_midpoint_before_floor(points, weights, c, eps=1e-7):
     neg_c_mink_N1 = c * (h_NA[..., :1] ** 2 - jnp.sum(h_NA[..., 1:] ** 2, axis=-1, keepdims=True))
     denom_N1 = jnp.sqrt(floor_at(jnp.abs(neg_c_mink_N1), eps))
     z_NA = h_NA / denom_N1
-    return spatial_to_hyperboloid(z_NA[..., 1:], c_in=c, c_out=c, eps=eps)
+    return spatial_to_hyperboloid(z_NA[..., 1:], c, c_out=c, eps=eps)
 
 
 def _gemm_value_and_bound(points, weights, c):
@@ -930,8 +932,8 @@ def test_lorentz_midpoint_gemm_float32_light_cone_point_keeps_the_centroid(weigh
     """
     c, m, d = 1.0, 8, 5
     s_D = jnp.zeros(d, dtype=jnp.float64).at[0].set(2.0**k)
-    pts64_MA = spatial_to_hyperboloid(jnp.broadcast_to(s_D, (m, d)), c, c)
-    pts32_MA = spatial_to_hyperboloid(pts64_MA[..., 1:].astype(jnp.float32), c, c)  # the float32 lift itself
+    pts64_MA = spatial_to_hyperboloid(jnp.broadcast_to(s_D, (m, d)), c, c_out=c)
+    pts32_MA = spatial_to_hyperboloid(pts64_MA[..., 1:].astype(jnp.float32), c, c_out=c)  # the float32 lift itself
     assert float(pts32_MA[0, 0]) == 2.0**k, "the float32 time coordinate is no longer on the light cone"
     if weights == "one_hot":
         w64_NM = jnp.eye(m, dtype=jnp.float64)[:3]
@@ -939,8 +941,8 @@ def test_lorentz_midpoint_gemm_float32_light_cone_point_keeps_the_centroid(weigh
         w64_NM = jnp.full((1, m), 1.0 / m, dtype=jnp.float64)
     else:
         w64_NM = _softmax_weights(5, 3, m)
-    truth_NA = lorentz_midpoint(pts64_MA, w64_NM, c)
-    got_NA = lorentz_midpoint(pts32_MA, w64_NM.astype(jnp.float32), c, form="gemm")
+    truth_NA = hyperboloid_midpoint(pts64_MA, w64_NM, c)
+    got_NA = hyperboloid_midpoint(pts32_MA, w64_NM.astype(jnp.float32), c, centroid_form="gemm")
     assert got_NA.dtype == jnp.float32
     err = _geodesic_err(got_NA, truth_NA, c)
     assert err < 1e-3, f"float32 gemm midpoint {err:.2e} geodesic from the float64 variance one"
@@ -969,10 +971,10 @@ def test_lorentz_midpoint_gemm_floor_repairs_far_rows_and_changes_nothing_else(a
     w64_R1M = jax.nn.softmax(jax.random.normal(k_w, (rows, 1, m), dtype=jnp.float64), axis=-1)
     pts32_RMA, w32_R1M = pts64_RMA.astype(jnp.float32), w64_R1M.astype(jnp.float32)
 
-    truth_RA = lorentz_midpoint(pts64_RMA, w64_R1M, c)[:, 0]
-    got_RA = np.asarray(lorentz_midpoint(pts32_RMA, w32_R1M, c, form="gemm")[:, 0])
+    truth_RA = hyperboloid_midpoint(pts64_RMA, w64_R1M, c)[:, 0]
+    got_RA = np.asarray(hyperboloid_midpoint(pts32_RMA, w32_R1M, c, centroid_form="gemm")[:, 0])
     before_RA = np.asarray(_gemm_midpoint_before_floor(pts32_RMA, w32_R1M, c)[:, 0])
-    variance_RA = lorentz_midpoint(pts32_RMA, w32_R1M, c)[:, 0]
+    variance_RA = hyperboloid_midpoint(pts32_RMA, w32_R1M, c)[:, 0]
     gemm_R1, bound_R1 = _gemm_value_and_bound(pts32_RMA, w32_R1M, c)
     below_R = np.asarray(gemm_R1 < bound_R1)[:, 0]
     floored_R = np.any(got_RA != before_RA, axis=-1)
@@ -1002,7 +1004,7 @@ def test_lorentz_midpoint_gemm_unchanged_where_the_floor_does_not_bind(dtype):
         assert bool(jnp.all(gemm >= bound)), "the floor binds here; pick another input"
 
         def new(p, w, c=c):
-            return lorentz_midpoint(p, w, c, form="gemm")
+            return hyperboloid_midpoint(p, w, c, centroid_form="gemm")
 
         def old(p, w, c=c):
             return _gemm_midpoint_before_floor(p, w, c)
@@ -1034,13 +1036,13 @@ def test_lorentz_midpoint_gemm_floor_skips_signed_weight_rows_and_nonpositive_c(
     gemm, bound = _gemm_value_and_bound(pts64_MA, w64_NM, c)
     assert float(gemm[0]) < float(bound[0]), "the signed row no longer lies below the bound; the test lost its point"
     np.testing.assert_array_equal(
-        np.asarray(lorentz_midpoint(pts64_MA, w64_NM, c, form="gemm")),
+        np.asarray(hyperboloid_midpoint(pts64_MA, w64_NM, c, centroid_form="gemm")),
         np.asarray(_gemm_midpoint_before_floor(pts64_MA, w64_NM, c)),
     )
 
-    pts32_MA = spatial_to_hyperboloid(jnp.zeros((2, 4), dtype=jnp.float32).at[:, 0].set(4096.0), c, c)
+    pts32_MA = spatial_to_hyperboloid(jnp.zeros((2, 4), dtype=jnp.float32).at[:, 0].set(4096.0), c, c_out=c)
     w32_NM = jnp.array([[1.0, -0.5], [0.5, 0.5]], dtype=jnp.float32)
-    got_NA = np.asarray(lorentz_midpoint(pts32_MA, w32_NM, c, form="gemm"))
+    got_NA = np.asarray(hyperboloid_midpoint(pts32_MA, w32_NM, c, centroid_form="gemm"))
     before_NA = np.asarray(_gemm_midpoint_before_floor(pts32_MA, w32_NM, c))
     np.testing.assert_array_equal(got_NA[0], before_NA[0])
     assert not np.array_equal(got_NA[1], before_NA[1]), "the non-negative light-cone row was not floored"
@@ -1048,7 +1050,7 @@ def test_lorentz_midpoint_gemm_floor_skips_signed_weight_rows_and_nonpositive_c(
 
     for c_bad in (0.0, -0.5):
         np.testing.assert_array_equal(
-            np.asarray(lorentz_midpoint(pts32_MA, w32_NM, c_bad, form="gemm")),
+            np.asarray(hyperboloid_midpoint(pts32_MA, w32_NM, c_bad, centroid_form="gemm")),
             np.asarray(_gemm_midpoint_before_floor(pts32_MA, w32_NM, c_bad)),
         )
 
@@ -1075,7 +1077,7 @@ def test_lorentz_midpoint_gemm_floor_keeps_the_curvature_derivative(a, c):
 
     def loss(form, dtype):
         def f(s_MD, w_M, c_):
-            out_A = lorentz_midpoint(spatial_to_hyperboloid(s_MD, c_, c_), w_M[None], c_, form=form)[0]
+            out_A = hyperboloid_midpoint(spatial_to_hyperboloid(s_MD, c_, c_out=c_), w_M[None], c_, centroid_form=form)[0]
             return jnp.dot(g_D.astype(dtype), out_A[1:])
 
         return f
@@ -1089,7 +1091,7 @@ def test_lorentz_midpoint_gemm_floor_keeps_the_curvature_derivative(a, c):
         u_D /= np.linalg.norm(u_D)
         s32_MD = jnp.asarray(np.tile(np.sinh(a) / np.sqrt(c) * u_D, (m, 1)), jnp.float32)
         w32_M = jnp.asarray(rng.dirichlet(np.ones(m)), jnp.float32)
-        gemm, bound = _gemm_value_and_bound(spatial_to_hyperboloid(s32_MD, c, c), w32_M[None], c)
+        gemm, bound = _gemm_value_and_bound(spatial_to_hyperboloid(s32_MD, c, c_out=c), w32_M[None], c)
         if not bool(gemm[0] < bound[0]):
             continue
         binding += 1
@@ -1108,14 +1110,14 @@ def test_lorentz_midpoint_non_finite_input_stays_non_finite(form):
 
     Before 1.7.0 ``form="gemm"`` mapped an ``inf`` time coordinate with a finite spatial part to the origin.
     """
-    pts_MA = spatial_to_hyperboloid(jnp.array([[0.3, -0.2], [1.0, 0.5], [0.1, 0.9]], dtype=jnp.float32), 1.0, 1.0)
+    pts_MA = spatial_to_hyperboloid(jnp.array([[0.3, -0.2], [1.0, 0.5], [0.1, 0.9]], dtype=jnp.float32), 1.0, c_out=1.0)
     w_NM = jnp.array([[0.2, 0.3, 0.5]], dtype=jnp.float32)
     for bad_MA, bad_NM in (
         (pts_MA.at[1, 0].set(jnp.inf), w_NM),
         (pts_MA.at[2, 0].set(jnp.nan), w_NM),
         (pts_MA, w_NM.at[0, 0].set(jnp.nan)),
     ):
-        out_NA = lorentz_midpoint(bad_MA, bad_NM, 1.0, form=form)
+        out_NA = hyperboloid_midpoint(bad_MA, bad_NM, 1.0, centroid_form=form)
         assert not bool(jnp.all(jnp.isfinite(out_NA))), f"finite output {out_NA} from a non-finite input"
-        out_jit_NA = jax.jit(lambda p, w: lorentz_midpoint(p, w, 1.0, form=form))(bad_MA, bad_NM)
+        out_jit_NA = jax.jit(lambda p, w: hyperboloid_midpoint(p, w, 1.0, centroid_form=form))(bad_MA, bad_NM)
         assert not bool(jnp.all(jnp.isfinite(out_jit_NA))), f"finite output {out_jit_NA} under jit"
