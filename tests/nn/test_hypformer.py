@@ -553,6 +553,39 @@ def test_hrc_batchnorm_training_vs_eval():
     assert not jnp.allclose(y_eval, y_train1, atol=1e-6)
 
 
+def test_hrc_batchnorm_constructor_use_running_average():
+    """The constructor's ``use_running_average`` reaches the inner ``nnx.BatchNorm``.
+
+    Built in eval mode, a call without the switch normalizes with the running statistics and
+    leaves them alone; a call-time ``False`` overrides it; ``.train()``/``.eval()`` flip it.
+    """
+    x = jax.random.normal(jax.random.PRNGKey(42), (32, 5)) + 0.5
+    x = jax.vmap(hyperboloid.proj, in_axes=(0, None))(x, 1.0)
+
+    bn = HyperboloidHRCBatchNorm(dim=5, rngs=nnx.Rngs(0), use_running_average=True)
+    y_default = bn(x, 1.0)
+    assert jnp.all(bn.bn.mean[...] == 0.0) and jnp.all(bn.bn.var[...] == 1.0)
+    y_eval = HyperboloidHRCBatchNorm(dim=5, rngs=nnx.Rngs(0))(x, 1.0, use_running_average=True)
+    assert jnp.array_equal(y_default, y_eval)
+
+    y_batch = HyperboloidHRCBatchNorm(dim=5, rngs=nnx.Rngs(0))(x, 1.0, use_running_average=False)
+    assert not jnp.allclose(y_default, y_batch, atol=1e-3)
+
+    # A call-time False overrides the constructor: batch statistics, running mean moves.
+    override = HyperboloidHRCBatchNorm(dim=5, rngs=nnx.Rngs(0), use_running_average=True)
+    assert jnp.array_equal(override(x, 1.0, use_running_average=False), y_batch)
+    assert not jnp.all(override.bn.mean[...] == 0.0)
+
+    # model.train() switches to batch statistics, model.eval() back.
+    flipped = HyperboloidHRCBatchNorm(dim=5, rngs=nnx.Rngs(0), use_running_average=True)
+    flipped.train()
+    assert jnp.array_equal(flipped(x, 1.0), y_batch)
+    flipped.eval()
+    mean_before = flipped.bn.mean[...]
+    flipped(x, 1.0)
+    assert jnp.array_equal(flipped.bn.mean[...], mean_before)
+
+
 def test_hrc_batchnorm_float64_keeps_float64_running_statistics():
     """``param_dtype=float64`` stores the running statistics in float64.
 
