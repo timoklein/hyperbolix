@@ -12,15 +12,15 @@ $u_k(x) = -\alpha_k B^{v_k}(x) + b_k$ from the closed-form Busemann function
 
 ## Poincaré
 
-::: hyperbolix.nn.HypRegressionPoincare
+::: hyperbolix.nn.PoincareGaneaMLR
     options:
       heading_level: 3
 
-::: hyperbolix.nn.HypRegressionPoincarePP
+::: hyperbolix.nn.PoincarePPMLR
     options:
       heading_level: 3
 
-::: hyperbolix.nn.HypRegressionPoincareBusemann
+::: hyperbolix.nn.PoincareBusemannMLR
     options:
       heading_level: 3
 
@@ -29,15 +29,15 @@ $u_k(x) = -\alpha_k B^{v_k}(x) + b_k$ from the closed-form Busemann function
 `FGGLorentzMLR` is the FGG-family head (Klis et al. 2026); pair it with an FGG linear
 stack.
 
-::: hyperbolix.nn.HypRegressionHyperboloid
+::: hyperbolix.nn.HyperboloidFHCNNMLR
     options:
       heading_level: 3
 
-::: hyperbolix.nn.HypRegressionHyperboloidBusemann
+::: hyperbolix.nn.HyperboloidBusemannMLR
     options:
       heading_level: 3
 
-::: hyperbolix.nn.FGGLorentzMLR
+::: hyperbolix.nn.HyperboloidFGGMLR
     options:
       heading_level: 3
 
@@ -46,7 +46,7 @@ stack.
 `HypRegressionPV` (Chen et al. 2026, Thm 5.2 / Eq. 19) returns the Euclidean signed
 margin to each PV hyperplane — feed to a standard softmax cross-entropy loss.
 
-::: hyperbolix.nn.HypRegressionPV
+::: hyperbolix.nn.PVMLR
     options:
       heading_level: 3
 
@@ -55,14 +55,16 @@ margin to each PV hyperplane — feed to a standard softmax cross-entropy loss.
 ```python
 import jax
 from flax import nnx
-from hyperbolix.nn import HypRegressionPoincare
+from hyperbolix.nn import PoincareGaneaMLR
 from hyperbolix.manifolds import Poincare
 
 poincare = Poincare()
-head = HypRegressionPoincare(manifold_module=poincare, in_dim=32, out_dim=10, rngs=nnx.Rngs(0))
+head = PoincareGaneaMLR(
+    in_dim=32, out_dim=10, rngs=nnx.Rngs(0), input_space="manifold", c=1.0, dtype=poincare.dtype
+)
 
 x = jax.random.normal(jax.random.PRNGKey(1), (64, 32)) * 0.3
 x_proj = jax.vmap(poincare.proj, in_axes=(0, None))(x, 1.0)
-logits = head(x_proj, c=1.0)            # (64, 10)
+logits = head(x_proj, 1.0)  # (64, 10)
 probs = jax.nn.softmax(logits, axis=-1)
 ```

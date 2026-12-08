@@ -221,7 +221,7 @@ class _GyroBatchNormBase(nnx.Module):
 
         # Running statistics (spatial tangent-at-origin mean + scalar variance), in param_dtype but
         # never below float32: a bfloat16 moving average stops moving once the update falls under
-        # its resolution (as HRCBatchNorm). Float32 and float64 parameters are unchanged.
+        # its resolution (as HyperboloidHRCBatchNorm). Float32 and float64 parameters are unchanged.
         stats_dtype = jnp.promote_types(param_dtype, jnp.float32)
         self.running_mean = nnx.BatchStat(jnp.zeros((spatial_dim,), dtype=stats_dtype))
         self.running_var = nnx.BatchStat(jnp.ones((), dtype=stats_dtype))

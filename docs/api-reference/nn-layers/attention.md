@@ -22,15 +22,15 @@ values pass scaled radius about 6. Pass `centroid_form="variance"` for far value
 `score_dtype`, or to reproduce 1.6.0's outputs bit for bit (see "Centroid form" in the class
 docstring and [the attention score floor](../../user-guide/numerical-stability.md#attention-score-floor)).
 
-::: hyperbolix.nn.HyperbolicLinearAttention
+::: hyperbolix.nn.HyperboloidLinearAttention
     options:
       heading_level: 3
 
-::: hyperbolix.nn.HyperbolicSoftmaxAttention
+::: hyperbolix.nn.HyperboloidSoftmaxAttention
     options:
       heading_level: 3
 
-::: hyperbolix.nn.HyperbolicFullAttention
+::: hyperbolix.nn.HyperboloidFullAttention
     options:
       heading_level: 3
 
@@ -47,7 +47,7 @@ bfloat16 training, `score_dtype=jnp.float32` forms the attention scores in float
 mixture-of-curvature feed-forward block that pairs with it is on the
 [Mixture of Curvature Experts](moe.md) page.
 
-::: hyperbolix.nn.LorentzMLA
+::: hyperbolix.nn.HyperboloidMLA
     options:
       heading_level: 3
 
@@ -72,7 +72,7 @@ All three variants support `causal=True`: position `n` attends only to positions
 import jax, jax.numpy as jnp
 from flax import nnx
 from hyperbolix.manifolds import Hyperboloid
-from hyperbolix.nn import HyperbolicLinearAttention
+from hyperbolix.nn import HyperboloidLinearAttention
 
 hyperboloid = Hyperboloid()
 B, N, A_in, D_out = 4, 8, 9, 8  # 8-dim spatial + 1 time
@@ -80,9 +80,11 @@ spatial = jax.random.normal(jax.random.PRNGKey(0), (B, N, A_in - 1)) * 0.1
 time = jnp.sqrt(jnp.sum(spatial**2, axis=-1, keepdims=True) + 1.0)
 x = jnp.concatenate([time, spatial], axis=-1)  # (B, N, A_in) on the hyperboloid
 
-attn = HyperbolicLinearAttention(in_features=A_in, out_features=D_out, num_heads=2, power=2.0, rngs=nnx.Rngs(0))
-y = attn(x, c_in=1.0, c_attn=1.0, c_out=1.0)          # bidirectional
-y_causal = attn(x, c_in=1.0, c_attn=1.0, c_out=1.0, causal=True)
+attn = HyperboloidLinearAttention(
+    in_dim=A_in, out_dim=D_out + 1, num_heads=2, power=2.0, rngs=nnx.Rngs(0)
+)
+y = attn(x, 1.0, c_attn=1.0, c_out=1.0, causal=False)  # bidirectional
+y_causal = attn(x, 1.0, c_attn=1.0, c_out=1.0, causal=True)
 print(y.shape)  # (4, 8, 9) — D_out spatial + 1 time
 ```
 

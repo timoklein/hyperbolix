@@ -129,9 +129,9 @@ def extract_patches(
 ) -> Float[Array, "batch out_height out_width kernel_h kernel_w in_channels"]:
     """Extract receptive-field patches for hyperboloid convolutions.
 
-    The one layer that calls it is ``HypConv2DHyperboloidFHNN``, on its patch path (with an
-    activation or an active dropout). ``HypConv2DHyperboloid``, ``FGGConv2D``,
-    ``HypConv2DHyperboloidILNN`` and the FHNN conv's other path form their products with a
+    The one layer that calls it is ``HyperboloidFHNNConv2D``, on its patch path (with an
+    activation or an active dropout). ``HyperboloidFHCNNConv2D``, ``HyperboloidFGGConv2D``,
+    ``HyperboloidILNNConv2D`` and the FHNN conv's other path form their products with a
     native convolution and a window sum instead, and pad as this function does. The
     patches are returned in **point-major** ``(kh, kw, C)`` order so that the
     downstream per-point op (``hcat``) can consume them as
@@ -288,7 +288,7 @@ def spatial_to_hyperboloid(
     scaled_D = scale * spatial  # (..., D)
 
     # x0 = sqrt(sum(s**2) + 1/c_out) in ONE reduction over the spatial part. This is the hot path:
-    # `spatial_to_hyperboloid` sits behind every `HTCLinear` forward, so it reads `s` once.
+    # `spatial_to_hyperboloid` sits behind every `HyperboloidHTCLinear` forward, so it reads `s` once.
     # The sum of squares is kept intact under the sqrt rather than being rounded to ||s|| and
     # squared again -- the caller's constraint check `-x0**2 + sum(s**2) = -1/c_out` cancels the
     # rounding of the sum against itself, and it does not cancel a re-squared norm (at c_out = 0.1
@@ -315,8 +315,8 @@ def sinh_lift_to_hyperboloid(
 ) -> Float[Array, "... O_plus_1"]:
     """Lift spatial pre-activations to the hyperboloid via the element-wise sinh diffeomorphism.
 
-    Shared output map of ``HypLinearHyperboloidPLFC`` (Shi et al. 2026, point-to-hyperplane)
-    and ``HypLinearHyperboloidBusemann`` (Chen et al. 2026, Thm. 4.2, point-to-horosphere):
+    Shared output map of ``HyperboloidPLFCLinear`` (Shi et al. 2026, point-to-hyperplane)
+    and ``HyperboloidBusemannLinear`` (Chen et al. 2026, Thm. 4.2, point-to-horosphere):
     both compute a per-output score, then recover a hyperboloid point by ::
 
         y_s = sinh(clip(√c · score, ±v_max)) / √c
@@ -610,7 +610,7 @@ def hyperboloid_midpoint(
     identity form would return an off-sheet midpoint (which then diverges any downstream Karcher
     iteration). To keep that invariant, only the *spatial* part of ``h / denom`` is taken and the
     time coordinate is rebuilt as ``sqrt(||s||^2 + 1/c)`` (:func:`spatial_to_hyperboloid`, the same
-    convention as ``hrc``/``htc``). That reconstruction is itself cancellation-free — it adds, never
+    convention as ``hyperboloid_hrc``/``hyperboloid_htc``). That reconstruction is itself cancellation-free — it adds, never
     subtracts — so the identity's large-radius accuracy gain in the spatial scale is preserved.
     Consequence: the output's time coordinate is a function of its spatial part, so its gradient
     flows through the spatial components (as in every HRC/HTC layer) rather than through the input
@@ -653,7 +653,7 @@ def hyperboloid_midpoint(
     # the identity's scale is right but z_NA itself lands off the sheet, whereas the old naive
     # h/sqrt(-c<h,h>_L) was self-normalizing. Reconstructing the time coordinate from the (correctly
     # scaled) spatial part restores that invariant — cancellation-free, and the same convention as
-    # hrc/htc.
+    # hyperboloid_hrc/hyperboloid_htc.
     return spatial_to_hyperboloid(spatial_ND, c, eps=eps)  # (..., N, A)
 
 
@@ -785,7 +785,7 @@ def hyperboloid_residual(
     per point, so it covers per-point weight arrays as well.
 
     Negative weights. The weight is not checked: an unconstrained ``w_y`` (HELM's raw
-    ``nn.Parameter``, a call-time ``LorentzResidual`` ``weight=`` override, or a direct call
+    ``nn.Parameter``, a call-time ``HyperboloidResidual`` ``weight=`` override, or a direct call
     of this function) can go negative, and ``w_y < 0`` is evaluated, not rejected. Such a weight leaves the domain of the
     paper's guarantee: LResNet's Lemma 4.1 bounds the normalizer only for
     ``(w_x, w_y) in R+ x R+ \\ {(0, 0)}``, where ``ave`` is future timelike, so the absolute value
@@ -799,7 +799,7 @@ def hyperboloid_residual(
     can be timelike but past-directed (``ave_0 < 0``); the normalizer is then finite and the
     time-coordinate rebuild below returns the upper-sheet point with spatial part
     ``ave_s / sqrt(-c <ave, ave>_L)``, with no error. A learnable
-    ``LorentzResidual`` weight is softplus-constrained and stays in the domain.
+    ``HyperboloidResidual`` weight is softplus-constrained and stays in the domain.
 
     The identity assumes ``x``, ``y`` are *exactly* on-sheet — an assumption float storage cannot
     honour at large radius, since ``x_0`` is only accurate to ``eps * x_0`` and the sheet constraint
@@ -808,7 +808,7 @@ def hyperboloid_residual(
     was self-normalizing — it put *whatever* timelike vector it got exactly onto the sheet — while
     the identity form would return an off-sheet point. To keep that invariant, only the *spatial*
     part of ``ave / denom`` is taken and the time coordinate is rebuilt as
-    ``sqrt(||s||^2 + 1/c)`` (:func:`spatial_to_hyperboloid`, the same convention as ``hrc``/``htc``).
+    ``sqrt(||s||^2 + 1/c)`` (:func:`spatial_to_hyperboloid`, the same convention as ``hyperboloid_hrc``/``hyperboloid_htc``).
     That reconstruction is itself cancellation-free — it adds, never subtracts — so the identity's
     large-radius accuracy gain in the spatial scale is preserved. Consequence: the output's time
     coordinate is a function of its spatial part, so its gradient flows through the spatial
@@ -862,7 +862,7 @@ def hyperboloid_residual(
     # the identity's scale is right but z_A itself lands off the sheet, whereas the old naive
     # h/sqrt(-c<h,h>_L) was self-normalizing. Reconstructing the time coordinate from the (correctly
     # scaled) spatial part restores that invariant — cancellation-free, and the same convention as
-    # hrc/htc.
+    # hyperboloid_hrc/hyperboloid_htc.
     return spatial_to_hyperboloid(z_A[..., 1:], c, eps=eps)  # (..., A)
 
 
@@ -1199,7 +1199,7 @@ def hyperboloid_hrc(
 
     out_space_D = f(x_space_D)  # (..., D') — may change dim
 
-    # Curvature scaling sqrt(c/c_out) + time reconstruction (shared hrc/htc tail).
+    # Curvature scaling sqrt(c/c_out) + time reconstruction (shared hyperboloid_hrc/hyperboloid_htc tail).
     return spatial_to_hyperboloid(out_space_D, c, c_out=c_out, eps=eps)  # (..., D'+1)
 
 
@@ -1261,7 +1261,7 @@ def hyperboloid_htc(
     See Also
     --------
     hyperboloid_hrc : Hyperbolic Regularization Component for spatial-only operations.
-    HTCLinear : Module wrapper for htc with learnable linear transformation.
+    HyperboloidHTCLinear : Module wrapper for hyperboloid_htc with learnable linear transformation.
 
     References
     ----------
@@ -1300,5 +1300,5 @@ def hyperboloid_htc(
         # leaves the time coordinate's cotangent chain (zeros times its derivative) in the backward, which XLA
         # does not remove: a float `0 * x` is not 0 for a non-finite x.
         return jnp.sqrt(quotient_in_input_dtype(c, c_out, out_D.dtype)) * out_D  # (..., D_out)
-    # Curvature scaling sqrt(c/c_out) + time reconstruction (shared hrc/htc tail).
+    # Curvature scaling sqrt(c/c_out) + time reconstruction (shared hyperboloid_hrc/hyperboloid_htc tail).
     return spatial_to_hyperboloid(out_D, c, c_out=c_out, eps=eps)  # (..., D_out+1)

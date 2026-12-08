@@ -765,7 +765,7 @@ def _compute_mlr_pp_tangent(
     so the ball point is never formed. That route read ``λ_x = 2/(1 - c‖x‖²)`` back off the stored
     point, a relative error ≈ ``eps·e^{2t}/4``, and in float32 its lift stopped at the ball's
     ceiling ``t ≈ 6.32`` (c = 1), past which the scores were constant with a zero radial gradient.
-    Measured through ``HypRegressionPoincarePP`` (float32 vs float64 on the same inputs, relative
+    Measured through ``PoincarePPMLR`` (float32 vs float64 on the same inputs, relative
     to the largest entry, c ∈ {0.3, 1}): at t = 6 scores 1.1e-3 → 8.4e-7 and input gradients
     1.4e-3 → 1.3e-5; at t = 8 2.0e-1 → 1.5e-6 and 3.8e-1 → 2.8e-5. What remains is bounded above by
     one float32 rounding of ``⟨v, ẑ⟩``, amplified by ≈ ``e^{2t}/2`` in a cell near its hyperplane —
@@ -774,7 +774,7 @@ def _compute_mlr_pp_tangent(
 
     **Large arguments.** The argument ``A = sinh(T)·cosθ·cosh(d) - cosh(T)·sinh(d)`` (``d = 2√c·r``)
     grows like ``e^{T + |d|}/4``. A tangent input is unbounded, and at default init a 512-wide
-    N(0, 1) input to ``HypLinearPoincarePP`` already reaches ``T ≈ 64``: evaluated directly, the
+    N(0, 1) input to ``PoincarePPLinear`` already reaches ``T ≈ 64``: evaluated directly, the
     float32 ``sinh``/``cosh`` clip at 87.8 froze the radial gradient and their product overflowed
     once ``T + |d| ≳ 89``. Here each factor above the seam ``_MLR_PP_LOG_SEAM = 20`` is carried as
     ``e^{-m}·sinh``/``e^{-m}·cosh`` (:func:`_scaled_sinh_cosh`), so the computed ``Ã = e^{-m}·A`` is
@@ -1035,7 +1035,7 @@ def _busemann_tangent(v: Float[Array, "dim"], omega: Float[Array, "dim"], c: Sca
     ratio with the denominator in closed form: ``tanh(t)/‖v‖·v = √c·expmap_0(v)`` is smooth through
     the origin, and ``‖ω - tanh(t)·v̂‖ ≥ 1 - tanh(1) = 0.24`` bounds its rounding amplification.
     Both forms are exact identities, so the value and its derivative are continuous across the
-    seam. Measured through ``HypRegressionPoincareBusemann`` (float32 vs float64 on the same inputs
+    seam. Measured through ``PoincareBusemannMLR`` (float32 vs float64 on the same inputs
     and parameters, relative to the largest entry, c ∈ {0.3, 1}, random ``ω``): at t = 5 scores
     2.3e-4 → 2.4e-7 and input gradients 1.4e-3 → 2.1e-7; at t = 8 2.2e-1 → 2.0e-7 and 1.0 (no radial
     derivative) → 2.6e-7. For ``ω`` aligned with ``v̂`` the input and kernel gradients are off by 0.1

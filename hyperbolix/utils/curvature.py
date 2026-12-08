@@ -10,15 +10,15 @@ Example::
 
     from flax import nnx
     from hyperbolix import LearnableCurvature
-    from hyperbolix.nn import FGGLinear
+    from hyperbolix.nn import HyperboloidFGGLinear
 
     class Model(nnx.Module):
         def __init__(self, rngs):
             self.curvature = LearnableCurvature(init_c=1.0)
-            self.fc = FGGLinear(33, 65, rngs=rngs)
+            self.fc = HyperboloidFGGLinear(in_dim=33, out_dim=65, rngs=rngs)
 
         def __call__(self, x):
-            return self.fc(x, c=self.curvature())
+            return self.fc(x, self.curvature())
 
 The raw parameter is Euclidean and updated by any ``nnx.Optimizer`` (no
 Riemannian optimizer required).
@@ -52,7 +52,7 @@ class Auto:
 
     ``AUTO`` means "resolve this clamp bound from the parameterization" (see
     :class:`LearnableCurvature`), as opposed to ``None``, which disables the bound. Layers that
-    build ``LearnableCurvature`` instances, such as :class:`~hyperbolix.nn.LorentzMoE`,
+    build ``LearnableCurvature`` instances, such as :class:`~hyperbolix.nn.HyperboloidMoE`,
     take ``AUTO`` as their default too and forward it. Test for it with
     ``isinstance(bound, Auto)``.
     """

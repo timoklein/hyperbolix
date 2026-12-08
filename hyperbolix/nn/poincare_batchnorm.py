@@ -481,7 +481,7 @@ class PoincareBatchNorm2D(nnx.Module):
 
         # Running statistics (tangent space), in param_dtype but never below float32: a bfloat16
         # moving average with momentum 0.9 stops moving once the update falls under its resolution
-        # (as HRCBatchNorm). Float32 and float64 parameters are unchanged. The EMA updates in
+        # (as HyperboloidHRCBatchNorm). Float32 and float64 parameters are unchanged. The EMA updates in
         # __call__ cast back to this dtype at store time.
         stats_dtype = jnp.promote_types(param_dtype, jnp.float32)
         self.running_mean = nnx.BatchStat(jnp.zeros((dim,), dtype=stats_dtype))

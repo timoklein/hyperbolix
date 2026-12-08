@@ -15,7 +15,7 @@ average of GGBall (Bu et al. 2026). Call `ema_update` in the train step **after*
 `optimizer.update`. Set `dead_code_revival=True` (with a `reset_key`) to replace stale
 codes with random encoder points.
 
-::: hyperbolix.nn.HypVQEmbeddingPoincare
+::: hyperbolix.nn.PoincareVQEmbedding
     options:
       heading_level: 3
 
@@ -31,7 +31,7 @@ The layer scores its tangent input in closed form (the tangent path of
 The Gumbel noise is drawn from the `rngs` stream `default` if there is one, else `gumbel`, else the
 first other stream, with `params` used only when it is the only stream.
 
-::: hyperbolix.nn.HypVQMLRPoincare
+::: hyperbolix.nn.PoincareVQMLR
     options:
       heading_level: 3
 
@@ -55,16 +55,23 @@ under `vmap` the search's memory grows with the mapped size.
 import jax, jax.numpy as jnp
 from flax import nnx
 from hyperbolix.manifolds import Poincare
-from hyperbolix.nn import HypVQEmbeddingPoincare
+from hyperbolix.nn import PoincareVQEmbedding
 
 manifold = Poincare(dtype=jnp.float64)  # manifold ops in f64; quantized decoder input is f32
 h = jax.random.normal(jax.random.PRNGKey(1), (256, 64)) * 0.3  # encoder tangent features
 
-vq = HypVQEmbeddingPoincare(manifold, num_codes=128, code_dim=64, rngs=nnx.Rngs(0),
-                            commitment_weight=0.5, ema_decay=0.99, dead_code_revival=True)
-out = vq(h, c=1.0)
+vq = PoincareVQEmbedding(
+    num_codes=128,
+    dim=64,
+    rngs=nnx.Rngs(0),
+    commitment_weight=0.5,
+    ema_decay=0.99,
+    dead_code_revival=True,
+    dtype=jnp.float32,
+)
+out = vq(h, 1.0)
 print(out.quantized.shape, out.indices.shape, float(out.loss))  # (256,64) (256,) + commitment loss
 
 # In the train step, AFTER optimizer.update(model, grads):
-vq.ema_update(out.z, out.indices, c=1.0, reset_key=jax.random.key(7))
+vq.ema_update(out.z, out.indices, 1.0, reset_key=jax.random.key(7))
 ```

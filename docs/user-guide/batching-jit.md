@@ -21,17 +21,17 @@ poincare = Poincare()
 # Single points
 x = jnp.array([0.1, 0.2])
 y = jnp.array([0.3, 0.4])
-distance = poincare.dist(x, y, c=1.0)  # scalar
+distance = poincare.dist(x, y, 1.0)  # scalar
 
 # Batches: map over the points, broadcast c with None
 x_batch = jnp.array([[0.1, 0.2], [0.15, 0.25], [0.05, 0.1]])  # (3, 2)
-y_batch = jnp.array([[0.3, 0.4], [0.35, 0.45], [0.2, 0.3]])   # (3, 2)
+y_batch = jnp.array([[0.3, 0.4], [0.35, 0.45], [0.2, 0.3]])  # (3, 2)
 distances = jax.vmap(poincare.dist, in_axes=(0, 0, None))(x_batch, y_batch, 1.0)
 print(distances.shape)  # (3,)
 
 # One fixed point against a batch: close over it
 origin = jnp.zeros(2)
-distances = jax.vmap(lambda p: poincare.dist(origin, p, c=1.0))(x_batch)
+distances = jax.vmap(lambda p: poincare.dist(origin, p, 1.0))(x_batch)
 
 # Batch of tangent vectors at one base point
 v_batch = 0.1 * jax.random.normal(jax.random.PRNGKey(0), (100, 2))
@@ -52,11 +52,10 @@ The curvature `c` is **dynamic**: a new value reuses the compiled function. A ne
 input shape or a new static `version_idx` triggers a recompile.
 
 ```python
-dist_jit = jax.jit(poincare.dist, static_argnames=["version_idx"])
+dist_jit = jax.jit(poincare.dist)
 
-d1 = dist_jit(x, y, c=1.0, version_idx=0)
-d2 = dist_jit(x, y, c=2.5, version_idx=0)  # new c: no recompilation
-d3 = dist_jit(x, y, c=1.0, version_idx=1)  # new version_idx: recompiles
+d1 = dist_jit(x, y, 1.0)
+d2 = dist_jit(x, y, 2.5)  # new c: no recompilation
 ```
 
 !!! warning "Learnable Curvature"
@@ -67,15 +66,7 @@ d3 = dist_jit(x, y, c=1.0, version_idx=1)  # new version_idx: recompiles
 Put `jax.jit` outermost: vmap inside, jit around it (or around the whole train step).
 
 ```python
-from functools import partial
-
-# version_idx is bound before jit, so it stays static
-dist_batched = jax.jit(
-    jax.vmap(
-        partial(poincare.dist, version_idx=poincare.VERSION_MOBIUS_DIRECT),
-        in_axes=(0, 0, None),
-    )
-)
+dist_batched = jax.jit(jax.vmap(poincare.dist, in_axes=(0, 0, None)))
 distances = dist_batched(x_batch, y_batch, 1.0)
 print(distances.shape)  # (3,)
 ```
@@ -95,16 +86,18 @@ batch axes; they are for hyperboloid points only, not Poincaré ball points.
 ```python
 from flax import nnx
 from hyperbolix.manifolds import Hyperboloid
-from hyperbolix.nn import HypLinearPoincare, hyp_relu
+from hyperbolix.nn import PoincareGaneaLinear, hyperboloid_relu
 
-layer = HypLinearPoincare(manifold_module=poincare, in_dim=128, out_dim=64, rngs=nnx.Rngs(0))
+layer = PoincareGaneaLinear(
+    in_dim=128, out_dim=64, rngs=nnx.Rngs(0), input_space="manifold", c=1.0, dtype=poincare.dtype
+)
 x_in = jax.vmap(poincare.expmap_0, in_axes=(0, None))(
     0.1 * jax.random.normal(jax.random.PRNGKey(1), (32, 128)), 1.0
 )
-print(layer(x_in, c=1.0).shape)  # (32, 64)
+print(layer(x_in, 1.0).shape)  # (32, 64)
 
 h_batch = Hyperboloid().proj_batch(jax.random.normal(jax.random.PRNGKey(0), (32, 4)), 1.0)
-print(hyp_relu(h_batch, c=1.0).shape)  # (32, 4)
+print(hyperboloid_relu(h_batch, 1.0).shape)  # (32, 4)
 ```
 
 ## Training Step
@@ -114,9 +107,16 @@ in-place parameter and optimizer updates, so the model never trains.
 
 ```python
 import optax
-from hyperbolix.nn import HypLinearPoincarePP
+from hyperbolix.nn import PoincarePPLinear
 
-model = HypLinearPoincarePP(manifold_module=poincare, in_dim=16, out_dim=4, rngs=nnx.Rngs(0))
+model = PoincarePPLinear(
+    in_dim=16,
+    out_dim=4,
+    rngs=nnx.Rngs(0),
+    input_space="manifold",
+    init="fan_in",
+    dtype=poincare.dtype,
+)
 optimizer = nnx.Optimizer(model, optax.adam(1e-2), wrt=nnx.Param)
 
 

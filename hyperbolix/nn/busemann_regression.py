@@ -2,8 +2,8 @@
 
 Dimension key:
   B: batch size
-  I: in_spatial (direction dim)        K: num_classes
-  Ai: in_ambient (Hyperboloid in_features = I + 1)
+  I: in_spatial (direction dim)        K: out_dim
+  Ai: in_ambient (Hyperboloid in_dim = I + 1)
 
 Both heads return Euclidean logits via the Busemann point-to-horosphere distance
 (Chen et al. 2026, Eq. 8): ``u_k(x) = -alpha_k·B^{v_k}(x) + b_k``. This is the

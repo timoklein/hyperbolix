@@ -90,9 +90,11 @@ them is just:
 
 ```python
 from hyperbolix.optim import riemannian_adam
-from hyperbolix.nn import HypLinearPoincare
+from hyperbolix.nn import PoincareGaneaLinear
 
-model = HypLinearPoincare(manifold_module=poincare, in_dim=32, out_dim=16, rngs=rngs)
+model = PoincareGaneaLinear(
+    in_dim=32, out_dim=16, rngs=rngs, input_space="manifold", c=1.0, dtype=poincare.dtype
+)
 optimizer = nnx.Optimizer(model, riemannian_adam(1e-3), wrt=nnx.Param)
 ```
 
@@ -103,13 +105,22 @@ module itself. The optimizer's bias update uses it, not the call-time `c`.
 ```python
 from hyperbolix import LearnableCurvature
 
+
 class Model(nnx.Module):
     def __init__(self, *, rngs: nnx.Rngs):
         self.curvature = LearnableCurvature(init_c=0.1)
-        self.fc = HypLinearPoincare(poincare, 32, 16, rngs=rngs, curvature=self.curvature)
+        self.fc = PoincareGaneaLinear(
+            in_dim=32,
+            out_dim=16,
+            rngs=rngs,
+            c=self.curvature,
+            input_space="manifold",
+            dtype=poincare.dtype,
+        )
 
     def __call__(self, x):
-        return self.fc(x, c=self.curvature())
+        return self.fc(x, self.curvature())
+
 
 model = Model(rngs=nnx.Rngs(0))
 optimizer = nnx.Optimizer(model, riemannian_adam(1e-3), wrt=nnx.Param)  # also updates the curvature
@@ -168,9 +179,7 @@ yourself:
 from hyperbolix.optim import ManifoldParam
 
 # Tag your own manifold-valued parameter during model init
-self.embedding = ManifoldParam(
-    init_value, manifold=poincare, curvature=0.1,
-)
+self.embedding = ManifoldParam(init_value, manifold=poincare, c=0.1)
 ```
 
 The optimizer walks the model state, applies Riemannian updates wherever it

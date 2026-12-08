@@ -74,22 +74,23 @@ from flax import nnx
 
 from hyperbolix import LearnableCurvature
 from hyperbolix.manifolds import Hyperboloid, Poincare
-from hyperbolix.nn import FGGLinear
+from hyperbolix.nn import HyperboloidFGGLinear
 
-# Fixed curvature (default) — manifold.c is a Python float
-manifold = Hyperboloid(c=1.0)
-manifold = Poincare(c=0.1)
+# A manifold stores no curvature: c is passed at every call
+manifold = Hyperboloid()
+manifold = Poincare()
+
 
 # Learnable curvature: one LearnableCurvature per distinct c on your model
 class Model(nnx.Module):
     def __init__(self, rngs):
-        self.manifold = Hyperboloid(c=1.0)               # static geometric utility
+        self.manifold = Hyperboloid()  # static geometric utility
         self.curvature = LearnableCurvature(init_c=1.0)  # nnx.Module on the model
-        self.fc = FGGLinear(33, 65, rngs=rngs)
+        self.fc = HyperboloidFGGLinear(in_dim=33, out_dim=65, rngs=rngs, init_gain=1.0)
 
     def __call__(self, x):
-        c = self.curvature()                              # exp → positive, clamped
-        return self.fc(x, c=c)
+        c = self.curvature()  # exp → positive, clamped
+        return self.fc(x, c)
 ```
 
 The underlying raw parameter is Euclidean and works with any standard
@@ -148,15 +149,20 @@ from flax import nnx
 
 from hyperbolix import LearnableCurvature
 from hyperbolix.manifolds import Poincare
-from hyperbolix.nn import HypConv2DPoincare
+from hyperbolix.nn import PoincarePPConv2D
+
 
 class HypResNetBlock(nnx.Module):
     def __init__(self, rngs: nnx.Rngs):
-        self.manifold = Poincare(c=0.1)
+        self.manifold = Poincare()
         self.curv_a = LearnableCurvature(init_c=0.1, parameterization="softplus")
         self.curv_b = LearnableCurvature(init_c=0.1, parameterization="softplus")
-        self.conv_a = HypConv2DPoincare(self.manifold, ..., rngs=rngs)
-        self.conv_b = HypConv2DPoincare(self.manifold, ..., rngs=rngs)
+        self.conv_a = PoincarePPConv2D(
+            in_channels=..., out_channels=..., kernel_size=..., input_space="tangent", rngs=rngs
+        )
+        self.conv_b = PoincarePPConv2D(
+            in_channels=..., out_channels=..., kernel_size=..., input_space="tangent", rngs=rngs
+        )
 
     def __call__(self, x):
         h = self.conv_a(x, self.curv_a())
@@ -179,8 +185,7 @@ scalar `c`; annotate code that passes a per-factor sequence as
 `ProductManifold`.
 
 ```python
-product.curvatures            # tuple of factor-stored curvatures — pass as c when static
-product.factors[i].c          # specific factor's stored curvature
+c = (1.0, 0.1)                # one curvature per factor, passed at every call
 product.dist(x, y, c)         # c: sequence of length n_factors
 product.component_dist(x, y, c)  # per-factor distance vector before reduction
 ```
@@ -190,9 +195,9 @@ For **static** factor curvatures, pass `product.curvatures`:
 ```python
 from hyperbolix.manifolds import Hyperboloid, Poincare, ProductManifold
 
-product = ProductManifold((Hyperboloid(c=1.0), 5), (Poincare(c=0.1), 3))
-c = product.curvatures                   # (1.0, 0.1)
-x = y = product.origin(c)                # flat points of shape (8,)
+product = ProductManifold((Hyperboloid(), 5), (Poincare(), 3))
+c = (1.0, 0.1)  # one curvature per factor
+x = y = product.origin(c, dim=product.total_dim)  # flat points of shape (8,)
 d = product.dist(x, y, c)
 ```
 
@@ -205,11 +210,12 @@ from flax import nnx
 from hyperbolix import LearnableCurvature
 from hyperbolix.manifolds import Hyperboloid, Poincare, ProductManifold
 
+
 class Model(nnx.Module):
     def __init__(self, rngs):
         self.pm = ProductManifold(
-            (Hyperboloid(c=1.0), 3),
-            (Poincare(c=0.5), 2),
+            (Hyperboloid(), 3),
+            (Poincare(), 2),
         )
         self.curv_h = LearnableCurvature(init_c=1.0)
         self.curv_p = LearnableCurvature(init_c=0.5)
@@ -253,9 +259,10 @@ from flax import nnx
 
 from hyperbolix import LearnableCurvature
 from hyperbolix.manifolds import Poincare
-from hyperbolix.nn import HypLinearPoincarePP
+from hyperbolix.nn import PoincarePPLinear
 
-manifold = Poincare(c=0.1)  # shared across layers — safe (plain class)
+manifold = Poincare()  # shared across layers — safe (plain class)
+
 
 class HypPolicy(nnx.Module):
     def __init__(self, rngs: nnx.Rngs):
@@ -264,13 +271,28 @@ class HypPolicy(nnx.Module):
         # The default clamp [0.01, 1.0], a decade either side of init_c, is the stability guard.
         self.curvature = LearnableCurvature(init_c=0.1, parameterization="log")
         # l1 takes the Euclidean observation as a tangent vector; l2 takes l1's ball point.
-        self.l1 = HypLinearPoincarePP(manifold, 4, 4, rngs=rngs, input_space="tangent")
-        self.l2 = HypLinearPoincarePP(manifold, 4, 4, rngs=rngs)
+        self.l1 = PoincarePPLinear(
+            in_dim=4,
+            out_dim=4,
+            rngs=rngs,
+            input_space="tangent",
+            init="fan_in",
+            dtype=manifold.dtype,
+        )
+        self.l2 = PoincarePPLinear(
+            in_dim=4,
+            out_dim=4,
+            rngs=rngs,
+            input_space="manifold",
+            init="fan_in",
+            dtype=manifold.dtype,
+        )
 
     def __call__(self, x):  # x: (B, 4) Euclidean observations
         c = self.curvature()
         h = self.l1(x, c)
         return self.l2(h, c)
+
 
 model = HypPolicy(nnx.Rngs(0))
 # Standard Euclidean optimizer — self.curvature.raw is updated like any param.

@@ -3,8 +3,8 @@
 Dimension key:
   B: batch size
   I: in_spatial (direction dim)        O: out_spatial
-  Ai: in_ambient (Hyperboloid in_features = I + 1)
-  Ao: out_ambient (Hyperboloid out_features = O + 1)
+  Ai: in_ambient (Hyperboloid in_dim = I + 1)
+  Ao: out_ambient (Hyperboloid out_dim = O + 1)
 
 Each output coordinate is a Busemann logit ``u_k(x) = -alpha_k·B^{v_k}(x) + b_k`` (optionally
 passed through an activation ``φ``), then mapped back to the manifold in closed form

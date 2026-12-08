@@ -9,8 +9,8 @@ the hyperboloid layer family.
 
 Dimension key:
   B: batch size      I: in_spatial (direction dim)
-  K: n_out (num_classes for BMLR, out_spatial for BFC)
-  Ai: in_ambient (Hyperboloid in_features = in_spatial + 1)
+  K: n_out (out_dim for BMLR, out_spatial for BFC)
+  Ai: in_ambient (Hyperboloid in_dim = in_spatial + 1)
 
 The BMLR logit (Chen et al. 2026, Eq. 8) is ``u_k(x) = -alpha_k·B^{v_k}(x) + b_k`` with
 ``alpha_k = exp(log_scale_k) > 0`` and ``v_k = kernel_k / ‖kernel_k‖`` a unit ideal direction
@@ -55,7 +55,7 @@ def _init_weight_norm_params(
     rngs : nnx.Rngs
         Random number generators for parameter initialization.
     n_out : int
-        Number of output units (``num_classes`` for BMLR, ``out_spatial`` for BFC).
+        Number of output units (``out_dim`` for BMLR, ``out_spatial`` for BFC).
     in_spatial : int
         Direction dimension (Hyperboloid: ``in_dim - 1``; Poincaré: ``in_dim``).
     std : float
@@ -99,7 +99,7 @@ def _busemann_score(
     ----------
     manifold : Manifold
         Class-based Hyperboloid or Poincaré instance exposing ``busemann(x, v, c)``.
-    x_BI : Array, shape (B, in_features)
+    x_BI : Array, shape (B, in_dim)
         Input points (Hyperboloid: ambient ``d+1``; Poincaré: spatial ``d``). Cast to
         ``manifold.dtype``, and the params with it, so the logits are in the manifold's dtype.
     kernel_KI : Array, shape (K, I)

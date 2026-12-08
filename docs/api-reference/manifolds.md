@@ -368,7 +368,7 @@ x = jnp.array([0.1, 0.2])
 y = jnp.array([0.3, -0.1])
 c = 1.0
 
-# Compute distance (default: VERSION_MOBIUS_DIRECT)
+# Compute distance
 distance = poincare.dist(x, y, c)
 ```
 
@@ -387,7 +387,7 @@ poincare_f64 = Poincare(dtype=jnp.float64)
 
 x = jnp.array([0.1, 0.2], dtype=jnp.float32)  # float32 input
 y = jnp.array([0.3, -0.1], dtype=jnp.float32)
-distance = poincare_f64.dist(x, y, c=1.0)  # automatically cast to float64
+distance = poincare_f64.dist(x, y, 1.0)  # automatically cast to float64
 print(distance.dtype)  # float64
 ```
 
@@ -518,24 +518,27 @@ x_back = isometry_mappings.poincare_to_halfspace(p_x, c)  # round trip to x
 import jax
 import jax.numpy as jnp
 from hyperbolix.manifolds import (
-    ProductManifold, Hyperboloid, Poincare, Euclidean,
+    ProductManifold,
+    Hyperboloid,
+    Poincare,
+    Euclidean,
 )
 
 # Build P = H^5(c=1.0) x P^3(c=0.1) x E^4
 product = ProductManifold(
-    (Hyperboloid(c=1.0), 5),  # 5 = ambient dim (d+1) for hyperboloid
-    (Poincare(c=0.1), 3),     # 3 = spatial dim for poincaré
-    (Euclidean(), 4),         # 4 = standard euclidean dim
+    (Hyperboloid(), 5),  # 5 = ambient dim (d+1) for hyperboloid
+    (Poincare(), 3),  # 3 = spatial dim for poincaré
+    (Euclidean(), 4),  # 4 = standard euclidean dim
 )
 
 # Per-factor curvatures must be passed at call time as a sequence.
-c = product.curvatures             # (1.0, 0.1, 0.0) — static default
-o = product.origin(c)              # shape (12,)
+c = (1.0, 0.1, 0.0)  # one curvature per factor
+o = product.origin(c, dim=product.total_dim)  # shape (12,)
 
 # Pythagorean product distance: d_P = sqrt(sum d_i^2)
-x = product.origin(c)
-y = product.origin(c)  # generated elsewhere; here we use o for illustration
-d_l2 = product.dist(x, y, c)               # scalar
+x = product.origin(c, dim=product.total_dim)
+y = product.origin(c, dim=product.total_dim)  # generated elsewhere; here we use o for illustration
+d_l2 = product.dist(x, y, c)  # scalar
 d_per_factor = product.component_dist(x, y, c)  # shape (3,) per-factor distances
 
 # Batch with vmap: broadcast c with None across the batch.
@@ -544,9 +547,9 @@ dist_batch = jax.vmap(product.dist, in_axes=(0, 0, None))
 
 # Repeated-factor construction via from_signature
 mixed = ProductManifold.from_signature(
-    (Hyperboloid, 5, 4, 1.0),   # 4 copies of H^4(c=1.0)
-    (Poincare,    3, 2, 0.1),   # 2 copies of P^3(c=0.1)
-    (Euclidean,   4, 1),         # 1 copy of E^4
+    (Hyperboloid, 5, 4),  # 4 copies of H^4
+    (Poincare, 3, 2),  # 2 copies of P^3
+    (Euclidean, 4, 1),  # 1 copy of E^4
 )
 # For learnable curvature, build the sequence from LearnableCurvature calls on
 # your nnx.Module:

@@ -51,7 +51,7 @@ above); the per-sample radial RMSNorm covers all three.
     options:
       heading_level: 3
 
-::: hyperbolix.nn.ProperVelocityGyroBatchNorm
+::: hyperbolix.nn.PVGyroBatchNorm
     options:
       heading_level: 3
 
@@ -59,7 +59,7 @@ above); the per-sample radial RMSNorm covers all three.
     options:
       heading_level: 3
 
-::: hyperbolix.nn.ProperVelocityGyroRMSNorm
+::: hyperbolix.nn.PVGyroRMSNorm
     options:
       heading_level: 3
 
@@ -78,23 +78,23 @@ curvature-change support. `FGGMeanOnlyBatchNorm` pairs with
 mean without writing the running mean, for a call inside a JAX transform that does not
 carry the module as state.
 
-::: hyperbolix.nn.HRCBatchNorm
+::: hyperbolix.nn.HyperboloidHRCBatchNorm
     options:
       heading_level: 3
 
-::: hyperbolix.nn.HRCLayerNorm
+::: hyperbolix.nn.HyperboloidHRCLayerNorm
     options:
       heading_level: 3
 
-::: hyperbolix.nn.HRCRMSNorm
+::: hyperbolix.nn.HyperboloidHRCRMSNorm
     options:
       heading_level: 3
 
-::: hyperbolix.nn.HRCDropout
+::: hyperbolix.nn.HyperboloidHRCDropout
     options:
       heading_level: 3
 
-::: hyperbolix.nn.FGGMeanOnlyBatchNorm
+::: hyperbolix.nn.HyperboloidFGGBatchNorm
     options:
       heading_level: 3
 
@@ -116,18 +116,20 @@ scaling + optional learned rescaling), bounding the output norm via
 ```python
 import jax
 from hyperbolix.manifolds import Hyperboloid, ProperVelocity
-from hyperbolix.nn import HyperboloidGyroBatchNorm, HyperboloidGyroRMSNorm, ProperVelocityGyroRMSNorm
+from hyperbolix.nn import HyperboloidGyroBatchNorm, HyperboloidGyroRMSNorm, PVGyroRMSNorm
 
 c = 1.0
 hyp = Hyperboloid()
-bn = HyperboloidGyroBatchNorm(hyp, num_features=16)   # num_features = spatial D
-rms = HyperboloidGyroRMSNorm(hyp, num_features=16)
+bn = HyperboloidGyroBatchNorm(dim=17, dtype=hyp.dtype)  # dim = ambient D + 1
+rms = HyperboloidGyroRMSNorm(dim=17, dtype=hyp.dtype)
 spatial = jax.random.normal(jax.random.PRNGKey(0), (8, 16)) * 0.2
-x_amb = jax.vmap(hyp.expmap_0, in_axes=(0, None))(jax.vmap(hyp.embed_spatial_0)(spatial), c)  # (8, 17)
-h = bn(x_amb, c=c)                            # training (running stats updated)
-h = bn(x_amb, c=c, use_running_average=True)  # evaluation (frozen stats)
-h = rms(x_amb, c=c)                           # per-sample, batch-free
+x_amb = jax.vmap(hyp.expmap_0, in_axes=(0, None))(
+    jax.vmap(hyp.embed_spatial_0)(spatial), c
+)  # (8, 17)
+h = bn(x_amb, c)  # training (running stats updated)
+h = bn(x_amb, c, use_running_average=True)  # evaluation (frozen stats)
+h = rms(x_amb, c)  # per-sample, batch-free
 
-pv_rms = ProperVelocityGyroRMSNorm(ProperVelocity(), num_features=16, use_bias=True)
-h_pv = pv_rms(jax.random.normal(jax.random.PRNGKey(1), (8, 16)) * 0.2, c=c)  # (8, 16)
+pv_rms = PVGyroRMSNorm(dim=16, use_bias=True, dtype=jax.numpy.float32)
+h_pv = pv_rms(jax.random.normal(jax.random.PRNGKey(1), (8, 16)) * 0.2, c)  # (8, 16)
 ```

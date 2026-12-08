@@ -111,8 +111,8 @@ Pass `c` at call time for maximum flexibility:
 poincare = Poincare()
 
 # Different curvatures
-dist_c1 = poincare.dist(x, y, c=1.0)
-dist_c2 = poincare.dist(x, y, c=2.0)
+dist_c1 = poincare.dist(x, y, 1.0)
+dist_c2 = poincare.dist(x, y, 2.0)
 ```
 
 ### Version Parameter
@@ -127,30 +127,26 @@ Here's a simple 2-layer hyperbolic network:
 import jax
 import jax.numpy as jnp
 from flax import nnx
-from hyperbolix.nn import HypLinearPoincare
+from hyperbolix.nn import PoincareGaneaLinear
 from hyperbolix.manifolds import Poincare
 
 poincare = Poincare()
 
+
 class SimpleHypNet(nnx.Module):
     def __init__(self, rngs):
-        self.layer1 = HypLinearPoincare(
-            manifold_module=poincare,
-            in_dim=32,
-            out_dim=16,
-            rngs=rngs
+        self.layer1 = PoincareGaneaLinear(
+            in_dim=32, out_dim=16, rngs=rngs, input_space="manifold", c=1.0, dtype=poincare.dtype
         )
-        self.layer2 = HypLinearPoincare(
-            manifold_module=poincare,
-            in_dim=16,
-            out_dim=8,
-            rngs=rngs
+        self.layer2 = PoincareGaneaLinear(
+            in_dim=16, out_dim=8, rngs=rngs, input_space="manifold", c=1.0, dtype=poincare.dtype
         )
 
     def __call__(self, x, c=1.0):
         x = self.layer1(x, c)
         x = self.layer2(x, c)
         return x
+
 
 # Create model
 model = SimpleHypNet(rngs=nnx.Rngs(0))

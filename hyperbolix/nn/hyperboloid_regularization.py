@@ -314,7 +314,7 @@ class HyperboloidHRCRMSNorm(nnx.Module):
         if c_out is None:  # plain Python branch, static under jit: stay on the input's sheet
             c_out = c
         if space_only:
-            # hrc's tail on an input that is already spatial: the time coordinate is never read.
+            # hyperboloid_hrc's tail on an input that is already spatial: the time coordinate is never read.
             return spatial_to_hyperboloid(self.rms(x), c, c_out=c_out, eps=self.eps)  # (..., D+1)
         return hyperboloid_hrc(x, self.rms, c, c_out=c_out, eps=self.eps)
 

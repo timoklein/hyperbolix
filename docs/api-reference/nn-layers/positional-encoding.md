@@ -21,13 +21,13 @@ NNX module wrapper is here.
     options:
       heading_level: 3
 
-::: hyperbolix.nn.HyperbolicRoPE
+::: hyperbolix.nn.HyperboloidRoPE
     options:
       heading_level: 3
 
 ## Hypformer Positional Encoding
 
-::: hyperbolix.nn.HypformerPositionalEncoding
+::: hyperbolix.nn.HyperboloidPositionalEncoding
     options:
       heading_level: 3
 
@@ -40,7 +40,7 @@ NNX module wrapper is here.
 
 ## Lorentzian residual connection
 
-::: hyperbolix.nn.LorentzResidual
+::: hyperbolix.nn.HyperboloidResidual
     options:
       heading_level: 3
 
@@ -49,7 +49,7 @@ NNX module wrapper is here.
 ```python
 import jax, jax.numpy as jnp
 from flax import nnx
-from hyperbolix.nn import hope, HyperbolicRoPE
+from hyperbolix.nn import hope, HyperboloidRoPE
 from hyperbolix.manifolds import Hyperboloid
 
 batch, seq_len, d = 4, 16, 8
@@ -58,8 +58,8 @@ time = jnp.sqrt(jnp.sum(spatial**2, axis=-1, keepdims=True) + 1.0)
 z = jnp.concatenate([time, spatial], axis=-1)  # (4, 16, 9)
 positions = jnp.arange(seq_len)
 
-z_enc = hope(z, positions, c=1.0)                          # functional interface
-rope = HyperbolicRoPE(dim=d, max_seq_len=64, base=10000.0)  # or the NNX module
-z_enc = rope(z, positions, c=1.0)
+z_enc = hope(z, positions, 1.0)  # functional interface
+rope = HyperboloidRoPE(dim=d + 1, base=10000.0)  # or the NNX module
+z_enc = rope(z, positions, 1.0)
 print(z_enc.shape)  # (4, 16, 9)
 ```
