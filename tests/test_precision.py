@@ -255,7 +255,7 @@ class TestMLRFunctions:
 # The precision split (hyperbolix.utils.precision)
 #
 # The geometry dots are pinned at HIGHEST, and so is the FGG layers' Minkowski product
-# `x @ V`; the other layer weight GEMMs (`HTCLinear` below) pass no `precision` kwarg and follow
+# `x @ V`; the other layer weight GEMMs (`HyperboloidHTCLinear` below) pass no `precision` kwarg and follow
 # JAX's own `jax_default_matmul_precision`. On CPU, DEFAULT and HIGHEST are the same arithmetic
 # (there is no TF32 path), so the only way to observe the setting here is the lowered StableHLO
 # — which is what the lowering tests below read.
@@ -268,7 +268,7 @@ def test_matmul_precision_stays_pinned_at_highest():
 
 
 def _lower_htc_linear_forward():
-    """Lower a jitted float32 HTCLinear forward and return the StableHLO text.
+    """Lower a jitted float32 HyperboloidHTCLinear forward and return the StableHLO text.
 
     The layer is constructed inside this helper on purpose: every site captures the precision
     when it is traced (and `nnx.Linear` already at construction), so the surrounding
@@ -280,7 +280,7 @@ def _lower_htc_linear_forward():
 
 
 def test_default_lowering_leaves_the_layer_gemm_at_the_jax_default_precision():
-    """`HTCLinear`'s weight GEMM carries no `precision` kwarg, so it lowers at DEFAULT."""
+    """`HyperboloidHTCLinear`'s weight GEMM carries no `precision` kwarg, so it lowers at DEFAULT."""
     text = _lower_htc_linear_forward()
     assert "precision = [DEFAULT, DEFAULT]" in text
     assert "HIGHEST" not in text

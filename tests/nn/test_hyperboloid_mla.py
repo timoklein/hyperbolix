@@ -1,4 +1,4 @@
-"""Tests for LorentzMLA, the hyperbolic multi-head latent attention of HELM (He et al. 2025).
+"""Tests for HyperboloidMLA, the hyperbolic multi-head latent attention of HELM (He et al. 2025).
 
 Dimension key:
   B batch  S query positions  T key positions  H heads  A model ambient dim

@@ -907,12 +907,12 @@ def test_fgg_conv2d_edge_padding():
 
 
 # ===========================================================================
-# FGGMeanOnlyBatchNorm tests
+# HyperboloidFGGBatchNorm tests
 # ===========================================================================
 
 
 def test_fgg_mean_only_bn_output_shape():
-    """FGGMeanOnlyBatchNorm preserves input shape."""
+    """HyperboloidFGGBatchNorm preserves input shape."""
     bn = HyperboloidFGGBatchNorm(dim=33)
     x = _make_hyperboloid_points(jax.random.PRNGKey(1), 16, 33)
     y = bn(x, 1.0, c_out=1.0)
@@ -920,7 +920,7 @@ def test_fgg_mean_only_bn_output_shape():
 
 
 def test_fgg_mean_only_bn_on_manifold():
-    """FGGMeanOnlyBatchNorm output is on the hyperboloid."""
+    """HyperboloidFGGBatchNorm output is on the hyperboloid."""
     bn = HyperboloidFGGBatchNorm(dim=33)
     x = _make_hyperboloid_points(jax.random.PRNGKey(1), 16, 33)
     y = bn(x, 1.0, c_out=1.0)
@@ -929,7 +929,7 @@ def test_fgg_mean_only_bn_on_manifold():
 
 @pytest.mark.parametrize("c", [0.5, 1.0, 2.0])
 def test_fgg_mean_only_bn_curvatures(c):
-    """FGGMeanOnlyBatchNorm works for various curvatures."""
+    """HyperboloidFGGBatchNorm works for various curvatures."""
     bn = HyperboloidFGGBatchNorm(dim=9)
     x = _make_hyperboloid_points(jax.random.PRNGKey(1), 16, 9, c=c)
     y = bn(x, c, c_out=c)
@@ -1033,7 +1033,7 @@ def test_fgg_mean_only_bn_closed_over_in_fori_loop():
 
 
 def test_fgg_mean_only_bn_gradients():
-    """FGGMeanOnlyBatchNorm has finite gradients."""
+    """HyperboloidFGGBatchNorm has finite gradients."""
     bn = HyperboloidFGGBatchNorm(dim=33)
     x = _make_hyperboloid_points(jax.random.PRNGKey(1), 16, 33)
 
@@ -1049,7 +1049,7 @@ def test_fgg_mean_only_bn_gradients():
 
 
 def test_fgg_mean_only_bn_jit():
-    """FGGMeanOnlyBatchNorm is JIT-compatible."""
+    """HyperboloidFGGBatchNorm is JIT-compatible."""
     bn = HyperboloidFGGBatchNorm(dim=33)
     x = _make_hyperboloid_points(jax.random.PRNGKey(1), 16, 33)
 
@@ -1063,7 +1063,7 @@ def test_fgg_mean_only_bn_jit():
 
 
 def test_fgg_mean_only_bn_spatial_dims():
-    """FGGMeanOnlyBatchNorm works with spatial dimensions (conv feature maps)."""
+    """HyperboloidFGGBatchNorm works with spatial dimensions (conv feature maps)."""
     bn = HyperboloidFGGBatchNorm(dim=9)
     # Simulate conv output: (B, H, W, C) where C=9 (8 spatial + 1 time)
     key = jax.random.PRNGKey(1)

@@ -175,7 +175,7 @@ class HyperboloidMoEGate(nnx.Module):
         self.dtype = dtype
         # Xavier-uniform, gain 1: fan_in = A - 1, fan_out = E, as torch's xavier_uniform_ on HELM's (E, A - 1) weight.
         self.kernel = nnx.Param(nnx.initializers.xavier_uniform()(rngs.params(), (dim - 1, num_experts), param_dtype))
-        # Routing state in at least float32 (as HRCBatchNorm's running statistics): a bfloat16 bias
+        # Routing state in at least float32 (as HyperboloidHRCBatchNorm's running statistics): a bfloat16 bias
         # cannot take a +-speed step once half its spacing, about |b| * 2^-8, exceeds speed.
         self.bias = RoutingBias(jnp.zeros((num_experts,), dtype=jnp.promote_types(param_dtype, jnp.float32)))
 

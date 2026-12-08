@@ -37,7 +37,7 @@ from ._helpers import _cast_params_to_input_dtype
 from .hyperboloid_core import MATMUL_PRECISION, hyperboloid_midpoint, spatial_to_hyperboloid
 from .hyperboloid_linear import HyperboloidHTCLinear
 
-# Masked-score fill of HyperboloidSoftmaxAttention and HyperboloidFullAttention, the value LorentzMLA
+# Masked-score fill of HyperboloidSoftmaxAttention and HyperboloidFullAttention, the value HyperboloidMLA
 # uses. Finite, so a fully masked row softmaxes to a finite uniform row instead of NaN; it is
 # written in the (at least float32) score dtype, where it is representable.
 _MASK_FILL = -1e18

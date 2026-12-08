@@ -374,7 +374,7 @@ def test_hope_rotate_space_low_precision_computes_in_float32(low_dtype):
 
 
 # ============================================================================
-# HypformerPositionalEncoding Tests
+# HyperboloidPositionalEncoding Tests
 # ============================================================================
 
 
@@ -398,7 +398,7 @@ def test_hypformer_pe_manifold_constraint(c, leading):
 
 @pytest.mark.parametrize("c", [0.5, 1.0])
 def test_hypformer_pe_output_depends_on_encoding(c):
-    """The HTCLinear position encoding must actually enter the output.
+    """The HyperboloidHTCLinear position encoding must actually enter the output.
 
     Regression guard for a silent no-op: dropping the ``w_y * y`` term from
     ``lorentz_residual`` leaves ``ave = x``, whose normalization returns ``x``
@@ -415,7 +415,7 @@ def test_hypformer_pe_output_depends_on_encoding(c):
     out_a = pe_a(x, c)
 
     assert not jnp.allclose(out_a, x, atol=1e-5), "positional encoding is a no-op (residual ignores the HTC branch)"
-    assert not jnp.allclose(out_a, pe_b(x, c), atol=1e-5), "output is invariant to the HTCLinear weights"
+    assert not jnp.allclose(out_a, pe_b(x, c), atol=1e-5), "output is invariant to the HyperboloidHTCLinear weights"
 
     # position_weight = 0 switches the position contribution off exactly.
     pe_off = HyperboloidPositionalEncoding(dim=in_features, rngs=nnx.Rngs(0), position_weight=0.0)
@@ -482,9 +482,9 @@ def test_hypformer_pe_custom_position_weight_on_manifold():
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 def test_hypformer_pe_param_dtype(dtype):
-    """``param_dtype`` reaches the internal HTCLinear, so a float64 model can be built.
+    """``param_dtype`` reaches the internal HyperboloidHTCLinear, so a float64 model can be built.
 
-    Without the forward the HTCLinear weights are pinned to float32 regardless of the
+    Without the forward the HyperboloidHTCLinear weights are pinned to float32 regardless of the
     requested storage dtype, and ``htc`` casts them down to the input dtype -- silently
     truncating a float64 model to float32 precision.
     """
@@ -501,7 +501,7 @@ def test_hypformer_pe_param_dtype(dtype):
 
 
 def test_hypformer_pe_has_htclinear_params():
-    """HypformerPE contains HTCLinear kernel and bias parameters."""
+    """HypformerPE contains HyperboloidHTCLinear kernel and bias parameters."""
     d = 6
     in_features = d + 1
     pe = HyperboloidPositionalEncoding(dim=in_features, rngs=nnx.Rngs(0))

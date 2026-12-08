@@ -1377,20 +1377,20 @@ def test_rms_dtypes_follow_the_manifold_and_param_dtype(model, param_dtype):
 
 @pytest.mark.parametrize("dtype", DTYPES)
 def test_end_to_end_hyperboloid(dtype):
-    """HTCLinear -> GyroBatchNorm -> GyroRMSNorm -> HypRegression: finite loss/grads."""
+    """HyperboloidHTCLinear -> GyroBatchNorm -> GyroRMSNorm -> HypRegression: finite loss/grads."""
     from hyperbolix.nn import HyperboloidHTCLinear, HypRegressionHyperboloid
 
     manifold = Hyperboloid(dtype=dtype)
     c = 1.0
     rngs = nnx.Rngs(0)
-    fc = HyperboloidHTCLinear(in_dim=7, out_dim=7, rngs=rngs)  # in ambient 7 (D=6), out spatial 6 -> ambient 7
+    fc = HyperboloidHTCLinear(in_dim=7, out_dim=7, rngs=rngs)  # ambient 7 (D=6) in and out
     bn = HyperboloidGyroBatchNorm(manifold, num_features=6)
     rms = HyperboloidGyroRMSNorm(manifold, num_features=6)
     head = HypRegressionHyperboloid(manifold, 7, 3, rngs=rngs)
     x = _hyp_points(jax.random.PRNGKey(1), (8, 6), c, dtype)  # ambient (8, 7)
 
     def loss_fn(fc, bn, rms, head):
-        h = fc(x, c_in=c, c_out=c)
+        h = fc(x, c, c_out=c)
         h = bn(h, c=c)
         h = rms(h, c=c)
         return jnp.sum(head(h, c) ** 2)

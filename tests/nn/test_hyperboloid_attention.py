@@ -359,7 +359,7 @@ def test_attn_mechanisms_differ():
 
 
 def _ref_htc(x_NA, kernel, bias, c_in, c_out):
-    """NumPy transcription of HTCLinear: spatial = sqrt(c_in/c_out) * (x @ K + b), time from constraint."""
+    """NumPy transcription of HyperboloidHTCLinear: spatial = sqrt(c_in/c_out) * (x @ K + b), time from constraint."""
     s = np.sqrt(c_in / c_out) * (x_NA @ np.asarray(kernel, np.float64) + np.asarray(bias, np.float64))
     t = np.sqrt((s**2).sum(-1, keepdims=True) + 1.0 / c_out)
     return np.concatenate([t, s], axis=-1)
@@ -382,7 +382,7 @@ def _ref_softmax(scores):
 
 
 def _ref_project_qkv(model, x_BNA, c_in, c_attn):
-    """Per-head q/k/v from the raw HTCLinear parameters (independent of ``_project_qkv``)."""
+    """Per-head q/k/v from the raw HyperboloidHTCLinear parameters (independent of ``_project_qkv``)."""
     x = np.asarray(x_BNA, np.float64)
     per_role = []
     for projections in (model.query_projections, model.key_projections, model.value_projections):
@@ -662,7 +662,7 @@ def test_causal_linear_attention_matches_naive_quadratic_form(seq_len):
     """The causal ``lax.scan`` reproduces the masked O(N²) einsum it is a reordering of.
 
     ``test_attn_matches_naive_reference`` only exercises the bidirectional branch, so the
-    entire causal scan of ``HyperbolicLinearAttention`` had no value oracle: transposing the
+    entire causal scan of ``HyperboloidLinearAttention`` had no value oracle: transposing the
     outer product inside ``scan_step`` (a key/value role swap) changed nothing any test
     looked at.  The ``long`` case is the drift bound — the scan accumulates 48 successive
     rank-1 updates against the reference's single einsum, and the two must still agree to
@@ -933,7 +933,7 @@ def test_causal_overfit(cls, centroid_form):
 
 @pytest.mark.parametrize("causal", [False, True])
 def test_full_attention_attend_preserves_float32(causal):
-    """HyperbolicFullAttention._attend keeps float32 inputs in float32.
+    """HyperboloidFullAttention._attend keeps float32 inputs in float32.
 
     Regression: the scalar score params (then ``scale``/``attn_bias``, now
     ``log_tau``; JAX default dtype — float64 under x64) and the uniform
@@ -952,7 +952,7 @@ def test_full_attention_attend_preserves_float32(causal):
 
 @pytest.mark.parametrize("causal", [False, True])
 def test_linear_attention_attend_preserves_float32(causal):
-    """HyperbolicLinearAttention._attend keeps float32 inputs in float32.
+    """HyperboloidLinearAttention._attend keeps float32 inputs in float32.
 
     Regression: the former temperature param (JAX default dtype — float64 under x64)
     and the causal scan carries (jnp.zeros without dtype) silently promoted
@@ -1212,7 +1212,7 @@ def test_full_attention_aggregates_far_values_accurately(seed):
     """Values at ``sqrt(c) d = 9`` aggregate to within 3e-3 geodesic of the float64 run.
 
     The score path is deliberately kept out of the way — queries and keys sit at scaled radius
-    ~1, where the float32 score floor documented on ``HyperbolicFullAttention`` is inactive
+    ~1, where the float32 score floor documented on ``HyperboloidFullAttention`` is inactive
     (measured softmax weight error 4e-7) — so what this test measures is the *aggregation*: the
     two ``lorentz_midpoint`` calls in ``_attend``, one over the sequence and one over the heads.
     ``_attend`` is called directly, as ``test_full_attention_score_dtype_float64_island`` calls
@@ -1347,7 +1347,7 @@ def test_full_attention_head_averages_far_values_on_different_rays_accurately(se
 
 
 # ===================================================================
-# HyperbolicFullAttention centroid_form
+# HyperboloidFullAttention centroid_form
 # ===================================================================
 
 
@@ -1423,7 +1423,7 @@ def test_full_attention_rejects_invalid_centroid_form():
 
 
 # ===================================================================
-# HyperbolicFullAttention temperature
+# HyperboloidFullAttention temperature
 # ===================================================================
 
 
@@ -1551,7 +1551,7 @@ def test_full_attention_bfloat16_softmax_runs_in_float32(centroid_form):
 
 @pytest.mark.parametrize("causal", [False, True])
 def test_softmax_attention_bfloat16_softmax_runs_in_float32(causal):
-    """HyperbolicSoftmaxAttention: bfloat16 input, float32 scores and softmax, bfloat16 weights.
+    """HyperboloidSoftmaxAttention: bfloat16 input, float32 scores and softmax, bfloat16 weights.
 
     Non-vacuity: a softmax of the same scores rounded to bfloat16 gives different weights.
     """

@@ -56,7 +56,7 @@ def _make_moe(dtype=jnp.float32, seed=0, num_shared=NUM_SHARED, top_k=TOP_K, **k
 
 
 def _randomize_biases(module, seed=1):
-    """Move every HTCLinear bias off its zero init so the reference match exercises it."""
+    """Move every HyperboloidHTCLinear bias off its zero init so the reference match exercises it."""
     rng = np.random.default_rng(seed)
     for _, leaf in nnx.iter_graph(module):
         if isinstance(leaf, HyperboloidSwiGLU):

@@ -306,7 +306,7 @@ def test_curvature_ratio_extreme_values():
 
 
 def test_htc_linear_forward():
-    """Test HTCLinear forward pass."""
+    """Test HyperboloidHTCLinear forward pass."""
     layer = HyperboloidHTCLinear(in_dim=5, out_dim=9, rngs=nnx.Rngs(0))
 
     x = jnp.ones((32, 5))
@@ -320,7 +320,7 @@ def test_htc_linear_forward():
 
 
 def test_htc_linear_gradient():
-    """Test gradients through HTCLinear."""
+    """Test gradients through HyperboloidHTCLinear."""
     layer = HyperboloidHTCLinear(in_dim=5, out_dim=9, rngs=nnx.Rngs(0))
 
     x = jnp.ones((32, 5))
@@ -387,7 +387,7 @@ def test_htc_linear_return_space_gradients_match_sliced_full_output(dtype):
 
 
 def test_hrc_dropout_training_vs_eval():
-    """Test HRCDropout behaves differently in training vs eval mode."""
+    """Test HyperboloidHRCDropout behaves differently in training vs eval mode."""
     dropout = HyperboloidHRCDropout(rate=0.5, rngs=nnx.Rngs(dropout=42))
 
     x = jnp.ones((32, 5))
@@ -422,7 +422,7 @@ def test_hrc_dropout_mode_follows_eval_train_and_view():
 
 
 def test_hrc_layernorm_forward():
-    """Test HRCLayerNorm forward pass."""
+    """Test HyperboloidHRCLayerNorm forward pass."""
     ln = HyperboloidHRCLayerNorm(dim=5, rngs=nnx.Rngs(0))
 
     x = jnp.ones((32, 5))
@@ -486,11 +486,11 @@ def test_hrc_batch_consistency():
         assert jnp.allclose(y_batch[i], y_single, atol=1e-6)
 
 
-# HRCBatchNorm tests
+# HyperboloidHRCBatchNorm tests
 
 
 def test_hrc_batchnorm_forward():
-    """Test HRCBatchNorm forward pass with manifold constraint."""
+    """Test HyperboloidHRCBatchNorm forward pass with manifold constraint."""
     bn = HyperboloidHRCBatchNorm(dim=5, rngs=nnx.Rngs(0))
 
     x = jax.random.normal(jax.random.PRNGKey(42), (32, 5))
@@ -505,7 +505,7 @@ def test_hrc_batchnorm_forward():
 
 
 def test_hrc_batchnorm_curvature_change():
-    """HRCBatchNorm with curvature change, eagerly and under nnx.jit."""
+    """HyperboloidHRCBatchNorm with curvature change, eagerly and under nnx.jit."""
     bn = HyperboloidHRCBatchNorm(dim=5, rngs=nnx.Rngs(0))
 
     c_in = 1.0
@@ -529,7 +529,7 @@ def test_hrc_batchnorm_curvature_change():
 
 
 def test_hrc_batchnorm_training_vs_eval():
-    """Test HRCBatchNorm behaves differently in training vs eval mode."""
+    """Test HyperboloidHRCBatchNorm behaves differently in training vs eval mode."""
     bn = HyperboloidHRCBatchNorm(dim=5, rngs=nnx.Rngs(0))
 
     x = jax.random.normal(jax.random.PRNGKey(42), (32, 5))
@@ -585,7 +585,7 @@ def test_hrc_batchnorm_float64_keeps_float64_running_statistics():
 
 
 def test_hrc_batchnorm_gradient():
-    """Test gradients through HRCBatchNorm."""
+    """Test gradients through HyperboloidHRCBatchNorm."""
     bn = HyperboloidHRCBatchNorm(dim=5, rngs=nnx.Rngs(0))
 
     x = jax.random.normal(jax.random.PRNGKey(42), (32, 5))
@@ -606,7 +606,7 @@ def test_hrc_batchnorm_gradient():
 
 
 def test_hrc_batchnorm_extreme_curvatures():
-    """Test HRCBatchNorm with extreme curvature ratios."""
+    """Test HyperboloidHRCBatchNorm with extreme curvature ratios."""
     bn = HyperboloidHRCBatchNorm(dim=5, rngs=nnx.Rngs(0))
 
     x = jax.random.normal(jax.random.PRNGKey(42), (32, 5))
@@ -626,11 +626,11 @@ def test_hrc_batchnorm_extreme_curvatures():
         assert hyperboloid.is_in_manifold(y[i], 0.1, atol=1e-4)
 
 
-# HRCRMSNorm tests
+# HyperboloidHRCRMSNorm tests
 
 
 def test_hrc_rmsnorm_forward():
-    """Test HRCRMSNorm forward pass with manifold constraint."""
+    """Test HyperboloidHRCRMSNorm forward pass with manifold constraint."""
     rms = HyperboloidHRCRMSNorm(dim=5, rngs=nnx.Rngs(0))
 
     x = jax.random.normal(jax.random.PRNGKey(42), (32, 5))
@@ -644,7 +644,7 @@ def test_hrc_rmsnorm_forward():
 
 
 def test_hrc_rmsnorm_curvature_change():
-    """HRCRMSNorm with curvature change, eagerly and under nnx.jit."""
+    """HyperboloidHRCRMSNorm with curvature change, eagerly and under nnx.jit."""
     rms = HyperboloidHRCRMSNorm(dim=5, rngs=nnx.Rngs(0))
 
     c_in = 1.0
@@ -666,7 +666,7 @@ def test_hrc_rmsnorm_curvature_change():
 
 
 def test_hrc_rmsnorm_gradient():
-    """Test gradients through HRCRMSNorm."""
+    """Test gradients through HyperboloidHRCRMSNorm."""
     rms = HyperboloidHRCRMSNorm(dim=5, rngs=nnx.Rngs(0))
 
     x = jax.random.normal(jax.random.PRNGKey(42), (32, 5))
@@ -685,7 +685,7 @@ def test_hrc_rmsnorm_gradient():
 
 
 def test_hrc_rmsnorm_extreme_curvatures():
-    """Test HRCRMSNorm with extreme curvature ratios."""
+    """Test HyperboloidHRCRMSNorm with extreme curvature ratios."""
     rms = HyperboloidHRCRMSNorm(dim=5, rngs=nnx.Rngs(0))
 
     x = jax.random.normal(jax.random.PRNGKey(42), (32, 5))
@@ -706,7 +706,7 @@ def test_hrc_rmsnorm_extreme_curvatures():
 
 
 def test_hrc_rmsnorm_vs_layernorm():
-    """Test that HRCRMSNorm and HRCLayerNorm produce different but valid outputs."""
+    """Test that HyperboloidHRCRMSNorm and HyperboloidHRCLayerNorm produce different but valid outputs."""
     x = jax.random.normal(jax.random.PRNGKey(42), (32, 5))
     x = jax.vmap(hyperboloid.proj, in_axes=(0, None))(x, 1.0)
 
@@ -749,7 +749,7 @@ def test_hrc_rmsnorm_space_only_matches_full_input(dtype):
         assert manifold.is_in_manifold(y_space[i], c_out, atol=atol)
 
 
-# HTCLinear weight-init regression tests (fan-in-aware default; frozen-stack guard)
+# HyperboloidHTCLinear weight-init regression tests (fan-in-aware default; frozen-stack guard)
 
 
 def _sample_hyperboloid_batch(key, ambient_dim, batch, c):
@@ -786,7 +786,7 @@ def test_htc_default_init_fan_in_bound(in_features):
     expected = (1.0 / in_features) ** 0.5
     assert abs(std - expected) / expected < 0.2
 
-    # Explicit init_bound restores the previous fixed default (bit-reproducibility path)
+    # Explicit init_scale restores the previous fixed default (bit-reproducibility path)
     legacy = HyperboloidHTCLinear(in_dim=in_features, out_dim=in_features, rngs=nnx.Rngs(0), init_scale=0.02)
     legacy_std = float(jnp.std(legacy.kernel[...]))
     legacy_expected = 0.02 / 3**0.5
@@ -855,7 +855,7 @@ def test_htc_stack_legacy_init_collapses_variation():
 
 
 def test_htc_wrapper_defaults_inherit_fan_in_init():
-    """Attention and positional wrappers pick up HTCLinear's fan-in default via init_bound=None."""
+    """Attention and positional wrappers pick up HyperboloidHTCLinear's fan-in default via init_scale=None."""
     from hyperbolix.nn.hyperboloid_attention import HyperboloidLinearAttention
     from hyperbolix.nn.hyperboloid_positional import HyperboloidPositionalEncoding
 
