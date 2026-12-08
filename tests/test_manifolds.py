@@ -16,7 +16,6 @@ import numpy as np
 import pytest
 
 import hyperbolix as hj
-import hyperbolix.manifolds._gyrovector_core as gyro_core
 import hyperbolix.manifolds.poincare as poincare_impl
 from hyperbolix.manifolds import _gyrovector_core, isometry_mappings
 from hyperbolix.manifolds._base import default_atol
@@ -1631,7 +1630,7 @@ def test_poincare_mobius_add_leaves_unclamped_rows_untouched(dtype: jnp.dtype, c
         s_D = x_D + y_D
         s2 = jnp.dot(s_D, s_D)
         num_D = (1 - c * x2) * s_D + (c * s2) * x_D
-        return num_D / gyro_core._mobius_denominator(x_D, y_D, c, sign=1)
+        return num_D / _gyrovector_core._mobius_denominator(x_D, y_D, c, sign=1)
 
     max_norm = _mobius_max_norm(dtype, c)
     x_ND, y_ND = _mobius_random_pairs(dtype, c, seed=4242)
@@ -2461,3 +2460,59 @@ def test_poincare_proj_batch_matches_the_vmapped_single_point_proj(poincare_and_
     # Arbitrary leading dimensions, matching Hyperboloid.proj_batch's contract.
     stacked = jnp.stack([points, points[::-1]])  # (2, N, dim)
     assert jnp.allclose(manifold.proj_batch(stacked, c)[0], batched, rtol=two_ulp, atol=0)
+
+
+# ---------------------------------------------------------------------------------------------
+# origin(c, *, dim): one signature on every model, dim = the length of the returned point
+# ---------------------------------------------------------------------------------------------
+
+_ORIGIN_MODELS = ["Poincare", "Hyperboloid", "Klein", "HalfSpace", "ProperVelocity", "Stereographic", "Euclidean"]
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64], ids=["f32", "f64"])
+@pytest.mark.parametrize("name", _ORIGIN_MODELS)
+def test_origin_has_length_dim_and_is_the_models_origin(name: str, dtype) -> None:
+    """``origin(c, dim=n)`` has shape ``(n,)`` and the manifold's dtype, lies on the manifold, and is where
+    ``dist_0`` is zero and ``expmap_0`` of the zero vector lands. A float64 ``c`` does not promote it."""
+    manifold = getattr(hj.manifolds, name)(dtype=dtype)
+    c = 0.0 if name == "Euclidean" else 0.7
+    o = manifold.origin(jnp.asarray(c, dtype=jnp.float64), dim=5)
+    assert o.shape == (5,)
+    assert o.dtype == jnp.dtype(dtype)
+    assert bool(manifold.is_in_manifold(o, c))
+    assert float(manifold.dist_0(o, c)) == 0.0
+    zero = jnp.zeros(5, dtype=dtype)
+    np.testing.assert_allclose(np.asarray(manifold.expmap_0(zero, c)), np.asarray(o), rtol=0, atol=1e-7)
+    if name == "Hyperboloid":
+        expected = np.zeros(5, dtype=dtype)
+        expected[0] = 1.0 / np.sqrt(np.asarray(c, dtype=dtype))
+        np.testing.assert_array_equal(np.asarray(o), expected)
+
+
+@pytest.mark.parametrize("name", _ORIGIN_MODELS)
+def test_origin_dim_is_required_and_keyword_only(name: str) -> None:
+    manifold = getattr(hj.manifolds, name)()
+    with pytest.raises(TypeError):
+        manifold.origin(1.0)
+    with pytest.raises(TypeError):
+        manifold.origin(1.0, 5)
+    with pytest.raises(TypeError):
+        manifold.origin(dim=5)
+    with pytest.raises(ValueError):
+        manifold.origin(1.0, dim=0)
+    assert not hasattr(manifold, "create_origin")
+
+
+def test_product_origin_dim_must_equal_total_dim() -> None:
+    m = hj.manifolds
+    product = m.ProductManifold((m.Hyperboloid(), 5), (m.Poincare(), 4), (m.Euclidean(), 2))
+    cs = (0.7, 0.5, 0.0)
+    o = product.origin(cs, dim=11)
+    parts = product.split(o)
+    np.testing.assert_array_equal(np.asarray(parts[0]), np.asarray(m.Hyperboloid().origin(0.7, dim=5)))
+    assert not np.any(np.asarray(parts[1]))
+    assert not np.any(np.asarray(parts[2]))
+    with pytest.raises(ValueError, match="total_dim"):
+        product.origin(cs, dim=10)
+    with pytest.raises(TypeError):
+        product.origin(cs)

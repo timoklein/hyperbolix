@@ -667,7 +667,7 @@ def test_lorentz_boost_sends_mu_to_the_origin_without_projection(c: float):
 
     boosted_A = manifold.lorentz_boost(mu_A, c) @ mu_A
 
-    assert np.allclose(np.asarray(boosted_A), np.asarray(manifold.create_origin(c, 3)), rtol=1e-10, atol=1e-12)
+    assert np.allclose(np.asarray(boosted_A), np.asarray(manifold.origin(c, dim=4)), rtol=1e-10, atol=1e-12)
 
 
 @pytest.mark.parametrize("c", CURVATURES)
@@ -693,7 +693,7 @@ def test_lorentz_boost_of_the_origin_is_the_identity():
     manifold = Hyperboloid(dtype=F64)
     c = 1.3
 
-    boost_AA = manifold.lorentz_boost(manifold.create_origin(c, 3), c)
+    boost_AA = manifold.lorentz_boost(manifold.origin(c, dim=4), c)
 
     assert np.allclose(np.asarray(boost_AA), np.eye(4), rtol=1e-12, atol=1e-14)
 
@@ -1375,7 +1375,7 @@ def test_hyperboloid_dist_and_logmap_to_the_origin_match_the_origin_variants(dty
     e1, _ = _hyperboloid_basis(4)
     manifold = Hyperboloid(dtype=dtype)
     x_A = _hyperboloid_point(a, c, e1, dtype)
-    origin_A = manifold.create_origin(c, 4)
+    origin_A = manifold.origin(c, dim=5)
 
     tight = max(rtol, 1e-6)
     pairwise_rel = max(tight, 20.0 * float(jnp.finfo(dtype).eps) / a)
@@ -1552,7 +1552,7 @@ def test_hyperboloid_dist_gradient_at_the_origin_is_the_inward_unit_direction(dt
     """
     e1, _ = _hyperboloid_basis(4)
     manifold = Hyperboloid(dtype=dtype)
-    origin_A = manifold.create_origin(c, 4)
+    origin_A = manifold.origin(c, dim=5)
     y_A = _hyperboloid_point(2.0, c, e1, dtype)
 
     grad = np.asarray(jax.grad(lambda p: manifold.dist(p, y_A, c))(origin_A), dtype=np.float64)
@@ -1592,7 +1592,7 @@ def test_hyperboloid_gyro_bias_at_the_origin_has_a_nonzero_jacobian(dtype, c: fl
 
     # The companion guarantee: dist_0's own gradient at the origin must stay finite for both
     # arms (safe_norm / safe_hypot give an exactly-zero, hence finite, VJP there).
-    origin_A = manifold.create_origin(c, dim)
+    origin_A = manifold.origin(c, dim=dim + 1)
     for version_idx in (0, 1):
         g_A = jax.grad(lambda p, v=version_idx: manifold.dist_0(p, c, version_idx=v))(origin_A)
         assert bool(jnp.all(jnp.isfinite(g_A))), f"non-finite dist_0 gradient at the origin, slot {version_idx}"
@@ -1621,7 +1621,7 @@ def test_hyperboloid_expmap_at_the_origin_has_the_identity_jacobian(dtype, c: fl
     jac_AA = np.asarray(jax.jacfwd(lambda v_A: manifold.expmap_0(v_A, c))(zero_A), dtype=np.float64)
     np.testing.assert_allclose(jac_AA, expected_AA, atol=atol)
 
-    origin_A = manifold.create_origin(c, dim)
+    origin_A = manifold.origin(c, dim=dim + 1)
     jac_at_origin_AA = np.asarray(jax.jacfwd(lambda v_A: manifold.expmap(v_A, origin_A, c))(zero_A), dtype=np.float64)
     np.testing.assert_allclose(jac_at_origin_AA, expected_AA, atol=atol)
 
@@ -1668,7 +1668,7 @@ def test_hyperboloid_pairwise_dist_to_the_origin_matches_dist_0_near_the_origin(
     direction = rng.normal(size=8)
     direction /= np.linalg.norm(direction)
     x_A = _hyperboloid_point_at_spatial_radius(r, c, direction, dtype)
-    origin_A = manifold.create_origin(c, 8)
+    origin_A = manifold.origin(c, dim=9)
 
     d = float(manifold.dist(x_A, origin_A, c))
     d_0 = float(manifold.dist_0(x_A, c))
@@ -1803,7 +1803,7 @@ def test_hyperboloid_dist_0_smoothened_arm_has_a_strictly_positive_floor(dtype, 
     radius of 0.1, in **both** dtypes.
     """
     manifold = Hyperboloid(dtype=dtype)
-    origin_A = manifold.create_origin(c, 8)
+    origin_A = manifold.origin(c, dim=9)
 
     floor = float(manifold.dist_0(origin_A, c, version_idx=1))
     expected_floor = float(np.arcsinh(20.0 * float(jnp.finfo(dtype).eps)) / np.sqrt(c))
@@ -2262,7 +2262,7 @@ def test_hyperboloid_gyro_difference_equals_the_addition_of_the_gyro_inverse(c: 
     dim = 5
     d_D, _ = _boost_direction_pair("random", dim)
     x_A = _hyperboloid_point_from_spatial((np.sinh(3.0) / sqrt_c) * d_D, c, np.float64)
-    origin_A = manifold.create_origin(c, dim)
+    origin_A = manifold.origin(c, dim=dim + 1)
     neg_x_A = jnp.concatenate([x_A[:1], -x_A[1:]])
     for label, xx_A, yy_A, want_A in (
         ("y = x", x_A, x_A, origin_A),
@@ -3242,7 +3242,7 @@ def _zero_gradient_cases() -> list[tuple[str, object, object]]:
     euc, poi, pv = Euclidean(dtype=F64), Poincare(dtype=F64), ProperVelocity(dtype=F64)
     hyp, ster = Hyperboloid(dtype=F64), Stereographic(dtype=F64)
     prod = ProductManifold((Poincare(dtype=F64), 3), (Euclidean(dtype=F64), 3), dtype=F64)
-    origin_A = hyp.create_origin(c, 3)
+    origin_A = hyp.origin(c, dim=4)
     return [
         ("euclidean.dist_0", lambda v: euc.dist_0(v, c), zeros_D),
         ("euclidean.dist(x, x)", lambda v: euc.dist(v, v, c), zeros_D),

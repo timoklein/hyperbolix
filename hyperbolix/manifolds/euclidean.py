@@ -33,7 +33,7 @@ from jaxtyping import Array, Float
 
 from ..utils.math_utils import safe_norm
 from ..utils.precision import MATMUL_PRECISION
-from ._base import ManifoldBase
+from ._base import ManifoldBase, _point_dim
 from .protocol import ScalarCurvature
 
 
@@ -370,6 +370,14 @@ class Euclidean(ManifoldBase):
         >>> y = jnp.array([3.0, 4.0])
         >>> d = manifold.dist(x, y)
     """
+
+    def origin(self, c: ScalarCurvature, *, dim: int) -> Float[Array, "dim"]:
+        """The origin, the zero vector of length ``dim``, in the manifold's dtype.
+
+        ``c`` does not move it; it is taken so that every model's ``origin`` has the same signature.
+        """
+        del c
+        return jnp.zeros(_point_dim(dim), dtype=self.dtype)
 
     def proj(self, x: Float[Array, "dim"], c: ScalarCurvature = 0.0) -> Float[Array, "dim"]:
         """Project point onto Euclidean space (identity)."""

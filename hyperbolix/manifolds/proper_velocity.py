@@ -64,7 +64,7 @@ from ..utils.math_utils import (
     sinh,
 )
 from ..utils.precision import MATMUL_PRECISION
-from ._base import ManifoldBase
+from ._base import ManifoldBase, _point_dim
 from .hyperboloid import _addition as _hyperboloid_addition
 from .hyperboloid import _dist_stable as _hyperboloid_dist
 from .hyperboloid import _expmap_spatial as _hyperboloid_expmap_spatial
@@ -853,9 +853,9 @@ class ProperVelocity(ManifoldBase):
 
     # -- Structural helpers --------------------------------------------------
 
-    def create_origin(self, c: ScalarCurvature, dim: int) -> Float[Array, "dim"]:
-        """Create the PV origin (zero vector in R^n)."""
-        return _create_origin(self._cast_c(c), dim, self.dtype)
+    def origin(self, c: ScalarCurvature, *, dim: int) -> Float[Array, "dim"]:
+        """The PV origin, the zero vector of length ``dim``, in the manifold's dtype (``c`` does not move it)."""
+        return _create_origin(self._cast_c(c), _point_dim(dim), self.dtype)
 
     def beta(self, x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
         """PV beta factor β_x = 1/√(1 + c·||x||²)."""

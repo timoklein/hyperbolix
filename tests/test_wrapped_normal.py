@@ -706,7 +706,7 @@ def test_log_prob_flat_limit_matches_scipy_gaussian() -> None:
     v_ND = jnp.asarray(np.random.default_rng(1).multivariate_normal(np.zeros(n), np.asarray(sigma_DD), size=8), dtype=_F64)
     reference_N = scipy.stats.multivariate_normal(mean=np.zeros(n), cov=np.asarray(sigma_DD)).logpdf(np.asarray(v_ND))
 
-    mu_0_A = hyperboloid.create_origin(c, n)
+    mu_0_A = hyperboloid.origin(c, dim=n + 1)
     z_NA = jax.vmap(lambda v_D: hyperboloid.expmap(hyperboloid.embed_spatial_0(v_D), mu_0_A, c))(v_ND)
     lp_N = wrapped_normal_hyperboloid.log_prob(z_NA, mu_0_A, sigma_DD, c, manifold_module=hyperboloid)
     assert np.allclose(np.asarray(lp_N), reference_N, atol=1e-3)
@@ -873,7 +873,7 @@ def test_log_prob_gradient_at_the_mean_is_finite_and_zero(dtype) -> None:
 
     spatial_D = jnp.asarray([0.3, -0.2, 0.1], dtype=dtype)
     cases = [
-        ("hyperboloid origin", wrapped_normal_hyperboloid, hyperboloid, hyperboloid.create_origin(c, 3)),
+        ("hyperboloid origin", wrapped_normal_hyperboloid, hyperboloid, hyperboloid.origin(c, dim=4)),
         (
             "hyperboloid offset",
             wrapped_normal_hyperboloid,
@@ -1501,7 +1501,7 @@ def _means_and_points(module, n: int, n_rows: int, dtype=_F64):
 def _origin_tangents(module, manifold, z_NX, mu_X, c: float):
     """Invert ``sample`` for one mean: the origin-tangent noise behind each draw, shape (N, n)."""
     if module is wrapped_normal_hyperboloid:
-        origin_X = manifold.create_origin(c, mu_X.shape[-1] - 1)
+        origin_X = manifold.origin(c, dim=mu_X.shape[-1])
         u_NX = jax.vmap(manifold.logmap, in_axes=(0, None, None))(z_NX, mu_X, c)
         return jax.vmap(manifold.ptransp, in_axes=(0, None, None, None))(u_NX, mu_X, origin_X, c)[:, 1:]
     z0_NX = jax.vmap(manifold.addition, in_axes=(None, 0, None))(-mu_X, z_NX, c)

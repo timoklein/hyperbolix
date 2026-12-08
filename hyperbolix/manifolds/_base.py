@@ -1,5 +1,7 @@
 """Shared base class and constraint-tolerance convention for manifold implementations."""
 
+import operator
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -39,6 +41,14 @@ def default_atol(dtype: DTypeLike) -> float:
         Absolute tolerance as a Python float (static, so it is safe under ``jit``).
     """
     return float(jnp.finfo(dtype).eps) ** 0.5
+
+
+def _point_dim(dim: int, minimum: int = 1) -> int:
+    """Validate the length of a point passed to ``origin``: a Python integer of at least ``minimum``."""
+    dim = operator.index(dim)
+    if dim < minimum:
+        raise ValueError(f"dim (the length of the returned point) must be at least {minimum}, got {dim}")
+    return dim
 
 
 class ManifoldBase:

@@ -193,7 +193,9 @@ class TestConstruction:
     @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64, np.float64, "float64"], ids=["jnp32", "jnp64", "np64", "str"])
     def test_matching_factor_dtype_in_any_spelling_is_accepted(self, dtype):
         product = ProductManifold((Poincare(dtype=jnp.dtype(dtype)), 2), (Hyperboloid(dtype=dtype), 3), dtype=dtype)
-        out = product.dist(product.origin((1.0, 1.0)), product.origin((1.0, 1.0)), (1.0, 1.0))
+        out = product.dist(
+            product.origin((1.0, 1.0), dim=product.total_dim), product.origin((1.0, 1.0), dim=product.total_dim), (1.0, 1.0)
+        )
         assert out.dtype == jnp.dtype(dtype)
 
     def test_from_signature_builds_factors_at_the_product_dtype(self):
@@ -509,7 +511,7 @@ class TestDistance:
     def test_dist_0(self, product, rng, cs, tolerance):
         atol, _ = tolerance
         x = _make_product_point(product, rng, cs)
-        o = product.origin(cs)
+        o = product.origin(cs, dim=product.total_dim)
         d_from_origin = product.dist_0(x, cs)
         d_to_origin = product.dist(x, o, cs)
         assert jnp.allclose(d_from_origin, d_to_origin, atol=atol)
@@ -619,7 +621,7 @@ class TestRoundTrips:
         """logmap_0(expmap_0(v)) ≈ v for small v in tangent space at origin."""
         atol, _ = tolerance
         raw = jnp.asarray(rng.normal(0, 0.05, (product.total_dim,)), dtype=product.dtype)
-        o = product.origin(cs)
+        o = product.origin(cs, dim=product.total_dim)
         v = product.tangent_proj(raw, o, cs)
         x = product.expmap_0(v, cs)
         v_recovered = product.logmap_0(x, cs)
@@ -656,18 +658,18 @@ class TestOrigin:
         return jnp.dtype(jnp.float64)
 
     def test_origin_on_manifold(self, product, cs):
-        o = product.origin(cs)
+        o = product.origin(cs, dim=product.total_dim)
         assert o.shape == (product.total_dim,)
         assert bool(product.is_in_manifold(o, cs))
 
     def test_origin_dist_0_is_zero(self, product, cs, tolerance):
         atol, _ = tolerance
-        o = product.origin(cs)
+        o = product.origin(cs, dim=product.total_dim)
         assert jnp.allclose(product.dist_0(o, cs), 0.0, atol=atol)
 
     def test_origin_matches_expmap0_zeros(self, product, cs, tolerance):
         atol, _ = tolerance
-        o = product.origin(cs)
+        o = product.origin(cs, dim=product.total_dim)
         z = jnp.zeros(product.total_dim, dtype=product.dtype)
         o2 = product.expmap_0(z, cs)
         assert jnp.allclose(o, o2, atol=atol)
@@ -782,7 +784,7 @@ class TestGradients:
 
     def test_expmap_0_grad_finite(self, product, rng, cs):
         raw = jnp.asarray(rng.normal(0, 0.1, (product.total_dim,)), dtype=product.dtype)
-        o = product.origin(cs)
+        o = product.origin(cs, dim=product.total_dim)
         v = product.tangent_proj(raw, o, cs)
         y = _make_product_point(product, rng, cs)
         grad_fn = jax.grad(lambda v_: product.dist(product.expmap_0(v_, cs), y, cs))

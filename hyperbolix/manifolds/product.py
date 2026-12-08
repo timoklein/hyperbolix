@@ -23,7 +23,7 @@ per-factor sequence explicitly: a tuple of floats, or the outputs of
     >>>
     >>> product = ProductManifold((Hyperboloid(), 5), (Poincare(), 3))
     >>> c = (1.0, 0.1)
-    >>> x = product.origin(c)                    # shape (8,)
+    >>> x = product.origin(c, dim=8)             # shape (8,)
     >>> parts = product.split(x)                 # (array(5,), array(3,))
     >>>
     >>> # Batch distance with vmap (broadcast c across the batch with None)
@@ -47,7 +47,7 @@ import jax.numpy as jnp
 from jaxtyping import Array, Float
 
 from ..utils.math_utils import floor_at, safe_norm, safe_sqrt
-from ._base import ManifoldBase
+from ._base import ManifoldBase, _point_dim
 from .protocol import Curvature, ScalarCurvature
 
 
@@ -77,7 +77,7 @@ class ProductManifold:
     Examples:
         >>> product = ProductManifold((Hyperboloid(), 5), (Poincare(), 3))
         >>> c = (1.0, 0.1)
-        >>> x = product.origin(c)
+        >>> x = product.origin(c, dim=product.total_dim)
         >>> parts = product.split(x)
         >>> d = product.dist(x, y, c)
 
@@ -187,12 +187,15 @@ class ProductManifold:
 
     # -- Origin ------------------------------------------------------------
 
-    def origin(self, c: Curvature) -> Float[Array, "total_dim"]:
+    def origin(self, c: Curvature, *, dim: int) -> Float[Array, "total_dim"]:
         """Construct the product origin point under per-factor curvatures.
 
-        Uses ``expmap_0(zeros, c[i])`` per factor, which returns the manifold
-        origin for all manifold types without isinstance checks.
+        ``dim`` is the length of the returned point and must equal ``total_dim``; it is taken so that
+        every model's ``origin`` has the same signature. Uses ``expmap_0(zeros, c[i])`` per factor,
+        which returns the manifold origin for all manifold types without isinstance checks.
         """
+        if _point_dim(dim) != self._total_dim:
+            raise ValueError(f"dim must equal the product's total_dim {self._total_dim}, got {dim}")
         cs = self._validate_c(c)
         parts = []
         for m, dim, c_i in zip(self._factors, self._dims, cs, strict=True):

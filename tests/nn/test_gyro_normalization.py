@@ -106,7 +106,7 @@ CONFIGS = {
         bn=HyperboloidGyroBatchNorm,
         rms=HyperboloidGyroRMSNorm,
         points=_hyp_points,
-        origin=lambda m, dim, dt: m.create_origin(1.0, dim),
+        origin=lambda m, dim, dt: m.origin(1.0, dim=dim + 1),
         batch_mean=_lorentz_centroid_ref,
         time=1,  # ambient = D + time
     ),
@@ -115,7 +115,7 @@ CONFIGS = {
         bn=ProperVelocityGyroBatchNorm,
         rms=ProperVelocityGyroRMSNorm,
         points=_pv_points,
-        origin=lambda m, dim, dt: m.create_origin(1.0, dim),
+        origin=lambda m, dim, dt: m.origin(1.0, dim=dim),
         batch_mean=_pv_lorentz_centroid_ref,
         time=0,
     ),

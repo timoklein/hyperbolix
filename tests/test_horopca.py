@@ -52,7 +52,7 @@ def _tol(dtype) -> float:
 def _hyp_points(seed: int, n: int, dim: int, c: float, sigma: float, dtype) -> jnp.ndarray:
     """Wrapped-normal samples on the hyperboloid, shape (n, dim+1)."""
     H = Hyperboloid(dtype=dtype)
-    mu0 = H.create_origin(c, dim)
+    mu0 = H.origin(c, dim=dim + 1)
     return wn.sample(
         jax.random.PRNGKey(seed), mu0, c=c, scale=jnp.asarray(sigma, dtype=dtype), sample_shape=(n,), manifold_module=H
     )
@@ -114,7 +114,7 @@ def test_boost_sends_mean_to_origin(dtype, c, dim, seed):
     x = _hyp_points(seed, 24, dim, c, sigma=0.4, dtype=dtype)
     mean = frechet_mean(x, H, c)
     boost = H.lorentz_boost(mean, c)
-    origin = H.create_origin(c, dim)
+    origin = H.origin(c, dim=dim + 1)
     assert jnp.allclose(boost @ mean, origin, atol=atol)
 
 
@@ -208,7 +208,7 @@ def test_horo_projection_fixes_origin_side_geodesic(dtype, c):
     spine = spine * jnp.sign(spine[0])
 
     # Origin-ward unit tangent (independent reimplementation of the projection's step 2).
-    origin = H.create_origin(c, dim)
+    origin = H.origin(c, dim=dim + 1)
     bo = -origin[0] + q @ origin[1:]
     coeffs_o = bo + (jnp.sum(bo) / (1.0 - 2)) * jnp.ones(2, dtype=dtype)
     t = origin - coeffs_o @ p
@@ -521,7 +521,7 @@ def test_end_to_end_recovery(dtype):
     H = Hyperboloid(dtype=dtype)
 
     # Planted 2-D submanifold: wrapped normal on H², spatial-padded to 5, rotated (an isometry).
-    mu0 = H.create_origin(c, 2)
+    mu0 = H.origin(c, dim=3)
     x2 = wn.sample(jax.random.PRNGKey(7), mu0, c=c, scale=jnp.asarray(0.35, dtype=dtype), sample_shape=(n,), manifold_module=H)
     spatial = jnp.pad(x2[:, 1:], ((0, 0), (0, dim - 2)))
     time = jnp.sqrt(1.0 / c + jnp.sum(spatial**2, axis=1, keepdims=True))

@@ -89,7 +89,7 @@ from ..utils.math_utils import (
     tanh,
 )
 from ..utils.precision import MATMUL_PRECISION
-from ._base import ManifoldBase, default_atol
+from ._base import ManifoldBase, _point_dim, default_atol
 from ._gyrovector_core import (
     _addition,
     _boundary_divisor_floor,
@@ -1088,6 +1088,14 @@ class Poincare(ManifoldBase):
         >>> # The curvature is an argument of every operation, not a property of the manifold
         >>> d = manifold.dist(jnp.array([0.1, 0.2]), jnp.array([0.3, 0.4]), 0.1)
     """
+
+    def origin(self, c: ScalarCurvature, *, dim: int) -> Float[Array, "dim"]:
+        """The origin, the zero vector of length ``dim``, in the manifold's dtype.
+
+        ``c`` does not move it; it is taken so that every model's ``origin`` has the same signature.
+        """
+        del c
+        return jnp.zeros(_point_dim(dim), dtype=self.dtype)
 
     def proj(self, x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
         """Project point onto Poincaré ball by clipping norm."""

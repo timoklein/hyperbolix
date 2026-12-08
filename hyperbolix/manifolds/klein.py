@@ -43,7 +43,7 @@ from jaxtyping import Array, Float
 
 from ..utils.math_utils import _arsinhc, _origin_far_c, asinh, floor_at, safe_hypot_norm, safe_norm, safe_sqrt
 from ..utils.precision import MATMUL_PRECISION
-from ._base import ManifoldBase, default_atol
+from ._base import ManifoldBase, _point_dim, default_atol
 from ._gyrovector_core import _boundary_divisor_floor, _proj, _proj_batch
 from .hyperboloid import _asinhc
 from .poincare import _expmap_0 as _poincare_expmap_0
@@ -442,6 +442,14 @@ class Klein(ManifoldBase):
     """
 
     # -- Projection ----------------------------------------------------------
+
+    def origin(self, c: ScalarCurvature, *, dim: int) -> Float[Array, "dim"]:
+        """The origin, the zero vector of length ``dim``, in the manifold's dtype.
+
+        ``c`` does not move it; it is taken so that every model's ``origin`` has the same signature.
+        """
+        del c
+        return jnp.zeros(_point_dim(dim), dtype=self.dtype)
 
     def proj(self, x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
         """Project a point onto the Klein ball by clipping its norm (same clamp as Poincaré)."""

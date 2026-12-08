@@ -71,7 +71,7 @@ from jaxtyping import Array, Float
 
 from ..utils.math_utils import _cosh_sqrt, _sinhc, asinh, floor_at, safe_hypot, safe_sqrt
 from ..utils.precision import MATMUL_PRECISION
-from ._base import ManifoldBase
+from ._base import ManifoldBase, _point_dim
 from .hyperboloid import _asinhc
 from .protocol import ScalarCurvature
 
@@ -419,6 +419,10 @@ class HalfSpace(ManifoldBase):
     """
 
     # -- Projection ----------------------------------------------------------
+
+    def origin(self, c: ScalarCurvature, *, dim: int) -> Float[Array, "dim"]:
+        """The origin ``o = e_n/√c`` of length ``dim``, in the manifold's dtype."""
+        return _origin_like(jnp.zeros(_point_dim(dim), dtype=self.dtype), self._cast_c(c))
 
     def proj(self, x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
         """Floor the height at the dtype's smallest normal number; valid points never move."""

@@ -72,11 +72,9 @@ from ..utils.math_utils import (
     sinh,
 )
 from ..utils.precision import MATMUL_PRECISION
-from ._base import ManifoldBase, default_atol
+from ._base import ManifoldBase, _point_dim, default_atol
 from .poincare import _busemann_tangent_core
 from .protocol import ScalarCurvature
-
-# Version selection constants for _dist() and _dist_0()
 
 
 def _create_origin(c: ScalarCurvature, dim: int, dtype=jnp.float32) -> Float[Array, "dim_plus_1"]:
@@ -2504,9 +2502,13 @@ class Hyperboloid(ManifoldBase):
         >>> o = manifold.origin(0.5, dim=3)
     """
 
-    def create_origin(self, c: ScalarCurvature, dim: int) -> Float[Array, "dim_plus_1"]:
-        """Create hyperboloid origin [1/√c, 0, ..., 0]."""
-        return _create_origin(self._cast_c(c), dim, self.dtype)
+    def origin(self, c: ScalarCurvature, *, dim: int) -> Float[Array, "dim"]:
+        """The hyperboloid origin ``[1/√c, 0, ..., 0]`` of ambient length ``dim`` (time coordinate included).
+
+        ``dim`` is the length of the returned point, ``spatial + 1``: ``origin(c, dim=3)`` is a point of the
+        2-dimensional hyperboloid in R^3.
+        """
+        return _create_origin(self._cast_c(c), _point_dim(dim) - 1, self.dtype)
 
     def minkowski_inner(self, x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"]) -> Float[Array, ""]:
         """Compute Minkowski inner product ⟨x, y⟩_L = -x₀y₀ + ⟨x_rest, y_rest⟩.
