@@ -231,11 +231,6 @@ class HyperboloidMLA(nnx.Module):
         ``jax_enable_x64``) is the float64 island of :class:`HyperboloidFullAttention` for a
         float32 forward. A ``score_dtype`` equal to the working dtype changes nothing; a narrower
         one (``jnp.bfloat16`` for a float32 input) raises ``ValueError`` at call time.
-    dtype : DTypeLike or None, optional
-        Compute and output dtype (the working dtype); ``None`` (the default) is the input's dtype.
-    param_dtype : DTypeLike, optional
-        Storage dtype of the parameters (default: jnp.float32). The parameters are cast to the
-        compute dtype.
 
         It combines with ``score_precision``: ``score_dtype`` sets the dtype the two score
         einsums run in, ``score_precision`` their precision in that dtype. With
@@ -243,6 +238,11 @@ class HyperboloidMLA(nnx.Module):
         with ``DEFAULT`` on Ampere/Hopper they run as TF32 (inputs rounded to 10 mantissa bits,
         float32 accumulation), which still keeps the time coordinates and the einsum outputs out
         of bfloat16 but adds TF32's own error (see ``score_precision``).
+    dtype : DTypeLike or None, optional
+        Compute and output dtype (the working dtype); ``None`` (the default) is the input's dtype.
+    param_dtype : DTypeLike, optional
+        Storage dtype of the parameters (default: jnp.float32). The parameters are cast to the
+        compute dtype.
 
     Attributes
     ----------
