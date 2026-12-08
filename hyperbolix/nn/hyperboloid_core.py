@@ -29,16 +29,13 @@ import jax
 import jax.numpy as jnp
 from jaxtyping import Array, Float
 
-from hyperbolix.manifolds.hyperboloid import Hyperboloid
+from hyperbolix.manifolds.hyperboloid import Hyperboloid, _sqdist
 from hyperbolix.manifolds.protocol import ScalarCurvature
 from hyperbolix.nn._helpers import quotient_in_input_dtype
 from hyperbolix.utils.math_utils import (
-    MIN_NORM,
     clamp_to,
     floor_at,
-    safe_hypot,
     safe_hypot_norm,
-    safe_norm,
 )
 from hyperbolix.utils.math_utils import cosh as safe_cosh
 from hyperbolix.utils.math_utils import sinh as safe_sinh
@@ -378,50 +375,21 @@ def sinh_lift_to_hyperboloid(
 def _lorentz_sqdist_polar(x_A: Float[Array, "... A"], p_A: Float[Array, "... A"], c: ScalarCurvature) -> Float[Array, "..."]:
     """``<x - p, x - p>_L = (4/c)·sinh²(θ/2)`` for on-sheet points, without cancellation.
 
-    Dimension key: D = spatial dim, A = ambient dim (D + 1, time slot first).
+    Dimension key: A = ambient dim (D + 1, time slot first).
 
-    The batched, allocation-lean spelling of the hyperbolic haversine decomposition that
-    ``manifolds.hyperboloid._polar_frame`` builds for a single pair — same algebra, same
-    operation orderings, but only the two quantities this module needs (no ``csum``, no
-    ``cosh(θ/2)``, no ``_PolarFrame``), and it broadcasts over leading axes, so
-    :func:`hyperboloid_residual` gets the whole batch of ``<x - y, x - y>_L`` it needs from one call —
-    and an ``(M, M)`` pair table, ``x_A`` shaped ``(..., M, 1, A)`` against ``p_A`` shaped
-    ``(..., 1, M, A)``, would come from one call too — without a ``vmap``. With ``r = ||x_s||``,
-    ``x̂ = x_s/r``, ``u = x₀ + r`` and ``θ = √c·d(x, p)``::
+    :func:`~hyperbolix.manifolds.hyperboloid._sqdist` (the squared Lorentzian distance on the polynomial
+    ``S² = sinh²(θ/2)`` of ``_polar_frame``, ``θ = √c·d(x, p)``) vectorized over the leading axes, which
+    broadcast: :func:`hyperboloid_residual` gets the whole batch of ``<x - y, x - y>_L`` it needs from one
+    call, and an ``(M, M)`` pair table, ``x_A`` shaped ``(..., M, 1, A)`` against ``p_A`` shaped
+    ``(..., 1, M, A)``, comes from one call too.
 
-        u_gap = (r_x - r_p)·(1 + (r_x + r_p)/(x₀ + p₀))
-        P     = ½·u_gap/(√u_x·√u_p)                    = sinh((a - b)/2)
-        q     = ½·√c·||x̂ - p̂||·√r_x·√r_p               (angular leg)
-        <δ, δ>_L = 4·(P² + q²)/c                       = (4/c)·sinh²(θ/2)
-
-    The literal ``-δ₀² + ||δ_s||²`` it replaces is a difference of two ``O(e^{2a})`` numbers whose
-    value is ``O(e^{2θ})``, so it keeps only the bits past the Gromov product and returns noise for
-    a radial pair once ``a`` exceeds ~8 in float32. Every term above is non-negative and reads the
-    radial gap off the **spatial** radii, which is the coordinate that still resolves it.
-
-    The orderings are load-bearing for exactly the reasons ``_polar_frame`` documents: ``√u_x`` and
-    ``√u_p`` separately (their product overflows float32 at ``a + b > 88``), ``√r_x·√r_p`` never
-    ``√(r_x·r_p)`` (which squares a spatial radius), the gap between the radii rather than between
-    the ``u``'s (Sterbenz-exact when the radii are close), and every norm through ``safe_norm``.
-    The ``MIN_NORM`` floors are the same guards: on the radii they keep ``x̂`` finite at the origin,
-    on ``u`` and ``x₀ + p₀`` they only stop a fully degenerate all-zero "point" from producing
-    ``0/0``. The radius floor also enters ``q``: at an exact origin ``r_x = 0`` it gives ``x̂ = 0``,
-    so the chord is 1 and ``q = ½·√c·√MIN_NORM·√r_p`` rather than 0, and the result carries an
-    extra ``4q²/c = MIN_NORM·r_p`` (5e-16 at ``r_p = 0.5``), far below the rounding of ``P²``
-    unless both radii are tiny.
-
-    On the diagonal (``x_A`` and ``p_A`` the same point — :func:`hyperboloid_residual` with ``x == y``,
-    and every ``m`` of such a pair table) the result is exactly ``0`` with an exactly zero
-    gradient: the two radii and unit directions come
-    out of identical inputs, so ``u_gap`` and ``chord`` are exact zeros, and
-    ``safe_norm``/``safe_hypot``'s double-``where`` returns ``0`` without ever creating
-    ``sqrt'(0) = inf`` inside the VJP.
-
-    Reproduces :func:`~hyperbolix.manifolds.hyperboloid._sqdist` **bitwise** for finite inputs
-    (measured: max relative difference exactly 0 over the attention-shaped clouds of
-    ``logs/2026-09-08_hyperboloid_tangent_primitives/step2_equivalence.py``, float64). The one
-    deliberate omission is ``_polar_frame``'s ``isfinite`` branch, which turns the ``inf/inf`` of an
-    already-overflowed time coordinate into ``±inf``; here such an input stays NaN, i.e. loud.
+    The literal ``-δ₀² + ||δ_s||²`` it replaces is a difference of two ``O(e^{2a})`` numbers whose value is
+    ``O(e^{2θ})``, so it keeps only the bits past the Gromov product and returns noise for a radial pair once
+    ``a`` exceeds ~8 in float32; ``_polar_frame`` reads the radial gap off the spatial radii and builds ``S²``
+    from non-negative terms. Being ``_sqdist``, it is bitwise equal to it, exactly ``0`` with an exactly zero
+    gradient on the diagonal (``x_A`` and ``p_A`` the same point), and its Hessian is right there (twice the
+    Minkowski metric of ``dx - dp``) and on every ray. One overflowed time coordinate gives ``inf``, two give
+    NaN.
 
     Args:
         x_A: Hyperboloid point(s), shape (..., A), time coordinate first.
@@ -432,29 +400,7 @@ def _lorentz_sqdist_polar(x_A: Float[Array, "... A"], p_A: Float[Array, "... A"]
         ``<x - p, x - p>_L``, shape ``broadcast(x_A, p_A)[:-1]``, non-negative on-sheet.
     """
     c = jnp.asarray(c, dtype=x_A.dtype)  # the input's dtype decides, not a float64 `c`
-    sqrt_c = jnp.sqrt(c)
-    x_time, p_time = x_A[..., 0], p_A[..., 0]
-    x_s_D, p_s_D = x_A[..., 1:], p_A[..., 1:]
-
-    r_x = safe_norm(x_s_D)
-    r_p = safe_norm(p_s_D)
-    r_x_pos = floor_at(r_x, MIN_NORM)
-    r_p_pos = floor_at(r_p, MIN_NORM)
-    x_hat_D = x_s_D / r_x_pos[..., None]
-    p_hat_D = p_s_D / r_p_pos[..., None]
-
-    # e^a = √c·u, so P = sinh((a-b)/2) = (u_x - u_p)/(2·√u_x·√u_p) — the √c cancels. The numerator
-    # comes from the radii alone via the on-sheet identity x₀ - p₀ = (r_x² - r_p²)/(x₀ + p₀).
-    u_x = floor_at(x_time + r_x, MIN_NORM)
-    u_p = floor_at(p_time + r_p, MIN_NORM)
-    time_sum = floor_at(x_time + p_time, MIN_NORM)
-    u_gap = (r_x - r_p) * (1.0 + (r_x + r_p) / time_sum)
-    sinh_half_gap = 0.5 * u_gap / (jnp.sqrt(u_x) * jnp.sqrt(u_p))
-
-    chord = safe_norm(x_hat_D - p_hat_D)  # 2·sin(ψ/2)
-    q_angular = (0.5 * sqrt_c * chord) * (jnp.sqrt(r_x_pos) * jnp.sqrt(r_p_pos))
-    # safe_hypot, not P**2 + q**2: the two legs straddle the exponent range at large radius.
-    return 4.0 * safe_hypot(sinh_half_gap, q_angular) ** 2 / c
+    return jnp.vectorize(lambda x, p: _sqdist(x, p, c), signature="(a),(a)->()")(x_A, p_A)
 
 
 def hyperboloid_midpoint(
