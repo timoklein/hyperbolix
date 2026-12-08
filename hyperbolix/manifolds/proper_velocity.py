@@ -837,7 +837,6 @@ class ProperVelocity(ManifoldBase):
 
     Args:
         dtype: Target JAX dtype for computations (default: ``jnp.float32``).
-        c: Curvature value (default: 1.0). Must be positive.
 
     Examples:
         >>> import jax

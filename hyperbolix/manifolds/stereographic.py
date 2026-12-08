@@ -664,8 +664,6 @@ class Stereographic(ManifoldBase):
 
     Args:
         dtype: Target JAX dtype for computations (default: ``jnp.float32``; float64 recommended).
-        c: Default (signed) curvature stored on the instance (default: ``1.0``, i.e. hyperbolic). The
-            geometry methods take ``c`` explicitly per call, so this is metadata only.
 
     Examples:
         >>> import jax.numpy as jnp
@@ -675,9 +673,6 @@ class Stereographic(ManifoldBase):
         >>> m.dist(x, y, c=1.0)      # hyperbolic
         >>> m.dist(x, y, c=-1.0)     # spherical
     """
-
-    def __init__(self, dtype: jnp.dtype = jnp.float32, *, c: float = 1.0) -> None:
-        super().__init__(dtype, c=c)
 
     def proj(self, x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
         """Project point onto the manifold (identity for ``c ≤ 0``)."""

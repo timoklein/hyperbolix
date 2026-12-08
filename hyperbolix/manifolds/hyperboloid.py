@@ -2492,7 +2492,6 @@ class Hyperboloid(ManifoldBase):
 
     Args:
         dtype: Target JAX dtype for computations (default: jnp.float32)
-        c: Curvature value (default: 1.0). Must be positive.
 
     Examples:
         >>> import jax.numpy as jnp
@@ -2501,9 +2500,8 @@ class Hyperboloid(ManifoldBase):
         >>> # Create manifold with float64 for better precision
         >>> manifold = Hyperboloid(dtype=jnp.float64)
         >>>
-        >>> # Custom curvature
-        >>> manifold = Hyperboloid(c=0.5)
-        >>> c = manifold.c  # returns 0.5
+        >>> # The curvature is an argument of every operation, not a property of the manifold
+        >>> o = manifold.origin(0.5, dim=3)
     """
 
     def create_origin(self, c: ScalarCurvature, dim: int) -> Float[Array, "dim_plus_1"]:

@@ -1078,7 +1078,6 @@ class Poincare(ManifoldBase):
 
     Args:
         dtype: Target JAX dtype for computations (default: jnp.float32)
-        c: Curvature value (default: 1.0). Must be positive.
 
     Examples:
         >>> import jax.numpy as jnp
@@ -1087,9 +1086,8 @@ class Poincare(ManifoldBase):
         >>> # Create manifold with float64 for better precision
         >>> manifold = Poincare(dtype=jnp.float64)
         >>>
-        >>> # Static curvature
-        >>> manifold = Poincare(c=0.1)
-        >>> c = manifold.c  # returns 0.1
+        >>> # The curvature is an argument of every operation, not a property of the manifold
+        >>> d = manifold.dist(jnp.array([0.1, 0.2]), jnp.array([0.3, 0.4]), 0.1)
     """
 
     def proj(self, x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:

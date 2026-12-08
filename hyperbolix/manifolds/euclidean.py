@@ -371,9 +371,6 @@ class Euclidean(ManifoldBase):
         >>> d = manifold.dist(x, y)
     """
 
-    def __init__(self, dtype: jnp.dtype = jnp.float32) -> None:
-        super().__init__(dtype, c=0.0)
-
     def proj(self, x: Float[Array, "dim"], c: ScalarCurvature = 0.0) -> Float[Array, "dim"]:
         """Project point onto Euclidean space (identity)."""
         return _proj(self._cast(x), self._cast_c(c))

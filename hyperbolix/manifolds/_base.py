@@ -42,26 +42,16 @@ def default_atol(dtype: DTypeLike) -> float:
 
 
 class ManifoldBase:
-    """Base class providing shared __init__, _cast, and static curvature.
+    """Base class providing the shared ``__init__``, ``_cast`` and ``_cast_c``.
+
+    A manifold stores no curvature: every operation takes ``c`` at call time.
 
     Args:
         dtype: Target JAX dtype for computations (default: jnp.float32)
-        c: Curvature value (default: 1.0).
     """
 
-    def __init__(
-        self,
-        dtype: jnp.dtype = jnp.float32,
-        *,
-        c: float = 1.0,
-    ) -> None:
+    def __init__(self, dtype: jnp.dtype = jnp.float32) -> None:
         self.dtype = dtype
-        self._c_val = c
-
-    @property
-    def c(self) -> float:
-        """Current curvature value."""
-        return self._c_val
 
     def _cast(self, x: Array) -> Array:
         """Cast a floating-point array to the target dtype.

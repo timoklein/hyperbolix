@@ -5,10 +5,10 @@ exp/log round-trips, origin, JIT/vmap, gradient flow, and edge cases
 (single-factor, all-Euclidean).
 
 API note: ProductManifold methods take a positional ``c`` argument that
-must be a sequence of per-factor curvatures (length ``n_factors``). Tests
-pass ``product.curvatures`` (factor-stored values) for static cases and
-an explicit ``(c_h, c_p)`` tuple for the learnable-curvature test. The
-fixture is named ``cs`` locally to reflect the sequence shape.
+must be a sequence of per-factor curvatures (length ``n_factors``). A
+manifold stores no curvature, so the ``cs`` fixture holds the curvatures of
+the parametrized ``product``, and the fixed products carry theirs beside
+them.
 """
 
 from __future__ import annotations
@@ -37,20 +37,20 @@ jax.config.update("jax_enable_x64", True)
 # ---------------------------------------------------------------------------
 
 
-def _make_product_point(product: ProductManifold, rng: np.random.Generator) -> jnp.ndarray:
-    """Generate a valid point on the product manifold."""
+def _make_product_point(product: ProductManifold, rng: np.random.Generator, cs) -> jnp.ndarray:
+    """Generate a valid point on the product manifold with per-factor curvatures ``cs``."""
     parts = []
-    for m, dim in zip(product.factors, product.dims, strict=True):
+    for m, dim, c in zip(product.factors, product.dims, cs, strict=True):
         if isinstance(m, Euclidean):
             p = rng.normal(0, 1.0, size=(dim,)).astype(np.float64)
         elif isinstance(m, Poincare):
             p = rng.normal(0, 0.3, size=(dim,)).astype(np.float64)
-            p = np.array(m.proj(jnp.asarray(p, dtype=m.dtype), m.c))
+            p = np.array(m.proj(jnp.asarray(p, dtype=m.dtype), c))
         elif isinstance(m, Hyperboloid):
             spatial_dim = dim - 1
             spatial = rng.normal(0, 0.3, size=(spatial_dim,)).astype(np.float64)
             ambient = np.concatenate([[1.5], spatial])
-            p = np.array(m.proj(jnp.asarray(ambient, dtype=m.dtype), m.c))
+            p = np.array(m.proj(jnp.asarray(ambient, dtype=m.dtype), c))
         elif isinstance(m, ProperVelocity):
             p = rng.normal(0, 1.0, size=(dim,)).astype(np.float64)
         else:
@@ -117,18 +117,15 @@ def product(request, dtype):
     config = request.param
     factors = []
     for entry in config:
-        manifold_cls, dim, c = entry
-        if manifold_cls is Euclidean:
-            factors.append((Euclidean(dtype=dtype), dim))
-        else:
-            factors.append((manifold_cls(dtype=dtype, c=c), dim))
+        manifold_cls, dim, _ = entry
+        factors.append((manifold_cls(dtype=dtype), dim))
     return ProductManifold(*factors, dtype=dtype)
 
 
 @pytest.fixture
-def cs(product):
-    """Per-factor curvatures for ``product`` — used as the static ``cs`` arg."""
-    return product.curvatures
+def cs(request):
+    """Per-factor curvatures of the ``product`` fixture's config — the static ``cs`` arg."""
+    return tuple(c for _, _, c in request.node.callspec.params["product"])
 
 
 @pytest.fixture
@@ -137,10 +134,10 @@ def rng():
 
 
 @pytest.fixture
-def two_points(product, rng):
+def two_points(product, rng, cs):
     """Two valid points on the product manifold."""
-    x = _make_product_point(product, rng)
-    y = _make_product_point(product, rng)
+    x = _make_product_point(product, rng, cs)
+    y = _make_product_point(product, rng, cs)
     return x, y
 
 
@@ -162,7 +159,7 @@ class TestConstruction:
         assert p.n_factors == 1
 
     def test_many_factors(self):
-        factors = [(Hyperboloid(c=float(i + 1)), 3) for i in range(16)]
+        factors = [(Hyperboloid(), 3) for i in range(16)]
         p = ProductManifold(*factors)
         assert p.total_dim == 48
         assert p.n_factors == 16
@@ -200,37 +197,27 @@ class TestConstruction:
         assert out.dtype == jnp.dtype(dtype)
 
     def test_from_signature_builds_factors_at_the_product_dtype(self):
-        product = ProductManifold.from_signature((Hyperboloid, 3, 2, 1.0), (Poincare, 2, 1, 0.1), dtype=jnp.float64)
+        product = ProductManifold.from_signature((Hyperboloid, 3, 2), (Poincare, 2, 1), dtype=jnp.float64)
         assert all(jnp.dtype(factor.dtype) == jnp.float64 for factor in product.factors)
 
-    def test_curvatures_property(self):
-        p = ProductManifold(
-            (Hyperboloid(c=2.0), 5),
-            (Poincare(c=0.5), 3),
-            (Euclidean(), 4),
-        )
-        curvs = p.curvatures
-        assert len(curvs) == 3
-        assert curvs[0] == 2.0
-        assert curvs[1] == 0.5
-        assert curvs[2] == 0.0
-
     def test_no_c_attribute(self):
-        """ProductManifold deliberately has no scalar ``c``."""
+        """Neither the product nor its factors store a curvature (no ``c``, no ``curvatures``)."""
         p = ProductManifold((Poincare(), 3), (Hyperboloid(), 5))
         assert not hasattr(p, "c")
+        assert not hasattr(p, "curvatures")
+        assert not any(hasattr(f, "c") for f in p.factors)
 
     def test_factors_property(self):
-        h = Hyperboloid(c=1.0)
-        p = Poincare(c=0.1)
+        h = Hyperboloid()
+        p = Poincare()
         product = ProductManifold((h, 5), (p, 3))
         assert product.factors[0] is h
         assert product.factors[1] is p
 
     def test_from_signature(self):
         pm = ProductManifold.from_signature(
-            (Hyperboloid, 3, 4, 1.0),
-            (Poincare, 2, 3, 0.1),
+            (Hyperboloid, 3, 4),
+            (Poincare, 2, 3),
             (Euclidean, 5, 1),
         )
         assert pm.n_factors == 8
@@ -242,13 +229,16 @@ class TestConstruction:
     def test_from_signature_invalid_tuple_length_raises(self):
         with pytest.raises(ValueError, match="3-tuple"):
             ProductManifold.from_signature((Hyperboloid, 3, 2, 1.0, "extra"))
+        # A 1.x signature with a stored curvature is refused, not silently dropped.
+        with pytest.raises(ValueError, match="3-tuple"):
+            ProductManifold.from_signature((Hyperboloid, 3, 2, 1.0))
 
     def test_not_nnx_module(self):
         pm = ProductManifold((Hyperboloid(), 5), (Poincare(), 3))
         assert not isinstance(pm, nnx.Module)
 
     def test_repr(self):
-        p = ProductManifold((Hyperboloid(c=1.0), 5), (Poincare(c=0.1), 3))
+        p = ProductManifold((Hyperboloid(), 5), (Poincare(), 3))
         r = repr(p)
         assert "Hyperboloid" in r
         assert "Poincare" in r
@@ -258,6 +248,9 @@ class TestConstruction:
 # ===========================================================================
 # 2. cs validation
 # ===========================================================================
+
+
+FIXED_CS = (0.5, 1.5)  # curvatures of the fixed_product below
 
 
 class TestCurvatureSequenceValidation:
@@ -271,20 +264,20 @@ class TestCurvatureSequenceValidation:
     @pytest.fixture
     def fixed_product(self) -> ProductManifold:
         return ProductManifold(
-            (Poincare(c=0.5, dtype=jnp.float64), 2),
-            (Hyperboloid(c=1.5, dtype=jnp.float64), 4),
+            (Poincare(dtype=jnp.float64), 2),
+            (Hyperboloid(dtype=jnp.float64), 4),
             dtype=jnp.float64,
         )
 
     def test_scalar_c_raises(self, fixed_product, rng):
-        x = _make_product_point(fixed_product, rng)
-        y = _make_product_point(fixed_product, rng)
+        x = _make_product_point(fixed_product, rng, FIXED_CS)
+        y = _make_product_point(fixed_product, rng, FIXED_CS)
         with pytest.raises(TypeError, match="sequence"):
             fixed_product.dist(x, y, 0.0)  # type: ignore[arg-type]
 
     def test_wrong_length_raises(self, fixed_product, rng):
-        x = _make_product_point(fixed_product, rng)
-        y = _make_product_point(fixed_product, rng)
+        x = _make_product_point(fixed_product, rng, FIXED_CS)
+        y = _make_product_point(fixed_product, rng, FIXED_CS)
         too_short = (1.0,) * (fixed_product.n_factors + 1)
         with pytest.raises(ValueError, match="curvatures"):
             fixed_product.dist(x, y, too_short)
@@ -312,21 +305,21 @@ class TestSplitCombine:
         so the float32 rerun exercised byte-for-byte the same branch."""
         return jnp.dtype(jnp.float64)
 
-    def test_split_shapes(self, product, rng):
-        x = _make_product_point(product, rng)
+    def test_split_shapes(self, product, rng, cs):
+        x = _make_product_point(product, rng, cs)
         parts = product.split(x)
         assert len(parts) == product.n_factors
         for part, dim in zip(parts, product.dims, strict=True):
             assert part.shape == (dim,)
 
-    def test_roundtrip(self, product, rng):
-        x = _make_product_point(product, rng)
+    def test_roundtrip(self, product, rng, cs):
+        x = _make_product_point(product, rng, cs)
         parts = product.split(x)
         reconstructed = product.combine(*parts)
         assert jnp.allclose(x, reconstructed)
 
-    def test_combine_wrong_count_raises(self, product, rng):
-        x = _make_product_point(product, rng)
+    def test_combine_wrong_count_raises(self, product, rng, cs):
+        x = _make_product_point(product, rng, cs)
         parts = product.split(x)
         with pytest.raises(ValueError, match="Expected"):
             product.combine(*parts, jnp.zeros(3))
@@ -377,7 +370,7 @@ class TestPerFactorRouting:
 
     def test_proj_decomposes(self, product, rng, cs, tolerance):
         atol, _ = tolerance
-        x = _make_product_point(product, rng)
+        x = _make_product_point(product, rng, cs)
         result = product.proj(x, cs)
 
         parts = product.split(x)
@@ -395,7 +388,7 @@ class TestPerFactorRouting:
 
     def test_logmap_0_decomposes(self, product, rng, cs, tolerance):
         atol, _ = tolerance
-        x = _make_product_point(product, rng)
+        x = _make_product_point(product, rng, cs)
         result = product.logmap_0(x, cs)
 
         parts = product.split(x)
@@ -404,7 +397,7 @@ class TestPerFactorRouting:
 
     def test_expmap_decomposes(self, product, rng, cs, tolerance):
         atol, _ = tolerance
-        x = _make_product_point(product, rng)
+        x = _make_product_point(product, rng, cs)
         v = _make_small_tangent(product, x, rng, cs, scale=0.05)
         result = product.expmap(v, x, cs)
 
@@ -416,8 +409,8 @@ class TestPerFactorRouting:
 
     def test_logmap_decomposes(self, product, rng, cs, tolerance):
         atol, _ = tolerance
-        x = _make_product_point(product, rng)
-        y = _make_product_point(product, rng)
+        x = _make_product_point(product, rng, cs)
+        y = _make_product_point(product, rng, cs)
         result = product.logmap(y, x, cs)
 
         x_parts, y_parts = product.split(x), product.split(y)
@@ -428,8 +421,8 @@ class TestPerFactorRouting:
 
     def test_ptransp_decomposes(self, product, rng, cs, tolerance):
         atol, _ = tolerance
-        x = _make_product_point(product, rng)
-        y = _make_product_point(product, rng)
+        x = _make_product_point(product, rng, cs)
+        y = _make_product_point(product, rng, cs)
         v = _make_small_tangent(product, x, rng, cs)
         result = product.ptransp(v, x, y, cs)
 
@@ -441,7 +434,7 @@ class TestPerFactorRouting:
 
     def test_egrad2rgrad_decomposes(self, product, rng, cs, tolerance):
         atol, _ = tolerance
-        x = _make_product_point(product, rng)
+        x = _make_product_point(product, rng, cs)
         grad = jnp.asarray(rng.normal(0, 0.1, (product.total_dim,)), dtype=product.dtype)
         result = product.egrad2rgrad(grad, x, cs)
 
@@ -456,8 +449,8 @@ class TestPerFactorRouting:
         # factor — Hyperboloid included (Lorentz gyroaddition, Shi et al. 2026) — now supports
         # it, so this exercises the per-factor decomposition across all configs.
         atol, _ = tolerance
-        x = _make_product_point(product, rng)
-        y = _make_product_point(product, rng)
+        x = _make_product_point(product, rng, cs)
+        y = _make_product_point(product, rng, cs)
         result = product.addition(x, y, cs)
 
         x_parts, y_parts = product.split(x), product.split(y)
@@ -468,7 +461,7 @@ class TestPerFactorRouting:
 
     def test_tangent_inner_decomposes(self, product, rng, cs, tolerance):
         atol, _ = tolerance
-        x = _make_product_point(product, rng)
+        x = _make_product_point(product, rng, cs)
         u = _make_small_tangent(product, x, rng, cs)
         v = _make_small_tangent(product, x, rng, cs)
         result = product.tangent_inner(u, v, x, cs)
@@ -489,25 +482,25 @@ class TestPerFactorRouting:
 class TestDistance:
     def test_self_distance_zero(self, product, rng, cs, tolerance):
         atol, _ = tolerance
-        x = _make_product_point(product, rng)
+        x = _make_product_point(product, rng, cs)
         assert jnp.allclose(product.dist(x, x, cs), 0.0, atol=atol)
 
     def test_positive_definite(self, product, rng, cs):
-        x = _make_product_point(product, rng)
-        y = _make_product_point(product, rng)
+        x = _make_product_point(product, rng, cs)
+        y = _make_product_point(product, rng, cs)
         d = product.dist(x, y, cs)
         assert d > 0 or jnp.allclose(x, y)
 
     def test_symmetric(self, product, rng, cs, tolerance):
         atol, _ = tolerance
-        x = _make_product_point(product, rng)
-        y = _make_product_point(product, rng)
+        x = _make_product_point(product, rng, cs)
+        y = _make_product_point(product, rng, cs)
         assert jnp.allclose(product.dist(x, y, cs), product.dist(y, x, cs), atol=atol)
 
     def test_triangle_inequality(self, product, rng, cs):
-        x = _make_product_point(product, rng)
-        y = _make_product_point(product, rng)
-        z = _make_product_point(product, rng)
+        x = _make_product_point(product, rng, cs)
+        y = _make_product_point(product, rng, cs)
+        z = _make_product_point(product, rng, cs)
         dxy = product.dist(x, y, cs)
         dyz = product.dist(y, z, cs)
         dxz = product.dist(x, z, cs)
@@ -515,7 +508,7 @@ class TestDistance:
 
     def test_dist_0(self, product, rng, cs, tolerance):
         atol, _ = tolerance
-        x = _make_product_point(product, rng)
+        x = _make_product_point(product, rng, cs)
         o = product.origin(cs)
         d_from_origin = product.dist_0(x, cs)
         d_to_origin = product.dist(x, o, cs)
@@ -527,8 +520,8 @@ class TestDistance:
         ``component_dist``, so this cannot say anything about the component distances themselves
         (``test_dist_0`` and the ``TestEdgeCases`` cross-checks anchor those)."""
         atol, _ = tolerance
-        x = _make_product_point(product, rng)
-        y = _make_product_point(product, rng)
+        x = _make_product_point(product, rng, cs)
+        y = _make_product_point(product, rng, cs)
         d_l1 = product.dist_l1(x, y, cs)
         d_components = product.component_dist(x, y, cs)
         assert jnp.allclose(d_l1, jnp.sum(d_components), atol=atol)
@@ -537,8 +530,8 @@ class TestDistance:
         """``dist_min`` takes the minimum component distance. Same narrow scope as
         ``test_dist_l1_aggregator_wiring``: it pins the wiring, not the components."""
         atol, _ = tolerance
-        x = _make_product_point(product, rng)
-        y = _make_product_point(product, rng)
+        x = _make_product_point(product, rng, cs)
+        y = _make_product_point(product, rng, cs)
         d_min = product.dist_min(x, y, cs)
         d_components = product.component_dist(x, y, cs)
         assert jnp.allclose(d_min, jnp.min(d_components), atol=atol)
@@ -558,13 +551,14 @@ class TestDistance:
 # ===========================================================================
 
 
+TWO_FACTOR_CS = (1.0, 0.5)  # curvatures of the two_factor product below
+
+
 class TestDistMinIsNotAMetric:
     @pytest.fixture
     def two_factor(self):
         """P2 x P2 with distinct curvatures — split at index 2, both factors easy to construct on."""
-        return ProductManifold(
-            (Poincare(dtype=jnp.float64, c=1.0), 2), (Poincare(dtype=jnp.float64, c=0.5), 2), dtype=jnp.float64
-        )
+        return ProductManifold((Poincare(dtype=jnp.float64), 2), (Poincare(dtype=jnp.float64), 2), dtype=jnp.float64)
 
     @staticmethod
     def _point(first, second):
@@ -577,7 +571,7 @@ class TestDistMinIsNotAMetric:
         the identically-zero first component. The L2 product distance on the same pair is strictly
         positive, which is what makes this a statement about ``dist_min`` and not about the points.
         """
-        cs = two_factor.curvatures
+        cs = TWO_FACTOR_CS
         shared = [0.1, 0.2]
         x = self._point(shared, [0.3, -0.1])
         y = self._point(shared, [-0.2, 0.25])
@@ -596,7 +590,7 @@ class TestDistMinIsNotAMetric:
         their two positive component distances is positive. The failure is therefore ``0 + 0 < d``,
         as large as the smaller component distance — not a tolerance artefact.
         """
-        cs = two_factor.curvatures
+        cs = TWO_FACTOR_CS
         p, p2 = [0.1, 0.2], [-0.3, 0.05]
         q, q2 = [0.3, -0.1], [-0.2, 0.25]
         x = self._point(p, q)
@@ -634,7 +628,7 @@ class TestRoundTrips:
     def test_logmap0_expmap0_roundtrip(self, product, rng, cs, tolerance):
         """expmap_0(logmap_0(x)) ≈ x."""
         atol, _ = tolerance
-        x = _make_product_point(product, rng)
+        x = _make_product_point(product, rng, cs)
         v = product.logmap_0(x, cs)
         x_recovered = product.expmap_0(v, cs)
         assert jnp.allclose(x, x_recovered, atol=atol)
@@ -642,7 +636,7 @@ class TestRoundTrips:
     def test_expmap_logmap_roundtrip(self, product, rng, cs, tolerance):
         """logmap(expmap(v, x), x) ≈ v for small v."""
         atol, _ = tolerance
-        x = _make_product_point(product, rng)
+        x = _make_product_point(product, rng, cs)
         v = _make_small_tangent(product, x, rng, cs, scale=0.05)
         y = product.expmap(v, x, cs)
         v_recovered = product.logmap(y, x, cs)
@@ -694,7 +688,7 @@ class TestTangentSpace:
     def test_tangent_norm_consistent_with_inner(self, product, rng, cs, tolerance):
         """tangent_norm(v, x) == sqrt(tangent_inner(v, v, x))"""
         atol, _ = tolerance
-        x = _make_product_point(product, rng)
+        x = _make_product_point(product, rng, cs)
         v = _make_small_tangent(product, x, rng, cs)
         norm = product.tangent_norm(v, x, cs)
         inner = product.tangent_inner(v, v, x, cs)
@@ -702,13 +696,13 @@ class TestTangentSpace:
 
     def test_projection_idempotent(self, product, rng, cs, tolerance):
         atol, _ = tolerance
-        x = _make_product_point(product, rng)
+        x = _make_product_point(product, rng, cs)
         x_proj = product.proj(x, cs)
         x_proj2 = product.proj(x_proj, cs)
         assert jnp.allclose(x_proj, x_proj2, atol=atol)
 
     def test_is_in_manifold(self, product, rng, cs):
-        x = _make_product_point(product, rng)
+        x = _make_product_point(product, rng, cs)
         x = product.proj(x, cs)
         assert bool(product.is_in_manifold(x, cs))
 
@@ -726,8 +720,8 @@ class TestJITVmap:
         return jnp.dtype(jnp.float64)
 
     def test_dist_jit(self, product, rng, cs):
-        x = _make_product_point(product, rng)
-        y = _make_product_point(product, rng)
+        x = _make_product_point(product, rng, cs)
+        y = _make_product_point(product, rng, cs)
         dist_jit = jax.jit(product.dist)
         result = dist_jit(x, y, cs)
         expected = product.dist(x, y, cs)
@@ -741,7 +735,7 @@ class TestJITVmap:
         assert jnp.allclose(result, expected)
 
     def test_proj_jit(self, product, rng, cs):
-        x = _make_product_point(product, rng)
+        x = _make_product_point(product, rng, cs)
         proj_jit = jax.jit(product.proj)
         result = proj_jit(x, cs)
         expected = product.proj(x, cs)
@@ -750,8 +744,8 @@ class TestJITVmap:
     def test_dist_vmap(self, product, rng, cs):
         """vmap over a batch of point pairs; broadcast cs with None."""
         batch_size = 8
-        xs = jnp.stack([_make_product_point(product, rng) for _ in range(batch_size)])
-        ys = jnp.stack([_make_product_point(product, rng) for _ in range(batch_size)])
+        xs = jnp.stack([_make_product_point(product, rng, cs) for _ in range(batch_size)])
+        ys = jnp.stack([_make_product_point(product, rng, cs) for _ in range(batch_size)])
         dist_batch = jax.vmap(product.dist, in_axes=(0, 0, None))
         results = dist_batch(xs, ys, cs)
         assert results.shape == (batch_size,)
@@ -777,8 +771,8 @@ class TestJITVmap:
 
 class TestGradients:
     def test_dist_grad_finite(self, product, rng, cs):
-        x = _make_product_point(product, rng)
-        y = _make_product_point(product, rng)
+        x = _make_product_point(product, rng, cs)
+        y = _make_product_point(product, rng, cs)
         grad_fn = jax.grad(lambda x_: product.dist(x_, y, cs))
         g = grad_fn(x)
         assert jnp.all(jnp.isfinite(g))
@@ -790,7 +784,7 @@ class TestGradients:
         raw = jnp.asarray(rng.normal(0, 0.1, (product.total_dim,)), dtype=product.dtype)
         o = product.origin(cs)
         v = product.tangent_proj(raw, o, cs)
-        y = _make_product_point(product, rng)
+        y = _make_product_point(product, rng, cs)
         grad_fn = jax.grad(lambda v_: product.dist(product.expmap_0(v_, cs), y, cs))
         g = grad_fn(v)
         assert jnp.all(jnp.isfinite(g))
@@ -805,13 +799,14 @@ class TestGradients:
           2) An SGD step actually moves the curvatures.
         """
         pm = ProductManifold(
-            (Hyperboloid(c=1.0, dtype=jnp.float64), 3),
-            (Poincare(c=0.5, dtype=jnp.float64), 2),
+            (Hyperboloid(dtype=jnp.float64), 3),
+            (Poincare(dtype=jnp.float64), 2),
             dtype=jnp.float64,
         )
+        cs = (1.0, 0.5)
         rng_np = np.random.default_rng(123)
-        x = _make_product_point(pm, rng_np)
-        y = _make_product_point(pm, rng_np)
+        x = _make_product_point(pm, rng_np, cs)
+        y = _make_product_point(pm, rng_np, cs)
 
         class CurvModel(nnx.Module):
             def __init__(self):
@@ -851,7 +846,7 @@ class TestGradients:
 class TestEdgeCases:
     def test_single_factor_matches_base(self):
         """Single-factor product should behave like the factor alone."""
-        h = Hyperboloid(c=1.0, dtype=jnp.float64)
+        h = Hyperboloid(dtype=jnp.float64)
         pm = ProductManifold((h, 5), dtype=jnp.float64)
         cs = (1.0,)
         rng = np.random.default_rng(99)
@@ -878,7 +873,7 @@ class TestEdgeCases:
         e1 = Euclidean(dtype=jnp.float64)
         e2 = Euclidean(dtype=jnp.float64)
         pm = ProductManifold((e1, 3), (e2, 4), dtype=jnp.float64)
-        cs = pm.curvatures  # (0.0, 0.0)
+        cs = (0.0, 0.0)
         e_flat = Euclidean(dtype=jnp.float64)
 
         rng = np.random.default_rng(42)
@@ -891,8 +886,8 @@ class TestEdgeCases:
 
     def test_parallel_transport_preserves_norm(self, product, rng, cs, tolerance):
         atol, _ = tolerance
-        x = _make_product_point(product, rng)
-        y = _make_product_point(product, rng)
+        x = _make_product_point(product, rng, cs)
+        y = _make_product_point(product, rng, cs)
         v = _make_small_tangent(product, x, rng, cs, scale=0.05)
 
         norm_before = product.tangent_norm(v, x, cs)
