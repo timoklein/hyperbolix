@@ -43,6 +43,17 @@ import optax
 from ._riemannian_base import make_riemannian_optimizer
 
 
+def _bias_correction(beta: float, count: jnp.ndarray, dtype: Any) -> jnp.ndarray:
+    """``1 - beta**count`` in the moment's dtype, the same value with and without ``jax_enable_x64``.
+
+    As a JAX op on a Python float it ran in float64 under x64 and promoted a float32 leaf's update to
+    float64 before the cast back, so float32 steps depended on the flag. It is formed in float32 (float64
+    for a float64 leaf), the value a float32 process always used, and cast to ``dtype``.
+    """
+    work_dtype = jnp.float64 if jnp.dtype(dtype) == jnp.float64 else jnp.float32
+    return (1 - jnp.asarray(beta, dtype=work_dtype) ** count).astype(dtype)
+
+
 class RAdamState(NamedTuple):
     """State for Riemannian Adam optimizer.
 
@@ -158,10 +169,8 @@ def riemannian_adam(
         new_m2 = beta2 * m2_value + (1 - beta2) * rgrad_sq
 
         # Bias correction
-        bias_correction1 = 1 - beta1**count
-        bias_correction2 = 1 - beta2**count
-        m1_hat = new_m1 / bias_correction1
-        m2_hat = new_m2 / bias_correction2
+        m1_hat = new_m1 / _bias_correction(beta1, count, new_m1.dtype)
+        m2_hat = new_m2 / _bias_correction(beta2, count, new_m2.dtype)
 
         # Direction (expmap/retraction applied by base)
         lr_cast = lr.astype(m1_hat.dtype)
@@ -176,10 +185,8 @@ def riemannian_adam(
         new_m1 = beta1 * m1_value + (1 - beta1) * grad_value
         new_m2 = beta2 * m2_value + (1 - beta2) * (grad_value**2)
 
-        bias_correction1 = 1 - beta1**count
-        bias_correction2 = 1 - beta2**count
-        m1_hat = new_m1 / bias_correction1
-        m2_hat = new_m2 / bias_correction2
+        m1_hat = new_m1 / _bias_correction(beta1, count, new_m1.dtype)
+        m2_hat = new_m2 / _bias_correction(beta2, count, new_m2.dtype)
 
         lr_cast = lr.astype(m1_hat.dtype)
         param_update = -lr_cast * m1_hat / (jnp.sqrt(m2_hat) + eps)

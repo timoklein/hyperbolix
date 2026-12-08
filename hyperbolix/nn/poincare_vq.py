@@ -340,7 +340,7 @@ class PoincareVQEmbedding(nnx.Module):
             if reset_key is None:
                 raise ValueError("ema_update requires reset_key when dead_code_revival=True")
             dead_K = new_cluster_size_K < self.dead_code_threshold  # (K,)
-            reset_rows_K = jax.random.randint(reset_key, (K,), 0, z_NC.shape[0])  # (K,)
+            reset_rows_K = jax.random.randint(reset_key, (K,), 0, z_NC.shape[0], dtype=jnp.int32)  # (K,), x64-independent
             revival_KC = jax.vmap(manifold.proj, in_axes=(0, None))(z_NC[reset_rows_K], c)  # (K, C)
             updated_KC = jnp.where(dead_K[:, None], revival_KC, updated_KC)
             # Give a revived code a fair trial: reset its usage to the initial credit.

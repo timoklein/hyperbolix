@@ -34,7 +34,7 @@ from jaxtyping import Array, Float
 from hyperbolix.utils.math_utils import floor_at, safe_hypot_norm
 from hyperbolix.utils.precision import MATMUL_PRECISION
 
-from ._helpers import _cast_params_to_input_dtype
+from ._helpers import _cast_params_to_input_dtype, init_dtype
 from .hyperboloid_core import hyperboloid_midpoint, spatial_to_hyperboloid
 from .hyperboloid_linear import HyperboloidHTCLinear
 
@@ -71,7 +71,9 @@ def focus_transform(
     x : Array, shape (..., D)
         Input spatial features.
     temperature : scalar Array
-        Temperature ``t``; the features are divided by ``|t| + eps``.
+        Temperature ``t``; the features are divided by ``|t| + eps``, formed in float32 (float64 for a
+        float64 ``x``) and rounded to ``x``'s dtype, so the result has ``x``'s dtype and does not depend
+        on ``jax_enable_x64``.
     power : float
         Sharpening exponent (``p > 1`` concentrates mass).
     eps : float, optional
@@ -83,8 +85,10 @@ def focus_transform(
         Focus-transformed features with ``||output|| ≈ ||relu(x)/|t|||``.
     """
     x_D = x
-    # Temperature-scaled ReLU
-    scaled_relu_D = (jax.nn.relu(x_D) + eps) / (jnp.abs(temperature) + eps)  # (..., D)
+    # Temperature-scaled ReLU. `|t| + eps` is formed on an array of init_dtype(x.dtype) and cast to x's
+    # dtype: as a JAX op on a Python-float temperature it ran in float64 under x64 and changed float32 results.
+    denom = (jnp.abs(jnp.asarray(temperature, dtype=init_dtype(x_D.dtype))) + eps).astype(x_D.dtype)  # scalar
+    scaled_relu_D = (jax.nn.relu(x_D) + eps) / denom  # (..., D)
 
     # Element-wise power sharpening
     sharpened_D = scaled_relu_D**power  # (..., D)
