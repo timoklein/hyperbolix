@@ -370,7 +370,7 @@ def _assert_v_max_safe(v_max: float) -> None:
 
 
 def _fgg_auto_gain(activation: Callable[[Array], Array] | None, init: str, use_weight_norm: bool) -> float:
-    """The gain ``init_gain=None`` stands for on the FGG layers: under ``"fan_out"``, 1 without an activation, √2 with ``jax.nn.relu``.
+    """The gain ``init_gain=None`` stands for on the FGG layers: under ``"fan_out"``, 1 without and √2 with a ReLU.
 
     With variance ``gain²/d_out`` per entry (``"fan_out"``), the space-linear layer keeps
     ``E[c‖y_s‖²] = alpha·gain²·c‖x_s‖²``, ``alpha = 1`` without and ``1/2`` with a ReLU, so these gains
@@ -955,8 +955,10 @@ class HyperboloidPLFCLinear(nnx.Module):
         Kernel initialization scheme (default: ``"row_norm"``). ``"row_norm"``: rows ``w_k`` of
         norm exactly 1 with uniformly distributed directions (normal rows rescaled); a layer with
         such rows keeps ``E[c‖y_s‖²] = (d_out/d_in)·c‖x_s‖²`` while the ``v_max`` clip is inactive,
-        so it keeps the radius in expectation when the widths are equal. It is :class:`PoincarePPLinear`'s default, rows of
-        norm 1/2 on the ball, in hyperboloid coordinates. ``"reference"``: the Shi et al. 2026 PLFC
+        so with equal widths it keeps ``E[sinh²(√c·r)]`` of the input radius ``r`` (the expected radius
+        itself sits slightly below the input's, as ``sinh²`` is convex). It is
+        :class:`PoincarePPLinear`'s default, rows of norm 1/2 on the ball, in hyperboloid
+        coordinates. ``"reference"``: the Shi et al. 2026 PLFC
         init, a normal draw with standard deviation 0.02, which shrinks the radius at every layer.
         The bias starts at zero.
     init_scale : float or None

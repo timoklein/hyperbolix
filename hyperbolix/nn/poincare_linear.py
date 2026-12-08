@@ -318,7 +318,8 @@ class PoincarePPLinear(nnx.Module):
         Kernel init scheme (default: ``"row_norm"``). ``"row_norm"``: rows ``z_k`` of norm exactly
         1/2 with uniformly distributed directions (normal rows rescaled). A row of norm 1/2 on the
         ball is a hyperplane row of norm 1 on the hyperboloid (the ball's conformal factor is 2 at
-        the origin), which keeps the radius of the input in expectation when ``in_dim == out_dim``.
+        the origin). With ``in_dim == out_dim`` it keeps ``E[sinh²(√c·r)]`` of the input radius ``r``
+        (the expected radius itself sits slightly below the input's, as ``sinh²`` is convex).
         ``"fan_in"``: normal with standard deviation ``1/sqrt(in_dim)``.
     init_scale : float or None
         Overrides the scheme's scale: the row norm of ``"row_norm"``, the standard deviation of
