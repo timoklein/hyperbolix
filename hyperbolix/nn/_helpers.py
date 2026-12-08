@@ -107,6 +107,19 @@ def init_dtype(param_dtype: DTypeLike) -> jnp.dtype:
     return jnp.dtype(jnp.float64) if jnp.dtype(param_dtype) == jnp.float64 else jnp.dtype(jnp.float32)
 
 
+def normal_rows_of_norm(key: jax.Array, shape: tuple[int, int], norm: float, param_dtype: DTypeLike) -> jax.Array:
+    """Kernel of shape ``(O, I)`` whose rows have Euclidean norm ``norm`` and uniformly distributed directions.
+
+    The init scheme ``"row_norm"``: a normal draw, each row divided by its own norm and multiplied by
+    ``norm`` (a Python float). The draw and the rescaling run in ``init_dtype(param_dtype)``, so a seed
+    gives the same weights with and without ``jax_enable_x64``, and half-precision parameters store the
+    float32 rows rounded once.
+    """
+    g_OI = jax.random.normal(key, shape, dtype=init_dtype(param_dtype))
+    unit_OI = g_OI / jnp.linalg.norm(g_OI, axis=-1, keepdims=True)  # (O, I) rows of norm 1
+    return (norm * unit_OI).astype(param_dtype)
+
+
 def as_pair(x: int | tuple[int, int]) -> tuple[int, int]:
     """Normalize an int-or-pair (e.g. kernel_size, stride) to a ``(h, w)`` tuple."""
     return (x, x) if isinstance(x, int) else x

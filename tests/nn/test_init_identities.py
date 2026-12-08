@@ -506,3 +506,48 @@ def test_orthogonal_rows_are_an_isometry(d):
                 np.testing.assert_allclose(same_BD, p_BD, rtol=0, atol=1e-10 / math.sqrt(c), err_msg=f"{label}: Z = I/2")
             err_P = np.abs(d_out_P - d_in_P)
             assert np.all(err_P <= tol_P), f"{label}: max distance error / tolerance {np.max(err_P / tol_P):.3f}"
+
+
+# --------------------------------------------------------------------------------------------------
+# Default inits, as the constructors draw them (no kernel written)
+# --------------------------------------------------------------------------------------------------
+
+# Relative tolerance on a stored row norm: float32 rounding of the rescaled row (a few eps), and one
+# rounding to the storage dtype for half-precision parameters.
+_ROW_NORM_RTOL = {jnp.float64: 1e-14, jnp.float32: 1e-6, jnp.bfloat16: 2.0**-7}
+
+
+def _row_norms(kernel) -> np.ndarray:
+    return np.linalg.norm(np.asarray(kernel, dtype=np.float64), axis=-1)
+
+
+@pytest.mark.parametrize("param_dtype", [jnp.float64, jnp.float32, jnp.bfloat16])
+@pytest.mark.parametrize("widths", [(6, 4), (64, 64), (1, 3)])
+def test_poincare_pp_default_rows_have_norm_half(widths, param_dtype):
+    """``PoincarePPLinear``'s default init (``"row_norm"``) stores rows ``z_k`` of norm 1/2.
+
+    Every row of the kernel the constructor draws, for float64, float32 and bfloat16 parameters; an
+    ``init_scale`` sets the norm. Tolerance: ``_ROW_NORM_RTOL`` relative (rounding of the stored row).
+    """
+    d_in, d_out = widths
+    for seed in range(3):
+        layer = PoincarePPLinear(
+            in_dim=d_in, out_dim=d_out, rngs=nnx.Rngs(seed), input_space="manifold", param_dtype=param_dtype
+        )
+        assert layer.kernel[...].dtype == param_dtype
+        assert layer.kernel[...].shape == (d_out, d_in)
+        np.testing.assert_allclose(_row_norms(layer.kernel[...]), 0.5, rtol=_ROW_NORM_RTOL[param_dtype], atol=0)
+    scaled = PoincarePPLinear(
+        in_dim=d_in, out_dim=d_out, rngs=nnx.Rngs(0), input_space="manifold", init_scale=0.3, param_dtype=param_dtype
+    )
+    np.testing.assert_allclose(_row_norms(scaled.kernel[...]), 0.3, rtol=_ROW_NORM_RTOL[param_dtype], atol=0)
+
+
+def test_poincare_pp_fan_in_is_the_previous_draw():
+    """``init="fan_in"`` draws ``N(0, 1/in_dim)`` from the layer's key, as the previous default did; others raise."""
+    layer = PoincarePPLinear(in_dim=6, out_dim=4, rngs=nnx.Rngs(3), input_space="manifold", init="fan_in")
+    key = nnx.Rngs(3).params()
+    expected = jax.random.normal(key, (4, 6), dtype=jnp.float32) * (1.0 / jnp.sqrt(jnp.float32(6)))
+    np.testing.assert_array_equal(np.asarray(layer.kernel[...]), np.asarray(expected))
+    with pytest.raises(ValueError, match="init"):
+        PoincarePPLinear(in_dim=6, out_dim=4, rngs=nnx.Rngs(0), input_space="manifold", init="xavier")

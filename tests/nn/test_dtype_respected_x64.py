@@ -1180,6 +1180,9 @@ def build():
     out["HypLinearPoincarePP"] = PoincarePPLinear(
         in_dim=6, out_dim=3, rngs=r(), input_space="manifold", init="fan_in", dtype=poi.dtype
     ).kernel[...]
+    out["PoincarePPLinear-row_norm"] = PoincarePPLinear(
+        in_dim=7, out_dim=5, rngs=r(), input_space="manifold", dtype=poi.dtype
+    ).kernel[...]
     out["HypConv2DPoincare-random"] = PoincarePPConv2D(
         in_channels=2, out_channels=3, kernel_size=3, rngs=r(), init="fan_in", input_space="tangent", dtype=poi.dtype
     ).kernel[...]
