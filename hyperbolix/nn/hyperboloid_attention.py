@@ -268,7 +268,7 @@ class _HyperboloidAttentionBase(nnx.Module):
         value_BNHA: Float[Array, "B N H A"],
         c_attn: float,
         c_out: float,
-        causal: bool = False,
+        causal: bool,
     ) -> Float[Array, "B N A_out"]:
         raise NotImplementedError
 
@@ -376,7 +376,7 @@ class HyperboloidLinearAttention(_HyperboloidAttentionBase):
             rngs=rngs,
         )
 
-    def _attend(self, query_BNHA, key_BNHA, value_BNHA, c_attn, c_out, causal=False):
+    def _attend(self, query_BNHA, key_BNHA, value_BNHA, c_attn, c_out, causal):
         eps = self.eps
 
         # 1. Strip spatial, apply focus to query and key (not value)
@@ -539,7 +539,7 @@ class HyperboloidSoftmaxAttention(_HyperboloidAttentionBase):
         self,
         query_spatial_BNHD: Float[Array, "B N H D"],
         key_spatial_BNHD: Float[Array, "B N H D"],
-        causal: bool = False,
+        causal: bool,
     ) -> Float[Array, "B N H M"]:
         """Masked scores ``<Q_s, K_s> / sqrt(D)``, in the working dtype promoted to at least float32.
 
@@ -567,14 +567,14 @@ class HyperboloidSoftmaxAttention(_HyperboloidAttentionBase):
         self,
         query_spatial_BNHD: Float[Array, "B N H D"],
         key_spatial_BNHD: Float[Array, "B N H D"],
-        causal: bool = False,
+        causal: bool,
     ) -> Float[Array, "B N H M"]:
         """Softmax weights of :meth:`_attention_scores`, computed in at least float32 and cast to the working dtype."""
         work_dtype = query_spatial_BNHD.dtype
         scores_BNHM = self._attention_scores(query_spatial_BNHD, key_spatial_BNHD, causal)
         return jax.nn.softmax(scores_BNHM, axis=-1).astype(work_dtype)  # (B, N, H, M)
 
-    def _attend(self, query_BNHA, key_BNHA, value_BNHA, c_attn, c_out, causal=False):
+    def _attend(self, query_BNHA, key_BNHA, value_BNHA, c_attn, c_out, causal):
         eps = self.eps
 
         query_spatial_BNHD = query_BNHA[..., 1:]  # (B, N, H, D)
@@ -801,7 +801,7 @@ class HyperboloidFullAttention(_HyperboloidAttentionBase):
         query_BNHA: Float[Array, "B N H A"],
         key_BNHA: Float[Array, "B N H A"],
         c: float,
-        causal: bool = False,
+        causal: bool,
     ) -> Float[Array, "B N H M"]:
         """Masked scores ``(2/c + 2<Q,K>_L) / tau``, the negative squared distance over ``tau``.
 
@@ -851,7 +851,7 @@ class HyperboloidFullAttention(_HyperboloidAttentionBase):
         query_BNHA: Float[Array, "B N H A"],
         key_BNHA: Float[Array, "B N H A"],
         c: float,
-        causal: bool = False,
+        causal: bool,
     ) -> Float[Array, "B N H M"]:
         """Softmax weights of :meth:`_attention_scores`, in the working dtype.
 
@@ -864,7 +864,7 @@ class HyperboloidFullAttention(_HyperboloidAttentionBase):
         scores_BNHM = self._attention_scores(query_BNHA, key_BNHA, c, causal).astype(softmax_dtype)
         return jax.nn.softmax(scores_BNHM, axis=-1).astype(work_dtype)  # (B, N, H, M)
 
-    def _attend(self, query_BNHA, key_BNHA, value_BNHA, c_attn, c_out, causal=False):
+    def _attend(self, query_BNHA, key_BNHA, value_BNHA, c_attn, c_out, causal):
         eps = self.eps
         B, N, H, _A = value_BNHA.shape
 

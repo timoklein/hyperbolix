@@ -1028,9 +1028,9 @@ def test_full_attention_score_dtype_float64_island():
         in_dim=D_out + 1, out_dim=D_out + 1, num_heads=H, init_tau=1.0, rngs=nnx.Rngs(0), score_dtype=jnp.float64
     )
 
-    w_ref_BNHM = plain._attention_weights(q64_BNHA, k64_BNHA, c)  # same values, float64 throughout
-    w_f32_BNHM = plain._attention_weights(q32_BNHA, k32_BNHA, c)
-    w_island_BNHM = island._attention_weights(q32_BNHA, k32_BNHA, c)
+    w_ref_BNHM = plain._attention_weights(q64_BNHA, k64_BNHA, c, causal=False)  # same values, float64 throughout
+    w_f32_BNHM = plain._attention_weights(q32_BNHA, k32_BNHA, c, causal=False)
+    w_island_BNHM = island._attention_weights(q32_BNHA, k32_BNHA, c, causal=False)
 
     assert w_island_BNHM.dtype == jnp.float32, "the island must cast the scores back before the softmax"
     assert float(w_ref_BNHM.max()) < 0.9, "reference softmax collapsed to one-hot; the comparison would be vacuous"
@@ -1100,8 +1100,8 @@ def test_full_attention_score_dtype_float64_rebuilds_time_coordinate():
     def points(s_ND, dtype):
         return spatial_to_hyperboloid(jnp.asarray(s_ND, dtype), c, c_out=c)[None, :, None, :]  # (1, N, 1, A)
 
-    w_island_BNHM = island._attention_weights(points(q_s_ND, jnp.float32), points(k_s_ND, jnp.float32), c)
-    w_ref_BNHM = reference._attention_weights(points(q_s_ND, jnp.float64), points(k_s_ND, jnp.float64), c)
+    w_island_BNHM = island._attention_weights(points(q_s_ND, jnp.float32), points(k_s_ND, jnp.float32), c, causal=False)
+    w_ref_BNHM = reference._attention_weights(points(q_s_ND, jnp.float64), points(k_s_ND, jnp.float64), c, causal=False)
     assert w_island_BNHM.dtype == jnp.float32
     err_w = float(jnp.max(jnp.abs(w_island_BNHM.astype(jnp.float64) - w_ref_BNHM)))
     assert err_w <= 1e-5, f"attention weights differ from the float64 layer by {err_w:.3e}"
@@ -1154,10 +1154,12 @@ def test_full_attention_score_dtype_float64_tracks_the_unrounded_float64_layer(s
         return spatial_to_hyperboloid(jnp.asarray(s_ND, dtype), c, c_out=c)[None, :, None, :]  # (1, N, 1, A)
 
     q32_BNHA, k32_BNHA = points(qk_s_MD[:N], jnp.float32), points(qk_s_MD[N:], jnp.float32)
-    w_true_BNHM = default._attention_weights(points(qk_s_MD[:N], jnp.float64), points(qk_s_MD[N:], jnp.float64), c)
+    w_true_BNHM = default._attention_weights(
+        points(qk_s_MD[:N], jnp.float64), points(qk_s_MD[N:], jnp.float64), c, causal=False
+    )
 
-    err_island = float(jnp.max(jnp.abs(island._attention_weights(q32_BNHA, k32_BNHA, c) - w_true_BNHM)))
-    err_default = float(jnp.max(jnp.abs(default._attention_weights(q32_BNHA, k32_BNHA, c) - w_true_BNHM)))
+    err_island = float(jnp.max(jnp.abs(island._attention_weights(q32_BNHA, k32_BNHA, c, causal=False) - w_true_BNHM)))
+    err_default = float(jnp.max(jnp.abs(default._attention_weights(q32_BNHA, k32_BNHA, c, causal=False) - w_true_BNHM)))
     assert err_island <= 5e-4, f"island attention weights are {err_island:.3e} from the unrounded float64 layer's"
     # The default path being clearly wrong on the same points shows the comparison is not vacuous.
     assert err_default > 1e-2, f"float32 default is already accurate ({err_default:.3e}); raise the radius"
@@ -1247,15 +1249,19 @@ def test_full_attention_aggregates_far_values_accurately(seed):
     layer = HyperboloidFullAttention(
         in_dim=D + 1, out_dim=D + 1, num_heads=H, init_tau=1.0, centroid_form="variance", rngs=nnx.Rngs(0)
     )
-    ref_BNA = layer._attend(query_BNHA, key_BNHA, value_BNHA, c_attn=c, c_out=c)
-    got_BNA = layer._attend(*(x.astype(jnp.float32) for x in (query_BNHA, key_BNHA, value_BNHA)), c_attn=c, c_out=c)
+    ref_BNA = layer._attend(query_BNHA, key_BNHA, value_BNHA, c_attn=c, c_out=c, causal=False)
+    got_BNA = layer._attend(
+        *(x.astype(jnp.float32) for x in (query_BNHA, key_BNHA, value_BNHA)), c_attn=c, c_out=c, causal=False
+    )
 
     # Sanity: the scores themselves are float32-accurate, so any output gap is the aggregation's.
     w_err = float(
         jnp.max(
             jnp.abs(
-                layer._attention_weights(query_BNHA.astype(jnp.float32), key_BNHA.astype(jnp.float32), c).astype(jnp.float64)
-                - layer._attention_weights(query_BNHA, key_BNHA, c)
+                layer._attention_weights(query_BNHA.astype(jnp.float32), key_BNHA.astype(jnp.float32), c, causal=False).astype(
+                    jnp.float64
+                )
+                - layer._attention_weights(query_BNHA, key_BNHA, c, causal=False)
             )
         )
     )
@@ -1327,15 +1333,19 @@ def test_full_attention_head_averages_far_values_on_different_rays_accurately(se
     layer = HyperboloidFullAttention(
         in_dim=D + 1, out_dim=D + 1, num_heads=H, init_tau=1.0, centroid_form="variance", rngs=nnx.Rngs(0)
     )
-    ref_BNA = layer._attend(query_BNHA, key_BNHA, value_BNHA, c_attn=c, c_out=c)
-    got_BNA = layer._attend(*(x.astype(jnp.float32) for x in (query_BNHA, key_BNHA, value_BNHA)), c_attn=c, c_out=c)
+    ref_BNA = layer._attend(query_BNHA, key_BNHA, value_BNHA, c_attn=c, c_out=c, causal=False)
+    got_BNA = layer._attend(
+        *(x.astype(jnp.float32) for x in (query_BNHA, key_BNHA, value_BNHA)), c_attn=c, c_out=c, causal=False
+    )
 
     # Sanity: the scores themselves are float32-accurate, so any output gap is the aggregation's.
     w_err = float(
         jnp.max(
             jnp.abs(
-                layer._attention_weights(query_BNHA.astype(jnp.float32), key_BNHA.astype(jnp.float32), c).astype(jnp.float64)
-                - layer._attention_weights(query_BNHA, key_BNHA, c)
+                layer._attention_weights(query_BNHA.astype(jnp.float32), key_BNHA.astype(jnp.float32), c, causal=False).astype(
+                    jnp.float64
+                )
+                - layer._attention_weights(query_BNHA, key_BNHA, c, causal=False)
             )
         )
     )
@@ -1435,7 +1445,7 @@ def _full_attention_points(key, c, dtype=jnp.float64, shape=(2, 6, 2, 5)):
 
 
 def test_full_attention_init_tau():
-    """Default ``tau = sqrt(out_features)`` (Hypformer), ``init_tau`` overrides it; no score bias."""
+    """Default ``tau = sqrt(out_dim - 1)`` (Hypformer), ``init_tau`` overrides it; no score bias."""
     layer = HyperboloidFullAttention(in_dim=7, out_dim=7, num_heads=2, rngs=nnx.Rngs(0))
     assert float(jnp.exp(layer.log_tau[...])) == pytest.approx(np.sqrt(6.0))
     custom = HyperboloidFullAttention(in_dim=7, out_dim=7, num_heads=2, init_tau=2.5, rngs=nnx.Rngs(0))
@@ -1537,8 +1547,8 @@ def test_full_attention_bfloat16_softmax_runs_in_float32(centroid_form):
     query_BNHA, key_BNHA, _ = layer._project_qkv(x_BNA, 1.0, 1.0)
     assert query_BNHA.dtype == jnp.bfloat16
 
-    scores_BNHM = layer._attention_scores(query_BNHA, key_BNHA, 1.0)
-    weights_BNHM = layer._attention_weights(query_BNHA, key_BNHA, 1.0)
+    scores_BNHM = layer._attention_scores(query_BNHA, key_BNHA, 1.0, causal=False)
+    weights_BNHM = layer._attention_weights(query_BNHA, key_BNHA, 1.0, causal=False)
     assert scores_BNHM.dtype == jnp.float32
     assert weights_BNHM.dtype == jnp.bfloat16
     assert bool(jnp.array_equal(weights_BNHM, jax.nn.softmax(scores_BNHM, axis=-1).astype(jnp.bfloat16)))
@@ -1619,3 +1629,25 @@ def test_attention_call_needs_c_and_causal(cls):
         layer(x_BNA, 1.0)
     with pytest.raises(TypeError):
         cls(5, 5, 1, rngs=nnx.Rngs(0))  # keyword-only
+
+
+@pytest.mark.parametrize("cls", [HyperboloidLinearAttention, HyperboloidSoftmaxAttention, HyperboloidFullAttention])
+def test_attention_private_methods_need_causal(cls):
+    """The internal ``_attend``/``_attention_scores``/``_attention_weights`` have no ``causal`` default either.
+
+    A direct caller (a test, a subclass) that forgets it must get a ``TypeError``, not
+    attention that sees the future.
+    """
+    layer = cls(in_dim=5, out_dim=5, num_heads=1, rngs=nnx.Rngs(0))
+    points_BNHA = _make_hyp_points(jax.random.PRNGKey(0), 1, 3, 5, c=1.0)[:, :, None, :]  # (1, 3, 1, 5)
+    with pytest.raises(TypeError, match="causal"):
+        layer._attend(points_BNHA, points_BNHA, points_BNHA, c_attn=1.0, c_out=1.0)
+    if cls is HyperboloidLinearAttention:
+        return
+    # The softmax attention's private scores take spatial parts and no curvature.
+    args = (
+        (points_BNHA[..., 1:], points_BNHA[..., 1:]) if cls is HyperboloidSoftmaxAttention else (points_BNHA, points_BNHA, 1.0)
+    )
+    for method in (layer._attention_scores, layer._attention_weights):
+        with pytest.raises(TypeError, match="causal"):
+            method(*args)
