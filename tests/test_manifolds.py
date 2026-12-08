@@ -10,6 +10,8 @@ request the dedicated ``poincare_and_c`` / ``hyperboloid_and_c`` fixtures instea
 three quarters of a four-way parametrization.
 """
 
+import inspect
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -1579,24 +1581,37 @@ def test_poincare_mobius_add_gradients_survive_the_analytic_norm(dtype: jnp.dtyp
 
     ``‖num‖²`` is now built from an explicit sum of three terms, so ``sqrt`` sees an exact 0
     whenever ``y = -x`` — and ``sqrt`` has an infinite derivative there. The ``degenerate`` guard
-    is a ``where`` placed *before* the ``sqrt`` for exactly that reason; this test is what would
-    catch it being moved after. The gradient of ``logmap`` is checked too, since it feeds
-    ``(-x) ⊕ y`` with nearby near-boundary points.
+    is a ``where`` placed *before* the ``sqrt`` for exactly that reason. (The clamp branch now takes
+    its own root behind a double ``where``, so the gradients here stay finite even without that
+    guard: removing it fails no case of this test.) The gradient of ``logmap`` is checked too, since
+    it feeds ``(-x) ⊕ y`` with nearby near-boundary points, and so is ``gyro_difference(x, x) = (-x) ⊕ x``
+    with its norm taken as a distance (``dist_0``), the composition the removed Möbius ``dist`` slot
+    computed: a plain ``sqrt`` in place of ``dist_0``'s ``safe_sqrt`` makes that case NaN. Both
+    ``gyro_difference`` cases also run on points on the ball's ceiling.
 
     The old form did *not* give an exact zero here — ``A`` and ``B`` are rounded independently, so
     ``A·x + B·y`` left a residue of up to 1.3e-3 of the ball radius in float32.
     """
     x_ND, _ = _mobius_random_pairs(dtype, c, seed=7)
+    x_ceiling_ND, _ = _mobius_boundary_pairs(dtype, c, seed=7)
     zero_D = jnp.zeros((_MOBIUS_DIM,), dtype=dtype)
+    ball = hj.manifolds.Poincare(dtype=dtype)
+    gyro_difference_N = jax.vmap(ball.gyro_difference, in_axes=(0, 0, None))
+    dist_0_N = jax.vmap(ball.dist_0, in_axes=(0, None))
 
     assert float(jnp.max(jnp.abs(_mobius_add_batch(x_ND, -x_ND, c)))) == 0.0
+    assert float(jnp.max(jnp.abs(gyro_difference_N(x_ceiling_ND, x_ceiling_ND, c)))) == 0.0
 
     for name, fn in (
         ("antipode", lambda a: jnp.sum(_mobius_add_batch(a, -a, c))),
         ("coincident", lambda a: jnp.sum(_mobius_add_batch(a, a, c))),
         ("logmap", lambda a: jnp.sum(jax.vmap(poincare_impl._logmap, in_axes=(0, 0, None))(a, a, c))),
+        ("gyro_difference", lambda a: jnp.sum(gyro_difference_N(a, a, c))),
+        ("gyro_difference_norm", lambda a: jnp.sum(dist_0_N(gyro_difference_N(a, a, c), c))),
     ):
         assert jnp.all(jnp.isfinite(jax.grad(fn)(x_ND))), f"NaN grad: {name}, c={c}, {dtype}"
+        if name.startswith("gyro_difference"):
+            assert jnp.all(jnp.isfinite(jax.grad(fn)(x_ceiling_ND))), f"NaN grad on the ceiling: {name}, c={c}"
 
     # The origin: x = y = 0 makes every reduction, and therefore `terms`, exactly 0.
     assert jnp.all(jnp.isfinite(jax.grad(lambda a: jnp.sum(poincare_impl._addition(a, -a, c)))(zero_D)))
@@ -2503,6 +2518,26 @@ def test_origin_dim_is_required_and_keyword_only(name: str) -> None:
     assert not hasattr(manifold, "create_origin")
 
 
+@pytest.mark.parametrize("name", _ORIGIN_MODELS)
+def test_origin_smallest_dim(name: str) -> None:
+    """The smallest point is one coordinate on every chart of R^n (the hyperbolic or Euclidean line) and two on
+    the hyperboloid (the time coordinate and one spatial one): ``Hyperboloid.origin(c, dim=1)`` raises instead of
+    returning the bare time coordinate ``[1/√c]``. The same minimum holds for a ``ProductManifold`` factor."""
+    mf = hj.manifolds
+    manifold = getattr(mf, name)(dtype=jnp.float64)
+    c = 0.0 if name == "Euclidean" else 0.7
+    smallest = 2 if name == "Hyperboloid" else 1
+    o = manifold.origin(c, dim=smallest)
+    assert o.shape == (smallest,)
+    assert bool(manifold.is_in_manifold(o, c))
+    assert mf.ProductManifold((manifold, smallest), dtype=jnp.float64).origin((c,), dim=smallest).shape == (smallest,)
+    if name == "Hyperboloid":
+        with pytest.raises(ValueError, match="at least 2"):
+            manifold.origin(c, dim=1)
+        with pytest.raises(ValueError, match=r"Hyperboloid.*>= 2"):
+            mf.ProductManifold((manifold, 1), dtype=jnp.float64)
+
+
 def test_product_origin_dim_must_equal_total_dim() -> None:
     m = hj.manifolds
     product = m.ProductManifold((m.Hyperboloid(), 5), (m.Poincare(), 4), (m.Euclidean(), 2))
@@ -2580,6 +2615,44 @@ def test_mobius_gyro_difference_is_the_point_moved_to_the_origin(name: str) -> N
         np.testing.assert_allclose(np.asarray(g_D), np.asarray(m.addition(-x_D, y_D, c)), rtol=1e-12, atol=1e-15)
         assert not np.any(np.asarray(m.gyro_difference(x_D, x_D, c)))
         np.testing.assert_allclose(np.asarray(m.gyro_difference(jnp.zeros(5), y_D, c)), np.asarray(y_D), rtol=1e-14)
+
+
+_GD_ISOMETRIC_MODELS = {
+    # model: (map from the ball, map back to the ball)
+    "Hyperboloid": (isometry_mappings.poincare_to_hyperboloid, isometry_mappings.hyperboloid_to_poincare),
+    "Klein": (isometry_mappings.poincare_to_klein, isometry_mappings.klein_to_poincare),
+    "ProperVelocity": (isometry_mappings.poincare_to_pv, isometry_mappings.pv_to_poincare),
+    "HalfSpace": (isometry_mappings.poincare_to_halfspace, isometry_mappings.halfspace_to_poincare),
+}
+
+
+@pytest.mark.parametrize("model", list(_GD_ISOMETRIC_MODELS))
+@pytest.mark.parametrize("name", ["Poincare", "Stereographic"])
+@pytest.mark.parametrize("c", [0.3, 1.0, 2.5])
+def test_mobius_gyro_difference_matches_the_other_models_through_the_isometries(name: str, model: str, c: float) -> None:
+    """``(⊖x) ⊕ y`` on the ball equals the other model's ``gyro_difference`` of the mapped points, mapped back
+    (float64). Swapping the arguments gives ``⊖((⊖y) ⊕ x)`` rotated by a gyration, a different point: that control
+    shows the comparison can fail."""
+    ball = _mobius_model(name, jnp.float64)
+    other = getattr(hj.manifolds, model)(dtype=jnp.float64)
+    to_other, to_ball = _GD_ISOMETRIC_MODELS[model]
+    rng = np.random.default_rng(11)
+
+    def ball_point():  # scaled radius up to 6, inside every model's float64 chart (Klein's ends at 13.86)
+        u_D = rng.normal(size=4)
+        return jnp.asarray(np.tanh(rng.uniform(0.0, 6.0) / 2) / np.sqrt(c) * u_D / np.linalg.norm(u_D))
+
+    worst, swapped_min = 0.0, np.inf
+    for _ in range(20):
+        x_D, y_D = ball_point(), ball_point()
+        got_D = np.asarray(ball.gyro_difference(x_D, y_D, c))
+        want_D = np.asarray(to_ball(other.gyro_difference(to_other(x_D, c), to_other(y_D, c), c), c))
+        swapped_D = np.asarray(ball.gyro_difference(y_D, x_D, c))
+        worst = max(worst, float(np.max(np.abs(got_D - want_D))))
+        swapped_min = min(swapped_min, float(np.max(np.abs(swapped_D - want_D))))
+    # Measured: up to 2.5e-12 through Klein (its floor eps·cosh²(a) at a = 6), at most 8.9e-16 through the others.
+    assert worst < (1e-11 if model == "Klein" else 1e-14), worst
+    assert swapped_min > 1e-3, swapped_min
 
 
 def test_stereographic_gyro_difference_is_y_minus_x_at_c_zero_and_finite_on_the_sphere() -> None:
@@ -2691,27 +2764,62 @@ def test_mlr_floor_is_the_keyword_only_eps(name: str) -> None:
         method(x_BI, z_OI, r_O1, 1.0, min_enorm=1e-15)
 
 
-_CURVED_MODELS = ["Poincare", "Hyperboloid", "Klein", "HalfSpace", "ProperVelocity", "Stereographic"]
-
-
-@pytest.mark.parametrize("name", _CURVED_MODELS)
-def test_curved_model_operations_require_c(name: str) -> None:
-    """Every operation of a curved model takes ``c`` without a default (Euclidean keeps ``c=0.0``)."""
+@pytest.mark.parametrize("name", _ORIGIN_MODELS)
+def test_model_operations_require_c(name: str) -> None:
+    """Every operation of every model takes ``c`` without a default, Euclidean included (its ``c`` is 0)."""
     m = getattr(hj.manifolds, name)(dtype=jnp.float64)
-    x = m.origin(0.5, dim=3)
+    c = 0.0 if name == "Euclidean" else 0.5
+    x = m.origin(c, dim=3)
     v = jnp.zeros(3)
     for call in (
         lambda: m.dist(x, x),
         lambda: m.dist_0(x),
         lambda: m.proj(x),
+        lambda: m.expmap(v, x),
         lambda: m.expmap_0(v),
+        lambda: m.logmap(x, x),
         lambda: m.logmap_0(x),
         lambda: m.addition(x, x),
         lambda: m.gyro_difference(x, x),
+        lambda: m.ptransp(v, x, x),
+        lambda: m.tangent_norm(v, x),
+        lambda: m.egrad2rgrad(v, x),
+        lambda: m.is_in_manifold(x),
         lambda: m.origin(dim=3),
     ):
         with pytest.raises(TypeError):
             call()
+    # The same calls with c go through.
+    assert float(m.dist(x, x, c)) == 0.0
+    assert bool(m.is_in_manifold(x, c))
+
+
+@pytest.mark.parametrize("name", [*_ORIGIN_MODELS, "ProductManifold"])
+def test_no_model_method_gives_the_curvature_a_default(name: str) -> None:
+    """Signature sweep: no public method of a model has a default for ``c`` (spec rule 3)."""
+    mf = hj.manifolds
+    m = mf.ProductManifold((mf.Poincare(), 2)) if name == "ProductManifold" else getattr(mf, name)()
+    checked = 0
+    for attr in dir(m):
+        if attr.startswith("_"):
+            continue
+        method = getattr(m, attr)
+        if not callable(method):
+            continue
+        params = inspect.signature(method).parameters
+        if "c" in params:
+            checked += 1
+            assert params["c"].default is inspect.Parameter.empty, f"{name}.{attr} gives c a default"
+    assert checked >= 10, checked
+
+
+def test_hyperboloid_concatenations_require_c() -> None:
+    m = hj.manifolds.Hyperboloid(dtype=jnp.float64)
+    points_NA = jnp.stack([m.origin(1.0, dim=3), m.expmap_0(jnp.asarray([0.0, 0.2, -0.1]), 1.0)])
+    for method in (m.hcat, m.log_radius_concat):
+        with pytest.raises(TypeError):
+            method(points_NA)  # type: ignore[call-arg]
+        assert method(points_NA, 1.0).shape == (5,)
 
 
 def test_product_manifold_operations_require_c() -> None:

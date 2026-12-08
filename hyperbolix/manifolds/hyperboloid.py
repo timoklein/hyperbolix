@@ -2037,7 +2037,7 @@ def _is_in_tangent_space(
 
 def _hcat(
     points: Float[Array, "N n"],
-    c: ScalarCurvature = 1.0,
+    c: ScalarCurvature,
 ) -> Float[Array, "dN_plus_1"]:
     """Lorentz direct concatenation for Hyperboloid points.
 
@@ -2107,7 +2107,7 @@ def _hcat(
 
 def _log_radius_concat(
     points: Float[Array, "N n"],
-    c: ScalarCurvature = 1.0,
+    c: ScalarCurvature,
 ) -> Float[Array, "dN_plus_1"]:
     """Log-radius-preserving concatenation of N Hyperboloid points.
 
@@ -2502,13 +2502,16 @@ class Hyperboloid(ManifoldBase):
         >>> o = manifold.origin(0.5, dim=3)
     """
 
+    _MIN_POINT_DIM = 2  # the time coordinate and at least one spatial coordinate
+
     def origin(self, c: ScalarCurvature, *, dim: int) -> Float[Array, "dim"]:
         """The hyperboloid origin ``[1/√c, 0, ..., 0]`` of ambient length ``dim`` (time coordinate included).
 
         ``dim`` is the length of the returned point, ``spatial + 1``: ``origin(c, dim=3)`` is a point of the
-        2-dimensional hyperboloid in R^3.
+        2-dimensional hyperboloid in R^3. The smallest is ``dim=2``, a point of the hyperbolic line; ``dim=1``
+        (a time coordinate alone) raises ``ValueError``.
         """
-        return _create_origin(self._cast_c(c), _point_dim(dim) - 1, self.dtype)
+        return _create_origin(self._cast_c(c), _point_dim(dim, self._MIN_POINT_DIM) - 1, self.dtype)
 
     def minkowski_inner(self, x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"]) -> Float[Array, ""]:
         """Compute Minkowski inner product ⟨x, y⟩_L = -x₀y₀ + ⟨x_rest, y_rest⟩.
@@ -2690,7 +2693,7 @@ class Hyperboloid(ManifoldBase):
     def hcat(
         self,
         points: Float[Array, "N n"],
-        c: ScalarCurvature = 1.0,
+        c: ScalarCurvature,
     ) -> Float[Array, "dN_plus_1"]:
         """Hyperbolic concatenation of N points into one point."""
         return _hcat(self._cast(points), self._cast_c(c))
@@ -2698,7 +2701,7 @@ class Hyperboloid(ManifoldBase):
     def log_radius_concat(
         self,
         points: Float[Array, "N n"],
-        c: ScalarCurvature = 1.0,
+        c: ScalarCurvature,
     ) -> Float[Array, "dN_plus_1"]:
         """Log-radius-preserving concatenation of N points (Shi et al. 2026, Sec. 4.3).
 

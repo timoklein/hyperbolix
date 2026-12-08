@@ -103,8 +103,6 @@ from ._gyrovector_core import (
 )
 from .protocol import ScalarCurvature
 
-# Version selection constants for dist() and dist_0()
-
 
 def _scalar_mul(r: float | Float[Array, ""], x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
     """Scalar multiplication r ⊗ x on Poincaré ball.
@@ -1125,7 +1123,9 @@ class Poincare(ManifoldBase):
         ``addition`` at ``(-x, y)``. Its numerator is already regrouped in ``s = y - x``
         (``B_x·s - c‖s‖²·x``, ``B_x = 1 - c‖x‖²``) and its denominator is ``B_x·B_y + c‖x - y‖²``,
         so two close points give a small result without the ``1 - c⟨x, y⟩`` cancellation. Its norm is
-        ``tanh(√c·d(x, y)/2)/√c``.
+        ``tanh(√c·d(x, y)/2)/√c`` up to the ball chart's ceiling, a scaled distance ``√c·d(x, y)`` of about 12.65
+        in float32 and 27.73 in float64 at every ``c``: for a pair farther apart the result is a point capped at
+        that radius, so ``dist_0(gyro_difference(x, y)) < dist(x, y)``, and no error is raised.
         """
         return _addition(-self._cast(x), self._cast(y), self._cast_c(c), positive_c=True)
 
