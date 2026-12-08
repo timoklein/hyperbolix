@@ -1,14 +1,14 @@
 """Hyperbolic neural network layers for JAX/Flax NNX."""
 
 from .busemann_core import busemann_fc_poincare_output
-from .busemann_linear import HypLinearHyperboloidBusemann, HypLinearPoincareBusemann
-from .busemann_regression import HypRegressionHyperboloidBusemann, HypRegressionPoincareBusemann
+from .busemann_linear import HyperboloidBusemannLinear, PoincareBusemannLinear
+from .busemann_regression import HyperboloidBusemannMLR, PoincareBusemannMLR
 from .gyro_normalization import (
     HyperboloidGyroBatchNorm,
     HyperboloidGyroRMSNorm,
     PoincareGyroRMSNorm,
-    ProperVelocityGyroBatchNorm,
-    ProperVelocityGyroRMSNorm,
+    PVGyroBatchNorm,
+    PVGyroRMSNorm,
 )
 from .hybrid_regularization import HyperPPFeatureScaling
 from .hyperboloid_activations import (
@@ -74,30 +74,19 @@ from .hyperboloid_regularization import (
 from .hyperboloid_residual_layer import HyperboloidResidual
 from .poincare_activations import poincare_leaky_relu, poincare_relu, poincare_tanh
 from .poincare_batchnorm import PoincareBatchNorm2D, frechet_variance, poincare_midpoint, poincare_weighted_midpoint
-from .poincare_conv import HypConv2DPoincare
-from .poincare_linear import HypLinearPoincare, HypLinearPoincarePP
-from .poincare_regression import HypRegressionPoincare, HypRegressionPoincarePP
-from .poincare_vq import HypVQEmbeddingPoincare, HypVQMLRPoincare, PoincareVQOutput
-from .pv_conv import HypConv2DPV
-from .pv_linear import HypLinearPV
-from .pv_regression import HypRegressionPV
+from .poincare_conv import PoincarePPConv2D
+from .poincare_linear import PoincareGaneaLinear, PoincarePPLinear
+from .poincare_regression import PoincareGaneaMLR, PoincarePPMLR
+from .poincare_vq import PoincareVQEmbedding, PoincareVQMLR, PoincareVQOutput
+from .pv_conv import PVConv2D
+from .pv_linear import PVLinear
+from .pv_regression import PVMLR
 
 __all__ = [
-    "HypConv2DPV",
-    "HypConv2DPoincare",
-    "HypLinearHyperboloidBusemann",
-    "HypLinearPV",
-    "HypLinearPoincare",
-    "HypLinearPoincareBusemann",
-    "HypLinearPoincarePP",
-    "HypRegressionHyperboloidBusemann",
-    "HypRegressionPV",
-    "HypRegressionPoincare",
-    "HypRegressionPoincareBusemann",
-    "HypRegressionPoincarePP",
-    "HypVQEmbeddingPoincare",
-    "HypVQMLRPoincare",
+    "PVMLR",
     "HyperPPFeatureScaling",
+    "HyperboloidBusemannLinear",
+    "HyperboloidBusemannMLR",
     "HyperboloidEmbedding",
     "HyperboloidFGGBatchNorm",
     "HyperboloidFGGConv2D",
@@ -129,11 +118,22 @@ __all__ = [
     "HyperboloidSoftmaxAttention",
     "HyperboloidSwiGLU",
     "MoERoutingStats",
+    "PVConv2D",
+    "PVGyroBatchNorm",
+    "PVGyroRMSNorm",
+    "PVLinear",
     "PoincareBatchNorm2D",
+    "PoincareBusemannLinear",
+    "PoincareBusemannMLR",
+    "PoincareGaneaLinear",
+    "PoincareGaneaMLR",
     "PoincareGyroRMSNorm",
+    "PoincarePPConv2D",
+    "PoincarePPLinear",
+    "PoincarePPMLR",
+    "PoincareVQEmbedding",
+    "PoincareVQMLR",
     "PoincareVQOutput",
-    "ProperVelocityGyroBatchNorm",
-    "ProperVelocityGyroRMSNorm",
     "RoutingBias",
     "build_spacelike_V",
     "busemann_fc_poincare_output",

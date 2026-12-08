@@ -6,16 +6,16 @@ implementations in the ``vqvae_nnx`` project. Both take encoder features
 for the decoder plus the discrete code indices and metrics. The encoder/decoder
 themselves stay in user code — these layers are *only* the quantization step.
 
-``HypVQEmbeddingPoincare`` (HVQ-VAE, Chen et al. 2025)
+``PoincareVQEmbedding`` (HVQ-VAE, Chen et al. 2025)
     Explicit Poincaré-ball codebook held as a **non-parameter buffer**, geodesic
     nearest-neighbour selection, copy-gradient straight-through estimator (STE),
     and a hyperbolic exponential-moving-average codebook update (GGBall, Bu et
     al. 2026, Eqs. 41-43) with optional dead-code revival. The codebook receives
-    no gradient — it moves only via :meth:`HypVQEmbeddingPoincare.ema_update`,
+    no gradient — it moves only via :meth:`PoincareVQEmbedding.ema_update`,
     called in the train step after ``optimizer.update``.
 
-``HypVQMLRPoincare`` (HyperVQ, Goswami et al. 2025)
-    Implicit codebook = the rows of a Poincaré MLR (``HypRegressionPoincarePP``).
+``PoincareVQMLR`` (HyperVQ, Goswami et al. 2025)
+    Implicit codebook = the rows of a Poincaré MLR (``PoincarePPMLR``).
     Selection is Gumbel-Softmax "quantization-as-classification" with the STE on
     the categorical weights, so plain Euclidean Adam trains it. A ``deterministic``
     flag (toggled by ``model.eval()`` / ``model.train()``) switches to a
@@ -26,7 +26,6 @@ Dimension key:
   K: num_codes                            M: points to average
 """
 
-import copy
 from typing import NamedTuple
 
 import jax
@@ -37,9 +36,8 @@ from jaxtyping import Array, Float
 
 from hyperbolix.manifolds.poincare import Poincare
 
-from ._helpers import validate_poincare_manifold
 from .poincare_batchnorm import _poincare_pair_midpoint, _poincare_segment_midpoint
-from .poincare_regression import HypRegressionPoincarePP
+from .poincare_regression import PoincarePPMLR
 
 # Largest (rows, K, C) block of query-code pairs the nearest-code search forms at once, in elements (1 GiB in
 # float32). Up to it the (N, K) distances are one dense computation, as in 1.6.0 (N = 8192, K = 512, C = 64 is
@@ -77,20 +75,19 @@ class PoincareVQOutput(NamedTuple):
     Attributes
     ----------
     quantized : Array, shape (N, C)
-        Decoder input — a tangent vector at the origin, cast to ``out_dtype``
-        (default float32) so it does not silently promote a float32 decoder to
-        float64 under ``jax_enable_x64``. Carries the straight-through gradient.
+        Decoder input — a tangent vector at the origin, in the layer's ``dtype``.
+        Carries the straight-through gradient.
     indices : Array, shape (N,), int32
         Selected code index per token. Feeds perplexity and the EMA update.
     loss : Array, scalar
         Auxiliary VQ loss to add to the caller's reconstruction loss — the
         commitment term for the embedding layer, ``0`` for the MLR layer
-        (HyperVQ is reconstruction-only). In the manifold dtype.
+        (HyperVQ is reconstruction-only). In the compute dtype.
     perplexity : Array, scalar float32
         Codebook usage perplexity ``exp(-Σ p_k log p_k)`` in ``[1, num_codes]``.
     z : Array, shape (N, C)
         Encoder points lifted onto the ball (``expmap_0`` of the input). In the
-        manifold dtype; pass straight to :meth:`HypVQEmbeddingPoincare.ema_update`.
+        compute dtype; pass straight to :meth:`PoincareVQEmbedding.ema_update`.
     """
 
     quantized: Array
@@ -115,7 +112,7 @@ def _codebook_perplexity(indices_N: Array, num_codes: int) -> Array:
     return jnp.exp(entropy).astype(jnp.float32)
 
 
-class HypVQEmbeddingPoincare(nnx.Module):
+class PoincareVQEmbedding(nnx.Module):
     """Poincaré-ball vector quantizer with an EMA codebook (HVQ-VAE).
 
     Forward (the lookup of Algorithm 1, copy-gradient STE of §3.2):
@@ -133,11 +130,9 @@ class HypVQEmbeddingPoincare(nnx.Module):
 
     Parameters
     ----------
-    manifold_module : Poincare
-        Class-based Poincaré manifold instance (carries the dtype).
     num_codes : int
         Codebook size ``K``.
-    code_dim : int
+    dim : int
         Code / latent dimension ``C``.
     rngs : nnx.Rngs
         RNGs for codebook initialisation.
@@ -162,22 +157,19 @@ class HypVQEmbeddingPoincare(nnx.Module):
         Per-code usage below which a code is "stale" and revived (default: 1.0).
     dead_code_revival : bool
         Enable GGBall dead-code revival in :meth:`ema_update` (default: False).
-    out_dtype : jnp.dtype
-        Dtype of ``output.quantized`` (default: float32) — the manifold→decoder
-        boundary cast that prevents silent float64 promotion of the decoder.
+    dtype : DTypeLike or None
+        Compute and output dtype (default: ``jnp.float32``); ``None`` = the input's dtype.
     param_dtype : DTypeLike
         Init draw dtype and storage dtype of the codebook and cluster-size
         buffers, never below float32 for storage (default: jnp.float32).
-        Compute precision of manifold operations (forward and EMA update) is
-        set by ``manifold.dtype`` (the EMA update never below float32).
+        The EMA update runs in the dtype of the points it is given, never below float32.
     """
 
     def __init__(
         self,
-        manifold_module: Poincare,
-        num_codes: int,
-        code_dim: int,
         *,
+        num_codes: int,
+        dim: int,
         rngs: nnx.Rngs,
         init_scale: float = 1e-3,
         commitment_weight: float = 0.5,
@@ -185,22 +177,17 @@ class HypVQEmbeddingPoincare(nnx.Module):
         ema_decay: float = 0.99,
         dead_code_threshold: float = 1.0,
         dead_code_revival: bool = False,
-        out_dtype: jnp.dtype = jnp.float32,  # type: ignore[assignment]
+        dtype: DTypeLike | None = jnp.float32,
         param_dtype: DTypeLike = jnp.float32,
     ) -> None:
-        validate_poincare_manifold(
-            manifold_module,
-            required_methods=("expmap_0", "logmap_0", "dist", "proj", "scalar_mul", "conformal_factor"),
-        )
-        self.manifold = manifold_module
         self.num_codes = num_codes
-        self.code_dim = code_dim
+        self.dim = dim
         self.commitment_weight = commitment_weight
         self.squared_commitment = squared_commitment
         self.ema_decay = ema_decay
         self.dead_code_threshold = dead_code_threshold
         self.dead_code_revival = dead_code_revival
-        self.out_dtype = out_dtype
+        self.dtype = dtype
 
         # Codebook BUFFER (nnx.Variable, not nnx.Param): a small zero-centred
         # Gaussian projected onto the ball. The curvature is not known here, so
@@ -210,20 +197,20 @@ class HypVQEmbeddingPoincare(nnx.Module):
         # no-op. Drawn in param_dtype and stored in param_dtype but never below float32: both
         # buffers move only by EMA, and a bfloat16 EMA with decay 0.99 stops moving once the update
         # falls under its resolution (as HRCBatchNorm's running statistics). Float32 and float64
-        # are unchanged. The proj runs in manifold.dtype, so cast back at the storage boundary.
+        # are unchanged. The proj runs in the storage dtype.
         stats_dtype = jnp.promote_types(param_dtype, jnp.float32)
-        init_KC = jax.random.normal(rngs.params(), (num_codes, code_dim), dtype=param_dtype) * init_scale
-        init_KC = jax.vmap(manifold_module.proj, in_axes=(0, None))(init_KC, 1.0)
+        init_KC = jax.random.normal(rngs.params(), (num_codes, dim), dtype=param_dtype) * init_scale
+        init_KC = jax.vmap(Poincare(dtype=stats_dtype).proj, in_axes=(0, None))(init_KC, 1.0)
         self.codebook = nnx.Variable(init_KC.astype(stats_dtype))
 
         # Per-code EMA usage count for dead-code revival. Init to 2·threshold so a
         # never-used code survives a grace window before its first revival.
         self.cluster_size = nnx.Variable(jnp.full((num_codes,), 2.0 * dead_code_threshold, dtype=stats_dtype))
 
-    def __call__(self, x_NC: Float[Array, "N C"], c: float = 1.0) -> PoincareVQOutput:
-        """Quantize encoder tangent vectors ``x_NC`` at curvature ``c``.
+    def __call__(self, x: Float[Array, "N C"], c: float) -> PoincareVQOutput:
+        """Quantize encoder tangent vectors ``x`` at curvature ``c``.
 
-        ``x_NC`` is the encoder output in the tangent space at the origin (plain
+        ``x`` is the encoder output in the tangent space at the origin (plain
         Euclidean features); ``c`` is supplied at call time (learnable-curvature
         friendly).
 
@@ -237,7 +224,8 @@ class HypVQEmbeddingPoincare(nnx.Module):
         (1.6.0: 4224 MiB). The block size is set per call, so under ``vmap`` the memory grows
         with the mapped size: a ``vmap`` over 4 sequences of 8192 tokens needs 4224 MiB.
         """
-        manifold = self.manifold
+        x_NC = x
+        manifold = Poincare(dtype=jnp.result_type(x_NC))
 
         # Lift to the ball. expmap_0 is single-vector — MUST be vmapped, else it
         # reduces over the whole batch and the geometry becomes batch-size dependent.
@@ -274,7 +262,7 @@ class HypVQEmbeddingPoincare(nnx.Module):
 
         perplexity = _codebook_perplexity(indices_N, self.num_codes)
         return PoincareVQOutput(
-            quantized=quantized_NC.astype(self.out_dtype),
+            quantized=quantized_NC if self.dtype is None else quantized_NC.astype(self.dtype),
             indices=indices_N,
             loss=loss,
             perplexity=perplexity,
@@ -283,9 +271,9 @@ class HypVQEmbeddingPoincare(nnx.Module):
 
     def ema_update(
         self,
-        z_NC: Float[Array, "N C"],
-        indices_N: Array,
-        c: float = 1.0,
+        z: Float[Array, "N C"],
+        indices: Array,
+        c: float,
         *,
         reset_key: Array | None = None,
     ) -> Array:
@@ -303,20 +291,14 @@ class HypVQEmbeddingPoincare(nnx.Module):
         Pass ``output.z`` (lifted encoder points) and ``output.indices`` from the
         forward pass, and the same ``c``. Mutates ``self.codebook`` and
         ``self.cluster_size``; returns ``n_dead`` (codes revived this step, 0 if
-        revival is off). All math runs in the manifold dtype, but never below
+        revival is off). All math runs in the dtype of ``z``, but never below
         float32.
         """
-        # A bfloat16 manifold runs the EMA on a float32 copy of itself: in bfloat16 the blend's
-        # steps (1 - decay) * (mu - code) round away and the codebook stops short of the cluster
+        z_NC, indices_N = z, indices
+        # A bfloat16 forward runs the EMA in float32: in bfloat16 the blend's steps
+        # (1 - decay) * (mu - code) round away and the codebook stops short of the cluster
         # midpoints, float32 buffers or not (the usage counts behind dead-code revival round too).
-        # The copy is shallow and changes only the dtype, so a user subclass keeps every attribute
-        # it stores. Float32 and float64 manifolds are used as they are.
-        ema_dtype = jnp.promote_types(self.manifold.dtype, jnp.float32)
-        if ema_dtype == jnp.dtype(self.manifold.dtype):
-            manifold = self.manifold
-        else:
-            manifold = copy.copy(self.manifold)
-            manifold.dtype = ema_dtype
+        manifold = Poincare(dtype=jnp.promote_types(jnp.result_type(z_NC), jnp.float32))
         K = self.num_codes
         dtype = manifold.dtype
         decay = self.ema_decay
@@ -364,7 +346,7 @@ class HypVQEmbeddingPoincare(nnx.Module):
             new_cluster_size_K = jnp.where(dead_K, revived_credit, new_cluster_size_K)
             n_dead = jnp.sum(dead_K).astype(jnp.int32)
 
-        # Storage boundary: all EMA math above ran in manifold.dtype (at least float32); cast back
+        # Storage boundary: all EMA math above ran in the EMA dtype (at least float32); cast back
         # to the buffers' storage dtype (param_dtype) at store time.
         self.codebook[...] = updated_KC.astype(self.codebook[...].dtype)
         self.cluster_size[...] = new_cluster_size_K.astype(self.cluster_size[...].dtype)
@@ -389,10 +371,10 @@ def _gumbel_key(rngs: nnx.Rngs) -> Array:
     return rngs[names[0]]()
 
 
-class HypVQMLRPoincare(nnx.Module):
+class PoincareVQMLR(nnx.Module):
     """Poincaré-ball vector quantizer with an implicit MLR codebook (HyperVQ).
 
-    Quantization-as-classification: a Poincaré MLR (``HypRegressionPoincarePP``)
+    Quantization-as-classification: a Poincaré MLR (``PoincarePPMLR``)
     scores each lifted token against ``num_codes`` hyperplanes, a code is sampled
     via Gumbel-Softmax with a straight-through estimator on the **categorical
     weights**, and the quantized vector is ``z_q = st_weights @ codes`` where the
@@ -409,47 +391,40 @@ class HypVQMLRPoincare(nnx.Module):
 
     Parameters
     ----------
-    manifold_module : Poincare
-        Class-based Poincaré manifold instance (carries the dtype).
     num_codes : int
         Codebook size ``K`` (= MLR ``out_dim``).
-    code_dim : int
+    dim : int
         Code / latent dimension ``C`` (= MLR ``in_dim``).
     rngs : nnx.Rngs
         RNGs for the MLR parameter init.
-    out_dtype : jnp.dtype
-        Dtype of ``output.quantized`` (default: float32) — the manifold→decoder
-        boundary cast.
+    dtype : DTypeLike or None
+        Compute and output dtype (default: ``jnp.float32``); ``None`` = the input's dtype.
     param_dtype : DTypeLike
-        Storage dtype of the MLR parameters (default: jnp.float32). Compute
-        precision of manifold operations is set by ``manifold.dtype``.
+        Storage dtype of the MLR parameters (default: jnp.float32).
     """
 
     def __init__(
         self,
-        manifold_module: Poincare,
-        num_codes: int,
-        code_dim: int,
         *,
+        num_codes: int,
+        dim: int,
         rngs: nnx.Rngs,
-        out_dtype: jnp.dtype = jnp.float32,  # type: ignore[assignment]
+        dtype: DTypeLike | None = jnp.float32,
         param_dtype: DTypeLike = jnp.float32,
     ) -> None:
-        validate_poincare_manifold(manifold_module, required_methods=("expmap_0", "_compute_mlr_pp_tangent"))
-        self.manifold = manifold_module
         self.num_codes = num_codes
-        self.code_dim = code_dim
-        self.out_dtype = out_dtype
+        self.dim = dim
+        self.dtype = dtype
         # Toggled by model.eval()/model.train(): noisy Gumbel sample while training,
         # deterministic argmax MAP at eval.
         self.deterministic = False
         # Holds the hyperplane parameters. `__call__` scores the tangent input with the manifold's
         # tangent-input MLR on these parameters directly; the submodule keeps its default
         # input_space="manifold", so calling `self.mlr` on ball points still works.
-        self.mlr = HypRegressionPoincarePP(
-            manifold_module,
-            in_dim=code_dim,
+        self.mlr = PoincarePPMLR(
+            in_dim=dim,
             out_dim=num_codes,
+            input_space="manifold",
             rngs=rngs,
             param_dtype=param_dtype,
         )
@@ -467,19 +442,20 @@ class HypVQMLRPoincare(nnx.Module):
 
     def __call__(
         self,
-        x_NC: Float[Array, "N C"],
-        c: float = 1.0,
+        x: Float[Array, "N C"],
+        c: float,
         *,
         rngs: nnx.Rngs | None = None,
     ) -> PoincareVQOutput:
-        """Quantize encoder tangent vectors ``x_NC`` at curvature ``c``.
+        """Quantize encoder tangent vectors ``x`` at curvature ``c``.
 
         ``rngs`` supplies the Gumbel noise and is required while training; it is
         unused (and may be ``None``) at eval (``deterministic=True``). The noise is drawn
         from its ``default`` stream; an ``Rngs`` without one uses its ``gumbel`` stream,
         else its first stream other than ``params``, else ``params`` (which then advances).
         """
-        manifold = self.manifold
+        x_NC = x
+        manifold = Poincare(dtype=jnp.result_type(x_NC))
 
         # Score the tangent input as expmap_0 would place it, without forming the ball point: the
         # lift saturates at the ball's ceiling (√c‖x‖ ≈ 6.32 in float32 at c = 1), past which the
@@ -507,7 +483,7 @@ class HypVQMLRPoincare(nnx.Module):
         indices_N = k_idx_N.astype(jnp.int32)
 
         # Implicit codebook = bias · kernel; (K,1)·(K,C) → (K,C). The matmul keeps
-        # the op differentiable w.r.t. the MLR parameters. Computed in the manifold's dtype, as
+        # the op differentiable w.r.t. the MLR parameters. Computed in the compute dtype, as
         # the scores are (float64 parameters must not promote a float32 layer): each factor is
         # cast before the product, as the scores cast kernel and bias.
         codes_KC = manifold._cast(self.mlr.bias[...]) * manifold._cast(self.mlr.kernel[...])  # (K, C)
@@ -517,7 +493,7 @@ class HypVQMLRPoincare(nnx.Module):
 
         perplexity = _codebook_perplexity(indices_N, self.num_codes)
         return PoincareVQOutput(
-            quantized=z_q_NC.astype(self.out_dtype),
+            quantized=z_q_NC if self.dtype is None else z_q_NC.astype(self.dtype),
             indices=indices_N,
             loss=jnp.zeros((), dtype=z_NC.dtype),  # HyperVQ is reconstruction-only
             perplexity=perplexity,

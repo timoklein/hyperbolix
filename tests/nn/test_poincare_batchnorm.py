@@ -148,23 +148,23 @@ def test_frechet_variance_identical_points(make_poincare_points, dtype):
 def test_poincare_bn_output_shape(make_tangent_input, dtype):
     """Output shape matches input shape (B, H, W, C)."""
     manifold = Poincare(dtype=dtype)
-    bn = PoincareBatchNorm2D(manifold, num_features=8)
+    bn = PoincareBatchNorm2D(dim=8, dtype=manifold.dtype)
     key = jax.random.PRNGKey(42)
     x_BHWC = make_tangent_input(key, (2, 4, 4, 8), dtype)
 
-    out = bn(x_BHWC, c=1.0)
+    out = bn(x_BHWC, 1.0)
     assert out.shape == (2, 4, 4, 8)
 
 
 def test_poincare_bn_nnx_view_sets_eval_mode(make_tangent_input):
     """``nnx.view(..., use_running_average=True)`` reaches the layer through ``set_view``."""
-    bn = PoincareBatchNorm2D(Poincare(dtype=jnp.float64), num_features=8)
+    bn = PoincareBatchNorm2D(dim=8, dtype=jnp.float64)
     x_BHWC = make_tangent_input(jax.random.PRNGKey(42), (2, 4, 4, 8), jnp.float64)
-    _ = bn(x_BHWC, c=1.0)
+    _ = bn(x_BHWC, 1.0)
     bn_view = nnx.view(bn, use_running_average=True)
     assert bn_view.use_running_average
     assert not bn.use_running_average
-    assert jnp.array_equal(bn_view(x_BHWC, c=1.0), bn(x_BHWC, c=1.0, use_running_average=True))
+    assert jnp.array_equal(bn_view(x_BHWC, c=1.0), bn(x_BHWC, 1.0, use_running_average=True))
 
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
@@ -180,14 +180,14 @@ def test_poincare_bn_output_finite_and_jit_matches_eager(make_tangent_input, dty
     key = jax.random.PRNGKey(42)
     x_BHWC = make_tangent_input(key, (2, 4, 4, 8), dtype)
 
-    bn_eager = PoincareBatchNorm2D(manifold, num_features=8)
-    bn_jit = PoincareBatchNorm2D(manifold, num_features=8)
+    bn_eager = PoincareBatchNorm2D(dim=8, dtype=manifold.dtype)
+    bn_jit = PoincareBatchNorm2D(dim=8, dtype=manifold.dtype)
 
     @nnx.jit
     def forward(bn, x):
         return bn(x, c=1.0)
 
-    out_eager = bn_eager(x_BHWC, c=1.0)
+    out_eager = bn_eager(x_BHWC, 1.0)
     out_jit = forward(bn_jit, x_BHWC)
 
     assert jnp.all(jnp.isfinite(out_eager))
@@ -202,7 +202,7 @@ def test_poincare_bn_rescales_geodesic_radii_about_learned_mean(dtype):
 
     The layer's own algorithm (steps 4-7) is a logmap at the batch midpoint, a
     parallel transport to the learned mean, a radial rescale by
-    ``sqrt(var / (batch_var + eps))`` and an expmap at the learned mean. Parallel
+    ``sqrt(var / (batch_var + norm_eps))`` and an expmap at the learned mean. Parallel
     transport is a linear isometry and ``expmap`` is a radial isometry, so the
     geodesic radius about the learned mean is *exactly* the scaled input radius
     about the batch midpoint — an absolute oracle for the whole pipeline.
@@ -216,19 +216,19 @@ def test_poincare_bn_rescales_geodesic_radii_about_learned_mean(dtype):
     c = 0.8
     C = 4
     manifold = Poincare(dtype=dtype)
-    bn = PoincareBatchNorm2D(manifold, num_features=C, param_dtype=dtype)
+    bn = PoincareBatchNorm2D(dim=C, param_dtype=dtype, dtype=manifold.dtype)
     bn.mean[...] = jnp.array([0.2, -0.1, 0.05, 0.3], dtype=dtype)
     bn.var[...] = jnp.asarray(0.25, dtype=dtype)
 
     x_BHWC = jax.random.normal(jax.random.PRNGKey(0), (2, 3, 3, C), dtype=dtype) * 0.4
 
-    out_BHWC = bn(x_BHWC, c=c, use_running_average=False)
+    out_BHWC = bn(x_BHWC, c, use_running_average=False)
 
     x_NC = jax.vmap(manifold.expmap_0, in_axes=(0, None))(x_BHWC.reshape(-1, C), c)
     midpoint_C = poincare_midpoint(x_NC, c)
     d_in_N = jax.vmap(manifold.dist, in_axes=(0, None, None))(x_NC, midpoint_C, c)
     batch_var = jnp.mean(d_in_N**2)
-    scale = jnp.sqrt(bn.var[...] / (batch_var + bn.eps))
+    scale = jnp.sqrt(bn.var[...] / (batch_var + bn.norm_eps))
 
     learned_mean_C = manifold.expmap_0(bn.mean[...], c)
     out_NC = jax.vmap(manifold.expmap_0, in_axes=(0, None))(out_BHWC.reshape(-1, C), c)
@@ -245,11 +245,11 @@ def test_poincare_bn_rescales_geodesic_radii_about_learned_mean(dtype):
 def test_poincare_bn_output_mappable_to_manifold(make_tangent_input, dtype):
     """Tangent output maps to valid manifold points via expmap_0."""
     manifold = Poincare(dtype=dtype)
-    bn = PoincareBatchNorm2D(manifold, num_features=4)
+    bn = PoincareBatchNorm2D(dim=4, dtype=manifold.dtype)
     key = jax.random.PRNGKey(42)
     x_BHWC = make_tangent_input(key, (2, 3, 3, 4), dtype)
 
-    out_BHWC = bn(x_BHWC, c=1.0)
+    out_BHWC = bn(x_BHWC, 1.0)
     # Flatten and map to manifold
     out_NC = out_BHWC.reshape(-1, 4)
     on_manifold_NC = jax.vmap(manifold.expmap_0, in_axes=(0, None))(out_NC, 1.0)
@@ -263,7 +263,7 @@ def test_poincare_bn_output_mappable_to_manifold(make_tangent_input, dtype):
 def test_poincare_bn_gradient(make_tangent_input, dtype):
     """Finite gradients for mean and var params."""
     manifold = Poincare(dtype=dtype)
-    bn = PoincareBatchNorm2D(manifold, num_features=4)
+    bn = PoincareBatchNorm2D(dim=4, dtype=manifold.dtype)
     key = jax.random.PRNGKey(42)
     x_BHWC = make_tangent_input(key, (2, 3, 3, 4), dtype)
 
@@ -286,13 +286,13 @@ def test_poincare_bn_gradient(make_tangent_input, dtype):
 def test_poincare_bn_different_curvatures(c, dtype):
     """Works with different curvature values."""
     manifold = Poincare(dtype=dtype)
-    bn = PoincareBatchNorm2D(manifold, num_features=4)
+    bn = PoincareBatchNorm2D(dim=4, dtype=manifold.dtype)
     key = jax.random.PRNGKey(42)
     # Smaller tangent vectors for higher curvature (smaller ball)
     scale = 0.05 / jnp.sqrt(c)
     x_BHWC = jax.random.normal(key, (2, 3, 3, 4), dtype=dtype) * scale
 
-    out = bn(x_BHWC, c=c)
+    out = bn(x_BHWC, c)
     assert out.shape == x_BHWC.shape
     assert jnp.all(jnp.isfinite(out))
 
@@ -301,7 +301,7 @@ def test_poincare_bn_different_curvatures(c, dtype):
 def test_poincare_bn_running_stats_update(make_tangent_input, dtype):
     """Running stats change during training, stay fixed during eval."""
     manifold = Poincare(dtype=dtype)
-    bn = PoincareBatchNorm2D(manifold, num_features=4)
+    bn = PoincareBatchNorm2D(dim=4, dtype=manifold.dtype)
     key = jax.random.PRNGKey(42)
     x_BHWC = make_tangent_input(key, (2, 3, 3, 4), dtype)
 
@@ -310,7 +310,7 @@ def test_poincare_bn_running_stats_update(make_tangent_input, dtype):
     init_running_var = bn.running_var[...].copy()
 
     # Training forward pass — should update running stats
-    _ = bn(x_BHWC, c=1.0, use_running_average=False)
+    _ = bn(x_BHWC, 1.0, use_running_average=False)
 
     assert not jnp.allclose(bn.running_mean[...], init_running_mean), "Running mean should have changed after training step"
     assert not jnp.allclose(bn.running_var[...], init_running_var), "Running var should have changed after training step"
@@ -320,7 +320,7 @@ def test_poincare_bn_running_stats_update(make_tangent_input, dtype):
     updated_running_var = bn.running_var[...].copy()
 
     # Eval forward pass — should NOT update running stats
-    _ = bn(x_BHWC, c=1.0, use_running_average=True)
+    _ = bn(x_BHWC, 1.0, use_running_average=True)
 
     assert jnp.array_equal(bn.running_mean[...], updated_running_mean)
     assert jnp.array_equal(bn.running_var[...], updated_running_var)
@@ -330,7 +330,7 @@ def test_poincare_bn_running_stats_update(make_tangent_input, dtype):
 def test_poincare_bn_train_vs_eval(make_tangent_input, dtype):
     """Different outputs in train vs eval mode."""
     manifold = Poincare(dtype=dtype)
-    bn = PoincareBatchNorm2D(manifold, num_features=4)
+    bn = PoincareBatchNorm2D(dim=4, dtype=manifold.dtype)
     key = jax.random.PRNGKey(42)
     x_BHWC = make_tangent_input(key, (2, 3, 3, 4), dtype)
 
@@ -338,11 +338,11 @@ def test_poincare_bn_train_vs_eval(make_tangent_input, dtype):
     for i in range(3):
         k = jax.random.PRNGKey(i + 10)
         x = make_tangent_input(k, (2, 3, 3, 4), dtype)
-        _ = bn(x, c=1.0, use_running_average=False)
+        _ = bn(x, 1.0, use_running_average=False)
 
     # Compare train vs eval output on same input
-    out_train = bn(x_BHWC, c=1.0, use_running_average=False)
-    out_eval = bn(x_BHWC, c=1.0, use_running_average=True)
+    out_train = bn(x_BHWC, 1.0, use_running_average=False)
+    out_eval = bn(x_BHWC, 1.0, use_running_average=True)
 
     assert not jnp.allclose(out_train, out_eval), "Train and eval outputs should differ"
 
@@ -350,32 +350,32 @@ def test_poincare_bn_train_vs_eval(make_tangent_input, dtype):
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 def test_poincare_bn_chained_with_conv(make_tangent_input, dtype):
     """conv → bn → relu → conv → bn → relu chain produces finite output and gradients."""
-    from hyperbolix.nn.poincare_conv import HypConv2DPoincare
+    from hyperbolix.nn.poincare_conv import PoincarePPConv2D
 
     manifold = Poincare(dtype=dtype)
     c = 0.5
 
-    conv1 = HypConv2DPoincare(
-        manifold,
+    conv1 = PoincarePPConv2D(
         in_channels=4,
         out_channels=4,
         kernel_size=3,
         rngs=nnx.Rngs(0),
         padding="SAME",
         input_space="tangent",
+        dtype=manifold.dtype,
     )
-    bn1 = PoincareBatchNorm2D(manifold, num_features=4)
+    bn1 = PoincareBatchNorm2D(dim=4, dtype=manifold.dtype)
 
-    conv2 = HypConv2DPoincare(
-        manifold,
+    conv2 = PoincarePPConv2D(
         in_channels=4,
         out_channels=4,
         kernel_size=3,
         rngs=nnx.Rngs(1),
         padding="SAME",
         input_space="tangent",
+        dtype=manifold.dtype,
     )
-    bn2 = PoincareBatchNorm2D(manifold, num_features=4)
+    bn2 = PoincareBatchNorm2D(dim=4, dtype=manifold.dtype)
 
     key = jax.random.PRNGKey(42)
     x_BHWC = make_tangent_input(key, (2, 4, 4, 4), dtype)
@@ -429,7 +429,7 @@ def test_poincare_bn_tight_far_batch_f32_matches_f64():
     radii = jnp.linspace(8.6, 9.4, 18)
     outs = []
     for dtype in (jnp.float32, jnp.float64):
-        bn = PoincareBatchNorm2D(Poincare(dtype=dtype), 4, param_dtype=dtype)
+        bn = PoincareBatchNorm2D(dim=4, param_dtype=dtype, dtype=dtype)
         outs.append(bn(_radial_batch(jnp.float32, radii).astype(dtype), 1.0).astype(jnp.float64))
     err = float(jnp.max(jnp.abs(outs[0] - outs[1])) / jnp.max(jnp.abs(outs[1])))
     assert err < 5e-3, err
@@ -438,7 +438,7 @@ def test_poincare_bn_tight_far_batch_f32_matches_f64():
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 def test_poincare_bn_var_gradient_finite_at_zero(dtype):
     """The learned variance at exactly 0 gives a finite (zero) gradient, not NaN: ``safe_sqrt``."""
-    bn = PoincareBatchNorm2D(Poincare(dtype=dtype), 4, param_dtype=dtype)
+    bn = PoincareBatchNorm2D(dim=4, param_dtype=dtype, dtype=dtype)
     bn.var[...] = jnp.zeros((), dtype=dtype)
     x_BHWC = _radial_batch(dtype, jnp.linspace(0.5, 2.0, 18))
 
@@ -454,7 +454,7 @@ def test_poincare_bn_bfloat16_running_stats_keep_moving():
     """``param_dtype=bfloat16``: the running statistics are stored in float32, so the momentum-0.9
     EMA keeps moving; bfloat16 storage froze them once the update fell under bfloat16's resolution.
     Float32 parameters keep float32 statistics."""
-    bn = PoincareBatchNorm2D(Poincare(dtype=jnp.float32), 4, momentum=0.999, param_dtype=jnp.bfloat16)
+    bn = PoincareBatchNorm2D(dim=4, momentum=0.999, param_dtype=jnp.bfloat16, dtype=jnp.float32)
     assert bn.running_mean[...].dtype == jnp.float32 and bn.running_var[...].dtype == jnp.float32
     assert bn.mean[...].dtype == jnp.bfloat16 and bn.var[...].dtype == jnp.bfloat16
     x_BHWC = _radial_batch(jnp.float32, jnp.linspace(1.0, 2.0, 18))
@@ -463,7 +463,7 @@ def test_poincare_bn_bfloat16_running_stats_keep_moving():
     # Three momentum-0.999 updates toward a mean of norm ~0.75: 2e-3 of it, below bfloat16's step at 1.
     assert float(jnp.max(jnp.abs(bn.running_mean[...]))) > 1e-3
     assert float(bn.running_var[...]) != 1.0
-    f32 = PoincareBatchNorm2D(Poincare(dtype=jnp.float32), 4)
+    f32 = PoincareBatchNorm2D(dim=4, dtype=jnp.float32)
     assert f32.running_mean[...].dtype == jnp.float32 and f32.running_var[...].dtype == jnp.float32
 
 
@@ -471,8 +471,8 @@ def test_poincare_bn_eval_scale_computes_in_the_manifold_dtype():
     """Eval mode with float64 parameters and statistics on a float32 manifold returns float32, equal
     to the same layer with float32 parameters holding the same values (the manifold's dtype decides)."""
     x_BHWC = _radial_batch(jnp.float32, jnp.linspace(0.5, 3.0, 18))
-    bn64 = PoincareBatchNorm2D(Poincare(dtype=jnp.float32), 4, param_dtype=jnp.float64)
-    bn32 = PoincareBatchNorm2D(Poincare(dtype=jnp.float32), 4, param_dtype=jnp.float32)
+    bn64 = PoincareBatchNorm2D(dim=4, param_dtype=jnp.float64, dtype=jnp.float32)
+    bn32 = PoincareBatchNorm2D(dim=4, param_dtype=jnp.float32, dtype=jnp.float32)
     for bn in (bn64, bn32):
         bn.var[...] = jnp.asarray(0.7, bn.var[...].dtype)
         bn.running_var[...] = jnp.asarray(0.3, bn.running_var[...].dtype)
@@ -481,3 +481,31 @@ def test_poincare_bn_eval_scale_computes_in_the_manifold_dtype():
     out32 = bn32(x_BHWC, 1.0, use_running_average=True)
     assert out64.dtype == jnp.float32
     assert jnp.array_equal(out64, out32)
+
+
+def test_poincare_bn_requires_its_arguments(make_tangent_input):
+    """``dim`` has no default, the constructor takes no positional argument, a call without ``c``
+    raises ``TypeError``, and ``use_running_average`` is keyword-only at call time."""
+    x_BHWC = make_tangent_input(jax.random.PRNGKey(0), (2, 4, 4, 8), jnp.float32)
+    with pytest.raises(TypeError):
+        PoincareBatchNorm2D()
+    with pytest.raises(TypeError):
+        PoincareBatchNorm2D(8)
+    bn = PoincareBatchNorm2D(dim=8)
+    with pytest.raises(TypeError):
+        bn(x_BHWC)
+    with pytest.raises(TypeError):
+        bn(x_BHWC, 1.0, True)
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_poincare_bn_default_dtype_is_the_inputs(make_tangent_input, dtype):
+    """``dtype=None`` (the default) computes in the input's dtype: a float64 input under x64 gives
+    float64 output bit-identical to ``dtype=jnp.float64``, a float32 input gives float32 output
+    bit-identical to ``dtype=jnp.float32``, and a float64 ``c`` does not promote the output."""
+    x_BHWC = make_tangent_input(jax.random.PRNGKey(3), (2, 3, 3, 4), dtype)
+    out_default = PoincareBatchNorm2D(dim=4)(x_BHWC, 0.7)
+    out_explicit = PoincareBatchNorm2D(dim=4, dtype=dtype)(x_BHWC, 0.7)
+    assert out_default.dtype == out_explicit.dtype == jnp.dtype(dtype)
+    assert jnp.array_equal(out_default, out_explicit)
+    assert PoincareBatchNorm2D(dim=4)(x_BHWC, jnp.asarray(0.7, dtype=jnp.float64)).dtype == jnp.dtype(dtype)

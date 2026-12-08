@@ -102,12 +102,10 @@ def riemannian_adam(
     >>> import jax.numpy as jnp
     >>> from flax import nnx
     >>> from hyperbolix.optim import riemannian_adam
-    >>> from hyperbolix.nn import HypLinearPoincare
-    >>> from hyperbolix.manifolds import Poincare
+    >>> from hyperbolix.nn import PoincareGaneaLinear
     >>>
     >>> # Create model with manifold parameters
-    >>> poincare = Poincare()
-    >>> layer = HypLinearPoincare(poincare, 10, 5, rngs=nnx.Rngs(0))
+    >>> layer = PoincareGaneaLinear(in_dim=10, out_dim=5, input_space="manifold", c=1.0, rngs=nnx.Rngs(0))
     >>>
     >>> # Create Riemannian Adam optimizer
     >>> tx = riemannian_adam(learning_rate=0.001, use_expmap=True)
@@ -115,7 +113,7 @@ def riemannian_adam(
     >>>
     >>> # Training step
     >>> def loss_fn(model, x):
-    ...     y = model(x, c=1.0)
+    ...     y = model(x, 1.0)
     ...     return jnp.sum(y ** 2)
     >>>
     >>> x = 0.1 * jax.random.normal(jax.random.key(1), (32, 10))  # points inside the unit ball

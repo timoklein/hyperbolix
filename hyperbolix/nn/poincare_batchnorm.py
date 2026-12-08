@@ -11,7 +11,7 @@ Algorithm:
     3. Compute Einstein midpoint and Fréchet variance on manifold
     4. logmap(x, batch_midpoint) — log-map all points at midpoint
     5. ptransp(v, batch_midpoint, learned_mean) — parallel transport
-    6. Rescale by sqrt(learned_var / (batch_var + eps))
+    6. Rescale by sqrt(learned_var / (batch_var + norm_eps))
     7. expmap(v, learned_mean) — map back to manifold at learned mean
     8. logmap_0(output) — manifold → tangent output
 
@@ -35,8 +35,6 @@ from hyperbolix.manifolds.poincare import Poincare
 from hyperbolix.manifolds.protocol import Manifold
 from hyperbolix.utils.math_utils import safe_sqrt
 from hyperbolix.utils.precision import MATMUL_PRECISION
-
-from ._helpers import validate_poincare_manifold
 
 # Largest (rows, M, C) Klein-deviation block `poincare_weighted_midpoint` forms at once, in elements
 # (64 MiB in float32). Below it the deviations are one dense tensor; above it they go in row blocks.
@@ -428,26 +426,26 @@ class PoincareBatchNorm2D(nnx.Module):
 
     Parameters
     ----------
-    manifold_module : Poincare
-        Poincaré manifold instance.
-    num_features : int
+    dim : int
         Number of channels (Poincaré ball dimension per pixel).
     use_running_average : bool
         If True, use running statistics instead of batch statistics
         (default: False). Overridable at call time.
     momentum : float
         EMA momentum for running statistics (default: 0.9).
-    eps : float
-        Numerical stability floor (default: 1e-6).
+    norm_eps : float
+        The epsilon of ``sqrt(var / (batch_var + norm_eps))``, also the floor of the batch
+        midpoint's denominator (default: 1e-6).
+    dtype : DTypeLike or None
+        Compute and output dtype (default: None, the input's dtype).
     param_dtype : DTypeLike
         Storage dtype of the learnable parameters (default: jnp.float32); the
-        running statistics use it too, but never below float32. Compute
-        precision of manifold operations is set by ``manifold.dtype``.
+        running statistics use it too, but never below float32.
 
     Notes
     -----
     The learned variance ``self.var`` is an unconstrained scalar used as
-    ``sqrt(var / (batch_var + eps))`` — if gradient descent drives it
+    ``sqrt(var / (batch_var + norm_eps))`` — if gradient descent drives it
     negative, the sqrt produces NaN (at exactly 0 its gradient is 0). This matches the reference (van
     Spengler's PoincareBatchNorm uses an unconstrained ``nn.Parameter``
     under the same sqrt), so we keep the parameterization; in practice the
@@ -462,27 +460,23 @@ class PoincareBatchNorm2D(nnx.Module):
 
     def __init__(
         self,
-        manifold_module: Poincare,
-        num_features: int,
         *,
+        dim: int,
         use_running_average: bool = False,
         momentum: float = 0.9,
-        eps: float = 1e-6,
+        norm_eps: float = 1e-6,
+        dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
     ):
-        validate_poincare_manifold(
-            manifold_module,
-            required_methods=("expmap_0", "logmap_0", "logmap", "expmap", "ptransp", "proj", "dist", "conformal_factor"),
-        )
-        self.manifold = manifold_module
-        self.num_features = num_features
+        self.dim = dim
         self.use_running_average = use_running_average
         self.momentum = momentum
-        self.eps = eps
+        self.norm_eps = norm_eps
+        self.dtype = dtype
 
         # Learnable parameters (tangent space), stored in param_dtype; manifold operations
-        # re-promote to the manifold's compute dtype at their boundaries.
-        self.mean = nnx.Param(jnp.zeros((num_features,), dtype=param_dtype))  # learned mean
+        # cast them to the compute dtype at their boundaries.
+        self.mean = nnx.Param(jnp.zeros((dim,), dtype=param_dtype))  # learned mean
         self.var = nnx.Param(jnp.ones((), dtype=param_dtype))  # learned variance (scalar)
 
         # Running statistics (tangent space), in param_dtype but never below float32: a bfloat16
@@ -490,23 +484,24 @@ class PoincareBatchNorm2D(nnx.Module):
         # (as HRCBatchNorm). Float32 and float64 parameters are unchanged. The EMA updates in
         # __call__ cast back to this dtype at store time.
         stats_dtype = jnp.promote_types(param_dtype, jnp.float32)
-        self.running_mean = nnx.BatchStat(jnp.zeros((num_features,), dtype=stats_dtype))
+        self.running_mean = nnx.BatchStat(jnp.zeros((dim,), dtype=stats_dtype))
         self.running_var = nnx.BatchStat(jnp.ones((), dtype=stats_dtype))
 
     def __call__(
         self,
-        x_BHWC: Float[Array, "B H W C"],
-        c: float = 1.0,
+        x: Float[Array, "B H W C"],
+        c: float,
+        *,
         use_running_average: bool | None = None,
     ) -> Float[Array, "B H W C"]:
         """Apply Poincaré batch normalization.
 
         Parameters
         ----------
-        x_BHWC : Array, shape (B, H, W, C)
+        x : Array, shape (B, H, W, C)
             Tangent-space input features.
         c : float
-            Curvature (positive, default: 1.0).
+            Curvature (positive).
         use_running_average : bool or None
             Override constructor setting. None uses constructor value.
 
@@ -519,14 +514,15 @@ class PoincareBatchNorm2D(nnx.Module):
         if use_running_average is None:
             use_running_average = self.use_running_average
 
-        B, H, W, C = x_BHWC.shape
+        manifold = Poincare(dtype=jnp.result_type(x) if self.dtype is None else jnp.dtype(self.dtype))
+        B, H, W, C = x.shape
 
         # Flatten (B, H, W, C) → (N, C)
-        x_NC = x_BHWC.reshape(-1, C)  # (N, C)
+        x_NC = x.reshape(-1, C)  # (N, C)
 
         # --- Map to manifold ---
         # x_NC are tangent vectors; map to Poincaré ball
-        x_manifold_NC = jax.vmap(self.manifold.expmap_0, in_axes=(0, None))(x_NC, c)  # (N, C)
+        x_manifold_NC = jax.vmap(manifold.expmap_0, in_axes=(0, None))(x_NC, c)  # (N, C)
 
         if use_running_average:
             # Use running stats (eval mode)
@@ -534,14 +530,14 @@ class PoincareBatchNorm2D(nnx.Module):
             batch_var = self.running_var[...]  # scalar
         else:
             # Compute batch stats on manifold
-            batch_midpoint_C = poincare_midpoint(x_manifold_NC, c, eps=self.eps)  # (C,)
-            batch_var = frechet_variance(x_manifold_NC, batch_midpoint_C, self.manifold, c)  # scalar
+            batch_midpoint_C = poincare_midpoint(x_manifold_NC, c, eps=self.norm_eps)  # (C,)
+            batch_var = frechet_variance(x_manifold_NC, batch_midpoint_C, manifold, c)  # scalar
 
             # Map midpoint back to tangent space for running stat storage
-            batch_mean_tangent_C = self.manifold.logmap_0(batch_midpoint_C, c)  # (C,)
+            batch_mean_tangent_C = manifold.logmap_0(batch_midpoint_C, c)  # (C,)
 
             # Update running statistics (EMA, no gradient flow). The batch
-            # stats come from manifold ops (manifold.dtype), so cast back to
+            # stats come from manifold ops (the compute dtype), so cast back to
             # the stat storage dtype at store time.
             new_running_mean_C = self.momentum * self.running_mean[...] + (1.0 - self.momentum) * batch_mean_tangent_C
             self.running_mean[...] = jax.lax.stop_gradient(new_running_mean_C).astype(self.running_mean[...].dtype)
@@ -551,34 +547,34 @@ class PoincareBatchNorm2D(nnx.Module):
         # Get the manifold-space mean to use for geometric operations
         # (either from batch or from running stats)
         if use_running_average:
-            input_mean_C = self.manifold.expmap_0(batch_mean_tangent_C, c)  # (C,)
+            input_mean_C = manifold.expmap_0(batch_mean_tangent_C, c)  # (C,)
             current_var = batch_var
         else:
             input_mean_C = batch_midpoint_C  # already computed above  # (C,)
             current_var = batch_var
 
         # Learned mean on manifold
-        learned_mean_C = self.manifold.expmap_0(self.mean[...], c)  # (C,)
+        learned_mean_C = manifold.expmap_0(self.mean[...], c)  # (C,)
 
         # --- Step 4: logmap all points at input mean ---
-        v_NC = jax.vmap(self.manifold.logmap, in_axes=(0, None, None))(x_manifold_NC, input_mean_C, c)  # (N, C)
+        v_NC = jax.vmap(manifold.logmap, in_axes=(0, None, None))(x_manifold_NC, input_mean_C, c)  # (N, C)
 
         # --- Step 5: parallel transport from input mean to learned mean ---
-        v_NC = jax.vmap(self.manifold.ptransp, in_axes=(0, None, None, None))(v_NC, input_mean_C, learned_mean_C, c)  # (N, C)
+        v_NC = jax.vmap(manifold.ptransp, in_axes=(0, None, None, None))(v_NC, input_mean_C, learned_mean_C, c)  # (N, C)
 
-        # --- Step 6: rescale by sqrt(learned_var / (batch_var + eps)) ---
-        # In the manifold's dtype (the running variance is stored in at least float32, the learned
+        # --- Step 6: rescale by sqrt(learned_var / (batch_var + norm_eps)) ---
+        # In the compute dtype (the running variance is stored in at least float32, the learned
         # one in param_dtype). `safe_sqrt`: at var == 0 the plain sqrt's infinite derivative gave a
         # NaN gradient; a negative var still gives NaN.
-        manifold_cast = self.manifold._cast
-        scale = safe_sqrt(manifold_cast(self.var[...]) / (manifold_cast(current_var) + self.eps))  # scalar
+        manifold_cast = manifold._cast
+        scale = safe_sqrt(manifold_cast(self.var[...]) / (manifold_cast(current_var) + self.norm_eps))  # scalar
         v_NC = v_NC * scale  # (N, C)
 
         # --- Step 7: expmap at learned mean ---
-        out_NC = jax.vmap(self.manifold.expmap, in_axes=(0, None, None))(v_NC, learned_mean_C, c)  # (N, C)
+        out_NC = jax.vmap(manifold.expmap, in_axes=(0, None, None))(v_NC, learned_mean_C, c)  # (N, C)
 
         # --- Step 8: logmap_0 back to tangent space ---
-        out_NC = jax.vmap(self.manifold.logmap_0, in_axes=(0, None))(out_NC, c)  # (N, C)
+        out_NC = jax.vmap(manifold.logmap_0, in_axes=(0, None))(out_NC, c)  # (N, C)
 
         # Reshape back to (B, H, W, C)
         return out_NC.reshape(B, H, W, C)

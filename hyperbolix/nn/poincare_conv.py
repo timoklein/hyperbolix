@@ -30,11 +30,11 @@ from jaxtyping import Array, Float
 from hyperbolix.manifolds.poincare import Poincare, beta_concat_scale
 from hyperbolix.utils.precision import MATMUL_PRECISION
 
-from ._helpers import as_pair, init_dtype, validate_poincare_manifold
+from ._helpers import as_pair, init_dtype
 from .poincare_linear import _poincare_pp_forward
 
 
-class HypConv2DPoincare(nnx.Module):
+class PoincarePPConv2D(nnx.Module):
     """
     Hyperbolic 2D Convolutional Layer for Poincaré ball model.
 
@@ -58,25 +58,24 @@ class HypConv2DPoincare(nnx.Module):
 
     Parameters
     ----------
-    manifold_module : Poincare
-        Class-based Poincaré manifold instance
     in_channels : int
         Number of input channels (Poincaré ball dimension per pixel)
     out_channels : int
         Number of output channels (Poincaré ball dimension per pixel)
     kernel_size : int or tuple[int, int]
         Size of the convolutional kernel
+    input_space : str
+        Type of the input tensor, either ``"tangent"`` or ``"manifold"``. Static: changing it after
+        initialization requires recompilation.
     rngs : nnx.Rngs
         Random number generators for parameter initialization
     stride : int or tuple[int, int]
         Stride of the convolution (default: 1)
     padding : str
         Padding mode, either 'SAME' or 'VALID' (default: 'SAME')
-    input_space : str
-        Type of the input tensor, either 'tangent' or 'manifold' (default: 'tangent').
-        Note: This is a static configuration - changing it after initialization requires recompilation.
-    id_init : bool
-        If True (default), initialize the linear sublayer weights as ``1/2 · eye(C_out, K²·C_in)``,
+    init : str
+        Kernel init scheme (default: ``"identity"``).
+        ``"identity"`` initializes the linear sublayer weights as ``1/2 · eye(C_out, K²·C_in)``,
         as the reference implementation does (``0.5 * torch.eye`` over the ``nn.Unfold`` patch
         vector in HELM's ``hypercore/nn/conv/poincare_convolution.py``). This is not an identity
         map on the channels. The patch vector is channel-major: entry ``c·K² + k`` is input
@@ -84,11 +83,15 @@ class HypConv2DPoincare(nnx.Module):
         input channel ``j // K²`` at offset ``j mod K²``. With ``C_out ≤ K²`` every output channel
         reads input channel 0, each at a different offset, and input channels 1 and up start with
         zero weight; output channels ``j ≥ K²·C_in`` start with all-zero weights. The 1/2 factor
-        compensates for the factor of 2 inside the HNN++ distance formula. If False, the weights
-        are normal with std ``1/sqrt(K²·C_in)``.
+        compensates for the factor of 2 inside the HNN++ distance formula. ``"fan_in"``: normal
+        weights with standard deviation ``1/sqrt(K²·C_in)``.
+    init_scale : float or None
+        Overrides the scheme's scale: the diagonal value of ``"identity"``, the standard deviation
+        of ``"fan_in"`` (default: None, the scheme's own).
+    dtype : DTypeLike or None
+        Compute and output dtype (default: None, the input's dtype).
     param_dtype : DTypeLike
         Storage dtype of the trainable parameters (default: jnp.float32).
-        Compute precision of manifold operations is set by ``manifold.dtype``.
 
     Notes
     -----
@@ -114,29 +117,28 @@ class HypConv2DPoincare(nnx.Module):
 
     def __init__(
         self,
-        manifold_module: Poincare,
+        *,
         in_channels: int,
         out_channels: int,
         kernel_size: int | tuple[int, int],
-        *,
+        input_space: str,
         rngs: nnx.Rngs,
         stride: int | tuple[int, int] = 1,
         padding: str = "SAME",
-        input_space: str = "tangent",
-        id_init: bool = True,
+        init: str = "identity",
+        init_scale: float | None = None,
+        dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
     ):
         if padding not in ["SAME", "VALID"]:
             raise ValueError(f"padding must be either 'SAME' or 'VALID', got '{padding}'")
         if input_space not in ["tangent", "manifold"]:
             raise ValueError(f"input_space must be either 'tangent' or 'manifold', got '{input_space}'")
+        if init not in ("identity", "fan_in"):
+            raise ValueError(f"init must be 'identity' or 'fan_in', got {init!r}")
 
         # Static configuration
-        validate_poincare_manifold(
-            manifold_module,
-            required_methods=("logmap_0", "_compute_mlr_pp_tangent"),
-        )
-        self.manifold = manifold_module
+        self.dtype = dtype
         self.in_channels = in_channels
         self.out_channels = out_channels
         self.input_space = input_space
@@ -157,14 +159,19 @@ class HypConv2DPoincare(nnx.Module):
         # Trainable parameters — owned directly for flat parameter paths
         # Weight initialization: the reference's 1/2 * eye (HELM's PoincareConvolution2d)
         # or scaled normal std = 1/sqrt(fan_in)
-        if id_init:
+        if init == "identity":
             # W = 1/2 * eye(C_out, K^2*C_in), the reference layout. Not a channel identity: the
             # patch vector is channel-major, so output j reads input channel j // K^2 at kernel
             # offset j % K^2 (for C_out <= K^2, input channel 0 only).
             # The 1/2 factor compensates for the factor of 2 in the HNN++ distance formula.
-            kernel_init = 0.5 * jnp.eye(out_channels, concat_dim, dtype=param_dtype)
+            # A Python float either way: weakly typed, never promotes the kernel
+            diagonal = 0.5 if init_scale is None else float(init_scale)
+            kernel_init = diagonal * jnp.eye(out_channels, concat_dim, dtype=param_dtype)
         else:
-            std = (1.0 / jnp.sqrt(jnp.asarray(concat_dim, dtype=init_dtype(param_dtype)))).astype(param_dtype)
+            if init_scale is None:
+                std = (1.0 / jnp.sqrt(jnp.asarray(concat_dim, dtype=init_dtype(param_dtype)))).astype(param_dtype)
+            else:
+                std = float(init_scale)  # a Python float: weakly typed, never promotes the kernel
             kernel_init = jax.random.normal(rngs.params(), (out_channels, concat_dim), dtype=param_dtype) * std
         self.kernel = nnx.Param(kernel_init)
         self.bias = nnx.Param(jnp.zeros((out_channels, 1), dtype=param_dtype))
@@ -172,7 +179,7 @@ class HypConv2DPoincare(nnx.Module):
     def __call__(
         self,
         x: Float[Array, "batch height width in_channels"],
-        c: float = 1.0,
+        c: float,
     ) -> Float[Array, "batch out_height out_width out_channels"]:
         """
         Forward pass through the Poincaré convolutional layer.
@@ -187,7 +194,7 @@ class HypConv2DPoincare(nnx.Module):
             Input feature map. Can be tangent-space or manifold points
             depending on input_space setting.
         c : float
-            Manifold curvature (default: 1.0)
+            Manifold curvature
 
         Returns
         -------
@@ -195,14 +202,15 @@ class HypConv2DPoincare(nnx.Module):
             Output feature map in tangent space at the origin.
             Use standard activations (e.g., jax.nn.relu) between layers.
         """
-        # The manifold's dtype decides: the beta scaling and the patches run in it.
-        x = self.manifold._cast(x)
+        # The compute dtype decides: the beta scaling and the patches run in it.
+        manifold = Poincare(dtype=jnp.result_type(x) if self.dtype is None else jnp.dtype(self.dtype))
+        x = manifold._cast(x)
 
         # Step 1: Map to tangent space if input is on manifold
         if self.input_space == "manifold":
             orig_shape = x.shape
             x_flat_NC = x.reshape(-1, x.shape[-1])  # (B*H*W, C_in)
-            x_flat_NC = jax.vmap(self.manifold.logmap_0, in_axes=(0, None))(x_flat_NC, c)
+            x_flat_NC = jax.vmap(manifold.logmap_0, in_axes=(0, None))(x_flat_NC, c)
             x = x_flat_NC.reshape(orig_shape)
 
         # Now x is in tangent space: (B, H, W, C_in)
@@ -236,7 +244,7 @@ class HypConv2DPoincare(nnx.Module):
             patches_flat_NKC,
             self.kernel[...],
             self.bias[...],
-            self.manifold,
+            manifold,
             c,
             "tangent",
             tangent_output=True,

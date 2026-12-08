@@ -8,7 +8,7 @@ outputs can stay on the PV manifold without a tangent-space round-trip.
 Computation flow:
 
     pv_input (optional expmap_0) → conv_general_dilated_patches (zero-padded)
-                                 → raw concat → HypLinearPV FC → pv_output
+                                 → raw concat → PVLinear FC → pv_output
 
 Dimension key:
   B: batch size
@@ -28,17 +28,17 @@ from jaxtyping import Array, Float
 from hyperbolix.manifolds.proper_velocity import ProperVelocity
 from hyperbolix.utils.precision import MATMUL_PRECISION
 
-from ._helpers import as_pair, validate_pv_manifold
+from ._helpers import as_pair
 from .pv_linear import _pv_fc_forward
 
 
-class HypConv2DPV(nnx.Module):
+class PVConv2D(nnx.Module):
     """
     Hyperbolic 2D Convolutional Layer for the Proper Velocity model.
 
     Implements Chen et al. 2026, Sec 5.3. Because PV's geometry is unconstrained
     (``ℝⁿ``), patch concatenation coincides with Euclidean concatenation — no
-    beta-scaling step is required (unlike ``HypConv2DPoincare``). The layer
+    beta-scaling step is required (unlike ``PoincarePPConv2D``). The layer
     returns points on the PV manifold; between conv layers, activations can be
     applied directly in PV space (paper Sec 5.3 "Activation").
 
@@ -46,13 +46,11 @@ class HypConv2DPV(nnx.Module):
         1) Optionally lift tangent-space input to the PV manifold via ``expmap_0``.
         2) Extract patches with zero-padding via ``jax.lax.conv_general_dilated_patches``.
         3) Flatten batch x spatial dimensions.
-        4) Apply the PV FC forward (``_pv_fc_forward``, shared with ``HypLinearPV``).
+        4) Apply the PV FC forward (``_pv_fc_forward``, shared with ``PVLinear``).
         5) Reshape back to spatial output.
 
     Parameters
     ----------
-    manifold_module : ProperVelocity
-        Class-based Proper Velocity manifold instance.
     in_channels : int
         Number of input channels (PV dimension per pixel).
     out_channels : int
@@ -66,30 +64,31 @@ class HypConv2DPV(nnx.Module):
     padding : str
         Padding mode, either 'SAME' or 'VALID' (default: 'SAME').
     input_space : str
-        Type of the input tensor, either 'tangent' or 'manifold' (default: 'manifold').
+        Type of the input tensor, either 'tangent' or 'manifold'.
         Note: This is a static configuration — changing it after initialization
         requires recompilation.
-    inner_activation : Callable[[Array], Array] | None
+    activation : Callable[[Array], Array] | None
         Optional activation applied inside the outer sinh (paper Eq. 23). Default None.
-    kernel_init_std : float | None
+    init_scale : float | None
         Standard deviation for the Gaussian kernel init. If ``None`` (default),
         uses He scaling ``sqrt(2 / (kernel_h * kernel_w * in_channels))`` so
         stacked conv blocks preserve variance under ReLU (for small MLR
         arguments the PV output reduces to an Euclidean linear map per patch,
         so standard He analysis applies).
+    dtype : DTypeLike or None
+        Compute and output dtype (default: None, the input's dtype).
     param_dtype : DTypeLike
         Storage dtype of the trainable parameters (default: jnp.float32).
-        Compute precision of manifold operations is set by ``manifold.dtype``.
 
     Notes
     -----
     Output Space:
-        Unlike ``HypConv2DPoincare`` (which returns tangent space), this layer
+        Unlike ``PoincarePPConv2D`` (which returns tangent space), this layer
         returns points on the PV manifold. Between conv layers, apply activations
         directly on the PV features — no expmap_0/logmap_0 round-trips needed.
 
     JIT Compatibility:
-        Configuration parameters (padding, input_space, inner_activation) are
+        Configuration parameters (padding, input_space, activation) are
         treated as static and are baked into the compiled function.
 
     Dimension math:
@@ -103,17 +102,17 @@ class HypConv2DPV(nnx.Module):
 
     def __init__(
         self,
-        manifold_module: ProperVelocity,
+        *,
         in_channels: int,
         out_channels: int,
         kernel_size: int | tuple[int, int],
-        *,
+        input_space: str,
         rngs: nnx.Rngs,
         stride: int | tuple[int, int] = 1,
         padding: str = "SAME",
-        input_space: str = "manifold",
-        inner_activation: Callable[[Array], Array] | None = None,
-        kernel_init_std: float | None = None,
+        activation: Callable[[Array], Array] | None = None,
+        init_scale: float | None = None,
+        dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
     ):
         if padding not in ["SAME", "VALID"]:
@@ -121,16 +120,12 @@ class HypConv2DPV(nnx.Module):
         if input_space not in ["tangent", "manifold"]:
             raise ValueError(f"input_space must be either 'tangent' or 'manifold', got '{input_space}'")
 
-        validate_pv_manifold(
-            manifold_module,
-            required_methods=("expmap_0", "compute_mlr"),
-        )
-        self.manifold = manifold_module
         self.in_channels = in_channels
         self.out_channels = out_channels
         self.input_space = input_space
         self.padding = padding
-        self.inner_activation = inner_activation
+        self.activation = activation
+        self.dtype = dtype
 
         self.kernel_size = as_pair(kernel_size)
         self.stride = as_pair(stride)
@@ -141,7 +136,8 @@ class HypConv2DPV(nnx.Module):
         # Kernel init: He(fan_in) by default so deep conv stacks preserve
         # variance under ReLU. Bias init is uniform U(-1e-3, 1e-3), matching
         # the paper reference.
-        std = (2.0 / concat_dim) ** 0.5 if kernel_init_std is None else kernel_init_std
+        # A Python float either way: weakly typed, never promotes the kernel
+        std = (2.0 / concat_dim) ** 0.5 if init_scale is None else float(init_scale)
         self.kernel = nnx.Param(jax.random.normal(rngs.params(), (out_channels, concat_dim), dtype=param_dtype) * std)
         self.bias = nnx.Param(
             jax.random.uniform(rngs.params(), (out_channels, 1), dtype=param_dtype, minval=-1e-3, maxval=1e-3)
@@ -150,7 +146,7 @@ class HypConv2DPV(nnx.Module):
     def __call__(
         self,
         x: Float[Array, "batch height width in_channels"],
-        c: float = 1.0,
+        c: float,
     ) -> Float[Array, "batch out_height out_width out_channels"]:
         """
         Forward pass through the PV convolutional layer.
@@ -161,21 +157,22 @@ class HypConv2DPV(nnx.Module):
             Input feature map. PV manifold points or tangent-space vectors at the
             origin, depending on ``input_space``.
         c : float
-            Manifold curvature (default: 1.0).
+            Manifold curvature.
 
         Returns
         -------
         out : Array of shape (batch, out_height, out_width, out_channels)
             Output feature map on the PV manifold.
         """
-        # The manifold's dtype decides: the patches run in it.
-        x = self.manifold._cast(x)
+        manifold = ProperVelocity(dtype=jnp.result_type(x) if self.dtype is None else jnp.dtype(self.dtype))
+        # The compute dtype decides: the patches run in it.
+        x = manifold._cast(x)
 
         # Step 1: Optionally lift tangent-space input to the PV manifold.
         if self.input_space == "tangent":
             orig_shape = x.shape
             x_flat_NC = x.reshape(-1, x.shape[-1])  # (B*H*W, C_in)
-            x_flat_NC = jax.vmap(self.manifold.expmap_0, in_axes=(0, None))(x_flat_NC, c)
+            x_flat_NC = jax.vmap(manifold.expmap_0, in_axes=(0, None))(x_flat_NC, c)
             x = x_flat_NC.reshape(orig_shape)
 
         # Step 2: Extract patches with zero-padding (raw concat — no beta scaling).
@@ -204,10 +201,10 @@ class HypConv2DPV(nnx.Module):
             patches_flat_NKC,
             self.kernel[...],
             self.bias[...],
-            self.manifold,
+            manifold,
             c,
             "manifold",
-            self.inner_activation,
+            self.activation,
         )  # (N, C_out) on PV manifold
 
         # Step 5: Reshape to spatial output.

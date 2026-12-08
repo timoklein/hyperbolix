@@ -18,14 +18,14 @@ from ..optim import ManifoldParam
 from ..utils.curvature import LearnableCurvature
 from ..utils.math_utils import asinh, safe_norm
 from ..utils.precision import MATMUL_PRECISION
-from ._helpers import init_dtype, validate_poincare_manifold
+from ._helpers import init_dtype
 
 
-class HypRegressionPoincare(nnx.Module):
+class PoincareGaneaMLR(nnx.Module):
     """
     Hyperbolic Neural Networks multinomial linear regression layer (Poincaré ball model).
 
-    Superseded by :class:`HypRegressionPoincarePP` (Shimizu et al. 2020); kept for
+    Superseded by :class:`PoincarePPMLR` (Shimizu et al. 2020); kept for
     reproduction of Ganea et al. 2018. This head stores each hyperplane as an explicit
     manifold base point (a ``ManifoldParam`` bias requiring a Riemannian optimizer) plus a
     parallel-transported tangent normal, where the HNN++ head needs only Euclidean
@@ -37,29 +37,32 @@ class HypRegressionPoincare(nnx.Module):
 
     Parameters
     ----------
-    manifold_module : object
-        Class-based Poincare manifold instance
     in_dim : int
         Dimension of the input space
     out_dim : int
         Dimension of the output space
-    rngs : nnx.Rngs
-        Random number generators for parameter initialization
     input_space : str
-        Type of the input tensor, either 'tangent' or 'manifold' (default: 'manifold').
-        Note: This is a static configuration - changing it after initialization requires recompilation.
-    curvature : float or LearnableCurvature
-        Curvature tag for the manifold-valued ``bias`` parameter (default: 1.0).
+        Type of the input tensor, either ``"tangent"`` or ``"manifold"``. Static: changing it after
+        initialization requires recompilation.
+    c : float or LearnableCurvature
+        Curvature tag for the manifold-valued ``bias`` parameter.
         The Riemannian optimizer uses this value for the bias update
         (egrad2rgrad, expmap, parallel transport), so it MUST match the ``c``
         passed at ``__call__`` time — a mismatch silently applies the wrong
         Riemannian correction. For learnable curvature, pass the
-        ``LearnableCurvature`` module itself (``curvature=self.curvature``); the
+        ``LearnableCurvature`` module itself (``c=self.curvature``); the
         same Riemannian optimizer must update its raw parameter. Any other
         callable raises ``TypeError``.
+    rngs : nnx.Rngs
+        Random number generators for parameter initialization
+    dtype : DTypeLike or None
+        Compute and output dtype (default: None, the input's dtype).
     param_dtype : DTypeLike
-        Storage dtype of the trainable parameters (default: jnp.float32).
-        Compute precision of manifold operations is set by ``manifold.dtype``.
+        Storage dtype of the trainable parameters (default: jnp.float32). The bias's
+        ``ManifoldParam`` tag is a Poincaré ball of this dtype, and of float32 when it is
+        narrower (bfloat16, float16), so that a Riemannian optimizer computes the bias update
+        in at least float32 and casts it back to the storage dtype.
+
     Notes
     -----
     JIT Compatibility:
@@ -74,27 +77,23 @@ class HypRegressionPoincare(nnx.Module):
 
     def __init__(
         self,
-        manifold_module: Poincare,
+        *,
         in_dim: int,
         out_dim: int,
-        *,
+        input_space: str,
+        c: float | jax.Array | LearnableCurvature,
         rngs: nnx.Rngs,
-        input_space: str = "manifold",
-        curvature: float | jax.Array | LearnableCurvature = 1.0,
+        dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
     ):
         if input_space not in ["tangent", "manifold"]:
             raise ValueError(f"input_space must be either 'tangent' or 'manifold', got '{input_space}'")
 
         # Static configuration (treated as compile-time constants for JIT)
-        validate_poincare_manifold(
-            manifold_module,
-            required_methods=("proj", "addition", "expmap_0", "ptransp_0", "conformal_factor"),
-        )
-        self.manifold = manifold_module
         self.in_dim = in_dim
         self.out_dim = out_dim
         self.input_space = input_space
+        self.dtype = dtype
 
         # Trainable parameters
         # Tangent space weight (Euclidean) — scaled to match reference (van Spengler et al. 2023)
@@ -107,8 +106,8 @@ class HypRegressionPoincare(nnx.Module):
         # Manifold bias (initialized to small random values)
         self.bias = ManifoldParam(
             jax.random.normal(rngs.params(), (out_dim, in_dim), dtype=param_dtype) * 0.01,
-            manifold=self.manifold,
-            c=curvature,
+            manifold=Poincare(dtype=jnp.promote_types(param_dtype, jnp.float32)),
+            c=c,
         )
 
     def _compute_mlr(
@@ -117,7 +116,6 @@ class HypRegressionPoincare(nnx.Module):
         a: Float[Array, "out_dim in_dim"],
         p: Float[Array, "out_dim in_dim"],
         c: float,
-        min_enorm: float = 1e-15,
     ) -> Float[Array, "batch out_dim"]:
         """
         Internal method for computing the multinomial linear regression score(s).
@@ -127,14 +125,12 @@ class HypRegressionPoincare(nnx.Module):
         x : Array (batch, in_dim)
             PoincareBall point(s)
         a : Array (out_dim, in_dim)
-            Hyperplane tangent normal(s) in the tangent space at p
+            Hyperplane tangent normal(s) in the tangent space at p, normalized at any scale; an
+            all-zero row gives a zero score
         p : Array (out_dim, in_dim)
             Hyperplane PoincareBall translation(s)
         c : float
             Manifold curvature
-        min_enorm : float
-            Unused; kept for signature compatibility. The normal ``a`` is normalized at any scale,
-            and an all-zero row gives a zero score.
 
         Returns
         -------
@@ -146,11 +142,11 @@ class HypRegressionPoincare(nnx.Module):
         Ganea Octavian, Gary Bécigneul, and Thomas Hofmann. "Hyperbolic neural networks."
             Advances in neural information processing systems 31 (2018).
         """
-        # The manifold's dtype decides: points, normals and c are cast at the boundary.
-        x, a, p = self.manifold._cast(x), self.manifold._cast(a), self.manifold._cast(p)
-        c_arr = jnp.asarray(c, dtype=self.manifold.dtype)
+        # The compute dtype decides: points, normals and c are cast at the boundary.
+        manifold = Poincare(dtype=jnp.result_type(x) if self.dtype is None else jnp.dtype(self.dtype))
+        x, a, p = manifold._cast(x), manifold._cast(a), manifold._cast(p)
+        c_arr = jnp.asarray(c, dtype=manifold.dtype)
         sqrt_c = jnp.sqrt(c_arr)
-        del min_enorm  # kept for the signature; the normalization below needs no floor (see there)
 
         # Ganea Eq. 25: λ_p‖a‖/√c · asinh(2√c·⟨w, â⟩ / (1 - c‖w‖²)) with w = (-p) ⊕ x. Expanding the
         # Möbius addition, both the numerator and 1 - c‖w‖² = B_p·B_x/den carry the same denominator
@@ -173,8 +169,8 @@ class HypRegressionPoincare(nnx.Module):
         a_zero_P1 = (a_norm_P == 0.0)[:, None]  # (P, 1)
         a_hat_PD = jnp.where(a_zero_P1, a, a / jnp.where(a_zero_P1, 1.0, a_norm_P[:, None]))  # (P, D)
 
-        lambda_x_B1 = self.manifold.conformal_factor(x, c)  # (B, 1)
-        lambda_p_P1 = self.manifold.conformal_factor(p, c)  # (P, 1)
+        lambda_x_B1 = manifold.conformal_factor(x, c)  # (B, 1)
+        lambda_p_P1 = manifold.conformal_factor(p, c)  # (P, 1)
         x2_B1 = jnp.sum(x**2, axis=-1, keepdims=True)  # (B, 1)
         # Pinned HIGHEST: geometry dots on points, entering the asinh argument as a difference.
         xa_BP = jnp.einsum("bd,pd->bp", x, a_hat_PD, precision=MATMUL_PRECISION)  # (B, P)
@@ -200,7 +196,7 @@ class HypRegressionPoincare(nnx.Module):
     def __call__(
         self,
         x: Float[Array, "batch in_dim"],
-        c: float = 1.0,
+        c: float,
     ) -> Float[Array, "batch out_dim"]:
         """
         Forward pass through the hyperbolic regression layer.
@@ -210,29 +206,31 @@ class HypRegressionPoincare(nnx.Module):
         x : Array of shape (batch, in_dim)
             Input tensor where the hyperbolic_axis is last
         c : float
-            Manifold curvature (default: 1.0)
+            Manifold curvature
 
         Returns
         -------
         res : Array of shape (batch, out_dim)
             Multinomial linear regression scores
         """
+        manifold = Poincare(dtype=jnp.result_type(x) if self.dtype is None else jnp.dtype(self.dtype))
+
         # Map to manifold if needed (static branch - JIT friendly)
         if self.input_space == "tangent":
-            x = jax.vmap(self.manifold.expmap_0, in_axes=(0, None), out_axes=0)(x, c)
+            x = jax.vmap(manifold.expmap_0, in_axes=(0, None), out_axes=0)(x, c)
 
         # Project bias to manifold (vmap over out_dim dimension)
-        bias_PD = jax.vmap(self.manifold.proj, in_axes=(0, None), out_axes=0)(self.bias[...], c)  # type: ignore[arg-type]
+        bias_PD = jax.vmap(manifold.proj, in_axes=(0, None), out_axes=0)(self.bias[...], c)  # type: ignore[arg-type]
 
         # Parallel transport weight from tangent space at origin to tangent space at bias
-        pt_weight_PD = jax.vmap(self.manifold.ptransp_0, in_axes=(0, 0, None), out_axes=0)(self.kernel[...], bias_PD, c)
+        pt_weight_PD = jax.vmap(manifold.ptransp_0, in_axes=(0, 0, None), out_axes=0)(self.kernel[...], bias_PD, c)
 
         # Compute the multinomial linear regression score(s)
         res_BP = self._compute_mlr(x, pt_weight_PD, bias_PD, c)
         return res_BP
 
 
-class HypRegressionPoincarePP(nnx.Module):
+class PoincarePPMLR(nnx.Module):
     """
     Hyperbolic Neural Networks ++ multinomial linear regression layer (Poincaré ball model).
 
@@ -242,20 +240,20 @@ class HypRegressionPoincarePP(nnx.Module):
 
     Parameters
     ----------
-    manifold_module : object
-        Class-based Poincare manifold instance
     in_dim : int
         Dimension of the input space
     out_dim : int
         Dimension of the output space
+    input_space : str
+        Type of the input tensor, either ``"tangent"`` or ``"manifold"``. Static: changing it after
+        initialization requires recompilation.
     rngs : nnx.Rngs
         Random number generators for parameter initialization
-    input_space : str
-        Type of the input tensor, either 'tangent' or 'manifold' (default: 'manifold').
-        Note: This is a static configuration - changing it after initialization requires recompilation.
+    dtype : DTypeLike or None
+        Compute and output dtype (default: None, the input's dtype).
     param_dtype : DTypeLike
         Storage dtype of the trainable parameters (default: jnp.float32).
-        Compute precision of manifold operations is set by ``manifold.dtype``.
+
     Notes
     -----
     JIT Compatibility:
@@ -270,26 +268,22 @@ class HypRegressionPoincarePP(nnx.Module):
 
     def __init__(
         self,
-        manifold_module: Poincare,
+        *,
         in_dim: int,
         out_dim: int,
-        *,
+        input_space: str,
         rngs: nnx.Rngs,
-        input_space: str = "manifold",
+        dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
     ):
         if input_space not in ["tangent", "manifold"]:
             raise ValueError(f"input_space must be either 'tangent' or 'manifold', got '{input_space}'")
 
         # Static configuration (treated as compile-time constants for JIT)
-        validate_poincare_manifold(
-            manifold_module,
-            required_methods=("compute_mlr_pp", "_compute_mlr_pp_tangent"),
-        )
-        self.manifold = manifold_module
         self.in_dim = in_dim
         self.out_dim = out_dim
         self.input_space = input_space
+        self.dtype = dtype
 
         # Trainable parameters
         # Tangent space weight — scaled to match reference (van Spengler et al. 2023)
@@ -303,7 +297,7 @@ class HypRegressionPoincarePP(nnx.Module):
     def __call__(
         self,
         x: Float[Array, "batch in_dim"],
-        c: float = 1.0,
+        c: float,
     ) -> Float[Array, "batch out_dim"]:
         """
         Forward pass through the HNN++ hyperbolic regression layer.
@@ -313,16 +307,17 @@ class HypRegressionPoincarePP(nnx.Module):
         x : Array of shape (batch, in_dim)
             Input tensor where the hyperbolic_axis is last
         c : float
-            Manifold curvature (default: 1.0)
+            Manifold curvature
 
         Returns
         -------
         res : Array of shape (batch, out_dim)
             Multinomial linear regression scores
         """
+        manifold = Poincare(dtype=jnp.result_type(x) if self.dtype is None else jnp.dtype(self.dtype))
         # Static branch - JIT friendly. A tangent input is scored as expmap_0 would place it, without
         # forming the ball point: in float32 that lift stopped at the ball's ceiling, √c‖v‖ ≈ 6.32
         # at c = 1.
         if self.input_space == "tangent":
-            return self.manifold._compute_mlr_pp_tangent(x, self.kernel[...], self.bias[...], c)
-        return self.manifold.compute_mlr_pp(x, self.kernel[...], self.bias[...], c)
+            return manifold._compute_mlr_pp_tangent(x, self.kernel[...], self.bias[...], c)
+        return manifold.compute_mlr_pp(x, self.kernel[...], self.bias[...], c)

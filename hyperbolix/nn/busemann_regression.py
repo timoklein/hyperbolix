@@ -8,7 +8,7 @@ Dimension key:
 Both heads return Euclidean logits via the Busemann point-to-horosphere distance
 (Chen et al. 2026, Eq. 8): ``u_k(x) = -alpha_k·B^{v_k}(x) + b_k``. This is the
 point-to-*horosphere* lineage (Chen/Atigh/Fan), distinct from the point-to-*hyperplane*
-MLRs ``HypRegressionHyperboloid`` (Bdeir et al. 2023) and ``HypRegressionPoincarePP``
+MLRs ``HyperboloidFHCNNMLR`` (Bdeir et al. 2023) and ``PoincarePPMLR``
 (Shimizu et al. 2020). The Lorentz BMLR is the fastest hyperbolic MLR in the paper.
 """
 
@@ -20,11 +20,10 @@ from jaxtyping import Array, Float
 from hyperbolix.manifolds.hyperboloid import Hyperboloid
 from hyperbolix.manifolds.poincare import Poincare
 
-from ._helpers import validate_hyperboloid_manifold, validate_poincare_manifold
 from .busemann_core import _busemann_score, _init_weight_norm_params
 
 
-class HypRegressionHyperboloidBusemann(nnx.Module):
+class HyperboloidBusemannMLR(nnx.Module):
     """Busemann MLR classification head (Hyperboloid / Lorentz model).
 
     Computes per-class logits ``u_k(x) = -alpha_k·B^{v_k}(x) + b_k`` from the Lorentz Busemann
@@ -32,23 +31,22 @@ class HypRegressionHyperboloidBusemann(nnx.Module):
 
     Parameters
     ----------
-    manifold_module : Hyperboloid
-        Class-based Hyperboloid manifold instance.
     in_dim : int
         Input ambient dimension (``d + 1``, time included).
     out_dim : int
         Number of classes.
-    rngs : nnx.Rngs
-        Random number generators for parameter initialization.
     input_space : str
-        ``"manifold"`` (default) or ``"tangent"``: a tangent vector at the origin, ``(0, v_s)`` (the
+        ``"manifold"`` or ``"tangent"``: a tangent vector at the origin, ``(0, v_s)`` (the
         time slot is not read), scored where ``expmap_0`` would place it without forming the
         hyperboloid point, through whose float32 lift the gradients underflow from
         ``√c‖v_s‖ ≈ 29.4`` at c = 0.3 (``29.8`` at c = 1) and the point overflows at ``≈ 45``
         (``Hyperboloid._busemann_tangent``). Static for JIT.
+    rngs : nnx.Rngs
+        Random number generators for parameter initialization.
+    dtype : DTypeLike or None
+        Compute and output dtype (default: None, the input's dtype).
     param_dtype : DTypeLike
-        Storage dtype of the trainable parameters (default: jnp.float32). Compute precision
-        of manifold operations is set by ``manifold.dtype``.
+        Storage dtype of the trainable parameters (default: jnp.float32).
 
     Notes
     -----
@@ -62,19 +60,18 @@ class HypRegressionHyperboloidBusemann(nnx.Module):
 
     def __init__(
         self,
-        manifold_module: Hyperboloid,
+        *,
         in_dim: int,
         out_dim: int,
-        *,
+        input_space: str,
         rngs: nnx.Rngs,
-        input_space: str = "manifold",
+        dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
     ):
         if input_space not in ["tangent", "manifold"]:
             raise ValueError(f"input_space must be either 'tangent' or 'manifold', got '{input_space}'")
 
-        validate_hyperboloid_manifold(manifold_module, required_methods=("busemann", "_busemann_tangent"))
-        self.manifold = manifold_module
+        self.dtype = dtype
         self.in_dim = in_dim
         self.out_dim = out_dim
         self.input_space = input_space
@@ -88,13 +85,14 @@ class HypRegressionHyperboloidBusemann(nnx.Module):
     def __call__(
         self,
         x: Float[Array, "batch in_dim"],
-        c: float = 1.0,
+        c: float,
     ) -> Float[Array, "batch out_dim"]:
         """Forward pass returning Euclidean Busemann logits, shape (batch, out_dim)."""
-        return _busemann_score(self.manifold, x, self.kernel[...], self.log_scale[...], self.bias[...], c, self.input_space)
+        manifold = Hyperboloid(dtype=jnp.result_type(x) if self.dtype is None else jnp.dtype(self.dtype))
+        return _busemann_score(manifold, x, self.kernel[...], self.log_scale[...], self.bias[...], c, self.input_space)
 
 
-class HypRegressionPoincareBusemann(nnx.Module):
+class PoincareBusemannMLR(nnx.Module):
     """Busemann MLR classification head (Poincaré ball model).
 
     Computes per-class logits ``u_k(x) = -alpha_k·B^{v_k}(x) + b_k`` from the Poincaré Busemann
@@ -102,21 +100,20 @@ class HypRegressionPoincareBusemann(nnx.Module):
 
     Parameters
     ----------
-    manifold_module : Poincare
-        Class-based Poincaré manifold instance.
     in_dim : int
         Input spatial dimension (the ball has no time component).
     out_dim : int
         Number of classes.
-    rngs : nnx.Rngs
-        Random number generators for parameter initialization.
     input_space : str
-        ``"manifold"`` (default) or ``"tangent"``: a tangent vector at the origin, scored where
+        ``"manifold"`` or ``"tangent"``: a tangent vector at the origin, scored where
         ``expmap_0`` would place it without forming the ball point, whose float32 lift stops at the
         ceiling ``√c‖v‖ ≈ 6.32`` at c = 1 (``Poincare._busemann_tangent``). Static for JIT.
+    rngs : nnx.Rngs
+        Random number generators for parameter initialization.
+    dtype : DTypeLike or None
+        Compute and output dtype (default: None, the input's dtype).
     param_dtype : DTypeLike
-        Storage dtype of the trainable parameters (default: jnp.float32). Compute precision
-        of manifold operations is set by ``manifold.dtype``.
+        Storage dtype of the trainable parameters (default: jnp.float32).
 
     References
     ----------
@@ -125,19 +122,18 @@ class HypRegressionPoincareBusemann(nnx.Module):
 
     def __init__(
         self,
-        manifold_module: Poincare,
+        *,
         in_dim: int,
         out_dim: int,
-        *,
+        input_space: str,
         rngs: nnx.Rngs,
-        input_space: str = "manifold",
+        dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
     ):
         if input_space not in ["tangent", "manifold"]:
             raise ValueError(f"input_space must be either 'tangent' or 'manifold', got '{input_space}'")
 
-        validate_poincare_manifold(manifold_module, required_methods=("busemann", "_busemann_tangent"))
-        self.manifold = manifold_module
+        self.dtype = dtype
         self.in_dim = in_dim
         self.out_dim = out_dim
         self.input_space = input_space
@@ -151,7 +147,8 @@ class HypRegressionPoincareBusemann(nnx.Module):
     def __call__(
         self,
         x: Float[Array, "batch in_dim"],
-        c: float = 1.0,
+        c: float,
     ) -> Float[Array, "batch out_dim"]:
         """Forward pass returning Euclidean Busemann logits, shape (batch, out_dim)."""
-        return _busemann_score(self.manifold, x, self.kernel[...], self.log_scale[...], self.bias[...], c, self.input_space)
+        manifold = Poincare(dtype=jnp.result_type(x) if self.dtype is None else jnp.dtype(self.dtype))
+        return _busemann_score(manifold, x, self.kernel[...], self.log_scale[...], self.bias[...], c, self.input_space)

@@ -1,7 +1,7 @@
-"""Busemann-specific behaviour of the BFC layers (HypLinear{Hyperboloid,Poincare}Busemann).
+"""Busemann-specific behaviour of the BFC layers ({Hyperboloid,Poincare}BusemannLinear).
 
 The shared forward/gradient/JIT/tangent contract for all four Busemann layers
-(the BMLR heads HypRegression{Hyperboloid,Poincare}Busemann included) lives in
+(the BMLR heads {Hyperboloid,Poincare}BusemannMLR included) lives in
 ``test_layer_contract.py``; only the tests that are specific to this family stay
 here.
 """
@@ -14,12 +14,7 @@ from flax import nnx
 
 from hyperbolix.manifolds.hyperboloid import Hyperboloid
 from hyperbolix.manifolds.poincare import Poincare
-from hyperbolix.nn import (
-    HypLinearHyperboloidBusemann,
-    HypLinearPoincareBusemann,
-    HypRegressionHyperboloidBusemann,
-    HypRegressionPoincareBusemann,
-)
+from hyperbolix.nn import HyperboloidBusemannLinear, HyperboloidBusemannMLR, PoincareBusemannLinear, PoincareBusemannMLR
 
 C = 0.7
 
@@ -47,31 +42,33 @@ def _make_ball_points(key, n, in_dim, dtype, c=C):
 
 
 # --------------------------------------------------------------------------- #
-# Construction: each family takes its own model only
+# Construction: required arguments
 # --------------------------------------------------------------------------- #
-@pytest.mark.parametrize("in_dim", [5, 2])
 @pytest.mark.parametrize(
-    "layer_cls, wrong_manifold_fn, family",
+    "layer_cls, make_pts, in_dim",
     [
-        (HypRegressionPoincareBusemann, get_hyperboloid, "Poincare"),
-        (HypLinearPoincareBusemann, get_hyperboloid, "Poincare"),
-        (HypRegressionHyperboloidBusemann, get_poincare, "Hyperboloid"),
-        (HypLinearHyperboloidBusemann, get_poincare, "Hyperboloid"),
+        (PoincareBusemannMLR, _make_ball_points, 4),
+        (PoincareBusemannLinear, _make_ball_points, 4),
+        (HyperboloidBusemannMLR, _make_hyperboloid_points, 5),
+        (HyperboloidBusemannLinear, _make_hyperboloid_points, 5),
     ],
     ids=["bmlr-poincare", "bfc-poincare", "bmlr-hyperboloid", "bfc-hyperboloid"],
 )
-def test_busemann_layers_reject_the_other_model_at_construction(layer_cls, wrong_manifold_fn, family, in_dim):
-    """The Poincaré layers refuse a ``Hyperboloid``, the Hyperboloid layers a ``Poincare``.
-
-    Both manifolds have ``busemann`` and ``_busemann_tangent``, so a validation by method names
-    cannot tell them apart; the shared validator checks the class. The mismatched layer used to
-    fail at its first call on a shape error, except at ``in_dim = 2``: there one operand has a
-    single spatial entry, which broadcasts against the other's two, and the layer ran without an
-    error.
-    """
-    other = type(wrong_manifold_fn(jnp.float32)).__name__
-    with pytest.raises(TypeError, match=rf"must be a class-based {family} manifold instance .*got {other}\."):
-        layer_cls(wrong_manifold_fn(jnp.float32), in_dim, 3, rngs=nnx.Rngs(0))
+def test_busemann_layers_require_their_arguments(layer_cls, make_pts, in_dim):
+    """Each required constructor argument has no default, the constructor takes no positional
+    argument, and a call without ``c`` raises ``TypeError``. The class fixes the model: no layer
+    takes a manifold."""
+    required = {"in_dim": in_dim, "out_dim": 3, "input_space": "manifold", "rngs": nnx.Rngs(0)}
+    for name in required:
+        with pytest.raises(TypeError):
+            layer_cls(**{k: v for k, v in required.items() if k != name})
+    with pytest.raises(TypeError):
+        layer_cls(*required.values())
+    with pytest.raises(TypeError):
+        layer_cls(get_poincare(jnp.float32), **required)
+    layer = layer_cls(**required)
+    with pytest.raises(TypeError):
+        layer(make_pts(jax.random.PRNGKey(0), 2, in_dim, jnp.float32))
 
 
 # --------------------------------------------------------------------------- #
@@ -83,8 +80,8 @@ def test_busemann_layers_reject_the_other_model_at_construction(layer_cls, wrong
         # Hyperboloid: tangent vectors carry the Minkowski norm, so exp_0(t*v) sits at
         # geodesic distance t. Poincare: lambda_0 = 2/(1 - c*0) = 2, so the Riemannian
         # length of the tangent vector t*v is 2t and exp_0(t*v) sits at distance 2t.
-        (HypRegressionHyperboloidBusemann, get_hyperboloid, 9, True, 1.0),
-        (HypRegressionPoincareBusemann, get_poincare, 8, False, 2.0),
+        (HyperboloidBusemannMLR, get_hyperboloid, 9, True, 1.0),
+        (PoincareBusemannMLR, get_poincare, 8, False, 2.0),
     ],
     ids=["hyperboloid", "poincare"],
 )
@@ -104,7 +101,7 @@ def test_bmlr_logit_is_affine_along_the_ideal_ray(layer_cls, manifold_fn, in_dim
     dtype = jnp.float64
     manifold = manifold_fn(dtype)
     out_dim = 4
-    layer = layer_cls(manifold, in_dim=in_dim, out_dim=out_dim, rngs=nnx.Rngs(0), param_dtype=dtype)
+    layer = layer_cls(in_dim=in_dim, out_dim=out_dim, input_space="manifold", rngs=nnx.Rngs(0), param_dtype=dtype, dtype=dtype)
 
     kernel_KI = np.asarray(layer.kernel[...], dtype=np.float64)
     alpha_K = np.exp(np.asarray(layer.log_scale[...], dtype=np.float64))
@@ -118,7 +115,7 @@ def test_bmlr_logit_is_affine_along_the_ideal_ray(layer_cls, manifold_fn, in_dim
             tangent_TI = jax.vmap(manifold.embed_spatial_0)(tangent_TI)
         pts_TI = jax.vmap(manifold.expmap_0, in_axes=(0, None))(tangent_TI, C)
 
-        logits_T = np.asarray(layer(pts_TI, c=C)[:, k], dtype=np.float64)
+        logits_T = np.asarray(layer(pts_TI, C)[:, k], dtype=np.float64)
         expected_T = alpha_K[k] * lambda_0 * np.asarray(t_T, dtype=np.float64) + bias_K[k]
 
         assert np.allclose(logits_T, expected_T, atol=1e-9), f"class {k}: {logits_T} != {expected_T}"
@@ -131,25 +128,25 @@ def test_bmlr_logit_is_affine_along_the_ideal_ray(layer_cls, manifold_fn, in_dim
 @pytest.mark.parametrize(
     "layer_cls, manifold_fn, in_dim, make_pts",
     [
-        (HypLinearHyperboloidBusemann, get_hyperboloid, 9, _make_hyperboloid_points),
-        (HypLinearPoincareBusemann, get_poincare, 8, _make_ball_points),
+        (HyperboloidBusemannLinear, get_hyperboloid, 9, _make_hyperboloid_points),
+        (PoincareBusemannLinear, get_poincare, 8, _make_ball_points),
     ],
 )
 def test_bfc_gyro_bias_is_noop_at_init(layer_cls, manifold_fn, in_dim, make_pts):
     """Zero-initialized gyro-bias is the gyrogroup identity → identical output to no gyro-bias."""
     dtype = jnp.float64
     x = make_pts(jax.random.PRNGKey(3), 5, in_dim, dtype)
-    kwargs = dict(in_dim=in_dim, out_dim=6)
-    no_bias = layer_cls(manifold_fn(dtype), rngs=nnx.Rngs(0), use_gyro_bias=False, **kwargs)
-    with_bias = layer_cls(manifold_fn(dtype), rngs=nnx.Rngs(0), use_gyro_bias=True, **kwargs)
+    kwargs = dict(in_dim=in_dim, out_dim=6, input_space="manifold", dtype=manifold_fn(dtype).dtype)
+    no_bias = layer_cls(rngs=nnx.Rngs(0), use_gyro_bias=False, **kwargs)
+    with_bias = layer_cls(rngs=nnx.Rngs(0), use_gyro_bias=True, **kwargs)
     assert jnp.allclose(no_bias(x, C), with_bias(x, C), atol=1e-9)
 
 
 @pytest.mark.parametrize(
     "layer_cls, manifold_fn, in_dim, make_pts",
     [
-        (HypLinearHyperboloidBusemann, get_hyperboloid, 9, _make_hyperboloid_points),
-        (HypLinearPoincareBusemann, get_poincare, 8, _make_ball_points),
+        (HyperboloidBusemannLinear, get_hyperboloid, 9, _make_hyperboloid_points),
+        (PoincareBusemannLinear, get_poincare, 8, _make_ball_points),
     ],
 )
 def test_bfc_activation(layer_cls, manifold_fn, in_dim, make_pts):
@@ -157,7 +154,7 @@ def test_bfc_activation(layer_cls, manifold_fn, in_dim, make_pts):
     dtype = jnp.float32
     x = make_pts(jax.random.PRNGKey(4), 6, in_dim, dtype)
     manifold = manifold_fn(dtype)
-    layer = layer_cls(manifold, in_dim=in_dim, out_dim=6, rngs=nnx.Rngs(0), activation=jax.nn.tanh)
+    layer = layer_cls(in_dim=in_dim, out_dim=6, input_space="manifold", rngs=nnx.Rngs(0), activation=jax.nn.tanh, dtype=dtype)
     y = layer(x, C)
     assert y.shape == (6, 6)
     assert jnp.isfinite(y).all()
@@ -248,8 +245,14 @@ def test_bfc_hyperboloid_far_field_matches_float64():
     gyro_O = 0.2 * gyro_O / jnp.linalg.norm(gyro_O)
 
     def run(dtype, x_BAi):
-        layer = HypLinearHyperboloidBusemann(
-            get_hyperboloid(dtype), in_dim=in_dim, out_dim=out_dim, rngs=nnx.Rngs(0), use_gyro_bias=True, param_dtype=dtype
+        layer = HyperboloidBusemannLinear(
+            in_dim=in_dim,
+            out_dim=out_dim,
+            rngs=nnx.Rngs(0),
+            use_gyro_bias=True,
+            param_dtype=dtype,
+            input_space="manifold",
+            dtype=get_hyperboloid(dtype).dtype,
         )
         # Round to float32 first in both runs: the float64 reference must differ from the float32
         # layer only in compute precision, not in the parameter values it was handed.
@@ -262,7 +265,7 @@ def test_bfc_hyperboloid_far_field_matches_float64():
             return jnp.sum(model(x_BAi, c=C)[:, 1:])
 
         _, grads = nnx.value_and_grad(loss_fn)(layer)
-        return layer(x_BAi, c=C), (grads.kernel[...], grads.log_scale[...], grads.bias[...], grads.gyro_bias[...])
+        return layer(x_BAi, C), (grads.kernel[...], grads.log_scale[...], grads.bias[...], grads.gyro_bias[...])
 
     y64_BAo, grads64 = run(jnp.float64, x64_BAi)
     y32_BAo, grads32 = run(jnp.float32, x32_BAi)
@@ -309,8 +312,13 @@ def test_bmlr_hyperboloid_far_field_matches_float64():
     label_B = (jnp.arange(batch) + 1) % out_dim
 
     def run(dtype, x_BAi):
-        layer = HypRegressionHyperboloidBusemann(
-            get_hyperboloid(dtype), in_dim=in_dim, out_dim=out_dim, rngs=nnx.Rngs(0), param_dtype=dtype
+        layer = HyperboloidBusemannMLR(
+            in_dim=in_dim,
+            out_dim=out_dim,
+            rngs=nnx.Rngs(0),
+            param_dtype=dtype,
+            input_space="manifold",
+            dtype=get_hyperboloid(dtype).dtype,
         )
         # Round to float32 first in both runs: the float64 reference must differ from the float32
         # layer only in compute precision, not in the parameter values it was handed.
@@ -323,7 +331,7 @@ def test_bmlr_hyperboloid_far_field_matches_float64():
             return -jnp.mean(jax.nn.log_softmax(logits_BK, axis=-1)[jnp.arange(batch), label_B])
 
         _, grads = nnx.value_and_grad(loss_fn)(layer)
-        return layer(x_BAi, c=C), (grads.kernel[...], grads.log_scale[...], grads.bias[...])
+        return layer(x_BAi, C), (grads.kernel[...], grads.log_scale[...], grads.bias[...])
 
     logits64_BK, grads64 = run(jnp.float64, x64_BAi)
     logits32_BK, grads32 = run(jnp.float32, x32_BAi)
@@ -341,21 +349,27 @@ def test_bmlr_hyperboloid_far_field_matches_float64():
 def test_busemann_row_with_infinite_time_coordinate_stays_non_finite():
     """A diverged input row comes out non-finite, and leaves its batch neighbours bit-identical.
 
-    ``HypLinearHyperboloidBusemann`` shares ``sinh_lift_to_hyperboloid`` with the PLFC layer, so it
+    ``HyperboloidBusemannLinear`` shares ``sinh_lift_to_hyperboloid`` with the PLFC layer, so it
     inherits the same contract: the ``±v_max`` clip guards finite scores only, and a Busemann logit
     that has already gone ``inf``/NaN is passed through rather than clipped to a plausible point.
     """
     in_dim, out_dim, dtype = 5, 4, jnp.float32
-    layer = HypLinearHyperboloidBusemann(
-        get_hyperboloid(dtype), in_dim=in_dim, out_dim=out_dim, rngs=nnx.Rngs(0), use_gyro_bias=True, param_dtype=dtype
+    layer = HyperboloidBusemannLinear(
+        in_dim=in_dim,
+        out_dim=out_dim,
+        rngs=nnx.Rngs(0),
+        use_gyro_bias=True,
+        param_dtype=dtype,
+        input_space="manifold",
+        dtype=get_hyperboloid(dtype).dtype,
     )
     layer.gyro_bias[...] = jnp.full_like(layer.gyro_bias[...], 0.1)  # zero-init would be a no-op
 
     good_BAi = _make_hyperboloid_points(jax.random.PRNGKey(0), 4, in_dim, dtype)
     bad_Ai = jnp.concatenate([jnp.array([jnp.inf], dtype=dtype), jnp.full((in_dim - 1,), 0.3, dtype=dtype)])
 
-    y_BAo = layer(jnp.concatenate([good_BAi, bad_Ai[None, :]], axis=0), c=C)
-    good_only_BAo = layer(good_BAi, c=C)
+    y_BAo = layer(jnp.concatenate([good_BAi, bad_Ai[None, :]], axis=0), C)
+    good_only_BAo = layer(good_BAi, C)
 
     assert not bool(jnp.isfinite(y_BAo[4]).any()), f"diverged row must stay loud, got {y_BAo[4]}"
     assert np.asarray(y_BAo[:4]).tobytes() == np.asarray(good_only_BAo).tobytes()
@@ -364,10 +378,10 @@ def test_busemann_row_with_infinite_time_coordinate_stays_non_finite():
 @pytest.mark.parametrize(
     "layer_cls, manifold_fn, make_pts, in_dim",
     [
-        (HypRegressionHyperboloidBusemann, get_hyperboloid, _make_hyperboloid_points, 5),
-        (HypLinearHyperboloidBusemann, get_hyperboloid, _make_hyperboloid_points, 5),
-        (HypRegressionPoincareBusemann, get_poincare, _make_ball_points, 4),
-        (HypLinearPoincareBusemann, get_poincare, _make_ball_points, 4),
+        (HyperboloidBusemannMLR, get_hyperboloid, _make_hyperboloid_points, 5),
+        (HyperboloidBusemannLinear, get_hyperboloid, _make_hyperboloid_points, 5),
+        (PoincareBusemannMLR, get_poincare, _make_ball_points, 4),
+        (PoincareBusemannLinear, get_poincare, _make_ball_points, 4),
     ],
     ids=["bmlr-hyperboloid", "bfc-hyperboloid", "bmlr-poincare", "bfc-poincare"],
 )
@@ -375,15 +389,17 @@ def test_busemann_runaway_log_scale_is_non_finite_f32(layer_cls, manifold_fn, ma
     """A ``log_scale`` past float32 ``exp`` overflow (~88.7) gives a non-finite output.
 
     Regression: ``alpha = capped_exp(log_scale)`` saturated at ``exp(87.8)``, so a runaway parameter
-    gave a finite logit with an exactly-zero ``log_scale`` gradient. ``HypLinearPoincareBusemann``'s
+    gave a finite logit with an exactly-zero ``log_scale`` gradient. ``PoincareBusemannLinear``'s
     output map clipped the resulting ``±inf`` logits to ``±v_max``, so it stayed finite.
     """
     dtype = jnp.float32
-    layer = layer_cls(manifold_fn(dtype), in_dim, 4, rngs=nnx.Rngs(0), param_dtype=dtype)
+    layer = layer_cls(
+        in_dim=in_dim, out_dim=4, input_space="manifold", rngs=nnx.Rngs(0), param_dtype=dtype, dtype=manifold_fn(dtype).dtype
+    )
     layer.log_scale[...] = jnp.full_like(layer.log_scale[...], 100.0)
     x_BI = make_pts(jax.random.PRNGKey(0), 4, in_dim, dtype)
 
-    y_BO = layer(x_BI, c=C)
+    y_BO = layer(x_BI, C)
 
     assert not bool(jnp.isfinite(y_BO).any()), f"runaway log_scale saturated finite: {y_BO}"
 
@@ -398,7 +414,14 @@ def test_bfc_poincare_saturated_scores_stay_at_boundary_f32(c):
     ``alpha_k`` by 1e6, which pushes most of the √c·u past the ``v_max`` clip.
     """
     in_dim, out_dim, v_max = 16, 64, 44.0
-    layer = HypLinearPoincareBusemann(get_poincare(jnp.float32), in_dim, out_dim, rngs=nnx.Rngs(0), v_max=v_max)
+    layer = PoincareBusemannLinear(
+        in_dim=in_dim,
+        out_dim=out_dim,
+        rngs=nnx.Rngs(0),
+        v_max=v_max,
+        input_space="manifold",
+        dtype=get_poincare(jnp.float32).dtype,
+    )
     u_BI = jax.random.normal(jax.random.PRNGKey(0), (4, in_dim), dtype=jnp.float32)
     x_BI = 0.9 / jnp.sqrt(c) * u_BI / jnp.linalg.norm(u_BI, axis=-1, keepdims=True)  # 0.9 of the ball radius
     layer.log_scale[...] = layer.log_scale[...] + jnp.log(1e6)
@@ -419,7 +442,7 @@ def test_bfc_poincare_saturated_scores_stay_at_boundary_f32(c):
 # --------------------------------------------------------------------------- #
 # Poincaré tangent input: scored from v, without the ball point expmap_0(v)
 # --------------------------------------------------------------------------- #
-POINCARE_LAYERS = [HypRegressionPoincareBusemann, HypLinearPoincareBusemann]
+POINCARE_LAYERS = [PoincareBusemannMLR, PoincareBusemannLinear]
 POINCARE_IDS = ["bmlr", "bfc"]
 
 
@@ -453,8 +476,9 @@ def test_poincare_busemann_tangent_input_matches_the_ball_route(layer_cls, c):
     """
     dtype, batch, in_dim, out_dim = jnp.float64, 32, 12, 8
     manifold = get_poincare(dtype)
-    tangent = layer_cls(manifold, in_dim, out_dim, rngs=nnx.Rngs(0), input_space="tangent", param_dtype=dtype)
-    ball = layer_cls(manifold, in_dim, out_dim, rngs=nnx.Rngs(0), param_dtype=dtype)
+    kwargs = dict(in_dim=in_dim, out_dim=out_dim, rngs=nnx.Rngs(0), param_dtype=dtype, dtype=dtype)
+    tangent = layer_cls(input_space="tangent", **kwargs)
+    ball = layer_cls(input_space="manifold", **{**kwargs, "rngs": nnx.Rngs(0)})
     key_s, key_b, key_t, key_u, key_w = jax.random.split(jax.random.PRNGKey(1), 5)
     # Move alpha and the bias off their init so every parameter gradient is exercised.
     tangent.log_scale[...] = tangent.log_scale[...] + 0.3 * jax.random.normal(key_s, (out_dim,), dtype=dtype)
@@ -488,7 +512,7 @@ def test_poincare_busemann_tangent_input_origin_jacobian(layer_cls, c):
     since B^ω(expmap_0(v)) = -2⟨ω, v⟩ + O(‖v‖²).
     """
     dtype, in_dim, out_dim, h = jnp.float64, 12, 8, 1e-6
-    layer = layer_cls(get_poincare(dtype), in_dim, out_dim, rngs=nnx.Rngs(0), input_space="tangent", param_dtype=dtype)
+    layer = layer_cls(in_dim=in_dim, out_dim=out_dim, rngs=nnx.Rngs(0), input_space="tangent", param_dtype=dtype, dtype=dtype)
     layer.bias[...] = 0.3 * jax.random.normal(jax.random.PRNGKey(2), (out_dim,), dtype=dtype)
 
     def layer_O(v_I):
@@ -497,7 +521,7 @@ def test_poincare_busemann_tangent_input_origin_jacobian(layer_cls, c):
     jac_OI = jax.jacobian(layer_O)(jnp.zeros((in_dim,), dtype=dtype))
     fd_OI = jnp.stack([(layer_O(h * e_I) - layer_O(-h * e_I)) / (2 * h) for e_I in jnp.eye(in_dim, dtype=dtype)], axis=-1)
     assert _max_rel(jac_OI, fd_OI) < 1e-7, _max_rel(jac_OI, fd_OI)  # measured ≤ 2.2e-10 (FD rounding, ~eps/h)
-    if layer_cls is HypRegressionPoincareBusemann:
+    if layer_cls is PoincareBusemannMLR:
         kernel_OI = layer.kernel[...]
         omega_OI = kernel_OI / jnp.linalg.norm(kernel_OI, axis=-1, keepdims=True)
         expected_OI = 2 * jnp.exp(layer.log_scale[...])[:, None] * omega_OI
@@ -515,7 +539,7 @@ def test_poincare_busemann_tangent_input_far_point_f32(layer_cls, c):
     """
     batch, in_dim, out_dim, t = 32, 16, 12, 8.0
     layer32, layer64 = (
-        layer_cls(get_poincare(dt), in_dim, out_dim, rngs=nnx.Rngs(0), input_space="tangent", param_dtype=dt)
+        layer_cls(in_dim=in_dim, out_dim=out_dim, rngs=nnx.Rngs(0), input_space="tangent", param_dtype=dt, dtype=dt)
         for dt in (jnp.float32, jnp.float64)
     )
     layer32.bias[...] = 0.3 * jax.random.normal(jax.random.PRNGKey(2), (out_dim,), dtype=jnp.float32)
@@ -536,7 +560,7 @@ def test_poincare_busemann_tangent_input_far_point_f32(layer_cls, c):
 # --------------------------------------------------------------------------- #
 # Hyperboloid tangent input: scored from v, without the lifted point expmap_0(v)
 # --------------------------------------------------------------------------- #
-HYPERBOLOID_LAYERS = [HypRegressionHyperboloidBusemann, HypLinearHyperboloidBusemann]
+HYPERBOLOID_LAYERS = [HyperboloidBusemannMLR, HyperboloidBusemannLinear]
 HYPERBOLOID_IDS = ["bmlr", "bfc"]
 
 
@@ -557,8 +581,9 @@ def test_hyperboloid_busemann_tangent_input_matches_the_lift_route(layer_cls, c)
     """
     dtype, batch, in_dim, out_dim = jnp.float64, 32, 13, 9
     manifold = get_hyperboloid(dtype)
-    tangent = layer_cls(manifold, in_dim, out_dim, rngs=nnx.Rngs(0), input_space="tangent", param_dtype=dtype)
-    lifted = layer_cls(manifold, in_dim, out_dim, rngs=nnx.Rngs(0), param_dtype=dtype)
+    kwargs = dict(in_dim=in_dim, out_dim=out_dim, rngs=nnx.Rngs(0), param_dtype=dtype, dtype=dtype)
+    tangent = layer_cls(input_space="tangent", **kwargs)
+    lifted = layer_cls(input_space="manifold", **{**kwargs, "rngs": nnx.Rngs(0)})
     n_rows = tangent.bias[...].shape[0]
     key_s, key_b, key_t, key_u, key_w = jax.random.split(jax.random.PRNGKey(1), 5)
     # Move alpha and the bias off their init so every parameter gradient is exercised.
@@ -595,7 +620,7 @@ def test_hyperboloid_busemann_tangent_input_derivatives_at_origin_and_seam(layer
     ∂u_k/∂v_s = alpha_k·ω_k for those rows, and for every row at v = 0. The time slot is not read.
     """
     dtype, in_dim, out_dim, h = jnp.float64, 13, 9, 1e-6
-    layer = layer_cls(get_hyperboloid(dtype), in_dim, out_dim, rngs=nnx.Rngs(0), input_space="tangent", param_dtype=dtype)
+    layer = layer_cls(in_dim=in_dim, out_dim=out_dim, rngs=nnx.Rngs(0), input_space="tangent", param_dtype=dtype, dtype=dtype)
     n_rows = layer.bias[...].shape[0]
     key_u, key_b = jax.random.split(jax.random.PRNGKey(2))
     u_I = jax.random.normal(key_u, (in_dim - 1,), dtype=dtype)
@@ -616,7 +641,7 @@ def test_hyperboloid_busemann_tangent_input_derivatives_at_origin_and_seam(layer
         )
         assert _max_rel(jac_OA, fd_OA) < 1e-7, (t, _max_rel(jac_OA, fd_OA))  # measured ≤ 2.2e-9 (FD rounding)
         assert bool(jnp.all(jac_OA[:, 0] == 0.0)), (t, jac_OA[:, 0])
-        if layer_cls is HypRegressionHyperboloidBusemann:
+        if layer_cls is HyperboloidBusemannMLR:
             rows = slice(None) if t == 0.0 else slice(0, 2)
             expected_OI = alpha_K[:, None] * omega_KI
             assert _max_rel(jac_OA[rows, 1:], expected_OI[rows]) < 1e-12, (t, _max_rel(jac_OA[rows, 1:], expected_OI[rows]))
@@ -637,7 +662,7 @@ def test_hyperboloid_busemann_tangent_input_far_point_f32(layer_cls, c):
     """
     batch, in_dim, out_dim = 32, 17, 12
     layer32, layer64 = (
-        layer_cls(get_hyperboloid(dt), in_dim, out_dim, rngs=nnx.Rngs(0), input_space="tangent", param_dtype=dt)
+        layer_cls(in_dim=in_dim, out_dim=out_dim, rngs=nnx.Rngs(0), input_space="tangent", param_dtype=dt, dtype=dt)
         for dt in (jnp.float32, jnp.float64)
     )
     n_rows = layer32.bias[...].shape[0]

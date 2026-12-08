@@ -1,7 +1,7 @@
-"""Test that HypLinearPoincare layers produce finite gradients under various conditions.
+"""Test that PoincareGaneaLinear and PoincarePPLinear layers produce finite gradients under various conditions.
 
 This is a regression test for the NaN gradient issue that occurred when using
-HypLinearPoincarePP with the [None, :]/[0] vmap pattern in downstream applications.
+PoincarePPLinear with the [None, :]/[0] vmap pattern in downstream applications.
 
 The root cause was improper weight initialization (std=1.0 instead of std=1/sqrt(fan_in)),
 which caused layer outputs to saturate at the Poincaré ball boundary, leading to
@@ -21,7 +21,7 @@ import pytest
 from flax import nnx
 
 from hyperbolix.manifolds.poincare import Poincare
-from hyperbolix.nn import HypLinearPoincare, HypLinearPoincarePP
+from hyperbolix.nn import PoincareGaneaLinear, PoincareGaneaMLR, PoincarePPLinear, PoincarePPMLR
 
 poincare = Poincare(dtype=jnp.float64)
 poincare_f32 = Poincare(dtype=jnp.float32)
@@ -39,7 +39,7 @@ def test_hyp_linear_poincare_single_layer_gradients_finite(dtype):
     """Single layer should produce finite gradients."""
     key = jax.random.PRNGKey(0)
     poincare = _manifold(dtype)
-    layer = HypLinearPoincare(poincare, 10, 20, rngs=nnx.Rngs(key))
+    layer = PoincareGaneaLinear(in_dim=10, out_dim=20, rngs=nnx.Rngs(key), input_space="manifold", c=1.0, dtype=poincare.dtype)
 
     x = jax.random.normal(key, (8, 10), dtype=dtype) * 0.1
     x_manifold = jax.vmap(poincare.expmap_0, in_axes=(0, None))(x, 1.0)
@@ -60,13 +60,9 @@ def test_hyp_linear_poincare_chained_layers_gradients_finite(dtype):
     """Chained layers should produce finite gradients (regression test)."""
     key = jax.random.PRNGKey(0)
     poincare = _manifold(dtype)
-    layer1 = HypLinearPoincare(poincare, 10, 20, rngs=nnx.Rngs(key), input_space="tangent")
-    layer2 = HypLinearPoincare(
-        poincare,
-        20,
-        10,
-        rngs=nnx.Rngs(jax.random.PRNGKey(1)),
-        input_space="manifold",
+    layer1 = PoincareGaneaLinear(in_dim=10, out_dim=20, rngs=nnx.Rngs(key), input_space="tangent", c=1.0, dtype=poincare.dtype)
+    layer2 = PoincareGaneaLinear(
+        in_dim=20, out_dim=10, rngs=nnx.Rngs(jax.random.PRNGKey(1)), input_space="manifold", c=1.0, dtype=poincare.dtype
     )
 
     x_tangent = jax.random.normal(key, (8, 10), dtype=dtype) * 0.5
@@ -96,7 +92,9 @@ def test_hyp_linear_poincare_pp_single_layer_gradients_finite(dtype):
     """Single layer should produce finite gradients."""
     key = jax.random.PRNGKey(0)
     poincare = _manifold(dtype)
-    layer = HypLinearPoincarePP(poincare, 10, 20, rngs=nnx.Rngs(key), input_space="tangent")
+    layer = PoincarePPLinear(
+        in_dim=10, out_dim=20, rngs=nnx.Rngs(key), input_space="tangent", init="fan_in", dtype=poincare.dtype
+    )
 
     x = jax.random.normal(key, (8, 10), dtype=dtype) * 0.5
 
@@ -116,8 +114,12 @@ def test_hyp_linear_poincare_pp_chained_layers_gradients_finite(dtype):
     """Chained layers should produce finite gradients (regression test for issue)."""
     key = jax.random.PRNGKey(0)
     poincare = _manifold(dtype)
-    layer1 = HypLinearPoincarePP(poincare, 12, 32, rngs=nnx.Rngs(key), input_space="tangent")
-    layer2 = HypLinearPoincarePP(poincare, 32, 8, rngs=nnx.Rngs(jax.random.PRNGKey(1)), input_space="manifold")
+    layer1 = PoincarePPLinear(
+        in_dim=12, out_dim=32, rngs=nnx.Rngs(key), input_space="tangent", init="fan_in", dtype=poincare.dtype
+    )
+    layer2 = PoincarePPLinear(
+        in_dim=32, out_dim=8, rngs=nnx.Rngs(jax.random.PRNGKey(1)), input_space="manifold", init="fan_in", dtype=poincare.dtype
+    )
 
     x_tangent = jax.random.normal(key, (12,), dtype=dtype)
 
@@ -153,7 +155,9 @@ def test_hyp_linear_poincare_pp_vmap_pattern_gradients_finite(seed):
     class TestDynamics(nnx.Module):
         def __init__(self, in_dim, out_dim, *, rngs, c=1.0):
             self.c = c
-            self.layer = HypLinearPoincarePP(poincare, in_dim, out_dim, rngs=rngs, input_space="tangent")
+            self.layer = PoincarePPLinear(
+                in_dim=in_dim, out_dim=out_dim, rngs=rngs, input_space="tangent", init="fan_in", dtype=poincare.dtype
+            )
 
         def __call__(self, x):
             # x: (in_dim,) per-example - unsqueeze for batch API, then squeeze
@@ -190,7 +194,9 @@ def test_hyp_linear_poincare_pp_vmap_pattern_gradients_finite_f32(seed):
     class TestDynamics(nnx.Module):
         def __init__(self, in_dim, out_dim, *, rngs, c=1.0):
             self.c = c
-            self.layer = HypLinearPoincarePP(poincare_f32, in_dim, out_dim, rngs=rngs, input_space="tangent")
+            self.layer = PoincarePPLinear(
+                in_dim=in_dim, out_dim=out_dim, rngs=rngs, input_space="tangent", init="fan_in", dtype=poincare_f32.dtype
+            )
 
         def __call__(self, x):
             return self.layer(x[None, :], self.c)[0]
@@ -217,7 +223,9 @@ def test_hyp_linear_poincare_pp_layer_outputs_on_manifold(dtype):
     """Layer outputs should be within the Poincaré ball."""
     key = jax.random.PRNGKey(0)
     poincare = _manifold(dtype)
-    layer = HypLinearPoincarePP(poincare, 12, 32, rngs=nnx.Rngs(key), input_space="tangent")
+    layer = PoincarePPLinear(
+        in_dim=12, out_dim=32, rngs=nnx.Rngs(key), input_space="tangent", init="fan_in", dtype=poincare.dtype
+    )
 
     x = jax.random.normal(key, (8, 12), dtype=dtype)
     outputs = layer(x, 1.0)
@@ -238,7 +246,9 @@ def test_hyp_linear_poincare_pp_large_scores_stay_at_boundary_f32(c, out_dim):
     clip, and at out_dim = 64 even ‖sinh(√c·v)‖ exceeds FLT_MAX. The jitted c = 1 wide case also
     catches XLA folding an ``(s/D)/X`` spelling back into the overflowing ``s/(D·X)``.
     """
-    layer = HypLinearPoincarePP(poincare_f32, 16, out_dim, rngs=nnx.Rngs(0))
+    layer = PoincarePPLinear(
+        in_dim=16, out_dim=out_dim, rngs=nnx.Rngs(0), input_space="manifold", init="fan_in", dtype=poincare_f32.dtype
+    )
     u_BI = jax.random.normal(jax.random.PRNGKey(0), (4, 16), dtype=jnp.float32)
     x_BI = 0.9 / jnp.sqrt(c) * u_BI / jnp.linalg.norm(u_BI, axis=-1, keepdims=True)  # 0.9 of the ball radius
     kernel_init_OI = layer.kernel[...]
@@ -269,7 +279,9 @@ def test_hyp_linear_poincare_pp_origin_jacobian_matches_closed_form(dtype, c):
     only scales it by a power of √c.
     """
     manifold = _manifold(dtype)
-    layer = HypLinearPoincarePP(manifold, 6, 4, rngs=nnx.Rngs(3), param_dtype=dtype)
+    layer = PoincarePPLinear(
+        in_dim=6, out_dim=4, rngs=nnx.Rngs(3), param_dtype=dtype, input_space="manifold", init="fan_in", dtype=manifold.dtype
+    )
     x_I = jnp.zeros((6,), dtype=dtype)
 
     jac_OI = jax.jacrev(lambda x: layer(x[None, :], c)[0])(x_I)
@@ -304,7 +316,15 @@ def test_hyp_linear_poincare_pp_tangent_input_matches_the_ball_route(c):
     from hyperbolix.utils.math_utils import sinh
 
     dtype, batch, in_dim, out_dim = jnp.float64, 32, 12, 8
-    layer = HypLinearPoincarePP(poincare, in_dim, out_dim, rngs=nnx.Rngs(0), input_space="tangent", param_dtype=dtype)
+    layer = PoincarePPLinear(
+        in_dim=in_dim,
+        out_dim=out_dim,
+        rngs=nnx.Rngs(0),
+        input_space="tangent",
+        param_dtype=dtype,
+        init="fan_in",
+        dtype=poincare.dtype,
+    )
     key_b, key_u, key_t, key_w = jax.random.split(jax.random.PRNGKey(1), 4)
     layer.bias[...] = 0.3 * jax.random.normal(key_b, (out_dim, 1), dtype=dtype)
     t_B1 = jax.random.uniform(key_t, (batch, 1), dtype=dtype, minval=0.05, maxval=3.0)
@@ -338,7 +358,15 @@ def test_hyp_linear_poincare_pp_tangent_input_far_point_f32(c):
     """
     batch, in_dim, out_dim, t = 32, 16, 12, 8.0
     layer32, layer64 = (
-        HypLinearPoincarePP(_manifold(dt), in_dim, out_dim, rngs=nnx.Rngs(0), input_space="tangent", param_dtype=dt)
+        PoincarePPLinear(
+            in_dim=in_dim,
+            out_dim=out_dim,
+            rngs=nnx.Rngs(0),
+            input_space="tangent",
+            param_dtype=dt,
+            init="fan_in",
+            dtype=_manifold(dt).dtype,
+        )
         for dt in DTYPES
     )
     layer32.kernel[...] = 0.1 * layer32.kernel[...]
@@ -366,19 +394,16 @@ def test_world_model_gradients_finite(dtype):
     class HyperbolicDynamicsHead(nnx.Module):
         def __init__(self, latent_dim, branching_factor, hidden_dim, *, rngs, curvature=1.0):
             self.c = curvature
-            self.hyp_linear1 = HypLinearPoincarePP(
-                poincare,
-                latent_dim + branching_factor,
-                hidden_dim,
+            self.hyp_linear1 = PoincarePPLinear(
+                in_dim=latent_dim + branching_factor,
+                out_dim=hidden_dim,
                 rngs=rngs,
                 input_space="tangent",
+                init="fan_in",
+                dtype=poincare.dtype,
             )
-            self.hyp_linear2 = HypLinearPoincarePP(
-                poincare,
-                hidden_dim,
-                latent_dim,
-                rngs=rngs,
-                input_space="manifold",
+            self.hyp_linear2 = PoincarePPLinear(
+                in_dim=hidden_dim, out_dim=latent_dim, rngs=rngs, input_space="manifold", init="fan_in", dtype=poincare.dtype
             )
 
         def __call__(self, z, action_onehot):
@@ -451,17 +476,17 @@ def test_ganea_layers_curvature_tag_matches_call_time_c():
     Regression: the tag was hardcoded to 1.0 while __call__ accepted dynamic c,
     so Riemannian bias updates used the wrong curvature whenever c != 1.0.
     """
-    from hyperbolix.nn import HypRegressionPoincare
+    from hyperbolix.nn import PoincareGaneaMLR
     from hyperbolix.optim import get_manifold_info
 
     manifold = Poincare()
     c = 0.1
 
-    linear = HypLinearPoincare(manifold, 4, 3, rngs=nnx.Rngs(0), curvature=c)
+    linear = PoincareGaneaLinear(in_dim=4, out_dim=3, rngs=nnx.Rngs(0), c=c, input_space="manifold", dtype=manifold.dtype)
     _, tag_c = get_manifold_info(linear.bias)
     assert tag_c == c
 
-    regression = HypRegressionPoincare(manifold, 4, 3, rngs=nnx.Rngs(0), curvature=c)
+    regression = PoincareGaneaMLR(in_dim=4, out_dim=3, rngs=nnx.Rngs(0), c=c, input_space="manifold", dtype=manifold.dtype)
     _, tag_c = get_manifold_info(regression.bias)
     assert tag_c == c
 
@@ -470,14 +495,18 @@ def test_ganea_layers_curvature_tag_matches_call_time_c():
     from hyperbolix import LearnableCurvature
 
     curv = LearnableCurvature(init_c=0.5)
-    linear_learnable = HypLinearPoincare(manifold, 4, 3, rngs=nnx.Rngs(0), curvature=curv)
+    linear_learnable = PoincareGaneaLinear(
+        in_dim=4, out_dim=3, rngs=nnx.Rngs(0), c=curv, input_space="manifold", dtype=manifold.dtype
+    )
     _, tag_c = get_manifold_info(linear_learnable.bias)
     assert jnp.allclose(tag_c, 0.5)
     curv.raw[...] = jnp.log(jnp.asarray(0.25, dtype=curv.raw[...].dtype))
     _, tag_c = get_manifold_info(linear_learnable.bias)
     assert jnp.allclose(tag_c, 0.25)
     with pytest.raises(TypeError, match="LearnableCurvature"):
-        HypLinearPoincare(manifold, 4, 3, rngs=nnx.Rngs(0), curvature=lambda: curv())
+        PoincareGaneaLinear(
+            in_dim=4, out_dim=3, rngs=nnx.Rngs(0), c=lambda: curv(), input_space="manifold", dtype=manifold.dtype
+        )
 
 
 # --------------------------------------------------------------------------- #
@@ -501,7 +530,15 @@ def test_hyp_linear_poincare_pp_wide_default_init_f32_matches_f64(width):
     """
     c, batch = 1.0, 16
     layer32, layer64 = (
-        HypLinearPoincarePP(_manifold(dt), width, width, rngs=nnx.Rngs(0), input_space="tangent", param_dtype=dt)
+        PoincarePPLinear(
+            in_dim=width,
+            out_dim=width,
+            rngs=nnx.Rngs(0),
+            input_space="tangent",
+            param_dtype=dt,
+            init="fan_in",
+            dtype=_manifold(dt).dtype,
+        )
         for dt in DTYPES
     )
     layer64.kernel[...] = layer32.kernel[...].astype(jnp.float64)
@@ -524,7 +561,9 @@ def test_hyp_linear_poincare_pp_non_finite_score_gives_nan_outputs():
     v1.5.2 lifted sinh(√c·v) with ``math_utils.sinh``, which clips ±inf to ±87.8, so the same layer
     returned finite points on the ball's edge with a zero gradient.
     """
-    layer = HypLinearPoincarePP(poincare_f32, 6, 4, rngs=nnx.Rngs(0), input_space="tangent")
+    layer = PoincarePPLinear(
+        in_dim=6, out_dim=4, rngs=nnx.Rngs(0), input_space="tangent", init="fan_in", dtype=poincare_f32.dtype
+    )
     layer.bias[...] = layer.bias[...].at[2, 0].set(jnp.inf)
     v_BI = jax.random.normal(jax.random.PRNGKey(0), (3, 6), dtype=jnp.float32)
     y_BO = layer(v_BI, 1.0)
@@ -586,12 +625,54 @@ def test_hyp_linear_poincare_tangent_gemm_computes_in_the_manifold_dtype():
     """A float64 layer (manifold and parameters) given a float32 tangent input computes the weight
     GEMM in float64, so the result equals the float64 input of the same values; v1.5.2 cast the
     kernel down to the input's float32. A float32 layer given float64 input returns float32."""
-    layer64 = HypLinearPoincare(poincare, 5, 3, rngs=nnx.Rngs(0), input_space="tangent", param_dtype=jnp.float64)
+    layer64 = PoincareGaneaLinear(
+        in_dim=5, out_dim=3, rngs=nnx.Rngs(0), input_space="tangent", param_dtype=jnp.float64, c=1.0, dtype=poincare.dtype
+    )
     x32_BI = 0.5 * jax.random.normal(jax.random.PRNGKey(0), (4, 5), dtype=jnp.float32)
     y_a = layer64(x32_BI, 1.0)
     assert y_a.dtype == jnp.float64
     assert jnp.array_equal(y_a, layer64(x32_BI.astype(jnp.float64), 1.0))
-    layer32 = HypLinearPoincare(poincare_f32, 5, 3, rngs=nnx.Rngs(0), input_space="tangent")
+    layer32 = PoincareGaneaLinear(
+        in_dim=5, out_dim=3, rngs=nnx.Rngs(0), input_space="tangent", c=1.0, dtype=poincare_f32.dtype
+    )
     y_b = layer32(x32_BI.astype(jnp.float64), 1.0)
     assert y_b.dtype == jnp.float32
     assert jnp.array_equal(y_b, layer32(x32_BI, 1.0))
+
+
+def _assert_required_arguments(cls, required, x, **optional):
+    """Each required constructor argument has no default, the constructor takes no positional
+    argument, and a call without ``c`` raises ``TypeError``."""
+    for name in required:
+        kwargs = {k: v for k, v in {**required, **optional}.items() if k != name}
+        with pytest.raises(TypeError):
+            cls(**kwargs)
+    with pytest.raises(TypeError):
+        cls(*required.values(), **optional)
+    layer = cls(**required, **optional)
+    with pytest.raises(TypeError):
+        layer(x)
+
+
+def test_poincare_linear_layers_and_heads_require_their_arguments():
+    x_BI = jnp.zeros((2, 4), dtype=jnp.float32)
+    required = {"in_dim": 4, "out_dim": 3, "input_space": "manifold", "rngs": nnx.Rngs(0)}
+    _assert_required_arguments(PoincarePPLinear, required, x_BI)
+    _assert_required_arguments(PoincareGaneaLinear, {**required, "c": 1.0}, x_BI)
+    _assert_required_arguments(PoincarePPMLR, required, x_BI)
+    _assert_required_arguments(PoincareGaneaMLR, {**required, "c": 1.0}, x_BI)
+
+
+def test_poincare_pp_linear_init_scale_and_dtype():
+    """``init_scale`` replaces the fan-in standard deviation of the same draw; an unknown scheme
+    raises. ``dtype=None`` computes in the input's dtype, an explicit ``dtype`` in that dtype."""
+    kw = {"in_dim": 4, "out_dim": 3, "input_space": "tangent", "param_dtype": jnp.float64}
+    unit = PoincarePPLinear(**kw, rngs=nnx.Rngs(0), init_scale=1.0)
+    half = PoincarePPLinear(**kw, rngs=nnx.Rngs(0), init_scale=0.5)
+    assert jnp.array_equal(half.kernel[...], 0.5 * unit.kernel[...])
+    with pytest.raises(ValueError, match="init"):
+        PoincarePPLinear(**kw, rngs=nnx.Rngs(0), init="identity")
+    x_BI = 0.3 * jax.random.normal(jax.random.PRNGKey(0), (2, 4), dtype=jnp.float32)
+    assert unit(x_BI, 1.0).dtype == jnp.float32
+    as64 = PoincarePPLinear(**kw, rngs=nnx.Rngs(0), init_scale=1.0, dtype=jnp.float64)
+    assert jnp.array_equal(as64(x_BI, 1.0), unit(x_BI.astype(jnp.float64), 1.0))

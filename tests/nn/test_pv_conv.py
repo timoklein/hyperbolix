@@ -1,8 +1,8 @@
-"""Tests for HypConv2DPV (Proper Velocity conv, Chen et al. 2026, Sec 5.3).
+"""Tests for PVConv2D (Proper Velocity conv, Chen et al. 2026, Sec 5.3).
 
 The shared forward / on-manifold / JIT / gradient / tangent-input contract for
 every layer in the library lives in ``test_layer_contract.py``; only
-HypConv2DPV-specific tests stay here.
+PVConv2D-specific tests stay here.
 """
 
 from functools import partial
@@ -14,7 +14,7 @@ import pytest
 from flax import nnx
 
 from hyperbolix.manifolds import ProperVelocity
-from hyperbolix.nn import HypConv2DPV
+from hyperbolix.nn import PVConv2D, PVLinear
 
 
 def _manifold(dtype: jnp.dtype) -> ProperVelocity:
@@ -66,11 +66,25 @@ def test_pv_conv_tangent_matches_manual_lift(dtype):
     x_flat = jax.vmap(manifold.expmap_0, in_axes=(0, None))(v_flat, 1.0)
     x = x_flat.reshape(v.shape)
 
-    manifold_layer = HypConv2DPV(manifold, in_channels, out_channels, 3, rngs=nnx.Rngs(7), input_space="manifold")
-    tangent_layer = HypConv2DPV(manifold, in_channels, out_channels, 3, rngs=nnx.Rngs(7), input_space="tangent")
+    manifold_layer = PVConv2D(
+        in_channels=in_channels,
+        out_channels=out_channels,
+        kernel_size=3,
+        rngs=nnx.Rngs(7),
+        input_space="manifold",
+        dtype=manifold.dtype,
+    )
+    tangent_layer = PVConv2D(
+        in_channels=in_channels,
+        out_channels=out_channels,
+        kernel_size=3,
+        rngs=nnx.Rngs(7),
+        input_space="tangent",
+        dtype=manifold.dtype,
+    )
 
-    y_manual = manifold_layer(x, c=1.0)
-    y_tangent = tangent_layer(v, c=1.0)
+    y_manual = manifold_layer(x, 1.0)
+    y_tangent = tangent_layer(v, 1.0)
 
     atol = 1e-5 if dtype == jnp.float32 else 1e-10
     assert jnp.allclose(y_manual, y_tangent, atol=atol)
@@ -82,16 +96,17 @@ def test_pv_conv_init_default_he(dtype):
 
     Default changed from the paper's z ~ N(0, 1e-2) to He scaling so deep
     fully-hyperbolic PV conv stacks preserve variance under ReLU. Use the
-    ``kernel_init_std`` override to restore the paper recipe.
+    ``init_scale`` override to restore the paper recipe.
     """
     in_channels, out_channels, kernel_size = 3, 4, 3
     rngs = nnx.Rngs(42)
-    layer = HypConv2DPV(
-        manifold_module=_manifold(dtype),
+    layer = PVConv2D(
         in_channels=in_channels,
         out_channels=out_channels,
         kernel_size=kernel_size,
         rngs=rngs,
+        input_space="manifold",
+        dtype=_manifold(dtype).dtype,
     )
 
     kernel = layer.kernel[...]
@@ -112,16 +127,17 @@ def test_pv_conv_init_default_he(dtype):
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 def test_pv_conv_init_paper_override(dtype):
-    """``kernel_init_std=1e-2`` reproduces the paper's PVManifoldMLR recipe."""
+    """``init_scale=1e-2`` reproduces the paper's PVManifoldMLR recipe."""
     in_channels, out_channels, kernel_size = 3, 4, 3
     rngs = nnx.Rngs(42)
-    layer = HypConv2DPV(
-        manifold_module=_manifold(dtype),
+    layer = PVConv2D(
         in_channels=in_channels,
         out_channels=out_channels,
         kernel_size=kernel_size,
         rngs=rngs,
-        kernel_init_std=1e-2,
+        init_scale=1e-2,
+        input_space="manifold",
+        dtype=_manifold(dtype).dtype,
     )
 
     kernel = layer.kernel[...]
@@ -143,20 +159,21 @@ def test_pv_conv_1x1_matches_eq22_transcription(c, inner_activation):
     batch, height, width, in_channels, out_channels = 2, 3, 3, 4, 5
 
     x = jax.random.normal(jax.random.PRNGKey(0), (batch, height, width, in_channels), dtype=dtype) * 0.5
-    layer = HypConv2DPV(
-        manifold_module=_manifold(dtype),
+    layer = PVConv2D(
         in_channels=in_channels,
         out_channels=out_channels,
         kernel_size=1,
         padding="VALID",
         rngs=nnx.Rngs(42),
-        inner_activation=inner_activation,
+        activation=inner_activation,
         param_dtype=dtype,
+        input_space="manifold",
+        dtype=_manifold(dtype).dtype,
     )
     layer.kernel[...] = jax.random.normal(jax.random.PRNGKey(1), (out_channels, in_channels), dtype=dtype)
     layer.bias[...] = jax.random.normal(jax.random.PRNGKey(2), (out_channels, 1), dtype=dtype) * 0.3
 
-    y = layer(x, c=c)
+    y = layer(x, c)
 
     np_activation = np.tanh if inner_activation is not None else None
     expected = _pv_fc_reference(
@@ -177,16 +194,17 @@ def test_pv_conv_different_curvatures():
     manifold = _manifold(dtype)
     x = _manifold_input(dtype, (batch_size, height, width, in_channels))
 
-    layer = HypConv2DPV(
-        manifold_module=manifold,
+    layer = PVConv2D(
         in_channels=in_channels,
         out_channels=out_channels,
         kernel_size=2,
         rngs=nnx.Rngs(42),
         param_dtype=dtype,
+        input_space="manifold",
+        dtype=manifold.dtype,
     )
     cs = (0.1, 1.0, 2.0)
-    outputs = [layer(x, c=c) for c in cs]
+    outputs = [layer(x, c) for c in cs]
 
     for c, y in zip(cs, outputs, strict=True):
         assert jnp.isfinite(y).all()
@@ -205,8 +223,18 @@ def test_pv_conv_chained_with_activation(dtype):
 
     x = _manifold_input(dtype, (batch_size, height, width, 3))
 
-    conv1 = HypConv2DPV(manifold, 3, 8, kernel_size=3, stride=2, rngs=nnx.Rngs(42))
-    conv2 = HypConv2DPV(manifold, 8, 16, kernel_size=3, stride=2, rngs=nnx.Rngs(43))
+    conv1 = PVConv2D(
+        in_channels=3, out_channels=8, kernel_size=3, stride=2, rngs=nnx.Rngs(42), input_space="manifold", dtype=manifold.dtype
+    )
+    conv2 = PVConv2D(
+        in_channels=8,
+        out_channels=16,
+        kernel_size=3,
+        stride=2,
+        rngs=nnx.Rngs(43),
+        input_space="manifold",
+        dtype=manifold.dtype,
+    )
 
     y = conv1(x, c)
     y = jax.nn.relu(y)
@@ -232,28 +260,72 @@ def test_pv_conv_chained_with_activation(dtype):
 
 def test_pv_conv_rejects_bad_padding():
     with pytest.raises(ValueError, match="padding"):
-        HypConv2DPV(_manifold(jnp.float32), 3, 4, 3, rngs=nnx.Rngs(0), padding="REFLECT")
+        PVConv2D(
+            in_channels=3,
+            out_channels=4,
+            kernel_size=3,
+            rngs=nnx.Rngs(0),
+            padding="REFLECT",
+            input_space="manifold",
+            dtype=_manifold(jnp.float32).dtype,
+        )
 
 
 def test_pv_conv_rejects_bad_input_space():
     with pytest.raises(ValueError, match="input_space"):
-        HypConv2DPV(_manifold(jnp.float32), 3, 4, 3, rngs=nnx.Rngs(0), input_space="nope")
+        PVConv2D(
+            in_channels=3,
+            out_channels=4,
+            kernel_size=3,
+            rngs=nnx.Rngs(0),
+            input_space="nope",
+            dtype=_manifold(jnp.float32).dtype,
+        )
 
 
-def test_pv_conv_rejects_non_pv_manifold():
-    class Fake:
-        pass
-
-    with pytest.raises(TypeError, match="ProperVelocity"):
-        HypConv2DPV(Fake(), 3, 4, 3, rngs=nnx.Rngs(0))  # type: ignore[arg-type]
+def test_pv_conv_requires_its_arguments():
+    """Each required constructor argument has no default, the constructor takes no positional
+    argument and no manifold, and a call without ``c`` raises ``TypeError``."""
+    required = {"in_channels": 3, "out_channels": 4, "kernel_size": 3, "input_space": "manifold", "rngs": nnx.Rngs(0)}
+    for name in required:
+        with pytest.raises(TypeError):
+            PVConv2D(**{k: v for k, v in required.items() if k != name})
+    with pytest.raises(TypeError):
+        PVConv2D(*required.values())
+    with pytest.raises(TypeError):
+        PVConv2D(_manifold(jnp.float32), **required)
+    layer = PVConv2D(**required)
+    with pytest.raises(TypeError):
+        layer(jnp.zeros((1, 4, 4, 3), jnp.float32))
 
 
 @pytest.mark.parametrize("input_space", ["manifold", "tangent"])
-def test_hyp_conv2d_pv_computes_in_the_manifold_dtype(input_space):
-    """float64 input on a float32 manifold: the patches and the output are float32, equal to the
-    float32 input (the manifold's dtype decides)."""
-    layer = HypConv2DPV(ProperVelocity(dtype=jnp.float32), 3, 4, 3, rngs=nnx.Rngs(0), input_space=input_space)
+def test_pv_conv_computes_in_its_dtype(input_space):
+    """float64 input with ``dtype=float32``: the patches and the output are float32, equal to the
+    float32 input (the layer's dtype decides)."""
+    layer = PVConv2D(
+        in_channels=3, out_channels=4, kernel_size=3, rngs=nnx.Rngs(0), input_space=input_space, dtype=jnp.float32
+    )
     x64 = 0.5 * jax.random.normal(jax.random.PRNGKey(0), (2, 5, 5, 3), dtype=jnp.float64)
     out = layer(x64, 1.0)
     assert out.dtype == jnp.float32
     assert jnp.array_equal(out, layer(x64.astype(jnp.float32), 1.0))
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        lambda **kw: PVConv2D(in_channels=2, out_channels=3, kernel_size=2, input_space="tangent", **kw),
+        lambda **kw: PVLinear(in_dim=4, out_dim=3, input_space="tangent", **kw),
+    ],
+    ids=["conv", "linear"],
+)
+@pytest.mark.parametrize("param_dtype", [jnp.float32, jnp.bfloat16])
+@pytest.mark.parametrize("as_scalar", [np.float64, partial(jnp.asarray, dtype=jnp.float64)], ids=["np", "jnp"])
+def test_pv_init_scale_never_promotes_the_kernel(make, param_dtype, as_scalar):
+    """A strongly typed float64 ``init_scale`` (here under x64) gives the kernel of the Python float:
+    same dtype (``param_dtype``) and same bits."""
+    reference = make(rngs=nnx.Rngs(0), param_dtype=param_dtype, init_scale=0.3).kernel[...]
+    kernel = make(rngs=nnx.Rngs(0), param_dtype=param_dtype, init_scale=as_scalar(0.3)).kernel[...]
+    assert reference.dtype == kernel.dtype == jnp.dtype(param_dtype)
+    assert jnp.array_equal(kernel, reference)
