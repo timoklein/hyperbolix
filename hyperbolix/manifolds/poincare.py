@@ -1119,6 +1119,16 @@ class Poincare(ManifoldBase):
         """Möbius gyrovector addition x ⊕ y."""
         return _addition(self._cast(x), self._cast(y), self._cast_c(c), positive_c=True)
 
+    def gyro_difference(self, x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
+        """Möbius gyro-difference ``(⊖x) ⊕ y`` with ``⊖x = -x``: the point ``y`` seen from ``x`` moved to the origin.
+
+        ``addition`` at ``(-x, y)``. Its numerator is already regrouped in ``s = y - x``
+        (``B_x·s - c‖s‖²·x``, ``B_x = 1 - c‖x‖²``) and its denominator is ``B_x·B_y + c‖x - y‖²``,
+        so two close points give a small result without the ``1 - c⟨x, y⟩`` cancellation. Its norm is
+        ``tanh(√c·d(x, y)/2)/√c``.
+        """
+        return _addition(-self._cast(x), self._cast(y), self._cast_c(c), positive_c=True)
+
     def scalar_mul(self, r: float | Float[Array, ""], x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
         """Scalar multiplication r ⊗ x on Poincaré ball."""
         x = self._cast(x)

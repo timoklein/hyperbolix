@@ -230,6 +230,20 @@ class ProductManifold:
             [m.addition(xp, yp, c_i) for m, xp, yp, c_i in zip(self._factors, x_parts, y_parts, cs, strict=True)]
         )
 
+    def gyro_difference(
+        self,
+        x: Float[Array, "total_dim"],
+        y: Float[Array, "total_dim"],
+        c: Curvature,
+    ) -> Float[Array, "total_dim"]:
+        """Gyro-difference ``(⊖x) ⊕ y`` (per-factor, each factor's own cancellation-free form)."""
+        cs = self._validate_c(c)
+        x, y = self._cast(x), self._cast(y)
+        x_parts, y_parts = self.split(x), self.split(y)
+        return jnp.concatenate(
+            [m.gyro_difference(xp, yp, c_i) for m, xp, yp, c_i in zip(self._factors, x_parts, y_parts, cs, strict=True)]
+        )
+
     def scalar_mul(
         self,
         r: float | Float[Array, ""],

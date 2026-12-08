@@ -700,6 +700,16 @@ class Stereographic(ManifoldBase):
         """κ-Möbius gyrovector addition ``x ⊕_κ y`` (paper Eq. 2)."""
         return _addition(self._cast(x), self._cast(y), self._cast_c(c))
 
+    def gyro_difference(self, x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
+        """κ-Möbius gyro-difference ``(⊖x) ⊕ y`` with ``⊖x = -x``: the point ``y`` seen from ``x`` moved to the origin.
+
+        ``addition`` at ``(-x, y)``. Its numerator is already regrouped in ``s = y - x``
+        (``B_x·s - c‖s‖²·x``, ``B_x = 1 - c‖x‖²``) and its denominator is ``B_x·B_y + c‖x - y‖²`` for
+        ``c > 0`` (the factored or literal form for ``c ≤ 0``, see ``_mobius_denominator``),
+        so two close points give a small result without the ``1 - c⟨x, y⟩`` cancellation. At ``c = 0`` it is ``y - x``.
+        """
+        return _addition(-self._cast(x), self._cast(y), self._cast_c(c))
+
     def scalar_mul(self, r: float | Float[Array, ""], x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
         """κ-scalar multiplication ``r ⊗_κ x`` (paper Eq. 3)."""
         x = self._cast(x)

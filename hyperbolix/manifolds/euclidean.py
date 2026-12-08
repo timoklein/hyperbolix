@@ -387,6 +387,10 @@ class Euclidean(ManifoldBase):
         """Add Euclidean points."""
         return _addition(self._cast(x), self._cast(y), self._cast_c(c))
 
+    def gyro_difference(self, x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature = 0.0) -> Float[Array, "dim"]:
+        """The difference ``y - x``, the flat ``(⊖x) ⊕ y``."""
+        return _addition(-self._cast(x), self._cast(y), self._cast_c(c))
+
     def scalar_mul(self, r: float | Float[Array, ""], x: Float[Array, "dim"], c: ScalarCurvature = 0.0) -> Float[Array, "dim"]:
         """Scalar multiplication."""
         x = self._cast(x)

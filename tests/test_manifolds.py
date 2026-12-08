@@ -2516,3 +2516,158 @@ def test_product_origin_dim_must_equal_total_dim() -> None:
         product.origin(cs, dim=10)
     with pytest.raises(TypeError):
         product.origin(cs)
+
+
+# ---------------------------------------------------------------------------------------------
+# gyro_difference on the Möbius models (Poincaré, Stereographic), Euclidean and ProductManifold
+# ---------------------------------------------------------------------------------------------
+
+
+def _mobius_model(name: str, dtype):
+    return (hj.manifolds.Poincare if name == "Poincare" else hj.manifolds.Stereographic)(dtype=dtype)
+
+
+def _close_pair_near_the_boundary(c: float, a: float, sep: float, dim: int = 6, seed: int = 0):
+    """float32 points ``x`` at scaled radius ``a`` and ``y = x + w`` with ``‖w‖ = sep·B_x/√c``, cast to float64."""
+    rng = np.random.default_rng(seed)
+    d_D = rng.normal(size=dim)
+    d_D /= np.linalg.norm(d_D)
+    x_D = (np.tanh(a / 2) / np.sqrt(c)) * d_D
+    b_x = 1.0 - c * np.dot(x_D, x_D)
+    w_D = rng.normal(size=dim)
+    w_D *= sep * b_x / (np.sqrt(c) * np.linalg.norm(w_D))
+    x32_D = x_D.astype(np.float32)
+    y32_D = (x_D + w_D).astype(np.float32)
+    return x32_D, y32_D
+
+
+@pytest.mark.parametrize("name", ["Poincare", "Stereographic"])
+@pytest.mark.parametrize("c", [0.3, 1.0])
+def test_mobius_gyro_difference_float32_matches_float64_for_close_points_near_the_boundary(name: str, c: float) -> None:
+    """Two close points at scaled radius 7: float32 holds 2e-4 relative error against float64 on the same stored
+    inputs, where the literal ``(⊖x) ⊕ y`` spelling (numerator and denominator from ``1 - 2c⟨x, y⟩ + ...``) is
+    several times past it."""
+    m32, m64 = _mobius_model(name, jnp.float32), _mobius_model(name, jnp.float64)
+    worst_new, worst_literal = 0.0, 0.0
+    for seed in range(8):
+        x32_D, y32_D = _close_pair_near_the_boundary(c, a=7.0, sep=1e-2, seed=seed)
+        ref_D = np.asarray(m64.gyro_difference(x32_D.astype(np.float64), y32_D.astype(np.float64), c))
+        got_D = np.asarray(m32.gyro_difference(jnp.asarray(x32_D), jnp.asarray(y32_D), c))
+        assert got_D.dtype == np.float32
+        worst_new = max(worst_new, float(np.linalg.norm(got_D - ref_D) / np.linalg.norm(ref_D)))
+        # The literal spelling, in float32.
+        x, y, c32 = x32_D, y32_D, np.float32(c)
+        xy, x2, y2 = np.dot(x, y), np.dot(x, x), np.dot(y, y)
+        lit_num = (1 - 2 * c32 * xy + c32 * y2) * (-x) + (1 - c32 * x2) * y
+        lit_D = lit_num / (1 - 2 * c32 * xy + c32 * c32 * x2 * y2)
+        worst_literal = max(worst_literal, float(np.linalg.norm(lit_D - ref_D) / np.linalg.norm(ref_D)))
+    assert worst_new < 2e-4, worst_new
+    assert worst_literal > 1e-3, worst_literal  # the inputs do reach the cancellation
+
+
+@pytest.mark.parametrize("name", ["Poincare", "Stereographic"])
+def test_mobius_gyro_difference_is_the_point_moved_to_the_origin(name: str) -> None:
+    """``dist_0(gyro_difference(x, y)) == dist(x, y)``, ``gyro_difference(x, x) == 0`` exactly and
+    ``gyro_difference(0, y) == y`` (float64, c = 0.7)."""
+    m = _mobius_model(name, jnp.float64)
+    c = 0.7
+    rng = np.random.default_rng(3)
+    for _ in range(6):
+        x_D = jnp.asarray(0.25 * rng.normal(size=5))  # well inside the ball (radius 1.2 at c = 0.7)
+        y_D = jnp.asarray(0.25 * rng.normal(size=5))
+        g_D = m.gyro_difference(x_D, y_D, c)
+        np.testing.assert_allclose(float(m.dist_0(g_D, c)), float(m.dist(x_D, y_D, c)), rtol=1e-12)
+        np.testing.assert_allclose(np.asarray(g_D), np.asarray(m.addition(-x_D, y_D, c)), rtol=1e-12, atol=1e-15)
+        assert not np.any(np.asarray(m.gyro_difference(x_D, x_D, c)))
+        np.testing.assert_allclose(np.asarray(m.gyro_difference(jnp.zeros(5), y_D, c)), np.asarray(y_D), rtol=1e-14)
+
+
+def test_stereographic_gyro_difference_is_y_minus_x_at_c_zero_and_finite_on_the_sphere() -> None:
+    m = hj.manifolds.Stereographic(dtype=jnp.float64)
+    x_D = jnp.asarray([0.3, -0.2, 0.5])
+    y_D = jnp.asarray([0.1, 0.4, -0.6])
+    np.testing.assert_array_equal(np.asarray(m.gyro_difference(x_D, y_D, 0.0)), np.asarray(y_D - x_D))
+    g_D = m.gyro_difference(x_D, y_D, -1.0)
+    np.testing.assert_allclose(float(m.dist_0(g_D, -1.0)), float(m.dist(x_D, y_D, -1.0)), rtol=1e-12)
+
+
+def _central_fd_jacobian(f, z_D, h: float = 1e-6):
+    cols = []
+    for i in range(z_D.shape[0]):
+        e_D = np.zeros(z_D.shape[0])
+        e_D[i] = h
+        cols.append((np.asarray(f(z_D + e_D)) - np.asarray(f(z_D - e_D))) / (2 * h))
+    return np.stack(cols, axis=-1)
+
+
+_GD_DERIVATIVE_CASES = [
+    # (model, c, where): where in {"origin", "coincident"}; Stereographic also at c = 0 and c < 0.
+    ("Poincare", 0.8, "origin"),
+    ("Poincare", 0.8, "coincident"),
+    ("Stereographic", 0.8, "origin"),
+    ("Stereographic", 0.8, "coincident"),
+    ("Stereographic", 0.0, "origin"),
+    ("Stereographic", 0.0, "coincident"),
+    ("Stereographic", -0.8, "origin"),
+    ("Stereographic", -0.8, "coincident"),
+]
+
+
+@pytest.mark.parametrize(("name", "c", "where"), _GD_DERIVATIVE_CASES)
+def test_mobius_gyro_difference_derivatives_match_finite_differences(name: str, c: float, where: str) -> None:
+    """Jacobians in ``x`` and ``y`` against central differences (float64) at ``x = 0`` and at ``x = y``, the
+    inputs where a normalised or branch-switched spelling could be value-correct with a wrong derivative."""
+    m = _mobius_model(name, jnp.float64)
+    y_D = jnp.asarray([0.21, -0.37, 0.14, 0.05])
+    x_D = jnp.zeros(4) if where == "origin" else y_D
+    jac_x = np.asarray(jax.jacfwd(lambda a: m.gyro_difference(a, y_D, c))(x_D))
+    jac_y = np.asarray(jax.jacfwd(lambda b: m.gyro_difference(x_D, b, c))(y_D))
+    fd_x = _central_fd_jacobian(lambda a: m.gyro_difference(jnp.asarray(a), y_D, c), np.asarray(x_D))
+    fd_y = _central_fd_jacobian(lambda b: m.gyro_difference(x_D, jnp.asarray(b), c), np.asarray(y_D))
+    np.testing.assert_allclose(jac_x, fd_x, atol=1e-7)
+    np.testing.assert_allclose(jac_y, fd_y, atol=1e-7)
+    if where == "coincident":
+        # d/dy (⊖x ⊕ y) at y = x is the inverse of the conformal-factor ratio: λ_x/2 · I for c > 0, I at c = 0.
+        lam = 2.0 / (1.0 - c * float(jnp.dot(y_D, y_D)))
+        np.testing.assert_allclose(jac_y, (lam / 2.0) * np.eye(4), atol=1e-9)
+
+
+@pytest.mark.parametrize("where", ["origin", "coincident"])
+def test_stereographic_gyro_difference_curvature_derivative_at_c_zero(where: str) -> None:
+    """``∂/∂c`` (and the mixed ``∂²/∂c∂y``) at ``c = 0`` against central differences in ``c``."""
+    m = hj.manifolds.Stereographic(dtype=jnp.float64)
+    y_D = jnp.asarray([0.21, -0.37, 0.14, 0.05])
+    x_D = jnp.zeros(4) if where == "origin" else jnp.asarray([0.3, 0.1, -0.2, 0.25])
+    h = 1e-5
+    dc = np.asarray(jax.jacfwd(lambda c: m.gyro_difference(x_D, y_D, c))(0.0))
+    fd = (np.asarray(m.gyro_difference(x_D, y_D, h)) - np.asarray(m.gyro_difference(x_D, y_D, -h))) / (2 * h)
+    np.testing.assert_allclose(dc, fd, atol=1e-8)
+    mixed = np.asarray(jax.jacfwd(lambda c: jax.jacfwd(lambda b: m.gyro_difference(x_D, b, c))(y_D))(0.0))
+    jac_p = np.asarray(jax.jacfwd(lambda b: m.gyro_difference(x_D, b, h))(y_D))
+    jac_m = np.asarray(jax.jacfwd(lambda b: m.gyro_difference(x_D, b, -h))(y_D))
+    np.testing.assert_allclose(mixed, (jac_p - jac_m) / (2 * h), atol=1e-7)
+
+
+def test_euclidean_and_product_gyro_difference() -> None:
+    mf = hj.manifolds
+    e = mf.Euclidean(dtype=jnp.float64)
+    x_D, y_D = jnp.asarray([0.3, -0.2, 0.5]), jnp.asarray([0.1, 0.4, -0.6])
+    np.testing.assert_array_equal(np.asarray(e.gyro_difference(x_D, y_D, 0.0)), np.asarray(y_D - x_D))
+    ball, sheet = mf.Poincare(dtype=jnp.float64), mf.Hyperboloid(dtype=jnp.float64)
+    product = mf.ProductManifold((ball, 3), (sheet, 3), dtype=jnp.float64)
+    cs = (0.5, 1.2)
+    xb, yb = ball.proj(jnp.asarray([0.2, -0.1, 0.3]), 0.5), ball.proj(jnp.asarray([-0.4, 0.2, 0.1]), 0.5)
+    xh = sheet.expmap_0(jnp.asarray([0.0, 0.3, -0.5]), 1.2)
+    yh = sheet.expmap_0(jnp.asarray([0.0, -0.2, 0.4]), 1.2)
+    got = product.gyro_difference(jnp.concatenate([xb, xh]), jnp.concatenate([yb, yh]), cs)
+    want = jnp.concatenate([ball.gyro_difference(xb, yb, 0.5), sheet.gyro_difference(xh, yh, 1.2)])
+    np.testing.assert_array_equal(np.asarray(got), np.asarray(want))
+
+
+@pytest.mark.parametrize("name", [*_ORIGIN_MODELS, "ProductManifold"])
+def test_every_model_satisfies_the_manifold_protocol_with_origin_and_gyro_difference(name: str) -> None:
+    mf = hj.manifolds
+    m = mf.ProductManifold((mf.Poincare(), 2)) if name == "ProductManifold" else getattr(mf, name)()
+    assert isinstance(m, mf.Manifold)
+    for method in ("proj", "origin", "gyro_difference"):
+        assert callable(getattr(m, method))
