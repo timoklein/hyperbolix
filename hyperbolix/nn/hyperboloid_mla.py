@@ -46,7 +46,7 @@ from jaxtyping import Array, Bool, Float, Int
 from .hyperboloid_core import MATMUL_PRECISION, hyperboloid_midpoint, spatial_to_hyperboloid
 from .hyperboloid_linear import HyperboloidHTCLinear
 from .hyperboloid_positional import hope_rotate_space
-from .hyperboloid_regularization import HRCRMSNorm
+from .hyperboloid_regularization import HyperboloidHRCRMSNorm
 
 # HELM's masked_fill value. Finite, so a fully masked row softmaxes to a finite uniform row
 # instead of NaN; it is added in the (at least float32) softmax dtype, where it is representable.
@@ -329,7 +329,9 @@ class LorentzMLA(nnx.Module):
 
         self.wq = projection(dim, num_heads * (self.qk_head_dim - 1))
         self.wkv_a = projection(dim, kv_lora_rank + rope_spatial)
-        self.kv_norm = HRCRMSNorm(kv_lora_rank, rngs=rngs, epsilon=rms_epsilon, eps=eps, param_dtype=param_dtype)
+        self.kv_norm = HyperboloidHRCRMSNorm(
+            dim=kv_lora_rank + 1, rngs=rngs, norm_eps=rms_epsilon, eps=eps, param_dtype=param_dtype
+        )
         self.wkv_b = projection(kv_lora_rank + 1, num_heads * (qk_nope_head_dim + v_head_dim - 1))
         self.wo = projection(num_heads * v_head_dim, dim - 1)
         tau = init_tau if init_tau is not None else math.sqrt(num_heads * self.qk_head_dim)
@@ -491,7 +493,7 @@ class LorentzMLA(nnx.Module):
         kv_norm_scale = self.kv_norm.rms.scale
         assert kv_norm_scale is not None  # HRCRMSNorm keeps nnx.RMSNorm's default use_scale=True
         norm_dtype = jnp.promote_types(work_dtype, kv_norm_scale[...].dtype)
-        latent_point_BSZ = self.kv_norm(latent_BSR.astype(norm_dtype), c, c, space_only=True).astype(
+        latent_point_BSZ = self.kv_norm(latent_BSR.astype(norm_dtype), c, c_out=c, space_only=True).astype(
             work_dtype
         )  # (B, S, Z) = (B, S, R+1)
         key_value_BSG = self.wkv_b(latent_point_BSZ, c, c_out=c, return_space=True)  # (B, S, G) = (B, S, H*U)
