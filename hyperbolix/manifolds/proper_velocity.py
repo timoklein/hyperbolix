@@ -653,7 +653,7 @@ def _tangent_inner(
     polar = jnp.dot(perp_u_D, perp_v_D, precision=MATMUL_PRECISION) + (radial_u / beta_inv) * (radial_v / beta_inv)
     # A base point near the origin takes the Cartesian chart, for the derivative with respect to x:
     # see `_tangent_at_origin_cartesian`.
-    near_origin = jnp.sqrt(jnp.asarray(c, dtype=x.dtype)) * safe_norm(x) <= 1e-1  # `_pair_near_origin`'s threshold
+    near_origin = jnp.sqrt(jnp.asarray(c, dtype=x.dtype)) * safe_norm(x) <= 1e-1  # the hyperboloid's `_NEAR_ORIGIN`
     cartesian = jnp.dot(
         _tangent_at_origin_cartesian(u, x, near_origin, c),
         _tangent_at_origin_cartesian(v, x, near_origin, c),
@@ -691,7 +691,7 @@ def _tangent_norm(v: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurva
     # A base point near the origin takes the Cartesian chart, for the derivative with respect to x:
     # see `_tangent_at_origin_cartesian`. `safe_norm` keeps the exact zero and the zero gradient at
     # v = 0.
-    near_origin = jnp.sqrt(jnp.asarray(c, dtype=x.dtype)) * safe_norm(x) <= 1e-1  # `_pair_near_origin`'s threshold
+    near_origin = jnp.sqrt(jnp.asarray(c, dtype=x.dtype)) * safe_norm(x) <= 1e-1  # the hyperboloid's `_NEAR_ORIGIN`
     cartesian = safe_norm(_tangent_at_origin_cartesian(v, x, near_origin, c))
     return jnp.where(near_origin, cartesian, polar)
 

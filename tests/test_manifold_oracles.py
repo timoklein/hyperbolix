@@ -44,7 +44,7 @@ from hyperbolix.manifolds import isometry_mappings as iso
 from hyperbolix.manifolds._gyrovector_core import _conformal_factor, _conformal_factor_batch, _proj
 from hyperbolix.manifolds.hyperboloid import _compute_mlr, _compute_mlr_from_products, _polar_frame
 from hyperbolix.nn.hyperboloid_core import sinh_lift_to_hyperboloid, spatial_to_hyperboloid
-from hyperbolix.utils.math_utils import MIN_NORM, clamp_to, floor_at
+from hyperbolix.utils.math_utils import MIN_NORM, clamp_to, floor_at, safe_norm
 from hyperbolix.utils.math_utils import sinh as safe_sinh
 from hyperbolix.utils.precision import MATMUL_PRECISION
 
@@ -1322,7 +1322,7 @@ def test_hyperboloid_dist_on_a_shared_ray_is_the_radius_difference(dtype, rtol: 
     # exact power of two apart, ``_polar_frame``'s two unit directions are bit-identical, so there is
     # no fake angle for sqrt(r_x·r_y) to amplify. If this ever fires, the pair is not collinear in
     # the dtype and the two value assertions below are measuring luck again.
-    assert float(_polar_frame(x_A, y_A, c).chord) == 0.0, "ray pair is not collinear in this dtype"
+    assert float(_polar_frame(x_A, y_A, c).chord_sq) == 0.0, "ray pair is not collinear in this dtype"
 
     same_ray = float(manifold.dist(x_A, y_A, c))
     assert same_ray == pytest.approx((b_stored - a_stored) / np.sqrt(c), rel=tol)
@@ -4562,7 +4562,9 @@ def test_halfspace_dist_0_matches_the_decimal_oracle(dtype, c: float):
 def _gyro_difference_1_6(x_A, y_A, c, close_pairs: bool = False):
     """Hyperboloid ``gyro_difference`` as 1.6.0 spelled it (Cartesian boost near the origin, polar frame elsewhere),
     on the library's own primitives: the reference that pins the 1.7.0 rebuild on ``_gyro_difference_spatial``."""
-    use_cartesian = hyp_impl._pair_near_origin(x_A, y_A, c)
+    # 1.6's near test: either scaled spatial radius at most 1e-1, on `safe_norm`
+    sqrt_c = jnp.sqrt(jnp.asarray(c, dtype=x_A.dtype))
+    use_cartesian = sqrt_c * jnp.minimum(safe_norm(x_A[1:]), safe_norm(y_A[1:])) <= 1e-1
     origin_A = hyp_impl._create_origin(c, x_A.shape[0] - 1, dtype=x_A.dtype)
     cart_x_A = jnp.where(use_cartesian, x_A, origin_A)
     cart_y_A = jnp.where(use_cartesian, y_A, origin_A)
@@ -4580,7 +4582,7 @@ def _gyro_difference_1_6(x_A, y_A, c, close_pairs: bool = False):
         diff_radial = jnp.dot(diff_D, frame.x_hat_D, precision=MATMUL_PRECISION)
         perp_close_D = diff_D - diff_radial * frame.x_hat_D
         radial_close = (diff_radial - (2.0 * small_s**2) * frame.r_x) / floor_at(frame.sqrt_c * frame.x_time, MIN_NORM)
-        perp_D = jnp.where(close_pair & (frame.chord > 0), perp_close_D, perp_y_D)
+        perp_D = jnp.where(close_pair & (frame.chord_sq > 0), perp_close_D, perp_y_D)
         radial = jnp.where(close_pair, radial_close, radial_far)
         residue = jnp.dot(perp_D, frame.x_hat_D, precision=MATMUL_PRECISION)
         res_s_D = perp_D + (radial - residue) * frame.x_hat_D
