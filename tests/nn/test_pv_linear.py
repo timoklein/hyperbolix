@@ -13,7 +13,7 @@ import pytest
 from flax import nnx
 
 from hyperbolix.manifolds import ProperVelocity
-from hyperbolix.nn import HypLinearPV
+from hyperbolix.nn import PVLinear
 from hyperbolix.nn.pv_linear import _pv_fc_forward
 from hyperbolix.utils.math_utils import sinh
 
@@ -62,12 +62,12 @@ def test_pv_linear_tangent_matches_manual_lift(dtype):
     v = _manifold_points(dtype, (batch_size, in_dim))
     manifold = _manifold(dtype)
 
-    manifold_layer = HypLinearPV(manifold, in_dim, out_dim, rngs=nnx.Rngs(7), input_space="manifold")
-    tangent_layer = HypLinearPV(manifold, in_dim, out_dim, rngs=nnx.Rngs(7), input_space="tangent")
+    manifold_layer = PVLinear(in_dim=in_dim, out_dim=out_dim, rngs=nnx.Rngs(7), input_space="manifold", dtype=manifold.dtype)
+    tangent_layer = PVLinear(in_dim=in_dim, out_dim=out_dim, rngs=nnx.Rngs(7), input_space="tangent", dtype=manifold.dtype)
 
     x = jax.vmap(manifold.expmap_0, in_axes=(0, None))(v, 1.0)
-    y_manual = manifold_layer(x, c=1.0)
-    y_tangent = tangent_layer(v, c=1.0)
+    y_manual = manifold_layer(x, 1.0)
+    y_tangent = tangent_layer(v, 1.0)
 
     atol = 1e-5 if dtype == jnp.float32 else 1e-10
     assert jnp.allclose(y_manual, y_tangent, atol=atol)
@@ -89,18 +89,19 @@ def test_pv_linear_matches_eq22_transcription(c, inner_activation):
     manifold = _manifold(dtype)
     x = jax.random.normal(jax.random.PRNGKey(0), (batch_size, in_dim), dtype=dtype) * 0.5
 
-    layer = HypLinearPV(
-        manifold,
-        in_dim,
-        out_dim,
+    layer = PVLinear(
+        in_dim=in_dim,
+        out_dim=out_dim,
         rngs=nnx.Rngs(9),
-        inner_activation=inner_activation,
+        activation=inner_activation,
         param_dtype=dtype,
+        input_space="manifold",
+        dtype=manifold.dtype,
     )
     layer.kernel[...] = jax.random.normal(jax.random.PRNGKey(1), (out_dim, in_dim), dtype=dtype)
     layer.bias[...] = jax.random.normal(jax.random.PRNGKey(2), (out_dim, 1), dtype=dtype) * 0.3
 
-    y = layer(x, c=c)
+    y = layer(x, c)
     np_activation = np.tanh if inner_activation is not None else None
     expected = pv_fc_reference(x, layer.kernel[...], layer.bias[...], c, inner_activation=np_activation)
 
@@ -117,8 +118,15 @@ def test_pv_linear_different_curvatures():
     batch_size, in_dim, out_dim = 4, 5, 3
     x = _manifold_points(dtype, (batch_size, in_dim))
 
-    layer = HypLinearPV(_manifold(dtype), in_dim, out_dim, rngs=nnx.Rngs(42), param_dtype=dtype)
-    outputs = [layer(x, c=c) for c in (0.1, 1.0, 2.0)]
+    layer = PVLinear(
+        in_dim=in_dim,
+        out_dim=out_dim,
+        rngs=nnx.Rngs(42),
+        param_dtype=dtype,
+        input_space="manifold",
+        dtype=_manifold(dtype).dtype,
+    )
+    outputs = [layer(x, c) for c in (0.1, 1.0, 2.0)]
 
     assert all(jnp.isfinite(y).all() and y.shape == (batch_size, out_dim) for y in outputs)
     for i in range(len(outputs)):
@@ -135,10 +143,10 @@ def test_pv_linear_chained_with_regression(dtype):
     x = _manifold_points(dtype, (batch_size, in_dim))
     manifold = _manifold(dtype)
 
-    linear = HypLinearPV(manifold, in_dim, hidden_dim, rngs=nnx.Rngs(42))
+    linear = PVLinear(in_dim=in_dim, out_dim=hidden_dim, rngs=nnx.Rngs(42), input_space="manifold", dtype=manifold.dtype)
     regression = HypRegressionPV(manifold, hidden_dim, out_dim, rngs=nnx.Rngs(43))
 
-    h = linear(x, c=1.0)
+    h = linear(x, 1.0)
     y = regression(h, c=1.0)
 
     assert y.shape == (batch_size, out_dim)
@@ -148,7 +156,7 @@ def test_pv_linear_chained_with_regression(dtype):
 
 def test_pv_linear_rejects_bad_input_space():
     with pytest.raises(ValueError, match="input_space"):
-        HypLinearPV(_manifold(jnp.float32), 3, 2, rngs=nnx.Rngs(0), input_space="nope")
+        PVLinear(in_dim=3, out_dim=2, rngs=nnx.Rngs(0), input_space="nope", dtype=_manifold(jnp.float32).dtype)
 
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
@@ -162,7 +170,7 @@ def test_pv_linear_init_default_he(dtype):
     cross-entropy loss).
     """
     in_dim, out_dim = 64, 32
-    layer = HypLinearPV(_manifold(dtype), in_dim, out_dim, rngs=nnx.Rngs(42))
+    layer = PVLinear(in_dim=in_dim, out_dim=out_dim, rngs=nnx.Rngs(42), input_space="manifold", dtype=_manifold(dtype).dtype)
 
     kernel = layer.kernel[...]
     bias = layer.bias[...]
@@ -181,18 +189,33 @@ def test_pv_linear_init_default_he(dtype):
 def test_pv_linear_init_paper_override(dtype):
     """``kernel_init_std=1e-2`` reproduces the paper's PVManifoldMLR recipe."""
     in_dim, out_dim = 64, 32
-    layer = HypLinearPV(_manifold(dtype), in_dim, out_dim, rngs=nnx.Rngs(42), kernel_init_std=1e-2)
+    layer = PVLinear(
+        in_dim=in_dim,
+        out_dim=out_dim,
+        rngs=nnx.Rngs(42),
+        init_scale=1e-2,
+        input_space="manifold",
+        dtype=_manifold(dtype).dtype,
+    )
 
     kernel = layer.kernel[...]
     assert jnp.max(jnp.abs(kernel)) < 0.1, f"kernel too large for std=1e-2 override: max={jnp.max(jnp.abs(kernel))}"
 
 
-def test_pv_linear_rejects_non_pv_manifold():
-    class Fake:
-        pass
-
-    with pytest.raises(TypeError, match="ProperVelocity"):
-        HypLinearPV(Fake(), 3, 2, rngs=nnx.Rngs(0))  # type: ignore[arg-type]
+def test_pv_linear_requires_its_arguments():
+    """Each required constructor argument has no default, the constructor takes no positional
+    argument and no manifold, and a call without ``c`` raises ``TypeError``."""
+    required = {"in_dim": 3, "out_dim": 2, "input_space": "manifold", "rngs": nnx.Rngs(0)}
+    for name in required:
+        with pytest.raises(TypeError):
+            PVLinear(**{k: v for k, v in required.items() if k != name})
+    with pytest.raises(TypeError):
+        PVLinear(*required.values())
+    with pytest.raises(TypeError):
+        PVLinear(_manifold(jnp.float32), **required)
+    layer = PVLinear(**required)
+    with pytest.raises(TypeError):
+        layer(_manifold_points(jnp.float32, (4, 3)))
 
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
@@ -202,8 +225,8 @@ def test_pv_fc_forward_helper_matches_layer(dtype):
     x = _manifold_points(dtype, (batch_size, in_dim))
     manifold = _manifold(dtype)
 
-    layer = HypLinearPV(manifold, in_dim, out_dim, rngs=nnx.Rngs(11))
-    y_layer = layer(x, c=1.0)
+    layer = PVLinear(in_dim=in_dim, out_dim=out_dim, rngs=nnx.Rngs(11), input_space="manifold", dtype=manifold.dtype)
+    y_layer = layer(x, 1.0)
     y_helper = _pv_fc_forward(
         x,
         layer.kernel[...],
@@ -260,11 +283,11 @@ def test_pv_linear_identity_at_zero_bias_and_zero_input(dtype):
     manifold = _manifold(dtype)
     x = jnp.zeros((batch_size, in_dim), dtype=dtype)
 
-    layer = HypLinearPV(manifold, in_dim, out_dim, rngs=nnx.Rngs(3))
+    layer = PVLinear(in_dim=in_dim, out_dim=out_dim, rngs=nnx.Rngs(3), input_space="manifold", dtype=manifold.dtype)
     # Force zero bias.
     layer.bias = nnx.Param(jnp.zeros_like(layer.bias[...]))
 
-    y = layer(x, c=1.0)
+    y = layer(x, 1.0)
     atol = 1e-5 if dtype == jnp.float32 else 1e-12
     assert jnp.allclose(y, jnp.zeros_like(y), atol=atol)
 
@@ -291,7 +314,7 @@ def test_pv_linear_trains_with_euclidean_adam(dtype):
 
     class TinyPVModel(nnx.Module):
         def __init__(self, rngs: nnx.Rngs):
-            self.linear = HypLinearPV(manifold, in_dim, hidden_dim, rngs=rngs)
+            self.linear = PVLinear(in_dim=in_dim, out_dim=hidden_dim, rngs=rngs, input_space="manifold", dtype=manifold.dtype)
             self.head = HypRegressionPV(manifold, hidden_dim, out_dim, rngs=rngs)
 
         def __call__(self, inputs, curvature):

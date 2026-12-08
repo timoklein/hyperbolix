@@ -1434,12 +1434,12 @@ def test_end_to_end_poincare(dtype):
 @pytest.mark.parametrize("dtype", DTYPES)
 def test_end_to_end_pv(dtype):
     """HypLinearPV -> GyroBatchNorm -> GyroRMSNorm -> HypRegressionPV: finite loss/grads."""
-    from hyperbolix.nn import HypLinearPV, HypRegressionPV
+    from hyperbolix.nn import HypRegressionPV, PVLinear
 
     manifold = ProperVelocity(dtype=dtype)
     c = 1.0
     rngs = nnx.Rngs(0)
-    fc = HypLinearPV(manifold, 6, 6, rngs=rngs)
+    fc = PVLinear(in_dim=6, out_dim=6, rngs=rngs, input_space="manifold", dtype=manifold.dtype)
     bn = PVGyroBatchNorm(dim=6, dtype=manifold.dtype)
     rms = PVGyroRMSNorm(dim=6, dtype=manifold.dtype)
     head = HypRegressionPV(manifold, 6, 3, rngs=rngs)

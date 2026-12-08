@@ -73,7 +73,7 @@ from .poincare_linear import PoincareGaneaLinear, PoincarePPLinear
 from .poincare_regression import PoincareGaneaMLR, PoincarePPMLR
 from .poincare_vq import PoincareVQEmbedding, PoincareVQMLR, PoincareVQOutput
 from .pv_conv import HypConv2DPV
-from .pv_linear import HypLinearPV
+from .pv_linear import PVLinear
 from .pv_regression import HypRegressionPV
 
 # The submodule `hyperboloid_residual` (the residual layer) has the name of the function
@@ -98,7 +98,6 @@ __all__ = [
     "HypLinearHyperboloidFHCNN",
     "HypLinearHyperboloidFHNN",
     "HypLinearHyperboloidPLFC",
-    "HypLinearPV",
     "HypRegressionHyperboloid",
     "HypRegressionPV",
     "HyperPPFeatureScaling",
@@ -121,6 +120,7 @@ __all__ = [
     "MoERoutingStats",
     "PVGyroBatchNorm",
     "PVGyroRMSNorm",
+    "PVLinear",
     "PoincareBatchNorm2D",
     "PoincareBusemannLinear",
     "PoincareBusemannMLR",
