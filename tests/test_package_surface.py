@@ -70,6 +70,32 @@ def test_optim_exports_the_optimizer_state_types() -> None:
     assert hyperbolix.optim.RSGDState is RSGDState
 
 
+def test_nn_all_lists_every_public_layer_and_function_once() -> None:
+    """``hyperbolix.nn.__all__`` is complete: every public class and function defined in a public module of
+    ``hyperbolix/nn/`` is listed, each entry resolves to the object of that name, and none is listed twice."""
+    import importlib
+    import inspect
+    import pkgutil
+
+    import hyperbolix.nn
+
+    exported = hyperbolix.nn.__all__
+    assert len(exported) == len(set(exported)), "duplicate entry in hyperbolix.nn.__all__"
+    for name in exported:
+        assert hasattr(hyperbolix.nn, name), name
+    missing = []
+    for info in pkgutil.iter_modules(hyperbolix.nn.__path__, "hyperbolix.nn."):
+        if info.name.rsplit(".", 1)[-1].startswith("_"):
+            continue
+        module = importlib.import_module(info.name)
+        for name, obj in vars(module).items():
+            defined_here = getattr(obj, "__module__", None) == info.name
+            if not name.startswith("_") and defined_here and (inspect.isclass(obj) or inspect.isfunction(obj)):
+                if name not in exported or getattr(hyperbolix.nn, name) is not obj:
+                    missing.append(f"{info.name}.{name}")
+    assert not missing, missing
+
+
 def test_version_matches_installed_metadata() -> None:
     """``hyperbolix.__version__`` is the installed distribution's version."""
     from importlib.metadata import version
