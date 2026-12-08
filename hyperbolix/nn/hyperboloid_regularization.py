@@ -12,7 +12,7 @@ Key components:
 - HyperboloidHRCLayerNorm: Hyperbolic layer normalization with curvature change
 - HyperboloidHRCRMSNorm: Hyperbolic RMS normalization with curvature change
 - HyperboloidHRCBatchNorm: Hyperbolic batch normalization with curvature change
-- FGGMeanOnlyBatchNorm: Mean-only batch normalization for FGG-LNN (no variance division)
+- HyperboloidFGGBatchNorm: Mean-only batch normalization for FGG-LNN (no variance division)
 
 References
 ----------
@@ -455,7 +455,7 @@ class HyperboloidHRCBatchNorm(nnx.Module):
         return hyperboloid_hrc(x, bn_fn, c, c_out=c_out, eps=self.eps)
 
 
-class FGGMeanOnlyBatchNorm(nnx.Module):
+class HyperboloidFGGBatchNorm(nnx.Module):
     """Mean-only batch normalization for FGG-LNN layers.
 
     Subtracts the batch mean from spatial components without dividing by variance,
@@ -463,7 +463,7 @@ class FGGMeanOnlyBatchNorm(nnx.Module):
     causes in hyperbolic space (exponentially large/small variance denominators)
     while still centering activations for stable training.
 
-    Designed to pair with weight normalization (``FGGLinear(use_weight_norm=True)``),
+    Designed to pair with weight normalization (``HyperboloidFGGLinear(use_weight_norm=True)``),
     which handles magnitude control. Together they replace standard BatchNorm in
     fully hyperbolic FGG-LNN networks.
 
@@ -472,8 +472,9 @@ class FGGMeanOnlyBatchNorm(nnx.Module):
 
     Parameters
     ----------
-    num_features : int
-        Number of spatial features (D, not D+1).
+    dim : int
+        Ambient dimension of the points (time coordinate included); the ``dim - 1``
+        spatial coordinates are centered.
     use_running_average : bool, optional
         If True, center with the running mean instead of the batch mean
         (default: False). Overridable at call time; ``model.eval()`` /
@@ -483,6 +484,8 @@ class FGGMeanOnlyBatchNorm(nnx.Module):
         Update: ``running_mean = momentum * running_mean + (1 - momentum) * batch_mean``.
     eps : float, optional
         Numerical stability floor for HRC time reconstruction (default: 1e-7).
+    dtype : DTypeLike or None, optional
+        Compute and output dtype; ``None`` (the default) is the input's dtype.
     param_dtype : DTypeLike
         Storage dtype of the learnable bias and the running mean (default: jnp.float32). The
         running mean is stored in float32 for half-precision parameters: its EMA steps
@@ -498,17 +501,20 @@ class FGGMeanOnlyBatchNorm(nnx.Module):
 
     def __init__(
         self,
-        num_features: int,
         *,
+        dim: int,
         use_running_average: bool = False,
         momentum: float = 0.99,
         eps: float = 1e-7,
+        dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
     ):
-        self.num_features = num_features
+        self.dim = dim
         self.use_running_average = use_running_average
         self.momentum = momentum
         self.eps = eps
+        self.dtype = dtype
+        num_features = dim - 1  # the spatial coordinates are centered
 
         # Pin the bias/running-mean storage dtype. NNX casts assignments back
         # to a Variable's init dtype, so a float64 init (which a bare
@@ -518,29 +524,30 @@ class FGGMeanOnlyBatchNorm(nnx.Module):
         # param_dtype=jnp.float64 for a fully float64 network.
         # Learnable bias (shift after centering)
         self.bias = nnx.Param(jnp.zeros((num_features,), dtype=param_dtype))
-        # Running mean for eval mode, never below float32 (as HyperboloidHRCBatchNorm's statistics): float32 and
-        # float64 parameters keep their dtype.
+        # Running mean for eval mode, never below float32 (as HyperboloidHRCBatchNorm's statistics):
+        # float32 and float64 parameters keep their dtype.
         self.running_mean = nnx.BatchStat(jnp.zeros((num_features,), dtype=jnp.promote_types(param_dtype, jnp.float32)))
 
     def __call__(
         self,
-        x: Float[Array, "batch dim_plus_1"],
-        c_in: float = 1.0,
+        x: Float[Array, "batch dim"],
+        c: float,
+        *,
         c_out: float | None = None,
         use_running_average: bool | None = None,
         update_running_mean: bool = True,
-    ) -> Float[Array, "batch dim_plus_1"]:
+    ) -> Float[Array, "batch dim"]:
         """Apply mean-only batch normalization via HRC.
 
         Parameters
         ----------
-        x : Array, shape (B, D+1) or (B, ..., D+1)
-            Input points on hyperboloid with curvature ``c_in``.
-        c_in : float, optional
-            Input curvature (default: 1.0).
+        x : Array, shape (B, dim) or (B, ..., dim)
+            Input points on hyperboloid with curvature ``c``.
+        c : float
+            Input curvature.
         c_out : float or None, optional
-            Output curvature. None (the default) means the same as ``c_in``, so a caller who
-            passes only ``c_in`` stays on the input's sheet.
+            Output curvature. None (the default) means the same as ``c``, so the output
+            stays on the input's sheet.
         use_running_average : bool or None, optional
             If True, use running mean (eval mode). If False, compute from
             batch and update running mean (train mode). None uses the
@@ -560,8 +567,10 @@ class FGGMeanOnlyBatchNorm(nnx.Module):
         # Resolve use_running_average: call-time > constructor
         if use_running_average is None:
             use_running_average = self.use_running_average
+        if self.dtype is not None:
+            x = x.astype(self.dtype)
         if c_out is None:  # plain Python branch, static under jit: stay on the input's sheet
-            c_out = c_in
+            c_out = c
 
         def mean_only_bn(z):
             # z: spatial components, shape (..., D). Cast state to the working
@@ -594,7 +603,7 @@ class FGGMeanOnlyBatchNorm(nnx.Module):
 
             return z - mean + bias
 
-        return hyperboloid_hrc(x, mean_only_bn, c_in, c_out=c_out, eps=self.eps)
+        return hyperboloid_hrc(x, mean_only_bn, c, c_out=c_out, eps=self.eps)
 
     def set_view(self, use_running_average: bool | None = None):
         """Set the eval/train mode for ``nnx.view``, as ``nnx.BatchNorm.set_view``.

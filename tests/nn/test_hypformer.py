@@ -7,7 +7,7 @@ from flax import nnx
 
 from hyperbolix.manifolds import Hyperboloid
 from hyperbolix.nn import (
-    FGGMeanOnlyBatchNorm,
+    HyperboloidFGGBatchNorm,
     HyperboloidHRCBatchNorm,
     HyperboloidHRCDropout,
     HyperboloidHRCLayerNorm,
@@ -874,12 +874,12 @@ def test_htc_wrapper_defaults_inherit_fan_in_init():
 # c_out defaults to c_in ------------------------------------------------------------------------
 
 _C_OUT_DEFAULT_LAYERS = {
-    "HTCLinear": lambda: HyperboloidHTCLinear(in_dim=5, out_dim=5, rngs=nnx.Rngs(0)),
-    "HRCDropout": lambda: HyperboloidHRCDropout(rate=0.3, rngs=nnx.Rngs(0), deterministic=True),
-    "HRCLayerNorm": lambda: HyperboloidHRCLayerNorm(dim=5, rngs=nnx.Rngs(0)),
-    "HRCRMSNorm": lambda: HyperboloidHRCRMSNorm(dim=5, rngs=nnx.Rngs(0)),
-    "HRCBatchNorm": lambda: HyperboloidHRCBatchNorm(dim=5, rngs=nnx.Rngs(0)),
-    "FGGMeanOnlyBatchNorm": lambda: FGGMeanOnlyBatchNorm(4),
+    "HyperboloidHTCLinear": lambda: HyperboloidHTCLinear(in_dim=5, out_dim=5, rngs=nnx.Rngs(0)),
+    "HyperboloidHRCDropout": lambda: HyperboloidHRCDropout(rate=0.3, rngs=nnx.Rngs(0), deterministic=True),
+    "HyperboloidHRCLayerNorm": lambda: HyperboloidHRCLayerNorm(dim=5, rngs=nnx.Rngs(0)),
+    "HyperboloidHRCRMSNorm": lambda: HyperboloidHRCRMSNorm(dim=5, rngs=nnx.Rngs(0)),
+    "HyperboloidHRCBatchNorm": lambda: HyperboloidHRCBatchNorm(dim=5, rngs=nnx.Rngs(0)),
+    "HyperboloidFGGBatchNorm": lambda: HyperboloidFGGBatchNorm(dim=5),
 }
 
 

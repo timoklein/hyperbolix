@@ -65,7 +65,7 @@ from .hyperboloid_moe import (
 from .hyperboloid_positional import HyperbolicRoPE, HypformerPositionalEncoding, hope, hope_rotate_space
 from .hyperboloid_regression import FGGLorentzMLR, HypRegressionHyperboloid
 from .hyperboloid_regularization import (
-    FGGMeanOnlyBatchNorm,
+    HyperboloidFGGBatchNorm,
     HyperboloidHRCBatchNorm,
     HyperboloidHRCDropout,
     HyperboloidHRCLayerNorm,
@@ -91,7 +91,6 @@ __all__ = [
     "FGGConv2D",
     "FGGLinear",
     "FGGLorentzMLR",
-    "FGGMeanOnlyBatchNorm",
     "HypConv2DHyperboloid",
     "HypConv2DHyperboloidFHNN",
     "HypConv2DHyperboloidILNN",
@@ -118,6 +117,7 @@ __all__ = [
     "HyperbolicLinearAttention",
     "HyperbolicRoPE",
     "HyperbolicSoftmaxAttention",
+    "HyperboloidFGGBatchNorm",
     "HyperboloidGyroBatchNorm",
     "HyperboloidGyroRMSNorm",
     "HyperboloidHRCBatchNorm",
