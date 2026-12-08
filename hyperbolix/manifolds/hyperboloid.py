@@ -337,7 +337,7 @@ def _addition(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c: S
     against 88 µs for the same fusion rooted in a row reduction. Without the round trip the root is
     the ``f32[512]`` first stage of a flat sum and the kernel is fast again. Measured on an A100
     (jax 0.9.1, float32, ``c = 0.5``, ``B = 4096``, ``D = 64``, radius ~3) on
-    ``HypLinearHyperboloidPLFC(65, 65, use_gyro_bias=True)`` forward+backward: 2.41 ms -> 0.58 ms,
+    ``HyperboloidPLFCLinear(in_dim=65, out_dim=65, use_gyro_bias=True, ...)`` forward+backward: 2.41 ms -> 0.58 ms,
     against 0.61 ms for the pre-boost round-trip spelling; the forward is unchanged at ~0.21 ms.
     Bit-identical output and bit-identical ``∂L/∂gyro_bias`` (max relative deviation 0.0 on both),
     so nothing numerical rides on it. Evidence (the ``logs/`` tree is gitignored and local):
@@ -2135,7 +2135,7 @@ def _log_radius_concat(
     radius 5, ``c = 1``). So this keeps the reference spelling, which reads only the ``N`` time
     coordinates: rebuilding the time from the flattened scaled space part with ``_time_slot`` gave
     the same LogCat outputs bit for bit and cost 1.3x the patch-based ILNN conv forward of
-    hyperbolix 1.6.0 (float32, CPU). ``HypConv2DHyperboloidILNN`` now forms this same time formula
+    hyperbolix 1.6.0 (float32, CPU). ``HyperboloidILNNConv2D`` now forms this same time formula
     as a window sum over ``t_i^2 - 1/c`` (``_ilnn_conv_forward``).
 
     When ``N = 1`` the scale is ``1`` and this reduces exactly to ``_hcat``.
@@ -2145,7 +2145,7 @@ def _log_radius_concat(
        implementation and hyperbolix ≤ 0.11 had the two arguments the other way round, which
        amplifies the spatial radius by ≈ √N per concatenation — worse than plain ``_hcat``,
        which it was meant to correct. Fixed 2026-07-31; see
-       ``HypConv2DHyperboloidILNN.kernel_init_std`` for the coupled init change.
+       ``HyperboloidILNNConv2D.init_scale`` for the coupled init change.
 
     Args:
         points: N points in (d+1)-dimensional ambient space, shape (N, d+1).
@@ -2238,7 +2238,7 @@ def _compute_mlr_from_products(
 
     :func:`_compute_mlr` forms ``zx_rem_BP = x[:, 1:] @ z.T`` and calls this, so its value and
     derivatives are unchanged. A caller that already holds the two quantities without the points
-    themselves calls it directly: ``HypConv2DHyperboloidILNN`` computes the LogCat time coordinate
+    themselves calls it directly: ``HyperboloidILNNConv2D`` computes the LogCat time coordinate
     of every patch with a window sum and the spatial product with a convolution, never building
     the LogCat point. Such a caller must form ``zx_rem_BP`` at ``MATMUL_PRECISION``, as
     :func:`_compute_mlr` does.

@@ -196,7 +196,7 @@ class PoincareVQEmbedding(nnx.Module):
         # leave a code off the ball. With the default init_scale every proj is a
         # no-op. Drawn in param_dtype and stored in param_dtype but never below float32: both
         # buffers move only by EMA, and a bfloat16 EMA with decay 0.99 stops moving once the update
-        # falls under its resolution (as HRCBatchNorm's running statistics). Float32 and float64
+        # falls under its resolution (as HyperboloidHRCBatchNorm's running statistics). Float32 and float64
         # are unchanged. The proj runs in the storage dtype.
         stats_dtype = jnp.promote_types(param_dtype, jnp.float32)
         init_KC = jax.random.normal(rngs.params(), (num_codes, dim), dtype=param_dtype) * init_scale

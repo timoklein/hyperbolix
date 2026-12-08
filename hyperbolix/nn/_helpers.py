@@ -1,13 +1,10 @@
 """Shared helpers for hyperbolic nn layer modules.
 
-Note on layer-side manifold storage: every layer in ``hyperbolix.nn``
-stores its manifold via ``self.manifold = manifold_module``. This is safe
-even when the same manifold instance is shared across multiple layers (or
-reused inside ``nnx.scan`` / ``nnx.fori_loop``) because manifolds are plain
-Python classes — not ``nnx.Module`` — so the assignment registers as static
-graphdef metadata and contributes nothing to the NNX state pytree. Do not
-wrap the assignment in ``nnx.data(...)`` or ``object.__setattr__``; both
-would be no-ops here and only obscure intent.
+Note on manifolds in layers: no layer in ``hyperbolix.nn`` takes or stores a
+manifold. A layer builds the manifold object it needs at call time, in its
+``dtype`` (the input's dtype when ``dtype`` is ``None``). Manifolds are plain
+Python classes without state — not ``nnx.Module`` — so this adds no
+parameters and nothing to the NNX state pytree.
 """
 
 from typing import Any, cast
@@ -27,7 +24,7 @@ def _cast_params_to_input_dtype(args: TupleArg, /, *, dtype: Any = None, inexact
 
     Flax's default promotes the input and the parameters to a common dtype, so float32
     parameters would lift a bfloat16/float16 input to float32, and float64 parameters a float32
-    input to float64. Casting the parameters to the input's dtype at use, as :class:`HTCLinear`
+    input to float64. Casting the parameters to the input's dtype at use, as :class:`HyperboloidHTCLinear`
     does, keeps compute in the input dtype. For a float32 or float64 input with float32
     parameters it is the cast Flax does. An integer input follows Flax's own rule (promoted to the
     parameters' dtype, at least float32).

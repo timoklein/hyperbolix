@@ -431,14 +431,14 @@ def _addition(
     # `0·inf`. Where the row is clamped the two norms are the same number, so eager values are
     # unchanged bit for bit. Under `jit`, XLA:CPU fuses this clamp differently from 1.5.2's and 1 to
     # 10 of about 2400 capped rows in 4096 round differently, by at most 2 eps of the row's largest
-    # entry (expmap, addition, `HypLinearPoincare`); 1.5.2's own jitted values differ from eager in
+    # entry (expmap, addition, `PoincareGaneaLinear`); 1.5.2's own jitted values differ from eager in
     # most rows and change with the number of cores XLA:CPU splits a fusion over.
     # The floor at 0 never binds (a root is non-negative). It keeps XLA dividing by the root, as it
     # did by the tested norm's, instead of rewriting `max_norm·denom / sqrt(·)` into
     # `max_norm·denom·rsqrt(·)`, which rounds differently: without it about half the capped rows
     # moved by up to 3 eps. Testing the cap in squared form (`norm2_safe > (max_norm·denom)²`) would
     # save this second root but flips the decision for rows on the cap, whose gradients then change
-    # outright. The `HypLinearPoincare` forward at width 16 on tangent input takes about 1.17x as
+    # outright. The `PoincareGaneaLinear` forward at width 16 on tangent input takes about 1.17x as
     # long on a multi-core CPU as in 1.5.2, with or without this second root: XLA:CPU splits its
     # fusions over threads differently. On one core the two take the same time.
     root_clamped = floor_at(jnp.sqrt(jnp.where(cond, norm2_safe, jnp.ones_like(norm2_safe))), 0.0)

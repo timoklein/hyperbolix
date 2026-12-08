@@ -8,8 +8,8 @@ For the core HTC/HRC functions, see hyperboloid_core module.
 
 Dimension key:
   B: batch size
-  I: in_spatial (in_features - 1)    O: out_spatial (out_features - 1)
-  Ai: in_ambient (in_features)       Ao: out_ambient (out_features)
+  I: in_spatial (in_dim - 1)    O: out_spatial (out_dim - 1)
+  Ai: in_ambient (in_dim)       Ao: out_ambient (out_dim)
 """
 
 import math
@@ -605,7 +605,7 @@ class HyperboloidFHCNNLinear(nnx.Module):
         normalize) are treated as static and will be baked into the compiled function.
 
     Relationship to HTC/HRC:
-        When ``normalize=False`` and ``c_in = c_out``, this layer uses the same time reconstruction
+        When ``normalize=False`` (one curvature ``c`` in and out), this layer uses the same time reconstruction
         pattern as ``hyperboloid_htc``: ``time = sqrt(||space||^2 + 1/c)``. The key difference is
         that FHCNN applies a linear transform to the full input and discards the computed time,
         while ``hyperboloid_htc`` uses the linear output directly as spatial components. When
@@ -1044,7 +1044,7 @@ class HyperboloidHTCLinear(nnx.Module):
     -----
     Weight Initialization:
         The default bound ``sqrt(3 / in_dim)`` is norm-preserving: ``U(-a, a)``
-        has entry std ``a / sqrt(3)``, and ``htc`` applies no nonlinearity to the
+        has entry std ``a / sqrt(3)``, and ``hyperboloid_htc`` applies no nonlinearity to the
         matmul output, so the per-layer input-Jacobian RMS gain is
         ``(a / sqrt(3)) * sqrt(in_dim) ~= 1``. A fixed bound such as
         ``U(-0.02, 0.02)`` (an in-house convention inherited from the FHNN/FHCNN
@@ -1109,7 +1109,7 @@ class HyperboloidHTCLinear(nnx.Module):
         dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
     ):
-        # Norm-preserving fan-in bound: U(-a, a) has entry std a/sqrt(3), and htc applies
+        # Norm-preserving fan-in bound: U(-a, a) has entry std a/sqrt(3), and hyperboloid_htc applies
         # no nonlinearity to the matmul output, so the per-layer input-Jacobian RMS gain
         # is (a/sqrt(3)) * sqrt(in_dim) ~= 1 for a = sqrt(3/in_dim). Any fixed
         # width-independent bound cannot hold gain ~= 1: a 0.02 bound gives gain
@@ -1117,7 +1117,7 @@ class HyperboloidHTCLinear(nnx.Module):
         # the float32 noise floor (constant map, zero gradients, frozen training).
         # in_dim counts the near-constant time column -- slightly conservative.
         if init_scale is None:
-            # float(): see the note in HypConv2DHyperboloidILNN -- `float.__pow__` returns Any,
+            # float(): see the note in HyperboloidILNNConv2D -- `float.__pow__` returns Any,
             # so without it the narrowing from `float | None` to `float` does not happen.
             init_scale = float((3.0 / in_dim) ** 0.5)
         out_spatial = out_dim - 1  # the linear map produces the spatial coordinates

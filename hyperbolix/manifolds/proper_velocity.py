@@ -176,7 +176,7 @@ def _addition(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature
     three ``O(e^{2a})`` terms identically — the configuration
     :func:`~hyperbolix.manifolds.hyperboloid._gyro_difference` exists for. The ambient PV spelling
     cancels in exactly the same place, so this is unchanged by the rewrite; :func:`_gyro_difference`
-    is the spelling to reach for there, and it is what ``ProperVelocityGyroBatchNorm`` centres with.
+    is the spelling to reach for there, and it is what ``PVGyroBatchNorm`` centres with.
     """
     return _hyperboloid_addition(pv_to_hyperboloid(x, c), pv_to_hyperboloid(y, c), c)[1:]
 
