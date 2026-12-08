@@ -62,7 +62,7 @@ def test_manifold_table_on_manifold_at_init(dtype, c):
     emb = LorentzEmbedding(V, A, rngs=nnx.Rngs(0), c=c, param_dtype=dtype)
 
     assert isinstance(emb.embedding, ManifoldParam)
-    assert emb.embedding.curvature == c
+    assert emb.embedding.c == c
     assert isinstance(emb.embedding.manifold, Hyperboloid)
     table_VA = emb.embedding[...]
     assert table_VA.shape == (V, A)
