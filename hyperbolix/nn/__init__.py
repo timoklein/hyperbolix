@@ -53,7 +53,7 @@ from .hyperboloid_linear import (
     HypLinearHyperboloidFHNN,
     HypLinearHyperboloidPLFC,
 )
-from .hyperboloid_mla import LorentzMLA
+from .hyperboloid_mla import HyperboloidMLA
 from .hyperboloid_moe import (
     LorentzMoE,
     LorentzMoEGate,
@@ -124,11 +124,11 @@ __all__ = [
     "HyperboloidHRCRMSNorm",
     "HyperboloidHTCLinear",
     "HyperboloidLinearAttention",
+    "HyperboloidMLA",
     "HyperboloidSoftmaxAttention",
     "HypformerPositionalEncoding",
     "LorentzConv2D",
     "LorentzEmbedding",
-    "LorentzMLA",
     "LorentzMoE",
     "LorentzMoEGate",
     "LorentzResidual",
