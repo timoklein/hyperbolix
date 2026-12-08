@@ -107,7 +107,7 @@ class HypLinearPoincare(nnx.Module):
         self.bias = ManifoldParam(
             jax.random.normal(rngs.params(), (out_dim,), dtype=param_dtype) * 0.01,
             manifold=self.manifold,
-            curvature=curvature,
+            c=curvature,
         )
 
     def __call__(

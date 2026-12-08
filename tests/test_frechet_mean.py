@@ -36,10 +36,8 @@ CURVATURES = [0.3, 1.0, 2.5]
 def _hyp_points(seed: int, n: int, dim: int, c: float, sigma: float, dtype) -> jnp.ndarray:
     """Wrapped-normal samples on the hyperboloid, shape (n, dim+1)."""
     H = Hyperboloid(dtype=dtype)
-    mu0 = H.create_origin(c, dim)
-    return wn.sample(
-        jax.random.PRNGKey(seed), mu0, c=c, scale=jnp.asarray(sigma, dtype=dtype), sample_shape=(n,), manifold_module=H
-    )
+    mu0 = H.origin(c, dim=dim + 1)
+    return wn.sample(jax.random.PRNGKey(seed), mu0, c, sample_shape=(n,), scale=jnp.asarray(sigma, dtype=dtype))
 
 
 def _stationarity_residual(x_NR, manifold, mean_R, c) -> float:

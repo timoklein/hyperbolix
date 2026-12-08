@@ -13,9 +13,8 @@ from ..manifolds.protocol import Manifold, ScalarCurvature
 
 def compute_pairwise_distances(
     points: Float[Array, "n_points dim"],
-    manifold_module: Manifold,
+    manifold: Manifold,
     c: ScalarCurvature,
-    version_idx: int = 0,
 ) -> Float[Array, "n_points n_points"]:
     """Compute pairwise geodesic distances between points on a manifold.
 
@@ -34,18 +33,8 @@ def compute_pairwise_distances(
         points: Points on the manifold, shape (n_points, dim)
             For Hyperboloid: dim is ambient dimension (dim+1)
             For PoincareBall: dim is intrinsic dimension
-        manifold_module: Manifold instance (anything satisfying the ``Manifold`` protocol)
+        manifold: Manifold instance (anything satisfying the ``Manifold`` protocol)
         c: Curvature parameter (positive scalar; a per-factor sequence for ``ProductManifold``)
-        version_idx: Distance version index (manifold-specific, default: 0)
-            For Hyperboloid:
-                0 = VERSION_DEFAULT (cancellation-free hyperbolic haversine)
-                1 = VERSION_SMOOTHENED (smoothened distance)
-            For PoincareBall:
-                0 = VERSION_MOBIUS_DIRECT (direct Möbius formula)
-                1 = VERSION_MOBIUS (via addition)
-                2 = VERSION_METRIC_TENSOR (metric tensor induced)
-            Euclidean, Stereographic and ProductManifold have a single distance
-            implementation and accept-and-ignore this argument.
 
     Returns:
         Symmetric distance matrix of shape (n_points, n_points)
@@ -62,9 +51,7 @@ def compute_pairwise_distances(
         >>> points = jax.vmap(manifold.proj, in_axes=(0, None))(points, 1.0)
         >>>
         >>> # Compute pairwise distances
-        >>> distmat = compute_pairwise_distances(
-        ...     points, manifold, c=1.0, version_idx=manifold.VERSION_DEFAULT
-        ... )
+        >>> distmat = compute_pairwise_distances(points, manifold, 1.0)
         >>> distmat.shape
         (100, 100)
 
@@ -78,7 +65,7 @@ def compute_pairwise_distances(
 
     # We need to compute dist for all pairs (i, j)
     def dist_fn(x, y):
-        return manifold_module.dist(x, y, c, version_idx)
+        return manifold.dist(x, y, c)
 
     # Use vmap to vectorize over both dimensions
     # First vmap over y (columns), then over x (rows)
@@ -100,7 +87,7 @@ def _check_delta_version(version: str) -> None:
         raise ValueError(f"version must be one of {_DELTA_VERSIONS}, got {version!r}.")
 
 
-def compute_hyperbolic_delta(distmat: Float[Array, "n_points n_points"], version: str = "average") -> Float[Array, ""]:
+def compute_hyperbolic_delta(distmat: Float[Array, "n_points n_points"], *, version: str = "average") -> Float[Array, ""]:
     """Compute the delta-hyperbolicity value from a distance matrix.
 
     Delta-hyperbolicity is a metric space property that quantifies how "tree-like"
@@ -203,9 +190,9 @@ def compute_hyperbolic_delta(distmat: Float[Array, "n_points n_points"], version
 
 def get_delta(
     points: Float[Array, "n_points dim"],
-    manifold_module: Manifold,
+    manifold: Manifold,
     c: ScalarCurvature,
-    version_idx: int = 0,
+    *,
     sample_size: int = 1500,
     version: str = "average",
     key: Key[Array, ""] | None = None,
@@ -218,9 +205,8 @@ def get_delta(
 
     Args:
         points: Points on the manifold, shape (n_points, dim)
-        manifold_module: Manifold instance (anything satisfying the ``Manifold`` protocol)
+        manifold: Manifold instance (anything satisfying the ``Manifold`` protocol)
         c: Curvature parameter (positive scalar; a per-factor sequence for ``ProductManifold``)
-        version_idx: Distance version index (manifold-specific, default: 0)
         sample_size: Maximum number of points to use for delta computation
             (default: 1500). If n_points > sample_size, randomly subsample.
         version: Which delta statistic to compute (default: "average"); any other value raises ``ValueError``
@@ -272,10 +258,10 @@ def get_delta(
         sub_points = points
 
     # Compute pairwise distances
-    distmat = compute_pairwise_distances(sub_points, manifold_module, c, version_idx)
+    distmat = compute_pairwise_distances(sub_points, manifold, c)
 
     # Compute delta-hyperbolicity
-    delta = compute_hyperbolic_delta(distmat, version)
+    delta = compute_hyperbolic_delta(distmat, version=version)
 
     # Compute diameter (maximum distance)
     diam = jnp.max(distmat)

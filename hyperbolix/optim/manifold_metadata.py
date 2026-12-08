@@ -9,7 +9,7 @@ Design rationale:
 - ``ManifoldParam`` is a thin ``nnx.Param`` subclass — all NNX machinery
   (state extraction, serialization, JIT) works unchanged
 - Manifold and curvature are stored as standard Variable metadata kwargs,
-  accessible via attribute access (``param.manifold``, ``param.curvature``)
+  accessible via attribute access (``param.manifold``, ``param.c``)
 - The manifold instance carries dtype control via ``_cast()``, so Riemannian
   optimizer operations automatically respect the layer's precision setting
 - Supports a static curvature and a learnable one (a ``LearnableCurvature``
@@ -27,7 +27,7 @@ Example:
     >>> bias = ManifoldParam(
     ...     jnp.zeros((10,)),
     ...     manifold=manifold,
-    ...     curvature=1.0,
+    ...     c=1.0,
     ... )
     >>>
     >>> # In optimizer: extract manifold info
@@ -60,7 +60,7 @@ def _is_variable_leaf(x: Any) -> bool:
 
 
 def _check_curvature(curvature: Any) -> None:
-    """Raise ``TypeError`` unless ``curvature`` is a static value or a ``LearnableCurvature``.
+    """Raise ``TypeError`` unless ``curvature`` (a ``ManifoldParam``'s ``c``) is a static value or a ``LearnableCurvature``.
 
     Any other callable (a ``lambda``, a bound method, an ``nnx.Variable``) would be evaluated
     through a Python closure. Under ``nnx.jit`` that closure reads the concrete value from trace
@@ -71,11 +71,11 @@ def _check_curvature(curvature: Any) -> None:
     entries = curvature if isinstance(curvature, (tuple, list)) else (curvature,)
     if any(callable(entry) for entry in entries):
         raise TypeError(
-            "ManifoldParam curvature must be a float (or a scalar array) or a LearnableCurvature instance, "
+            "ManifoldParam c must be a float (or a scalar array) or a LearnableCurvature instance, "
             f"got {type(curvature).__name__}. A callable such as `lambda: self.curvature()` is read through "
             "a closure that nnx.jit traces as a constant, so the optimizer would keep the c from trace time. "
             "For a learnable curvature pass the LearnableCurvature module itself "
-            "(`ManifoldParam(value, manifold=..., curvature=self.curvature)`) and let the same optimizer "
+            "(`ManifoldParam(value, manifold=..., c=self.curvature)`) and let the same optimizer "
             "update it (e.g. `wrt=nnx.Param`); the optimizer then reads c from its raw parameter."
         )
 
@@ -92,7 +92,7 @@ class ManifoldParam(nnx.Param):
         The parameter value (a JAX array).
     manifold : Manifold
         A manifold class instance (e.g., ``Poincare(dtype=jnp.float64)``).
-    curvature : float or LearnableCurvature
+    c : float or LearnableCurvature
         Either a static curvature value or the
         :class:`~hyperbolix.LearnableCurvature` module that the forward pass
         calls for this parameter's ``c``. A learnable curvature must be
@@ -124,7 +124,7 @@ class ManifoldParam(nnx.Param):
     >>> bias = ManifoldParam(
     ...     jax.random.normal(jax.random.key(0), (10,)) * 0.01,
     ...     manifold=manifold,
-    ...     curvature=1.0,
+    ...     c=1.0,
     ... )
     >>>
     >>> # Learnable curvature: pass the LearnableCurvature module itself
@@ -135,7 +135,7 @@ class ManifoldParam(nnx.Param):
     ...         self.bias = ManifoldParam(
     ...             jax.random.normal(rngs.params(), (10,)) * 0.01,
     ...             manifold=manifold,
-    ...             curvature=self.curvature,
+    ...             c=self.curvature,
     ...         )
     """
 
@@ -144,17 +144,17 @@ class ManifoldParam(nnx.Param):
         value: Any,
         *,
         manifold: Manifold,
-        curvature: float | jax.Array | Sequence[float] | LearnableCurvature,
+        c: float | jax.Array | Sequence[float] | LearnableCurvature,
         **metadata: Any,
     ) -> None:
-        _check_curvature(curvature)
-        super().__init__(value, manifold=manifold, curvature=curvature, **metadata)
+        _check_curvature(c)
+        super().__init__(value, manifold=manifold, c=c, **metadata)
 
 
 def mark_manifold_param(
     param: nnx.Param,
     manifold: Manifold,
-    curvature: float | jax.Array | Sequence[float] | LearnableCurvature,
+    c: float | jax.Array | Sequence[float] | LearnableCurvature,
 ) -> ManifoldParam:
     """Create a ``ManifoldParam`` from an existing ``nnx.Param``.
 
@@ -167,7 +167,7 @@ def mark_manifold_param(
         The parameter whose value will be copied into a new ``ManifoldParam``.
     manifold : Manifold
         A manifold class instance.
-    curvature : float or LearnableCurvature
+    c : float or LearnableCurvature
         Static curvature value or the ``LearnableCurvature`` module the
         forward pass uses (see :class:`ManifoldParam`).
 
@@ -176,7 +176,7 @@ def mark_manifold_param(
     ManifoldParam
         A new ``ManifoldParam`` wrapping the same array value.
     """
-    return ManifoldParam(param[...], manifold=manifold, curvature=curvature)
+    return ManifoldParam(param[...], manifold=manifold, c=c)
 
 
 def get_manifold_info(param: nnx.Variable) -> tuple[Manifold, Any] | None:
@@ -202,7 +202,7 @@ def get_manifold_info(param: nnx.Variable) -> tuple[Manifold, Any] | None:
     >>> from hyperbolix.manifolds.poincare import Poincare
     >>> from hyperbolix.optim import ManifoldParam, get_manifold_info
     >>>
-    >>> param = ManifoldParam(jnp.zeros((3,)), manifold=Poincare(), curvature=1.0)
+    >>> param = ManifoldParam(jnp.zeros((3,)), manifold=Poincare(), c=1.0)
     >>> grad = jnp.ones((3,))
     >>> manifold_info = get_manifold_info(param)
     >>> if manifold_info is not None:
@@ -213,7 +213,7 @@ def get_manifold_info(param: nnx.Variable) -> tuple[Manifold, Any] | None:
         return None
 
     manifold = param.manifold
-    curvature_value = param.curvature
+    curvature_value = param.c
     if callable(curvature_value):
         curvature_value = curvature_value()
 
@@ -243,7 +243,7 @@ def has_manifold_params(params_pytree: Any) -> bool:
     >>>
     >>> class Model(nnx.Module):
     ...     def __init__(self):
-    ...         self.bias = ManifoldParam(jnp.zeros((3,)), manifold=Poincare(), curvature=1.0)
+    ...         self.bias = ManifoldParam(jnp.zeros((3,)), manifold=Poincare(), c=1.0)
     ...         self.scale = nnx.Param(jnp.ones((3,)))
     >>>
     >>> has_manifold_params(nnx.state(Model(), nnx.Param))

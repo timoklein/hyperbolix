@@ -33,15 +33,8 @@ from jaxtyping import Array, Float
 
 from ..utils.math_utils import safe_norm
 from ..utils.precision import MATMUL_PRECISION
-from ._base import ManifoldBase
+from ._base import ManifoldBase, _point_dim
 from .protocol import ScalarCurvature
-
-# Version selection constant. Euclidean distance has a single implementation; the constant and
-# the ``version_idx`` arguments below exist so that manifold-generic callers (e.g.
-# ``hyperbolix.utils.helpers.compute_pairwise_distances``, which always forwards a
-# ``version_idx``) work against every manifold. Same accept-and-ignore precedent as
-# ``ProperVelocity``.
-VERSION_DEFAULT = 0
 
 
 def _proj(x: Float[Array, "dim"], c: ScalarCurvature = 0.0) -> Float[Array, "dim"]:
@@ -378,10 +371,13 @@ class Euclidean(ManifoldBase):
         >>> d = manifold.dist(x, y)
     """
 
-    VERSION_DEFAULT = VERSION_DEFAULT
+    def origin(self, c: ScalarCurvature, *, dim: int) -> Float[Array, "dim"]:
+        """The origin, the zero vector of length ``dim``, in the manifold's dtype.
 
-    def __init__(self, dtype: jnp.dtype = jnp.float32) -> None:
-        super().__init__(dtype, c=0.0)
+        ``c`` does not move it; it is taken so that every model's ``origin`` has the same signature.
+        """
+        del c
+        return jnp.zeros(_point_dim(dim), dtype=self.dtype)
 
     def proj(self, x: Float[Array, "dim"], c: ScalarCurvature = 0.0) -> Float[Array, "dim"]:
         """Project point onto Euclidean space (identity)."""
@@ -391,22 +387,22 @@ class Euclidean(ManifoldBase):
         """Add Euclidean points."""
         return _addition(self._cast(x), self._cast(y), self._cast_c(c))
 
+    def gyro_difference(self, x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature = 0.0) -> Float[Array, "dim"]:
+        """The difference ``y - x``, the flat ``(⊖x) ⊕ y``."""
+        return _addition(-self._cast(x), self._cast(y), self._cast_c(c))
+
     def scalar_mul(self, r: float | Float[Array, ""], x: Float[Array, "dim"], c: ScalarCurvature = 0.0) -> Float[Array, "dim"]:
         """Scalar multiplication."""
         x = self._cast(x)
         r_cast = jnp.asarray(r, dtype=x.dtype)
         return _scalar_mul(r_cast, x, self._cast_c(c))  # type: ignore[arg-type]
 
-    def dist(
-        self, x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature = 0.0, version_idx: int = VERSION_DEFAULT
-    ) -> Float[Array, ""]:
-        """Compute distance (``version_idx`` accepted and ignored — see the module docstring)."""
-        del version_idx
+    def dist(self, x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature = 0.0) -> Float[Array, ""]:
+        """Compute distance."""
         return _dist(self._cast(x), self._cast(y), self._cast_c(c))
 
-    def dist_0(self, x: Float[Array, "dim"], c: ScalarCurvature = 0.0, version_idx: int = VERSION_DEFAULT) -> Float[Array, ""]:
-        """Distance from origin (``version_idx`` accepted and ignored)."""
-        del version_idx
+    def dist_0(self, x: Float[Array, "dim"], c: ScalarCurvature = 0.0) -> Float[Array, ""]:
+        """Distance from origin."""
         return _dist_0(self._cast(x), self._cast_c(c))
 
     def expmap(self, v: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature = 0.0) -> Float[Array, "dim"]:

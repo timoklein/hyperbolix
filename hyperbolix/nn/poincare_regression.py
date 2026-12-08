@@ -108,7 +108,7 @@ class HypRegressionPoincare(nnx.Module):
         self.bias = ManifoldParam(
             jax.random.normal(rngs.params(), (out_dim, in_dim), dtype=param_dtype) * 0.01,
             manifold=self.manifold,
-            curvature=curvature,
+            c=curvature,
         )
 
     def _compute_mlr(

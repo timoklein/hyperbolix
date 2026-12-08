@@ -113,7 +113,7 @@ class LearnableCurvature(nnx.Module):
         c = self.curvature()  # positive jax.Array
 
     Args:
-        init_c: Initial curvature value. Must be positive for ``softplus``/``log``;
+        init_c: Initial curvature value (required). Must be positive for ``softplus``/``log``;
             any sign (including ``0.0``) for ``identity``. If clamp bounds are set,
             must also satisfy ``c_min <= init_c <= c_max``; it may sit on a bound.
         parameterization: Reparameterization scheme.
@@ -143,7 +143,7 @@ class LearnableCurvature(nnx.Module):
             float to override.
         c_max: Upper clamp applied to the recovered ``c``. The default,
             :data:`AUTO`, resolves to ``init_c * 10`` for ``softplus``/``log``
-            (``[0.1, 10]`` at the default ``init_c=1.0``), ``10.0`` for
+            (``[0.1, 10]`` at ``init_c=1.0``), ``10.0`` for
             ``identity``. Pass ``None`` to disable, or a float to override.
         param_dtype: Storage dtype of the raw parameter (default:
             ``jnp.float32``), pinned so it does not become float64 under
@@ -192,7 +192,7 @@ class LearnableCurvature(nnx.Module):
 
     def __init__(
         self,
-        init_c: float = 1.0,
+        init_c: float,
         *,
         parameterization: Parameterization = "log",
         c_min: float | None | Auto = AUTO,

@@ -128,9 +128,8 @@ def _shrink_for_float32(manifold, points: jnp.ndarray, c: float) -> jnp.ndarray:
     """Pull points toward the origin in float32 so geodesic distances stay in the library's
     reliable range (< 7); a no-op in float64.
 
-    The Apollonian identities tested below (symmetrization, closed-form values, δ(x,x)=0) hold
-    at every interior point, so shrinking is harmless — it just avoids the near-boundary regime
-    where float32 underflows the conformal factor. The float64 parametrization runs the same
+    The identities tested with it hold at every interior point, so shrinking is harmless — it just
+    avoids the near-boundary regime where float32 underflows the conformal factor. The float64 parametrization runs the same
     tests unshrunk and so still covers the full near-boundary range.
     """
     if points.dtype != jnp.dtype("float32"):
@@ -859,28 +858,35 @@ def test_hyperboloid_dist_stable_exact_along_radial_geodesic(dtype: jnp.dtype) -
 
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
-def test_hyperboloid_version_idx_out_of_range_raises(dtype: jnp.dtype) -> None:
-    """A static ``version_idx`` outside {0, 1} must raise, not be silently clamped.
+def test_hyperboloid_smoothed_must_be_a_static_bool(dtype: jnp.dtype) -> None:
+    """``smoothed`` selects an arm only as a Python bool: an int or a traced value raises, never clamps.
 
-    ``lax.switch`` pins an out-of-range index into range instead of raising, so a stale
-    ``version_idx=2`` (a slot that no longer exists) would quietly run the smoothened arm.
+    ``lax.switch`` pins an out-of-range index into range instead of raising, so an integer that slipped
+    through (a 1.x ``version_idx`` habit, ``smoothed=2``) would quietly run the smoothened arm. It is also
+    keyword-only, so a stale positional ``version_idx`` raises ``TypeError``.
     """
     c = 1.0
     manifold = hj.manifolds.Hyperboloid(dtype=dtype)
-    dim = 5
-    origin = manifold.create_origin(c, dim)
+    origin = jnp.asarray([1.0, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=dtype)
     x = manifold.proj(jnp.asarray([1.0, 0.1, 0.2, 0.0, 0.0, 0.0], dtype=dtype), c)
     y = manifold.proj(jnp.asarray([1.0, 0.3, 0.4, 0.0, 0.0, 0.0], dtype=dtype), c)
 
-    for version_idx in (2, 3, -1):
-        with pytest.raises(ValueError):
-            manifold.dist(x, y, c, version_idx=version_idx)
-        with pytest.raises(ValueError):
-            manifold.dist_0(x, c, version_idx=version_idx)
+    for bad in (0, 1, 2, -1):
+        with pytest.raises(TypeError):
+            manifold.dist(x, y, c, smoothed=bad)
+        with pytest.raises(TypeError):
+            manifold.dist_0(x, c, smoothed=bad)
+    with pytest.raises(TypeError):
+        jax.jit(lambda s: manifold.dist(x, y, c, smoothed=s))(True)
+    with pytest.raises(TypeError):
+        manifold.dist(x, y, c, 1)
+    with pytest.raises(TypeError):
+        manifold.dist_0(x, c, 1)
 
     # The smoothened arm still has its strictly-positive floor at coincidence / the origin.
-    assert float(manifold.dist(x, x, c, version_idx=1)) > 0.0
-    assert float(manifold.dist_0(origin, c, version_idx=1)) > 0.0
+    assert float(manifold.dist(x, x, c, smoothed=True)) > 0.0
+    assert float(manifold.dist_0(origin, c, smoothed=True)) > 0.0
+    assert float(manifold.dist(x, x, c)) == 0.0
 
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
@@ -1008,153 +1014,6 @@ def test_poincare_logmap_coincident_finite_grad() -> None:
     grad_x = jax.grad(lambda x: jnp.sum(manifold.logmap(y0, x, c)))(x0)
     assert jnp.all(jnp.isfinite(grad_y))
     assert jnp.all(jnp.isfinite(grad_x))
-
-
-# ---------------------------------------------------------------------------
-# Apollonian weak metric (Poincaré-only) — Papadopoulos & Troyanov, Theorem 2
-
-
-def test_apollonian_symmetrization_is_dist(
-    poincare_and_c, tolerance: tuple[float, float], poincare_points: jnp.ndarray
-) -> None:
-    """Symmetrizing the Apollonian weak metric recovers the geodesic distance.
-
-    δ(x, y) + δ(y, x) = √c · dist(x, y)  (Papadopoulos & Troyanov Cor 5.1).
-    The √c factor reflects that the paper's Poincaré metric h_{D²} uses the curvature -4
-    normalization — exactly half of hyperbolix's curvature -1 ``dist`` (so the factor is 1 at c=1).
-    """
-    manifold, c = poincare_and_c
-    uniform_points = poincare_points
-    atol, rtol = tolerance
-
-    x, y = _split(uniform_points, 2)
-    x, y = _shrink_for_float32(manifold, x, c), _shrink_for_float32(manifold, y, c)
-    if uniform_points.dtype == jnp.dtype("float32"):
-        atol, rtol = max(atol, 1e-2), max(rtol, 2e-2)
-
-    apoll_batch = jax.vmap(manifold.apollonian_dist, in_axes=(0, 0, None))
-    dist_batch = jax.vmap(manifold.dist, in_axes=(0, 0, None))
-
-    symmetrized = apoll_batch(x, y, c) + apoll_batch(y, x, c)
-    geodesic = jnp.sqrt(c) * dist_batch(x, y, c)
-
-    assert jnp.allclose(symmetrized, geodesic, atol=atol, rtol=rtol)
-
-
-def test_apollonian_special_values(poincare_and_c, tolerance: tuple[float, float], poincare_points: jnp.ndarray) -> None:
-    """Closed-form values against the origin (Papadopoulos & Troyanov Cor 5.2, generalized to c):
-
-    δ(x, 0) = log(1 + √c‖x‖)   and   δ(0, x) = -log(1 - √c‖x‖).
-
-    These two closed forms also pin the weak-metric asymmetry δ(x, y) ≠ δ(y, x): they are
-    unequal by construction for x ≠ 0, which is why no separate "non-symmetric" test is needed.
-    """
-    manifold, c = poincare_and_c
-    uniform_points = poincare_points
-    atol, rtol = tolerance
-
-    x = _shrink_for_float32(manifold, uniform_points, c)
-    if uniform_points.dtype == jnp.dtype("float32"):
-        atol, rtol = max(atol, 1e-2), max(rtol, 2e-2)
-    origin = jnp.zeros_like(x)
-    apoll_batch = jax.vmap(manifold.apollonian_dist, in_axes=(0, 0, None))
-
-    sqrt_c_norm = jnp.sqrt(c) * jnp.linalg.norm(x, axis=-1)  # √c‖x‖, shape (N,)
-
-    d_x0 = apoll_batch(x, origin, c)  # δ(x, 0)
-    d_0x = apoll_batch(origin, x, c)  # δ(0, x)
-
-    assert jnp.allclose(d_x0, jnp.log1p(sqrt_c_norm), atol=atol, rtol=rtol)
-    assert jnp.allclose(d_0x, -jnp.log1p(-sqrt_c_norm), atol=atol, rtol=rtol)
-
-    # δ is a *weak* metric: it is not symmetric. Tight tolerance so "not close" is a meaningful
-    # assertion, not float noise.
-    assert not jnp.allclose(d_x0, d_0x, atol=1e-4, rtol=1e-4)
-
-
-def test_apollonian_basic_properties(poincare_and_c, tolerance: tuple[float, float], poincare_points: jnp.ndarray) -> None:
-    """Weak-metric basics: δ(x, x) = 0 and δ(x, y) ≥ 0."""
-    manifold, c = poincare_and_c
-    uniform_points = poincare_points
-    atol, rtol = tolerance
-
-    x, y = _split(uniform_points, 2)
-    x, y = _shrink_for_float32(manifold, x, c), _shrink_for_float32(manifold, y, c)
-
-    apoll_batch = jax.vmap(manifold.apollonian_dist, in_axes=(0, 0, None))
-
-    d_xx = apoll_batch(x, x, c)
-    assert jnp.allclose(d_xx, 0.0, atol=atol, rtol=rtol)
-
-    d_xy = apoll_batch(x, y, c)
-    assert jnp.all(d_xy >= -atol)
-
-
-@pytest.mark.parametrize("dim", [2, 3])
-def test_apollonian_matches_boundary_supremum(dim: int, rng: np.random.Generator) -> None:
-    """Validate the closed form directly against the definition (Papadopoulos & Troyanov Eq. 6):
-
-        δ(x, y) = sup_{‖a‖=1/√c} log(‖x - a‖ / ‖y - a‖),
-
-    the supremum over the ball boundary sphere. Running dim=3 (not just the disk) confirms the
-    maximizer lies in span(x, y) — i.e. the closed form genuinely generalizes beyond n=2.
-    """
-    manifold = hj.manifolds.Poincare(dtype=jnp.float64)
-    c = 1.0
-    radius = 1.0 / np.sqrt(c)
-    n_theta = 8192
-    theta = jnp.asarray(np.linspace(0.0, 2.0 * np.pi, n_theta, endpoint=False), dtype=jnp.float64)
-
-    for _ in range(5):
-        # Keep points off the boundary so the finite-sample sup is clean (δ blows up at ∂ball).
-        x = jnp.asarray(_random_ball_point(rng, dim, radius * 0.85), dtype=jnp.float64)
-        y = jnp.asarray(_random_ball_point(rng, dim, radius * 0.85), dtype=jnp.float64)
-
-        # Orthonormal basis {e1, e2} of span(x, y) via Gram-Schmidt (non-collinear almost surely).
-        e1 = x / jnp.linalg.norm(x)
-        w = y - jnp.dot(y, e1) * e1
-        e2 = w / jnp.linalg.norm(w)
-
-        # Sweep the great circle a(θ) = radius·(cosθ·e1 + sinθ·e2) on the boundary sphere.
-        a_TD = radius * (jnp.outer(jnp.cos(theta), e1) + jnp.outer(jnp.sin(theta), e2))  # (n_theta, dim)
-        f_T = jnp.log(jnp.linalg.norm(x - a_TD, axis=-1) / jnp.linalg.norm(y - a_TD, axis=-1))
-        sup_numeric = jnp.max(f_T)
-
-        closed_form = manifold.apollonian_dist(x, y, c)
-
-        # Closed form is the true supremum (dominates any finite sample) and a dense sweep matches.
-        assert closed_form >= sup_numeric - 1e-9
-        assert jnp.allclose(closed_form, sup_numeric, atol=1e-4, rtol=1e-4)
-
-
-@pytest.mark.parametrize("a", [0.0, 3.0, 8.0, 12.0])
-def test_apollonian_is_exactly_zero_at_coincidence_with_the_central_difference_gradient(a: float) -> None:
-    """``δ(x, x) == 0`` bit-for-bit in both dtypes, and ``∂δ`` at ``x = y`` matches float64 central differences.
-
-    ``G`` at ``x = y`` is ``√(B_x·B_y)`` of two bitwise-equal factors, i.e. exactly the denominator
-    ``B_y = 1 - c‖y‖²``. Before, the denominator went through ``2/λ_y`` (two roundings) and
-    ``δ(x, x)`` came back 2.2e-16 in float64 at a = 3, and 1.2e-7 in float32 at a = 12, for this
-    point. Along another direction (``logs/2026-09-29_cancellation-free/1a/probe_old.out``) it was
-    -1.1e-16 in float64 at a = 12, and the Gram-determinant ``G`` was noisy enough there that
-    central differences landed 8 % off the gradient.
-
-    The derivative at ``x = y`` exists apart from the ``√c‖x - y‖`` cone, whose ``safe_sqrt``
-    zero is what a central difference returns up to a bias of ``√c·h/B`` relative. With rounding
-    (``eps/h``) that sets the step to ``h = √(eps·B)``: at most ~6e-6 relative error at a = 12.
-    """
-    ray_D = np.linspace(1.0, 2.0, 8) / np.linalg.norm(np.linspace(1.0, 2.0, 8))
-    x_D = np.tanh(a / 2.0) * ray_D
-    for dtype in (jnp.float32, jnp.float64):
-        x = jnp.asarray(x_D.astype(np.dtype(jnp.dtype(dtype).name)))
-        assert float(hj.manifolds.Poincare(dtype=dtype).apollonian_dist(x, x, 1.0)) == 0.0, f"{dtype} a={a}"
-
-    manifold = hj.manifolds.Poincare(dtype=jnp.float64)
-    x = jnp.asarray(x_D)
-    h = float(np.sqrt(np.finfo(np.float64).eps * (1.0 - x_D @ x_D)))
-    for f in (lambda q: manifold.apollonian_dist(x, q, 1.0), lambda p: manifold.apollonian_dist(p, x, 1.0)):
-        g_D = np.asarray(jax.grad(f)(x))
-        fd_D = _central_difference_jacobian(f, x_D, h)[0]
-        assert np.max(np.abs(g_D - fd_D)) <= 3e-5 * max(1.0, np.max(np.abs(fd_D))), f"a={a}"
 
 
 def test_expmap_logmap_basic(
@@ -1721,8 +1580,8 @@ def test_poincare_mobius_add_gradients_survive_the_analytic_norm(dtype: jnp.dtyp
     ``‖num‖²`` is now built from an explicit sum of three terms, so ``sqrt`` sees an exact 0
     whenever ``y = -x`` — and ``sqrt`` has an infinite derivative there. The ``degenerate`` guard
     is a ``where`` placed *before* the ``sqrt`` for exactly that reason; this test is what would
-    catch it being moved after. The gradients of ``dist`` and ``logmap`` are checked too, since
-    those are the two callers that feed ``(-x) ⊕ y`` with nearby near-boundary points.
+    catch it being moved after. The gradient of ``logmap`` is checked too, since it feeds
+    ``(-x) ⊕ y`` with nearby near-boundary points.
 
     The old form did *not* give an exact zero here — ``A`` and ``B`` are rounded independently, so
     ``A·x + B·y`` left a residue of up to 1.3e-3 of the ball radius in float32.
@@ -1735,7 +1594,6 @@ def test_poincare_mobius_add_gradients_survive_the_analytic_norm(dtype: jnp.dtyp
     for name, fn in (
         ("antipode", lambda a: jnp.sum(_mobius_add_batch(a, -a, c))),
         ("coincident", lambda a: jnp.sum(_mobius_add_batch(a, a, c))),
-        ("dist", lambda a: jnp.sum(jax.vmap(poincare_impl._dist_mobius, in_axes=(0, 0, None))(a, a, c))),
         ("logmap", lambda a: jnp.sum(jax.vmap(poincare_impl._logmap, in_axes=(0, 0, None))(a, a, c))),
     ):
         assert jnp.all(jnp.isfinite(jax.grad(fn)(x_ND))), f"NaN grad: {name}, c={c}, {dtype}"
@@ -1772,7 +1630,7 @@ def test_poincare_mobius_add_leaves_unclamped_rows_untouched(dtype: jnp.dtype, c
         s_D = x_D + y_D
         s2 = jnp.dot(s_D, s_D)
         num_D = (1 - c * x2) * s_D + (c * s2) * x_D
-        return num_D / poincare_impl._mobius_denominator(x_D, y_D, c, sign=1)
+        return num_D / _gyrovector_core._mobius_denominator(x_D, y_D, c, sign=1)
 
     max_norm = _mobius_max_norm(dtype, c)
     x_ND, y_ND = _mobius_random_pairs(dtype, c, seed=4242)
@@ -2059,25 +1917,6 @@ def test_poincare_logmap_jacobian_matches_central_differences_at_and_near_coinci
                 assert np.max(np.abs(np.asarray(jac) - np.eye(8))) <= 1e-10, f"c={c} a={a}"
 
 
-_APOLLONIAN_SHORT_STEP_ATOL = {5.7: 1e-4, 8.0: 1e-3}
-
-
-@pytest.mark.parametrize("a", [5.7, 8.0])
-def test_apollonian_dist_of_a_close_pair_near_the_boundary_is_float32_accurate(a: float) -> None:
-    """``apollonian_dist`` for a 0.05-nat pair at scaled radius ``a``: float32 vs float64, ``|δ| ≈ 0.03``.
-
-    ``G² = 1 - 2c⟨x,y⟩ + c²‖x‖²‖y‖²`` was formed as ``(1 - c⟨x,y⟩)² + c²(‖x‖²‖y‖² - ⟨x,y⟩²)``,
-    whose Gram determinant is itself a cancelling difference for a close pair; it is now
-    ``(1 - c‖x‖²)(1 - c‖y‖²) + c‖x - y‖²``, a sum of non-negative terms. Measured absolute error,
-    max over the 8 pairs, before → after: 3.9e-4 → 3.5e-6 (a = 5.7), 6.0e-2 → 3.3e-5 (a = 8).
-    """
-    manifold32, manifold64 = hj.manifolds.Poincare(dtype=jnp.float32), hj.manifolds.Poincare(dtype=jnp.float64)
-    for x_D, y_D in _poincare_short_step_pairs(a, 1.0, 8, seed=11):
-        got = float(manifold32.apollonian_dist(x_D, y_D, 1.0))
-        x64_D, y64_D = jnp.asarray(np.asarray(x_D, np.float64)), jnp.asarray(np.asarray(y_D, np.float64))
-        assert abs(got - float(manifold64.apollonian_dist(x64_D, y64_D, 1.0))) <= _APOLLONIAN_SHORT_STEP_ATOL[a]
-
-
 def _poincare_capped_points(manifold, c: float, n: int, seed: int) -> dict[str, jnp.ndarray]:
     """``n`` points on the ball's cap from each capping producer: ``proj``, ``expmap_0``, ``addition``."""
     dtype = manifold.dtype
@@ -2131,11 +1970,10 @@ def test_poincare_divisor_floor_sits_below_the_gap_of_every_capped_point(dtype: 
 
 
 def _capped_pair_reference(x_D: jnp.ndarray, y_D: jnp.ndarray, c: float) -> dict[str, np.ndarray]:
-    """Unfloored gradients of ``d``, ``‖logmap_x(y)‖₂`` and ``δ`` from the STORED coordinates, in longdouble.
+    """Unfloored gradients of ``d`` and ``‖logmap_x(y)‖₂`` from the STORED coordinates, in longdouble.
 
-    With ``B = 1 - c‖·‖²``, ``s = ‖y - x‖`` and ``√t = √c·s/√(B_x·B_y)``: ``d = 2·asinh(√t)/√c``,
-    ``‖logmap_x(y)‖₂ = B_x·d/2`` (``= d/λ_x``) and ``δ = log((√c·s + G)/B_y)`` with
-    ``G = √(B_x·B_y + c·s²)``, differentiated by hand.
+    With ``B = 1 - c‖·‖²``, ``s = ‖y - x‖`` and ``√t = √c·s/√(B_x·B_y)``: ``d = 2·asinh(√t)/√c`` and
+    ``‖logmap_x(y)‖₂ = B_x·d/2`` (``= d/λ_x``), differentiated by hand.
     """
     ld = np.longdouble
     x, y, cc = np.asarray(x_D, dtype=ld), np.asarray(y_D, dtype=ld), ld(c)
@@ -2148,23 +1986,17 @@ def _capped_pair_reference(x_D: jnp.ndarray, y_D: jnp.ndarray, c: float) -> dict
     d = 2 * np.arcsinh(sqrt_t) / sqrt_c
     slope = 2 / sqrt_c * sqrt_t / np.sqrt(1 + sqrt_t * sqrt_t)
     dist_x, dist_y = slope * (-diff / s2 + cc * x / b_x), slope * (diff / s2 + cc * y / b_y)
-    g = np.sqrt(b_x * b_y + cc * s2)
-    apo = sqrt_c * s + g
     return {
         "B_min": min(b_x, b_y),
         "dist": (dist_x, dist_y),
         "logmap": (-cc * x * d + b_x / 2 * dist_x, b_x / 2 * dist_y),
-        "apollonian": (
-            (-sqrt_c * diff / s - cc * (b_y * x + diff) / g) / apo,
-            (sqrt_c * diff / s + cc * (diff - b_x * y) / g) / apo + 2 * cc * y / b_y,
-        ),
     }
 
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64], ids=["f32", "f64"])
 @pytest.mark.parametrize("c", [0.3, 1.0])
 def test_poincare_gradients_at_capped_points_match_the_unfloored_reference(dtype: jnp.dtype, c: float) -> None:
-    """``dist`` (slots 0 and 2), ``‖logmap_x(y)‖₂`` and ``apollonian_dist``, differentiated w.r.t. capped points.
+    """``dist`` and ``‖logmap_x(y)‖₂``, differentiated w.r.t. capped points.
 
     Oracle: :func:`_capped_pair_reference`, exact on the stored inputs. The tolerance is the chart
     floor, ``8·eps/min(B_x, B_y)``: a capped point's ``B`` is itself only known to a few eps. When
@@ -2186,9 +2018,7 @@ def test_poincare_gradients_at_capped_points_match_the_unfloored_reference(dtype
     }
     grads = {
         "dist": jax.vmap(jax.grad(lambda p, q: manifold.dist(p, q, c), argnums=(0, 1))),
-        "dist2": jax.vmap(jax.grad(lambda p, q: manifold.dist(p, q, c, version_idx=2), argnums=(0, 1))),
         "logmap": jax.vmap(jax.grad(lambda p, q: jnp.linalg.norm(manifold.logmap(q, p, c)), argnums=(0, 1))),
-        "apollonian": jax.vmap(jax.grad(lambda p, q: manifold.apollonian_dist(p, q, c), argnums=(0, 1))),
     }
     for kind, (x_ND, y_ND, capped_args) in pairs.items():
         refs = [_capped_pair_reference(x_D, y_D, c) for x_D, y_D in zip(x_ND, y_ND, strict=True)]
@@ -2197,7 +2027,7 @@ def test_poincare_gradients_at_capped_points_match_the_unfloored_reference(dtype
             for i, ref in enumerate(refs):
                 tol = 8 * eps / float(ref["B_min"])
                 for arg in capped_args:
-                    ref_D = ref["dist" if name == "dist2" else name][arg]
+                    ref_D = ref[name][arg]
                     err = float(np.linalg.norm(got[arg][i] - ref_D) / np.linalg.norm(ref_D))
                     assert err <= tol, f"{kind} {name} d/d{'xy'[arg]} pair {i}: {err:.2e} > {tol:.2e}"
 
@@ -2205,7 +2035,7 @@ def test_poincare_gradients_at_capped_points_match_the_unfloored_reference(dtype
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64], ids=["f32", "f64"])
 @pytest.mark.parametrize("c", [0.3, 1.0])
 def test_poincare_one_point_gradients_at_capped_points_match_the_unfloored_reference(dtype: jnp.dtype, c: float) -> None:
-    """``conformal_factor``, ``tangent_norm``, ``busemann`` and ``dist_0`` slot 2, w.r.t. a capped point.
+    """``conformal_factor``, ``tangent_norm``, ``busemann`` and ``dist_0``, w.r.t. a capped point.
 
     Each reads ``B = 1 - c‖x‖²``, and at the cap its gradient is dominated by ``B``'s derivative:
     ``λ = 2/B`` (``∇λ = 4c·x/B²``, also behind ``tangent_norm = λ‖v‖``),
@@ -2223,7 +2053,7 @@ def test_poincare_one_point_gradients_at_capped_points_match_the_unfloored_refer
         "conformal_factor": jax.vmap(jax.grad(lambda p: manifold.conformal_factor(p, c)[0])),
         "tangent_norm": jax.vmap(jax.grad(lambda p: manifold.tangent_norm(v_D, p, c))),
         "busemann": jax.vmap(jax.grad(lambda p: manifold.busemann(p, v_D, c))),
-        "dist_0[2]": jax.vmap(jax.grad(lambda p: manifold.dist_0(p, c, version_idx=2))),
+        "dist_0": jax.vmap(jax.grad(lambda p: manifold.dist_0(p, c))),
     }
     ld = np.longdouble
     v, cc = np.asarray(v_D, dtype=ld), ld(c)
@@ -2630,3 +2460,265 @@ def test_poincare_proj_batch_matches_the_vmapped_single_point_proj(poincare_and_
     # Arbitrary leading dimensions, matching Hyperboloid.proj_batch's contract.
     stacked = jnp.stack([points, points[::-1]])  # (2, N, dim)
     assert jnp.allclose(manifold.proj_batch(stacked, c)[0], batched, rtol=two_ulp, atol=0)
+
+
+# ---------------------------------------------------------------------------------------------
+# origin(c, *, dim): one signature on every model, dim = the length of the returned point
+# ---------------------------------------------------------------------------------------------
+
+_ORIGIN_MODELS = ["Poincare", "Hyperboloid", "Klein", "HalfSpace", "ProperVelocity", "Stereographic", "Euclidean"]
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64], ids=["f32", "f64"])
+@pytest.mark.parametrize("name", _ORIGIN_MODELS)
+def test_origin_has_length_dim_and_is_the_models_origin(name: str, dtype) -> None:
+    """``origin(c, dim=n)`` has shape ``(n,)`` and the manifold's dtype, lies on the manifold, and is where
+    ``dist_0`` is zero and ``expmap_0`` of the zero vector lands. A float64 ``c`` does not promote it."""
+    manifold = getattr(hj.manifolds, name)(dtype=dtype)
+    c = 0.0 if name == "Euclidean" else 0.7
+    o = manifold.origin(jnp.asarray(c, dtype=jnp.float64), dim=5)
+    assert o.shape == (5,)
+    assert o.dtype == jnp.dtype(dtype)
+    assert bool(manifold.is_in_manifold(o, c))
+    assert float(manifold.dist_0(o, c)) == 0.0
+    zero = jnp.zeros(5, dtype=dtype)
+    np.testing.assert_allclose(np.asarray(manifold.expmap_0(zero, c)), np.asarray(o), rtol=0, atol=1e-7)
+    if name == "Hyperboloid":
+        expected = np.zeros(5, dtype=dtype)
+        expected[0] = 1.0 / np.sqrt(np.asarray(c, dtype=dtype))
+        np.testing.assert_array_equal(np.asarray(o), expected)
+
+
+@pytest.mark.parametrize("name", _ORIGIN_MODELS)
+def test_origin_dim_is_required_and_keyword_only(name: str) -> None:
+    manifold = getattr(hj.manifolds, name)()
+    with pytest.raises(TypeError):
+        manifold.origin(1.0)
+    with pytest.raises(TypeError):
+        manifold.origin(1.0, 5)
+    with pytest.raises(TypeError):
+        manifold.origin(dim=5)
+    with pytest.raises(ValueError):
+        manifold.origin(1.0, dim=0)
+    assert not hasattr(manifold, "create_origin")
+
+
+def test_product_origin_dim_must_equal_total_dim() -> None:
+    m = hj.manifolds
+    product = m.ProductManifold((m.Hyperboloid(), 5), (m.Poincare(), 4), (m.Euclidean(), 2))
+    cs = (0.7, 0.5, 0.0)
+    o = product.origin(cs, dim=11)
+    parts = product.split(o)
+    np.testing.assert_array_equal(np.asarray(parts[0]), np.asarray(m.Hyperboloid().origin(0.7, dim=5)))
+    assert not np.any(np.asarray(parts[1]))
+    assert not np.any(np.asarray(parts[2]))
+    with pytest.raises(ValueError, match="total_dim"):
+        product.origin(cs, dim=10)
+    with pytest.raises(TypeError):
+        product.origin(cs)
+
+
+# ---------------------------------------------------------------------------------------------
+# gyro_difference on the Möbius models (Poincaré, Stereographic), Euclidean and ProductManifold
+# ---------------------------------------------------------------------------------------------
+
+
+def _mobius_model(name: str, dtype):
+    return (hj.manifolds.Poincare if name == "Poincare" else hj.manifolds.Stereographic)(dtype=dtype)
+
+
+def _close_pair_near_the_boundary(c: float, a: float, sep: float, dim: int = 6, seed: int = 0):
+    """float32 points ``x`` at scaled radius ``a`` and ``y = x + w`` with ``‖w‖ = sep·B_x/√c``, cast to float64."""
+    rng = np.random.default_rng(seed)
+    d_D = rng.normal(size=dim)
+    d_D /= np.linalg.norm(d_D)
+    x_D = (np.tanh(a / 2) / np.sqrt(c)) * d_D
+    b_x = 1.0 - c * np.dot(x_D, x_D)
+    w_D = rng.normal(size=dim)
+    w_D *= sep * b_x / (np.sqrt(c) * np.linalg.norm(w_D))
+    x32_D = x_D.astype(np.float32)
+    y32_D = (x_D + w_D).astype(np.float32)
+    return x32_D, y32_D
+
+
+@pytest.mark.parametrize("name", ["Poincare", "Stereographic"])
+@pytest.mark.parametrize("c", [0.3, 1.0])
+def test_mobius_gyro_difference_float32_matches_float64_for_close_points_near_the_boundary(name: str, c: float) -> None:
+    """Two close points at scaled radius 7: float32 holds 2e-4 relative error against float64 on the same stored
+    inputs, where the literal ``(⊖x) ⊕ y`` spelling (numerator and denominator from ``1 - 2c⟨x, y⟩ + ...``) is
+    several times past it."""
+    m32, m64 = _mobius_model(name, jnp.float32), _mobius_model(name, jnp.float64)
+    worst_new, worst_literal = 0.0, 0.0
+    for seed in range(8):
+        x32_D, y32_D = _close_pair_near_the_boundary(c, a=7.0, sep=1e-2, seed=seed)
+        ref_D = np.asarray(m64.gyro_difference(x32_D.astype(np.float64), y32_D.astype(np.float64), c))
+        got_D = np.asarray(m32.gyro_difference(jnp.asarray(x32_D), jnp.asarray(y32_D), c))
+        assert got_D.dtype == np.float32
+        worst_new = max(worst_new, float(np.linalg.norm(got_D - ref_D) / np.linalg.norm(ref_D)))
+        # The literal spelling, in float32.
+        x, y, c32 = x32_D, y32_D, np.float32(c)
+        xy, x2, y2 = np.dot(x, y), np.dot(x, x), np.dot(y, y)
+        lit_num = (1 - 2 * c32 * xy + c32 * y2) * (-x) + (1 - c32 * x2) * y
+        lit_D = lit_num / (1 - 2 * c32 * xy + c32 * c32 * x2 * y2)
+        worst_literal = max(worst_literal, float(np.linalg.norm(lit_D - ref_D) / np.linalg.norm(ref_D)))
+    assert worst_new < 2e-4, worst_new
+    assert worst_literal > 1e-3, worst_literal  # the inputs do reach the cancellation
+
+
+@pytest.mark.parametrize("name", ["Poincare", "Stereographic"])
+def test_mobius_gyro_difference_is_the_point_moved_to_the_origin(name: str) -> None:
+    """``dist_0(gyro_difference(x, y)) == dist(x, y)``, ``gyro_difference(x, x) == 0`` exactly and
+    ``gyro_difference(0, y) == y`` (float64, c = 0.7)."""
+    m = _mobius_model(name, jnp.float64)
+    c = 0.7
+    rng = np.random.default_rng(3)
+    for _ in range(6):
+        x_D = jnp.asarray(0.25 * rng.normal(size=5))  # well inside the ball (radius 1.2 at c = 0.7)
+        y_D = jnp.asarray(0.25 * rng.normal(size=5))
+        g_D = m.gyro_difference(x_D, y_D, c)
+        np.testing.assert_allclose(float(m.dist_0(g_D, c)), float(m.dist(x_D, y_D, c)), rtol=1e-12)
+        np.testing.assert_allclose(np.asarray(g_D), np.asarray(m.addition(-x_D, y_D, c)), rtol=1e-12, atol=1e-15)
+        assert not np.any(np.asarray(m.gyro_difference(x_D, x_D, c)))
+        np.testing.assert_allclose(np.asarray(m.gyro_difference(jnp.zeros(5), y_D, c)), np.asarray(y_D), rtol=1e-14)
+
+
+def test_stereographic_gyro_difference_is_y_minus_x_at_c_zero_and_finite_on_the_sphere() -> None:
+    m = hj.manifolds.Stereographic(dtype=jnp.float64)
+    x_D = jnp.asarray([0.3, -0.2, 0.5])
+    y_D = jnp.asarray([0.1, 0.4, -0.6])
+    np.testing.assert_array_equal(np.asarray(m.gyro_difference(x_D, y_D, 0.0)), np.asarray(y_D - x_D))
+    g_D = m.gyro_difference(x_D, y_D, -1.0)
+    np.testing.assert_allclose(float(m.dist_0(g_D, -1.0)), float(m.dist(x_D, y_D, -1.0)), rtol=1e-12)
+
+
+def _central_fd_jacobian(f, z_D, h: float = 1e-6):
+    cols = []
+    for i in range(z_D.shape[0]):
+        e_D = np.zeros(z_D.shape[0])
+        e_D[i] = h
+        cols.append((np.asarray(f(z_D + e_D)) - np.asarray(f(z_D - e_D))) / (2 * h))
+    return np.stack(cols, axis=-1)
+
+
+_GD_DERIVATIVE_CASES = [
+    # (model, c, where): where in {"origin", "coincident"}; Stereographic also at c = 0 and c < 0.
+    ("Poincare", 0.8, "origin"),
+    ("Poincare", 0.8, "coincident"),
+    ("Stereographic", 0.8, "origin"),
+    ("Stereographic", 0.8, "coincident"),
+    ("Stereographic", 0.0, "origin"),
+    ("Stereographic", 0.0, "coincident"),
+    ("Stereographic", -0.8, "origin"),
+    ("Stereographic", -0.8, "coincident"),
+]
+
+
+@pytest.mark.parametrize(("name", "c", "where"), _GD_DERIVATIVE_CASES)
+def test_mobius_gyro_difference_derivatives_match_finite_differences(name: str, c: float, where: str) -> None:
+    """Jacobians in ``x`` and ``y`` against central differences (float64) at ``x = 0`` and at ``x = y``, the
+    inputs where a normalised or branch-switched spelling could be value-correct with a wrong derivative."""
+    m = _mobius_model(name, jnp.float64)
+    y_D = jnp.asarray([0.21, -0.37, 0.14, 0.05])
+    x_D = jnp.zeros(4) if where == "origin" else y_D
+    jac_x = np.asarray(jax.jacfwd(lambda a: m.gyro_difference(a, y_D, c))(x_D))
+    jac_y = np.asarray(jax.jacfwd(lambda b: m.gyro_difference(x_D, b, c))(y_D))
+    fd_x = _central_fd_jacobian(lambda a: m.gyro_difference(jnp.asarray(a), y_D, c), np.asarray(x_D))
+    fd_y = _central_fd_jacobian(lambda b: m.gyro_difference(x_D, jnp.asarray(b), c), np.asarray(y_D))
+    np.testing.assert_allclose(jac_x, fd_x, atol=1e-7)
+    np.testing.assert_allclose(jac_y, fd_y, atol=1e-7)
+    if where == "coincident":
+        # d/dy (⊖x ⊕ y) at y = x is the inverse of the conformal-factor ratio: λ_x/2 · I for c > 0, I at c = 0.
+        lam = 2.0 / (1.0 - c * float(jnp.dot(y_D, y_D)))
+        np.testing.assert_allclose(jac_y, (lam / 2.0) * np.eye(4), atol=1e-9)
+
+
+@pytest.mark.parametrize("where", ["origin", "coincident"])
+def test_stereographic_gyro_difference_curvature_derivative_at_c_zero(where: str) -> None:
+    """``∂/∂c`` (and the mixed ``∂²/∂c∂y``) at ``c = 0`` against central differences in ``c``."""
+    m = hj.manifolds.Stereographic(dtype=jnp.float64)
+    y_D = jnp.asarray([0.21, -0.37, 0.14, 0.05])
+    x_D = jnp.zeros(4) if where == "origin" else jnp.asarray([0.3, 0.1, -0.2, 0.25])
+    h = 1e-5
+    dc = np.asarray(jax.jacfwd(lambda c: m.gyro_difference(x_D, y_D, c))(0.0))
+    fd = (np.asarray(m.gyro_difference(x_D, y_D, h)) - np.asarray(m.gyro_difference(x_D, y_D, -h))) / (2 * h)
+    np.testing.assert_allclose(dc, fd, atol=1e-8)
+    mixed = np.asarray(jax.jacfwd(lambda c: jax.jacfwd(lambda b: m.gyro_difference(x_D, b, c))(y_D))(0.0))
+    jac_p = np.asarray(jax.jacfwd(lambda b: m.gyro_difference(x_D, b, h))(y_D))
+    jac_m = np.asarray(jax.jacfwd(lambda b: m.gyro_difference(x_D, b, -h))(y_D))
+    np.testing.assert_allclose(mixed, (jac_p - jac_m) / (2 * h), atol=1e-7)
+
+
+def test_euclidean_and_product_gyro_difference() -> None:
+    mf = hj.manifolds
+    e = mf.Euclidean(dtype=jnp.float64)
+    x_D, y_D = jnp.asarray([0.3, -0.2, 0.5]), jnp.asarray([0.1, 0.4, -0.6])
+    np.testing.assert_array_equal(np.asarray(e.gyro_difference(x_D, y_D, 0.0)), np.asarray(y_D - x_D))
+    ball, sheet = mf.Poincare(dtype=jnp.float64), mf.Hyperboloid(dtype=jnp.float64)
+    product = mf.ProductManifold((ball, 3), (sheet, 3), dtype=jnp.float64)
+    cs = (0.5, 1.2)
+    xb, yb = ball.proj(jnp.asarray([0.2, -0.1, 0.3]), 0.5), ball.proj(jnp.asarray([-0.4, 0.2, 0.1]), 0.5)
+    xh = sheet.expmap_0(jnp.asarray([0.0, 0.3, -0.5]), 1.2)
+    yh = sheet.expmap_0(jnp.asarray([0.0, -0.2, 0.4]), 1.2)
+    got = product.gyro_difference(jnp.concatenate([xb, xh]), jnp.concatenate([yb, yh]), cs)
+    want = jnp.concatenate([ball.gyro_difference(xb, yb, 0.5), sheet.gyro_difference(xh, yh, 1.2)])
+    np.testing.assert_array_equal(np.asarray(got), np.asarray(want))
+
+
+@pytest.mark.parametrize("name", [*_ORIGIN_MODELS, "ProductManifold"])
+def test_every_model_satisfies_the_manifold_protocol_with_origin_and_gyro_difference(name: str) -> None:
+    mf = hj.manifolds
+    m = mf.ProductManifold((mf.Poincare(), 2)) if name == "ProductManifold" else getattr(mf, name)()
+    assert isinstance(m, mf.Manifold)
+    for method in ("proj", "origin", "gyro_difference"):
+        assert callable(getattr(m, method))
+
+
+@pytest.mark.parametrize("name", ["Poincare", "Hyperboloid", "ProperVelocity"])
+def test_mlr_floor_is_the_keyword_only_eps(name: str) -> None:
+    """The MLR methods name their divisor floor ``eps`` (keyword-only); ``min_enorm`` is gone."""
+    m = getattr(hj.manifolds, name)(dtype=jnp.float64)
+    method = m.compute_mlr_pp if name == "Poincare" else m.compute_mlr
+    in_dim = 4 if name == "Hyperboloid" else 3
+    x_BI = jnp.zeros((2, in_dim)).at[:, 0].set(1.0) if name == "Hyperboloid" else jnp.zeros((2, in_dim))
+    z_OI = jnp.ones((2, in_dim - 1 if name == "Hyperboloid" else in_dim))
+    r_O1 = jnp.zeros((2, 1))
+    np.testing.assert_array_equal(
+        np.asarray(method(x_BI, z_OI, r_O1, 1.0, eps=1e-15)), np.asarray(method(x_BI, z_OI, r_O1, 1.0))
+    )
+    with pytest.raises(TypeError):
+        method(x_BI, z_OI, r_O1, 1.0, 1e-15)
+    with pytest.raises(TypeError):
+        method(x_BI, z_OI, r_O1, 1.0, min_enorm=1e-15)
+
+
+_CURVED_MODELS = ["Poincare", "Hyperboloid", "Klein", "HalfSpace", "ProperVelocity", "Stereographic"]
+
+
+@pytest.mark.parametrize("name", _CURVED_MODELS)
+def test_curved_model_operations_require_c(name: str) -> None:
+    """Every operation of a curved model takes ``c`` without a default (Euclidean keeps ``c=0.0``)."""
+    m = getattr(hj.manifolds, name)(dtype=jnp.float64)
+    x = m.origin(0.5, dim=3)
+    v = jnp.zeros(3)
+    for call in (
+        lambda: m.dist(x, x),
+        lambda: m.dist_0(x),
+        lambda: m.proj(x),
+        lambda: m.expmap_0(v),
+        lambda: m.logmap_0(x),
+        lambda: m.addition(x, x),
+        lambda: m.gyro_difference(x, x),
+        lambda: m.origin(dim=3),
+    ):
+        with pytest.raises(TypeError):
+            call()
+
+
+def test_product_manifold_operations_require_c() -> None:
+    mf = hj.manifolds
+    product = mf.ProductManifold((mf.Poincare(), 2), (mf.Hyperboloid(), 3))
+    x = product.origin((1.0, 1.0), dim=5)
+    with pytest.raises(TypeError):
+        product.dist(x, x)  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        product.gyro_difference(x, x)  # type: ignore[call-arg]

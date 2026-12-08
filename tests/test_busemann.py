@@ -65,7 +65,7 @@ def test_busemann_origin_is_zero(dtype, c):
 
     for dim in ALL_DIMS:
         v = _unit_dirs(rng, 4, dim, dtype)
-        oH = H.create_origin(c, dim)
+        oH = H.origin(c, dim=dim + 1)
         oP = jnp.zeros(dim, dtype=dtype)
         bH = jax.vmap(H.busemann, in_axes=(None, 0, None))(oH, v, c)
         bP = jax.vmap(P.busemann, in_axes=(None, 0, None))(oP, v, c)

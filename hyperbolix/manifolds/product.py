@@ -14,17 +14,16 @@ Per-factor curvature contract
 Every geometry method takes a positional ``c: Curvature`` argument that must
 be a sequence of length ``n_factors``. ``c[i]`` is routed into the i-th
 factor. There is no default and no scalar broadcast — callers must pass the
-per-factor sequence explicitly. Use ``product.curvatures`` to read the
-factor-stored values as a static default, or pass the outputs of
+per-factor sequence explicitly: a tuple of floats, or the outputs of
 ``LearnableCurvature`` modules for trainable curvatures.
 
     >>> import jax
     >>> import jax.numpy as jnp
     >>> from hyperbolix.manifolds import ProductManifold, Hyperboloid, Poincare
     >>>
-    >>> product = ProductManifold((Hyperboloid(c=1.0), 5), (Poincare(c=0.1), 3))
-    >>> c = product.curvatures                   # (1.0, 0.1)
-    >>> x = product.origin(c)                    # shape (8,)
+    >>> product = ProductManifold((Hyperboloid(), 5), (Poincare(), 3))
+    >>> c = (1.0, 0.1)
+    >>> x = product.origin(c, dim=8)             # shape (8,)
     >>> parts = product.split(x)                 # (array(5,), array(3,))
     >>>
     >>> # Batch distance with vmap (broadcast c across the batch with None)
@@ -48,13 +47,8 @@ import jax.numpy as jnp
 from jaxtyping import Array, Float
 
 from ..utils.math_utils import floor_at, safe_norm, safe_sqrt
-from ._base import ManifoldBase
+from ._base import ManifoldBase, _point_dim
 from .protocol import Curvature, ScalarCurvature
-
-# Version selection constant, present so ``dist`` / ``dist_0`` can accept the ``version_idx``
-# that manifold-generic callers always forward. See ``ProductManifold.dist`` for why it cannot
-# be propagated to the factors.
-VERSION_DEFAULT = 0
 
 
 class ProductManifold:
@@ -66,12 +60,9 @@ class ProductManifold:
 
     Curvature is supplied at call time as a per-factor sequence:
 
-        product.dist(x, y, (c0, c1, ...))         # explicit tuple
-        product.dist(x, y, product.curvatures)    # use factor-stored values
+        product.dist(x, y, (c0, c1, ...))
 
-    Factor instances may carry an initial curvature value (``Hyperboloid(c=1.0)``),
-    but that value is **not** consulted by ProductManifold's methods — it is
-    only useful as a static default to read off via ``product.curvatures``.
+    Like every manifold, neither the product nor its factors store a curvature.
 
     ProductManifold satisfies the ``Manifold`` protocol with ``c`` typed as
     ``Curvature`` (a union of scalar and sequence-of-scalars), so generic code
@@ -84,21 +75,19 @@ class ProductManifold:
             been built with this dtype; a mismatch raises ``ValueError``.
 
     Examples:
-        >>> product = ProductManifold((Hyperboloid(c=1.0), 5), (Poincare(c=0.1), 3))
-        >>> c = product.curvatures                   # (1.0, 0.1)
-        >>> x = product.origin(c)
+        >>> product = ProductManifold((Hyperboloid(), 5), (Poincare(), 3))
+        >>> c = (1.0, 0.1)
+        >>> x = product.origin(c, dim=product.total_dim)
         >>> parts = product.split(x)
         >>> d = product.dist(x, y, c)
 
         From a signature (repeated factors):
 
         >>> product = ProductManifold.from_signature(
-        ...     (Hyperboloid, 3, 8, 1.0),  # 8 copies of 3D-ambient Hyperboloid
-        ...     (Poincare, 2, 4, 0.1),      # 4 copies of 2D Poincaré
+        ...     (Hyperboloid, 3, 8),  # 8 copies of 3D-ambient Hyperboloid
+        ...     (Poincare, 2, 4),     # 4 copies of 2D Poincaré
         ... )
     """
-
-    VERSION_DEFAULT = VERSION_DEFAULT
 
     def __init__(
         self,
@@ -154,7 +143,7 @@ class ProductManifold:
         except TypeError as e:
             raise TypeError(
                 f"ProductManifold expects a sequence of {len(self._factors)} per-factor curvatures; "
-                f"got {type(c).__name__}. Pass a tuple, e.g. product.curvatures or (c0, c1, ...)."
+                f"got {type(c).__name__}. Pass a tuple (c0, c1, ...)."
             ) from e
         if n != len(self._factors):
             raise ValueError(f"Expected {len(self._factors)} curvatures (one per factor), got {n}.")
@@ -178,16 +167,6 @@ class ProductManifold:
     def factors(self) -> tuple[ManifoldBase, ...]:
         return self._factors
 
-    @property
-    def curvatures(self) -> tuple[ScalarCurvature, ...]:
-        """Per-factor curvatures stored on the factor instances.
-
-        Useful as the ``c`` argument when curvature is static, e.g.
-        ``product.dist(x, y, product.curvatures)``. For learnable curvature,
-        build the tuple from ``LearnableCurvature`` calls instead.
-        """
-        return tuple(m.c for m in self._factors)
-
     # -- Split / Combine ---------------------------------------------------
 
     def split(self, x: Float[Array, "total_dim"]) -> tuple[Array, ...]:
@@ -208,12 +187,15 @@ class ProductManifold:
 
     # -- Origin ------------------------------------------------------------
 
-    def origin(self, c: Curvature) -> Float[Array, "total_dim"]:
+    def origin(self, c: Curvature, *, dim: int) -> Float[Array, "total_dim"]:
         """Construct the product origin point under per-factor curvatures.
 
-        Uses ``expmap_0(zeros, c[i])`` per factor, which returns the manifold
-        origin for all manifold types without isinstance checks.
+        ``dim`` is the length of the returned point and must equal ``total_dim``; it is taken so that
+        every model's ``origin`` has the same signature. Uses ``expmap_0(zeros, c[i])`` per factor,
+        which returns the manifold origin for all manifold types without isinstance checks.
         """
+        if _point_dim(dim) != self._total_dim:
+            raise ValueError(f"dim must equal the product's total_dim {self._total_dim}, got {dim}")
         cs = self._validate_c(c)
         parts = []
         for m, dim, c_i in zip(self._factors, self._dims, cs, strict=True):
@@ -246,6 +228,20 @@ class ProductManifold:
         x_parts, y_parts = self.split(x), self.split(y)
         return jnp.concatenate(
             [m.addition(xp, yp, c_i) for m, xp, yp, c_i in zip(self._factors, x_parts, y_parts, cs, strict=True)]
+        )
+
+    def gyro_difference(
+        self,
+        x: Float[Array, "total_dim"],
+        y: Float[Array, "total_dim"],
+        c: Curvature,
+    ) -> Float[Array, "total_dim"]:
+        """Gyro-difference ``(⊖x) ⊕ y`` (per-factor, each factor's own cancellation-free form)."""
+        cs = self._validate_c(c)
+        x, y = self._cast(x), self._cast(y)
+        x_parts, y_parts = self.split(x), self.split(y)
+        return jnp.concatenate(
+            [m.gyro_difference(xp, yp, c_i) for m, xp, yp, c_i in zip(self._factors, x_parts, y_parts, cs, strict=True)]
         )
 
     def scalar_mul(
@@ -439,18 +435,11 @@ class ProductManifold:
         x: Float[Array, "total_dim"],
         y: Float[Array, "total_dim"],
         c: Curvature,
-        version_idx: int = VERSION_DEFAULT,
     ) -> Float[Array, ""]:
-        """Product distance (L2/Riemannian): d = sqrt(sum d_i^2).
+        """Product distance (L2/Riemannian): d = sqrt(sum d_i^2), each factor with its default distance.
 
-        ``version_idx`` is accepted and **ignored**: it is a per-manifold index (Poincaré's 2
-        means the metric-tensor form, the Hyperboloid has no such variant), so one value cannot
-        be forwarded to a heterogeneous product. Each factor uses its own default. The argument
-        exists so manifold-generic callers that always forward one (e.g.
-        ``hyperbolix.utils.helpers.compute_pairwise_distances``) work with product manifolds;
-        call ``component_dist`` directly if you need per-factor control.
+        Call ``component_dist`` for the per-factor distances.
         """
-        del version_idx
         d_per_factor = self.component_dist(x, y, c)
         # `safe_norm` over the per-factor distances: the L2 combination is a Euclidean norm, so
         # the primitive applies directly. Exact 0 with an exactly-zero gradient when every factor
@@ -461,10 +450,8 @@ class ProductManifold:
         self,
         x: Float[Array, "total_dim"],
         c: Curvature,
-        version_idx: int = VERSION_DEFAULT,
     ) -> Float[Array, ""]:
-        """Distance from origin (L2/Riemannian). ``version_idx`` accepted and ignored (see ``dist``)."""
-        del version_idx
+        """Distance from origin (L2/Riemannian)."""
         cs = self._validate_c(c)
         x = self._cast(x)
         parts = self.split(x)
@@ -546,52 +533,36 @@ class ProductManifold:
     ) -> "ProductManifold":
         """Create product manifold from a signature specification.
 
-        Each spec is one of:
-          - ``(ManifoldClass, dim, count)`` — uses ``c=1.0`` as factor init.
-          - ``(ManifoldClass, dim, count, curvature)`` — sets factor init ``c``.
-
-        The ``curvature`` here is an **initial / default** value stored on the
-        factor; it is only consulted via ``product.curvatures``. Geometry
-        methods take ``c`` at call time.
-
-        Euclidean factors silently ignore the ``curvature`` field
-        (Euclidean has fixed ``c=0``; see ``Euclidean.__init__``).
+        Each spec is ``(ManifoldClass, dim, count)``: ``count`` factors of ``ManifoldClass`` with
+        point dimension ``dim``. The curvatures are passed at call time, one per factor.
 
         Args:
-            *specs: Signature tuples (3- or 4-tuple as described above).
+            *specs: Signature 3-tuples as described above.
             dtype: Target JAX dtype.
 
         Returns:
             ProductManifold instance.
 
+        Raises:
+            ValueError: If a spec is not a 3-tuple (a 1.x 4-tuple with a curvature included).
+
         Examples:
             >>> pm = ProductManifold.from_signature(
-            ...     (Hyperboloid, 3, 8, 1.0),
-            ...     (Poincare, 2, 4, 0.1),
+            ...     (Hyperboloid, 3, 8),
+            ...     (Poincare, 2, 4),
             ...     (Euclidean, 8, 1),
             ... )
         """
-        from .euclidean import Euclidean
-
         factors: list[tuple[ManifoldBase, int]] = []
         for spec in specs:
-            if len(spec) == 3:
-                manifold_cls, dim, count = spec
-                curvature = 1.0
-            elif len(spec) == 4:
-                manifold_cls, dim, count, curvature = spec
-            else:
+            if len(spec) != 3:
                 raise ValueError(
-                    "Expected 3-tuple (ManifoldClass, dim, count) or 4-tuple "
-                    f"(ManifoldClass, dim, count, curvature); got {len(spec)}-tuple"
+                    f"Expected a 3-tuple (ManifoldClass, dim, count), got a {len(spec)}-tuple. A manifold stores no "
+                    "curvature: pass the per-factor curvatures to each call instead."
                 )
-
+            manifold_cls, dim, count = spec
             for _ in range(count):
-                if issubclass(manifold_cls, Euclidean):
-                    instance = manifold_cls(dtype=dtype)
-                else:
-                    instance = manifold_cls(dtype=dtype, c=curvature)
-                factors.append((instance, dim))
+                factors.append((manifold_cls(dtype=dtype), dim))
 
         return cls(*factors, dtype=dtype)
 
@@ -601,6 +572,6 @@ class ProductManifold:
         parts = []
         for m, d in zip(self._factors, self._dims, strict=True):
             name = type(m).__name__
-            parts.append(f"{name}(dim={d}, c_init={m.c})")
+            parts.append(f"{name}(dim={d})")
         signature = " x ".join(parts)
         return f"ProductManifold({signature}, total_dim={self._total_dim})"

@@ -12,7 +12,7 @@ Use jax.vmap for batching and jax.jit for compilation:
 
     >>> import jax
     >>> import jax.numpy as jnp
-    >>> from hyperbolix.manifolds.hyperboloid import Hyperboloid, VERSION_DEFAULT
+    >>> from hyperbolix.manifolds.hyperboloid import Hyperboloid
     >>>
     >>> # Single point operations (points in ambient R^(dim+1))
     >>> x = jnp.array([1.0, 0.1, 0.2])  # Will be projected
@@ -20,36 +20,31 @@ Use jax.vmap for batching and jax.jit for compilation:
     >>> manifold = Hyperboloid(dtype=jnp.float32)
     >>> x = manifold.proj(x, c=1.0)
     >>> y = manifold.proj(y, c=1.0)
-    >>> distance = manifold.dist(x, y, c=1.0, version_idx=VERSION_DEFAULT)
+    >>> distance = manifold.dist(x, y, 1.0)
     >>>
     >>> # Batch operations with vmap
     >>> x_batch = jnp.array([[1.0, 0.1, 0.2], [1.0, 0.15, 0.25]])  # (batch, dim+1)
     >>> y_batch = jnp.array([[1.0, 0.3, 0.4], [1.0, 0.35, 0.45]])
-    >>> dist_batched = jax.vmap(manifold.dist, in_axes=(0, 0, None, None))
-    >>> distances = dist_batched(x_batch, y_batch, 1.0, VERSION_DEFAULT)
+    >>> dist_batched = jax.vmap(manifold.dist, in_axes=(0, 0, None))
+    >>> distances = dist_batched(x_batch, y_batch, 1.0)
     >>>
-    >>> # JIT compilation
-    >>> dist_jit = jax.jit(manifold.dist, static_argnames=['version_idx'])
-    >>> distance = dist_jit(x, y, c=1.0, version_idx=VERSION_DEFAULT)
+    >>> # JIT compilation; `smoothed` is a Python bool and stays static
+    >>> dist_jit = jax.jit(manifold.dist, static_argnames=['smoothed'])
+    >>> distance = dist_jit(x, y, 1.0, smoothed=True)
 
-Version Constants:
-    The same two slots select an arm of *both* the pairwise ``dist`` and the origin distance
-    ``dist_0``; the two are listed separately below because they are different implementations.
-    A ``version_idx`` outside {0, 1} raises ``ValueError``.
-
-    VERSION_DEFAULT (0):
+Distances:
+    ``smoothed=False`` (default):
         ``dist``: cancellation-free hyperbolic-haversine distance (hard floor at 0). Accurate at
         any representable radius — see the numerical-stability guide.
         ``dist_0``: ``arcsinh(√c·‖x_s‖)/√c``, read off the spatial part. Exact at every radius,
         no domain clamp, derivative bounded by 1.
-    VERSION_SMOOTHENED (1):
+    ``smoothed=True``:
         ``dist``: the same cancellation-free evaluation with a strictly-positive floor of
         ``2·arcsinh(10·eps)/√c`` applied in quadrature.
-        ``dist_0``: VERSION_DEFAULT with the spatial radius floored in quadrature, giving a floor
+        ``dist_0``: the default with the spatial radius floored in quadrature, giving a floor
         of ``arcsinh(20·eps)/√c`` — the same floor to first order.
 
 Note: Keep curvature parameter 'c' dynamic to support learnable curvature.
-Use version_idx as static argument for JIT (static_argnames=['version_idx']).
 """
 
 from typing import NamedTuple
@@ -77,13 +72,9 @@ from ..utils.math_utils import (
     sinh,
 )
 from ..utils.precision import MATMUL_PRECISION
-from ._base import ManifoldBase, default_atol
+from ._base import ManifoldBase, _point_dim, default_atol
 from .poincare import _busemann_tangent_core
 from .protocol import ScalarCurvature
-
-# Version selection constants for _dist() and _dist_0()
-VERSION_DEFAULT = 0
-VERSION_SMOOTHENED = 1
 
 
 def _create_origin(c: ScalarCurvature, dim: int, dtype=jnp.float32) -> Float[Array, "dim_plus_1"]:
@@ -816,11 +807,18 @@ def _dist_stable_smoothened(
     return 2.0 * asinh(sinh_half_floored) / frame.sqrt_c
 
 
+def _smoothed_index(smoothed: bool) -> int:
+    """The arm index of ``smoothed``, which must be a static Python bool (a traced value cannot select an arm)."""
+    if not isinstance(smoothed, bool):
+        raise TypeError(f"smoothed must be a Python bool (static under jit), got {type(smoothed).__name__}")
+    return int(smoothed)
+
+
 def _dist(
     x: Float[Array, "dim_plus_1"],
     y: Float[Array, "dim_plus_1"],
     c: ScalarCurvature,
-    version_idx: int = VERSION_DEFAULT,
+    smoothed: bool = False,
 ) -> Float[Array, ""]:
     """Compute geodesic distance between hyperboloid points.
 
@@ -828,9 +826,8 @@ def _dist(
         x: Hyperboloid point, shape (dim+1,)
         y: Hyperboloid point, shape (dim+1,)
         c: Curvature (positive)
-        version_idx: Distance version index (use VERSION_* constants). A static Python ``int``
-            outside {0, 1} raises ``ValueError``; a *traced* index keeps ``lax.switch``'s clamping
-            behaviour (it is silently pinned into range) because it cannot be checked at trace time.
+        smoothed: Static Python bool. ``True`` selects :func:`_dist_stable_smoothened` (a strictly
+            positive floor), ``False`` :func:`_dist_stable`. A traced value raises at trace time.
 
     Returns:
         Geodesic distance d(x, y), scalar
@@ -838,11 +835,9 @@ def _dist(
     References:
         Nickel & Kiela. "Poincaré embeddings for learning hierarchical representations." NeurIPS 2017.
     """
-    # `lax.switch` clamps an out-of-range index instead of raising, so a stale `version_idx=2`
-    # would silently select the smoothened arm. `version_idx` is a static Python int under JIT.
-    if isinstance(version_idx, int) and not 0 <= version_idx <= 1:
-        raise ValueError(f"version_idx must be VERSION_DEFAULT (0) or VERSION_SMOOTHENED (1), got {version_idx}")
-    return lax.switch(version_idx, [_dist_stable, _dist_stable_smoothened], x, y, c)
+    # A switch on the static index, not a Python branch: called eagerly, the conditional runs the arm as one
+    # compiled program, which is what 1.x did, and a direct call would run it op by op (last-bit differences).
+    return lax.switch(_smoothed_index(smoothed), [_dist_stable, _dist_stable_smoothened], x, y, c)
 
 
 def _sqdist(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c: ScalarCurvature) -> Float[Array, ""]:
@@ -943,10 +938,10 @@ def _dist_0_stable_smoothened(x: Float[Array, "dim_plus_1"], c: ScalarCurvature)
     return asinh(radius_floored) / sqrt_c
 
 
-def _dist_0(x: Float[Array, "dim_plus_1"], c: ScalarCurvature, version_idx: int = VERSION_DEFAULT) -> Float[Array, ""]:
+def _dist_0(x: Float[Array, "dim_plus_1"], c: ScalarCurvature, smoothed: bool = False) -> Float[Array, ""]:
     """Compute geodesic distance from hyperboloid origin.
 
-    Both slots read the geodesic radius off the **spatial** part ``x_s`` and ignore ``x₀``; an
+    Both arms read the geodesic radius off the **spatial** part ``x_s`` and ignore ``x₀``; an
     off-sheet input therefore gets the radius of its :func:`_proj` projection. A raw
     ``jax.grad(dist_0)`` consequently has its support on ``x_s`` rather than on ``x₀``; the two
     differ by a multiple of the constraint normal, so after :func:`_egrad2rgrad` /
@@ -955,8 +950,7 @@ def _dist_0(x: Float[Array, "dim_plus_1"], c: ScalarCurvature, version_idx: int 
     Args:
         x: Hyperboloid point, shape (dim+1,)
         c: Curvature (positive)
-        version_idx: Distance version index (use VERSION_* constants); see :func:`_dist` for the
-            static-vs-traced range-check behaviour.
+        smoothed: Static Python bool; ``True`` selects :func:`_dist_0_stable_smoothened`.
 
     Returns:
         Geodesic distance d(origin, x), scalar
@@ -964,11 +958,7 @@ def _dist_0(x: Float[Array, "dim_plus_1"], c: ScalarCurvature, version_idx: int 
     References:
         Nickel & Kiela. "Poincaré embeddings for learning hierarchical representations." NeurIPS 2017.
     """
-    # `lax.switch` clamps an out-of-range index instead of raising, so a stale `version_idx=2`
-    # would silently select the smoothened arm. `version_idx` is a static Python int under JIT.
-    if isinstance(version_idx, int) and not 0 <= version_idx <= 1:
-        raise ValueError(f"version_idx must be VERSION_DEFAULT (0) or VERSION_SMOOTHENED (1), got {version_idx}")
-    return lax.switch(version_idx, [_dist_0_stable, _dist_0_stable_smoothened], x, c)
+    return lax.switch(_smoothed_index(smoothed), [_dist_0_stable, _dist_0_stable_smoothened], x, c)
 
 
 # The scaled spatial radius sqrt(c)*||x_s|| up to which `_expmap_spatial` and `_ptransp_spatial` take
@@ -1402,8 +1392,6 @@ def _logmap_0(y: Float[Array, "dim_plus_1"], c: ScalarCurvature) -> Float[Array,
     clamp) and one ~1500 times too large at 1e-6 (the floored 1.5e-3 divided by 1e-6). The ratio
     ``arcsinh(u)/u`` is evaluated as :func:`~hyperbolix.utils.math_utils._arsinhc` of ``u²``, whose
     series below ``u² = 1/16`` is never 0/0 and is smooth in every derivative at the origin.
-
-    ``version_idx`` is intentionally not threaded through: there is nothing to switch on any more.
 
     The result is **not** passed through :func:`_tangent_proj`, because it is tangent by
     construction: at the origin the tangent space *is* the ``v₀ = 0`` hyperplane, and this returns
@@ -2502,26 +2490,25 @@ class Hyperboloid(ManifoldBase):
 
     Args:
         dtype: Target JAX dtype for computations (default: jnp.float32)
-        c: Curvature value (default: 1.0). Must be positive.
 
     Examples:
         >>> import jax.numpy as jnp
-        >>> from hyperbolix.manifolds.hyperboloid import Hyperboloid, VERSION_DEFAULT
+        >>> from hyperbolix.manifolds.hyperboloid import Hyperboloid
         >>>
         >>> # Create manifold with float64 for better precision
         >>> manifold = Hyperboloid(dtype=jnp.float64)
         >>>
-        >>> # Custom curvature
-        >>> manifold = Hyperboloid(c=0.5)
-        >>> c = manifold.c  # returns 0.5
+        >>> # The curvature is an argument of every operation, not a property of the manifold
+        >>> o = manifold.origin(0.5, dim=3)
     """
 
-    VERSION_DEFAULT = VERSION_DEFAULT
-    VERSION_SMOOTHENED = VERSION_SMOOTHENED
+    def origin(self, c: ScalarCurvature, *, dim: int) -> Float[Array, "dim"]:
+        """The hyperboloid origin ``[1/√c, 0, ..., 0]`` of ambient length ``dim`` (time coordinate included).
 
-    def create_origin(self, c: ScalarCurvature, dim: int) -> Float[Array, "dim_plus_1"]:
-        """Create hyperboloid origin [1/√c, 0, ..., 0]."""
-        return _create_origin(self._cast_c(c), dim, self.dtype)
+        ``dim`` is the length of the returned point, ``spatial + 1``: ``origin(c, dim=3)`` is a point of the
+        2-dimensional hyperboloid in R^3.
+        """
+        return _create_origin(self._cast_c(c), _point_dim(dim) - 1, self.dtype)
 
     def minkowski_inner(self, x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"]) -> Float[Array, ""]:
         """Compute Minkowski inner product ⟨x, y⟩_L = -x₀y₀ + ⟨x_rest, y_rest⟩.
@@ -2584,14 +2571,18 @@ class Hyperboloid(ManifoldBase):
         x: Float[Array, "dim_plus_1"],
         y: Float[Array, "dim_plus_1"],
         c: ScalarCurvature,
-        version_idx: int = VERSION_DEFAULT,
+        *,
+        smoothed: bool = False,
     ) -> Float[Array, ""]:
-        """Compute geodesic distance between hyperboloid points."""
-        return _dist(self._cast(x), self._cast(y), self._cast_c(c), version_idx)
+        """Geodesic distance between hyperboloid points.
 
-    def dist_0(
-        self, x: Float[Array, "dim_plus_1"], c: ScalarCurvature, version_idx: int = VERSION_DEFAULT
-    ) -> Float[Array, ""]:
+        ``smoothed=True`` adds a strictly positive floor ``2·arcsinh(10·eps)/√c`` in quadrature, so the
+        gradient at coincident points is defined (used by ``HoroPCA``). It is a Python bool and stays
+        static under JIT; a traced value raises.
+        """
+        return _dist(self._cast(x), self._cast(y), self._cast_c(c), smoothed)
+
+    def dist_0(self, x: Float[Array, "dim_plus_1"], c: ScalarCurvature, *, smoothed: bool = False) -> Float[Array, ""]:
         """Geodesic distance from the origin, ``arcsinh(√c·‖x_s‖)/√c``.
 
         Read off the **spatial** part; ``x₀`` is ignored, so an off-sheet input gets the radius of
@@ -2600,8 +2591,9 @@ class Hyperboloid(ManifoldBase):
         differ by a multiple of the constraint normal, so the Riemannian gradient after
         :meth:`egrad2rgrad` / :meth:`tangent_proj` is identical and optimizers are unaffected.
 
+        ``smoothed=True`` floors the spatial radius in quadrature (floor ``arcsinh(20·eps)/√c``).
         """
-        return _dist_0(self._cast(x), self._cast_c(c), version_idx)
+        return _dist_0(self._cast(x), self._cast_c(c), smoothed)
 
     def sqdist(self, x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c: ScalarCurvature) -> Float[Array, ""]:
         """Squared Lorentzian distance ``d_L²(x, y) = -2/c - 2⟨x,y⟩_L`` (Law et al. 2019).
@@ -2727,10 +2719,11 @@ class Hyperboloid(ManifoldBase):
         z: Float[Array, "out_dim in_dim_minus_1"],
         r: Float[Array, "out_dim 1"],
         c: ScalarCurvature,
-        min_enorm: float = 1e-15,
+        *,
+        eps: float = 1e-15,
     ) -> Float[Array, "batch out_dim"]:
         """Compute multinomial linear regression on hyperboloid."""
-        return _compute_mlr(self._cast(x), self._cast(z), self._cast(r), self._cast_c(c), min_enorm)
+        return _compute_mlr(self._cast(x), self._cast(z), self._cast(r), self._cast_c(c), eps)
 
     def busemann(self, x: Float[Array, "dim_plus_1"], v: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
         """Closed-form Lorentz Busemann function ``B^v(x) = (1/√c)·log(√c·(x_t - ⟨x_s, v⟩))``.
@@ -2743,9 +2736,7 @@ class Hyperboloid(ManifoldBase):
         See Also
         --------
         For an *asymmetric* quasimetric energy, compose this Busemann coordinate with an
-        external Euclidean quasimetric (e.g. IQE/MRN). Do **not** reach for
-        :meth:`Poincare.apollonian_dist` expecting asymmetry — it is a coboundary
-        (symmetrizes to ``√c·dist``) and cannot deliver circulation.
+        external Euclidean quasimetric (e.g. IQE/MRN).
         """
         return _busemann(self._cast(x), self._cast(v), self._cast_c(c))
 

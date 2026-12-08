@@ -52,6 +52,7 @@ class RSGDState(NamedTuple):
 
 def riemannian_sgd(
     learning_rate: float | optax.Schedule,
+    *,
     momentum: float = 0.0,
     use_expmap: bool = True,
 ) -> optax.GradientTransformation:

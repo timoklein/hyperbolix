@@ -44,11 +44,9 @@ CURVATURES = [0.3, 1.0, 2.5]
 
 def _ball_points(seed: int, n: int, dim: int, c: float, sigma: float, dtype) -> jnp.ndarray:
     """Wrapped-normal samples on the Poincaré ball (mean at origin), shape (n, dim)."""
-    P = Poincare(dtype=dtype)
+    Poincare(dtype=dtype)
     mu0 = jnp.zeros(dim, dtype=dtype)
-    return wn.sample(
-        jax.random.PRNGKey(seed), mu0, c=c, scale=jnp.asarray(sigma, dtype=dtype), sample_shape=(n,), manifold_module=P
-    )
+    return wn.sample(jax.random.PRNGKey(seed), mu0, c, sample_shape=(n,), scale=jnp.asarray(sigma, dtype=dtype))
 
 
 def _spearman(a: np.ndarray, b: np.ndarray) -> float:
@@ -61,7 +59,7 @@ def _spearman(a: np.ndarray, b: np.ndarray) -> float:
 def _knn_accuracy(embedding: np.ndarray, labels: np.ndarray, c: float, k: int = 5) -> float:
     """k-NN classification accuracy in the embedding (geodesic ball distance, majority vote)."""
     P = Poincare(dtype=jnp.float64)
-    d = np.array(compute_pairwise_distances(jnp.asarray(embedding), P, c, 0))
+    d = np.array(compute_pairwise_distances(jnp.asarray(embedding), P, c))
     np.fill_diagonal(d, np.inf)
     correct = sum(np.bincount(labels[np.argsort(d[i])[:k]]).argmax() == labels[i] for i in range(len(labels)))
     return correct / len(labels)
@@ -74,7 +72,7 @@ def test_conditional_probabilities_hit_perplexity(perplexity, c):
     """Every row's realized perplexity ``exp(H(Pᵢ))`` matches the target (defining invariant)."""
     dtype = jnp.float64
     x = _ball_points(10, 64, 5, c, 0.4, dtype)
-    dist_NN = compute_pairwise_distances(x, Poincare(dtype=dtype), c, 0)
+    dist_NN = compute_pairwise_distances(x, Poincare(dtype=dtype), c)
     cond = np.array(conditional_probabilities(dist_NN, perplexity))
 
     assert np.allclose(cond.sum(axis=1), 1.0, atol=1e-9)  # rows stochastic
@@ -91,7 +89,7 @@ def test_joint_probabilities_properties():
     dtype = jnp.float64
     c = 1.0
     x = _ball_points(11, 40, 5, c, 0.4, dtype)
-    dist_NN = compute_pairwise_distances(x, Poincare(dtype=dtype), c, 0)
+    dist_NN = compute_pairwise_distances(x, Poincare(dtype=dtype), c)
     p = np.array(joint_probabilities(dist_NN, 20.0))
 
     assert np.allclose(p, p.T, atol=1e-12)
@@ -112,7 +110,7 @@ def test_joint_probabilities_equidistant_literal(c):
     r = 0.4
     angles = jnp.asarray([0.0, 2.0 * jnp.pi / 3.0, 4.0 * jnp.pi / 3.0], dtype=dtype)
     pts = r * jnp.stack([jnp.cos(angles), jnp.sin(angles)], axis=1)  # equilateral around origin
-    dist_NN = compute_pairwise_distances(pts, Poincare(dtype=dtype), c, 0)
+    dist_NN = compute_pairwise_distances(pts, Poincare(dtype=dtype), c)
     p = np.array(joint_probabilities(dist_NN, 2.0))
 
     offdiag = ~np.eye(3, dtype=bool)
@@ -160,7 +158,7 @@ def test_kl_grad_matches_finite_differences(exact_cauchy, duplicate):
     dtype = jnp.float64
     c, gamma = 1.0, 0.3
     x = _ball_points(12, 8, 5, c, 0.4, dtype)
-    p_NN = joint_probabilities(compute_pairwise_distances(x, Poincare(dtype=dtype), c, 0), 4.0)
+    p_NN = joint_probabilities(compute_pairwise_distances(x, Poincare(dtype=dtype), c), 4.0)
 
     y = 0.1 * jax.random.normal(jax.random.PRNGKey(1), (8, 2), dtype=dtype)
     y = jax.vmap(lambda yy: Poincare(dtype=dtype).proj(yy, c))(y)
@@ -207,7 +205,7 @@ def test_fit_stays_in_ball_and_finite(lr):
     dtype = jnp.float64
     c = 1.0
     x = _ball_points(13, 30, 5, c, 0.4, dtype)
-    model = CoSNE(Poincare(dtype=dtype), 2, perplexity=10.0, learning_rate=lr, n_iter=200, exploration_n_iter=100)
+    model = CoSNE(Poincare(dtype=dtype), n_components=2, perplexity=10.0, learning_rate=lr, n_iter=200, exploration_n_iter=100)
     emb = np.array(model.fit_transform(x, c, jax.random.PRNGKey(0)))
 
     assert (c * np.sum(emb**2, axis=1) < 1.0).all()  # strictly inside the ball
@@ -222,7 +220,7 @@ def test_fit_shapes_and_loss_decrease():
     c = 1.0
     n = 60
     x = _ball_points(14, n, 5, c, 0.4, dtype)
-    model = CoSNE(Poincare(dtype=dtype), 2, n_iter=600, exploration_n_iter=300).fit(x, c, jax.random.PRNGKey(0))
+    model = CoSNE(Poincare(dtype=dtype), n_components=2, n_iter=600, exploration_n_iter=300).fit(x, c, jax.random.PRNGKey(0))
 
     assert model.embedding_.shape == (n, 2)
     assert model.losses_kl_.shape == (600,)
@@ -245,10 +243,10 @@ def test_stagewise_contract():
     x = _ball_points(15, 30, 5, c, 0.4, dtype)
     key = jax.random.PRNGKey(0)
     emb0 = CoSNE(
-        Poincare(dtype=dtype), 2, perplexity=10.0, learning_rate_h=0.0, n_iter=200, exploration_n_iter=200
+        Poincare(dtype=dtype), n_components=2, perplexity=10.0, learning_rate_h=0.0, n_iter=200, exploration_n_iter=200
     ).fit_transform(x, c, key)
     emb1 = CoSNE(
-        Poincare(dtype=dtype), 2, perplexity=10.0, learning_rate_h=10.0, n_iter=200, exploration_n_iter=200
+        Poincare(dtype=dtype), n_components=2, perplexity=10.0, learning_rate_h=10.0, n_iter=200, exploration_n_iter=200
     ).fit_transform(x, c, key)
     assert np.allclose(np.array(emb0), np.array(emb1), atol=1e-12)
 
@@ -273,10 +271,12 @@ def test_input_model_equivalence(model):
     x_model = jax.vmap(from_ball, in_axes=(0, None))(x_ball, c)
     key = jax.random.PRNGKey(0)
 
-    emb_ball = CoSNE(Poincare(dtype=dtype), 2, perplexity=10.0, n_iter=200, exploration_n_iter=100).fit_transform(
+    emb_ball = CoSNE(Poincare(dtype=dtype), n_components=2, perplexity=10.0, n_iter=200, exploration_n_iter=100).fit_transform(
         x_ball, c, key
     )
-    emb_model = CoSNE(cls(dtype=dtype), 2, perplexity=10.0, n_iter=200, exploration_n_iter=100).fit_transform(x_model, c, key)
+    emb_model = CoSNE(cls(dtype=dtype), n_components=2, perplexity=10.0, n_iter=200, exploration_n_iter=100).fit_transform(
+        x_model, c, key
+    )
     emb_model_ball = jax.vmap(to_ball, in_axes=(0, None))(emb_model, c)  # (N, 3) or (N, 2) → (N, 2)
 
     # atol 1e-5 (matching HoroPCA's equivalence test): the two paths are identical in exact
@@ -316,14 +316,14 @@ def test_end_to_end_synthetic_clusters():
     clusters, labels = [], []
     for i, mu in enumerate(means):
         key, sub = jax.random.split(key)
-        clusters.append(wn.sample(sub, mu, c=c, scale=jnp.asarray(0.25, dtype=dtype), sample_shape=(20,), manifold_module=P))
+        clusters.append(wn.sample(sub, mu, c, sample_shape=(20,), scale=jnp.asarray(0.25, dtype=dtype)))
         labels.extend([i] * 20)
     x = jnp.concatenate(clusters, axis=0)
     labels = np.array(labels)
     x_norm = np.linalg.norm(np.array(x), axis=1)
 
     fit_key = jax.random.PRNGKey(0)
-    emb = np.array(CoSNE(P, 2).fit_transform(x, c, fit_key))
+    emb = np.array(CoSNE(P, n_components=2).fit_transform(x, c, fit_key))
 
     # (a) clusters recovered (relaxed threshold; see docstring).
     assert _knn_accuracy(emb, labels, c) > 0.5
@@ -331,7 +331,7 @@ def test_end_to_end_synthetic_clusters():
     sp_on = _spearman(x_norm, np.linalg.norm(emb, axis=1))
     assert sp_on > 0.5
     # (c) the magnitude loss is what preserves the norm ordering.
-    emb_off = np.array(CoSNE(P, 2, learning_rate_h=0.0).fit_transform(x, c, fit_key))
+    emb_off = np.array(CoSNE(P, n_components=2, learning_rate_h=0.0).fit_transform(x, c, fit_key))
     sp_off = _spearman(x_norm, np.linalg.norm(emb_off, axis=1))
     assert sp_off < sp_on
 
@@ -362,7 +362,7 @@ def test_jit_cache_reuse(monkeypatch):
     dtype = jnp.float64
     c = 1.0
     x = _ball_points(17, 32, 5, c, 0.4, dtype)
-    dist_NN = compute_pairwise_distances(x, Poincare(dtype=dtype), c, 0)
+    dist_NN = compute_pairwise_distances(x, Poincare(dtype=dtype), c)
     x_sqnorms = jnp.sum(x**2, axis=1)
     statics = dict(
         n_components=2,
@@ -391,13 +391,13 @@ def test_validation_errors():
     key = jax.random.PRNGKey(0)
 
     with pytest.raises(ValueError, match="perplexity"):
-        CoSNE(P, 2, perplexity=10.0).fit(x, c, key)  # perplexity 10 >= N=10
+        CoSNE(P, n_components=2, perplexity=10.0).fit(x, c, key)  # perplexity 10 >= N=10
     with pytest.raises(ValueError, match="2D"):
-        CoSNE(P, 2).fit(x[:, 0], c, key)  # 1-D input
+        CoSNE(P, n_components=2).fit(x[:, 0], c, key)  # 1-D input
     with pytest.raises(ValueError, match="n_components"):
-        CoSNE(P, 0).fit(x, c, key)  # n_components < 1
+        CoSNE(P, n_components=0).fit(x, c, key)  # n_components < 1
     with pytest.raises(ValueError, match=r"Poincare|Hyperboloid"):
-        CoSNE(Euclidean(dtype=dtype), 2)  # unsupported manifold
+        CoSNE(Euclidean(dtype=dtype), n_components=2)  # unsupported manifold
 
 
 # --- 14. dtype preservation ------------------------------------------------------------
@@ -405,7 +405,7 @@ def test_dtype_preserved():
     dtype = jnp.float32
     c = 1.0
     x = _ball_points(19, 24, 5, c, 0.4, dtype)
-    model = CoSNE(Poincare(dtype=dtype), 2, perplexity=10.0, n_iter=100, exploration_n_iter=50).fit(
+    model = CoSNE(Poincare(dtype=dtype), n_components=2, perplexity=10.0, n_iter=100, exploration_n_iter=50).fit(
         x, c, jax.random.PRNGKey(0)
     )
 
@@ -428,8 +428,8 @@ def test_float64_curvature_keeps_float32_output(model_name, c):
         manifold = Poincare(dtype=dtype)
     key = jax.random.PRNGKey(0)
     fit_kwargs = {"perplexity": 10.0, "n_iter": 40, "exploration_n_iter": 20}
-    model = CoSNE(manifold, 2, **fit_kwargs).fit(x, c, key)
-    reference = CoSNE(manifold, 2, **fit_kwargs).fit(x, 1.0, key)
+    model = CoSNE(manifold, n_components=2, **fit_kwargs).fit(x, c, key)
+    reference = CoSNE(manifold, n_components=2, **fit_kwargs).fit(x, 1.0, key)
 
     assert model.embedding_.dtype == jnp.float32
     assert model.losses_kl_.dtype == jnp.float32
@@ -475,7 +475,7 @@ def test_joint_probabilities_f32_sum_close_to_one():
     dtype = jnp.float32
     c = 1.0
     x = _ball_points(20, 512, 5, c, 0.4, dtype)
-    dist_NN = compute_pairwise_distances(x, Poincare(dtype=dtype), c, 0)
+    dist_NN = compute_pairwise_distances(x, Poincare(dtype=dtype), c)
     p = np.array(joint_probabilities(dist_NN, 10.0))
     assert p.sum() == pytest.approx(1.0, abs=2e-3)
 
@@ -494,7 +494,7 @@ def test_conditional_probabilities_exact_zero_distances_finite():
     dtype = jnp.float32
     c = 1.0
     x = _ball_points(21, 12, 3, c, 0.4, dtype)
-    dist_np = np.array(compute_pairwise_distances(x, Poincare(dtype=dtype), c, 0))
+    dist_np = np.array(compute_pairwise_distances(x, Poincare(dtype=dtype), c))
     dist_np[0, 1] = dist_np[1, 0] = 0.0  # exact duplicate pair, as a precomputed matrix would have
     cond = np.array(conditional_probabilities(jnp.asarray(dist_np, dtype=dtype), 1.5, n_steps=200))
 
@@ -536,7 +536,7 @@ def test_conditional_probabilities_hit_perplexity_far_from_the_origin(a, perplex
     """
     c = 1.0
     x_ND = _ball_points_at_radius(30, 100, 5, a, c)
-    dist64_NN = compute_pairwise_distances(x_ND, Poincare(dtype=jnp.float64), c, 0)
+    dist64_NN = compute_pairwise_distances(x_ND, Poincare(dtype=jnp.float64), c)
     cond64 = np.asarray(conditional_probabilities(dist64_NN, perplexity))
     cond32 = np.asarray(conditional_probabilities(dist64_NN.astype(jnp.float32), perplexity))
 
@@ -559,7 +559,7 @@ def test_fit_cosne_takes_float64_hyperparameters_with_float32_data(which):
     """
     dtype, c = jnp.float32, 1.0
     x = _ball_points(23, 20, 4, c, 0.4, dtype)
-    dist_NN = compute_pairwise_distances(x, Poincare(dtype=dtype), c, 0)
+    dist_NN = compute_pairwise_distances(x, Poincare(dtype=dtype), c)
     x_sqnorms_N = jnp.sum(x**2, axis=1)
     hyper = {"perplexity": 5.0, "gamma": 0.1, "learning_rate": 0.5, "learning_rate_h": 0.01, "early_exaggeration": 12.0}
     statics = {"n_components": 2, "n_iter": 20, "exploration_n_iter": 10}
@@ -587,7 +587,7 @@ def test_fit_cosne_rejects_a_perplexity_outside_0_n(perplexity):
     """
     dtype, c = jnp.float64, 1.0
     x = _ball_points(24, 20, 4, c, 0.4, dtype)
-    dist_NN = compute_pairwise_distances(x, Poincare(dtype=dtype), c, 0)
+    dist_NN = compute_pairwise_distances(x, Poincare(dtype=dtype), c)
     kwargs = {"gamma": 0.1, "learning_rate": 0.5, "learning_rate_h": 0.01, "early_exaggeration": 12.0}
     with pytest.raises(ValueError, match="perplexity"):
         fit_cosne(
@@ -595,4 +595,6 @@ def test_fit_cosne_rejects_a_perplexity_outside_0_n(perplexity):
             n_iter=4, exploration_n_iter=2, **kwargs,
         )  # fmt: skip
     with pytest.raises(ValueError, match="perplexity"):
-        CoSNE(Poincare(dtype=dtype), 2, perplexity=perplexity, n_iter=4, exploration_n_iter=2).fit(x, c, jax.random.PRNGKey(0))
+        CoSNE(Poincare(dtype=dtype), n_components=2, perplexity=perplexity, n_iter=4, exploration_n_iter=2).fit(
+            x, c, jax.random.PRNGKey(0)
+        )

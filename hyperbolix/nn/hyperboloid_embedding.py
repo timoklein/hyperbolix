@@ -155,7 +155,7 @@ class LorentzEmbedding(nnx.Module):
         key = rngs.params()
         if parameterization == "manifold":
             table_VA = lorentz_embedding_init(key, num_embeddings, features, c, radius=init_radius, dtype=param_dtype)
-            self.embedding = ManifoldParam(table_VA, manifold=self.manifold, curvature=c)
+            self.embedding = ManifoldParam(table_VA, manifold=self.manifold, c=c)
         else:
             self.embedding = nnx.Param(jax.random.normal(key, (num_embeddings, features - 1), dtype=param_dtype))
 

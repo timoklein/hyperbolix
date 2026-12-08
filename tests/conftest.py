@@ -258,7 +258,7 @@ def manifold_and_c(request: pytest.FixtureRequest, dtype: jnp.dtype, seed_jax: i
 
 @pytest.fixture(scope="package")
 def poincare_and_c(dtype: jnp.dtype, seed_jax: int):
-    """(Poincare, c) for Poincaré-specific tests (Möbius gyration, Apollonian metric)."""
+    """(Poincare, c) for Poincaré-specific tests (Möbius gyration)."""
     return _make_manifold_and_c("poincare", dtype, seed_jax)
 
 

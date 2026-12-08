@@ -24,7 +24,6 @@ from flax import nnx
 
 from hyperbolix.manifolds import hyperboloid as hyperboloid_module
 from hyperbolix.manifolds import poincare as poincare_module
-from hyperbolix.manifolds import proper_velocity as proper_velocity_module
 from hyperbolix.manifolds.hyperboloid import Hyperboloid
 from hyperbolix.manifolds.poincare import Poincare
 from hyperbolix.manifolds.proper_velocity import ProperVelocity
@@ -38,20 +37,11 @@ class TestPoincareClassConstants:
 
     def test_module_constants(self):
         """Verify constants are available from module."""
-        assert hasattr(poincare_module, "VERSION_MOBIUS_DIRECT")
-        assert hasattr(poincare_module, "VERSION_MOBIUS")
         assert hasattr(poincare_module, "MIN_NORM")
 
     def test_hyperboloid_module_constants(self):
         """Verify hyperboloid constants are available from module."""
-        assert hasattr(hyperboloid_module, "VERSION_DEFAULT")
-        assert hasattr(hyperboloid_module, "VERSION_SMOOTHENED")
         assert hasattr(hyperboloid_module, "MIN_NORM")
-
-    def test_proper_velocity_module_constants(self):
-        """Verify PV constants are available from module."""
-        assert hasattr(proper_velocity_module, "VERSION_DEFAULT")
-        assert hasattr(proper_velocity_module, "MIN_NORM")
 
 
 class TestSingularPointGradients:
@@ -66,9 +56,8 @@ class TestSingularPointGradients:
         for dtype in [jnp.float32, jnp.float64]:
             manifold = Poincare(dtype=dtype)
             x = jnp.array([0.3, -0.4], dtype=dtype)
-            for version_idx in (0, 1, 2):
-                g = jax.grad(lambda a, m=manifold, y=x, v=version_idx: m.dist(a, y, 1.0, version_idx=v))(x)
-                assert jnp.all(jnp.isfinite(g)), f"NaN grad: dist v{version_idx} {dtype}"
+            g = jax.grad(lambda a, m=manifold, y=x: m.dist(a, y, 1.0))(x)
+            assert jnp.all(jnp.isfinite(g)), f"NaN grad: dist {dtype}"
             g0 = jax.grad(lambda a, m=manifold: m.dist_0(a, 1.0))(jnp.zeros(2, dtype=dtype))
             assert jnp.all(jnp.isfinite(g0))
 
@@ -90,9 +79,9 @@ class TestSingularPointGradients:
             manifold = Hyperboloid(dtype=dtype)
             x = manifold.proj(jnp.array([1.5, 0.3, -0.4], dtype=dtype), 1.0)
             origin = jnp.array([1.0, 0.0, 0.0], dtype=dtype)
-            for version_idx in (0, 1):
-                g = jax.grad(lambda a, m=manifold, y=x, v=version_idx: m.dist(a, y, 1.0, version_idx=v))(x)
-                assert jnp.all(jnp.isfinite(g)), f"NaN grad: dist v{version_idx} {dtype}"
+            for smoothed in (False, True):
+                g = jax.grad(lambda a, m=manifold, y=x, s=smoothed: m.dist(a, y, 1.0, smoothed=s))(x)
+                assert jnp.all(jnp.isfinite(g)), f"NaN grad: dist smoothed={smoothed} {dtype}"
             g0 = jax.grad(lambda a, m=manifold: m.dist_0(a, 1.0))(origin)
             assert jnp.all(jnp.isfinite(g0))
 

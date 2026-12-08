@@ -127,7 +127,7 @@ def _leaf_infos(path_leaves: list) -> tuple[_LeafInfo | None, ...]:
         if not isinstance(leaf, ManifoldParam):
             infos.append(None)
             continue
-        curvature = leaf.curvature
+        curvature = leaf.c
         _check_curvature(curvature)
         if not isinstance(curvature, LearnableCurvature):
             infos.append(_LeafInfo(leaf.manifold, curvature, None, None))
@@ -141,7 +141,7 @@ def _leaf_infos(path_leaves: list) -> tuple[_LeafInfo | None, ...]:
                 "which leaves the tag pointing at the traced copy of the module). The optimizer evaluates c "
                 "from that parameter, before and after its own update of it, and cannot read it any other "
                 "way under jit: let the same optimizer update it (e.g. `nnx.Optimizer(model, tx, "
-                "wrt=nnx.Param)`), or give the ManifoldParam a fixed float curvature."
+                "wrt=nnx.Param)`), or give the ManifoldParam a fixed float c."
             )
         infos.append(_LeafInfo(leaf.manifold, None, index, curvature.eval_from_raw))
     return tuple(infos)

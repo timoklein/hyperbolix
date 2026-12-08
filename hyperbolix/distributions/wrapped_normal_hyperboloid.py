@@ -28,14 +28,12 @@ from ._wrapped_normal_base import _batched_transform, _log_det_jacobian_from_r, 
 def sample(
     key: PRNGKeyArray,
     mu: Float[Array, "... n_plus_1"],
-    sigma: Float[Array, "..."] | float | None = None,
-    c: float | None = None,
-    sample_shape: tuple[int, ...] = (),
-    dtype=None,
-    manifold_module: Hyperboloid | None = None,
+    c: ScalarCurvature,
     *,
     scale: Float[Array, "..."] | float | None = None,
     cov: Float[Array, "... n n"] | None = None,
+    sample_shape: tuple[int, ...] = (),
+    dtype=None,
 ) -> Float[Array, "..."]:
     """Sample from wrapped normal distribution on hyperboloid.
 
@@ -45,19 +43,15 @@ def sample(
     3. Parallel transport to mean: u = PT_{μ₀→μ}(v) ∈ T_μℍⁿ
     4. Map to manifold: z = exp_μ(u) ∈ ℍⁿ
 
-    Give the noise as exactly one of ``scale=`` and ``cov=`` (or the deprecated ``sigma``), in spatial
+    Give the noise as exactly one of ``scale=`` and ``cov=``, in spatial
     coordinates (n, not n+1).
 
     Args:
         key: JAX random key
         mu: Mean point on hyperboloid, shape (..., n+1) in ambient coordinates
-        sigma: Deprecated (removed in 2.0), emits a ``DeprecationWarning``; use ``scale=`` or ``cov=``. A scalar
-            or 1-D array of length n is a standard deviation (as ``scale=``), a 2-D (n, n) array a covariance
-            (as ``cov=``). It takes one covariance only, so a (B, n) batch of standard deviations is misread.
-        c: Curvature (positive scalar). Required; the ``None`` default only lets ``sigma`` be left out.
-        sample_shape: Shape of samples to draw, prepended to output. Default: ()
-        dtype: Output dtype. Default: infer from mu
-        manifold_module: Optional Hyperboloid instance. Default: Hyperboloid(dtype)
+        c: Curvature (positive scalar). Required.
+        sample_shape: Shape of samples to draw, prepended to output (keyword-only). Default: ()
+        dtype: Compute and output dtype (keyword-only). Default: ``mu``'s dtype.
         scale: Standard deviations of the spatial tangent noise (keyword-only): a scalar (isotropic), shape (n,)
             (one per coordinate) or (..., n) / (..., 1), whose leading axes are batch axes paired with the means'
             batch axes (a (B, n) array gives each of B means its own diagonal standard deviations).
@@ -66,7 +60,7 @@ def sample(
 
     Returns:
         Samples from wrapped normal distribution, shape ``sample_shape + B + (n+1,)``, where ``B`` is the
-        broadcast of ``mu``'s batch axes with those of ``scale``/``cov`` (``mu.shape[:-1]`` for ``sigma``).
+        broadcast of ``mu``'s batch axes with those of ``scale``/``cov``.
 
     Examples:
         >>> import jax
@@ -91,14 +85,8 @@ def sample(
         >>> z.shape
         (2, 3)
     """
-    c = check_noise_arguments("sample", sigma, scale, cov, c)
-    # Use provided manifold module or default class instance
-    if manifold_module is not None:
-        manifold = manifold_module
-    else:
-        # Determine output dtype first for class instantiation
-        _dtype = dtype if dtype is not None else mu.dtype
-        manifold = Hyperboloid(dtype=_dtype)
+    c = check_noise_arguments("sample", scale, cov, c)
+    manifold = Hyperboloid(dtype=dtype if dtype is not None else mu.dtype)
 
     # Determine output dtype
     if dtype is None:
@@ -113,7 +101,7 @@ def sample(
 
     # Step 1: Sample v_bar ~ N(0, Σ) ∈ R^n, shape (*S, *B, D). The batch axes B of a batched scale/cov
     # broadcast with mu's; mu is broadcast to them.
-    v_spatial_SBD, batch_shape = sample_tangent_noise(key, sigma, scale, cov, n, sample_shape, mu_batch_shape, dtype)
+    v_spatial_SBD, batch_shape = sample_tangent_noise(key, scale, cov, n, sample_shape, mu_batch_shape, dtype)
     mu = jnp.broadcast_to(mu, (*batch_shape, n + 1))
 
     # Step 2: Embed as tangent vector v = [0, v_bar] ∈ T_{μ₀}ℍⁿ at origin
@@ -134,9 +122,7 @@ def sample(
 def log_prob(
     z: Float[Array, "... n_plus_1"],
     mu: Float[Array, "... n_plus_1"],
-    sigma: Float[Array, "..."] | float | None = None,
-    c: ScalarCurvature | None = None,
-    manifold_module: Hyperboloid | None = None,
+    c: ScalarCurvature,
     *,
     scale: Float[Array, "..."] | float | None = None,
     cov: Float[Array, "... n n"] | None = None,
@@ -153,11 +139,7 @@ def log_prob(
         mu: Mean point on hyperboloid, shape (..., n+1). ``z`` and ``mu`` broadcast against
             each other: mu's batch axes pair with z's trailing batch axes, and any further
             leading axes of ``z`` are sample axes that share the mean.
-        sigma: Deprecated (removed in 2.0), emits a ``DeprecationWarning``; use ``scale=`` or ``cov=``. A scalar
-            or 1-D array of length n is a standard deviation (as ``scale=``), any 2-D array a covariance (as
-            ``cov=``), so a (B, n) batch of standard deviations is misread as one covariance.
-        c: Curvature (positive scalar). Required; the ``None`` default only lets ``sigma`` be left out.
-        manifold_module: Optional Hyperboloid instance. Default: Hyperboloid(z.dtype)
+        c: Curvature (positive scalar). Required.
         scale: Standard deviations of the spatial tangent noise (keyword-only): a scalar, shape (n,), or
             (..., n) / (..., 1) with batch axes that broadcast against those of ``z`` and ``mu``. O(n) per point.
         cov: Full covariance of the spatial tangent noise (keyword-only), shape (n, n) or a stack (..., n, n)
@@ -186,16 +168,11 @@ def log_prob(
         >>> log_p_batch.shape
         (10,)
     """
-    c = check_noise_arguments("log_prob", sigma, scale, cov, c)
-    # Use provided manifold module or default class instance
-    if manifold_module is not None:
-        manifold = manifold_module
-    else:
-        manifold = Hyperboloid(dtype=z.dtype)
+    c = check_noise_arguments("log_prob", scale, cov, c)
+    manifold = Hyperboloid(dtype=z.dtype)
 
-    # The manifold's dtype decides: z, mu, c and the noise parameters are cast to it, so neither a float64 `c`
-    # nor float64 points promote a float32 manifold's result, and float32 points do not run a float64
-    # manifold's Gaussian term in float32.
+    # z's dtype decides: mu, c and the noise parameters are cast to it, so neither a float64 `c` nor a
+    # float64 mean promotes a float32 result.
     dtype = manifold.dtype
     z = manifold._cast(z)
     mu = manifold._cast(mu)
@@ -233,7 +210,7 @@ def log_prob(
     v_spatial_SBD = v_SBA[..., 1:]
 
     # Step 4: Compute log p(v) where v ~ N(0, Σ)
-    log_p_v_SB = tangent_noise_log_prob(v_spatial_SBD, sigma, scale, cov, n, dtype)
+    log_p_v_SB = tangent_noise_log_prob(v_spatial_SBD, scale, cov, n, dtype)
 
     # Step 5: Compute log det Jacobian
     # Minkowski norm at origin: r = ||v_spatial|| (since v = [0, v_bar]). `safe_norm` gives the

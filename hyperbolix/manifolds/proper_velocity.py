@@ -49,7 +49,6 @@ Ungar. "A Gyrovector Space Approach to Hyperbolic Geometry." 2022.
 import jax.numpy as jnp
 from jaxtyping import Array, Float
 
-from ..utils.math_utils import MIN_NORM as MIN_NORM  # re-exported module constant (tests/test_precision.py)
 from ..utils.math_utils import (
     _arsinhc,
     _origin_far_c,
@@ -65,7 +64,7 @@ from ..utils.math_utils import (
     sinh,
 )
 from ..utils.precision import MATMUL_PRECISION
-from ._base import ManifoldBase
+from ._base import ManifoldBase, _point_dim
 from .hyperboloid import _addition as _hyperboloid_addition
 from .hyperboloid import _dist_stable as _hyperboloid_dist
 from .hyperboloid import _expmap_spatial as _hyperboloid_expmap_spatial
@@ -74,11 +73,6 @@ from .hyperboloid import _logmap as _hyperboloid_logmap
 from .hyperboloid import _ptransp_spatial as _hyperboloid_ptransp_spatial
 from .isometry_mappings import pv_to_hyperboloid
 from .protocol import ScalarCurvature
-
-# Version selection constant. PV currently has a single canonical implementation,
-# kept for API consistency with Poincare / Hyperboloid.
-VERSION_DEFAULT = 0
-
 
 # ---------------------------------------------------------------------------
 # Core helpers
@@ -842,7 +836,6 @@ class ProperVelocity(ManifoldBase):
 
     Args:
         dtype: Target JAX dtype for computations (default: ``jnp.float32``).
-        c: Curvature value (default: 1.0). Must be positive.
 
     Examples:
         >>> import jax
@@ -858,13 +851,11 @@ class ProperVelocity(ManifoldBase):
         dtype('float64')
     """
 
-    VERSION_DEFAULT = VERSION_DEFAULT
-
     # -- Structural helpers --------------------------------------------------
 
-    def create_origin(self, c: ScalarCurvature, dim: int) -> Float[Array, "dim"]:
-        """Create the PV origin (zero vector in R^n)."""
-        return _create_origin(self._cast_c(c), dim, self.dtype)
+    def origin(self, c: ScalarCurvature, *, dim: int) -> Float[Array, "dim"]:
+        """The PV origin, the zero vector of length ``dim``, in the manifold's dtype (``c`` does not move it)."""
+        return _create_origin(self._cast_c(c), _point_dim(dim), self.dtype)
 
     def beta(self, x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
         """PV beta factor β_x = 1/√(1 + c·||x||²)."""
@@ -904,15 +895,12 @@ class ProperVelocity(ManifoldBase):
         x: Float[Array, "dim"],
         y: Float[Array, "dim"],
         c: ScalarCurvature,
-        version_idx: int = VERSION_DEFAULT,
     ) -> Float[Array, ""]:
         """Geodesic distance between PV points."""
-        del version_idx  # only one implementation currently
         return _dist(self._cast(x), self._cast(y), self._cast_c(c))
 
-    def dist_0(self, x: Float[Array, "dim"], c: ScalarCurvature, version_idx: int = VERSION_DEFAULT) -> Float[Array, ""]:
+    def dist_0(self, x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
         """Geodesic distance from the PV origin."""
-        del version_idx
         return _dist_0(self._cast(x), self._cast_c(c))
 
     # -- Exp / log maps ------------------------------------------------------
@@ -1011,7 +999,8 @@ class ProperVelocity(ManifoldBase):
         z: Float[Array, "out_dim in_dim"],
         r: Float[Array, "out_dim 1"],
         c: ScalarCurvature,
-        min_enorm: float = 1e-15,
+        *,
+        eps: float = 1e-15,
     ) -> Float[Array, "batch out_dim"]:
         """PV multinomial logistic regression (paper Thm 5.2)."""
-        return _compute_mlr(self._cast(x), self._cast(z), self._cast(r), self._cast_c(c), min_enorm)
+        return _compute_mlr(self._cast(x), self._cast(z), self._cast(r), self._cast_c(c), eps)

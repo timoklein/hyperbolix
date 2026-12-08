@@ -25,8 +25,6 @@ import pytest
 
 from hyperbolix.manifolds import HalfSpace, Hyperboloid, Klein, Poincare, ProperVelocity
 from hyperbolix.manifolds import isometry_mappings as iso
-from hyperbolix.manifolds.hyperboloid import VERSION_DEFAULT
-from hyperbolix.manifolds.poincare import VERSION_MOBIUS_DIRECT
 from hyperbolix.nn.hyperboloid_core import lorentz_midpoint
 
 DIM = 3  # spatial dimension (hyperboloid ambient dimension is DIM + 1)
@@ -250,10 +248,10 @@ def test_isometry_preserves_pairwise_distance(
     d_pv = jax.vmap(lambda a, b: pv.dist(a, b, c))(xs, ys)
 
     xp, yp = _batch(iso.pv_to_poincare)(xs, c), _batch(iso.pv_to_poincare)(ys, c)
-    d_p = jax.vmap(lambda a, b: poincare.dist(a, b, c, version_idx=VERSION_MOBIUS_DIRECT))(xp, yp)
+    d_p = jax.vmap(lambda a, b: poincare.dist(a, b, c))(xp, yp)
 
     xh, yh = _batch(iso.pv_to_hyperboloid)(xs, c), _batch(iso.pv_to_hyperboloid)(ys, c)
-    d_h = jax.vmap(lambda a, b: hyperboloid.dist(a, b, c, version_idx=VERSION_DEFAULT))(xh, yh)
+    d_h = jax.vmap(lambda a, b: hyperboloid.dist(a, b, c))(xh, yh)
 
     assert jnp.allclose(d_pv, d_p, atol=atol, rtol=rtol), "PV -> Poincaré not an isometry"
     assert jnp.allclose(d_pv, d_h, atol=atol, rtol=rtol), "PV -> Hyperboloid not an isometry"
@@ -271,12 +269,8 @@ def test_isometry_preserves_distance_from_origin(
     atol, rtol = tolerance
 
     d_pv = jax.vmap(lambda a: pv.dist_0(a, c))(pv_points)
-    d_p = jax.vmap(lambda a: poincare.dist_0(a, c, version_idx=VERSION_MOBIUS_DIRECT))(
-        _batch(iso.pv_to_poincare)(pv_points, c)
-    )
-    d_h = jax.vmap(lambda a: hyperboloid.dist_0(a, c, version_idx=VERSION_DEFAULT))(
-        _batch(iso.pv_to_hyperboloid)(pv_points, c)
-    )
+    d_p = jax.vmap(lambda a: poincare.dist_0(a, c))(_batch(iso.pv_to_poincare)(pv_points, c))
+    d_h = jax.vmap(lambda a: hyperboloid.dist_0(a, c))(_batch(iso.pv_to_hyperboloid)(pv_points, c))
 
     assert jnp.allclose(d_pv, d_p, atol=atol, rtol=rtol)
     assert jnp.allclose(d_pv, d_h, atol=atol, rtol=rtol)
@@ -539,10 +533,10 @@ def test_klein_isometry_preserves_pairwise_distance(
     d_oracle = _klein_dist_oracle(np.asarray(xs), np.asarray(ys), c)
 
     xp, yp = _batch(iso.klein_to_poincare)(xs, c), _batch(iso.klein_to_poincare)(ys, c)
-    d_p = jax.vmap(lambda a, b: poincare.dist(a, b, c, version_idx=VERSION_MOBIUS_DIRECT))(xp, yp)
+    d_p = jax.vmap(lambda a, b: poincare.dist(a, b, c))(xp, yp)
 
     xh, yh = _batch(iso.klein_to_hyperboloid)(xs, c), _batch(iso.klein_to_hyperboloid)(ys, c)
-    d_h = jax.vmap(lambda a, b: hyperboloid.dist(a, b, c, version_idx=VERSION_DEFAULT))(xh, yh)
+    d_h = jax.vmap(lambda a, b: hyperboloid.dist(a, b, c))(xh, yh)
 
     xv, yv = _batch(iso.klein_to_pv)(xs, c), _batch(iso.klein_to_pv)(ys, c)
     d_pv = jax.vmap(lambda a, b: pv.dist(a, b, c))(xv, yv)
@@ -568,12 +562,8 @@ def test_klein_isometry_preserves_distance_from_origin(
     k_np = np.asarray(klein_points, dtype=np.float64)
     d_oracle = np.arctanh(np.sqrt(c) * np.linalg.norm(k_np, axis=-1)) / np.sqrt(c)
 
-    d_p = jax.vmap(lambda a: poincare.dist_0(a, c, version_idx=VERSION_MOBIUS_DIRECT))(
-        _batch(iso.klein_to_poincare)(klein_points, c)
-    )
-    d_h = jax.vmap(lambda a: hyperboloid.dist_0(a, c, version_idx=VERSION_DEFAULT))(
-        _batch(iso.klein_to_hyperboloid)(klein_points, c)
-    )
+    d_p = jax.vmap(lambda a: poincare.dist_0(a, c))(_batch(iso.klein_to_poincare)(klein_points, c))
+    d_h = jax.vmap(lambda a: hyperboloid.dist_0(a, c))(_batch(iso.klein_to_hyperboloid)(klein_points, c))
     d_pv = jax.vmap(lambda a: pv.dist_0(a, c))(_batch(iso.klein_to_pv)(klein_points, c))
 
     assert np.allclose(np.asarray(d_p), d_oracle, atol=atol, rtol=rtol)
@@ -726,8 +716,8 @@ def test_klein_dist_and_dist_0_match_poincare_and_hyperboloid_through_the_maps(
     to_p, to_h = _batch(iso.klein_to_poincare), _batch(iso.klein_to_hyperboloid)
 
     d_k = jax.vmap(lambda a, b: klein.dist(a, b, c))(xs, ys)
-    d_p = jax.vmap(lambda a, b: poincare.dist(a, b, c, version_idx=VERSION_MOBIUS_DIRECT))(to_p(xs, c), to_p(ys, c))
-    d_h = jax.vmap(lambda a, b: hyperboloid.dist(a, b, c, version_idx=VERSION_DEFAULT))(to_h(xs, c), to_h(ys, c))
+    d_p = jax.vmap(lambda a, b: poincare.dist(a, b, c))(to_p(xs, c), to_p(ys, c))
+    d_h = jax.vmap(lambda a, b: hyperboloid.dist(a, b, c))(to_h(xs, c), to_h(ys, c))
     assert jnp.allclose(d_k, d_p, atol=atol, rtol=rtol), "Klein.dist != Poincare.dist through K->P"
     assert jnp.allclose(d_k, d_h, atol=atol, rtol=rtol), "Klein.dist != Hyperboloid.dist through K->H"
 
@@ -1050,7 +1040,7 @@ def test_halfspace_poincare_isometry_preserves_distance(
     n = N_POINTS // 2
 
     def poincare_dist(a_BD, b_BD):
-        return np.asarray(jax.vmap(lambda a, b: poincare.dist(a, b, c, version_idx=VERSION_MOBIUS_DIRECT))(a_BD, b_BD))
+        return np.asarray(jax.vmap(lambda a, b: poincare.dist(a, b, c))(a_BD, b_BD))
 
     xs, ys = halfspace_points[:n], halfspace_points[n : 2 * n]
     d_hs = _halfspace_dist_oracle(np.asarray(xs), np.asarray(ys), c)
@@ -1119,7 +1109,7 @@ def test_halfspace_poincare_dimension_consistency(dim: int):
     assert x_img.shape == (dim,)
     assert jnp.allclose(iso.halfspace_to_poincare(x_img, c), p_D, atol=1e-12, rtol=1e-12)
 
-    d_p = Poincare(dtype=jnp.float64).dist_0(p_img, c, version_idx=VERSION_MOBIUS_DIRECT)
+    d_p = Poincare(dtype=jnp.float64).dist_0(p_img, c)
     d_hs = _halfspace_dist_oracle(np.asarray(x_D)[None], np.asarray(_halfspace_origin(c, jnp.float64, dim))[None], c)
     assert np.allclose(float(d_p), d_hs[0], atol=1e-12, rtol=1e-12)
 
@@ -1367,7 +1357,7 @@ def test_halfspace_hyperboloid_preserves_distance(
     n = N_POINTS // 2
 
     def dist_h(a, b):
-        return np.asarray(jax.vmap(lambda p, q: hyperboloid.dist(p, q, c, version_idx=VERSION_DEFAULT))(a, b))
+        return np.asarray(jax.vmap(lambda p, q: hyperboloid.dist(p, q, c))(a, b))
 
     xs, ys = halfspace_points[:n], halfspace_points[n : 2 * n]
     d_oracle = _halfspace_dist_oracle(np.asarray(xs), np.asarray(ys), c)
@@ -2088,8 +2078,8 @@ def test_halfspace_dist_and_dist_0_match_poincare_and_hyperboloid_through_the_ma
     to_p, to_h = _batch(iso.halfspace_to_poincare), _batch(iso.halfspace_to_hyperboloid)
 
     d_hs = jax.vmap(lambda a, b: halfspace.dist(a, b, c))(xs, ys)
-    d_p = jax.vmap(lambda a, b: poincare.dist(a, b, c, version_idx=VERSION_MOBIUS_DIRECT))(to_p(xs, c), to_p(ys, c))
-    d_h = jax.vmap(lambda a, b: hyperboloid.dist(a, b, c, version_idx=VERSION_DEFAULT))(to_h(xs, c), to_h(ys, c))
+    d_p = jax.vmap(lambda a, b: poincare.dist(a, b, c))(to_p(xs, c), to_p(ys, c))
+    d_h = jax.vmap(lambda a, b: hyperboloid.dist(a, b, c))(to_h(xs, c), to_h(ys, c))
     assert jnp.allclose(d_hs, d_p, atol=atol, rtol=rtol), "HalfSpace.dist != Poincare.dist through HS->P"
     assert jnp.allclose(d_hs, d_h, atol=atol, rtol=rtol), "HalfSpace.dist != Hyperboloid.dist through HS->H"
 
