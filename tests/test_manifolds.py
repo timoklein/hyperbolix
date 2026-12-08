@@ -2505,6 +2505,26 @@ def test_origin_dim_is_required_and_keyword_only(name: str) -> None:
     assert not hasattr(manifold, "create_origin")
 
 
+@pytest.mark.parametrize("name", _ORIGIN_MODELS)
+def test_origin_smallest_dim(name: str) -> None:
+    """The smallest point is one coordinate on every chart of R^n (the hyperbolic or Euclidean line) and two on
+    the hyperboloid (the time coordinate and one spatial one): ``Hyperboloid.origin(c, dim=1)`` raises instead of
+    returning the bare time coordinate ``[1/√c]``. The same minimum holds for a ``ProductManifold`` factor."""
+    mf = hj.manifolds
+    manifold = getattr(mf, name)(dtype=jnp.float64)
+    c = 0.0 if name == "Euclidean" else 0.7
+    smallest = 2 if name == "Hyperboloid" else 1
+    o = manifold.origin(c, dim=smallest)
+    assert o.shape == (smallest,)
+    assert bool(manifold.is_in_manifold(o, c))
+    assert mf.ProductManifold((manifold, smallest), dtype=jnp.float64).origin((c,), dim=smallest).shape == (smallest,)
+    if name == "Hyperboloid":
+        with pytest.raises(ValueError, match="at least 2"):
+            manifold.origin(c, dim=1)
+        with pytest.raises(ValueError, match=r"Hyperboloid.*>= 2"):
+            mf.ProductManifold((manifold, 1), dtype=jnp.float64)
+
+
 def test_product_origin_dim_must_equal_total_dim() -> None:
     m = hj.manifolds
     product = m.ProductManifold((m.Hyperboloid(), 5), (m.Poincare(), 4), (m.Euclidean(), 2))

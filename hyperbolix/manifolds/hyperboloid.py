@@ -2502,13 +2502,16 @@ class Hyperboloid(ManifoldBase):
         >>> o = manifold.origin(0.5, dim=3)
     """
 
+    _MIN_POINT_DIM = 2  # the time coordinate and at least one spatial coordinate
+
     def origin(self, c: ScalarCurvature, *, dim: int) -> Float[Array, "dim"]:
         """The hyperboloid origin ``[1/√c, 0, ..., 0]`` of ambient length ``dim`` (time coordinate included).
 
         ``dim`` is the length of the returned point, ``spatial + 1``: ``origin(c, dim=3)`` is a point of the
-        2-dimensional hyperboloid in R^3.
+        2-dimensional hyperboloid in R^3. The smallest is ``dim=2``, a point of the hyperbolic line; ``dim=1``
+        (a time coordinate alone) raises ``ValueError``.
         """
-        return _create_origin(self._cast_c(c), _point_dim(dim) - 1, self.dtype)
+        return _create_origin(self._cast_c(c), _point_dim(dim, self._MIN_POINT_DIM) - 1, self.dtype)
 
     def minkowski_inner(self, x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"]) -> Float[Array, ""]:
         """Compute Minkowski inner product ⟨x, y⟩_L = -x₀y₀ + ⟨x_rest, y_rest⟩.

@@ -60,6 +60,10 @@ class ManifoldBase:
         dtype: Target JAX dtype for computations (default: jnp.float32)
     """
 
+    # The shortest point the model has: 1 for a chart of R^n (the 1-dimensional model is a line),
+    # 2 on the hyperboloid, whose point carries the time coordinate in addition to the spatial ones.
+    _MIN_POINT_DIM: int = 1
+
     def __init__(self, dtype: jnp.dtype = jnp.float32) -> None:
         self.dtype = dtype
 

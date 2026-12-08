@@ -55,8 +55,8 @@ class ProductManifold:
     """Product manifold P = M1 x M2 x ... x Mn.
 
     Each factor is specified as ``(manifold_instance, dim)`` where ``dim`` is
-    the point dimension (array slice width): ambient for Hyperboloid (d+1),
-    spatial for Poincaré/Euclidean/ProperVelocity (d).
+    the point dimension (array slice width): ambient for Hyperboloid (d+1, at least 2),
+    spatial for Poincaré/Euclidean/ProperVelocity (d, at least 1).
 
     Curvature is supplied at call time as a per-factor sequence:
 
@@ -106,8 +106,10 @@ class ProductManifold:
         for i, (manifold, dim) in enumerate(factors):
             if not isinstance(manifold, ManifoldBase):
                 raise TypeError(f"Factor {i}: expected ManifoldBase instance, got {type(manifold).__name__}")
-            if dim < 1:
-                raise ValueError(f"Factor {i}: dim must be >= 1, got {dim}")
+            if dim < manifold._MIN_POINT_DIM:
+                raise ValueError(
+                    f"Factor {i} ({type(manifold).__name__}): dim must be >= {manifold._MIN_POINT_DIM}, got {dim}"
+                )
             # Each factor computes in its own dtype, so a factor of another dtype would make every
             # method return that dtype instead of the product's.
             if jnp.dtype(manifold.dtype) != jnp.dtype(dtype):
