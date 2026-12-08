@@ -739,9 +739,9 @@ class HyperboloidFHNNLinear(nnx.Module):
     dropout_rate : float or None
         Dropout rate applied before the linear transformation (default: None).
     deterministic : bool, optional
-        If True, dropout is disabled (default: True, so a layer built with a
-        ``dropout_rate`` drops only after ``model.train()`` or an explicit
-        ``deterministic=False``). Overridable at call time.
+        If True, dropout is disabled (default: False, training mode, as ``nnx.Dropout``:
+        a layer built with a ``dropout_rate`` drops until ``model.eval()`` or an explicit
+        ``deterministic=True``). Overridable at call time.
     dtype : DTypeLike or None
         Compute and output dtype; None (default) uses the input's dtype.
     param_dtype : DTypeLike
@@ -788,7 +788,7 @@ class HyperboloidFHNNLinear(nnx.Module):
         eps: float = 1e-5,
         activation: Callable[[Array], Array] | None = None,
         dropout_rate: float | None = None,
-        deterministic: bool = True,
+        deterministic: bool = False,
         dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
     ):

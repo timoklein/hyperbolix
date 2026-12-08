@@ -144,30 +144,39 @@ def test_activation_and_dropout(dtype):
 
 
 def test_dropout_mode_follows_eval_train_and_view():
-    """Without a call-time flag the layer keeps its constructor default for ``deterministic`` (no dropout);
-    ``train()``/``eval()``/``nnx.view`` switch it.
+    """The constructor default is training mode (``deterministic=False``; 1.7: ``True``), as ``nnx.Dropout``:
+    without a call-time flag a layer with a ``dropout_rate`` drops; ``deterministic=True`` in the constructor
+    restores the 1.7 layer, and ``train()``/``eval()``/``nnx.view`` switch it.
 
-    The constructor is called without ``deterministic`` on purpose: this test checks its default.
+    The first constructor is called without ``deterministic`` on purpose: this test checks its default.
     """
     manifold = get_hyperboloid(jnp.float64)
     v = jax.random.normal(jax.random.PRNGKey(42), (8, 6), dtype=jnp.float64) * 0.1
     x = jax.vmap(manifold.expmap_0, in_axes=(0, None))(v, 1.0)
-    layer = HyperboloidFHNNLinear(
-        in_dim=6,
-        out_dim=10,
-        rngs=nnx.Rngs(params=42, dropout=43),
-        dropout_rate=0.5,
-        input_space="manifold",
-        dtype=manifold.dtype,
-    )
+    kwargs = {"in_dim": 6, "out_dim": 10, "dropout_rate": 0.5, "input_space": "manifold", "dtype": manifold.dtype}
+    layer = HyperboloidFHNNLinear(**kwargs, rngs=nnx.Rngs(params=42, dropout=43))
+    assert not layer.dropout.deterministic
     y_eval = layer(x, 1.0, deterministic=True)
 
-    assert jnp.array_equal(layer(x, 1.0), y_eval)  # the constructor default: no dropout
-    assert not jnp.allclose(nnx.view(layer, deterministic=False)(x, c=1.0), y_eval, atol=1e-4)
-    layer.train()
-    assert not jnp.allclose(layer(x, 1.0), y_eval, atol=1e-4)
+    assert not jnp.allclose(layer(x, 1.0), y_eval, atol=1e-4)  # the constructor default: dropout active
+    assert jnp.array_equal(nnx.view(layer, deterministic=True)(x, c=1.0), y_eval)
     layer.eval()
     assert jnp.array_equal(layer(x, 1.0), y_eval)
+    layer.train()
+    assert not jnp.allclose(layer(x, 1.0), y_eval, atol=1e-4)
+
+    # The 1.7 default, passed explicitly: no dropout until model.train().
+    layer_17 = HyperboloidFHNNLinear(**kwargs, deterministic=True, rngs=nnx.Rngs(params=42, dropout=43))
+    assert jnp.array_equal(layer_17(x, 1.0), y_eval)
+    layer_17.train()
+    assert not jnp.allclose(layer_17(x, 1.0), y_eval, atol=1e-4)
+
+    # Without a dropout_rate the switch changes nothing.
+    no_dropout = {**kwargs, "dropout_rate": None}
+    assert jnp.array_equal(
+        HyperboloidFHNNLinear(**no_dropout, rngs=nnx.Rngs(0))(x, 1.0),
+        HyperboloidFHNNLinear(**no_dropout, deterministic=True, rngs=nnx.Rngs(0))(x, 1.0),
+    )
 
 
 def test_init_time_column_zeroed():

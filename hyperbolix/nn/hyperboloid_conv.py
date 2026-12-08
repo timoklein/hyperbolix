@@ -534,9 +534,9 @@ class HyperboloidFHNNConv2D(nnx.Module):
     dropout_rate : float or None
         Dropout rate applied before the linear transformation (default: None).
     deterministic : bool, optional
-        If True, dropout is disabled (default: True, so a layer built with a
-        ``dropout_rate`` drops only after ``model.train()`` or an explicit
-        ``deterministic=False``). Overridable at call time.
+        If True, dropout is disabled (default: False, training mode, as ``nnx.Dropout``:
+        a layer built with a ``dropout_rate`` drops until ``model.eval()`` or an explicit
+        ``deterministic=True``). Overridable at call time.
     pad_mode : str
         How ``"SAME"`` padding fills the border pixels: ``"origin"`` fills them with the
         manifold origin ``(1/sqrt(c), 0, ..., 0)`` (default, as in every hyperboloid
@@ -577,7 +577,7 @@ class HyperboloidFHNNConv2D(nnx.Module):
         eps: float = 1e-5,
         activation: Callable[[Array], Array] | None = None,
         dropout_rate: float | None = None,
-        deterministic: bool = True,
+        deterministic: bool = False,
         pad_mode: str = "origin",
         dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,

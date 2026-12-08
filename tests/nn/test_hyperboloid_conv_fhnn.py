@@ -44,29 +44,35 @@ def test_time_floor(dtype):
 
 
 def test_dropout_mode_follows_eval_train_and_view():
-    """Without a call-time flag the layer keeps its default (no dropout); ``train()``/``eval()``/``nnx.view`` switch it."""
+    """The constructor default is training mode (``deterministic=False``; 1.7: ``True``), as ``nnx.Dropout``:
+    without a call-time flag a layer with a ``dropout_rate`` drops; ``deterministic=True`` in the constructor
+    restores the 1.7 layer, and ``train()``/``eval()``/``nnx.view`` switch it."""
     manifold = Hyperboloid(dtype=jnp.float64)
     x = jax.random.normal(jax.random.PRNGKey(42), (2, 4, 4, 3), dtype=jnp.float64) * 0.1
     x_manifold = jax.vmap(jax.vmap(jax.vmap(lambda p: manifold.proj(p, 1.0))))(x)
-    layer = HyperboloidFHNNConv2D(
-        in_channels=3,
-        out_channels=5,
-        kernel_size=2,
-        rngs=nnx.Rngs(params=42, dropout=43),
-        dropout_rate=0.5,
-        input_space="manifold",
-        pad_mode="edge",
-        deterministic=True,
-        dtype=manifold.dtype,
-    )
+    kwargs = {"in_channels": 3, "out_channels": 5, "kernel_size": 2, "input_space": "manifold", "dtype": manifold.dtype}
+    layer = HyperboloidFHNNConv2D(**kwargs, dropout_rate=0.5, rngs=nnx.Rngs(params=42, dropout=43))
+    assert not layer.dropout.deterministic
     y_eval = layer(x_manifold, 1.0, deterministic=True)
 
-    assert jnp.array_equal(layer(x_manifold, 1.0), y_eval)  # the default is unchanged: no dropout
-    assert not jnp.allclose(nnx.view(layer, deterministic=False)(x_manifold, c=1.0), y_eval, atol=1e-4)
-    layer.train()
-    assert not jnp.allclose(layer(x_manifold, 1.0), y_eval, atol=1e-4)
+    assert not jnp.allclose(layer(x_manifold, 1.0), y_eval, atol=1e-4)  # the default: dropout active
+    assert jnp.array_equal(nnx.view(layer, deterministic=True)(x_manifold, c=1.0), y_eval)
     layer.eval()
     assert jnp.array_equal(layer(x_manifold, 1.0), y_eval)
+    layer.train()
+    assert not jnp.allclose(layer(x_manifold, 1.0), y_eval, atol=1e-4)
+
+    # The 1.7 default, passed explicitly: no dropout until model.train().
+    layer_17 = HyperboloidFHNNConv2D(**kwargs, dropout_rate=0.5, deterministic=True, rngs=nnx.Rngs(params=42, dropout=43))
+    assert jnp.array_equal(layer_17(x_manifold, 1.0), y_eval)
+    layer_17.train()
+    assert not jnp.allclose(layer_17(x_manifold, 1.0), y_eval, atol=1e-4)
+
+    # Without a dropout_rate the switch changes nothing.
+    assert jnp.array_equal(
+        HyperboloidFHNNConv2D(**kwargs, rngs=nnx.Rngs(0))(x_manifold, 1.0),
+        HyperboloidFHNNConv2D(**kwargs, deterministic=True, rngs=nnx.Rngs(0))(x_manifold, 1.0),
+    )
 
 
 @pytest.mark.parametrize("c", [0.5, 1.0])
@@ -238,14 +244,15 @@ def test_native_path_is_taken_only_without_activation_and_active_dropout(monkeyp
     geometry = FHNN_NATIVE_GEOMETRIES[1]
     x = _image((2, *geometry[4], 4), c, dtype)
     plain = _fhnn_conv(geometry, dtype)
-    with_dropout = _fhnn_conv(geometry, dtype, dropout_rate=0.3)  # same seed: the same weights
+    # Same seed: the same weights. Built deterministic (the default is training mode).
+    with_dropout = _fhnn_conv(geometry, dtype, dropout_rate=0.3, deterministic=True)
     with_activation = _fhnn_conv(geometry, dtype, activation=jnp.tanh)
 
     calls = []
     native = HyperboloidFHNNConv2D._native_forward
     monkeypatch.setattr(HyperboloidFHNNConv2D, "_native_forward", lambda self, *a: calls.append("native") or native(self, *a))
     y_plain = plain(x, c)
-    y_det = with_dropout(x, c)  # deterministic by default
+    y_det = with_dropout(x, c)  # deterministic from the constructor
     y_det_call = with_dropout(x, c, deterministic=True)
     assert calls == ["native"] * 3
     np.testing.assert_array_equal(np.asarray(y_det), np.asarray(y_plain))
