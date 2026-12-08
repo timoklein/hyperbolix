@@ -248,7 +248,7 @@ class LorentzSwiGLU(nnx.Module):
        (:func:`spatial_to_hyperboloid`), which equals the scaled ambient vector for on-sheet ``x``.
     2. ``h = silu(w1(x_e)_s) * w3(x_e)_s``, the spatial outputs of two HTC linear maps at ``c_e``.
     3. ``h`` gets its time coordinate at ``c_e``.
-    4. ``w2`` maps the hidden point to ``A - 1`` spatial coordinates and :func:`htc` scales them by
+    4. ``w2`` maps the hidden point to ``A - 1`` spatial coordinates and :func:`hyperboloid_htc` scales them by
        ``sqrt(c_e / c)`` and rebuilds the time at ``c``, which is the paper's map back
        ``sqrt(K_e / K) HFFN_e(x_e)`` (the ambient point on the ``c_e`` sheet, scaled).
 

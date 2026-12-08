@@ -23,7 +23,7 @@ from hyperbolix.utils.math_utils import MIN_NORM, floor_at
 from hyperbolix.utils.precision import MATMUL_PRECISION
 
 from ._helpers import _cast_params_to_input_dtype, as_pair, init_dtype, validate_hyperboloid_manifold
-from .hyperboloid_core import extract_patches, hcat_ambient_dim, hrc
+from .hyperboloid_core import extract_patches, hcat_ambient_dim, hyperboloid_hrc
 from .hyperboloid_linear import (
     _assert_v_max_safe,
     _fgg_point_from_product,
@@ -104,7 +104,7 @@ class LorentzConv2D(nnx.Module):
 
     See Also
     --------
-    hyperbolix.nn.hyperboloid_core.hrc : Core HRC function this layer is based on
+    hyperbolix.nn.hyperboloid_core.hyperboloid_hrc : Core HRC function this layer is based on
     HypConv2DHyperboloid : Full hyperbolic convolution using HCat concatenation
 
     References
@@ -179,7 +179,7 @@ class LorentzConv2D(nnx.Module):
 
         Notes
         -----
-        This implementation uses the ``hrc`` function from
+        This implementation uses the ``hyperboloid_hrc`` function from
         :mod:`hyperbolix.nn.hyperboloid_core`, demonstrating that LorentzConv2D
         (from LResNet) and HRC (from Hypformer) are mathematically equivalent approaches
         to adapting Euclidean operations for hyperbolic geometry.
@@ -190,7 +190,7 @@ class LorentzConv2D(nnx.Module):
             return self.conv(x_space)
 
         # Apply HRC with curvature-preserving transformation (c_in = c_out = c)
-        return hrc(x, conv_fn, c_in=c, c_out=c, eps=1e-8)
+        return hyperboloid_hrc(x, conv_fn, c, c_out=c, eps=1e-8)
 
 
 # --------------------------------------------------------------------------- #

@@ -33,7 +33,7 @@ from hyperbolix.utils.curvature import _inv_softplus
 from hyperbolix.utils.math_utils import MIN_NORM, floor_at, safe_hypot, safe_norm, safe_sqrt
 
 from ._helpers import init_dtype, quotient_in_input_dtype, validate_hyperboloid_manifold
-from .hyperboloid_core import MATMUL_PRECISION, build_spacelike_V, htc, sinh_lift_to_hyperboloid
+from .hyperboloid_core import MATMUL_PRECISION, build_spacelike_V, hyperboloid_htc, sinh_lift_to_hyperboloid
 
 
 def _fhcnn_forward(
@@ -582,9 +582,9 @@ class HypLinearHyperboloidFHCNN(nnx.Module):
 
     See Also
     --------
-    htc : Hyperbolic Transformation Component with curvature change support.
+    hyperboloid_htc : Hyperbolic Transformation Component with curvature change support.
         Similar time reconstruction pattern when normalize=False.
-    HTCLinear : Module wrapper for htc with learnable linear transformation.
+    HTCLinear : Module wrapper for hyperboloid_htc with learnable linear transformation.
 
     References
     ----------
@@ -1038,7 +1038,7 @@ class HTCLinear(nnx.Module):
 
     See Also
     --------
-    hyperbolix.nn.hyperboloid_core.htc : Core HTC function for functional transformations.
+    hyperbolix.nn.hyperboloid_core.hyperboloid_htc : Core HTC function for functional transformations.
     HypLinearHyperboloidFHCNN : Alternative hyperbolic linear layer with sigmoid scaling.
 
     References
@@ -1141,7 +1141,7 @@ class HTCLinear(nnx.Module):
 
         # return_space: the scaled spatial part without the time coordinate, bit for bit y[..., 1:] of the full
         # output. Under jit the forward already dropped the dead time reduction; the backward did not.
-        return htc(x, linear_fn, c_in, c_out, self.eps, return_space=return_space)  # (..., out_features[+1])
+        return hyperboloid_htc(x, linear_fn, c_in, c_out=c_out, eps=self.eps, return_space=return_space)  # (..., out[+1])
 
 
 class FGGLinear(nnx.Module):

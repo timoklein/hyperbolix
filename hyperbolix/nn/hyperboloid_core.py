@@ -8,11 +8,11 @@ network layers with curvature-change support.
 
 Key Components
 --------------
-- **hrc**: Wraps Euclidean operations on spatial components only
-- **htc**: Wraps Euclidean operations on full hyperboloid points
+- **hyperboloid_hrc**: Wraps Euclidean operations on spatial components only
+- **hyperboloid_htc**: Wraps Euclidean operations on full hyperboloid points
 - **build_spacelike_V**: Constructs spacelike weight vectors for FGG layers
 
-Both HRC/HTC functions enable curvature transformations (c_in → c_out) and avoid
+Both HRC/HTC functions enable curvature transformations (c → c_out) and avoid
 expensive exp/log maps by using constraint-based time reconstruction.
 
 References
@@ -1107,60 +1107,61 @@ def hyp_flatten2d(
     return flat_BAf.reshape(*lead_shape, flat_BAf.shape[-1])  # (..., Af)
 
 
-def hrc(
+def hyperboloid_hrc(
     x: Float[Array, "... dim_plus_1"],
-    f_r: Callable[[Float[Array, "..."]], Float[Array, "..."]],
-    c_in: float,
-    c_out: float,
+    f: Callable[[Float[Array, "..."]], Float[Array, "..."]],
+    c: float,
+    *,
+    c_out: float | None = None,
     eps: float = 1e-7,
 ) -> Float[Array, "... out_dim_plus_1"]:
     """Hyperbolic Regularization Component.
 
-    Applies a Euclidean regularization/activation function f_r to the spatial
+    Applies a Euclidean regularization/activation function ``f`` to the spatial
     components of hyperboloid points, then maps the result to the hyperboloid
-    with curvature c_out.
+    with curvature ``c_out``.
 
     Mathematical formula:
-        space = sqrt(c_in/c_out) * f_r(x[..., 1:])
+        space = sqrt(c/c_out) * f(x[..., 1:])
         time  = sqrt(||space||^2 + 1/c_out)
         output = [time, space]
 
-    When c_in = c_out = c, this reduces to:
-        output = [sqrt(||f_r(x_s)||^2 + 1/c), f_r(x_s)]
-    which is the pattern used by curvature-preserving hyperboloid activations.
+    When ``c_out = c`` (the default), this reduces to:
+        output = [sqrt(||f(x_s)||^2 + 1/c), f(x_s)]
+    which is the pattern used by the hyperboloid activations.
 
     Parameters
     ----------
     x : Array of shape (..., dim+1)
-        Input point(s) on the hyperboloid manifold with curvature c_in.
+        Input point(s) on the hyperboloid manifold with curvature ``c``.
         The first element is the time-like component, remaining are spatial.
-    f_r : Callable
+    f : Callable
         Euclidean function to apply to spatial components. Can be any activation,
         normalization, dropout, etc. Takes spatial components and returns
         transformed spatial components (may change dimension).
-    c_in : float
-        Input curvature parameter (must be positive, c > 0).
-    c_out : float
-        Output curvature parameter (must be positive, c > 0).
+    c : float
+        Curvature of the input (positive).
+    c_out : float or None, optional
+        Curvature of the output (positive); ``None`` (default) keeps ``c``.
     eps : float, optional
         Small value for numerical stability (default: 1e-7).
 
     Returns
     -------
     y : Array of shape (..., out_dim+1)
-        Output point(s) on the hyperboloid manifold with curvature c_out.
+        Output point(s) on the hyperboloid manifold with curvature ``c_out``.
 
     Notes
     -----
-    - f_r operates only on spatial components x[..., 1:], not the time component
+    - ``f`` operates only on spatial components x[..., 1:], not the time component
     - The time component is reconstructed using the hyperboloid constraint:
       -x₀² + ||x_rest||² = -1/c_out
     - This avoids expensive exp/log maps while maintaining mathematical correctness
-    - The spatial scaling factor sqrt(c_in/c_out) ensures proper curvature transformation
+    - The spatial scaling factor sqrt(c/c_out) ensures proper curvature transformation
 
     See Also
     --------
-    htc : Hyperbolic Transformation Component for full-point operations.
+    hyperboloid_htc : Hyperbolic Transformation Component for full-point operations.
 
     References
     ----------
@@ -1170,7 +1171,7 @@ def hrc(
     Examples
     --------
     >>> import jax.numpy as jnp
-    >>> from hyperbolix.nn.hyperboloid_core import hrc
+    >>> from hyperbolix.nn.hyperboloid_core import hyperboloid_hrc
     >>> from hyperbolix.manifolds import Hyperboloid
     >>>
     >>> # Create a point on the hyperboloid
@@ -1179,82 +1180,84 @@ def hrc(
     >>> x = manifold.proj(x, c=1.0)
     >>>
     >>> # Apply HRC with ReLU (curvature-preserving)
-    >>> y = hrc(x, jax.nn.relu, c_in=1.0, c_out=1.0)
+    >>> y = hyperboloid_hrc(x, jax.nn.relu, 1.0)
     >>>
     >>> # Apply HRC with curvature change
-    >>> y = hrc(x, jax.nn.relu, c_in=1.0, c_out=2.0)
+    >>> y = hyperboloid_hrc(x, jax.nn.relu, 1.0, c_out=2.0)
     >>>
     >>> # Custom activation
     >>> def custom_act(z):
     ...     return jax.nn.gelu(z) * 0.5
-    >>> y = hrc(x, custom_act, c_in=1.0, c_out=0.5)
+    >>> y = hyperboloid_hrc(x, custom_act, 1.0, c_out=0.5)
     """
+    if c_out is None:
+        c_out = c
     x_space_D = x[..., 1:]  # (..., D) spatial components
 
-    out_space_D = f_r(x_space_D)  # (..., D') — may change dim
+    out_space_D = f(x_space_D)  # (..., D') — may change dim
 
-    # Curvature scaling sqrt(c_in/c_out) + time reconstruction (shared hrc/htc tail).
-    return spatial_to_hyperboloid(out_space_D, c_in, c_out, eps)  # (..., D'+1)
+    # Curvature scaling sqrt(c/c_out) + time reconstruction (shared hrc/htc tail).
+    return spatial_to_hyperboloid(out_space_D, c, c_out=c_out, eps=eps)  # (..., D'+1)
 
 
-def htc(
+def hyperboloid_htc(
     x: Float[Array, "... in_dim_plus_1"],
-    f_t: Callable[[Float[Array, "..."]], Float[Array, "..."]],
-    c_in: float,
-    c_out: float,
-    eps: float = 1e-7,
+    f: Callable[[Float[Array, "..."]], Float[Array, "..."]],
+    c: float,
     *,
+    c_out: float | None = None,
+    eps: float = 1e-7,
     return_space: bool = False,
 ) -> Float[Array, "... out_dim_plus_1"] | Float[Array, "... out_dim"]:
     """Hyperbolic Transformation Component.
 
-    Applies a Euclidean linear transformation f_t to the full hyperboloid point
+    Applies a Euclidean linear transformation ``f`` to the full hyperboloid point
     (including time component), then maps the result to the hyperboloid with
-    curvature c_out.
+    curvature ``c_out``.
 
     Mathematical formula:
-        space = sqrt(c_in/c_out) * f_t(x)
+        space = sqrt(c/c_out) * f(x)
         time  = sqrt(||space||^2 + 1/c_out)
         output = [time, space]
 
-    where f_t takes the full (dim+1)-dimensional input and produces the output
+    where ``f`` takes the full (dim+1)-dimensional input and produces the output
     spatial components.
 
     Parameters
     ----------
     x : Array of shape (..., in_dim+1)
-        Input point(s) on the hyperboloid manifold with curvature c_in.
-        All components (time and spatial) are passed to f_t.
-    f_t : Callable
+        Input point(s) on the hyperboloid manifold with curvature ``c``.
+        All components (time and spatial) are passed to ``f``.
+    f : Callable
         Euclidean linear transformation applied to the full input. Takes
         (in_dim+1)-dimensional input and produces out_dim-dimensional output
         (which becomes the spatial components of the output).
-    c_in : float
-        Input curvature parameter (must be positive, c > 0).
-    c_out : float
-        Output curvature parameter (must be positive, c > 0).
+    c : float
+        Curvature of the input (positive).
+    c_out : float or None, optional
+        Curvature of the output (positive); ``None`` (default) keeps ``c``.
     eps : float, optional
         Small value for numerical stability (default: 1e-7).
     return_space : bool, optional
-        If True, return only the spatial part ``sqrt(c_in/c_out) * f_t(x)``, shape ``(..., out_dim)``,
-        without computing the time coordinate: the same values as ``htc(...)[..., 1:]``, bit for bit
-        (default: False).
+        If True, return only the spatial part ``sqrt(c/c_out) * f(x)``, shape ``(..., out_dim)``,
+        without computing the time coordinate: the same values as ``hyperboloid_htc(...)[..., 1:]``,
+        bit for bit (default: False).
 
     Returns
     -------
     y : Array of shape (..., out_dim+1), or (..., out_dim) if return_space
-        Output point(s) on the hyperboloid manifold with curvature c_out, or their spatial part.
+        Output point(s) on the hyperboloid manifold with curvature ``c_out``, or their spatial part.
 
     Notes
     -----
-    - Unlike HRC, f_t operates on the full point including the time component
-    - f_t's output dimension determines the output spatial dimension
+    - Unlike HRC, ``f`` operates on the full point including the time component
+    - ``f``'s output dimension determines the output spatial dimension
     - This is typically used for learnable linear transformations
-    - The spatial scaling factor sqrt(c_in/c_out) ensures proper curvature transformation
+    - The spatial scaling factor sqrt(c/c_out) ensures proper curvature transformation
 
     See Also
     --------
-    hrc : Hyperbolic Regularization Component for spatial-only operations.
+    hyperboloid_hrc : Hyperbolic Regularization Component for spatial-only operations.
     HTCLinear : Module wrapper for htc with learnable linear transformation.
 
     References
@@ -1266,7 +1269,7 @@ def htc(
     --------
     >>> import jax
     >>> import jax.numpy as jnp
-    >>> from hyperbolix.nn.hyperboloid_core import htc
+    >>> from hyperbolix.nn.hyperboloid_core import hyperboloid_htc
     >>> from hyperbolix.manifolds import Hyperboloid
     >>>
     >>> # Create a point on the hyperboloid
@@ -1280,17 +1283,19 @@ def htc(
     ...     return z @ W.T
     >>>
     >>> # Apply HTC
-    >>> y = htc(x, linear, c_in=1.0, c_out=2.0)
+    >>> y = hyperboloid_htc(x, linear, 1.0, c_out=2.0)
     >>> y.shape
     (4,)  # (3 spatial + 1 time)
     """
-    # f_t: (..., A_in) → (..., D_out) where A_in = in_dim+1
-    out_D = f_t(x)
+    if c_out is None:
+        c_out = c
+    # f: (..., A_in) → (..., D_out) where A_in = in_dim+1
+    out_D = f(x)
 
     if return_space:
         # The scaled spatial part alone, as spatial_to_hyperboloid scales it. Slicing the full output instead
         # leaves the time coordinate's cotangent chain (zeros times its derivative) in the backward, which XLA
         # does not remove: a float `0 * x` is not 0 for a non-finite x.
-        return jnp.sqrt(quotient_in_input_dtype(c_in, c_out, out_D.dtype)) * out_D  # (..., D_out)
-    # Curvature scaling sqrt(c_in/c_out) + time reconstruction (shared hrc/htc tail).
-    return spatial_to_hyperboloid(out_D, c_in, c_out, eps)  # (..., D_out+1)
+        return jnp.sqrt(quotient_in_input_dtype(c, c_out, out_D.dtype)) * out_D  # (..., D_out)
+    # Curvature scaling sqrt(c/c_out) + time reconstruction (shared hrc/htc tail).
+    return spatial_to_hyperboloid(out_D, c, c_out=c_out, eps=eps)  # (..., D_out+1)

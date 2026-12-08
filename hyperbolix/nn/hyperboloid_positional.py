@@ -240,7 +240,7 @@ def hope(
 
     Applies RoPE-style rotation to the spatial components of hyperboloid
     points, then reconstructs the time component to satisfy the manifold
-    constraint. Equivalent to ``hrc(z, R_{i,Theta}, c, c)`` where R is a
+    constraint. Equivalent to ``hyperboloid_hrc(z, R_{i,Theta}, c)`` where R is a
     block-diagonal rotation matrix.
 
     Since rotation preserves norms, the Minkowski inner product between

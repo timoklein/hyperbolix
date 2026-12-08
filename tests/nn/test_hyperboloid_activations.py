@@ -8,31 +8,21 @@ import pytest
 
 from hyperbolix.manifolds.hyperboloid import Hyperboloid
 from hyperbolix.nn.hyperboloid_activations import (
-    hrc_gelu,
-    hrc_leaky_relu,
-    hrc_relu,
-    hrc_swish,
-    hrc_tanh,
-    hyp_gelu,
-    hyp_leaky_relu,
-    hyp_relu,
-    hyp_swish,
-    hyp_tanh,
+    hyperboloid_gelu,
+    hyperboloid_leaky_relu,
+    hyperboloid_relu,
+    hyperboloid_swish,
+    hyperboloid_tanh,
 )
 
-# (id, curvature-preserving wrapper f(x, c), curvature-changing hrc f(x, c_in, c_out),
-#  the plain Euclidean function that must be applied to the SPATIAL components).
+# (id, activation f(x, c, *, c_out=None), the plain Euclidean function that must be applied to the
+#  SPATIAL components).
 SPATIAL_ACTIVATIONS = [
-    ("relu", hyp_relu, hrc_relu, jax.nn.relu),
-    (
-        "leaky_relu",
-        partial(hyp_leaky_relu, negative_slope=0.01),
-        partial(hrc_leaky_relu, negative_slope=0.01),
-        lambda z: jax.nn.leaky_relu(z, 0.01),
-    ),
-    ("tanh", hyp_tanh, hrc_tanh, jnp.tanh),
-    ("swish", hyp_swish, hrc_swish, jax.nn.swish),
-    ("gelu", hyp_gelu, hrc_gelu, jax.nn.gelu),
+    ("relu", hyperboloid_relu, jax.nn.relu),
+    ("leaky_relu", partial(hyperboloid_leaky_relu, negative_slope=0.01), lambda z: jax.nn.leaky_relu(z, 0.01)),
+    ("tanh", hyperboloid_tanh, jnp.tanh),
+    ("swish", hyperboloid_swish, jax.nn.swish),
+    ("gelu", hyperboloid_gelu, jax.nn.gelu),
 ]
 SPATIAL_ACTIVATION_IDS = [a[0] for a in SPATIAL_ACTIVATIONS]
 
@@ -66,7 +56,7 @@ def test_hyp_relu_manifold_constraint_single(dtype):
     x = hyperboloid.expmap_0(v, c=1.0)
 
     # Apply activation
-    y = hyp_relu(x, c=1.0)
+    y = hyperboloid_relu(x, 1.0)
 
     # Check manifold constraint
     assert hyperboloid.is_in_manifold(y, c=1.0, atol=1e-5)
@@ -84,7 +74,7 @@ def test_hyp_relu_manifold_constraint_batch(dtype):
     x = jax.vmap(hyperboloid.expmap_0, in_axes=(0, None))(v, 1.0)
 
     # Apply activation (no vmap needed!)
-    y = hyp_relu(x, c=1.0)
+    y = hyperboloid_relu(x, 1.0)
 
     # Check manifold constraint for all points
     is_valid = jax.vmap(hyperboloid.is_in_manifold, in_axes=(0, None))(y, 1.0)
@@ -103,7 +93,7 @@ def test_hyp_relu_manifold_constraint_multi_dim(dtype):
     x = jax.vmap(jax.vmap(jax.vmap(hyperboloid.expmap_0, in_axes=(0, None)), in_axes=(0, None)), in_axes=(0, None))(v, 1.0)
 
     # Apply activation
-    y = hyp_relu(x, c=1.0)
+    y = hyperboloid_relu(x, 1.0)
 
     # Check manifold constraint
     is_valid = jax.vmap(jax.vmap(jax.vmap(lambda p: hyperboloid.is_in_manifold(p, 1.0))))(y)
@@ -120,7 +110,7 @@ def test_hyp_leaky_relu_manifold_constraint(dtype):
     v = jax.random.normal(key, (batch_size, dim), dtype=dtype) * 0.1
     x = jax.vmap(hyperboloid.expmap_0, in_axes=(0, None))(v, 1.0)
 
-    y = hyp_leaky_relu(x, c=1.0, negative_slope=0.01)
+    y = hyperboloid_leaky_relu(x, 1.0, negative_slope=0.01)
 
     is_valid = jax.vmap(hyperboloid.is_in_manifold, in_axes=(0, None))(y, 1.0)
     assert is_valid.all()
@@ -136,7 +126,7 @@ def test_hyp_tanh_manifold_constraint(dtype):
     v = jax.random.normal(key, (batch_size, dim), dtype=dtype) * 0.1
     x = jax.vmap(hyperboloid.expmap_0, in_axes=(0, None))(v, 1.0)
 
-    y = hyp_tanh(x, c=1.0)
+    y = hyperboloid_tanh(x, 1.0)
 
     is_valid = jax.vmap(hyperboloid.is_in_manifold, in_axes=(0, None))(y, 1.0)
     assert is_valid.all()
@@ -152,7 +142,7 @@ def test_hyp_swish_manifold_constraint(dtype):
     v = jax.random.normal(key, (batch_size, dim), dtype=dtype) * 0.1
     x = jax.vmap(hyperboloid.expmap_0, in_axes=(0, None))(v, 1.0)
 
-    y = hyp_swish(x, c=1.0)
+    y = hyperboloid_swish(x, 1.0)
 
     is_valid = jax.vmap(hyperboloid.is_in_manifold, in_axes=(0, None))(y, 1.0)
     assert is_valid.all()
@@ -168,7 +158,7 @@ def test_hyp_gelu_manifold_constraint(dtype):
     v = jax.random.normal(key, (batch_size, dim), dtype=dtype) * 0.1
     x = jax.vmap(hyperboloid.expmap_0, in_axes=(0, None))(v, 1.0)
 
-    y = hyp_gelu(x, c=1.0)
+    y = hyperboloid_gelu(x, 1.0)
 
     is_valid = jax.vmap(hyperboloid.is_in_manifold, in_axes=(0, None))(y, 1.0)
     assert is_valid.all()
@@ -176,13 +166,12 @@ def test_hyp_gelu_manifold_constraint(dtype):
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 @pytest.mark.parametrize("c", [0.5, 1.0, 2.0])
-def test_hyp_gelu_delegates_to_hrc_gelu(dtype, c):
-    """hyp_gelu is the curvature-preserving wrapper hrc_gelu(x, c_in=c, c_out=c).
+def test_hyperboloid_gelu_default_c_out_is_c(dtype, c):
+    """hyperboloid_gelu(x, c) equals hyperboloid_gelu(x, c, c_out=c): the default output curvature is ``c``.
 
-    The wrapper body is one line of argument wiring with no caller inside the
-    library, so nothing else pins the curvature reaching both c_in and c_out.
+    Nothing else pins the curvature reaching both the input and the output side.
     Parametrized over c because c_in == c_out makes any single-curvature check
-    blind to the two arguments being swapped or one being dropped.
+    blind to the two being swapped or one being dropped.
     """
     hyperboloid = Hyperboloid(dtype=dtype)
     key = jax.random.PRNGKey(46)
@@ -191,7 +180,7 @@ def test_hyp_gelu_delegates_to_hrc_gelu(dtype, c):
     v = jax.random.normal(key, (batch_size, dim), dtype=dtype) * 0.1
     x = jax.vmap(hyperboloid.expmap_0, in_axes=(0, None))(v, c)
 
-    assert jnp.array_equal(hyp_gelu(x, c=c), hrc_gelu(x, c_in=c, c_out=c))
+    assert jnp.array_equal(hyperboloid_gelu(x, c), hyperboloid_gelu(x, c, c_out=c))
 
 
 # ============================================================================
@@ -213,7 +202,7 @@ def test_hyp_relu_shape_multi_dim():
     v = jax.random.normal(key, (batch, height, width, dim), dtype=dtype) * 0.1
     x = jax.vmap(jax.vmap(jax.vmap(hyperboloid.expmap_0, in_axes=(0, None)), in_axes=(0, None)), in_axes=(0, None))(v, 1.0)
 
-    y = hyp_relu(x, c=1.0)
+    y = hyperboloid_relu(x, 1.0)
 
     assert y.shape == x.shape
     assert y.dtype == dtype
@@ -225,8 +214,8 @@ def test_hyp_relu_shape_multi_dim():
 
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64], ids=["f32", "f64"])
-@pytest.mark.parametrize("name,hyp_fn,hrc_fn,euclidean_fn", SPATIAL_ACTIVATIONS, ids=SPATIAL_ACTIVATION_IDS)
-def test_activation_applies_euclidean_fn_to_spatial(name, hyp_fn, hrc_fn, euclidean_fn, dtype):
+@pytest.mark.parametrize("name,hyp_fn,euclidean_fn", SPATIAL_ACTIVATIONS, ids=SPATIAL_ACTIVATION_IDS)
+def test_activation_applies_euclidean_fn_to_spatial(name, hyp_fn, euclidean_fn, dtype):
     """``y = [sqrt(‖f(x_s)‖² + 1/c), f(x_s)]`` for the Euclidean function ``f``.
 
     The per-activation semantics check: an independent transcription of the HRC
@@ -259,17 +248,17 @@ def test_activation_applies_euclidean_fn_to_spatial(name, hyp_fn, hrc_fn, euclid
     assert jnp.allclose(jax.jit(lambda z: hyp_fn(z, c))(x_NF), y_NF, rtol=1e-15, atol=0)
 
 
-@pytest.mark.parametrize("name,hyp_fn,hrc_fn,euclidean_fn", SPATIAL_ACTIVATIONS, ids=SPATIAL_ACTIVATION_IDS)
-def test_hrc_scales_spatial_by_sqrt_curvature_ratio(name, hyp_fn, hrc_fn, euclidean_fn):
-    """``hrc_*(x, c_in, c_out)`` spatial block is ``sqrt(c_in/c_out)·f(x_s)``.
+@pytest.mark.parametrize("name,hyp_fn,euclidean_fn", SPATIAL_ACTIVATIONS, ids=SPATIAL_ACTIVATION_IDS)
+def test_hrc_scales_spatial_by_sqrt_curvature_ratio(name, hyp_fn, euclidean_fn):
+    """``hyperboloid_*(x, c_in, c_out=c_out)`` spatial block is ``sqrt(c_in/c_out)·f(x_s)``.
 
-    Pins the curvature-change leg that the ``c_in == c_out`` wrappers can never
+    Pins the curvature-change leg that the default ``c_out = c`` can never
     exercise: with c_in = c_out the ratio is 1 and a dropped rescale is invisible.
     """
     c_in, c_out = 0.5, 2.0
     _manifold, x_NF = _points(jnp.float64, c_in, _SPATIAL_ROWS)
 
-    y_NF = hrc_fn(x_NF, c_in=c_in, c_out=c_out)
+    y_NF = hyp_fn(x_NF, c_in, c_out=c_out)
 
     expected_space = jnp.sqrt(c_in / c_out) * euclidean_fn(x_NF[:, 1:])
     expected_time = jnp.sqrt(jnp.sum(expected_space**2, axis=-1) + 1.0 / c_out)
@@ -286,7 +275,7 @@ def test_hyp_relu_negative_components_zeroed(dtype):
     # Project to manifold
     x = hyperboloid.proj(x, c=1.0)
 
-    y = hyp_relu(x, c=1.0)
+    y = hyperboloid_relu(x, 1.0)
 
     # Spatial components that were negative should be zero
     # Original: x[1:] = [0.3, -0.5, 0.2, -0.1] (approximately, after projection)
@@ -310,7 +299,7 @@ def test_hyp_leaky_relu_negative_slope(negative_slope):
     x_space = x_NF[:, 1:]
     assert jnp.any(x_space < 0)  # the test data must exercise the negative branch
 
-    y_NF = hyp_leaky_relu(x_NF, c=c, negative_slope=negative_slope)
+    y_NF = hyperboloid_leaky_relu(x_NF, c, negative_slope=negative_slope)
 
     expected_space = jnp.where(x_space > 0, x_space, negative_slope * x_space)
     assert jnp.allclose(y_NF[:, 1:], expected_space, atol=1e-12)
@@ -330,7 +319,7 @@ def test_hyp_tanh_bounded(dtype):
     v = jax.random.normal(key, (batch_size, dim), dtype=dtype) * 5.0
     x = jax.vmap(hyperboloid.expmap_0, in_axes=(0, None))(v, 1.0)
 
-    y = hyp_tanh(x, c=1.0)
+    y = hyperboloid_tanh(x, 1.0)
 
     # Spatial components should be bounded in [-1, 1]
     spatial = y[:, 1:]
@@ -353,7 +342,7 @@ def test_hyp_relu_gradients(dtype):
     x = hyperboloid.expmap_0(v, c=1.0)
 
     def loss_fn(x):
-        y = hyp_relu(x, c=1.0)
+        y = hyperboloid_relu(x, 1.0)
         return jnp.sum(y**2)
 
     grad = jax.grad(loss_fn)(x)
@@ -373,7 +362,7 @@ def test_hyp_leaky_relu_gradients(dtype):
     x = hyperboloid.expmap_0(v, c=1.0)
 
     def loss_fn(x):
-        y = hyp_leaky_relu(x, c=1.0, negative_slope=0.01)
+        y = hyperboloid_leaky_relu(x, 1.0, negative_slope=0.01)
         return jnp.sum(y**2)
 
     grad = jax.grad(loss_fn)(x)
@@ -393,7 +382,7 @@ def test_hyp_tanh_gradients(dtype):
     x = hyperboloid.expmap_0(v, c=1.0)
 
     def loss_fn(x):
-        y = hyp_tanh(x, c=1.0)
+        y = hyperboloid_tanh(x, 1.0)
         return jnp.sum(y**2)
 
     grad = jax.grad(loss_fn)(x)
@@ -413,7 +402,7 @@ def test_hyp_swish_gradients(dtype):
     x = hyperboloid.expmap_0(v, c=1.0)
 
     def loss_fn(x):
-        y = hyp_swish(x, c=1.0)
+        y = hyperboloid_swish(x, 1.0)
         return jnp.sum(y**2)
 
     grad = jax.grad(loss_fn)(x)
@@ -433,7 +422,7 @@ def test_hyp_gelu_gradients(dtype):
     x = hyperboloid.expmap_0(v, c=1.0)
 
     def loss_fn(x):
-        y = hyp_gelu(x, c=1.0)
+        y = hyperboloid_gelu(x, 1.0)
         return jnp.sum(y**2)
 
     grad = jax.grad(loss_fn)(x)
@@ -458,7 +447,7 @@ def test_hyp_relu_different_curvatures(dtype, c):
     v = jax.random.normal(key, (batch_size, dim), dtype=dtype) * 0.1
     x = jax.vmap(hyperboloid.expmap_0, in_axes=(0, None))(v, c)
 
-    y = hyp_relu(x, c=c)
+    y = hyperboloid_relu(x, c)
 
     is_valid = jax.vmap(hyperboloid.is_in_manifold, in_axes=(0, None))(y, c)
     assert is_valid.all()
@@ -475,7 +464,7 @@ def test_hyp_tanh_different_curvatures(dtype, c):
     v = jax.random.normal(key, (batch_size, dim), dtype=dtype) * 0.1
     x = jax.vmap(hyperboloid.expmap_0, in_axes=(0, None))(v, c)
 
-    y = hyp_tanh(x, c=c)
+    y = hyperboloid_tanh(x, c)
 
     is_valid = jax.vmap(hyperboloid.is_in_manifold, in_axes=(0, None))(y, c)
     assert is_valid.all()
@@ -494,7 +483,7 @@ def test_hyp_relu_zero_spatial_components(dtype):
     x = jnp.array([1.0, 0.0, 0.0, 0.0], dtype=dtype)
     x = hyperboloid.proj(x, c=1.0)
 
-    y = hyp_relu(x, c=1.0)
+    y = hyperboloid_relu(x, 1.0)
 
     assert hyperboloid.is_in_manifold(y, c=1.0, atol=1e-5)
     # All spatial components should remain zero
@@ -512,7 +501,7 @@ def test_hyp_relu_moderate_magnitude(dtype):
     v = jax.random.normal(key, (batch_size, dim), dtype=dtype) * 2.0
     x = jax.vmap(hyperboloid.expmap_0, in_axes=(0, None))(v, 1.0)
 
-    y = hyp_relu(x, c=1.0)
+    y = hyperboloid_relu(x, 1.0)
 
     assert jnp.isfinite(y).all()
     is_valid = jax.vmap(hyperboloid.is_in_manifold, in_axes=(0, None))(y, 1.0)
@@ -530,10 +519,55 @@ def test_hyp_tanh_moderate_magnitude(dtype):
     v = jax.random.normal(key, (batch_size, dim), dtype=dtype) * 3.0
     x = jax.vmap(hyperboloid.expmap_0, in_axes=(0, None))(v, 1.0)
 
-    y = hyp_tanh(x, c=1.0)
+    y = hyperboloid_tanh(x, 1.0)
 
     assert jnp.isfinite(y).all()
     is_valid = jax.vmap(hyperboloid.is_in_manifold, in_axes=(0, None))(y, 1.0)
     assert is_valid.all()
     # Tanh should still bound outputs
     assert jnp.all(jnp.abs(y[:, 1:]) <= 1.0)
+
+
+# ============================================================================
+# 2.0 signature: c required, options keyword-only, one family
+# ============================================================================
+
+
+@pytest.mark.parametrize("name,fn,euclidean_fn", SPATIAL_ACTIVATIONS, ids=SPATIAL_ACTIVATION_IDS)
+def test_activation_requires_c_and_keyword_options(name, fn, euclidean_fn):
+    """A call without ``c`` raises, and ``c_out`` cannot be passed positionally."""
+    x = jnp.array([[1.2, 0.3, -0.4, 0.5]])
+    with pytest.raises(TypeError):
+        fn(x)
+    with pytest.raises(TypeError):
+        fn(x, 1.0, 0.5)
+
+
+def test_leaky_relu_negative_slope_is_keyword_only():
+    x = jnp.array([[1.2, 0.3, -0.4, 0.5]])
+    with pytest.raises(TypeError):
+        hyperboloid_leaky_relu(x, 1.0, 0.1)
+
+
+def test_hrc_htc_require_c_and_keyword_options():
+    """``hyperboloid_hrc``/``hyperboloid_htc``: ``c`` required, ``c_out`` and ``eps`` keyword-only."""
+    from hyperbolix.nn import hyperboloid_hrc, hyperboloid_htc
+
+    x = jnp.array([[1.2, 0.3, -0.4, 0.5]])
+    for fn in (hyperboloid_hrc, hyperboloid_htc):
+        with pytest.raises(TypeError):
+            fn(x, jax.nn.relu)
+        with pytest.raises(TypeError):
+            fn(x, jax.nn.relu, 1.0, 0.5)
+    # c_out defaults to c, bit for bit.
+    assert jnp.array_equal(hyperboloid_hrc(x, jnp.tanh, 0.7), hyperboloid_hrc(x, jnp.tanh, 0.7, c_out=0.7))
+    assert jnp.array_equal(hyperboloid_htc(x, jnp.tanh, 0.7), hyperboloid_htc(x, jnp.tanh, 0.7, c_out=0.7))
+
+
+def test_old_activation_names_are_gone():
+    import hyperbolix.nn as nn
+
+    for act in ("relu", "gelu", "swish", "tanh", "leaky_relu"):
+        assert not hasattr(nn, f"hyp_{act}")
+        assert not hasattr(nn, f"hrc_{act}")
+        assert hasattr(nn, f"hyperboloid_{act}")
