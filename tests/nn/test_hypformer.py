@@ -9,7 +9,7 @@ from hyperbolix.manifolds import Hyperboloid
 from hyperbolix.nn import (
     FGGMeanOnlyBatchNorm,
     HRCBatchNorm,
-    HRCDropout,
+    HyperboloidHRCDropout,
     HRCLayerNorm,
     HRCRMSNorm,
     HyperboloidHTCLinear,
@@ -233,11 +233,11 @@ def test_gradients_wrt_curvature():
 
 def test_hrc_module_nnx_jit_matches_eager():
     """HRC NNX modules run under nnx.jit and return the eager result."""
-    dropout = HRCDropout(rate=0.1, rngs=nnx.Rngs(dropout=42))
+    dropout = HyperboloidHRCDropout(rate=0.1, rngs=nnx.Rngs(dropout=42))
 
     @nnx.jit
     def forward(model, x, c_in, c_out):
-        return model(x, c_in, c_out, deterministic=True)
+        return model(x, c_in, c_out=c_out, deterministic=True)
 
     c_in = 1.0
     c_out = 2.0
@@ -245,7 +245,7 @@ def test_hrc_module_nnx_jit_matches_eager():
     x = jax.vmap(hyperboloid.proj, in_axes=(0, None))(x, c_in)
 
     y = forward(dropout, x, c_in, c_out)
-    y_eager = dropout(x, c_in, c_out, deterministic=True)
+    y_eager = dropout(x, c_in, c_out=c_out, deterministic=True)
 
     assert y.shape == x.shape
     assert jnp.allclose(y, y_eager, atol=1e-10)
@@ -357,7 +357,7 @@ def test_htc_linear_return_space_matches_full_output(dtype):
 
     @nnx.jit(static_argnums=(4,))
     def forward(model, inputs, a, b, return_space):
-        return model(inputs, a, b, return_space=return_space)
+        return model(inputs, a, c_out=b, return_space=return_space)
 
     assert jnp.array_equal(forward(layer, x, c_in, c_out, True), forward(layer, x, c_in, c_out, False)[..., 1:])
 
@@ -374,7 +374,7 @@ def test_htc_linear_return_space_gradients_match_sliced_full_output(dtype):
 
     def loss(return_space):
         def fn(state, x):
-            y = nnx.merge(graphdef, state)(x, c_in, c_out, return_space=return_space)
+            y = nnx.merge(graphdef, state)(x, c_in, c_out=c_out, return_space=return_space)
             return jnp.sum(jnp.sin(y if return_space else y[..., 1:]))
 
         return fn
@@ -388,16 +388,16 @@ def test_htc_linear_return_space_gradients_match_sliced_full_output(dtype):
 
 def test_hrc_dropout_training_vs_eval():
     """Test HRCDropout behaves differently in training vs eval mode."""
-    dropout = HRCDropout(rate=0.5, rngs=nnx.Rngs(dropout=42))
+    dropout = HyperboloidHRCDropout(rate=0.5, rngs=nnx.Rngs(dropout=42))
 
     x = jnp.ones((32, 5))
     x = jax.vmap(hyperboloid.proj, in_axes=(0, None))(x, 1.0)
 
     # Training mode (stochastic)
-    y_train = dropout(x, c_in=1.0, c_out=1.0, deterministic=False)
+    y_train = dropout(x, 1.0, c_out=1.0, deterministic=False)
 
     # Eval mode (deterministic)
-    y_eval = dropout(x, c_in=1.0, c_out=1.0, deterministic=True)
+    y_eval = dropout(x, 1.0, c_out=1.0, deterministic=True)
 
     # In eval mode, output should match input (no dropout)
     assert jnp.allclose(y_eval, x, atol=1e-6)
@@ -409,16 +409,16 @@ def test_hrc_dropout_training_vs_eval():
 
 def test_hrc_dropout_mode_follows_eval_train_and_view():
     """``model.eval()``/``model.train()`` and ``nnx.view`` reach the inner dropout when no flag is passed."""
-    dropout = HRCDropout(rate=0.5, rngs=nnx.Rngs(dropout=42))
+    dropout = HyperboloidHRCDropout(rate=0.5, rngs=nnx.Rngs(dropout=42))
     x = jax.vmap(hyperboloid.proj, in_axes=(0, None))(jnp.ones((32, 5)), 1.0)
 
-    assert not jnp.allclose(dropout(x), x, atol=1e-6)  # default: training
-    assert jnp.allclose(nnx.view(dropout, deterministic=True)(x), x, atol=1e-6)
+    assert not jnp.allclose(dropout(x, 1.0), x, atol=1e-6)  # default: training
+    assert jnp.allclose(nnx.view(dropout, deterministic=True)(x, 1.0), x, atol=1e-6)
     dropout.eval()
-    assert jnp.allclose(dropout(x), x, atol=1e-6)
+    assert jnp.allclose(dropout(x, 1.0), x, atol=1e-6)
     dropout.train()
-    assert not jnp.allclose(dropout(x), x, atol=1e-6)
-    assert jnp.allclose(HRCDropout(rate=0.5, rngs=nnx.Rngs(dropout=42), deterministic=True)(x), x, atol=1e-6)
+    assert not jnp.allclose(dropout(x, 1.0), x, atol=1e-6)
+    assert jnp.allclose(HyperboloidHRCDropout(rate=0.5, rngs=nnx.Rngs(dropout=42), deterministic=True)(x, 1.0), x, atol=1e-6)
 
 
 def test_hrc_layernorm_forward():
@@ -875,7 +875,7 @@ def test_htc_wrapper_defaults_inherit_fan_in_init():
 
 _C_OUT_DEFAULT_LAYERS = {
     "HTCLinear": lambda: HyperboloidHTCLinear(in_dim=5, out_dim=5, rngs=nnx.Rngs(0)),
-    "HRCDropout": lambda: HRCDropout(0.3, rngs=nnx.Rngs(0), deterministic=True),
+    "HRCDropout": lambda: HyperboloidHRCDropout(rate=0.3, rngs=nnx.Rngs(0), deterministic=True),
     "HRCLayerNorm": lambda: HRCLayerNorm(4, rngs=nnx.Rngs(0)),
     "HRCRMSNorm": lambda: HRCRMSNorm(4, rngs=nnx.Rngs(0)),
     "HRCBatchNorm": lambda: HRCBatchNorm(4, rngs=nnx.Rngs(0)),

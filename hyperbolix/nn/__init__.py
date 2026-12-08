@@ -64,7 +64,7 @@ from .hyperboloid_moe import (
 )
 from .hyperboloid_positional import HyperbolicRoPE, HypformerPositionalEncoding, hope, hope_rotate_space
 from .hyperboloid_regression import FGGLorentzMLR, HypRegressionHyperboloid
-from .hyperboloid_regularization import FGGMeanOnlyBatchNorm, HRCBatchNorm, HRCDropout, HRCLayerNorm, HRCRMSNorm
+from .hyperboloid_regularization import FGGMeanOnlyBatchNorm, HRCBatchNorm, HRCLayerNorm, HRCRMSNorm, HyperboloidHRCDropout
 from .hyperboloid_residual import LorentzResidual
 from .poincare_activations import poincare_leaky_relu, poincare_relu, poincare_tanh
 from .poincare_batchnorm import PoincareBatchNorm2D, frechet_variance, poincare_midpoint, poincare_weighted_midpoint
@@ -87,7 +87,6 @@ __all__ = [
     "FGGLorentzMLR",
     "FGGMeanOnlyBatchNorm",
     "HRCBatchNorm",
-    "HRCDropout",
     "HRCLayerNorm",
     "HRCRMSNorm",
     "HypConv2DHyperboloid",
@@ -118,6 +117,7 @@ __all__ = [
     "HyperbolicSoftmaxAttention",
     "HyperboloidGyroBatchNorm",
     "HyperboloidGyroRMSNorm",
+    "HyperboloidHRCDropout",
     "HyperboloidHTCLinear",
     "HypformerPositionalEncoding",
     "LorentzConv2D",

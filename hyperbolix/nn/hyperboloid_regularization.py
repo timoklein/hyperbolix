@@ -8,7 +8,7 @@ For activation functions using HRC, see hyperboloid_activations module.
 For the Hyperbolic Transformation Component (HTC), see hyperboloid_linear module.
 
 Key components:
-- HRCDropout: Hyperbolic dropout with curvature change
+- HyperboloidHRCDropout: Hyperbolic dropout with curvature change
 - HRCLayerNorm: Hyperbolic layer normalization with curvature change
 - HRCRMSNorm: Hyperbolic RMS normalization with curvature change
 - HRCBatchNorm: Hyperbolic batch normalization with curvature change
@@ -34,7 +34,7 @@ from .hyperboloid_core import hyperboloid_hrc, spatial_to_hyperboloid
 # Flax NNX Modules
 
 
-class HRCDropout(nnx.Module):
+class HyperboloidHRCDropout(nnx.Module):
     """Hyperbolic Regularization Component with dropout.
 
     Applies dropout to spatial components of hyperboloid points, then reconstructs
@@ -50,6 +50,8 @@ class HRCDropout(nnx.Module):
         If True, no dropout is applied (default: False). Overridable at call time.
     eps : float, optional
         Small value for numerical stability (default: 1e-7).
+    dtype : DTypeLike or None, optional
+        Compute and output dtype; ``None`` (the default) is the input's dtype.
 
     Attributes
     ----------
@@ -61,34 +63,44 @@ class HRCDropout(nnx.Module):
     Examples
     --------
     >>> from flax import nnx
-    >>> from hyperbolix.nn import HRCDropout
+    >>> from hyperbolix.nn import HyperboloidHRCDropout
     >>>
-    >>> dropout = HRCDropout(rate=0.1, rngs=nnx.Rngs(dropout=42))
-    >>> y = dropout(x, c_in=1.0, c_out=1.0, deterministic=False)
+    >>> dropout = HyperboloidHRCDropout(rate=0.1, rngs=nnx.Rngs(dropout=42))
+    >>> y = dropout(x, 1.0, c_out=1.0, deterministic=False)
     """
 
-    def __init__(self, rate: float, *, rngs: nnx.Rngs, deterministic: bool = False, eps: float = 1e-7):
+    def __init__(
+        self,
+        *,
+        rate: float,
+        rngs: nnx.Rngs,
+        deterministic: bool = False,
+        eps: float = 1e-7,
+        dtype: DTypeLike | None = None,
+    ):
         self.dropout = nnx.Dropout(rate, deterministic=deterministic, rngs=rngs)
         self.eps = eps
+        self.dtype = dtype
 
     def __call__(
         self,
-        x: Float[Array, "batch dim_plus_1"],
-        c_in: float = 1.0,
+        x: Float[Array, "batch dim"],
+        c: float,
+        *,
         c_out: float | None = None,
         deterministic: bool | None = None,
-    ) -> Float[Array, "batch dim_plus_1"]:
+    ) -> Float[Array, "batch dim"]:
         """Apply HRC dropout.
 
         Parameters
         ----------
-        x : Array of shape (batch, dim+1)
-            Input points on hyperboloid with curvature c_in.
-        c_in : float, optional
-            Input curvature (default: 1.0).
+        x : Array of shape (batch, dim)
+            Input points on hyperboloid with curvature c.
+        c : float
+            Input curvature.
         c_out : float or None, optional
-            Output curvature. None (the default) means the same as ``c_in``, so a caller who
-            passes only ``c_in`` stays on the input's sheet.
+            Output curvature. None (the default) means the same as ``c``, so the output
+            stays on the input's sheet.
         deterministic : bool or None, optional
             If True, no dropout is applied (for evaluation mode). None uses the
             inner ``nnx.Dropout``'s setting, which the constructor sets and
@@ -96,16 +108,18 @@ class HRCDropout(nnx.Module):
 
         Returns
         -------
-        y : Array of shape (batch, dim+1)
+        y : Array of shape (batch, dim)
             Output points on hyperboloid with curvature c_out.
         """
+        if self.dtype is not None:
+            x = x.astype(self.dtype)
         if c_out is None:  # plain Python branch, static under jit: stay on the input's sheet
-            c_out = c_in
+            c_out = c
 
         def drop_fn(z):
             return self.dropout(z, deterministic=deterministic)
 
-        return hyperboloid_hrc(x, drop_fn, c_in, c_out=c_out, eps=self.eps)
+        return hyperboloid_hrc(x, drop_fn, c, c_out=c_out, eps=self.eps)
 
 
 class HRCLayerNorm(nnx.Module):
