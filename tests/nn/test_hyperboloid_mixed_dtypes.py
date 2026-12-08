@@ -31,29 +31,29 @@ from flax import nnx
 
 from hyperbolix.manifolds import Hyperboloid
 from hyperbolix.nn import (
-    FGGConv2D,
-    FGGLinear,
-    FGGLorentzMLR,
-    FGGMeanOnlyBatchNorm,
-    HRCBatchNorm,
-    HRCLayerNorm,
-    HRCRMSNorm,
+    HyperboloidFGGBatchNorm,
+    HyperboloidFGGConv2D,
+    HyperboloidFGGLinear,
+    HyperboloidFGGMLR,
+    HyperboloidFHCNNLinear,
+    HyperboloidFHNNLinear,
+    HyperboloidHRCBatchNorm,
+    HyperboloidHRCConv2D,
+    HyperboloidHRCLayerNorm,
+    HyperboloidHRCRMSNorm,
+    HyperboloidResidual,
     HyperPPFeatureScaling,
-    HypLinearHyperboloidFHCNN,
-    HypLinearHyperboloidFHNN,
-    LorentzConv2D,
-    LorentzResidual,
     build_spacelike_V,
     extract_patches,
-    lorentz_residual,
-    lorentz_scale,
+    hyperboloid_residual,
+    hyperboloid_scale,
     spatial_to_hyperboloid,
 )
 from hyperbolix.nn._helpers import quotient_in_input_dtype
-from hyperbolix.nn.hyperboloid_core import MATMUL_PRECISION
-from hyperbolix.nn.hyperboloid_moe import LorentzMoE, LorentzMoEGate
+from hyperbolix.nn.hyperboloid_moe import HyperboloidMoE, HyperboloidMoEGate
 from hyperbolix.utils.curvature import LearnableCurvature
 from hyperbolix.utils.math_utils import asinh
+from hyperbolix.utils.precision import MATMUL_PRECISION
 
 jax.config.update("jax_enable_x64", True)
 
@@ -87,25 +87,44 @@ def _max_rel_err(out, ref):
 
 
 def _fgg_linear(pd):
-    return FGGLinear(9, 7, rngs=nnx.Rngs(0), init_bias=0.3, param_dtype=pd)
+    return HyperboloidFGGLinear(in_dim=9, out_dim=7, rngs=nnx.Rngs(0), init_bias=0.3, param_dtype=pd, init_gain=1.0)
 
 
 def _fgg_linear_weight_norm(pd):
-    return FGGLinear(9, 7, rngs=nnx.Rngs(0), init_bias=0.3, use_weight_norm=True, param_dtype=pd)
+    return HyperboloidFGGLinear(
+        in_dim=9, out_dim=7, rngs=nnx.Rngs(0), init_bias=0.3, use_weight_norm=True, param_dtype=pd, init_gain=1.0
+    )
 
 
 def _fgg_conv(pd, manifold_dtype):
-    return FGGConv2D(Hyperboloid(dtype=manifold_dtype), 4, 6, 3, rngs=nnx.Rngs(0), init_bias=0.3, param_dtype=pd)
+    return HyperboloidFGGConv2D(
+        in_channels=4,
+        out_channels=6,
+        kernel_size=3,
+        rngs=nnx.Rngs(0),
+        init_bias=0.3,
+        param_dtype=pd,
+        init_gain=1.0,
+        dtype=manifold_dtype,
+    )
 
 
 def _fgg_conv_weight_norm(pd, manifold_dtype):
-    return FGGConv2D(
-        Hyperboloid(dtype=manifold_dtype), 4, 6, 3, rngs=nnx.Rngs(0), init_bias=0.3, use_weight_norm=True, param_dtype=pd
+    return HyperboloidFGGConv2D(
+        in_channels=4,
+        out_channels=6,
+        kernel_size=3,
+        rngs=nnx.Rngs(0),
+        init_bias=0.3,
+        use_weight_norm=True,
+        param_dtype=pd,
+        init_gain=1.0,
+        dtype=manifold_dtype,
     )
 
 
 def _residual(pd, parameterization):
-    return LorentzResidual(
+    return HyperboloidResidual(
         init_w_y=0.7, scale=True, learnable_scale=True, init_gamma=1.3, scale_parameterization=parameterization, param_dtype=pd
     )
 
@@ -117,7 +136,7 @@ D2_CASES = {
     "FGGConv2D": (lambda pd, xd: _fgg_conv(pd, xd), lambda layer, x: layer(x[..., :4], C_VAL)),
     "FGGConv2D[weight_norm]": (lambda pd, xd: _fgg_conv_weight_norm(pd, xd), lambda layer, x: layer(x[..., :4], C_VAL)),
     "FGGLorentzMLR": (
-        lambda pd, xd: FGGLorentzMLR(9, 5, rngs=nnx.Rngs(0), param_dtype=pd),
+        lambda pd, xd: HyperboloidFGGMLR(in_dim=9, out_dim=5, rngs=nnx.Rngs(0), param_dtype=pd),
         lambda layer, x: layer(x[:, 0, 0], C_VAL),
     ),
     "LorentzResidual[softplus]": (
@@ -164,7 +183,7 @@ def test_bfloat16_params_with_float32_input_compute_in_float32(name, full_float3
 
 def _fgg_linear_float32_v_oracle(layer, x):
     """FGGLinear's forward with V formed from the float32 parameters and rounded to ``x.dtype`` once."""
-    V_AiO = build_spacelike_V(layer.kernel[...], layer.bias[...], C_VAL, layer.eps).astype(x.dtype)  # (Ai, O)
+    V_AiO = build_spacelike_V(layer.kernel[...], layer.bias[...], C_VAL, eps=layer.eps).astype(x.dtype)  # (Ai, O)
     z_BO = jnp.matmul(x, V_AiO, precision=MATMUL_PRECISION)  # (B, O)
     inv_c = jnp.asarray(1.0, dtype=x.dtype) / jnp.asarray(C_VAL, dtype=x.dtype)
     return jnp.concatenate([jnp.sqrt(jnp.sum(z_BO**2, axis=-1, keepdims=True) + inv_c), z_BO], axis=-1)
@@ -173,7 +192,7 @@ def _fgg_linear_float32_v_oracle(layer, x):
 def _fgg_mlr_float32_v_oracle(layer, x):
     """FGGLorentzMLR's forward with V formed from the float32 parameters and rounded to ``x.dtype`` once."""
     c = jnp.asarray(C_VAL, dtype=x.dtype)
-    V_AiK = build_spacelike_V(layer.kernel[...], layer.bias[...], c, layer.eps).astype(x.dtype)  # (Ai, K)
+    V_AiK = build_spacelike_V(layer.kernel[...], layer.bias[...], c, eps=layer.eps).astype(x.dtype)  # (Ai, K)
     mink_BK = jnp.matmul(x, V_AiK, precision=MATMUL_PRECISION)  # (B, K)
     return asinh(jnp.sqrt(c) * mink_BK) / jnp.sqrt(c)
 
@@ -182,7 +201,7 @@ def _residual_float32_weight_oracle(layer, x, y):
     """LorentzResidual's forward with the softplus weights formed in float32 and rounded to ``x.dtype`` once."""
     w_y = jax.nn.softplus(layer.w_y_raw[...]).astype(x.dtype)
     gamma = jax.nn.softplus(layer.gamma_raw[...]).astype(x.dtype)
-    return lorentz_scale(lorentz_residual(x, y, w_y=w_y, c=C_VAL, eps=layer.eps), gamma=gamma, c=C_VAL, eps=layer.eps)
+    return hyperboloid_scale(hyperboloid_residual(x, y, C_VAL, w_y=w_y, eps=layer.eps), C_VAL, gamma=gamma, eps=layer.eps)
 
 
 FLOAT32_PARAM_ORACLES = {
@@ -218,9 +237,15 @@ def test_float32_params_with_bfloat16_input_keep_float32_parameter_arithmetic(na
 @pytest.mark.parametrize(
     "build",
     [
-        lambda m: HypLinearHyperboloidFHCNN(m, 7, 5, rngs=nnx.Rngs(0)),
-        lambda m: HypLinearHyperboloidFHCNN(m, 7, 5, rngs=nnx.Rngs(0), normalize=True),
-        lambda m: HypLinearHyperboloidFHNN(m, 7, 5, rngs=nnx.Rngs(0)),
+        lambda m: HyperboloidFHCNNLinear(
+            in_dim=7, out_dim=5, rngs=nnx.Rngs(0), input_space="manifold", init="reference", dtype=m.dtype
+        ),
+        lambda m: HyperboloidFHCNNLinear(
+            in_dim=7, out_dim=5, rngs=nnx.Rngs(0), normalize=True, input_space="manifold", init="reference", dtype=m.dtype
+        ),
+        lambda m: HyperboloidFHNNLinear(
+            in_dim=7, out_dim=5, rngs=nnx.Rngs(0), input_space="manifold", deterministic=True, dtype=m.dtype
+        ),
     ],
     ids=["FHCNN", "FHCNN[normalize]", "FHNN"],
 )
@@ -239,29 +264,35 @@ def test_fhcnn_fhnn_manifold_input_follow_the_manifold_dtype(build):
 
 
 def _hrc_bn_eval(pd):
-    bn = HRCBatchNorm(6, rngs=nnx.Rngs(0), param_dtype=pd)
+    bn = HyperboloidHRCBatchNorm(dim=7, rngs=nnx.Rngs(0), param_dtype=pd)
     bn(_points((16, 7), dtype=F32, seed=3), C_VAL, use_running_average=False)  # move the running stats off init
     return bn
 
 
 D4_CASES = {
-    "HRCLayerNorm": (lambda pd: HRCLayerNorm(6, rngs=nnx.Rngs(0), param_dtype=pd), lambda layer, x: layer(x, C_VAL)),
-    "HRCRMSNorm": (lambda pd: HRCRMSNorm(6, rngs=nnx.Rngs(0), param_dtype=pd), lambda layer, x: layer(x, C_VAL)),
+    "HRCLayerNorm": (
+        lambda pd: HyperboloidHRCLayerNorm(dim=7, rngs=nnx.Rngs(0), param_dtype=pd),
+        lambda layer, x: layer(x, C_VAL),
+    ),
+    "HRCRMSNorm": (
+        lambda pd: HyperboloidHRCRMSNorm(dim=7, rngs=nnx.Rngs(0), param_dtype=pd),
+        lambda layer, x: layer(x, C_VAL),
+    ),
     "HRCRMSNorm[space_only]": (
-        lambda pd: HRCRMSNorm(6, rngs=nnx.Rngs(0), param_dtype=pd),
+        lambda pd: HyperboloidHRCRMSNorm(dim=7, rngs=nnx.Rngs(0), param_dtype=pd),
         lambda layer, x: layer(x[..., 1:], C_VAL, space_only=True),
     ),
     "HRCBatchNorm[train]": (
-        lambda pd: HRCBatchNorm(6, rngs=nnx.Rngs(0), param_dtype=pd),
+        lambda pd: HyperboloidHRCBatchNorm(dim=7, rngs=nnx.Rngs(0), param_dtype=pd),
         lambda layer, x: layer(x, C_VAL, use_running_average=False),
     ),
     "HRCBatchNorm[eval]": (_hrc_bn_eval, lambda layer, x: layer(x, C_VAL, use_running_average=True)),
     "LorentzConv2D": (
-        lambda pd: LorentzConv2D(Hyperboloid(), 7, 5, 3, rngs=nnx.Rngs(0), param_dtype=pd),
+        lambda pd: HyperboloidHRCConv2D(in_channels=7, out_channels=5, kernel_size=3, rngs=nnx.Rngs(0), param_dtype=pd),
         lambda layer, x: layer(x.reshape(2, 2, 4, 7), C_VAL),
     ),
     "HyperPPFeatureScaling[alpha]": (
-        lambda pd: HyperPPFeatureScaling(7, alpha=0.9, rngs=nnx.Rngs(0), param_dtype=pd),
+        lambda pd: HyperPPFeatureScaling(dim=7, alpha=0.9, rngs=nnx.Rngs(0), param_dtype=pd),
         lambda layer, x: layer(x, C_VAL),
     ),
 }
@@ -329,8 +360,8 @@ C32_AS_PY = float(C32)  # the same value as a Python float, which runs in float6
 
 def test_extract_patches_origin_fill_uses_float64_for_a_float32_curvature():
     x = _points((2, 3, 3, 5), dtype=F64)
-    out = extract_patches(x, (3, 3), (1, 1), "SAME", "origin", jnp.asarray(C32))
-    ref = extract_patches(x, (3, 3), (1, 1), "SAME", "origin", C32_AS_PY)
+    out = extract_patches(x, jnp.asarray(C32), kernel_size=(3, 3), stride=(1, 1), padding="SAME", pad_mode="origin")
+    ref = extract_patches(x, C32_AS_PY, kernel_size=(3, 3), stride=(1, 1), padding="SAME", pad_mode="origin")
     assert out.dtype == F64
     # Before: 1/c ran in float32 (relative error 1.45e-8 on the fill's time coordinate).
     np.testing.assert_array_equal(np.asarray(out), np.asarray(ref))
@@ -339,16 +370,16 @@ def test_extract_patches_origin_fill_uses_float64_for_a_float32_curvature():
 def test_spatial_to_hyperboloid_curvature_ratio_in_float64():
     space = _points((5, 7), dtype=F64)[..., 1:]
     c_in, c_out = np.float32(0.3), np.float32(0.7)
-    out = spatial_to_hyperboloid(space, jnp.asarray(c_in), jnp.asarray(c_out))
-    ref = spatial_to_hyperboloid(space, float(c_in), float(c_out))
+    out = spatial_to_hyperboloid(space, jnp.asarray(c_in), c_out=jnp.asarray(c_out))
+    ref = spatial_to_hyperboloid(space, float(c_in), c_out=float(c_out))
     assert out.dtype == F64
     np.testing.assert_allclose(np.asarray(out), np.asarray(ref), rtol=1e-15, atol=0)
 
 
 def test_lorentz_residual_sheet_term_in_float64():
     x, y = _points((5, 7), dtype=F64, seed=1), _points((5, 7), dtype=F64, seed=2)
-    out = lorentz_residual(x, y, 0.5, jnp.asarray(C32))
-    ref = lorentz_residual(x, y, 0.5, C32_AS_PY)
+    out = hyperboloid_residual(x, y, jnp.asarray(C32), w_y=0.5)
+    ref = hyperboloid_residual(x, y, C32_AS_PY, w_y=0.5)
     assert out.dtype == F64
     np.testing.assert_allclose(np.asarray(out), np.asarray(ref), rtol=1e-15, atol=0)
 
@@ -387,14 +418,16 @@ def test_numpy_float64_curvature_matches_python_float_without_x64(site):
     with jax.enable_x64(False):
         x = _points((2, 3, 3, 5), dtype=F32)
         if site == "extract_patches":
-            run = lambda c: extract_patches(x, (3, 3), (1, 1), "SAME", "origin", c)  # noqa: E731
+            run = lambda c: extract_patches(x, c, kernel_size=(3, 3), stride=(1, 1), padding="SAME", pad_mode="origin")  # noqa: E731
         elif site == "spatial_to_hyperboloid":
-            run = lambda c: spatial_to_hyperboloid(x[..., 1:], c, 0.7)  # noqa: E731
+            run = lambda c: spatial_to_hyperboloid(x[..., 1:], c, c_out=0.7)  # noqa: E731
         elif site == "lorentz_residual":
-            run = lambda c: lorentz_residual(x[0, 0], x[1, 1], 0.5, c)  # noqa: E731
+            run = lambda c: hyperboloid_residual(x[0, 0], x[1, 1], c, w_y=0.5)  # noqa: E731
         else:
             # Zero weights send every row to the origin, whose time coordinate is sqrt(1/c).
-            layer = HypLinearHyperboloidFHCNN(Hyperboloid(dtype=F32), 5, 4, rngs=nnx.Rngs(0), normalize=True)
+            layer = HyperboloidFHCNNLinear(
+                in_dim=5, out_dim=4, rngs=nnx.Rngs(0), normalize=True, input_space="manifold", init="reference", dtype=F32
+            )
             nnx.update(layer, jax.tree.map(jnp.zeros_like, nnx.state(layer, nnx.Param)))
             run = lambda c: layer(x[0, 0], c)  # noqa: E731
         for c in (0.12, 0.13, 0.91):
@@ -411,10 +444,24 @@ def test_numpy_float64_curvature_matches_python_float_without_x64(site):
 def test_moe_fixed_curvatures_are_exact_in_a_float64_forward():
     """Fixed expert curvatures enter a float64 forward unrounded, as float64 LearnableCurvatures do."""
     curvatures = (0.1, 0.7, 1.3, 1.9)  # none of them is a float32 number
-    fixed = LorentzMoE(9, 6, 4, 1, 2, rngs=nnx.Rngs(0), expert_curvatures=curvatures, learnable_curvature=False)
-    reference = LorentzMoE(9, 6, 4, 1, 2, rngs=nnx.Rngs(0), expert_curvatures=curvatures)
+    fixed = HyperboloidMoE(
+        dim=9,
+        inter_dim=6,
+        num_routed=4,
+        num_shared=1,
+        top_k=2,
+        rngs=nnx.Rngs(0),
+        expert_curvatures=curvatures,
+        learnable_curvature=False,
+    )
+    reference = HyperboloidMoE(
+        dim=9, inter_dim=6, num_routed=4, num_shared=1, top_k=2, rngs=nnx.Rngs(0), expert_curvatures=curvatures
+    )
     reference.curvatures = nnx.List(
-        [LearnableCurvature(ci, parameterization="identity", c_min=None, c_max=None, param_dtype=F64) for ci in curvatures]
+        [
+            LearnableCurvature(init_c=ci, parameterization="identity", c_min=None, c_max=None, param_dtype=F64)
+            for ci in curvatures
+        ]
     )
     x = _points((2, 4, 9), dtype=F64)
     out, _ = fixed(x, C_VAL)
@@ -425,7 +472,9 @@ def test_moe_fixed_curvatures_are_exact_in_a_float64_forward():
 
 
 def test_moe_routed_curvatures_follow_float64_param_dtype():
-    moe = LorentzMoE(9, 6, 4, 1, 2, rngs=nnx.Rngs(0), learnable_curvature=False, param_dtype=F64)
+    moe = HyperboloidMoE(
+        dim=9, inter_dim=6, num_routed=4, num_shared=1, top_k=2, rngs=nnx.Rngs(0), learnable_curvature=False, param_dtype=F64
+    )
     c_E = moe.routed_curvatures()
     assert c_E.dtype == F64
     np.testing.assert_array_equal(np.asarray(c_E), np.linspace(0.1, 2.0, 4))
@@ -434,7 +483,7 @@ def test_moe_routed_curvatures_follow_float64_param_dtype():
 def test_fgg_mlr_default_init_bound_in_float64_for_float64_params():
     """``reset_params="default"`` draws from ``U(-1/sqrt(in), 1/sqrt(in))`` with the bound in float64."""
     in_features = 7  # 1/sqrt(7) is not a float32 number
-    layer = FGGLorentzMLR(in_features, 3, rngs=nnx.Rngs(0), reset_params="default", param_dtype=F64)
+    layer = HyperboloidFGGMLR(in_dim=in_features, out_dim=3, rngs=nnx.Rngs(0), init="default", param_dtype=F64)
     bound = 1.0 / np.sqrt(in_features)
     expected = jax.random.uniform(nnx.Rngs(0).params(), (in_features - 1, 3), dtype=F64, minval=-bound, maxval=bound)
     np.testing.assert_array_equal(np.asarray(layer.kernel[...]), np.asarray(expected))
@@ -452,7 +501,7 @@ def test_fgg_mean_only_bn_bfloat16_running_mean_does_not_stall(input_dtype):
     A bfloat16 running mean stalled near 0.84, where the per-step increment ``0.01 * (1 - m)``
     falls below half a bfloat16 spacing.
     """
-    bn = FGGMeanOnlyBatchNorm(4, param_dtype=BF16)
+    bn = HyperboloidFGGBatchNorm(dim=5, param_dtype=BF16)
     space = jnp.ones((8, 4), dtype=F32)
     x = jnp.concatenate([jnp.sqrt(jnp.sum(space**2, -1, keepdims=True) + 1.0 / C_VAL), space], -1).astype(input_dtype)
 
@@ -468,13 +517,13 @@ def test_fgg_mean_only_bn_bfloat16_running_mean_does_not_stall(input_dtype):
 
 
 def test_fgg_mean_only_bn_float32_and_float64_state_dtypes_unchanged():
-    assert FGGMeanOnlyBatchNorm(4).running_mean[...].dtype == F32
-    assert FGGMeanOnlyBatchNorm(4, param_dtype=F64).running_mean[...].dtype == F64
+    assert HyperboloidFGGBatchNorm(dim=5).running_mean[...].dtype == F32
+    assert HyperboloidFGGBatchNorm(dim=5, param_dtype=F64).running_mean[...].dtype == F64
 
 
 def test_moe_gate_bfloat16_routing_bias_keeps_moving():
     """700 sign-rule updates at DeepSeek-V3's speed 0.001 move the bias by 0.7; bfloat16 stalled at 0.5."""
-    gate = LorentzMoEGate(9, 4, 2, rngs=nnx.Rngs(0), param_dtype=BF16)
+    gate = HyperboloidMoEGate(dim=9, num_experts=4, top_k=2, rngs=nnx.Rngs(0), param_dtype=BF16)
     mask_NE = jnp.asarray([[1.0, 1.0, 0.0, 0.0]] * 4)  # experts 0, 1 overloaded; 2, 3 underloaded
 
     @nnx.jit
