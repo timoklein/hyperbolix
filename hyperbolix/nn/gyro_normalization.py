@@ -454,7 +454,9 @@ class PVGyroBatchNorm(_GyroBatchNormBase):
 # ======================================================================================
 
 
-def _rms_factor(gamma: Float[Array, ""], r_N1: Float[Array, "N 1"], eps: float, dtype: DTypeLike) -> Float[Array, "N 1"]:
+def _rms_factor(
+    gamma: Float[Array, ""] | Float[Array, "N 1"], r_N1: Float[Array, "N 1"], eps: float, dtype: DTypeLike
+) -> Float[Array, "N 1"]:
     """``gamma / (r + eps)``, formed in the promoted dtype of ``gamma`` and ``r`` and then cast to ``dtype``.
 
     ``eps`` is the layer's ``norm_eps``.
@@ -466,7 +468,7 @@ def _rms_factor(gamma: Float[Array, ""], r_N1: Float[Array, "N 1"], eps: float, 
 
 
 def _sinh_ray_rescale(
-    x_s_ND: Float[Array, "N D"], gamma: Float[Array, ""], eps: float, c: Float[Array, ""]
+    x_s_ND: Float[Array, "N D"], gamma: Float[Array, ""] | Float[Array, "N 1"], eps: float, c: Float[Array, ""]
 ) -> Float[Array, "N D"]:
     """Spatial part of ``(gamma / (d₀(x) + eps)) ⊗ x`` on the hyperboloid and in proper velocity, in one pass.
 
@@ -618,9 +620,16 @@ class HyperboloidGyroRMSNorm(_GyroRMSNormBase):
         its spatial part, as ``dist_0`` and ``logmap_0`` read it. Slicing ``x[:, 1:]`` gave the same values but made
         the backward pass 4-5x slower on CPU (the transposed slice, a pad into the ambient width, did not fuse;
         ``logs/2026-12-04_v1.7/C-norms/n1_hyp_variants.out``).
+
+        A non-finite time coordinate still reaches the output: the gain is ``gamma + 0·x_0`` per row, which is
+        ``gamma`` exactly for a finite ``x_0`` (the same bits) and NaN for an ``inf`` or NaN one, so such a row
+        comes out NaN in every coordinate instead of as a finite point (loud divergence).
         """
         spatial_A = jnp.arange(x_NA.shape[-1]) >= 1
-        out_NA = _sinh_ray_rescale(jnp.where(spatial_A, x_NA, 0.0), self.gamma[...], self.norm_eps, c)
+        # Through the gain, not as a `0·x` time slot in the `where` below: that spelling measured slower on CPU
+        # (`logs/2026-12-07_v2.0/B-fixes/F2_probe_variants.out`).
+        gamma_N1 = self.gamma[...] + 0.0 * x_NA[:, :1]  # (N, 1); gamma, or NaN where x_0 is not finite
+        out_NA = _sinh_ray_rescale(jnp.where(spatial_A, x_NA, 0.0), gamma_N1, self.norm_eps, c)
         inv_c = jnp.asarray(1.0, dtype=x_NA.dtype) / c
         return jnp.where(spatial_A, out_NA, _time_slot(out_NA, inv_c)[:, None])
 
