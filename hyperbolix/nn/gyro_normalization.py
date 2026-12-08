@@ -291,8 +291,13 @@ class _GyroBatchNormBase(nnx.Module):
         if use_running_average is None:
             use_running_average = self.use_running_average
 
-        manifold = self._manifold_cls(dtype=jnp.result_type(x) if self.dtype is None else jnp.dtype(self.dtype))
         orig_shape = x.shape
+        # A wrong width (a spatial `dim` carried over from 1.7 on the hyperboloid) would otherwise fail deep
+        # inside the computation, with a shape error that does not name the cause.
+        if orig_shape[-1] != self.dim:
+            ambient = " (dim is ambient: spatial + 1 on the hyperboloid)" if self._time_dims else ""
+            raise ValueError(f"x must have dim={self.dim} coordinates on its last axis{ambient}, got shape {orig_shape}")
+        manifold = self._manifold_cls(dtype=jnp.result_type(x) if self.dtype is None else jnp.dtype(self.dtype))
         x_NF = manifold._cast(x.reshape(-1, orig_shape[-1]))  # flatten all leading dims
         c_arr = manifold._cast_c(c)
 

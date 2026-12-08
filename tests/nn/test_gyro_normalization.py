@@ -1081,6 +1081,25 @@ def test_rms_rejects_wrong_feature_width(cfg_rms, use_bias):
             rms(bad, c=1.0)
 
 
+@pytest.mark.parametrize("use_running_average", [False, True], ids=["train", "eval"])
+def test_bn_rejects_wrong_feature_width(cfg, use_running_average):
+    """An input whose last axis does not match ``dim`` raises a ``ValueError`` that names ``dim``, in
+    train and eval mode.
+
+    The likely migration mistake is a 1.7 spatial ``num_features`` carried over as ``dim`` on the
+    hyperboloid (``dim`` is ambient now). It used to fail deep inside the computation, with errors
+    such as "dot_general requires contracting dimensions" or "Incompatible shapes for broadcasting".
+    """
+    dtype = jnp.float32
+    bn = cfg["bn"](dim=4 + cfg["time"], dtype=dtype, use_running_average=use_running_average)
+    good = cfg["points"](jax.random.PRNGKey(12), (8, 4), 1.0, dtype)  # (8, 4 + time)
+    assert bn(good, c=1.0).shape == good.shape
+    # One coordinate short (Hyperboloid: the spatial width passed as dim) and one too many.
+    for bad in (good[:, 1:], jnp.concatenate([good, good[:, :1]], axis=-1)):
+        with pytest.raises(ValueError, match=f"dim={4 + cfg['time']} coordinates on its last axis"):
+            bn(bad, c=1.0)
+
+
 @pytest.mark.parametrize("dtype", DTYPES)
 def test_rms_origin_input_stays_finite(cfg_rms, dtype):
     """A point at the origin (radius 0) stays at the origin — no gamma/eps blow-up."""
