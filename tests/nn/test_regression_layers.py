@@ -16,11 +16,7 @@ from flax import nnx
 
 from hyperbolix.manifolds.hyperboloid import Hyperboloid
 from hyperbolix.manifolds.poincare import Poincare
-from hyperbolix.nn import (
-    HypRegressionHyperboloid,
-    HypRegressionPoincare,
-    HypRegressionPoincarePP,
-)
+from hyperbolix.nn import HyperboloidFHCNNMLR, PoincareGaneaMLR, PoincarePPMLR
 
 
 def get_poincare(dtype: jnp.dtype) -> Poincare:
@@ -61,7 +57,9 @@ def test_hyp_regression_poincare_pp_decision_boundary(c):
     manifold = get_poincare(dtype)
     in_dim, out_dim = 3, 2
 
-    layer = HypRegressionPoincarePP(manifold, in_dim, out_dim, rngs=nnx.Rngs(0), param_dtype=dtype)
+    layer = PoincarePPMLR(
+        in_dim=in_dim, out_dim=out_dim, rngs=nnx.Rngs(0), param_dtype=dtype, input_space="manifold", dtype=manifold.dtype
+    )
     kernel_PD = jnp.array([[0.7, -0.3, 0.2], [-0.4, 0.5, 0.1]], dtype=dtype)
     bias_P1 = jnp.array([[0.4], [-0.25]], dtype=dtype)
     layer.kernel[...] = kernel_PD
@@ -74,10 +72,10 @@ def test_hyp_regression_poincare_pp_decision_boundary(c):
         offsets_T = bias_P1[k, 0] + _MARGINS
 
         q_D = manifold.expmap_0(bias_P1[k, 0] * z_hat_D, c)
-        assert abs(float(layer(q_D[None, :], c=c)[0, k])) < 1e-10
+        assert abs(float(layer(q_D[None, :], c)[0, k])) < 1e-10
 
         pts_TD = jax.vmap(manifold.expmap_0, in_axes=(0, None))(offsets_T[:, None] * z_hat_D[None, :], c)
-        _assert_signed_distance_semantics(layer(pts_TD, c=c)[:, k], _MARGINS)
+        _assert_signed_distance_semantics(layer(pts_TD, c)[:, k], _MARGINS)
 
 
 @pytest.mark.parametrize("c", [0.5, 1.0])
@@ -92,7 +90,9 @@ def test_hyp_regression_poincare_decision_boundary(c):
     manifold = get_poincare(dtype)
     in_dim, out_dim = 3, 2
 
-    layer = HypRegressionPoincare(manifold, in_dim, out_dim, rngs=nnx.Rngs(0), curvature=c, param_dtype=dtype)
+    layer = PoincareGaneaMLR(
+        in_dim=in_dim, out_dim=out_dim, rngs=nnx.Rngs(0), c=c, param_dtype=dtype, input_space="manifold", dtype=manifold.dtype
+    )
     kernel_PD = jnp.array([[0.7, -0.3, 0.2], [-0.4, 0.5, 0.1]], dtype=dtype)
     bias_PD = jnp.array([[0.15, 0.05, -0.1], [-0.2, 0.1, 0.05]], dtype=dtype)
     layer.kernel[...] = kernel_PD
@@ -100,12 +100,12 @@ def test_hyp_regression_poincare_decision_boundary(c):
 
     for k in range(out_dim):
         p_D = manifold.proj(bias_PD[k], c)
-        assert abs(float(layer(p_D[None, :], c=c)[0, k])) < 1e-10
+        assert abs(float(layer(p_D[None, :], c)[0, k])) < 1e-10
 
         a_D = manifold.ptransp_0(kernel_PD[k], p_D, c)
         a_hat_D = a_D / jnp.linalg.norm(a_D)
         pts_TD = jax.vmap(manifold.expmap, in_axes=(0, None, None))(_MARGINS[:, None] * a_hat_D[None, :], p_D, c)
-        _assert_signed_distance_semantics(layer(pts_TD, c=c)[:, k], _MARGINS)
+        _assert_signed_distance_semantics(layer(pts_TD, c)[:, k], _MARGINS)
 
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
@@ -118,7 +118,15 @@ def test_hyp_regression_poincare_kernel_init_std(dtype):
     HNN++ and Hyperboloid heads already guard against.
     """
     in_dim, out_dim = 65, 10
-    layer = HypRegressionPoincare(get_poincare(dtype), in_dim, out_dim, rngs=nnx.Rngs(42), param_dtype=dtype)
+    layer = PoincareGaneaMLR(
+        in_dim=in_dim,
+        out_dim=out_dim,
+        rngs=nnx.Rngs(42),
+        param_dtype=dtype,
+        input_space="manifold",
+        c=1.0,
+        dtype=get_poincare(dtype).dtype,
+    )
 
     kernel_std = jnp.std(layer.kernel[...])
     expected_std = 1.0 / jnp.sqrt(2.0 * in_dim * out_dim)
@@ -135,7 +143,9 @@ def test_hyp_regression_hyperboloid_kernel_init_std(dtype):
     would give row norms ~= sqrt(in_dim - 1), overwhelming the MLR output scaling."""
     in_dim, out_dim = 65, 10
     rngs = nnx.Rngs(42)
-    layer = HypRegressionHyperboloid(get_hyperboloid(dtype), in_dim, out_dim, rngs=rngs)
+    layer = HyperboloidFHCNNMLR(
+        in_dim=in_dim, out_dim=out_dim, rngs=rngs, input_space="manifold", dtype=get_hyperboloid(dtype).dtype
+    )
 
     kernel_std = jnp.std(layer.kernel[...])
     expected_std = 1.0 / jnp.sqrt(2.0 * (in_dim - 1) * out_dim)
@@ -145,7 +155,7 @@ def test_hyp_regression_hyperboloid_kernel_init_std(dtype):
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 def test_linear_then_regression_poincare(dtype):
     """Test linear layer followed by regression layer."""
-    from hyperbolix.nn import HypLinearPoincare
+    from hyperbolix.nn import PoincareGaneaLinear
 
     key = jax.random.PRNGKey(42)
     batch_size, in_dim, hidden_dim, out_dim = 4, 5, 8, 3
@@ -156,12 +166,16 @@ def test_linear_then_regression_poincare(dtype):
 
     # Create layers
     rngs = nnx.Rngs(42)
-    linear = HypLinearPoincare(get_poincare(dtype), in_dim, hidden_dim, rngs=rngs)
-    regression = HypRegressionPoincarePP(get_poincare(dtype), hidden_dim, out_dim, rngs=rngs)
+    linear = PoincareGaneaLinear(
+        in_dim=in_dim, out_dim=hidden_dim, rngs=rngs, input_space="manifold", c=1.0, dtype=get_poincare(dtype).dtype
+    )
+    regression = PoincarePPMLR(
+        in_dim=hidden_dim, out_dim=out_dim, rngs=rngs, input_space="manifold", dtype=get_poincare(dtype).dtype
+    )
 
     # Forward pass
-    h = linear(x, c=1.0)
-    y = regression(h, c=1.0)
+    h = linear(x, 1.0)
+    y = regression(h, 1.0)
 
     # Check output shape
     assert y.shape == (batch_size, out_dim)
@@ -219,7 +233,15 @@ def test_poincare_regression_gradient_finite_with_a_zero_normal_row(dtype, jit):
     """``HypRegressionPoincare``: an exactly-zero row of ``a`` gives a finite gradient."""
     c, batch, in_dim, out_dim = 1.0, 6, 4, 3
     manifold = get_poincare(dtype)
-    layer = HypRegressionPoincare(manifold, in_dim, out_dim, rngs=nnx.Rngs(0), param_dtype=dtype)
+    layer = PoincareGaneaMLR(
+        in_dim=in_dim,
+        out_dim=out_dim,
+        rngs=nnx.Rngs(0),
+        param_dtype=dtype,
+        input_space="manifold",
+        c=1.0,
+        dtype=manifold.dtype,
+    )
 
     x_BD = jax.vmap(manifold.proj, in_axes=(0, None))(
         jax.random.normal(jax.random.PRNGKey(0), (batch, in_dim), dtype=dtype) * 0.5, c
@@ -247,7 +269,15 @@ def test_poincare_regression_zero_normal_row_keeps_its_linearized_gradient(dtype
     oracle goes through Möbius addition (float64), not the two-GEMM form under test."""
     c, batch, in_dim, out_dim = 1.0, 6, 4, 3
     manifold, m64 = get_poincare(dtype), get_poincare(jnp.float64)
-    layer = HypRegressionPoincare(manifold, in_dim, out_dim, rngs=nnx.Rngs(0), param_dtype=dtype)
+    layer = PoincareGaneaMLR(
+        in_dim=in_dim,
+        out_dim=out_dim,
+        rngs=nnx.Rngs(0),
+        param_dtype=dtype,
+        input_space="manifold",
+        c=1.0,
+        dtype=manifold.dtype,
+    )
     x_BD = jax.random.normal(jax.random.PRNGKey(0), (batch, in_dim), dtype=dtype) * 0.2  # ‖x‖ ≈ 0.4
     a_PD = jnp.asarray(layer.kernel[...]).at[_ZERO_ROW].set(0.0)
     p_PD = jnp.asarray(layer.bias[...]) + 0.2  # ‖p‖ ≈ 0.4
@@ -284,14 +314,16 @@ def test_hyperboloid_mlr_gradient_survives_a_far_point():
     c, in_dim, out_dim = 1.0, 128, 10
     dtype = jnp.float32
     manifold = get_hyperboloid(dtype)
-    layer = HypRegressionHyperboloid(manifold, in_dim, out_dim, rngs=nnx.Rngs(0), param_dtype=dtype)
+    layer = HyperboloidFHCNNMLR(
+        in_dim=in_dim, out_dim=out_dim, rngs=nnx.Rngs(0), param_dtype=dtype, input_space="manifold", dtype=manifold.dtype
+    )
 
     direction_S = jax.random.normal(jax.random.PRNGKey(0), (in_dim - 1,), dtype=dtype)
     direction_S = direction_S / jnp.linalg.norm(direction_S)
 
     def max_logit_at_radius(radius):
         v_D = jnp.concatenate([jnp.zeros((1,), dtype), radius * direction_S])
-        return jnp.max(layer(manifold.expmap_0(v_D, c)[None], c=c))
+        return jnp.max(layer(manifold.expmap_0(v_D, c)[None], c))
 
     g_near = float(jnp.abs(jax.grad(max_logit_at_radius)(jnp.asarray(1.0, dtype))))
     g_far = float(jnp.abs(jax.grad(max_logit_at_radius)(jnp.asarray(7.0, dtype))))
@@ -328,7 +360,9 @@ def test_hyp_regression_poincare_pp_tangent_input_matches_the_expmap_route(c):
     """float64, t ≤ 3: scores and input gradients equal ``compute_mlr_pp(expmap_0(v))`` to 1e-12."""
     dtype, batch, in_dim, out_dim = jnp.float64, 32, 16, 10
     manifold = get_poincare(dtype)
-    layer = HypRegressionPoincarePP(manifold, in_dim, out_dim, rngs=nnx.Rngs(0), input_space="tangent", param_dtype=dtype)
+    layer = PoincarePPMLR(
+        in_dim=in_dim, out_dim=out_dim, rngs=nnx.Rngs(0), input_space="tangent", param_dtype=dtype, dtype=manifold.dtype
+    )
     layer.bias[...] = 0.3 * jax.random.normal(jax.random.PRNGKey(1), (out_dim, 1), dtype=dtype)
     key_u, key_t, key_w = jax.random.split(jax.random.PRNGKey(2), 3)
     t_B1 = jax.random.uniform(key_t, (batch, 1), dtype=dtype, minval=0.05, maxval=3.0)
@@ -355,8 +389,13 @@ def test_hyp_regression_poincare_pp_tangent_input_origin_jacobian(c):
     on the divisor alone scales it by √c, and a normalized spelling gives 0.
     """
     dtype, in_dim, out_dim = jnp.float64, 6, 4
-    layer = HypRegressionPoincarePP(
-        get_poincare(dtype), in_dim, out_dim, rngs=nnx.Rngs(3), input_space="tangent", param_dtype=dtype
+    layer = PoincarePPMLR(
+        in_dim=in_dim,
+        out_dim=out_dim,
+        rngs=nnx.Rngs(3),
+        input_space="tangent",
+        param_dtype=dtype,
+        dtype=get_poincare(dtype).dtype,
     )
     layer.bias[...] = 0.4 * jax.random.normal(jax.random.PRNGKey(4), (out_dim, 1), dtype=dtype)
 
@@ -385,7 +424,14 @@ def test_hyp_regression_poincare_pp_tangent_input_far_point_f32(c):
     """
     batch, in_dim, out_dim, t = 32, 16, 10, 8.0
     head32, head64 = (
-        HypRegressionPoincarePP(get_poincare(dt), in_dim, out_dim, rngs=nnx.Rngs(0), input_space="tangent", param_dtype=dt)
+        PoincarePPMLR(
+            in_dim=in_dim,
+            out_dim=out_dim,
+            rngs=nnx.Rngs(0),
+            input_space="tangent",
+            param_dtype=dt,
+            dtype=get_poincare(dt).dtype,
+        )
         for dt in (jnp.float32, jnp.float64)
     )
     head64.kernel[...] = head32.kernel[...].astype(jnp.float64)
@@ -482,7 +528,14 @@ def test_hyp_regression_poincare_pp_wide_tangent_input_f32_matches_f64(in_dim):
     largest); now 5e-5."""
     batch, out_dim, c = 16, 10, 1.0
     head32, head64 = (
-        HypRegressionPoincarePP(get_poincare(dt), in_dim, out_dim, rngs=nnx.Rngs(0), input_space="tangent", param_dtype=dt)
+        PoincarePPMLR(
+            in_dim=in_dim,
+            out_dim=out_dim,
+            rngs=nnx.Rngs(0),
+            input_space="tangent",
+            param_dtype=dt,
+            dtype=get_poincare(dt).dtype,
+        )
         for dt in (jnp.float32, jnp.float64)
     )
     head64.kernel[...] = head32.kernel[...].astype(jnp.float64)
@@ -896,7 +949,15 @@ def _ball_point(a, direction, c=1.0):
 
 
 def _ganea_head_scores_and_grad(dtype, x_BD, k_PD, p_PD, w_P, c=1.0):
-    layer = HypRegressionPoincare(get_poincare(dtype), k_PD.shape[1], k_PD.shape[0], rngs=nnx.Rngs(0), param_dtype=dtype)
+    layer = PoincareGaneaMLR(
+        in_dim=k_PD.shape[1],
+        out_dim=k_PD.shape[0],
+        rngs=nnx.Rngs(0),
+        param_dtype=dtype,
+        input_space="manifold",
+        c=1.0,
+        dtype=get_poincare(dtype).dtype,
+    )
     layer.kernel[...] = jnp.asarray(k_PD, dtype)
     layer.bias[...] = jnp.asarray(p_PD, dtype)
     x = jnp.asarray(x_BD, dtype)
