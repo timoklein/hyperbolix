@@ -1049,7 +1049,7 @@ def _ilnn_conv_forward(
     return out_NA.reshape(batch, out_h, out_w, out_spatial + 1)
 
 
-class HypConv2DHyperboloidILNN(nnx.Module):
+class HyperboloidILNNConv2D(nnx.Module):
     """
     Intrinsic Lorentz Neural Network (ILNN) 2D convolutional layer (Hyperboloid model).
 
@@ -1059,8 +1059,7 @@ class HypConv2DHyperboloidILNN(nnx.Module):
     PLFC linear transform (MLR scores -> sinh diffeomorphism -> time
     reconstruction). This extends the HNN++ linearized-kernel convolution
     (Shimizu et al. 2020) by replacing the Euclidean FC and naive concatenation
-    with their intrinsic Lorentz counterparts. Formerly named
-    ``HypConv2DHyperboloidPP``.
+    with their intrinsic Lorentz counterparts.
 
     Computation steps (per receptive field, mathematically):
         1) Take the receptive field (kernel_size x kernel_size) of hyperbolic points,
@@ -1076,14 +1075,16 @@ class HypConv2DHyperboloidILNN(nnx.Module):
 
     Parameters
     ----------
-    manifold_module : Hyperboloid
-        Class-based Hyperboloid manifold instance
     in_channels : int
         Number of input channels (ambient dimension, including time component)
     out_channels : int
         Number of output channels (ambient dimension, including time component)
     kernel_size : int or tuple[int, int]
         Size of the convolutional kernel
+    input_space : str
+        Type of the input tensor: ``"tangent"`` (tangent vectors at the origin, mapped onto the
+        hyperboloid with ``expmap_0``) or ``"manifold"`` (hyperboloid points).
+        Note: This is a static configuration - changing it after initialization requires recompilation.
     rngs : nnx.Rngs
         Random number generators for parameter initialization
     stride : int or tuple[int, int]
@@ -1095,9 +1096,6 @@ class HypConv2DHyperboloidILNN(nnx.Module):
         manifold origin ``(sqrt(1/c), 0, ..., 0)`` (matching the Shi et al. 2026
         reference, which clamps zero-padded times up to ``sqrt(1/c)``), ``"edge"``
         replicates border values (default: ``"origin"``).
-    input_space : str
-        Type of the input tensor, either 'tangent' or 'manifold' (default: 'manifold').
-        Note: This is a static configuration - changing it after initialization requires recompilation.
     v_max : float
         Output-side guard: the sinh argument ``sqrt(c)*v`` is hard-clipped to
         ``±v_max``, bounding the output spatial norm by ``sinh(v_max)/sqrt(c)``
@@ -1108,17 +1106,18 @@ class HypConv2DHyperboloidILNN(nnx.Module):
         If True, add a learnable intrinsic bias via Lorentz gyroaddition,
         ``y <- y (+) exp_0([0, b])`` with ``b`` initialized to zero — the gyrogroup
         identity, so the bias is a no-op at initialization (default: False).
-    kernel_init_std : float or None
+    init_scale : float or None
         Standard deviation of the normal kernel init. The default ``None`` resolves
         to the fan-out, norm-preserving value ``sqrt(1 / out_spatial)`` with
         ``out_spatial = out_channels - 1`` (per-layer spatial-norm gain ~= 1; see
-        Notes). Pass ``kernel_init_std=0.02`` to restore the Shi et al. 2026 PLFC
+        Notes). Pass ``init_scale=0.02`` to restore the Shi et al. 2026 PLFC
         reference value bit-for-bit, or ``1.0`` for the old HNN++-style init
         (Shimizu et al. 2020) — note that large values push the pre-guard scores
         into the ``v_max`` saturation regime (default: None).
+    dtype : DTypeLike or None
+        Compute and output dtype; None (default) uses the input's dtype.
     param_dtype : DTypeLike
         Storage dtype of the trainable parameters (default: jnp.float32).
-        Compute precision of manifold operations is set by ``manifold.dtype``.
 
     Notes
     -----
@@ -1137,16 +1136,15 @@ class HypConv2DHyperboloidILNN(nnx.Module):
         residual shortfall is the origin-padded border, whose interior-only ratios
         are 0.92-0.98.
 
-        The previous fixed default ``0.02`` was tuned against the *pre-fix* LogCat,
-        which amplified the spatial radius by ~sqrt(N) per block instead of shrinking
-        it (a sign error in the digamma difference, shared with the Shi et al. 2026
-        reference; fixed 2026-07-31). The two errors cancelled at width ~64: gain
-        ``0.02 * sqrt(64) * 9 ~= 1.4`` for a 3x3 kernel. Under the corrected LogCat
-        the same ``0.02`` is strongly contractive — probe-measured per-layer ratios
-        0.05-0.15, i.e. a depth-3 stack collapses onto the manifold origin at init —
-        so ``kernel_init_std=0.02`` now restores the Shi et al. 2026 regime, which
-        implicitly assumed the pre-fix LogCat amplification, rather than a safe
-        default. Use it only to reproduce that reference.
+        The reference value ``0.02`` was tuned against a LogCat with a sign error in
+        the digamma difference (shared with the Shi et al. 2026 reference), which
+        amplified the spatial radius by ~sqrt(N) per block instead of shrinking it.
+        The two errors cancelled at width ~64: gain ``0.02 * sqrt(64) * 9 ~= 1.4`` for
+        a 3x3 kernel. Under the corrected LogCat the same ``0.02`` is strongly
+        contractive — probe-measured per-layer ratios 0.05-0.15, i.e. a depth-3 stack
+        collapses onto the manifold origin at init — so ``init_scale=0.02`` restores
+        the Shi et al. 2026 regime, which implicitly assumed the amplifying LogCat,
+        rather than a safe default. Use it only to reproduce that reference.
 
     JIT Compatibility:
         This layer is designed to work with nnx.jit. Configuration parameters (padding, pad_mode,
@@ -1154,15 +1152,12 @@ class HypConv2DHyperboloidILNN(nnx.Module):
 
     Manifold methods:
         The forward pass forms LogCat and the MLR scores with the ``Hyperboloid`` formulas directly
-        (a window sum, a convolution and ``_compute_mlr_from_products``), without calling
-        ``manifold_module.log_radius_concat`` or ``manifold_module.compute_mlr``. A ``Hyperboloid``
-        subclass that overrides either method does not change this layer's output. The layer calls
-        ``expmap_0`` (tangent input and the gyro bias), ``embed_spatial_0`` and ``addition`` (the
-        gyro bias) on ``manifold_module``.
+        (a window sum, a convolution and ``_compute_mlr_from_products``), not through
+        ``Hyperboloid.log_radius_concat`` or ``Hyperboloid.compute_mlr``.
 
     See Also
     --------
-    HypLinearHyperboloidPLFC : The underlying PLFC linear layer.
+    HyperboloidPLFCLinear : The underlying PLFC linear layer.
     hyperbolix.manifolds.hyperboloid.Hyperboloid.log_radius_concat : The LogCat operation.
 
     References
@@ -1175,36 +1170,28 @@ class HypConv2DHyperboloidILNN(nnx.Module):
 
     def __init__(
         self,
-        manifold_module: Hyperboloid,
+        *,
         in_channels: int,
         out_channels: int,
         kernel_size: int | tuple[int, int],
-        *,
+        input_space: str,
         rngs: nnx.Rngs,
         stride: int | tuple[int, int] = 1,
         padding: str = "SAME",
         pad_mode: str = "origin",
-        input_space: str = "manifold",
         v_max: float = 10.0,
         use_gyro_bias: bool = False,
-        kernel_init_std: float | None = None,
+        init_scale: float | None = None,
+        dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
     ):
         if padding not in ["SAME", "VALID"]:
             raise ValueError(f"padding must be either 'SAME' or 'VALID', got '{padding}'")
         if pad_mode not in ("origin", "edge"):
             raise ValueError(f"pad_mode must be 'origin' or 'edge', got '{pad_mode}'")
-        if input_space not in ["tangent", "manifold"]:
-            raise ValueError(f"input_space must be either 'tangent' or 'manifold', got '{input_space}'")
+        _check_input_space(input_space)
 
         # Static configuration
-        # Only the methods the forward pass calls on the instance: LogCat and the MLR scores use the
-        # Hyperboloid formulas directly (see `_ilnn_conv_forward`).
-        required_methods = ("expmap_0",)
-        if use_gyro_bias:
-            required_methods = ("expmap_0", "embed_spatial_0", "addition")
-        validate_hyperboloid_manifold(manifold_module, required_methods=required_methods)
-        self.manifold = manifold_module
         self.in_channels = in_channels
         self.out_channels = out_channels
         self.input_space = input_space
@@ -1212,6 +1199,7 @@ class HypConv2DHyperboloidILNN(nnx.Module):
         self.pad_mode = pad_mode
         _assert_v_max_safe(v_max)
         self.v_max = v_max
+        self.dtype = dtype
 
         self.kernel_size = as_pair(kernel_size)
         self.stride = as_pair(stride)
@@ -1224,11 +1212,11 @@ class HypConv2DHyperboloidILNN(nnx.Module):
         # per-pixel spatial radius, so std = 1/sqrt(out_spatial) makes the layer norm-preserving.
         out_spatial = out_channels - 1
         logcat_spatial = logcat_out_ambient_dim - 1
-        if kernel_init_std is None:
+        if init_scale is None:
             # float(): `float.__pow__` is typed as returning Any, which would leave
-            # `kernel_init_std` at its declared `float | None` for the type checker.
-            kernel_init_std = float((1.0 / out_spatial) ** 0.5)
-        kernel_init = kernel_init_std * jax.random.normal(rngs.params(), (out_spatial, logcat_spatial), dtype=param_dtype)
+            # `init_scale` at its declared `float | None` for the type checker.
+            init_scale = float((1.0 / out_spatial) ** 0.5)
+        kernel_init = init_scale * jax.random.normal(rngs.params(), (out_spatial, logcat_spatial), dtype=param_dtype)
         self.kernel = nnx.Param(kernel_init)
         self.bias = nnx.Param(jnp.zeros((out_spatial, 1), dtype=param_dtype))
 
@@ -1241,7 +1229,7 @@ class HypConv2DHyperboloidILNN(nnx.Module):
     def __call__(
         self,
         x: Float[Array, "batch height width in_channels"],
-        c: float = 1.0,
+        c: float | Array,
     ) -> Float[Array, "batch out_height out_width out_channels"]:
         """
         Forward pass through the ILNN hyperboloid convolutional layer (LogCat + PLFC).
@@ -1250,16 +1238,17 @@ class HypConv2DHyperboloidILNN(nnx.Module):
         ----------
         x : Array of shape (batch, height, width, in_channels)
             Input feature map where each pixel is a point on the Hyperboloid manifold
-        c : float
-            Manifold curvature (default: 1.0)
+        c : float or Array
+            Curvature of the input and output hyperboloid (positive).
 
         Returns
         -------
         out : Array of shape (batch, out_height, out_width, out_channels)
             Output feature map on the Hyperboloid manifold
         """
+        manifold = _layer_hyperboloid(self.dtype, x)
         # Map to manifold if needed (static branch - JIT friendly)
-        x = _map_input_to_manifold(x, self.manifold, self.input_space, c)
+        x = _map_input_to_manifold(x, manifold, self.input_space, c)
 
         # LogCat + PLFC per receptive field (Shi et al. 2026, Eq. 11), formed with a window sum and a
         # convolution instead of explicit patches; see `_ilnn_conv_forward`.
@@ -1268,7 +1257,7 @@ class HypConv2DHyperboloidILNN(nnx.Module):
             self.kernel[...],
             self.bias[...],
             self.gyro_bias[...] if self.gyro_bias is not None else None,
-            self.manifold,
+            manifold,
             c,
             self.kernel_size,
             self.stride,

@@ -27,9 +27,9 @@ from .hyperboloid_attention import (
 )
 from .hyperboloid_conv import (
     FGGConv2D,
-    HypConv2DHyperboloidILNN,
     HyperboloidFHCNNConv2D,
     HyperboloidFHNNConv2D,
+    HyperboloidILNNConv2D,
     LorentzConv2D,
 )
 from .hyperboloid_core import (
@@ -51,7 +51,7 @@ from .hyperboloid_linear import (
     HTCLinear,
     HyperboloidFHCNNLinear,
     HyperboloidFHNNLinear,
-    HypLinearHyperboloidPLFC,
+    HyperboloidPLFCLinear,
 )
 from .hyperboloid_mla import LorentzMLA
 from .hyperboloid_moe import (
@@ -91,11 +91,9 @@ __all__ = [
     "HRCLayerNorm",
     "HRCRMSNorm",
     "HTCLinear",
-    "HypConv2DHyperboloidILNN",
     "HypConv2DPV",
     "HypConv2DPoincare",
     "HypLinearHyperboloidBusemann",
-    "HypLinearHyperboloidPLFC",
     "HypLinearPV",
     "HypLinearPoincare",
     "HypLinearPoincareBusemann",
@@ -119,6 +117,8 @@ __all__ = [
     "HyperboloidFHNNLinear",
     "HyperboloidGyroBatchNorm",
     "HyperboloidGyroRMSNorm",
+    "HyperboloidILNNConv2D",
+    "HyperboloidPLFCLinear",
     "HypformerPositionalEncoding",
     "LorentzConv2D",
     "LorentzEmbedding",

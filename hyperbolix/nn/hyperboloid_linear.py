@@ -32,7 +32,7 @@ from hyperbolix.manifolds.hyperboloid import Hyperboloid
 from hyperbolix.utils.curvature import _inv_softplus
 from hyperbolix.utils.math_utils import MIN_NORM, floor_at, safe_hypot, safe_norm, safe_sqrt
 
-from ._helpers import init_dtype, quotient_in_input_dtype, validate_hyperboloid_manifold
+from ._helpers import init_dtype, quotient_in_input_dtype
 from .hyperboloid_core import MATMUL_PRECISION, build_spacelike_V, hyperboloid_htc, sinh_lift_to_hyperboloid
 
 _INPUT_SPACES = ("tangent", "manifold")
@@ -287,7 +287,7 @@ def _hyperboloid_plfc_forward(
 ) -> Float[Array, "batch out_dim"]:
     """Pure-function PLFC forward pass for the hyperboloid model.
 
-    Used by HypLinearHyperboloidPLFC and HypConv2DHyperboloidILNN. Computes MLR
+    Used by HyperboloidPLFCLinear and HyperboloidILNNConv2D. Computes MLR
     scores, guards them, maps back to the hyperboloid via element-wise sinh
     diffeomorphism, and optionally applies an intrinsic gyro-bias.
     """
@@ -309,7 +309,7 @@ def _hyperboloid_plfc_lift(
 ) -> Float[Array, "batch out_dim"]:
     """The PLFC output stage: MLR scores -> sinh lift onto the hyperboloid -> optional gyro-bias.
 
-    The tail of :func:`_hyperboloid_plfc_forward`, split out so that ``HypConv2DHyperboloidILNN``,
+    The tail of :func:`_hyperboloid_plfc_forward`, split out so that ``HyperboloidILNNConv2D``,
     which forms the MLR scores natively from a convolution, applies the same output stage.
     """
     # Output-side guard + sinh diffeomorphism + time reconstruction (shared with the Busemann FC
@@ -860,7 +860,7 @@ class HyperboloidFHNNLinear(nnx.Module):
         )
 
 
-class HypLinearHyperboloidPLFC(nnx.Module):
+class HyperboloidPLFCLinear(nnx.Module):
     """
     Point-to-hyperplane Lorentz fully connected (PLFC) layer (Hyperboloid model).
 
@@ -870,7 +870,7 @@ class HypLinearHyperboloidPLFC(nnx.Module):
     constraint, so the signed distance from the output to the k-th coordinate
     hyperplane equals the k-th score (margin preservation, Shi et al. 2026, Thm. 1-2).
     This is the Lorentz analog of the HNN++ point-to-hyperplane FC formulation
-    (Shimizu et al. 2020). Formerly named ``HypLinearHyperboloidPP``.
+    (Shimizu et al. 2020).
 
     Computation steps:
         0) Project the input tensor onto the manifold (optional)
@@ -882,17 +882,16 @@ class HypLinearHyperboloidPLFC(nnx.Module):
 
     Parameters
     ----------
-    manifold_module : object
-        Class-based Hyperboloid manifold instance
     in_dim : int
         Full input dimension (ambient, d+1)
     out_dim : int
         Full output dimension (ambient, d+1)
+    input_space : str
+        Type of the input tensor: ``"tangent"`` (a tangent vector at the origin, mapped onto the
+        hyperboloid with ``expmap_0``) or ``"manifold"`` (a hyperboloid point).
+        Note: This is a static configuration - changing it after initialization requires recompilation.
     rngs : nnx.Rngs
         Random number generators for parameter initialization
-    input_space : str
-        Type of the input tensor, either 'tangent' or 'manifold' (default: 'manifold').
-        Note: This is a static configuration - changing it after initialization requires recompilation.
     v_max : float
         Output-side guard: the sinh argument ``sqrt(c)*v`` is hard-clipped to
         ``±v_max``, bounding the output spatial norm by ``sinh(v_max)/sqrt(c)``
@@ -901,14 +900,17 @@ class HypLinearHyperboloidPLFC(nnx.Module):
         If True, add a learnable intrinsic bias via Lorentz gyroaddition,
         ``y ← y ⊕ exp_0([0, b])`` with ``b`` initialized to zero — the gyrogroup
         identity, so the bias is a no-op at initialization (default: False).
-    kernel_init_std : float
-        Standard deviation of the normal kernel init (default: 0.02, the Shi et al.
-        2026 PLFC reference value). Use 1.0 to recover the previous HNN++-style
-        init (Shimizu et al. 2020); note that large kernels push the pre-guard
-        scores toward the ``v_max`` saturation regime.
+    init : str
+        Kernel initialization scheme (default: ``"reference"``, the Shi et al. 2026 PLFC
+        init: a normal draw with standard deviation 0.02). The bias starts at zero.
+    init_scale : float or None
+        Standard deviation of the normal kernel draw; None (default) uses the scheme's,
+        0.02. Use 1.0 to recover the HNN++-style init (Shimizu et al. 2020); note that
+        large kernels push the pre-guard scores toward the ``v_max`` saturation regime.
+    dtype : DTypeLike or None
+        Compute and output dtype; None (default) uses the input's dtype.
     param_dtype : DTypeLike
         Storage dtype of the trainable parameters (default: jnp.float32).
-        Compute precision of manifold operations is set by ``manifold.dtype``.
 
     Notes
     -----
@@ -926,36 +928,35 @@ class HypLinearHyperboloidPLFC(nnx.Module):
 
     def __init__(
         self,
-        manifold_module: Hyperboloid,
+        *,
         in_dim: int,
         out_dim: int,
-        *,
+        input_space: str,
         rngs: nnx.Rngs,
-        input_space: str = "manifold",
         v_max: float = 10.0,
         use_gyro_bias: bool = False,
-        kernel_init_std: float = 0.02,
+        init: str = "reference",
+        init_scale: float | None = None,
+        dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
     ):
-        if input_space not in ["tangent", "manifold"]:
-            raise ValueError(f"input_space must be either 'tangent' or 'manifold', got '{input_space}'")
+        _check_input_space(input_space)
+        if init != "reference":
+            raise ValueError(f"init must be 'reference', got '{init}'")
 
         # Static configuration (treated as compile-time constants for JIT)
-        required_methods = ("expmap_0", "compute_mlr")
-        if use_gyro_bias:
-            required_methods = ("expmap_0", "compute_mlr", "embed_spatial_0", "addition")
-        validate_hyperboloid_manifold(manifold_module, required_methods=required_methods)
-        self.manifold = manifold_module
         self.in_dim = in_dim
         self.out_dim = out_dim
         self.input_space = input_space
         _assert_v_max_safe(v_max)
         self.v_max = v_max
+        self.dtype = dtype
 
         # Trainable parameters — small normal init (Shi et al. 2026 PLFC reference)
         in_spatial = in_dim - 1
         out_spatial = out_dim - 1
-        kernel_init = kernel_init_std * jax.random.normal(rngs.params(), (out_spatial, in_spatial), dtype=param_dtype)
+        kernel_std = 0.02 if init_scale is None else init_scale
+        kernel_init = kernel_std * jax.random.normal(rngs.params(), (out_spatial, in_spatial), dtype=param_dtype)
         self.kernel = nnx.Param(kernel_init)
         self.bias = nnx.Param(jnp.zeros((out_spatial, 1), dtype=param_dtype))
 
@@ -968,7 +969,7 @@ class HypLinearHyperboloidPLFC(nnx.Module):
     def __call__(
         self,
         x: Float[Array, "batch in_dim"],
-        c: float = 1.0,
+        c: float | Array,
     ) -> Float[Array, "batch out_dim"]:
         """
         Forward pass through the PLFC hyperboloid linear layer.
@@ -977,8 +978,8 @@ class HypLinearHyperboloidPLFC(nnx.Module):
         ----------
         x : Array of shape (batch, in_dim)
             Input tensor. x.shape[-1] must equal self.in_dim.
-        c : float
-            Manifold curvature (default: 1.0)
+        c : float or Array
+            Curvature of the input and output hyperboloid (positive).
 
         Returns
         -------
@@ -990,7 +991,7 @@ class HypLinearHyperboloidPLFC(nnx.Module):
             self.kernel[...],
             self.bias[...],
             self.gyro_bias[...] if self.gyro_bias is not None else None,
-            self.manifold,
+            _layer_hyperboloid(self.dtype, x),
             c,
             self.input_space,
             self.v_max,
