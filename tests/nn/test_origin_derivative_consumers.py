@@ -17,12 +17,12 @@ from flax import nnx
 from hyperbolix.decomposition import horo_projection
 from hyperbolix.manifolds import Hyperboloid, ProperVelocity
 from hyperbolix.nn import (
-    HyperbolicFullAttention,
+    HyperboloidBusemannLinear,
+    HyperboloidBusemannMLR,
+    HyperboloidFullAttention,
     HyperboloidGyroBatchNorm,
-    HypLinearHyperboloidBusemann,
-    HypRegressionHyperboloidBusemann,
-    LorentzResidual,
-    ProperVelocityGyroBatchNorm,
+    HyperboloidResidual,
+    PVGyroBatchNorm,
 )
 
 DTYPES = [jnp.float32, jnp.float64]
@@ -56,12 +56,12 @@ def test_lorentz_residual_origin_jacobians_match_literal_two_point_mean(dtype, o
     w_y = 0.6
     other_D = jnp.asarray([0.35, -0.2], dtype=dtype)
     zero_D = jnp.zeros((2,), dtype=dtype)
-    module = LorentzResidual(init_w_y=w_y, learnable_weight=False, param_dtype=dtype)
+    module = HyperboloidResidual(init_w_y=w_y, learnable_weight=False, param_dtype=dtype)
 
     def consumer(var_D):
         x_A = _sheet_lift(var_D if origin_argument == "skip" else other_D)
         y_A = _sheet_lift(var_D if origin_argument == "residual" else other_D)
-        return module(x_A, y_A, c=C)
+        return module(x_A, y_A, C)
 
     def oracle(var_D):
         x_A = _sheet_lift(var_D if origin_argument == "skip" else other_D)
@@ -147,6 +147,7 @@ def test_gyro_batch_norm_origin_input_gradient_matches_closed_form_and_updates(d
     if manifold_name == "hyperboloid":
         manifold = Hyperboloid(dtype=dtype)
         bn_cls = HyperboloidGyroBatchNorm
+        bn_dim = D + 1  # ambient
 
         def to_input(z):
             return _sheet_lift(z)
@@ -154,18 +155,19 @@ def test_gyro_batch_norm_origin_input_gradient_matches_closed_form_and_updates(d
         spatial_slice = slice(1, None)
     else:
         manifold = ProperVelocity(dtype=dtype)
-        bn_cls = ProperVelocityGyroBatchNorm
+        bn_cls = PVGyroBatchNorm
+        bn_dim = D
 
         def to_input(z):
             return z
 
         spatial_slice = slice(None)
 
-    bn = bn_cls(manifold, num_features=D, min_var=min_var, eps=eps, param_dtype=dtype)
+    bn = bn_cls(dim=bn_dim, min_var=min_var, norm_eps=eps, dtype=manifold.dtype, param_dtype=dtype)
     bn.gamma[...] = jnp.asarray(gamma, dtype=dtype)
 
     def consumer_loss(model, spatial):
-        out = model(to_input(spatial), c=C, use_running_average=False)
+        out = model(to_input(spatial), C, use_running_average=False)
         return jnp.sum(out[..., spatial_slice] * coeff_ND)
 
     def oracle_loss(spatial):
@@ -186,7 +188,7 @@ def test_gyro_batch_norm_origin_input_gradient_matches_closed_form_and_updates(d
     assert not jnp.array_equal(after_ND, spatial_ND)
 
 
-def _set_attention_origin_projection_params(layer: HyperbolicFullAttention, value_kernel_AD: jax.Array) -> None:
+def _set_attention_origin_projection_params(layer: HyperboloidFullAttention, value_kernel_AD: jax.Array) -> None:
     """Make Q/K/V equal the origin at zero input while retaining the chosen V Jacobian."""
     for projection in (layer.query_projections[0], layer.key_projections[0]):
         projection.kernel[...] = jnp.zeros_like(projection.kernel[...])
@@ -202,13 +204,15 @@ def test_full_attention_origin_token_jacobian_matches_literal_masked_means(dtype
     """An exact-zero token keeps the literal midpoint derivative through the causal mask, in both centroid forms."""
     N = 3
     value_kernel_AD = jnp.asarray([[0.0, 0.0], [0.7, -0.2], [0.3, 0.6]], dtype=dtype)
-    layer = HyperbolicFullAttention(3, 2, num_heads=1, param_dtype=dtype, centroid_form=centroid_form, rngs=nnx.Rngs(0))
+    layer = HyperboloidFullAttention(
+        in_dim=3, out_dim=3, num_heads=1, param_dtype=dtype, centroid_form=centroid_form, rngs=nnx.Rngs(0)
+    )
     _set_attention_origin_projection_params(layer, value_kernel_AD)
     base_ND = jnp.asarray([[0.0, 0.0], [0.25, -0.15], [-0.2, 0.35]], dtype=dtype)
 
     def consumer(spatial_ND):
         x_1NA = _sheet_lift(spatial_ND)[None, ...]
-        return layer(x_1NA, c_in=C, c_attn=C, c_out=C, causal=causal)[0, :, 1:]
+        return layer(x_1NA, C, c_attn=C, c_out=C, causal=causal)[0, :, 1:]
 
     def oracle(spatial_ND):
         value_ND = jnp.matmul(spatial_ND, value_kernel_AD[1:, :])
@@ -259,13 +263,17 @@ def test_busemann_head_zero_embedding_gradient_matches_normalized_kernel_and_upd
     alpha_K = jnp.asarray([1.7, 0.6], dtype=dtype)
     manifold = Hyperboloid(dtype=dtype)
     if head_kind == "regression":
-        head = HypRegressionHyperboloidBusemann(manifold, 3, 2, rngs=nnx.Rngs(0), param_dtype=dtype)
+        head = HyperboloidBusemannMLR(
+            in_dim=3, out_dim=2, rngs=nnx.Rngs(0), param_dtype=dtype, input_space="manifold", dtype=manifold.dtype
+        )
 
         def spatial_output(y):
             return y
 
     else:
-        head = HypLinearHyperboloidBusemann(manifold, 3, 3, rngs=nnx.Rngs(0), param_dtype=dtype)
+        head = HyperboloidBusemannLinear(
+            in_dim=3, out_dim=3, rngs=nnx.Rngs(0), param_dtype=dtype, input_space="manifold", dtype=manifold.dtype
+        )
 
         def spatial_output(y):
             return y[1:]
@@ -275,7 +283,7 @@ def test_busemann_head_zero_embedding_gradient_matches_normalized_kernel_and_upd
     head.bias[...] = jnp.zeros((2,), dtype=dtype)
 
     def consumer(spatial_D):
-        return spatial_output(head(_sheet_lift(spatial_D)[None, :], c=C)[0])
+        return spatial_output(head(_sheet_lift(spatial_D)[None, :], C)[0])
 
     expected_KD = alpha_K[:, None] * kernel_KD / jnp.linalg.norm(kernel_KD, axis=-1, keepdims=True)
     zero_D = jnp.zeros((2,), dtype=dtype)
