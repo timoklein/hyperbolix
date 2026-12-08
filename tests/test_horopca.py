@@ -52,9 +52,7 @@ def _hyp_points(seed: int, n: int, dim: int, c: float, sigma: float, dtype) -> j
     """Wrapped-normal samples on the hyperboloid, shape (n, dim+1)."""
     H = Hyperboloid(dtype=dtype)
     mu0 = H.origin(c, dim=dim + 1)
-    return wn.sample(
-        jax.random.PRNGKey(seed), mu0, c=c, scale=jnp.asarray(sigma, dtype=dtype), sample_shape=(n,), manifold_module=H
-    )
+    return wn.sample(jax.random.PRNGKey(seed), mu0, c, sample_shape=(n,), scale=jnp.asarray(sigma, dtype=dtype))
 
 
 # Every input model HoroPCA accepts, with the isometry that carries a hyperboloid test point into it.
@@ -521,7 +519,7 @@ def test_end_to_end_recovery(dtype):
 
     # Planted 2-D submanifold: wrapped normal on H², spatial-padded to 5, rotated (an isometry).
     mu0 = H.origin(c, dim=3)
-    x2 = wn.sample(jax.random.PRNGKey(7), mu0, c=c, scale=jnp.asarray(0.35, dtype=dtype), sample_shape=(n,), manifold_module=H)
+    x2 = wn.sample(jax.random.PRNGKey(7), mu0, c, sample_shape=(n,), scale=jnp.asarray(0.35, dtype=dtype))
     spatial = jnp.pad(x2[:, 1:], ((0, 0), (0, dim - 2)))
     time = jnp.sqrt(1.0 / c + jnp.sum(spatial**2, axis=1, keepdims=True))
     x_hi = jnp.concatenate([time, spatial], axis=1)

@@ -44,11 +44,9 @@ CURVATURES = [0.3, 1.0, 2.5]
 
 def _ball_points(seed: int, n: int, dim: int, c: float, sigma: float, dtype) -> jnp.ndarray:
     """Wrapped-normal samples on the Poincaré ball (mean at origin), shape (n, dim)."""
-    P = Poincare(dtype=dtype)
+    Poincare(dtype=dtype)
     mu0 = jnp.zeros(dim, dtype=dtype)
-    return wn.sample(
-        jax.random.PRNGKey(seed), mu0, c=c, scale=jnp.asarray(sigma, dtype=dtype), sample_shape=(n,), manifold_module=P
-    )
+    return wn.sample(jax.random.PRNGKey(seed), mu0, c, sample_shape=(n,), scale=jnp.asarray(sigma, dtype=dtype))
 
 
 def _spearman(a: np.ndarray, b: np.ndarray) -> float:
@@ -318,7 +316,7 @@ def test_end_to_end_synthetic_clusters():
     clusters, labels = [], []
     for i, mu in enumerate(means):
         key, sub = jax.random.split(key)
-        clusters.append(wn.sample(sub, mu, c=c, scale=jnp.asarray(0.25, dtype=dtype), sample_shape=(20,), manifold_module=P))
+        clusters.append(wn.sample(sub, mu, c, sample_shape=(20,), scale=jnp.asarray(0.25, dtype=dtype)))
         labels.extend([i] * 20)
     x = jnp.concatenate(clusters, axis=0)
     labels = np.array(labels)
