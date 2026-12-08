@@ -202,7 +202,7 @@ def poincare_weighted_midpoint(
         below ``tiny**(1/4)`` of the dtype (float32: 3.3e-10) are multiplied by an exact power of 4, so in
         float32 both forms give the value and the first derivatives to float32 accuracy for rows of total
         weight down to 1e-30 (1e-4 at 1e-35, where the products ``w_nm·λ_m·x_m`` reach the subnormal
-        range; subnormal weights may be flushed to zero, which empties the row).
+        range; weights that underflow to subnormals may be flushed to zero, which drops them from the row).
 
     Returns
     -------
