@@ -1408,13 +1408,13 @@ def test_end_to_end_poincare(dtype):
     Poincaré has no gyro BatchNorm (that role is the tangent-space PoincareBatchNorm2D),
     so the radial RMSNorm feeds the on-ball regression head directly.
     """
-    from hyperbolix.nn import HypRegressionPoincarePP
+    from hyperbolix.nn import PoincarePPMLR
 
     manifold = Poincare(dtype=dtype)
     c = 1.0
     rngs = nnx.Rngs(0)
     rms = PoincareGyroRMSNorm(manifold, num_features=6)
-    head = HypRegressionPoincarePP(manifold, 6, 3, rngs=rngs)  # input_space="manifold" by default
+    head = PoincarePPMLR(in_dim=6, out_dim=3, rngs=rngs, input_space="manifold", dtype=manifold.dtype)
     x = _poincare_points(jax.random.PRNGKey(1), (8, 6), c, dtype)  # on-ball (8, 6)
 
     def loss_fn(rms, head):

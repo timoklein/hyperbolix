@@ -21,7 +21,7 @@ import pytest
 from flax import nnx
 
 from hyperbolix.manifolds.poincare import Poincare
-from hyperbolix.nn import PoincareGaneaLinear, PoincarePPLinear
+from hyperbolix.nn import PoincareGaneaLinear, PoincarePPLinear, PoincarePPMLR
 
 poincare = Poincare(dtype=jnp.float64)
 poincare_f32 = Poincare(dtype=jnp.float32)
@@ -654,11 +654,12 @@ def _assert_required_arguments(cls, required, x, **optional):
         layer(x)
 
 
-def test_poincare_linear_layers_require_their_arguments():
+def test_poincare_linear_layers_and_heads_require_their_arguments():
     x_BI = jnp.zeros((2, 4), dtype=jnp.float32)
     required = {"in_dim": 4, "out_dim": 3, "input_space": "manifold", "rngs": nnx.Rngs(0)}
     _assert_required_arguments(PoincarePPLinear, required, x_BI)
     _assert_required_arguments(PoincareGaneaLinear, {**required, "c": 1.0}, x_BI)
+    _assert_required_arguments(PoincarePPMLR, required, x_BI)
 
 
 def test_poincare_pp_linear_init_scale_and_dtype():

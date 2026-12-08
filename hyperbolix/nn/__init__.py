@@ -70,7 +70,7 @@ from .poincare_activations import poincare_leaky_relu, poincare_relu, poincare_t
 from .poincare_batchnorm import PoincareBatchNorm2D, frechet_variance, poincare_midpoint, poincare_weighted_midpoint
 from .poincare_conv import PoincarePPConv2D
 from .poincare_linear import PoincareGaneaLinear, PoincarePPLinear
-from .poincare_regression import HypRegressionPoincare, HypRegressionPoincarePP
+from .poincare_regression import HypRegressionPoincare, PoincarePPMLR
 from .poincare_vq import HypVQEmbeddingPoincare, HypVQMLRPoincare, PoincareVQOutput
 from .pv_conv import HypConv2DPV
 from .pv_linear import HypLinearPV
@@ -106,7 +106,6 @@ __all__ = [
     "HypRegressionPV",
     "HypRegressionPoincare",
     "HypRegressionPoincareBusemann",
-    "HypRegressionPoincarePP",
     "HypVQEmbeddingPoincare",
     "HypVQMLRPoincare",
     "HyperPPFeatureScaling",
@@ -130,6 +129,7 @@ __all__ = [
     "PoincareGyroRMSNorm",
     "PoincarePPConv2D",
     "PoincarePPLinear",
+    "PoincarePPMLR",
     "PoincareVQOutput",
     "ProperVelocityGyroBatchNorm",
     "ProperVelocityGyroRMSNorm",

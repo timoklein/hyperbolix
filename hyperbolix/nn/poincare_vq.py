@@ -15,7 +15,7 @@ themselves stay in user code — these layers are *only* the quantization step.
     called in the train step after ``optimizer.update``.
 
 ``HypVQMLRPoincare`` (HyperVQ, Goswami et al. 2025)
-    Implicit codebook = the rows of a Poincaré MLR (``HypRegressionPoincarePP``).
+    Implicit codebook = the rows of a Poincaré MLR (``PoincarePPMLR``).
     Selection is Gumbel-Softmax "quantization-as-classification" with the STE on
     the categorical weights, so plain Euclidean Adam trains it. A ``deterministic``
     flag (toggled by ``model.eval()`` / ``model.train()``) switches to a
@@ -39,7 +39,7 @@ from hyperbolix.manifolds.poincare import Poincare
 
 from ._helpers import validate_poincare_manifold
 from .poincare_batchnorm import _poincare_pair_midpoint, _poincare_segment_midpoint
-from .poincare_regression import HypRegressionPoincarePP
+from .poincare_regression import PoincarePPMLR
 
 # Largest (rows, K, C) block of query-code pairs the nearest-code search forms at once, in elements (1 GiB in
 # float32). Up to it the (N, K) distances are one dense computation, as in 1.6.0 (N = 8192, K = 512, C = 64 is
@@ -392,7 +392,7 @@ def _gumbel_key(rngs: nnx.Rngs) -> Array:
 class HypVQMLRPoincare(nnx.Module):
     """Poincaré-ball vector quantizer with an implicit MLR codebook (HyperVQ).
 
-    Quantization-as-classification: a Poincaré MLR (``HypRegressionPoincarePP``)
+    Quantization-as-classification: a Poincaré MLR (``PoincarePPMLR``)
     scores each lifted token against ``num_codes`` hyperplanes, a code is sampled
     via Gumbel-Softmax with a straight-through estimator on the **categorical
     weights**, and the quantized vector is ``z_q = st_weights @ codes`` where the
@@ -446,11 +446,12 @@ class HypVQMLRPoincare(nnx.Module):
         # Holds the hyperplane parameters. `__call__` scores the tangent input with the manifold's
         # tangent-input MLR on these parameters directly; the submodule keeps its default
         # input_space="manifold", so calling `self.mlr` on ball points still works.
-        self.mlr = HypRegressionPoincarePP(
-            manifold_module,
+        self.mlr = PoincarePPMLR(
             in_dim=code_dim,
             out_dim=num_codes,
+            input_space="manifold",
             rngs=rngs,
+            dtype=manifold_module.dtype,
             param_dtype=param_dtype,
         )
 

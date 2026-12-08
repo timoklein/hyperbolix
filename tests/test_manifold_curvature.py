@@ -566,7 +566,7 @@ PARAMETERIZATIONS = ["softplus", "log"]
 class TestTrainingIntegration:
     @pytest.mark.parametrize("parameterization", PARAMETERIZATIONS)
     def test_poincare_curvature_trains(self, parameterization):
-        from hyperbolix.nn import HypRegressionPoincarePP, PoincarePPLinear
+        from hyperbolix.nn import PoincarePPLinear, PoincarePPMLR
 
         manifold = Poincare()
 
@@ -577,7 +577,7 @@ class TestTrainingIntegration:
                 self.fc = PoincarePPLinear(
                     in_dim=4, out_dim=3, rngs=rngs, input_space="manifold", init="fan_in", dtype=m.dtype
                 )
-                self.head = HypRegressionPoincarePP(m, 3, 2, rngs=rngs)
+                self.head = PoincarePPMLR(in_dim=3, out_dim=2, rngs=rngs, input_space="manifold", dtype=m.dtype)
 
             def __call__(self, x):
                 c = self.curvature()

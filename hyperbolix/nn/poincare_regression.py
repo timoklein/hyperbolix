@@ -25,7 +25,7 @@ class HypRegressionPoincare(nnx.Module):
     """
     Hyperbolic Neural Networks multinomial linear regression layer (Poincaré ball model).
 
-    Superseded by :class:`HypRegressionPoincarePP` (Shimizu et al. 2020); kept for
+    Superseded by :class:`PoincarePPMLR` (Shimizu et al. 2020); kept for
     reproduction of Ganea et al. 2018. This head stores each hyperplane as an explicit
     manifold base point (a ``ManifoldParam`` bias requiring a Riemannian optimizer) plus a
     parallel-transported tangent normal, where the HNN++ head needs only Euclidean
@@ -232,7 +232,7 @@ class HypRegressionPoincare(nnx.Module):
         return res_BP
 
 
-class HypRegressionPoincarePP(nnx.Module):
+class PoincarePPMLR(nnx.Module):
     """
     Hyperbolic Neural Networks ++ multinomial linear regression layer (Poincaré ball model).
 
@@ -242,20 +242,20 @@ class HypRegressionPoincarePP(nnx.Module):
 
     Parameters
     ----------
-    manifold_module : object
-        Class-based Poincare manifold instance
     in_dim : int
         Dimension of the input space
     out_dim : int
         Dimension of the output space
+    input_space : str
+        Type of the input tensor, either ``"tangent"`` or ``"manifold"``. Static: changing it after
+        initialization requires recompilation.
     rngs : nnx.Rngs
         Random number generators for parameter initialization
-    input_space : str
-        Type of the input tensor, either 'tangent' or 'manifold' (default: 'manifold').
-        Note: This is a static configuration - changing it after initialization requires recompilation.
+    dtype : DTypeLike or None
+        Compute and output dtype (default: None, the input's dtype).
     param_dtype : DTypeLike
         Storage dtype of the trainable parameters (default: jnp.float32).
-        Compute precision of manifold operations is set by ``manifold.dtype``.
+
     Notes
     -----
     JIT Compatibility:
@@ -270,26 +270,22 @@ class HypRegressionPoincarePP(nnx.Module):
 
     def __init__(
         self,
-        manifold_module: Poincare,
+        *,
         in_dim: int,
         out_dim: int,
-        *,
+        input_space: str,
         rngs: nnx.Rngs,
-        input_space: str = "manifold",
+        dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
     ):
         if input_space not in ["tangent", "manifold"]:
             raise ValueError(f"input_space must be either 'tangent' or 'manifold', got '{input_space}'")
 
         # Static configuration (treated as compile-time constants for JIT)
-        validate_poincare_manifold(
-            manifold_module,
-            required_methods=("compute_mlr_pp", "_compute_mlr_pp_tangent"),
-        )
-        self.manifold = manifold_module
         self.in_dim = in_dim
         self.out_dim = out_dim
         self.input_space = input_space
+        self.dtype = dtype
 
         # Trainable parameters
         # Tangent space weight — scaled to match reference (van Spengler et al. 2023)
@@ -303,7 +299,7 @@ class HypRegressionPoincarePP(nnx.Module):
     def __call__(
         self,
         x: Float[Array, "batch in_dim"],
-        c: float = 1.0,
+        c: float,
     ) -> Float[Array, "batch out_dim"]:
         """
         Forward pass through the HNN++ hyperbolic regression layer.
@@ -313,16 +309,17 @@ class HypRegressionPoincarePP(nnx.Module):
         x : Array of shape (batch, in_dim)
             Input tensor where the hyperbolic_axis is last
         c : float
-            Manifold curvature (default: 1.0)
+            Manifold curvature
 
         Returns
         -------
         res : Array of shape (batch, out_dim)
             Multinomial linear regression scores
         """
+        manifold = Poincare(dtype=jnp.result_type(x) if self.dtype is None else self.dtype)
         # Static branch - JIT friendly. A tangent input is scored as expmap_0 would place it, without
         # forming the ball point: in float32 that lift stopped at the ball's ceiling, √c‖v‖ ≈ 6.32
         # at c = 1.
         if self.input_space == "tangent":
-            return self.manifold._compute_mlr_pp_tangent(x, self.kernel[...], self.bias[...], c)
-        return self.manifold.compute_mlr_pp(x, self.kernel[...], self.bias[...], c)
+            return manifold._compute_mlr_pp_tangent(x, self.kernel[...], self.bias[...], c)
+        return manifold.compute_mlr_pp(x, self.kernel[...], self.bias[...], c)
