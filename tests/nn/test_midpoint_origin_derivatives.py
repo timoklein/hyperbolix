@@ -11,7 +11,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from hyperbolix.nn.hyperboloid_core import lorentz_midpoint
+from hyperbolix.nn.hyperboloid_core import hyperboloid_midpoint
 from hyperbolix.utils.precision import MATMUL_PRECISION
 
 
@@ -21,11 +21,11 @@ def _lift(spatial_MD, c):
 
 
 def _mean(spatial_MD, weights_M, c):
-    return lorentz_midpoint(_lift(spatial_MD, c), weights_M[None, :], c)[0]
+    return hyperboloid_midpoint(_lift(spatial_MD, c), weights_M[None, :], c)[0]
 
 
 def _mean_of_form(spatial_MD, weights_M, c, form):
-    return lorentz_midpoint(_lift(spatial_MD, c), weights_M[None, :], c, form=form)[0]
+    return hyperboloid_midpoint(_lift(spatial_MD, c), weights_M[None, :], c, centroid_form=form)[0]
 
 
 def _literal_jvp(spatial_MD, weights_M, c, ds_MD, dw_M, dc):
@@ -93,7 +93,7 @@ def test_midpoint_broadcast_and_zero_weight_row_convention(dtype):
     spatial_MD = jnp.array([[0, 0], [0.7, -0.2], [-0.3, 0.4]], dtype)
     weights_NM = jnp.array([[0.2, 0.3, 0.5], [0, 0, 0], [0.6, 0, 0.4]], dtype)
     points_MA = _lift(spatial_MD, c)
-    batched = jax.jit(lorentz_midpoint)(points_MA, weights_NM, c)
+    batched = jax.jit(hyperboloid_midpoint)(points_MA, weights_NM, c)
     mapped = jax.jit(jax.vmap(_mean, in_axes=(None, 0, None)))(spatial_MD, weights_NM, c)
     tolerance = 5e-6 if dtype == jnp.float32 else 2e-12
     np.testing.assert_allclose(batched, mapped, atol=tolerance, rtol=tolerance)
@@ -103,11 +103,11 @@ def test_midpoint_broadcast_and_zero_weight_row_convention(dtype):
     masked_jacobian = jax.jacrev(lambda s: _mean(s, weights_NM[1], c))(spatial_MD)
     np.testing.assert_array_equal(masked_jacobian, jnp.zeros_like(masked_jacobian))
     repeated = jnp.stack([points_MA, points_MA])
-    np.testing.assert_allclose(lorentz_midpoint(repeated, weights_NM, c), jnp.stack([batched, batched]), atol=tolerance)
+    np.testing.assert_allclose(hyperboloid_midpoint(repeated, weights_NM, c), jnp.stack([batched, batched]), atol=tolerance)
 
 
 def _gemm_floor_binds(spatial_MD, weights_M, c):
-    """Whether ``form="gemm"`` replaces its GEMM value of ``-c<h,h>_L`` by the bound (the library's arithmetic)."""
+    """Whether ``centroid_form="gemm"`` replaces its GEMM value of ``-c<h,h>_L`` by the bound (the library's arithmetic)."""
     points_MA = _lift(spatial_MD, c)
     h_NA = jnp.einsum("...nm,...ma->...na", weights_M[None, :], points_MA, precision=MATMUL_PRECISION)
     gemm = c * (h_NA[0, 0] ** 2 - jnp.sum(h_NA[0, 1:] ** 2))
@@ -178,7 +178,7 @@ def test_midpoint_second_derivatives_match_central_differences(form, c, case):
     """Float64 second derivatives, pure and mixed (points-points, weights-weights, c-c, c-points, weights-points,
     c-weights), against central differences of the analytic first derivative of ``h_s / sqrt(c (h_0^2 - |h_s|^2))``.
 
-    The origin, coincident points (where ``form="gemm"``'s floor touches its bound) and ``c = 1e-4`` (the
+    The origin, coincident points (where ``centroid_form="gemm"``'s floor touches its bound) and ``c = 1e-4`` (the
     ``c -> 0+`` end a ``LearnableCurvature`` can reach) are the sites where a floor or a normalized form could
     get a derivative wrong while its value stays right.
     """
