@@ -303,8 +303,20 @@ def test_native_with_activation_matches_patch_path(geometry, dtype, activation):
         jax.nn.softmax,
         lambda z: z / jnp.linalg.norm(z, axis=-1, keepdims=True),
         lambda z: z - jnp.mean(z, axis=0),
+        lambda z: jnp.sort(z, axis=-1),
+        lambda z: jax.lax.cummax(z, axis=z.ndim - 1),
+        lambda z: jnp.maximum(z, z[..., :1]),
     ],
-    ids=["hyperboloid_relu", "hyperboloid_tanh", "softmax", "normalize_last_axis", "center_first_axis"],
+    ids=[
+        "hyperboloid_relu",
+        "hyperboloid_tanh",
+        "softmax",
+        "normalize_last_axis",
+        "center_first_axis",
+        "sort_last_axis",
+        "cummax_last_axis",
+        "max_with_first_entry",
+    ],
 )
 def test_non_elementwise_activation_raises(activation):
     """An activation that is not elementwise raises at construction: the native path applies it to the padded
@@ -313,6 +325,47 @@ def test_non_elementwise_activation_raises(activation):
     train and eval would compute different functions (active dropout keeps the patch path)."""
     with pytest.raises(ValueError, match="elementwise"):
         _fhnn_conv(FHNN_NATIVE_GEOMETRIES[0], jnp.float32, activation=activation)
+
+
+@pytest.mark.parametrize(
+    "activation",
+    [jax.nn.relu, jnp.tanh, jax.nn.gelu, jax.nn.softplus, functools.partial(jax.nn.leaky_relu, negative_slope=0.1)],
+    ids=["relu", "tanh", "gelu", "softplus", "leaky_relu_partial"],
+)
+def test_elementwise_activation_accepted(activation):
+    """Common elementwise activations pass the construction-time check."""
+    conv = _fhnn_conv(FHNN_NATIVE_GEOMETRIES[0], jnp.float32, activation=activation)
+    assert conv.activation is activation
+
+
+def test_elementwise_check_skips_activation_closing_over_a_tracer():
+    """An elementwise activation that closes over a traced value (a leaky-ReLU slope traced by jit) cannot be
+    evaluated at construction: the check is skipped instead of rejecting it as not elementwise, and the layer
+    computes the patch-path value."""
+    geometry = FHNN_NATIVE_GEOMETRIES[0]
+    x = _image((2, *geometry[4], 4), 0.7, jnp.float32)
+
+    def build_and_apply(slope, x):
+        activation = functools.partial(jax.nn.leaky_relu, negative_slope=slope)
+        conv = HyperboloidFHNNConv2D(
+            in_channels=4, out_channels=6, kernel_size=3, input_space="manifold", rngs=nnx.Rngs(0), activation=activation
+        )
+        return conv(x, 0.7)
+
+    got = jax.jit(build_and_apply)(jnp.asarray(0.1, dtype=jnp.float32), x)
+    expected = build_and_apply(0.1, x)
+    np.testing.assert_allclose(np.asarray(got), np.asarray(expected), rtol=1e-5, atol=1e-6)
+
+
+def test_elementwise_check_chains_other_errors():
+    """An activation that fails for a reason other than tracing raises ValueError with the cause chained."""
+
+    def broken(z):
+        raise RuntimeError("broken activation")
+
+    with pytest.raises(ValueError, match="elementwise") as info:
+        _fhnn_conv(FHNN_NATIVE_GEOMETRIES[0], jnp.float32, activation=broken)
+    assert isinstance(info.value.__cause__, RuntimeError)
 
 
 def test_elementwise_check_runs_under_tracing():

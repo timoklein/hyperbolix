@@ -487,13 +487,31 @@ class HyperboloidFHCNNConv2D(nnx.Module):
         return linear_out_NC.reshape(batch, out_h, out_w, self.out_channels)
 
 
+# Raised when a function that closes over a traced value is evaluated eagerly (`_check_elementwise_activation`).
+_TRACING_ERRORS = (
+    jax.errors.ConcretizationTypeError,
+    jax.errors.NonConcreteBooleanIndexError,
+    jax.errors.TracerArrayConversionError,
+    jax.errors.TracerBoolConversionError,
+    jax.errors.TracerIntegerConversionError,
+    jax.errors.UnexpectedTracerError,
+)
+
+
 def _check_elementwise_activation(activation: Callable[[Array], Array], layer_name: str) -> None:
     """Raise ``ValueError`` unless ``activation`` acts on each coordinate alone.
 
     Applies it to a fixed ``(2, 3)`` float32 array and to each of its entries as a ``(1, 1)`` array and
-    compares (relative 1e-5: an elementwise function may round differently on another shape). A function of
-    a whole point (a hyperboloid activation, a softmax, a normalization) or of an axis fails. Runs eagerly
-    under ``jax.ensure_compile_time_eval``, so a layer built under ``jit`` or ``nnx.eval_shape`` is checked too.
+    compares (relative 1e-5: an elementwise function may round differently on another shape). The array is
+    monotone along neither axis, so a sort, a cumulative maximum or a comparison with the first entry fails
+    too, as does a function of a whole point (a hyperboloid activation, a softmax, a normalization). Runs
+    eagerly under ``jax.ensure_compile_time_eval``, so a layer built under ``jit`` or ``nnx.eval_shape`` is
+    checked too.
+
+    An activation that cannot be evaluated eagerly because it closes over a traced value (for example a
+    leaky ReLU whose slope is traced, in a layer built inside ``jit``) is not checked: the check is skipped and
+    the caller is held to the contract that the activation acts on each coordinate alone. Any other exception
+    raises ``ValueError`` with the original exception chained.
     """
     message = (
         f"{layer_name} applies `activation` elementwise, to the padded spatial map and to the time "
@@ -501,13 +519,16 @@ def _check_elementwise_activation(activation: Callable[[Array], Array], layer_na
         "{reason}. A hyperboloid activation such as hyperboloid_relu acts on whole points and is not valid here."
     )
     with jax.ensure_compile_time_eval():
-        probe_23 = jnp.asarray([[-1.5, -0.25, 0.0], [0.5, 1.0, 2.0]], dtype=jnp.float32)  # (2, 3)
+        # Monotone along neither axis: a sort, a cumulative maximum or a comparison with one entry changes it.
+        probe_23 = jnp.asarray([[0.5, -1.5, 2.0], [-0.25, 1.0, 0.0]], dtype=jnp.float32)  # (2, 3)
         try:
             whole_23 = np.asarray(activation(probe_23), dtype=np.float64)
             alone_23 = np.asarray(
                 [[np.asarray(activation(probe_23[i : i + 1, j : j + 1])).item() for j in range(3)] for i in range(2)],
                 dtype=np.float64,
             )  # (2, 3), one entry at a time
+        except _TRACING_ERRORS:  # closes over a traced value: cannot be checked eagerly, the contract stands
+            return
         except Exception as error:  # a function that cannot take a (2, 3) or (1, 1) array is not elementwise
             raise ValueError(message.format(reason=f"applying it to a small array failed ({error!r})")) from error
     if whole_23.shape != (2, 3) or not np.allclose(whole_23, alone_23, rtol=1e-5, atol=1e-6, equal_nan=True):
@@ -562,7 +583,9 @@ class HyperboloidFHNNConv2D(nnx.Module):
         HCat point, time coordinate included, before the linear transformation, as in Chen et al.
         (default: None). It must act on each coordinate alone; the constructor checks this on a small
         array and raises ``ValueError`` for a function of the whole point (a hyperboloid activation such
-        as ``hyperboloid_relu``, a softmax, a normalization).
+        as ``hyperboloid_relu``, a softmax, a normalization). An activation that closes over a traced
+        value (a layer built inside ``jit`` with a traced slope, say) cannot be evaluated then and is not
+        checked.
     dropout_rate : float or None
         Dropout rate applied before the linear transformation (default: None).
     deterministic : bool, optional
