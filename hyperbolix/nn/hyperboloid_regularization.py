@@ -422,6 +422,7 @@ class HyperboloidHRCBatchNorm(nnx.Module):
         *,
         c_out: float | None = None,
         use_running_average: bool | None = None,
+        update_running_stats: bool = True,
     ) -> Float[Array, "batch dim"]:
         """Apply HRC batch normalization.
 
@@ -438,6 +439,12 @@ class HyperboloidHRCBatchNorm(nnx.Module):
             If True, use running statistics (eval mode).
             If False, use batch statistics (train mode).
             If None, use the constructor's setting (default: None).
+        update_running_stats : bool, optional
+            If False, a training-mode call normalizes with the batch statistics but leaves the
+            running statistics untouched; ignored when the running statistics are used
+            (default: True). Use it to freeze the statistics while training, or where the module
+            is called inside a JAX transform that does not carry it as state (e.g. closed over
+            in ``nnx.fori_loop``), where the in-place write raises flax's ``TraceContextError``.
 
         Returns
         -------
@@ -450,7 +457,11 @@ class HyperboloidHRCBatchNorm(nnx.Module):
             c_out = c
 
         def bn_fn(z):
-            return self.bn(z, use_running_average=use_running_average)
+            if update_running_stats:
+                return self.bn(z, use_running_average=use_running_average)
+            # A copy of the batch norm (the same arrays, new Variables) takes the update of the
+            # running statistics, so this module's statistics stay as they are and are not written.
+            return nnx.clone(self.bn)(z, use_running_average=use_running_average)
 
         return hyperboloid_hrc(x, bn_fn, c, c_out=c_out, eps=self.eps)
 
@@ -535,7 +546,7 @@ class HyperboloidFGGBatchNorm(nnx.Module):
         *,
         c_out: float | None = None,
         use_running_average: bool | None = None,
-        update_running_mean: bool = True,
+        update_running_stats: bool = True,
     ) -> Float[Array, "batch dim"]:
         """Apply mean-only batch normalization via HRC.
 
@@ -552,11 +563,11 @@ class HyperboloidFGGBatchNorm(nnx.Module):
             If True, use running mean (eval mode). If False, compute from
             batch and update running mean (train mode). None uses the
             constructor value (default: None).
-        update_running_mean : bool, optional
-            If False, a train-mode call centers with the batch mean but leaves
-            the running mean untouched; ignored in eval mode (default: True).
-            Use it where the module is called inside a JAX transform that does
-            not carry it as state (e.g. closed over in ``nnx.fori_loop``),
+        update_running_stats : bool, optional
+            If False, a training-mode call centers with the batch mean but leaves the running
+            mean untouched; ignored when the running mean is used (default: True). Use it to
+            freeze the statistics while training, or where the module is called inside a JAX
+            transform that does not carry it as state (e.g. closed over in ``nnx.fori_loop``),
             where the in-place write raises flax's ``TraceContextError``.
 
         Returns
@@ -590,7 +601,7 @@ class HyperboloidFGGBatchNorm(nnx.Module):
                 batch_mean = jnp.mean(z_flat, axis=0, dtype=stat_dtype)  # (D,)
                 mean = batch_mean.astype(z.dtype)
 
-                if update_running_mean:
+                if update_running_stats:
                     # Update running mean (EMA), then cast explicitly to the stat's own dtype: NNX
                     # casts assignments back to the Variable's init dtype anyway, and doing it
                     # explicitly avoids an unsafe-scatter FutureWarning when a float64 network

@@ -326,6 +326,40 @@ def test_poincare_bn_running_stats_update(make_tangent_input, dtype):
     assert jnp.array_equal(bn.running_var[...], updated_running_var)
 
 
+def test_poincare_bn_update_running_stats(make_tangent_input):
+    """``update_running_stats=False`` normalizes with the batch statistics and leaves the running ones alone.
+
+    The default (``True``) moves them, ``False`` gives the same output, it is ignored with the running
+    statistics, and a module closed over in ``nnx.fori_loop`` runs with it, where the default's write raises.
+    """
+    import flax
+
+    x_BHWC = make_tangent_input(jax.random.PRNGKey(42), (2, 3, 3, 4), jnp.float32)
+    updated, frozen = PoincareBatchNorm2D(dim=4), PoincareBatchNorm2D(dim=4)
+    y_updated = updated(x_BHWC, 1.0)
+    assert not jnp.allclose(updated.running_mean[...], 0.0) and float(updated.running_var[...]) != 1.0
+    assert jnp.array_equal(frozen(x_BHWC, 1.0, update_running_stats=False), y_updated)
+    assert jnp.all(frozen.running_mean[...] == 0.0) and float(frozen.running_var[...]) == 1.0
+    assert jnp.array_equal(
+        updated(x_BHWC, 1.0, use_running_average=True, update_running_stats=False),
+        updated(x_BHWC, 1.0, use_running_average=True),
+    )
+
+    def run(update):
+        bn = PoincareBatchNorm2D(dim=4)
+
+        def body(i, acc):
+            return acc + jnp.sum(bn(x_BHWC, 1.0, update_running_stats=update))
+
+        return nnx.fori_loop(0, 2, body, jnp.zeros((), dtype=x_BHWC.dtype)), bn
+
+    with pytest.raises(flax.errors.TraceContextError):
+        run(True)
+    out, bn = run(False)
+    assert jnp.isfinite(out)
+    assert jnp.all(bn.running_mean[...] == 0.0) and float(bn.running_var[...]) == 1.0
+
+
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 def test_poincare_bn_train_vs_eval(make_tangent_input, dtype):
     """Different outputs in train vs eval mode."""
