@@ -1582,10 +1582,9 @@ def test_poincare_mobius_add_gradients_survive_the_analytic_norm(dtype: jnp.dtyp
     """``x ⊕ (-x)`` is exactly 0 and no configuration produces a NaN gradient.
 
     ``‖num‖²`` is now built from an explicit sum of three terms, so ``sqrt`` sees an exact 0
-    whenever ``y = -x`` — and ``sqrt`` has an infinite derivative there. The ``degenerate`` guard
-    is a ``where`` placed *before* the ``sqrt`` for exactly that reason. (The clamp branch now takes
-    its own root behind a double ``where``, so the gradients here stay finite even without that
-    guard: removing it fails no case of this test.) The gradient of ``logmap`` is checked too, since
+    whenever ``y = -x`` — and ``sqrt`` has an infinite derivative there. That root only feeds the
+    clamp test, and the clamp branch takes its own root behind a double ``where``, so the infinite
+    derivative reaches no gradient. The gradient of ``logmap`` is checked too, since
     it feeds ``(-x) ⊕ y`` with nearby near-boundary points, and so is ``gyro_difference(x, x) = (-x) ⊕ x``
     with its norm taken as a distance (``dist_0``), the composition the removed Möbius ``dist`` slot
     computed: a plain ``sqrt`` in place of ``dist_0``'s ``safe_sqrt`` makes that case NaN. Both

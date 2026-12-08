@@ -408,20 +408,18 @@ def _addition(
     t_xx = coef_g * coef_g * x2
     norm2 = t_ss + t_sx + t_xx
     # `terms` is both the rounding-error scale of that sum and, since |Σt| ≤ Σ|t|, an upper bound
-    # on ‖num‖². Two guards, in this order:
-    #   `lost`       norm2 has no significant bits left (or went negative). Fall back to `terms`:
-    #                over-clamping is safe, letting a row escape the ball is not.
-    #   `degenerate` terms == 0, i.e. num_D is identically zero (y = -x). The `where` must sit
-    #                *before* the sqrt — sqrt'(0) is infinite and would NaN the whole row's
-    #                gradient, which `_proj`'s `sqrt(‖·‖² + MIN_NORM²)` used to prevent.
+    # on ‖num‖². Where norm2 has no significant bits left (or went negative), `lost`, fall back to
+    # `terms`: over-clamping is safe, letting a row escape the ball is not. A row with num_D
+    # identically zero (y = -x) has terms == 0, so `lost` holds and `norm2_safe` is 0: `norm` is 0,
+    # the row is not clamped, and the infinite sqrt'(0) in `norm` reaches no derivative, because
+    # `norm` only feeds the test below and the clamp branch takes its own root.
     terms = jnp.abs(t_ss) + jnp.abs(t_sx) + jnp.abs(t_xx)
     mach_eps = jnp.finfo(num_D.dtype).eps
     lost = norm2 <= 16 * mach_eps * terms
-    degenerate = terms <= 0
-    norm2_safe = jnp.where(degenerate, jnp.ones_like(norm2), jnp.where(lost, terms, norm2))
+    norm2_safe = jnp.where(lost, terms, norm2)
     norm = jnp.sqrt(norm2_safe) / denom
     max_norm = _max_norm(num_D, c)
-    cond = jnp.logical_not(degenerate) & (norm > max_norm)
+    cond = norm > max_norm
     # The clamp branch divides by its own norm, from `norm2_safe` sanitised to 1 wherever the row is
     # not clamped (double `where`, as in :func:`_clamp_norm`, which does not fit here: its norm is a
     # floored root of the vector's own square, this one is `√norm2_safe/denom`). `norm` above only
