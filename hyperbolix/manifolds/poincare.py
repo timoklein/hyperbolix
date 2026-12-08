@@ -103,8 +103,6 @@ from ._gyrovector_core import (
 )
 from .protocol import ScalarCurvature
 
-# Version selection constants for dist() and dist_0()
-
 
 def _scalar_mul(r: float | Float[Array, ""], x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
     """Scalar multiplication r ⊗ x on Poincaré ball.
