@@ -732,25 +732,27 @@ def _fhcnn(d_in: int, d_out: int, seed: int = 0, **kw) -> HyperboloidFHCNNLinear
 
 
 @pytest.mark.parametrize("param_dtype", [jnp.float64, jnp.float32, jnp.bfloat16])
-def test_fhcnn_default_init_is_uniform_with_variance_one_over_out_dim(param_dtype):
-    """``HyperboloidFHCNNLinear(normalize=False)`` draws its kernel from ``U(±√(3/out_dim))`` by default.
+def test_fhcnn_default_init_is_uniform_with_variance_one_over_spatial_out_dim(param_dtype):
+    """``HyperboloidFHCNNLinear(normalize=False)`` draws its kernel from ``U(±√(3/(out_dim - 1)))`` by default.
 
-    ``out_dim`` is the ambient output size, the kernel's row count. Checked on a 257 x 129 kernel: every
-    entry inside the bound, the largest within 1 % of it, the variance ``1/out_dim`` within 4.5 standard
-    errors (sample standard deviation of the squared entries / √n), the mean within 4.5 standard errors of
-    0. ``normalize=True`` keeps ``U(-0.02, 0.02)``, as does ``init="reference"`` with ``normalize=False``:
-    both equal the draw of the previous default bit for bit; the learnable ``scale`` still starts at
-    ``init_scale``.
+    ``out_dim`` is the ambient output size, the kernel's row count; ``out_dim - 1`` is the number of spatial
+    outputs (the time row is discarded). Checked on a 257 x 129 kernel: every entry inside the bound, the
+    largest within 1 % of it, the variance ``1/(out_dim - 1)`` within 4.5 standard errors (sample standard
+    deviation of the squared entries / √n), the mean within 4.5 standard errors of 0. At this size the bound
+    and the variance cannot tell ``out_dim - 1`` from ``out_dim`` (0.4 %); ``test_fhcnn_default_init_ambient_gain``
+    and ``test_new_default_draws_are_frozen`` do. ``normalize=True`` keeps ``U(-0.02, 0.02)``, as does
+    ``init="reference"`` with ``normalize=False``: both equal the draw of the previous default bit for bit;
+    the learnable ``scale`` still starts at ``init_scale``.
     """
     d_in, d_out = 128, 256
     out_dim = d_out + 1
     kernel = np.asarray(_fhcnn(d_in, d_out, param_dtype=param_dtype).kernel[...], dtype=np.float64)
     assert kernel.shape == (out_dim, d_in + 1)
-    bound = math.sqrt(3.0 / out_dim)
+    bound = math.sqrt(3.0 / d_out)
     assert np.max(np.abs(kernel)) <= bound * (1 + 2.0**-7) and np.max(np.abs(kernel)) >= 0.99 * bound
     n = kernel.size
     sq = kernel.ravel() ** 2
-    assert abs(sq.mean() - 1.0 / out_dim) <= Z_MAX * sq.std(ddof=1) / math.sqrt(n), sq.mean() * out_dim
+    assert abs(sq.mean() - 1.0 / d_out) <= Z_MAX * sq.std(ddof=1) / math.sqrt(n), sq.mean() * d_out
     assert abs(kernel.mean()) <= Z_MAX * kernel.std(ddof=1) / math.sqrt(n)
 
     previous = jax.random.uniform(nnx.Rngs(0).params(), (out_dim, d_in + 1), dtype=param_dtype, minval=-0.02, maxval=0.02)
@@ -766,10 +768,10 @@ def test_fhcnn_default_init_is_uniform_with_variance_one_over_out_dim(param_dtyp
 
 @pytest.mark.parametrize("widths", GAIN_WIDTHS)
 def test_fhcnn_default_init_ambient_gain(widths):
-    """``E[s(y)] = g·(1 + 2 s(x))``, ``g = d_out·sigma² = d_out/(d_out + 1)``, on the default draws of FHCNN.
+    """``E[s(y)] = g·(1 + 2 s(x))``, ``g = d_out·sigma² = 1``, on the default draws of FHCNN.
 
-    ``HyperboloidFHCNNLinear(normalize=False)`` with its default kernel (variance ``1/out_dim``,
-    ``out_dim = d_out + 1``) and zero bias, the ambient-linear layer of ``prop:init-linear``: N = 20,000
+    ``HyperboloidFHCNNLinear(normalize=False)`` with its default kernel (variance ``1/d_out``, one over the
+    spatial output count, ``out_dim = d_out + 1``) and zero bias, the ambient-linear layer of ``prop:init-linear``: N = 20,000
     layers from independent keys, c ∈ {1, 0.3}, radii 0.5, 2 and 5. Tolerance: per point, within 4.5
     standard errors. The previous default ``U(±0.02)`` has ``g = 0.02²·d_out/3``.
     """
@@ -780,7 +782,7 @@ def test_fhcnn_default_init_ambient_gain(widths):
             in_dim=d_in + 1, out_dim=d_out + 1, rngs=rngs, input_space="manifold", param_dtype=F64
         )
     )
-    g = d_out / (d_out + 1)
+    g = 1.0
     for c in GAIN_CURVATURES:
         x_BA = _hyperboloid_points(rng, d_in, GAIN_RADII, c)
         s_y_NB = _s(draws(int(rng.integers(2**31)), x_BA, c), c)
@@ -801,7 +803,7 @@ def test_new_default_draws_are_frozen(param_dtype):
     The golden 1.7 comparison pins only the previous schemes (``"fan_in"``, ``"identity"``, ``"reference"``);
     this test pins the new ones from the layer's own key, without stored PRNG bits: ``PoincarePPLinear``
     (rows of norm 1/2), ``PoincarePPConv2D(init="row_norm")``, ``HyperboloidPLFCLinear`` (rows of norm 1),
-    and ``HyperboloidFHCNNLinear`` (``U(±√(3/out_dim))`` drawn in float32, bound a Python float).
+    and ``HyperboloidFHCNNLinear`` (``U(±√(3/(out_dim - 1)))`` drawn in float32, bound a Python float).
     """
     as64 = lambda a: np.asarray(a, np.float64)  # noqa: E731
     pp = PoincarePPLinear(in_dim=7, out_dim=5, rngs=nnx.Rngs(11), input_space="manifold", param_dtype=param_dtype)
@@ -819,6 +821,6 @@ def test_new_default_draws_are_frozen(param_dtype):
     plfc = HyperboloidPLFCLinear(in_dim=8, out_dim=6, rngs=nnx.Rngs(13), input_space="manifold", param_dtype=param_dtype)
     np.testing.assert_array_equal(as64(plfc.kernel[...]), _rows_of_norm_recipe(13, (5, 7), 1.0, param_dtype))
     fhcnn = _fhcnn(6, 8, seed=14, param_dtype=param_dtype)
-    bound = (3.0 / 9) ** 0.5
+    bound = (3.0 / 8) ** 0.5
     expected = jax.random.uniform(nnx.Rngs(14).params(), (9, 7), dtype=jnp.float32, minval=-bound, maxval=bound)
     np.testing.assert_array_equal(as64(fhcnn.kernel[...]), as64(expected.astype(param_dtype)))

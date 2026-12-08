@@ -609,9 +609,10 @@ class HyperboloidFHCNNLinear(nnx.Module):
     rngs : nnx.Rngs
         Random number generators for parameter initialization
     init : str or None
-        Kernel initialization scheme. ``"fan_out"``: uniform with variance ``1/out_dim``, i.e.
-        ``U(-sqrt(3/out_dim), sqrt(3/out_dim))``: with ``normalize=False`` and zero bias,
-        ``E[c‖y_s‖²] = g·(1 + 2c‖x_s‖²)`` with gain ``g = (out_dim - 1)/out_dim``, close to 1.
+        Kernel initialization scheme. ``"fan_out"``: uniform with variance ``1/(out_dim - 1)``, one over
+        the number of spatial outputs, i.e. ``U(-sqrt(3/(out_dim - 1)), sqrt(3/(out_dim - 1)))`` (the
+        kernel's time row, discarded by ``normalize=False``, is no output): with ``normalize=False`` and
+        zero bias, ``E[c‖y_s‖²] = 1 + 2c‖x_s‖²``, gain 1.
         ``"reference"``: the init of Bdeir et al. 2023, ``U(-0.02, 0.02)``, whose gain
         ``0.02²·(out_dim - 1)/3`` maps a deep ``normalize=False`` stack toward the origin.
         None (default) picks ``"fan_out"`` with ``normalize=False`` and ``"reference"`` with
@@ -693,9 +694,9 @@ class HyperboloidFHCNNLinear(nnx.Module):
 
         # Trainable parameters: kernel (out_dim, in_dim)
         if init == "fan_out":
-            # Variance 1/out_dim; the bound is a Python float and the draw runs in init_dtype(param_dtype),
-            # so a seed gives the same weights with and without jax_enable_x64.
-            bound = (3.0 / out_dim) ** 0.5
+            # Variance 1/(out_dim - 1), one over the spatial output count; the bound is a Python float and the
+            # draw runs in init_dtype(param_dtype), so a seed gives the same weights with and without jax_enable_x64.
+            bound = (3.0 / (out_dim - 1)) ** 0.5
             weight_init = jax.random.uniform(
                 rngs.params(), (out_dim, in_dim), dtype=init_dtype(param_dtype), minval=-bound, maxval=bound
             ).astype(param_dtype)

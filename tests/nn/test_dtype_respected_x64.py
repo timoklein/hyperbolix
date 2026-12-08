@@ -1181,7 +1181,7 @@ def build():
     out["HyperboloidPLFCLinear-row_norm"] = HyperboloidPLFCLinear(
         in_dim=8, out_dim=6, rngs=r(), input_space="manifold", dtype=hyp.dtype
     ).kernel[...]
-    # FHCNN fan-out bound sqrt(3/out_dim) at out_dim = 7 and 24 (Python floats).
+    # FHCNN fan-out bound sqrt(3/(out_dim - 1)) at out_dim = 7 and 24 (Python floats).
     for i, o in [(5, 7), (6, 24)]:
         out[f"HyperboloidFHCNNLinear-fan_out-{o}"] = HyperboloidFHCNNLinear(
             in_dim=i, out_dim=o, rngs=r(), input_space="manifold", dtype=hyp.dtype
