@@ -32,12 +32,9 @@ Create a Poincare instance with desired dtype, then use its methods:
     >>> distance = dist_jit(x, y, c=1.0, version_idx=VERSION_MOBIUS_DIRECT)
 
 Version Constants:
-    VERSION_MOBIUS_DIRECT (0): Direct Möbius distance formula (default)
+    VERSION_MOBIUS_DIRECT (0): the arcsinh distance 2·arcsinh(√c||x - y||/√(B_x·B_y))/√c with
+        B_x = 1 - c||x||² (default)
     VERSION_MOBIUS (1): Möbius distance via addition
-    VERSION_METRIC_TENSOR (2): Metric tensor induced distance
-
-For dist, slots 0 and 2 are the same function and run one body, the arcsinh form
-2·arcsinh(√c||x - y||/√(B_x·B_y))/√c with B_x = 1 - c||x||².
 
 Note: Keep curvature parameter 'c' dynamic to support learnable curvature.
 Use version_idx as static argument for JIT (static_argnames=['version_idx']).
@@ -59,7 +56,7 @@ Float32 (~7 significant digits) loses precision in operations like:
 
 For numerical accuracy with large distances or near-boundary points:
 - Use Poincare(dtype=jnp.float64)
-- Far pairs: the default dist (slots 0 and 2), logmap and ptransp stay accurate up to the ball
+- Far pairs: the default dist (slot 0), logmap and ptransp stay accurate up to the ball
   chart's ceiling, scaled radius √c·d(0,x) ≈ 12.6 per point in float32 (27.7 in float64) at
   c = 1. What is left is the rounding of 1 - c||x||², eps/(1 - c||x||²) relative (ptransp up to
   1.7 times that). Two float32 points at scaled radius 7.2 on opposite sides (true √c·d = 14.4,
@@ -118,7 +115,6 @@ from .protocol import ScalarCurvature
 # Version selection constants for dist() and dist_0()
 VERSION_MOBIUS_DIRECT = 0
 VERSION_MOBIUS = 1
-VERSION_METRIC_TENSOR = 2
 
 
 def _scalar_mul(r: float | Float[Array, ""], x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
@@ -178,7 +174,7 @@ def _embed_spatial_0(v_spatial: Float[Array, "... n"]) -> Float[Array, "... n"]:
 
 # Distance implementations for lax.switch
 def _dist_mobius_direct(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
-    """Geodesic distance in the ``arcsinh`` form ``2·arcsinh(√t)/√c`` — version slots 0 **and** 2.
+    """Geodesic distance in the ``arcsinh`` form ``2·arcsinh(√t)/√c`` — version slot 0.
 
     The Möbius form (slot 0) is ``2·atanh(u)/√c`` with ``u = √c‖x - y‖/√D₋`` and
     ``D₋ = 1 - 2c⟨x,y⟩ + c²‖x‖²‖y‖²``. Writing ``B_x = 1 - c‖x‖²`` (``= 2/λ_x``), the identity
@@ -187,10 +183,10 @@ def _dist_mobius_direct(x: Float[Array, "dim"], y: Float[Array, "dim"], c: Scala
 
         √t = √c‖x - y‖ / √(B_x·B_y),   d(x, y) = 2·arcsinh(√t)/√c
 
-    The metric-tensor integral (slot 2, ``VERSION_METRIC_TENSOR``) gives ``acosh(1 + 2t)/√c`` with the
-    same ``t = c‖x - y‖²/((1 - c‖x‖²)(1 - c‖y‖²))``, and the half-angle identity
-    ``acosh(1 + 2t) = 2·arcsinh(√t)`` lands on the same expression, so both slots run this body. Each
-    literal spelling had its own defect. The ``atanh`` one saturated for far pairs, where ``u → 1``
+    The metric-tensor integral gives ``acosh(1 + 2t)/√c`` with the same
+    ``t = c‖x - y‖²/((1 - c‖x‖²)(1 - c‖y‖²))``, and the half-angle identity
+    ``acosh(1 + 2t) = 2·arcsinh(√t)`` lands on the same expression, so this body is that distance too.
+    Each literal spelling had its own defect. The ``atanh`` one saturated for far pairs, where ``u → 1``
     and the float32 domain clip at ``1 - 10·eps`` took over: two points on opposite sides at scaled
     radius 7.2 each (true ``√c·d = 14.4``, c = 1) came back 14.333 with an exactly zero gradient, and
     at 9 each (true 18.0) still 14.333 — both pairs well inside the float32 chart. The ``acosh`` one
@@ -204,7 +200,7 @@ def _dist_mobius_direct(x: Float[Array, "dim"], y: Float[Array, "dim"], c: Scala
 
     It is also the cheaper body: three reductions (``‖x - y‖²``, ``‖x‖²``, ``‖y‖²``) where the
     factored ``D₋`` took five with a traced ``c`` (its ``‖x‖²``, ``‖y‖²`` and both chord/sum
-    reductions of ``_mobius_denominator``) and slot 2's own body four (``safe_norm``'s max-scaling
+    reductions of ``_mobius_denominator``) and the metric-tensor body four (``safe_norm``'s max-scaling
     pass, which a difference of two ball points does not need), plus a second rounding of each
     ``B`` taken as ``2/λ``.
     """
@@ -319,8 +315,7 @@ def _dist(
     References:
         Ganea et al. "Hyperbolic neural networks." NeurIPS 2018.
     """
-    # Slot 2 (metric tensor) is the same function as slot 0 and runs its body; see _dist_mobius_direct.
-    return lax.switch(version_idx, [_dist_mobius_direct, _dist_mobius, _dist_mobius_direct], x, y, c)
+    return lax.switch(version_idx, [_dist_mobius_direct, _dist_mobius], x, y, c)
 
 
 # Distance from origin implementations for lax.switch
@@ -336,54 +331,6 @@ def _dist_0_mobius(x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "
     x_norm = safe_sqrt(jnp.sum(x**2))
     dist_c = atanh(sqrt_c * x_norm)
     return 2 * dist_c / sqrt_c
-
-
-def _dist_0_metric_tensor(x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
-    """Metric-tensor distance from origin, in the ``arcsinh`` form: ``2·arcsinh(√t)/√c``.
-
-    The metric-tensor integral gives ``acosh(1 + 2t)/√c`` with ``t = c‖x‖²/(1 - c‖x‖²)``, which is
-    what this arm used to evaluate. That spelling has the same defect as the hyperboloid's old
-    ``acosh(√c·x₀)`` route (see ``hyperboloid._dist_0_stable``): the whole radial signal sits in the
-    ``2t ≈ 2c‖x‖²`` perturbation of a leading 1, so ``r`` is stored to ``sqrt(eps)`` resolution at
-    best, and ``math_utils.acosh``'s ``1 + 10·eps`` domain clamp pinned every float32 radius
-    below ``sqrt(10·eps/(2c)) = sqrt(5·eps/c)`` ≈ 7.7e-4/√c to the constant
-    ``acosh(1 + 10·eps)/√c`` ≈ 1.5e-3/√c (killing the gradient). The extra ``arg < 1 + MIN_NORM``
-    guard zeroed a second, smaller band below ``sqrt(MIN_NORM/(2c))`` ≈ 2.2e-8/√c in float64
-    (in float32 ``1 + MIN_NORM`` rounds to 1, so it never fired).
-
-    The half-angle identity ``acosh(1 + 2t) = 2·arcsinh(√t)`` (both sides are ``2θ`` for the ``θ``
-    with ``sinh²θ = t``, since ``cosh 2θ = 1 + 2 sinh²θ``) moves the radius out of the perturbed
-    leading 1 and into an argument that is *linear* in ``r`` near the origin::
-
-        √t = √c‖x‖ / sqrt(1 - c‖x‖²),   d₀(x) = 2·arcsinh(√t)/√c
-
-    ``arcsinh`` needs no domain clamp (its argument is a norm over the whole real half-line) and its
-    derivative is bounded by 1, so the acosh floor and the ``where``-guard are both gone rather than
-    moved, and the arm reproduces slot 0's ``2·atanh(√c‖x‖)/√c`` to rounding at every radius. The
-    two forms are algebraically the same function, so this is **not** a new version slot — slot 2 is
-    the metric-tensor *distance*, and it is now computed accurately.
-
-    ``‖x‖`` and ``1 - c‖x‖²`` come from one reduction, as in the pairwise slot-2 body
-    (:func:`_dist_mobius_direct`): ``safe_sqrt`` of it, not ``safe_norm``, whose max-scaling pass a
-    ball point does not need, and ``1 - c‖x‖²`` taken directly, not as ``2/λ``, which rounds twice.
-    ``safe_sqrt`` supplies the exactly-zero value *and* exactly-zero VJP at the origin, so
-    ``jax.grad`` is finite there without the ``where``-guard that used to pin it, and ``d₀(0) = 0``
-    stays exact. Below float32 radius ≈ 1e-19 the squared norm underflows, exactly as in slot 0's
-    ``_dist_0_mobius``.
-
-    ``1 - c‖x‖²`` is floored at :func:`_boundary_divisor_floor`, below every capped point's rounding
-    band. A capped point reads as the chart's ceiling, ``√c·d₀ ≈ 12.6`` (float32) / ``27.7``
-    (float64) at c = 1, with its gradient intact. At ``_boundary_floor``, the floor bound for 11-76 %
-    (mean 39 %; float32 and float64, c in {0.1, 0.3, 1, 2.5}) of the capped points and zeroed the
-    dominant ``2c·x/(1 - c‖x‖²)`` term of the gradient (relative error 1.0). Only a point past the
-    cap, never projected, meets the floor.
-    """
-    sqrt_c = jnp.sqrt(c)
-    x_sqnorm = jnp.dot(x, x, precision=MATMUL_PRECISION)
-    x_norm = safe_sqrt(x_sqnorm)
-    one_minus_cx = floor_at(1.0 - c * x_sqnorm, _boundary_divisor_floor(x, c))
-    sqrt_t = sqrt_c * x_norm / jnp.sqrt(one_minus_cx)
-    return 2.0 * asinh(sqrt_t) / sqrt_c
 
 
 def _dist_0(x: Float[Array, "dim"], c: ScalarCurvature, version_idx: int = VERSION_MOBIUS_DIRECT) -> Float[Array, ""]:
@@ -402,7 +349,7 @@ def _dist_0(x: Float[Array, "dim"], c: ScalarCurvature, version_idx: int = VERSI
         Ganea et al. "Hyperbolic neural networks." NeurIPS 2018.
     """
     # mobius_direct and mobius use same implementation for dist_0
-    return lax.switch(version_idx, [_dist_0_mobius, _dist_0_mobius, _dist_0_metric_tensor], x, c)
+    return lax.switch(version_idx, [_dist_0_mobius, _dist_0_mobius], x, c)
 
 
 def _expmap(v: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
@@ -1232,7 +1179,6 @@ class Poincare(ManifoldBase):
 
     VERSION_MOBIUS_DIRECT = VERSION_MOBIUS_DIRECT
     VERSION_MOBIUS = VERSION_MOBIUS
-    VERSION_METRIC_TENSOR = VERSION_METRIC_TENSOR
 
     def proj(self, x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
         """Project point onto Poincaré ball by clipping norm."""

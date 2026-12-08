@@ -237,7 +237,7 @@ def test_hyperboloid_versions(hyperboloid, version_idx: int):
     assert jnp.all(distmat >= 0.0)
 
 
-@pytest.mark.parametrize("version_idx", [0, 1, 2])
+@pytest.mark.parametrize("version_idx", [0, 1])
 def test_poincare_versions(poincare, version_idx: int):
     """Test that different Poincaré distance versions work."""
     key = jax.random.PRNGKey(42)

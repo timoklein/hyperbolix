@@ -43,7 +43,6 @@ def compute_pairwise_distances(
             For PoincareBall:
                 0 = VERSION_MOBIUS_DIRECT (direct Möbius formula)
                 1 = VERSION_MOBIUS (via addition)
-                2 = VERSION_METRIC_TENSOR (metric tensor induced)
             Euclidean, Stereographic and ProductManifold have a single distance
             implementation and accept-and-ignore this argument.
 

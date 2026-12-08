@@ -2186,7 +2186,6 @@ def test_poincare_gradients_at_capped_points_match_the_unfloored_reference(dtype
     }
     grads = {
         "dist": jax.vmap(jax.grad(lambda p, q: manifold.dist(p, q, c), argnums=(0, 1))),
-        "dist2": jax.vmap(jax.grad(lambda p, q: manifold.dist(p, q, c, version_idx=2), argnums=(0, 1))),
         "logmap": jax.vmap(jax.grad(lambda p, q: jnp.linalg.norm(manifold.logmap(q, p, c)), argnums=(0, 1))),
         "apollonian": jax.vmap(jax.grad(lambda p, q: manifold.apollonian_dist(p, q, c), argnums=(0, 1))),
     }
@@ -2197,7 +2196,7 @@ def test_poincare_gradients_at_capped_points_match_the_unfloored_reference(dtype
             for i, ref in enumerate(refs):
                 tol = 8 * eps / float(ref["B_min"])
                 for arg in capped_args:
-                    ref_D = ref["dist" if name == "dist2" else name][arg]
+                    ref_D = ref[name][arg]
                     err = float(np.linalg.norm(got[arg][i] - ref_D) / np.linalg.norm(ref_D))
                     assert err <= tol, f"{kind} {name} d/d{'xy'[arg]} pair {i}: {err:.2e} > {tol:.2e}"
 
@@ -2205,7 +2204,7 @@ def test_poincare_gradients_at_capped_points_match_the_unfloored_reference(dtype
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64], ids=["f32", "f64"])
 @pytest.mark.parametrize("c", [0.3, 1.0])
 def test_poincare_one_point_gradients_at_capped_points_match_the_unfloored_reference(dtype: jnp.dtype, c: float) -> None:
-    """``conformal_factor``, ``tangent_norm``, ``busemann`` and ``dist_0`` slot 2, w.r.t. a capped point.
+    """``conformal_factor``, ``tangent_norm``, ``busemann`` and ``dist_0``, w.r.t. a capped point.
 
     Each reads ``B = 1 - c‖x‖²``, and at the cap its gradient is dominated by ``B``'s derivative:
     ``λ = 2/B`` (``∇λ = 4c·x/B²``, also behind ``tangent_norm = λ‖v‖``),
@@ -2223,7 +2222,7 @@ def test_poincare_one_point_gradients_at_capped_points_match_the_unfloored_refer
         "conformal_factor": jax.vmap(jax.grad(lambda p: manifold.conformal_factor(p, c)[0])),
         "tangent_norm": jax.vmap(jax.grad(lambda p: manifold.tangent_norm(v_D, p, c))),
         "busemann": jax.vmap(jax.grad(lambda p: manifold.busemann(p, v_D, c))),
-        "dist_0[2]": jax.vmap(jax.grad(lambda p: manifold.dist_0(p, c, version_idx=2))),
+        "dist_0": jax.vmap(jax.grad(lambda p: manifold.dist_0(p, c))),
     }
     ld = np.longdouble
     v, cc = np.asarray(v_D, dtype=ld), ld(c)
