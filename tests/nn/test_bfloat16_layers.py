@@ -183,23 +183,28 @@ CASES: dict[str, Case] = {
         X_PV_BD,
         _bf16,
     ),
-    # `quantized` is cast to `dtype` (float32 here); `z` is in the input's dtype.
+    # The default `dtype=None` computes in the input's dtype: `quantized` and `z` are bfloat16 (the
+    # codebook stays float32 storage). An explicit `dtype=float32` computes and returns float32.
     "HypVQEmbeddingPoincare[quantized]": Case(
-        lambda act, pd: PoincareVQEmbedding(
-            num_codes=6, dim=5, rngs=nnx.Rngs(0), init_scale=0.3, param_dtype=pd, dtype=jnp.float32
-        ),
+        lambda act, pd: PoincareVQEmbedding(num_codes=6, dim=5, rngs=nnx.Rngs(0), init_scale=0.3, param_dtype=pd),
         lambda m, x: m(x, C).quantized,
         V_VQ_NC,
-        lambda pd: F32,
+        _bf16,
         train_step=_vq_step,
     ),
     "HypVQEmbeddingPoincare[z]": Case(
+        lambda act, pd: PoincareVQEmbedding(num_codes=6, dim=5, rngs=nnx.Rngs(0), init_scale=0.3, param_dtype=pd),
+        lambda m, x: m(x, C).z,
+        V_VQ_NC,
+        _bf16,
+    ),
+    "HypVQEmbeddingPoincare[dtype=float32]": Case(
         lambda act, pd: PoincareVQEmbedding(
             num_codes=6, dim=5, rngs=nnx.Rngs(0), init_scale=0.3, param_dtype=pd, dtype=jnp.float32
         ),
         lambda m, x: m(x, C).z,
         V_VQ_NC,
-        _bf16,
+        lambda pd: F32,
     ),
     # HELM layers follow the input's dtype.
     "LorentzMoE": Case(
@@ -356,7 +361,7 @@ def test_bfloat16_vq_ema_runs_in_float32_and_traces_once(monkeypatch):
             return super().proj(x, c)
 
     monkeypatch.setattr(poincare_vq, "Poincare", _RecordingPoincare)
-    vq = PoincareVQEmbedding(num_codes=6, dim=5, rngs=nnx.Rngs(0), init_scale=0.3, dtype=jnp.float32)
+    vq = PoincareVQEmbedding(num_codes=6, dim=5, rngs=nnx.Rngs(0), init_scale=0.3)
     out = vq(V_VQ_NC, C)
     assert out.z.dtype == BF16
     ema_update = nnx.jit(lambda m, z_NC, indices_N: m.ema_update(z_NC, indices_N, C))

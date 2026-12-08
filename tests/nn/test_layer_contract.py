@@ -330,7 +330,7 @@ class _Activation(nnx.Module):
 def _vq_mlr_eval(dtype):
     # Eval mode: deterministic argmax instead of a Gumbel sample, so eager and jit select the same
     # codes without an rngs argument; the straight-through one-hot keeps the MLR differentiable.
-    vq = PoincareVQMLR(num_codes=6, dim=5, rngs=nnx.Rngs(0), param_dtype=dtype, dtype=jnp.float32)
+    vq = PoincareVQMLR(num_codes=6, dim=5, rngs=nnx.Rngs(0), param_dtype=dtype, dtype=dtype)
     vq.eval()
     return _VQQuantized(vq)
 
@@ -963,7 +963,7 @@ SPECS: tuple[LayerSpec, ...] = (
     _module_spec(
         "vq_embedding_poincare",
         lambda dtype: _VQQuantized(
-            PoincareVQEmbedding(num_codes=6, dim=5, rngs=nnx.Rngs(0), init_scale=0.3, param_dtype=dtype, dtype=jnp.float32)
+            PoincareVQEmbedding(num_codes=6, dim=5, rngs=nnx.Rngs(0), init_scale=0.3, param_dtype=dtype, dtype=dtype)
         ),
         (16, 5),
         manifold_fn=_poincare,
