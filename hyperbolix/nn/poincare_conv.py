@@ -30,7 +30,7 @@ from jaxtyping import Array, Float
 from hyperbolix.manifolds.poincare import Poincare, beta_concat_scale
 from hyperbolix.utils.precision import MATMUL_PRECISION
 
-from ._helpers import as_pair, init_dtype
+from ._helpers import as_pair, init_dtype, normal_rows_of_norm
 from .poincare_linear import _poincare_pp_forward
 
 
@@ -83,11 +83,13 @@ class PoincarePPConv2D(nnx.Module):
         input channel ``j // K²`` at offset ``j mod K²``. With ``C_out ≤ K²`` every output channel
         reads input channel 0, each at a different offset, and input channels 1 and up start with
         zero weight; output channels ``j ≥ K²·C_in`` start with all-zero weights. The 1/2 factor
-        compensates for the factor of 2 inside the HNN++ distance formula. ``"fan_in"``: normal
-        weights with standard deviation ``1/sqrt(K²·C_in)``.
+        compensates for the factor of 2 inside the HNN++ distance formula. ``"row_norm"``: rows of
+        norm exactly 1/2 with uniformly distributed directions, the default of
+        :class:`PoincarePPLinear`. ``"fan_in"``: normal weights with standard deviation
+        ``1/sqrt(K²·C_in)``.
     init_scale : float or None
-        Overrides the scheme's scale: the diagonal value of ``"identity"``, the standard deviation
-        of ``"fan_in"`` (default: None, the scheme's own).
+        Overrides the scheme's scale: the diagonal value of ``"identity"``, the row norm of
+        ``"row_norm"``, the standard deviation of ``"fan_in"`` (default: None, the scheme's own).
     dtype : DTypeLike or None
         Compute and output dtype (default: None, the input's dtype).
     param_dtype : DTypeLike
@@ -134,8 +136,8 @@ class PoincarePPConv2D(nnx.Module):
             raise ValueError(f"padding must be either 'SAME' or 'VALID', got '{padding}'")
         if input_space not in ["tangent", "manifold"]:
             raise ValueError(f"input_space must be either 'tangent' or 'manifold', got '{input_space}'")
-        if init not in ("identity", "fan_in"):
-            raise ValueError(f"init must be 'identity' or 'fan_in', got {init!r}")
+        if init not in ("identity", "row_norm", "fan_in"):
+            raise ValueError(f"init must be 'identity', 'row_norm' or 'fan_in', got {init!r}")
 
         # Static configuration
         self.dtype = dtype
@@ -158,7 +160,7 @@ class PoincarePPConv2D(nnx.Module):
 
         # Trainable parameters — owned directly for flat parameter paths
         # Weight initialization: the reference's 1/2 * eye (HELM's PoincareConvolution2d)
-        # or scaled normal std = 1/sqrt(fan_in)
+        # or rows of norm 1/2 (PoincarePPLinear's default) or scaled normal std = 1/sqrt(fan_in)
         if init == "identity":
             # W = 1/2 * eye(C_out, K^2*C_in), the reference layout. Not a channel identity: the
             # patch vector is channel-major, so output j reads input channel j // K^2 at kernel
@@ -167,6 +169,9 @@ class PoincarePPConv2D(nnx.Module):
             # A Python float either way: weakly typed, never promotes the kernel
             diagonal = 0.5 if init_scale is None else float(init_scale)
             kernel_init = diagonal * jnp.eye(out_channels, concat_dim, dtype=param_dtype)
+        elif init == "row_norm":
+            norm = 0.5 if init_scale is None else float(init_scale)  # a Python float: never promotes the kernel
+            kernel_init = normal_rows_of_norm(rngs.params(), (out_channels, concat_dim), norm, param_dtype)
         else:
             if init_scale is None:
                 std = (1.0 / jnp.sqrt(jnp.asarray(concat_dim, dtype=init_dtype(param_dtype)))).astype(param_dtype)

@@ -41,6 +41,7 @@ from hyperbolix.nn import (
     HyperboloidFHCNNLinear,
     HyperboloidHTCLinear,
     HyperboloidPLFCLinear,
+    PoincarePPConv2D,
     PoincarePPLinear,
 )
 
@@ -551,3 +552,20 @@ def test_poincare_pp_fan_in_is_the_previous_draw():
     np.testing.assert_array_equal(np.asarray(layer.kernel[...]), np.asarray(expected))
     with pytest.raises(ValueError, match="init"):
         PoincarePPLinear(in_dim=6, out_dim=4, rngs=nnx.Rngs(0), input_space="manifold", init="xavier")
+
+
+@pytest.mark.parametrize("param_dtype", [jnp.float64, jnp.float32, jnp.bfloat16])
+def test_poincare_pp_conv_row_norm_rows_have_norm_half(param_dtype):
+    """``PoincarePPConv2D(init="row_norm")`` stores kernel rows of norm 1/2, as ``PoincarePPLinear``'s default.
+
+    Kernel ``(C_out, K²·C_in)``; ``init_scale`` sets the norm; the default stays ``"identity"``.
+    Tolerance: ``_ROW_NORM_RTOL`` relative.
+    """
+    kw = dict(in_channels=3, out_channels=5, kernel_size=3, input_space="tangent", param_dtype=param_dtype)
+    conv = PoincarePPConv2D(rngs=nnx.Rngs(0), init="row_norm", **kw)
+    assert conv.kernel[...].shape == (5, 27)
+    np.testing.assert_allclose(_row_norms(conv.kernel[...]), 0.5, rtol=_ROW_NORM_RTOL[param_dtype], atol=0)
+    scaled = PoincarePPConv2D(rngs=nnx.Rngs(0), init="row_norm", init_scale=0.25, **kw)
+    np.testing.assert_allclose(_row_norms(scaled.kernel[...]), 0.25, rtol=_ROW_NORM_RTOL[param_dtype], atol=0)
+    identity = PoincarePPConv2D(rngs=nnx.Rngs(0), **kw)
+    np.testing.assert_array_equal(np.asarray(identity.kernel[...], np.float64), 0.5 * np.eye(5, 27))
