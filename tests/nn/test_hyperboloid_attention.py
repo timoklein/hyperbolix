@@ -18,6 +18,7 @@ from hyperbolix.nn import (
     hyperboloid_residual,
     spatial_to_hyperboloid,
 )
+from hyperbolix.nn._helpers import init_dtype
 
 hyperboloid = Hyperboloid()
 # Separate float64 instance for the naive-reference oracles: ``proj`` casts to the
@@ -181,6 +182,21 @@ def test_focus_higher_power_concentrates():
         return -jnp.sum(p * jnp.log(p))
 
     assert entropy(out_high) < entropy(out_low)
+
+
+@pytest.mark.parametrize(
+    ("x_dtype", "t_dtype"),
+    [(jnp.bfloat16, jnp.float32), (jnp.float16, jnp.float32), (jnp.float32, jnp.float64)],
+    ids=["bf16-x-f32-t", "f16-x-f32-t", "f32-x-f64-t"],
+)
+def test_focus_output_has_the_input_dtype(x_dtype, t_dtype):
+    """The result has ``x``'s dtype whatever the temperature array's dtype (1.7 promoted a bfloat16 ``x``
+    with a float32 temperature to float32), and equals the call with the temperature already in that dtype."""
+    x = jax.random.normal(jax.random.PRNGKey(9), (4, 8)).astype(x_dtype)
+    out = focus_transform(x, temperature=jnp.asarray(0.8, dtype=t_dtype), power=2.0)
+    assert out.dtype == x_dtype
+    same = focus_transform(x, temperature=jnp.asarray(0.8, dtype=init_dtype(x_dtype)), power=2.0)
+    np.testing.assert_array_equal(np.asarray(out, np.float32), np.asarray(same, np.float32))
 
 
 def test_focus_temperature_gradient_finite():
