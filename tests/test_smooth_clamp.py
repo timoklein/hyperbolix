@@ -31,13 +31,7 @@ import pytest
 from flax import nnx
 
 from hyperbolix.manifolds.hyperboloid import Hyperboloid
-from hyperbolix.manifolds.poincare import Poincare
-from hyperbolix.nn import (
-    HypConv2DHyperboloidILNN,
-    HypLinearHyperboloidBusemann,
-    HypLinearHyperboloidPLFC,
-    HypLinearPoincareBusemann,
-)
+from hyperbolix.nn import HypConv2DHyperboloidILNN, HyperboloidBusemannLinear, HypLinearHyperboloidPLFC, PoincareBusemannLinear
 
 # The hard-clip guard under test is the SHIPPED implementation, imported rather than re-implemented.
 # This file previously defined its own `jnp.sinh(jnp.clip(x, -c, c))` copies, which made it a gate
@@ -140,11 +134,11 @@ _V_MAX_LAYERS = {
     "ilnn": lambda v_max: HypConv2DHyperboloidILNN(
         Hyperboloid(dtype=jnp.float32), 5, 7, kernel_size=3, rngs=nnx.Rngs(0), v_max=v_max
     ),
-    "busemann_hyperboloid": lambda v_max: HypLinearHyperboloidBusemann(
-        Hyperboloid(dtype=jnp.float32), 5, 4, rngs=nnx.Rngs(0), v_max=v_max
+    "busemann_hyperboloid": lambda v_max: HyperboloidBusemannLinear(
+        in_dim=5, out_dim=4, rngs=nnx.Rngs(0), v_max=v_max, input_space="manifold", dtype=jnp.float32
     ),
-    "busemann_poincare": lambda v_max: HypLinearPoincareBusemann(
-        Poincare(dtype=jnp.float32), 4, 4, rngs=nnx.Rngs(0), v_max=v_max
+    "busemann_poincare": lambda v_max: PoincareBusemannLinear(
+        in_dim=4, out_dim=4, rngs=nnx.Rngs(0), v_max=v_max, input_space="manifold", dtype=jnp.float32
     ),
 }
 

@@ -1,8 +1,7 @@
 """Shared core for Busemann neural-network layers (Chen et al. 2026).
 
 These helpers are the functional core behind the four Busemann layers
-(``HypRegression{Hyperboloid,Poincare}Busemann`` and
-``HypLinear{Hyperboloid,Poincare}Busemann``). Keeping the parameterization, the
+(``{Hyperboloid,Poincare}BusemannMLR`` and ``{Hyperboloid,Poincare}BusemannLinear``). Keeping the parameterization, the
 Busemann-logit computation, and the Poincaré output map here means the geometry
 lives in one place and the per-model ``nnx.Module`` classes stay thin shells that
 only document their channel convention — mirroring how ``hyperboloid_core`` backs

@@ -2,8 +2,8 @@
 
 from . import hyperboloid_core as _hyperboloid_core
 from .busemann_core import busemann_fc_poincare_output
-from .busemann_linear import HypLinearHyperboloidBusemann, HypLinearPoincareBusemann
-from .busemann_regression import HypRegressionHyperboloidBusemann, HypRegressionPoincareBusemann
+from .busemann_linear import HyperboloidBusemannLinear, PoincareBusemannLinear
+from .busemann_regression import HyperboloidBusemannMLR, PoincareBusemannMLR
 from .gyro_normalization import (
     HyperboloidGyroBatchNorm,
     HyperboloidGyroRMSNorm,
@@ -95,16 +95,12 @@ __all__ = [
     "HypConv2DHyperboloidFHNN",
     "HypConv2DHyperboloidILNN",
     "HypConv2DPV",
-    "HypLinearHyperboloidBusemann",
     "HypLinearHyperboloidFHCNN",
     "HypLinearHyperboloidFHNN",
     "HypLinearHyperboloidPLFC",
     "HypLinearPV",
-    "HypLinearPoincareBusemann",
     "HypRegressionHyperboloid",
-    "HypRegressionHyperboloidBusemann",
     "HypRegressionPV",
-    "HypRegressionPoincareBusemann",
     "HypVQEmbeddingPoincare",
     "HypVQMLRPoincare",
     "HyperPPFeatureScaling",
@@ -112,6 +108,8 @@ __all__ = [
     "HyperbolicLinearAttention",
     "HyperbolicRoPE",
     "HyperbolicSoftmaxAttention",
+    "HyperboloidBusemannLinear",
+    "HyperboloidBusemannMLR",
     "HyperboloidGyroBatchNorm",
     "HyperboloidGyroRMSNorm",
     "HypformerPositionalEncoding",
@@ -124,6 +122,8 @@ __all__ = [
     "LorentzSwiGLU",
     "MoERoutingStats",
     "PoincareBatchNorm2D",
+    "PoincareBusemannLinear",
+    "PoincareBusemannMLR",
     "PoincareGaneaLinear",
     "PoincareGaneaMLR",
     "PoincareGyroRMSNorm",
