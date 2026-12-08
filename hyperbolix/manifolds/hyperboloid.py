@@ -607,7 +607,7 @@ def _scaled_sq(v_D: Float[Array, "dim"]) -> tuple[Float[Array, ""], Float[Array,
 class _PolarFrame(NamedTuple):
     """Cancellation-free half-angle decomposition of a hyperboloid point pair (see :func:`_polar_frame`).
 
-    Shared by ``_dist_stable``, ``_dist_stable_smoothened``, ``_sqdist``, ``_logmap_impl``,
+    Shared by ``_dist_stable``, ``_dist_stable_smoothened``, ``_sqdist``, ``_dist_squared``, ``_logmap_impl``,
     ``_gyro_difference_spatial`` and ``_ptransp_spatial``, so the distance and the maps cannot drift apart.
     ``NamedTuple`` is a pytree, so this is jit- and vmap-clean and costs nothing at trace time.
 
@@ -853,7 +853,8 @@ def _dist_stable(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c
 
     At a coincident pair ``w = 0`` exactly, hence ``S = 0``, ``d = 0``, and gradient 0 and Hessian 0.
     ``d`` is not differentiable there (a cone), and 0 is the finite, direction-free choice. Consequently
-    ``dist(x, y)**2`` has Hessian 0 at ``y = x``, where the true one is twice the metric.
+    ``dist(x, y)**2`` has Hessian 0 at ``y = x``, where the true one is twice the metric: for second
+    derivatives of a squared distance use :func:`_dist_squared` (``Hyperboloid.sqdist``).
     """
     frame = _polar_frame(x, y, c)
     return 2.0 * asinh(frame.sinh_half) / frame.sqrt_c
@@ -928,7 +929,8 @@ def _sqdist(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c: Sca
     polynomial, not the square of a norm, so the result is non-negative by construction, exactly 0 at
     ``x == y``, and its Hessian is right there (twice the Minkowski metric of ``dx - dy``) and on every ray.
 
-    This is **not** the square of the geodesic distance :func:`_dist`. Since ⟨x,x⟩_L = ⟨y,y⟩_L =
+    This is **not** the square of the geodesic distance :func:`_dist` (that is :func:`_dist_squared`,
+    ``Hyperboloid.sqdist``). Since ⟨x,x⟩_L = ⟨y,y⟩_L =
     -1/c on the manifold, the two are related by a monotone closed form:
 
         d_L²(x, y) = (2/c) * (cosh(√c * d(x, y)) - 1) = (4/c) * sinh²(√c * d(x, y) / 2)
@@ -955,6 +957,31 @@ def _sqdist(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c: Sca
     # d_L² = ||x - y||²_L = (4/c)·sinh²(θ/2). Non-negative by construction — no clip needed.
     frame = _polar_frame(x, y, c)
     return 4.0 * frame.sinh_half_sq / jnp.asarray(c, dtype=x.dtype)
+
+
+def _dist_squared(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c: ScalarCurvature) -> Float[Array, ""]:
+    """Squared geodesic distance ``d(x, y)² = (4/c)·S²·asinhc(S)²``, ``S = sinh(θ/2)`` of :func:`_polar_frame`.
+
+    ``d²`` is smooth at a coincident pair (its Hessian there is twice the metric) although ``d`` is not, and
+    no autodiff of ``dist(x, y)**2`` can return that Hessian: it is ``2·d·H(d) + 2·∇d ∇dᵀ`` with ``d = 0`` and
+    the zero gradient :func:`_dist_stable` returns there. Here ``S²`` is the frame's polynomial and
+    ``asinhc(S) = arcsinh(S)/S`` a function of ``S²`` (:func:`~hyperbolix.utils.math_utils._arsinhc`), so the
+    value is exactly 0 at ``x == y`` and every derivative is right on every pair, at the origin and on every ray.
+
+    ``S²·asinhc(S)² = arcsinh(S)²`` is formed before the factor ``4/c``: ``(4/c)·S²`` alone overflows float32
+    for opposite points with ``a + b > 88.7`` at ``c = 1``, where ``d²`` is still about 7,900.
+
+    Args:
+        x: Hyperboloid point, shape (dim+1,)
+        y: Hyperboloid point, shape (dim+1,)
+        c: Curvature (positive)
+
+    Returns:
+        Squared geodesic distance ``d(x, y)²``, scalar
+    """
+    frame = _polar_frame(x, y, c)
+    s_sq = frame.sinh_half_sq
+    return (4.0 / jnp.asarray(c, dtype=x.dtype)) * (s_sq * _arsinhc(s_sq, frame.sinh_half) ** 2)
 
 
 # Distance from origin implementations for lax.switch
@@ -2540,6 +2567,10 @@ class Hyperboloid(ManifoldBase):
         ``smoothed=True`` adds a strictly positive floor ``2·arcsinh(10·eps)/√c`` in quadrature, so the
         gradient at coincident points is defined (used by ``HoroPCA``). It is a Python bool and stays
         static under JIT; a traced value raises.
+
+        At a coincident pair ``dist`` is not differentiable and returns 0 with gradient 0, so
+        ``dist(x, y)**2`` has Hessian 0 there, where the true one is twice the metric: use :meth:`sqdist`
+        for the squared distance.
         """
         return _dist(self._cast(x), self._cast(y), self._cast_c(c), smoothed)
 
@@ -2557,17 +2588,31 @@ class Hyperboloid(ManifoldBase):
         return _dist_0(self._cast(x), self._cast_c(c), smoothed)
 
     def sqdist(self, x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c: ScalarCurvature) -> Float[Array, ""]:
+        """Squared geodesic distance ``d(x, y)²``.
+
+        Twice differentiable on every pair: at a coincident pair its Hessian is twice the metric, where
+        ``dist(x, y)**2`` has Hessian 0. Use it for losses and second-order methods on squared distances.
+        Evaluated as ``(4/c)·arcsinh(S)²`` off the :func:`_polar_frame` decomposition, ``S = sinh(√c·d/2)``
+        (:func:`_dist_squared`).
+
+        1.7's ``sqdist``, the squared Lorentzian distance, is :meth:`lorentzian_sqdist`.
+        """
+        return _dist_squared(self._cast(x), self._cast(y), self._cast_c(c))
+
+    def lorentzian_sqdist(
+        self, x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c: ScalarCurvature
+    ) -> Float[Array, ""]:
         """Squared Lorentzian distance ``d_L²(x, y) = -2/c - 2⟨x,y⟩_L`` (Law et al. 2019).
 
-        That is the mathematical definition; it is now evaluated cancellation-free as
+        That is the mathematical definition; it is evaluated cancellation-free as
         ``d_L² = 4·sinh²(√c·d(x,y)/2)/c`` off the :func:`_polar_frame` decomposition instead of the
         literal ``-2/c - 2⟨x,y⟩_L`` subtraction, which loses precision the same way the old
         ``acosh`` form did (see :func:`_sqdist`'s docstring for the full derivation).
 
         A fast, ``acosh``-free dissimilarity that is monotone in the geodesic :meth:`dist`
-        (``d_L² = (2/c)(cosh(√c·d) - 1)``) but is **not** the squared geodesic distance and **not**
-        a true metric. Prefer it where a smooth monotone distance proxy suffices (contrastive /
-        commitment / attention scores); use :meth:`dist` when the geodesic length is required.
+        (``d_L² = (2/c)(cosh(√c·d) - 1)``) but is **not** the squared geodesic distance (that is
+        :meth:`sqdist`) and **not** a true metric. Prefer it where a smooth monotone distance proxy
+        suffices (contrastive / commitment / attention scores). Called ``sqdist`` in 1.7.
         """
         return _sqdist(self._cast(x), self._cast(y), self._cast_c(c))
 

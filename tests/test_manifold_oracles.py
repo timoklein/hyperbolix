@@ -1178,7 +1178,7 @@ def test_hyperboloid_tangent_norm_of_logmap_equals_dist(dtype, rtol: float, c: f
 
 @pytest.mark.parametrize(("dtype", "rtol"), _HYP_DTYPES, ids=_HYP_DTYPE_IDS)
 @pytest.mark.parametrize("c", CURVATURES)
-def test_hyperboloid_sqdist_matches_the_oracle_closed_form(dtype, rtol: float, c: float):
+def test_hyperboloid_lorentzian_sqdist_matches_the_oracle_closed_form(dtype, rtol: float, c: float):
     """``d_L² = (2/c)·(cosh(√c·d) - 1)`` with ``d`` from the Decimal oracle (Law et al. 2019).
 
     Restricted to ``√c·d < 30`` so the closed form itself does not overflow; the point is the
@@ -1192,7 +1192,7 @@ def test_hyperboloid_sqdist_matches_the_oracle_closed_form(dtype, rtol: float, c
         # 4·sinh²(θ/2)/c, not (2/c)(cosh θ - 1): the latter cancels for small θ (at θ = 1e-6 it
         # loses 12 digits) and would measure the reference's rounding, not the library's.
         expected = 4.0 * np.sinh(theta / 2.0) ** 2 / c
-        got = float(manifold.sqdist(case.x_A, case.y_A, c))
+        got = float(manifold.lorentzian_sqdist(case.x_A, case.y_A, c))
         # d_L² = 4·S²/c, so its relative error is twice that of S = sinh(θ/2). Converting the
         # distance tolerance into an S tolerance costs a factor C/S = coth(θ/2): the same input
         # resolution buys a much tighter distance than it does a squared Lorentzian distance.
@@ -1534,6 +1534,7 @@ def test_hyperboloid_dist_is_exactly_zero_with_an_exactly_zero_gradient_at_coinc
     x_A = _hyperboloid_point(a, c, e1, dtype)
 
     assert float(manifold.dist(x_A, x_A, c)) == 0.0
+    assert float(manifold.lorentzian_sqdist(x_A, x_A, c)) == 0.0
     assert float(manifold.sqdist(x_A, x_A, c)) == 0.0
     grad = np.asarray(jax.grad(lambda p: manifold.dist(p, x_A, c))(x_A))
     assert np.all(grad == 0.0), grad

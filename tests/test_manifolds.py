@@ -733,7 +733,9 @@ def test_dist_0(manifold_and_c, tolerance: tuple[float, float], uniform_points: 
     assert jnp.allclose(d1, d2, atol=atol, rtol=rtol)
 
 
-def test_hyperboloid_sqdist(hyperboloid_and_c, tolerance: tuple[float, float], hyperboloid_points: jnp.ndarray) -> None:
+def test_hyperboloid_lorentzian_sqdist(
+    hyperboloid_and_c, tolerance: tuple[float, float], hyperboloid_points: jnp.ndarray
+) -> None:
     """Squared Lorentzian distance (Law et al. 2019), the acosh-free distance proxy.
 
     Checks it is zero at coincidence, non-negative, symmetric, and monotonically tied to the
@@ -749,7 +751,7 @@ def test_hyperboloid_sqdist(hyperboloid_and_c, tolerance: tuple[float, float], h
     # closed-form check; a no-op in float64.
     x, y = _shrink_for_float32(manifold, x, c), _shrink_for_float32(manifold, y, c)
 
-    sqdist_batch = jax.vmap(manifold.sqdist, in_axes=(0, 0, None))
+    sqdist_batch = jax.vmap(manifold.lorentzian_sqdist, in_axes=(0, 0, None))
     dist_batch = jax.vmap(manifold.dist, in_axes=(0, 0, None))
 
     # Non-negativity: d_L²(x, y) ≥ 0
