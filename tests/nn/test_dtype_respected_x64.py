@@ -1125,6 +1125,7 @@ from hyperbolix.nn import (
     hyperboloid_midpoint,
     poincare_weighted_midpoint,
 )
+from hyperbolix.nn import focus_transform
 
 
 def on_sheet(space, c):
@@ -1256,6 +1257,9 @@ def build():
         out["ProperVelocityGyroRMSNorm"] = PVGyroRMSNorm(dim=3, use_bias=True, dtype=pv.dtype)(pv_BD, 0.9)
         out["HyperboloidGyroBatchNorm-train"] = HyperboloidGyroBatchNorm(dim=4, dtype=hyp.dtype)(x_BA, 0.9)
         out["ProperVelocityGyroBatchNorm-train"] = PVGyroBatchNorm(dim=3, dtype=pv.dtype)(pv_BD, 0.9)
+        # focus_transform with a Python-float temperature (`|t| + eps` ran in float64 under x64).
+        x_ND = jnp.asarray(np.linspace(-0.7, 0.9, 18, dtype=np.float32).reshape(3, 6))
+        out["focus_transform"] = focus_transform(x_ND, temperature=0.8, power=2.0)
     return out
 """
 
