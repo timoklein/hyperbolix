@@ -16,6 +16,7 @@ import numpy as np
 import pytest
 
 import hyperbolix as hj
+import hyperbolix.manifolds._gyrovector_core as gyro_core
 import hyperbolix.manifolds.poincare as poincare_impl
 from hyperbolix.manifolds import _gyrovector_core, isometry_mappings
 from hyperbolix.manifolds._base import default_atol
@@ -1630,7 +1631,7 @@ def test_poincare_mobius_add_leaves_unclamped_rows_untouched(dtype: jnp.dtype, c
         s_D = x_D + y_D
         s2 = jnp.dot(s_D, s_D)
         num_D = (1 - c * x2) * s_D + (c * s2) * x_D
-        return num_D / poincare_impl._mobius_denominator(x_D, y_D, c, sign=1)
+        return num_D / gyro_core._mobius_denominator(x_D, y_D, c, sign=1)
 
     max_norm = _mobius_max_norm(dtype, c)
     x_ND, y_ND = _mobius_random_pairs(dtype, c, seed=4242)

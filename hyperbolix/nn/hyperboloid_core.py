@@ -43,13 +43,11 @@ from hyperbolix.utils.math_utils import (
 )
 from hyperbolix.utils.math_utils import cosh as safe_cosh
 from hyperbolix.utils.math_utils import sinh as safe_sinh
-from hyperbolix.utils.precision import MATMUL_PRECISION as MATMUL_PRECISION  # re-export
+from hyperbolix.utils.precision import MATMUL_PRECISION
 
-# MATMUL_PRECISION used to be defined here; its home is now hyperbolix.utils.precision, a
-# neutral module both manifolds/ and nn/ import from (manifolds/ must not depend on
-# nn/). The import above keeps `hyperboloid_core.MATMUL_PRECISION` working for existing
-# importers; see hyperbolix/utils/precision.py for which sites are pinned, the TF32 rationale
-# and the measurements. The layer weight GEMMs that are not on that list (the FGG product
+# MATMUL_PRECISION's home is hyperbolix.utils.precision, a neutral module both manifolds/ and nn/
+# import from (manifolds/ must not depend on nn/); see hyperbolix/utils/precision.py for which sites
+# are pinned, the TF32 rationale and the measurements. The layer weight GEMMs that are not on that list (the FGG product
 # `x @ V` is on it) pass no `precision` kwarg and follow JAX's own `jax_default_matmul_precision`.
 
 

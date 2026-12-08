@@ -101,7 +101,6 @@ from ._gyrovector_core import (
     _proj,
     _proj_batch,
 )
-from ._gyrovector_core import _mobius_denominator as _mobius_denominator  # re-exported: tests reach it here
 from .protocol import ScalarCurvature
 
 # Version selection constants for dist() and dist_0()

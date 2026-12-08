@@ -16,8 +16,9 @@ from hyperbolix.manifolds.hyperboloid import Hyperboloid
 from hyperbolix.manifolds.protocol import ScalarCurvature
 from hyperbolix.utils.math_utils import asinh
 
+from ..utils.precision import MATMUL_PRECISION
 from ._helpers import init_dtype, validate_hyperboloid_manifold
-from .hyperboloid_core import MATMUL_PRECISION, build_spacelike_V
+from .hyperboloid_core import build_spacelike_V
 
 
 class HypRegressionHyperboloid(nnx.Module):

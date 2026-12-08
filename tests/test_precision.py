@@ -24,7 +24,6 @@ from flax import nnx
 
 from hyperbolix.manifolds import hyperboloid as hyperboloid_module
 from hyperbolix.manifolds import poincare as poincare_module
-from hyperbolix.manifolds import proper_velocity as proper_velocity_module
 from hyperbolix.manifolds.hyperboloid import Hyperboloid
 from hyperbolix.manifolds.poincare import Poincare
 from hyperbolix.manifolds.proper_velocity import ProperVelocity
@@ -43,10 +42,6 @@ class TestPoincareClassConstants:
     def test_hyperboloid_module_constants(self):
         """Verify hyperboloid constants are available from module."""
         assert hasattr(hyperboloid_module, "MIN_NORM")
-
-    def test_proper_velocity_module_constants(self):
-        """Verify PV constants are available from module."""
-        assert hasattr(proper_velocity_module, "MIN_NORM")
 
 
 class TestSingularPointGradients:
