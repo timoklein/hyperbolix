@@ -25,6 +25,7 @@ import pytest
 from hyperbolix.manifolds import Hyperboloid
 from hyperbolix.manifolds import hyperboloid as hyp_impl
 from hyperbolix.manifolds import proper_velocity as pv_impl
+from hyperbolix.nn import hyperboloid_core
 
 D = 3
 CURVATURES = (0.1, 1.0, 2.5)
@@ -92,6 +93,7 @@ OPS = {
     "dist (smoothened)": _hyp(lambda x, y, c: hyp_impl._dist_stable_smoothened(x, y, c)),
     "sqdist": _hyp(lambda x, y, c: hyp_impl._dist_squared(x, y, c)),
     "lorentzian_sqdist": _hyp(lambda x, y, c: hyp_impl._sqdist(x, y, c)),
+    "lorentz_sqdist_polar": _hyp(lambda x, y, c: hyperboloid_core._lorentz_sqdist_polar(x, y, c)),
     "logmap": lambda z: _covector(z, True) @ hyp_impl._logmap(_points(z)[1], _points(z)[0], z[2 * D]),
     "gyro_difference": lambda z: _covector(z, True) @ hyp_impl._gyro_difference(*_points(z)),
     "gyro_difference (close_pairs)": lambda z: _covector(z, True) @ hyp_impl._gyro_difference(*_points(z), True),
@@ -161,7 +163,7 @@ def _metric_hessian(z_Z: np.ndarray) -> np.ndarray:
 # ---------------------------------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("name", ["sqdist", "lorentzian_sqdist"])
+@pytest.mark.parametrize("name", ["sqdist", "lorentzian_sqdist", "lorentz_sqdist_polar"])
 @pytest.mark.parametrize("set_name", ["coincident", "both at origin"])
 def test_squared_distance_hessian_at_a_coincident_pair_is_twice_the_metric(name: str, set_name: str) -> None:
     """At offset 0 both squared distances have Hessian ``2·g`` (the first-order terms of ``d²`` and of
@@ -203,3 +205,43 @@ def test_sqdist_is_the_squared_geodesic_distance(dtype) -> None:
             assert abs(got_lor - want_lor) <= 16 * eps * max(1.0, theta) * want_lor, (c, theta, got_lor, want_lor)
             assert float(manifold.sqdist(x_A, x_A, c)) == 0.0
             assert float(manifold.lorentzian_sqdist(x_A, x_A, c)) == 0.0
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# _lorentz_sqdist_polar (nn/hyperboloid_core.py) is _sqdist, batched (H6)
+# ---------------------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_lorentz_sqdist_polar_is_sqdist_bitwise(dtype) -> None:
+    """The batched squared Lorentzian distance of the residual layer equals ``vmap(_sqdist)`` bit for bit, in value
+    and in the gradient in both points, under ``jit``, on far, near, mixed, coincident and origin pairs, and as an
+    ``(M, M)`` table from ``(M, 1, A)`` against ``(1, M, A)``."""
+    gen = np.random.default_rng(11)
+    c = jnp.asarray(0.7, dtype)
+    radii_x = np.concatenate([gen.uniform(0.0, 0.1, 8), gen.uniform(0.1, 6.0, 8), [0.0, 0.05, 2.0]])
+    radii_y = np.concatenate([gen.uniform(0.0, 0.1, 4), gen.uniform(0.1, 6.0, 12), [0.0, 0.05, 2.0]])
+
+    def at(radii):
+        u = gen.normal(size=(len(radii), 5))
+        s = (np.sinh(radii) / np.sqrt(0.7))[:, None] * u / np.linalg.norm(u, axis=1, keepdims=True)
+        return jax.vmap(lambda v: _lift(v, c))(jnp.asarray(s, dtype))
+
+    x_NA, y_NA = at(radii_x), at(radii_y)
+    y_NA = y_NA.at[-3:].set(x_NA[-3:])  # coincident pairs, one at the origin
+    batched = jax.jit(hyperboloid_core._lorentz_sqdist_polar)
+    reference = jax.jit(jax.vmap(hyp_impl._sqdist, in_axes=(0, 0, None)))
+    assert np.asarray(batched(x_NA, y_NA, c)).tobytes() == np.asarray(reference(x_NA, y_NA, c)).tobytes()
+
+    def total(fn):
+        return jax.jit(jax.grad(lambda x, y: jnp.sum(fn(x, y, c)), argnums=(0, 1)))
+
+    got = total(hyperboloid_core._lorentz_sqdist_polar)(x_NA, y_NA)
+    want = total(jax.vmap(hyp_impl._sqdist, in_axes=(0, 0, None)))(x_NA, y_NA)
+    for g, w in zip(got, want, strict=True):
+        assert np.asarray(g).tobytes() == np.asarray(w).tobytes()
+
+    table_MM = batched(x_NA[:, None, :], y_NA[None, :, :], c)
+    want_MM = jax.jit(jax.vmap(jax.vmap(hyp_impl._sqdist, in_axes=(None, 0, None)), in_axes=(0, None, None)))(x_NA, y_NA, c)
+    assert table_MM.shape == (len(radii_x), len(radii_y))
+    assert np.asarray(table_MM).tobytes() == np.asarray(want_MM).tobytes()
