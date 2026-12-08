@@ -219,7 +219,6 @@ def test_pool_jit():
 )
 def test_flatten_shape_bookkeeping(batch, height, width, spatial_dim):
     """(B, H, W, D+1) -> (B, H*W*D + 1): H*W blocks of D spatial dims plus one time coordinate."""
-    Hyperboloid(dtype=jnp.float64)
     key = jax.random.PRNGKey(60)
     x_BHWA = _make_hyperboloid_feature_map(key, batch, height, width, spatial_dim, c=1.0, dtype=jnp.float64)
     assert x_BHWA.shape == (batch, height, width, spatial_dim + 1)
@@ -231,7 +230,6 @@ def test_flatten_shape_bookkeeping(batch, height, width, spatial_dim):
 
 def test_flatten_shape_unbatched():
     """A bare (H, W, A) feature map (no leading batch axis) flattens to (H*W*D + 1,)."""
-    Hyperboloid(dtype=jnp.float64)
     key = jax.random.PRNGKey(61)
     x_BHWA = _make_hyperboloid_feature_map(key, batch=1, height=4, width=4, spatial_dim=8, c=1.0, dtype=jnp.float64)
 
@@ -280,7 +278,6 @@ def test_flatten_matches_manual_log_radius_concat(dtype):
 
 def test_flatten_single_pixel_reduces_to_identity():
     """H = W = 1 means N = 1 blocks, so the digamma scale is 1 and the point passes through."""
-    Hyperboloid(dtype=jnp.float64)
     key = jax.random.PRNGKey(64)
     c = 1.0
     x_BHWA = _make_hyperboloid_feature_map(key, batch=4, height=1, width=1, spatial_dim=12, c=c, dtype=jnp.float64)
@@ -323,7 +320,6 @@ def test_flatten_radius_stays_order_of_per_pixel_radius():
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 def test_flatten_jit_matches_eager(dtype):
     """JIT-compiled output matches eager execution (curvature passed as a static arg)."""
-    Hyperboloid(dtype=dtype)
     key = jax.random.PRNGKey(66)
     c = 1.0
     x_BHWA = _make_hyperboloid_feature_map(key, batch=4, height=4, width=4, spatial_dim=8, c=c, dtype=dtype)
@@ -340,7 +336,6 @@ def test_flatten_jit_matches_eager(dtype):
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 def test_flatten_gradients_finite(dtype):
     """Gradients through hyperboloid_flatten2d are finite."""
-    Hyperboloid(dtype=dtype)
     key = jax.random.PRNGKey(67)
     c = 1.0
     x_BHWA = _make_hyperboloid_feature_map(key, batch=2, height=3, width=3, spatial_dim=8, c=c, dtype=dtype)

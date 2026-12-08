@@ -46,7 +46,7 @@ _SPATIAL_ROWS = [[0.4, -0.6, 0.2, -1.1], [-0.3, 0.9, -0.5, 0.05]]
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 def test_hyp_relu_manifold_constraint_single(dtype):
-    """Test that hyp_relu output for single point lies on manifold."""
+    """Test that hyperboloid_relu output for single point lies on manifold."""
     hyperboloid = Hyperboloid(dtype=dtype)
     key = jax.random.PRNGKey(42)
     dim = 4
@@ -64,7 +64,7 @@ def test_hyp_relu_manifold_constraint_single(dtype):
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 def test_hyp_relu_manifold_constraint_batch(dtype):
-    """Test that hyp_relu output for batch lies on manifold."""
+    """Test that hyperboloid_relu output for batch lies on manifold."""
     hyperboloid = Hyperboloid(dtype=dtype)
     key = jax.random.PRNGKey(42)
     batch_size, dim = 8, 4
@@ -83,7 +83,7 @@ def test_hyp_relu_manifold_constraint_batch(dtype):
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 def test_hyp_relu_manifold_constraint_multi_dim(dtype):
-    """Test that hyp_relu output for multi-dimensional batch lies on manifold."""
+    """Test that hyperboloid_relu output for multi-dimensional batch lies on manifold."""
     hyperboloid = Hyperboloid(dtype=dtype)
     key = jax.random.PRNGKey(42)
     batch, height, width, dim = 2, 4, 4, 3
@@ -102,7 +102,7 @@ def test_hyp_relu_manifold_constraint_multi_dim(dtype):
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 def test_hyp_leaky_relu_manifold_constraint(dtype):
-    """Test that hyp_leaky_relu output lies on manifold."""
+    """Test that hyperboloid_leaky_relu output lies on manifold."""
     hyperboloid = Hyperboloid(dtype=dtype)
     key = jax.random.PRNGKey(43)
     batch_size, dim = 8, 4
@@ -118,7 +118,7 @@ def test_hyp_leaky_relu_manifold_constraint(dtype):
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 def test_hyp_tanh_manifold_constraint(dtype):
-    """Test that hyp_tanh output lies on manifold."""
+    """Test that hyperboloid_tanh output lies on manifold."""
     hyperboloid = Hyperboloid(dtype=dtype)
     key = jax.random.PRNGKey(44)
     batch_size, dim = 8, 4
@@ -134,7 +134,7 @@ def test_hyp_tanh_manifold_constraint(dtype):
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 def test_hyp_swish_manifold_constraint(dtype):
-    """Test that hyp_swish output lies on manifold."""
+    """Test that hyperboloid_swish output lies on manifold."""
     hyperboloid = Hyperboloid(dtype=dtype)
     key = jax.random.PRNGKey(45)
     batch_size, dim = 8, 4
@@ -150,7 +150,7 @@ def test_hyp_swish_manifold_constraint(dtype):
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 def test_hyp_gelu_manifold_constraint(dtype):
-    """Test that hyp_gelu output lies on manifold."""
+    """Test that hyperboloid_gelu output lies on manifold."""
     hyperboloid = Hyperboloid(dtype=dtype)
     key = jax.random.PRNGKey(46)
     batch_size, dim = 8, 4
@@ -189,7 +189,7 @@ def test_hyperboloid_gelu_default_c_out_is_c(dtype, c):
 
 
 def test_hyp_relu_shape_multi_dim():
-    """Test that hyp_relu preserves shape/dtype for multi-dimensional batches.
+    """Test that hyperboloid_relu preserves shape/dtype for multi-dimensional batches.
 
     float32 because that is the dtype a stray ``Hyperboloid(dtype=float64)``
     instance would silently promote under ``JAX_ENABLE_X64=1``.
@@ -220,7 +220,7 @@ def test_activation_applies_euclidean_fn_to_spatial(name, hyp_fn, euclidean_fn, 
 
     The per-activation semantics check: an independent transcription of the HRC
     formula against the plain ``jax.nn`` function on the spatial block. Without
-    it nothing distinguishes ``hyp_leaky_relu`` / ``hyp_swish`` from the identity
+    it nothing distinguishes ``hyperboloid_leaky_relu`` / ``hyperboloid_swish`` from the identity
     (the manifold-constraint and shape tests pass for a pass-through), and the
     ``1/c`` in the time reconstruction is only pinned at a non-unit curvature.
 
@@ -268,7 +268,7 @@ def test_hrc_scales_spatial_by_sqrt_curvature_ratio(name, hyp_fn, euclidean_fn):
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 def test_hyp_relu_negative_components_zeroed(dtype):
-    """Test that negative spatial components become zero after hyp_relu."""
+    """Test that negative spatial components become zero after hyperboloid_relu."""
     hyperboloid = Hyperboloid(dtype=dtype)
     # Create a point with some negative spatial components
     x = jnp.array([1.5, 0.3, -0.5, 0.2, -0.1], dtype=dtype)
@@ -310,7 +310,7 @@ def test_hyp_leaky_relu_negative_slope(negative_slope):
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 def test_hyp_tanh_bounded(dtype):
-    """Test that hyp_tanh produces bounded spatial components."""
+    """Test that hyperboloid_tanh produces bounded spatial components."""
     hyperboloid = Hyperboloid(dtype=dtype)
     key = jax.random.PRNGKey(42)
     batch_size, dim = 8, 4
@@ -333,7 +333,7 @@ def test_hyp_tanh_bounded(dtype):
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 def test_hyp_relu_gradients(dtype):
-    """Test that hyp_relu has finite gradients."""
+    """Test that hyperboloid_relu has finite gradients."""
     hyperboloid = Hyperboloid(dtype=dtype)
     key = jax.random.PRNGKey(42)
     dim = 4
@@ -353,7 +353,7 @@ def test_hyp_relu_gradients(dtype):
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 def test_hyp_leaky_relu_gradients(dtype):
-    """Test that hyp_leaky_relu has finite gradients."""
+    """Test that hyperboloid_leaky_relu has finite gradients."""
     hyperboloid = Hyperboloid(dtype=dtype)
     key = jax.random.PRNGKey(43)
     dim = 4
@@ -373,7 +373,7 @@ def test_hyp_leaky_relu_gradients(dtype):
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 def test_hyp_tanh_gradients(dtype):
-    """Test that hyp_tanh has finite gradients."""
+    """Test that hyperboloid_tanh has finite gradients."""
     hyperboloid = Hyperboloid(dtype=dtype)
     key = jax.random.PRNGKey(44)
     dim = 4
@@ -393,7 +393,7 @@ def test_hyp_tanh_gradients(dtype):
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 def test_hyp_swish_gradients(dtype):
-    """Test that hyp_swish has finite gradients."""
+    """Test that hyperboloid_swish has finite gradients."""
     hyperboloid = Hyperboloid(dtype=dtype)
     key = jax.random.PRNGKey(45)
     dim = 4
@@ -413,7 +413,7 @@ def test_hyp_swish_gradients(dtype):
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 def test_hyp_gelu_gradients(dtype):
-    """Test that hyp_gelu has finite gradients."""
+    """Test that hyperboloid_gelu has finite gradients."""
     hyperboloid = Hyperboloid(dtype=dtype)
     key = jax.random.PRNGKey(46)
     dim = 4
@@ -439,7 +439,7 @@ def test_hyp_gelu_gradients(dtype):
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 @pytest.mark.parametrize("c", [0.5, 1.0, 2.0])
 def test_hyp_relu_different_curvatures(dtype, c):
-    """Test that hyp_relu works with different curvature values."""
+    """Test that hyperboloid_relu works with different curvature values."""
     hyperboloid = Hyperboloid(dtype=dtype)
     key = jax.random.PRNGKey(42)
     batch_size, dim = 8, 4
@@ -456,7 +456,7 @@ def test_hyp_relu_different_curvatures(dtype, c):
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 @pytest.mark.parametrize("c", [0.5, 1.0, 2.0])
 def test_hyp_tanh_different_curvatures(dtype, c):
-    """Test that hyp_tanh works with different curvature values."""
+    """Test that hyperboloid_tanh works with different curvature values."""
     hyperboloid = Hyperboloid(dtype=dtype)
     key = jax.random.PRNGKey(44)
     batch_size, dim = 8, 4
@@ -477,7 +477,7 @@ def test_hyp_tanh_different_curvatures(dtype, c):
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 def test_hyp_relu_zero_spatial_components(dtype):
-    """Test hyp_relu with zero spatial components."""
+    """Test hyperboloid_relu with zero spatial components."""
     hyperboloid = Hyperboloid(dtype=dtype)
     # Point at origin
     x = jnp.array([1.0, 0.0, 0.0, 0.0], dtype=dtype)
@@ -492,7 +492,7 @@ def test_hyp_relu_zero_spatial_components(dtype):
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 def test_hyp_relu_moderate_magnitude(dtype):
-    """Test hyp_relu with moderate magnitude inputs."""
+    """Test hyperboloid_relu with moderate magnitude inputs."""
     hyperboloid = Hyperboloid(dtype=dtype)
     key = jax.random.PRNGKey(42)
     batch_size, dim = 8, 4
@@ -510,7 +510,7 @@ def test_hyp_relu_moderate_magnitude(dtype):
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 def test_hyp_tanh_moderate_magnitude(dtype):
-    """Test hyp_tanh with moderate magnitude inputs."""
+    """Test hyperboloid_tanh with moderate magnitude inputs."""
     hyperboloid = Hyperboloid(dtype=dtype)
     key = jax.random.PRNGKey(44)
     batch_size, dim = 8, 4

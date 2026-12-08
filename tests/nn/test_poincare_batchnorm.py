@@ -44,7 +44,6 @@ def test_poincare_midpoint_identical_points(make_poincare_points, dtype):
     """Midpoint of N copies of the same point equals that point."""
     key = jax.random.PRNGKey(0)
     c = 1.0
-    Poincare(dtype=dtype)
     single = make_poincare_points(key, (4,), c, dtype)  # (C,)
     repeated_NC = jnp.tile(single, (10, 1))  # (10, C)
 
@@ -83,7 +82,6 @@ def test_poincare_midpoint_gradients(make_poincare_points, dtype):
     """Gradients through midpoint are finite."""
     key = jax.random.PRNGKey(1)
     c = 1.0
-    Poincare(dtype=dtype)
     x_NC = make_poincare_points(key, (8, 4), c, dtype)
 
     def loss_fn(x):

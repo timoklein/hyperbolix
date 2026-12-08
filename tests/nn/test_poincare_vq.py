@@ -189,7 +189,6 @@ def test_weighted_midpoint_is_the_lorentz_centroid_f64(c, on_gpu):
     dist_N = jax.vmap(manifold64.dist, in_axes=(0, 0, None))(got_NC, ref_NC, c)
     assert float(jnp.max(dist_N)) < 1e-12, dist_N
 
-    Poincare(dtype=jnp.float32)
     got32_NC = poincare_weighted_midpoint(points64_MC.astype(jnp.float32), weights64_NM.astype(jnp.float32), c)
     dist32_N = jax.vmap(manifold64.dist, in_axes=(0, 0, None))(got32_NC.astype(jnp.float64), ref_NC, c)
     assert float(jnp.max(dist32_N)) < (1e-3 if on_gpu else 5e-4), dist32_N
@@ -277,7 +276,6 @@ def test_weighted_midpoint_memory_is_bounded_for_many_rows():
     use): the Klein deviations are taken in row blocks, so the compiled temporary memory stays far
     below the (N, M, C) tensor, which is 1 GiB at N = 512, M = 8192, C = 64 in float32 (v1.5.2's
     GEMM form needed 2 MiB). Forward and gradient."""
-    Poincare(dtype=jnp.float32)
     N, M, C = 512, 8192, 64
     points_MC = jax.ShapeDtypeStruct((M, C), jnp.float32)
     weights_NM = jax.ShapeDtypeStruct((N, M), jnp.float32)
@@ -302,7 +300,6 @@ def test_weighted_midpoint_row_blocks_match_the_dense_form(dtype, monkeypatch):
     from hyperbolix.nn import poincare_batchnorm
 
     c = 1.0
-    Poincare(dtype=dtype)
     rng = np.random.default_rng(5)
     points_MC = jnp.stack([_ball_point_at(a, rng.standard_normal(4), c, dtype) for a in (0.5, 2.0, 5.0, 8.0, 9.0, 3.0)])
     weights_NM = jnp.asarray(rng.uniform(0.0, 1.0, (7, 6)), dtype).at[2].set(0.0)
@@ -346,7 +343,6 @@ def test_weighted_midpoint_derivatives_match_central_differences(form):
     may let ``form="gemm"`` take its floor, whose first derivative is exact there; at c = 0 it must not
     take it, because the floor lacks the spread term's c-derivative."""
     dtype = jnp.float64
-    Poincare(dtype=dtype)
     rng = np.random.default_rng(2)
     weights_NM = jnp.asarray(rng.uniform(0.2, 1.0, (2, 4)))
 
@@ -383,7 +379,6 @@ def test_weighted_midpoint_computes_in_the_points_dtype(form):
 def test_weighted_midpoint_variance_form_is_the_default(dtype):
     """``form="variance"`` is the call without ``form``, bit for bit, in value and gradient."""
     c = 1.0
-    Poincare(dtype=dtype)
     rng = np.random.default_rng(11)
     points_MC = jnp.stack([_ball_point_at(a, rng.standard_normal(4), c, dtype) for a in (0.5, 2.0, 5.0, 8.0, 9.0)])
     weights_NM = jnp.asarray(rng.uniform(0.0, 1.0, (3, 5)), dtype).at[1].set(0.0)
@@ -404,7 +399,6 @@ def test_weighted_midpoint_variance_form_is_the_default(dtype):
 
 
 def test_weighted_midpoint_rejects_an_unknown_form():
-    Poincare(dtype=jnp.float32)
     with pytest.raises(ValueError, match="form must be"):
         poincare_weighted_midpoint(jnp.zeros((2, 3)), jnp.ones((1, 2)), 1.0, centroid_form="literal")
 
@@ -565,7 +559,6 @@ def test_weighted_midpoint_gemm_second_derivatives_match_central_differences():
     the floor get the floor's second derivative in the points, which misses the spread term's (its value and
     first derivative there are 0, its second derivative is not)."""
     dtype = jnp.float64
-    Poincare(dtype=dtype)
     rng = np.random.default_rng(2)
     weights_NM = jnp.asarray(rng.uniform(0.2, 1.0, (2, 4)))
     cloud_MC = jnp.stack([_ball_point_at(a, rng.standard_normal(3), 1.0, dtype) for a in (0.3, 1.0, 2.0, 3.0)])
@@ -664,7 +657,6 @@ def test_weighted_midpoint_gemm_memory_has_no_pair_tensor():
     temporary memory than one (N, M, C) block (64 MiB): the form contracts and never broadcasts, and the
     floor's per-row sign check of the weights is a plain reduction. (XLA:CPU measured 2.1 MiB forward and
     2.3 MiB for the gradient.)"""
-    Poincare(dtype=jnp.float32)
     points_MC = jax.ShapeDtypeStruct((8192, 64), jnp.float32)
     weights_NM = jax.ShapeDtypeStruct((512, 8192), jnp.float32)
 
