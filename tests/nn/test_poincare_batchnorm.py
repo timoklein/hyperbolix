@@ -496,3 +496,16 @@ def test_poincare_bn_requires_its_arguments(make_tangent_input):
         bn(x_BHWC)
     with pytest.raises(TypeError):
         bn(x_BHWC, 1.0, True)
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_poincare_bn_default_dtype_is_the_inputs(make_tangent_input, dtype):
+    """``dtype=None`` (the default) computes in the input's dtype: a float64 input under x64 gives
+    float64 output bit-identical to ``dtype=jnp.float64``, a float32 input gives float32 output
+    bit-identical to ``dtype=jnp.float32``, and a float64 ``c`` does not promote the output."""
+    x_BHWC = make_tangent_input(jax.random.PRNGKey(3), (2, 3, 3, 4), dtype)
+    out_default = PoincareBatchNorm2D(dim=4)(x_BHWC, 0.7)
+    out_explicit = PoincareBatchNorm2D(dim=4, dtype=dtype)(x_BHWC, 0.7)
+    assert out_default.dtype == out_explicit.dtype == jnp.dtype(dtype)
+    assert jnp.array_equal(out_default, out_explicit)
+    assert PoincareBatchNorm2D(dim=4)(x_BHWC, jnp.asarray(0.7, dtype=jnp.float64)).dtype == jnp.dtype(dtype)

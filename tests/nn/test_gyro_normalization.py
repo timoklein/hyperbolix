@@ -1081,6 +1081,28 @@ def test_rms_rejects_wrong_feature_width(cfg_rms, use_bias):
             rms(bad, c=1.0)
 
 
+@pytest.mark.parametrize(
+    "model, kind",
+    [("hyperboloid", "bn"), ("pv", "bn"), ("hyperboloid", "rms"), ("pv", "rms"), ("poincare", "rms")],
+)
+@pytest.mark.parametrize("dtype", DTYPES)
+def test_gyro_norms_default_dtype_is_the_inputs(model, kind, dtype):
+    """``dtype=None`` (the default) computes in the input's dtype: a float64 input under x64 gives
+    float64 output bit-identical to ``dtype=jnp.float64``, a float32 input gives float32 output
+    bit-identical to ``dtype=jnp.float32``, and a float64 ``c`` does not promote the output."""
+    cfg = CONFIGS[model]
+    dim = 5 + cfg["time"]
+    kw = {"use_bias": True} if kind == "rms" else {}
+    layers = [cfg[kind](dim=dim, **kw), cfg[kind](dim=dim, dtype=dtype, **kw)]
+    for layer in layers:  # a non-zero bias, so that the gyro-translation is exercised too
+        layer.bias[...] = jnp.linspace(-0.2, 0.3, 5, dtype=jnp.float32)
+    x = cfg["points"](jax.random.PRNGKey(7), (8, 5), 0.7, dtype)
+    out_default, out_explicit = (layer(x, 0.7) for layer in layers)
+    assert out_default.dtype == out_explicit.dtype == jnp.dtype(dtype)
+    assert jnp.array_equal(out_default, out_explicit)
+    assert layers[0](x, jnp.asarray(0.7, dtype=jnp.float64)).dtype == jnp.dtype(dtype)
+
+
 @pytest.mark.parametrize("use_running_average", [False, True], ids=["train", "eval"])
 def test_bn_rejects_wrong_feature_width(cfg, use_running_average):
     """An input whose last axis does not match ``dim`` raises a ``ValueError`` that names ``dim``, in
