@@ -15,12 +15,10 @@ Key Features:
 Example:
     >>> from flax import nnx
     >>> from hyperbolix.optim import riemannian_sgd
-    >>> from hyperbolix.nn import HypLinearPoincare
-    >>> from hyperbolix.manifolds.poincare import Poincare
+    >>> from hyperbolix.nn import PoincareGaneaLinear
     >>>
     >>> # Create model with manifold parameters
-    >>> manifold = Poincare()
-    >>> layer = HypLinearPoincare(manifold, 10, 5, rngs=nnx.Rngs(0))
+    >>> layer = PoincareGaneaLinear(in_dim=10, out_dim=5, input_space="manifold", c=1.0, rngs=nnx.Rngs(0))
     >>>
     >>> # Create Riemannian optimizer
     >>> tx = riemannian_sgd(learning_rate=0.01, momentum=0.9)
