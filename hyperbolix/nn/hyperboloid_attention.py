@@ -32,9 +32,10 @@ from jax.typing import DTypeLike
 from jaxtyping import Array, Float
 
 from hyperbolix.utils.math_utils import floor_at, safe_hypot_norm
+from hyperbolix.utils.precision import MATMUL_PRECISION
 
 from ._helpers import _cast_params_to_input_dtype
-from .hyperboloid_core import MATMUL_PRECISION, hyperboloid_midpoint, spatial_to_hyperboloid
+from .hyperboloid_core import hyperboloid_midpoint, spatial_to_hyperboloid
 from .hyperboloid_linear import HyperboloidHTCLinear
 
 # Masked-score fill of HyperboloidSoftmaxAttention and HyperboloidFullAttention, the value HyperboloidMLA

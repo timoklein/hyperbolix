@@ -31,9 +31,10 @@ from hyperbolix.manifolds import Manifold
 from hyperbolix.manifolds.hyperboloid import Hyperboloid
 from hyperbolix.utils.curvature import _inv_softplus
 from hyperbolix.utils.math_utils import MIN_NORM, floor_at, safe_hypot, safe_norm, safe_sqrt
+from hyperbolix.utils.precision import MATMUL_PRECISION
 
 from ._helpers import init_dtype, quotient_in_input_dtype
-from .hyperboloid_core import MATMUL_PRECISION, build_spacelike_V, hyperboloid_htc, sinh_lift_to_hyperboloid
+from .hyperboloid_core import build_spacelike_V, hyperboloid_htc, sinh_lift_to_hyperboloid
 
 _INPUT_SPACES = ("tangent", "manifold")
 

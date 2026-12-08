@@ -43,7 +43,9 @@ from flax import nnx
 from jax.typing import DTypeLike
 from jaxtyping import Array, Bool, Float, Int
 
-from .hyperboloid_core import MATMUL_PRECISION, hyperboloid_midpoint, spatial_to_hyperboloid
+from hyperbolix.utils.precision import MATMUL_PRECISION
+
+from .hyperboloid_core import hyperboloid_midpoint, spatial_to_hyperboloid
 from .hyperboloid_linear import HyperboloidHTCLinear
 from .hyperboloid_positional import hope_rotate_space
 from .hyperboloid_regularization import HyperboloidHRCRMSNorm
