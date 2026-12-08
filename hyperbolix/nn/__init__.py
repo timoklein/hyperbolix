@@ -25,11 +25,11 @@ from .hyperboloid_attention import (
     focus_transform,
 )
 from .hyperboloid_conv import (
-    FGGConv2D,
-    HypConv2DHyperboloid,
-    HypConv2DHyperboloidFHNN,
-    HypConv2DHyperboloidILNN,
-    LorentzConv2D,
+    HyperboloidFGGConv2D,
+    HyperboloidFHCNNConv2D,
+    HyperboloidFHNNConv2D,
+    HyperboloidHRCConv2D,
+    HyperboloidILNNConv2D,
 )
 from .hyperboloid_core import (
     build_spacelike_V,
@@ -45,13 +45,13 @@ from .hyperboloid_core import (
     sinh_lift_to_hyperboloid,
     spatial_to_hyperboloid,
 )
-from .hyperboloid_embedding import LorentzEmbedding, hyperboloid_embedding_init
+from .hyperboloid_embedding import HyperboloidEmbedding, hyperboloid_embedding_init
 from .hyperboloid_linear import (
-    FGGLinear,
+    HyperboloidFGGLinear,
+    HyperboloidFHCNNLinear,
+    HyperboloidFHNNLinear,
     HyperboloidHTCLinear,
-    HypLinearHyperboloidFHCNN,
-    HypLinearHyperboloidFHNN,
-    HypLinearHyperboloidPLFC,
+    HyperboloidPLFCLinear,
 )
 from .hyperboloid_mla import HyperboloidMLA
 from .hyperboloid_moe import (
@@ -63,7 +63,7 @@ from .hyperboloid_moe import (
     moe_sequence_balance_loss,
 )
 from .hyperboloid_positional import HyperboloidPositionalEncoding, HyperboloidRoPE, hope, hope_rotate_space
-from .hyperboloid_regression import FGGLorentzMLR, HypRegressionHyperboloid
+from .hyperboloid_regression import HyperboloidFGGMLR, HyperboloidFHCNNMLR
 from .hyperboloid_regularization import (
     HyperboloidFGGBatchNorm,
     HyperboloidHRCBatchNorm,
@@ -83,23 +83,13 @@ from .pv_linear import HypLinearPV
 from .pv_regression import HypRegressionPV
 
 __all__ = [
-    "FGGConv2D",
-    "FGGLinear",
-    "FGGLorentzMLR",
-    "HypConv2DHyperboloid",
-    "HypConv2DHyperboloidFHNN",
-    "HypConv2DHyperboloidILNN",
     "HypConv2DPV",
     "HypConv2DPoincare",
     "HypLinearHyperboloidBusemann",
-    "HypLinearHyperboloidFHCNN",
-    "HypLinearHyperboloidFHNN",
-    "HypLinearHyperboloidPLFC",
     "HypLinearPV",
     "HypLinearPoincare",
     "HypLinearPoincareBusemann",
     "HypLinearPoincarePP",
-    "HypRegressionHyperboloid",
     "HypRegressionHyperboloidBusemann",
     "HypRegressionPV",
     "HypRegressionPoincare",
@@ -108,26 +98,36 @@ __all__ = [
     "HypVQEmbeddingPoincare",
     "HypVQMLRPoincare",
     "HyperPPFeatureScaling",
+    "HyperboloidEmbedding",
     "HyperboloidFGGBatchNorm",
+    "HyperboloidFGGConv2D",
+    "HyperboloidFGGLinear",
+    "HyperboloidFGGMLR",
+    "HyperboloidFHCNNConv2D",
+    "HyperboloidFHCNNLinear",
+    "HyperboloidFHCNNMLR",
+    "HyperboloidFHNNConv2D",
+    "HyperboloidFHNNLinear",
     "HyperboloidFullAttention",
     "HyperboloidGyroBatchNorm",
     "HyperboloidGyroRMSNorm",
     "HyperboloidHRCBatchNorm",
+    "HyperboloidHRCConv2D",
     "HyperboloidHRCDropout",
     "HyperboloidHRCLayerNorm",
     "HyperboloidHRCRMSNorm",
     "HyperboloidHTCLinear",
+    "HyperboloidILNNConv2D",
     "HyperboloidLinearAttention",
     "HyperboloidMLA",
     "HyperboloidMoE",
     "HyperboloidMoEGate",
+    "HyperboloidPLFCLinear",
     "HyperboloidPositionalEncoding",
     "HyperboloidResidual",
     "HyperboloidRoPE",
     "HyperboloidSoftmaxAttention",
     "HyperboloidSwiGLU",
-    "LorentzConv2D",
-    "LorentzEmbedding",
     "MoERoutingStats",
     "PoincareBatchNorm2D",
     "PoincareGyroRMSNorm",

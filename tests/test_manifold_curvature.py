@@ -605,7 +605,7 @@ class TestTrainingIntegration:
 
     @pytest.mark.parametrize("parameterization", PARAMETERIZATIONS)
     def test_hyperboloid_curvature_trains(self, parameterization):
-        from hyperbolix.nn import FGGLinear, FGGLorentzMLR
+        from hyperbolix.nn import HyperboloidFGGLinear, HyperboloidFGGMLR
 
         manifold = Hyperboloid()
 
@@ -613,8 +613,8 @@ class TestTrainingIntegration:
             def __init__(self, m, rngs: nnx.Rngs):
                 self.manifold = m
                 self.curvature = LearnableCurvature(init_c=1.0, parameterization=parameterization)
-                self.fc = FGGLinear(5, 4, rngs=rngs, activation=jax.nn.relu)
-                self.head = FGGLorentzMLR(4, 3, rngs=rngs)
+                self.fc = HyperboloidFGGLinear(in_dim=5, out_dim=4, rngs=rngs, activation=jax.nn.relu, init_gain=1.0)
+                self.head = HyperboloidFGGMLR(in_dim=4, out_dim=3, rngs=rngs)
 
             def __call__(self, x):
                 c = self.curvature()

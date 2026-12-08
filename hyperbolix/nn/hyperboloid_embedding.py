@@ -2,7 +2,7 @@
 
 Dimension key:
   V: vocabulary size (num_embeddings)
-  A: ambient dim (features = S + 1, time coordinate first)
+  A: ambient dim (dim = S + 1, time coordinate first)
   S: spatial dim
   ...: the id batch shape, e.g. (B, L)
 
@@ -77,13 +77,14 @@ def hyperboloid_embedding_init(
     return jax.vmap(manifold.expmap_0, in_axes=(0, None))(tangent_VA, c)
 
 
-class LorentzEmbedding(nnx.Module):
+class HyperboloidEmbedding(nnx.Module):
     """Token embedding on the hyperboloid (HELM's ``LorentzEmbeddings`` without positional encoding).
 
-    Looks up rows of a ``(V, A)`` table of hyperboloid points at curvature ``c`` and, when
-    ``c_out`` is given, maps them onto the ``c_out`` sheet by scaling the whole ambient vector by
-    ``sqrt(c/c_out)`` (HELM: ``emb * sqrt(k_out/k_in)``). That map keeps the scaled radius
-    ``sqrt(c)·d`` of every row.
+    Looks up rows of a ``(V, A)`` table of hyperboloid points stored at curvature ``c`` (the
+    constructor's) and maps them onto the sheet of the call's curvature ``c`` by scaling the whole
+    ambient vector by ``sqrt(c_table/c)`` (HELM: ``emb * sqrt(k_out/k_in)``). That map keeps the
+    scaled radius ``sqrt(c)·d`` of every row; at the table's own curvature it is the identity, bit
+    for bit.
 
     Two parameterizations, matching HELM's two configurations:
 
@@ -98,73 +99,76 @@ class LorentzEmbedding(nnx.Module):
       and AdamW for the Euclidean parameters.
     - ``"spatial"`` (HELM ``project_emb=1``, the 1B model): a Euclidean ``nnx.Param`` of shape
       ``(V, A - 1)`` with ``N(0, 1)`` entries (``torch.nn.Embedding``'s init) holding the spatial
-      coordinates at ``c``; the forward pass rebuilds the time slot with
+      coordinates at the table's ``c``; the forward pass rebuilds the time slot with
       :func:`~hyperbolix.nn.hyperboloid_core.spatial_to_hyperboloid`. Train it with a
       Euclidean optimizer. Its rows start at spatial norm ``≈ sqrt(A - 1)``, i.e. geodesic radius
       ``≈ asinh(sqrt(c·(A - 1)))/sqrt(c)`` (4.0 at ``A = 768``, ``c = 1``). HELM's projection
-      rebuilds time at ``k_in`` and applies no ``c_out`` map; here ``c_out`` acts as in the
-      manifold path.
+      rebuilds time at ``k_in`` and applies no output-curvature map; here the call's ``c`` acts as
+      in the manifold path.
 
     The table's curvature ``c`` is fixed at construction: a ``ManifoldParam`` lives on one sheet,
     and the optimizer reads its curvature from the parameter's metadata.
 
     Args:
         num_embeddings: Vocabulary size ``V``.
-        features: Ambient dimension ``A`` of the output points (spatial dim + 1, ``>= 2``).
+        dim: Ambient dimension ``A`` of the output points (spatial dim + 1, ``>= 2``).
+        c: Curvature the table is stored on (positive).
         rngs: NNX RNG streams; the init draws from ``rngs.params()``.
-        c: Curvature the table is stored on (positive, default 1.0).
         parameterization: ``"manifold"`` (default) or ``"spatial"``, see above.
         init_radius: Geodesic radius of every row at init for ``"manifold"`` (default 1.0, HELM's
             scale); ignored for ``"spatial"``.
+        dtype: Compute and output dtype; None (default) uses the table's dtype (``param_dtype``).
         param_dtype: Storage dtype of the table (default ``jnp.float32``, pinned so it does not
-            become float64 under ``jax_enable_x64``). The output has this dtype.
+            become float64 under ``jax_enable_x64``).
 
     Attributes:
         embedding: The table, a ``ManifoldParam`` ``(V, A)`` or an ``nnx.Param`` ``(V, A - 1)``.
-        manifold: The ``Hyperboloid`` instance the ``"manifold"`` table is tagged with.
     """
 
     def __init__(
         self,
-        num_embeddings: int,
-        features: int,
         *,
+        num_embeddings: int,
+        dim: int,
+        c: float,
         rngs: nnx.Rngs,
-        c: float = 1.0,
         parameterization: Literal["manifold", "spatial"] = "manifold",
         init_radius: float = 1.0,
+        dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
     ):
         if parameterization not in ("manifold", "spatial"):
-            raise ValueError(f"LorentzEmbedding: parameterization must be 'manifold' or 'spatial', got {parameterization!r}")
-        if features < 2:
-            raise ValueError(f"LorentzEmbedding: features is the ambient dim (spatial + 1) and must be >= 2, got {features}")
+            raise ValueError(
+                f"HyperboloidEmbedding: parameterization must be 'manifold' or 'spatial', got {parameterization!r}"
+            )
+        if dim < 2:
+            raise ValueError(f"HyperboloidEmbedding: dim is the ambient dim (spatial + 1) and must be >= 2, got {dim}")
         if num_embeddings < 1:
-            raise ValueError(f"LorentzEmbedding: num_embeddings must be >= 1, got {num_embeddings}")
+            raise ValueError(f"HyperboloidEmbedding: num_embeddings must be >= 1, got {num_embeddings}")
         if not c > 0:
-            raise ValueError(f"LorentzEmbedding: c must be positive, got {c}")
+            raise ValueError(f"HyperboloidEmbedding: c must be positive, got {c}")
         if init_radius < 0:
-            raise ValueError(f"LorentzEmbedding: init_radius must be >= 0, got {init_radius}")
+            raise ValueError(f"HyperboloidEmbedding: init_radius must be >= 0, got {init_radius}")
 
         self.num_embeddings = num_embeddings
-        self.features = features
+        self.dim = dim
         self.c = c
         self.parameterization = parameterization
-        self.manifold = Hyperboloid(dtype=jnp.dtype(param_dtype))
+        self.dtype = dtype
 
         key = rngs.params()
         if parameterization == "manifold":
             table_VA = hyperboloid_embedding_init(
-                key, c, num_embeddings=num_embeddings, dim=features, radius=init_radius, dtype=param_dtype
+                key, c, num_embeddings=num_embeddings, dim=dim, radius=init_radius, dtype=param_dtype
             )
-            self.embedding = ManifoldParam(table_VA, manifold=self.manifold, c=c)
+            self.embedding = ManifoldParam(table_VA, manifold=Hyperboloid(dtype=jnp.dtype(param_dtype)), c=c)
         else:
-            self.embedding = nnx.Param(jax.random.normal(key, (num_embeddings, features - 1), dtype=param_dtype))
+            self.embedding = nnx.Param(jax.random.normal(key, (num_embeddings, dim - 1), dtype=param_dtype))
 
     def __call__(
         self,
         ids: Int[Array, "..."],
-        c_out: float | Float[Array, ""] | None = None,
+        c: float | Float[Array, ""],
     ) -> Float[Array, "... A"]:
         """Look up token ids.
 
@@ -174,27 +178,28 @@ class LorentzEmbedding(nnx.Module):
                 silently clamped valid row. Ids from ``-V`` to ``-1`` count from the end, like
                 Python indices, and return valid rows: a ``-1`` padding id gets the last token's
                 row without an error.
-            c_out: Curvature of the output sheet; ``None`` (default) keeps the table's ``c``. May be
-                a traced value (e.g. from ``LearnableCurvature``).
+            c: Curvature of the output sheet (positive). Passing the table's own curvature returns
+                the stored rows unchanged. May be a traced value (e.g. from ``LearnableCurvature``):
+                the output then depends on ``c`` even where ``c`` equals the table's curvature
+                (``d out/dc = -out/(2c)`` for ``"manifold"``), so a learnable curvature passed here
+                receives a gradient from the embedding. To look up the stored rows with no
+                dependence on any curvature, pass the table's own ``emb.c`` (a Python float).
 
         Returns:
-            Points of shape ``(..., A)`` on the hyperboloid of curvature ``c_out`` (or ``c``).
+            Points of shape ``(..., A)`` on the hyperboloid of curvature ``c``.
         """
         if not jnp.issubdtype(jnp.asarray(ids).dtype, jnp.integer):
-            raise ValueError(f"LorentzEmbedding: ids must be integers, got dtype {jnp.asarray(ids).dtype}")
-        dtype = self.embedding[...].dtype
+            raise ValueError(f"HyperboloidEmbedding: ids must be integers, got dtype {jnp.asarray(ids).dtype}")
+        table = self.embedding[...]  # (V, A) or (V, S)
+        dtype = table.dtype if self.dtype is None else jnp.dtype(self.dtype)
+        table = table.astype(dtype)
         if self.parameterization == "spatial":
-            table_VS = self.embedding[...]  # (V, S)
-            spatial_S = jnp.take(table_VS, ids, axis=0)  # (..., S)
-            target_c = self.c if c_out is None else c_out
-            return spatial_to_hyperboloid(
-                spatial_S, jnp.asarray(self.c, dtype=dtype), c_out=jnp.asarray(target_c, dtype=dtype)
-            )  # (..., A)
+            spatial_S = jnp.take(table, ids, axis=0)  # (..., S)
+            return spatial_to_hyperboloid(spatial_S, jnp.asarray(self.c, dtype=dtype), c_out=jnp.asarray(c, dtype=dtype))
 
-        table_VA = self.embedding[...]  # (V, A)
-        rows_A = jnp.take(table_VA, ids, axis=0)  # (..., A)
-        if c_out is None:
-            return rows_A
-        # <s·x, s·x>_L = -s²/c = -1/c_out for s = sqrt(c/c_out): the whole ambient vector scales.
-        sheet_scale = jnp.sqrt(jnp.asarray(self.c, dtype=dtype) / jnp.asarray(c_out, dtype=dtype))  # scalar
+        rows_A = jnp.take(table, ids, axis=0)  # (..., A)
+        # <s·x, s·x>_L = -s²/c_table = -1/c for s = sqrt(c_table/c): the whole ambient vector scales.
+        # At c = c_table the scale is exactly 1.0 (x/x and sqrt(1) are exact), so the rows come back
+        # bit for bit.
+        sheet_scale = jnp.sqrt(jnp.asarray(self.c, dtype=dtype) / jnp.asarray(c, dtype=dtype))  # scalar
         return sheet_scale * rows_A

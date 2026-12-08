@@ -45,7 +45,7 @@ def test_concat_time_near_origin_matches_float64(op: str, c: float, spatial_scal
     (``logs/2026-12-03_gemini-audit/1d-gyro-core/probe_b11_old.out``). ``log_radius_concat``'s old
     spelling cancels too, but its ``s² ≈ 1/N`` factor keeps the error within 2.2 eps, so it keeps
     that spelling (rebuilding from the space part cost 1.3x the patch-based ILNN conv forward of
-    1.6.0; ``HypConv2DHyperboloidILNN`` now forms the same time formula as a window sum over
+    1.6.0; ``HyperboloidILNNConv2D`` now forms the same time formula as a window sum over
     ``t_i^2 - 1/c``); its rows guard it.
 
     On a GPU the space part of ``log_radius_concat`` is held to 6 eps instead of 2: the A100 gives 3.5e-7 to

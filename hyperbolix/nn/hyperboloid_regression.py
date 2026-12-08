@@ -2,8 +2,8 @@
 
 Dimension key:
   B: batch size
-  I: in_spatial (in_features - 1)    K: num_classes
-  Ai: in_ambient (in_features)
+  I: in_spatial (in_dim - 1)    K: out_dim
+  Ai: in_ambient (in_dim)
 """
 
 import jax
@@ -12,16 +12,16 @@ from flax import nnx
 from jax.typing import DTypeLike
 from jaxtyping import Array, Float
 
-from hyperbolix.manifolds.hyperboloid import Hyperboloid
 from hyperbolix.manifolds.protocol import ScalarCurvature
 from hyperbolix.utils.math_utils import asinh
 
 from ..utils.precision import MATMUL_PRECISION
-from ._helpers import init_dtype, validate_hyperboloid_manifold
+from ._helpers import init_dtype
 from .hyperboloid_core import build_spacelike_V
+from .hyperboloid_linear import _cast_to_compute_dtype, _check_input_space, _layer_hyperboloid
 
 
-class HypRegressionHyperboloid(nnx.Module):
+class HyperboloidFHCNNMLR(nnx.Module):
     """
     Fully Hyperbolic Convolutional Neural Networks multinomial linear regression layer (Hyperboloid model).
 
@@ -31,20 +31,21 @@ class HypRegressionHyperboloid(nnx.Module):
 
     Parameters
     ----------
-    manifold_module : object
-        Class-based Hyperboloid manifold instance
     in_dim : int
-        Dimension of the input space
+        Ambient input dimension (spatial + 1, the time coordinate included).
     out_dim : int
-        Dimension of the output space
+        Number of outputs (one score per hyperplane).
+    input_space : str
+        Type of the input tensor: ``"tangent"`` (a tangent vector at the origin, mapped onto the
+        hyperboloid with ``expmap_0``) or ``"manifold"`` (a hyperboloid point).
+        Note: This is a static configuration - changing it after initialization requires recompilation.
     rngs : nnx.Rngs
         Random number generators for parameter initialization
-    input_space : str
-        Type of the input tensor, either 'tangent' or 'manifold' (default: 'manifold').
-        Note: This is a static configuration - changing it after initialization requires recompilation.
+    dtype : DTypeLike or None
+        Compute and output dtype; None (default) uses the input's dtype.
     param_dtype : DTypeLike
         Storage dtype of the trainable parameters (default: jnp.float32).
-        Compute precision of manifold operations is set by ``manifold.dtype``.
+
     Notes
     -----
     JIT Compatibility:
@@ -59,23 +60,21 @@ class HypRegressionHyperboloid(nnx.Module):
 
     def __init__(
         self,
-        manifold_module: Hyperboloid,
+        *,
         in_dim: int,
         out_dim: int,
-        *,
+        input_space: str,
         rngs: nnx.Rngs,
-        input_space: str = "manifold",
+        dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
     ):
-        if input_space not in ["tangent", "manifold"]:
-            raise ValueError(f"input_space must be either 'tangent' or 'manifold', got '{input_space}'")
+        _check_input_space(input_space)
 
         # Static configuration (treated as compile-time constants for JIT)
-        validate_hyperboloid_manifold(manifold_module, required_methods=("expmap_0", "compute_mlr"))
-        self.manifold = manifold_module
         self.in_dim = in_dim
         self.out_dim = out_dim
         self.input_space = input_space
+        self.dtype = dtype
 
         # Trainable parameters
         # kernel lies in the tangent space of the Hyperboloid origin, so the time coordinate along axis is zero
@@ -91,7 +90,7 @@ class HypRegressionHyperboloid(nnx.Module):
     def __call__(
         self,
         x: Float[Array, "batch in_dim"],
-        c: float = 1.0,
+        c: float,
     ) -> Float[Array, "batch out_dim"]:
         """
         Forward pass through the hyperbolic regression layer.
@@ -101,19 +100,20 @@ class HypRegressionHyperboloid(nnx.Module):
         x : Array of shape (batch, in_dim)
             Input tensor where the hyperbolic_axis is last
         c : float
-            Manifold curvature (default: 1.0)
+            Curvature of the input hyperboloid (positive).
 
         Returns
         -------
         res : Array of shape (batch, out_dim)
             Multinomial linear regression scores
         """
+        manifold = _layer_hyperboloid(self.dtype, x)
         # Map to manifold if needed (static branch - JIT friendly)
         if self.input_space == "tangent":
-            x = jax.vmap(self.manifold.expmap_0, in_axes=(0, None), out_axes=0)(x, c)
+            x = jax.vmap(manifold.expmap_0, in_axes=(0, None), out_axes=0)(x, c)
 
         # Compute multinomial linear regression
-        res = self.manifold.compute_mlr(
+        res = manifold.compute_mlr(
             x,
             self.kernel[...],
             self.bias[...],
@@ -123,11 +123,11 @@ class HypRegressionHyperboloid(nnx.Module):
         return res
 
 
-class FGGLorentzMLR(nnx.Module):
+class HyperboloidFGGMLR(nnx.Module):
     """Fast and Geometrically Grounded Lorentz multinomial logistic regression.
 
     Outputs Euclidean logits (signed scaled distances to hyperplanes) using the
-    FGG spacelike V construction. Unlike ``HypRegressionHyperboloid``, this layer
+    FGG spacelike V construction. Unlike :class:`HyperboloidFHCNNMLR`, this layer
     uses the distance-to-hyperplane formulation matching the reference fc_mlr
     (``signed_dist2hyperplanes_scaled_angle``).
 
@@ -138,23 +138,24 @@ class FGGLorentzMLR(nnx.Module):
 
     Parameters
     ----------
-    in_features : int
+    in_dim : int
         Input ambient dimension (D_in + 1), including time component.
-    num_classes : int
-        Number of output classes.
+    out_dim : int
+        Number of outputs (one logit per hyperplane).
     rngs : nnx.Rngs
         Random number generators for parameter initialization.
-    reset_params : str, optional
+    init : str, optional
         Weight initialization scheme for hyperplane normals: ``"mlr"``
-        (normal, std=sqrt(5/I)) or ``"default"`` (uniform) (default: ``"mlr"``).
+        (normal, std=sqrt(5/in_dim)) or ``"default"`` (uniform) (default: ``"mlr"``).
     init_bias : float, optional
         Initial value for bias entries (default: 0.5).
     eps : float, optional
         Numerical stability floor (default: 1e-7).
+    dtype : DTypeLike or None
+        Compute and output dtype; None (default) uses the input's dtype.
     param_dtype : DTypeLike
-        Storage dtype of the trainable parameters (default: jnp.float32).
-        This layer takes no ``manifold_module``, so compute precision follows the
-        input array's dtype (the parameters are cast to it).
+        Storage dtype of the trainable parameters (default: jnp.float32). The parameters
+        are cast to the compute dtype.
 
     References
     ----------
@@ -163,58 +164,61 @@ class FGGLorentzMLR(nnx.Module):
 
     def __init__(
         self,
-        in_features: int,
-        num_classes: int,
         *,
+        in_dim: int,
+        out_dim: int,
         rngs: nnx.Rngs,
-        reset_params: str = "mlr",
+        init: str = "mlr",
         init_bias: float = 0.5,
         eps: float = 1e-7,
+        dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
     ):
-        if reset_params not in ("default", "mlr"):
-            raise ValueError(f"reset_params must be 'default' or 'mlr', got '{reset_params}'")
+        if init not in ("default", "mlr"):
+            raise ValueError(f"init must be 'default' or 'mlr', got '{init}'")
 
-        in_spatial = in_features - 1  # I
-        self.in_features = in_features
-        self.num_classes = num_classes
+        in_spatial = in_dim - 1  # I
+        self.in_dim = in_dim
+        self.out_dim = out_dim
         self.eps = eps
+        self.dtype = dtype
 
         # Hyperplane normals (spatial) and bias offsets
-        # Reference computes std from ambient dimension (in_features)
+        # Reference computes std from ambient dimension (in_dim)
         key = rngs.params()
-        if reset_params == "mlr":
-            std = jnp.sqrt(jnp.asarray(5.0 / in_features, dtype=init_dtype(param_dtype))).astype(param_dtype)
-            self.kernel = nnx.Param(jax.random.normal(key, (in_spatial, num_classes), dtype=param_dtype) * std)
+        if init == "mlr":
+            std = jnp.sqrt(jnp.asarray(5.0 / in_dim, dtype=init_dtype(param_dtype))).astype(param_dtype)
+            self.kernel = nnx.Param(jax.random.normal(key, (in_spatial, out_dim), dtype=param_dtype) * std)
         else:  # default
             # The bound in float32, or float64 for float64 parameters (`init_dtype`), not always
             # float32: the same weights as before for every other `param_dtype`.
-            stdv = 1.0 / jnp.sqrt(jnp.asarray(in_features, dtype=init_dtype(param_dtype)))
+            stdv = 1.0 / jnp.sqrt(jnp.asarray(in_dim, dtype=init_dtype(param_dtype)))
             self.kernel = nnx.Param(
-                jax.random.uniform(key, (in_spatial, num_classes), dtype=param_dtype, minval=-stdv, maxval=stdv)
+                jax.random.uniform(key, (in_spatial, out_dim), dtype=param_dtype, minval=-stdv, maxval=stdv)
             )
-        self.bias = nnx.Param(jnp.full((num_classes,), init_bias, dtype=param_dtype))
+        self.bias = nnx.Param(jnp.full((out_dim,), init_bias, dtype=param_dtype))
 
     def __call__(
         self,
-        x_BAi: Float[Array, "batch in_features"],
-        c: ScalarCurvature = 1.0,
-    ) -> Float[Array, "batch num_classes"]:
+        x: Float[Array, "batch in_dim"],
+        c: ScalarCurvature,
+    ) -> Float[Array, "batch out_dim"]:
         """Forward pass returning Euclidean logits.
 
         Parameters
         ----------
-        x_BAi : Array, shape (B, Ai)
+        x : Array, shape (B, Ai)
             Input points on the hyperboloid with curvature ``c``.
-        c : float, optional
-            Curvature parameter (default: 1.0).
+        c : float
+            Curvature of the input hyperboloid (positive).
 
         Returns
         -------
         logits_BK : Array, shape (B, K)
-            Euclidean logits (signed scaled distances to hyperplanes).
+            Euclidean logits (signed scaled distances to hyperplanes), K = out_dim.
         """
-        c = jnp.asarray(c, dtype=x_BAi.dtype)  # the input's dtype decides, not a float64 `c`
+        x_BAi = _cast_to_compute_dtype(self.dtype, x)  # (B, Ai)
+        c = jnp.asarray(c, dtype=x_BAi.dtype)  # the compute dtype decides, not a float64 `c`
         # 1. Build V_mink from (z, a) in the wider of the parameter and input dtypes, then round it
         # to the input dtype once (see `_fgg_linear_forward`); a no-op for equal dtypes.
         v_dtype = jnp.promote_types(self.kernel[...].dtype, x_BAi.dtype)
@@ -225,7 +229,7 @@ class FGGLorentzMLR(nnx.Module):
         # Lorentz cancellation happens inside one accumulation, and this is a decision quantity
         # (the MLR logits) — TF32 would leave ~1e-3 of the pre-cancellation magnitude in the
         # logit. The hidden FGG product (`_fgg_linear_forward`) is pinned for the same
-        # cancellation. Measured on the sibling HypRegressionHyperboloid head (the same pinned
+        # cancellation. Measured on the sibling HyperboloidFHCNNMLR head (the same pinned
         # x @ V shape): its forward alone at B=1e7, 10 classes on an H100 is 2.6x (D=128) / 2.0x
         # (D=32) of a TF32 head, and 1.05x on a whole training step. This layer's own share was
         # not measured.

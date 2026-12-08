@@ -1,8 +1,8 @@
-"""Tests for HypLinearHyperboloidPLFC (point-to-hyperplane Lorentz FC layer).
+"""Tests for HyperboloidPLFCLinear (point-to-hyperplane Lorentz FC layer).
 
 The shared forward / on-manifold / JIT / gradient / tangent-input contract for
 every layer in the library lives in ``test_layer_contract.py``; only
-HypLinearHyperboloidPLFC-specific tests stay here.
+HyperboloidPLFCLinear-specific tests stay here.
 """
 
 import jax
@@ -12,7 +12,7 @@ import pytest
 from flax import nnx
 
 from hyperbolix.manifolds.hyperboloid import Hyperboloid
-from hyperbolix.nn import HypLinearHyperboloidPLFC
+from hyperbolix.nn import HyperboloidILNNConv2D, HyperboloidPLFCLinear
 
 
 def get_hyperboloid(dtype: jnp.dtype) -> Hyperboloid:
@@ -78,11 +78,20 @@ def test_plfc_forward_matches_shi_transcription(c):
     batch_size, in_dim, out_dim = 5, 6, 7
 
     x = hyperboloid_points(jax.random.PRNGKey(0), batch_size, in_dim, c, dtype)
-    layer = HypLinearHyperboloidPLFC(manifold, in_dim, out_dim, rngs=nnx.Rngs(0), param_dtype=dtype)
+    layer = HyperboloidPLFCLinear(
+        in_dim=in_dim,
+        out_dim=out_dim,
+        rngs=nnx.Rngs(0),
+        param_dtype=dtype,
+        input_space="manifold",
+        init="reference",
+        init_scale=0.02,
+        dtype=manifold.dtype,
+    )
     layer.kernel[...] = jax.random.normal(jax.random.PRNGKey(1), (out_dim - 1, in_dim - 1), dtype=dtype) * 0.6
     layer.bias[...] = jax.random.normal(jax.random.PRNGKey(2), (out_dim - 1, 1), dtype=dtype) * 0.3
 
-    y = layer(x, c=c)
+    y = layer(x, c)
     expected = plfc_reference(x, layer.kernel[...], layer.bias[...], c, v_max=layer.v_max)
 
     assert np.allclose(np.asarray(y), expected, atol=1e-11)
@@ -98,9 +107,18 @@ def test_plfc_forward_is_input_dependent():
     in_dim, out_dim = 6, 7
 
     x = hyperboloid_points(jax.random.PRNGKey(7), 2, in_dim, c, dtype, scale=0.6)
-    layer = HypLinearHyperboloidPLFC(manifold, in_dim, out_dim, rngs=nnx.Rngs(0), param_dtype=dtype)
+    layer = HyperboloidPLFCLinear(
+        in_dim=in_dim,
+        out_dim=out_dim,
+        rngs=nnx.Rngs(0),
+        param_dtype=dtype,
+        input_space="manifold",
+        init="reference",
+        init_scale=0.02,
+        dtype=manifold.dtype,
+    )
 
-    y = layer(x, c=c)
+    y = layer(x, c)
 
     assert float(jnp.max(jnp.abs(y[0] - y[1]))) > 1e-6
     # And the output is not pinned at the manifold origin [1/sqrt(c), 0, ..., 0].
@@ -108,13 +126,18 @@ def test_plfc_forward_is_input_dependent():
 
 
 def test_default_init_scale():
-    """Default kernel init follows the Shi et al. 2026 PLFC reference (std=0.02)."""
-    rngs = nnx.Rngs(42)
-    layer = HypLinearHyperboloidPLFC(get_hyperboloid(jnp.float32), 65, 65, rngs=rngs)
+    """Default kernel init follows the Shi et al. 2026 PLFC reference (std=0.02).
+
+    The layer is built with its defaults (no ``init``, no ``init_scale``), so the ``init_scale=None``
+    fallback is what is checked; its kernel equals the one drawn with ``init_scale=0.02`` bit for bit.
+    """
+    layer = HyperboloidPLFCLinear(in_dim=65, out_dim=65, rngs=nnx.Rngs(42), input_space="manifold")
 
     kernel = layer.kernel[...]
     assert jnp.std(kernel) == pytest.approx(0.02, rel=0.2)
     assert jnp.all(layer.bias[...] == 0.0)
+    pinned = HyperboloidPLFCLinear(in_dim=65, out_dim=65, rngs=nnx.Rngs(42), input_space="manifold", init_scale=0.02)
+    assert jnp.array_equal(kernel, pinned.kernel[...])
 
 
 @pytest.mark.parametrize("c", [0.1, 1.0])
@@ -136,10 +159,18 @@ def test_v_max_guard_bounds_output(c):
     x = jnp.concatenate([x0, xs], axis=-1)
 
     rngs = nnx.Rngs(42)
-    # kernel_init_std=1.0 restores the pre-guard worst case
-    layer = HypLinearHyperboloidPLFC(get_hyperboloid(jnp.float32), in_dim, out_dim, rngs=rngs, kernel_init_std=1.0)
+    # init_scale=1.0 restores the pre-guard worst case
+    layer = HyperboloidPLFCLinear(
+        in_dim=in_dim,
+        out_dim=out_dim,
+        rngs=rngs,
+        init_scale=1.0,
+        input_space="manifold",
+        init="reference",
+        dtype=get_hyperboloid(jnp.float32).dtype,
+    )
 
-    y = layer(x, c=c)
+    y = layer(x, c)
 
     spatial_bound = jnp.sinh(v_max) / jnp.sqrt(c)
     assert jnp.isfinite(y).all()
@@ -164,11 +195,28 @@ def test_gyro_bias_zero_is_identity(dtype):
     v = jax.random.normal(key, (batch_size, in_dim), dtype=dtype) * 0.1
     x = jax.vmap(get_hyperboloid(dtype).expmap_0, in_axes=(0, None), out_axes=0)(v, 1.0)
 
-    layer_plain = HypLinearHyperboloidPLFC(get_hyperboloid(dtype), in_dim, out_dim, rngs=nnx.Rngs(42))
-    layer_gyro = HypLinearHyperboloidPLFC(get_hyperboloid(dtype), in_dim, out_dim, rngs=nnx.Rngs(42), use_gyro_bias=True)
+    layer_plain = HyperboloidPLFCLinear(
+        in_dim=in_dim,
+        out_dim=out_dim,
+        rngs=nnx.Rngs(42),
+        input_space="manifold",
+        init="reference",
+        init_scale=0.02,
+        dtype=get_hyperboloid(dtype).dtype,
+    )
+    layer_gyro = HyperboloidPLFCLinear(
+        in_dim=in_dim,
+        out_dim=out_dim,
+        rngs=nnx.Rngs(42),
+        use_gyro_bias=True,
+        input_space="manifold",
+        init="reference",
+        init_scale=0.02,
+        dtype=get_hyperboloid(dtype).dtype,
+    )
 
-    y_plain = layer_plain(x, c=1.0)
-    y_gyro = layer_gyro(x, c=1.0)
+    y_plain = layer_plain(x, 1.0)
+    y_gyro = layer_gyro(x, 1.0)
 
     assert jnp.allclose(y_plain, y_gyro, atol=atol)
 
@@ -183,11 +231,20 @@ def test_gyro_bias_on_manifold_and_trainable(dtype):
     v = jax.random.normal(key, (batch_size, in_dim), dtype=dtype) * 0.1
     x = jax.vmap(get_hyperboloid(dtype).expmap_0, in_axes=(0, None), out_axes=0)(v, 1.0)
 
-    layer = HypLinearHyperboloidPLFC(get_hyperboloid(dtype), in_dim, out_dim, rngs=nnx.Rngs(42), use_gyro_bias=True)
+    layer = HyperboloidPLFCLinear(
+        in_dim=in_dim,
+        out_dim=out_dim,
+        rngs=nnx.Rngs(42),
+        use_gyro_bias=True,
+        input_space="manifold",
+        init="reference",
+        init_scale=0.02,
+        dtype=get_hyperboloid(dtype).dtype,
+    )
     bias_key = jax.random.PRNGKey(7)
     layer.gyro_bias[...] = jax.random.normal(bias_key, (out_dim - 1,), dtype=layer.gyro_bias[...].dtype) * 0.3
 
-    y = layer(x, c=1.0)
+    y = layer(x, 1.0)
 
     assert jnp.isfinite(y).all()
     assert _check_on_hyperboloid(y, c=1.0, atol=atol)
@@ -268,8 +325,16 @@ def test_gyro_bias_far_field_matches_float64():
     gyro_O = 0.2 * gyro_O / jnp.linalg.norm(gyro_O)
 
     def run(dtype, x_BAi):
-        layer = HypLinearHyperboloidPLFC(
-            get_hyperboloid(dtype), in_dim, out_dim, rngs=nnx.Rngs(0), use_gyro_bias=True, param_dtype=dtype
+        layer = HyperboloidPLFCLinear(
+            in_dim=in_dim,
+            out_dim=out_dim,
+            rngs=nnx.Rngs(0),
+            use_gyro_bias=True,
+            param_dtype=dtype,
+            input_space="manifold",
+            init="reference",
+            init_scale=0.02,
+            dtype=get_hyperboloid(dtype).dtype,
         )
         # Round to float32 first in both runs: the float64 reference must differ from the float32
         # layer only in compute precision, not in the parameter values it was handed.
@@ -281,7 +346,7 @@ def test_gyro_bias_far_field_matches_float64():
             return jnp.sum(model(x_BAi, c=c)[:, 1:])
 
         _, grads = nnx.value_and_grad(loss_fn)(layer)
-        return layer(x_BAi, c=c), (grads.kernel[...], grads.bias[...], grads.gyro_bias[...])
+        return layer(x_BAi, c), (grads.kernel[...], grads.bias[...], grads.gyro_bias[...])
 
     y64_BAo, grads64 = run(jnp.float64, x64_BAi)
     y32_BAo, grads32 = run(jnp.float32, x32_BAi)
@@ -316,8 +381,16 @@ def test_row_with_infinite_time_coordinate_stays_non_finite(r: float):
     may not perturb its batch neighbours.
     """
     c, in_dim, out_dim, dtype = 0.7, 5, 4, jnp.float32
-    layer = HypLinearHyperboloidPLFC(
-        get_hyperboloid(dtype), in_dim, out_dim, rngs=nnx.Rngs(0), use_gyro_bias=True, param_dtype=dtype
+    layer = HyperboloidPLFCLinear(
+        in_dim=in_dim,
+        out_dim=out_dim,
+        rngs=nnx.Rngs(0),
+        use_gyro_bias=True,
+        param_dtype=dtype,
+        input_space="manifold",
+        init="reference",
+        init_scale=0.02,
+        dtype=get_hyperboloid(dtype).dtype,
     )
     layer.bias[...] = jnp.full_like(layer.bias[...], r)
     layer.gyro_bias[...] = jnp.full_like(layer.gyro_bias[...], 0.1)  # zero-init would be a no-op
@@ -325,8 +398,8 @@ def test_row_with_infinite_time_coordinate_stays_non_finite(r: float):
     good_BAi = hyperboloid_points(jax.random.PRNGKey(0), 4, in_dim, c, dtype)
     bad_Ai = jnp.concatenate([jnp.array([jnp.inf], dtype=dtype), jnp.full((in_dim - 1,), 0.3, dtype=dtype)])
 
-    y_BAo = layer(jnp.concatenate([good_BAi, bad_Ai[None, :]], axis=0), c=c)
-    good_only_BAo = layer(good_BAi, c=c)
+    y_BAo = layer(jnp.concatenate([good_BAi, bad_Ai[None, :]], axis=0), c)
+    good_only_BAo = layer(good_BAi, c)
 
     assert not bool(jnp.isfinite(y_BAo[4]).any()), f"diverged row must stay loud, got {y_BAo[4]}"
     assert np.asarray(y_BAo[:4]).tobytes() == np.asarray(good_only_BAo).tobytes()
@@ -338,13 +411,85 @@ def test_non_positive_v_max_is_rejected(v_max):
 
     ``-5.0`` was accepted: the clip to ``[5, -5]`` returned ``-5`` for every entry.
     """
-    from hyperbolix.nn import HypConv2DHyperboloidILNN
+    from hyperbolix.nn import HyperboloidILNNConv2D
     from hyperbolix.nn.hyperboloid_linear import _assert_v_max_safe
 
     with pytest.raises(ValueError, match="v_max"):
         _assert_v_max_safe(v_max)
     with pytest.raises(ValueError, match="v_max"):
-        HypLinearHyperboloidPLFC(Hyperboloid(dtype=jnp.float32), 8, 8, rngs=nnx.Rngs(0), v_max=v_max)
+        HyperboloidPLFCLinear(
+            in_dim=8,
+            out_dim=8,
+            rngs=nnx.Rngs(0),
+            v_max=v_max,
+            input_space="manifold",
+            init="reference",
+            init_scale=0.02,
+            dtype=jnp.float32,
+        )
     with pytest.raises(ValueError, match="v_max"):
-        HypConv2DHyperboloidILNN(Hyperboloid(dtype=jnp.float32), 5, 7, kernel_size=3, rngs=nnx.Rngs(0), v_max=v_max)
+        HyperboloidILNNConv2D(
+            in_channels=5,
+            out_channels=7,
+            kernel_size=3,
+            rngs=nnx.Rngs(0),
+            v_max=v_max,
+            input_space="manifold",
+            dtype=jnp.float32,
+        )
     _assert_v_max_safe(1e-3)  # any positive v_max below the float32 bound is accepted
+
+
+# --------------------------------------------------------------------------- #
+# 2.0 signatures: keyword-only constructors, required arguments, curvature required at call time
+# --------------------------------------------------------------------------- #
+# (class, constructor keywords without rngs, input shape, required constructor arguments)
+_SIGNATURE_CASES = {
+    "plfc_linear": (
+        HyperboloidPLFCLinear,
+        {"in_dim": 5, "out_dim": 4, "input_space": "manifold"},
+        (3, 5),
+        ("in_dim", "out_dim", "input_space", "rngs"),
+    ),
+    "ilnn_conv": (
+        HyperboloidILNNConv2D,
+        {"in_channels": 4, "out_channels": 5, "kernel_size": 3, "input_space": "manifold"},
+        (2, 4, 4, 4),
+        ("in_channels", "out_channels", "kernel_size", "input_space", "rngs"),
+    ),
+}
+
+
+@pytest.mark.parametrize("name", sorted(_SIGNATURE_CASES))
+def test_signature_requires_arguments_and_curvature(name):
+    """A constructor without one of its required arguments, a positional constructor and a call without ``c``
+    raise ``TypeError`` instead of running with a silent default."""
+    cls, kwargs, x_shape, required = _SIGNATURE_CASES[name]
+    full = {**kwargs, "rngs": nnx.Rngs(0)}
+    layer = cls(**full)
+    x = jnp.zeros(x_shape, dtype=jnp.float32).at[..., 0].set(1.0)  # the origin at c = 1
+    assert layer(x, 1.0).shape[:-1] == x_shape[:-1]
+    with pytest.raises(TypeError, match="'c'"):
+        layer(x)
+    for arg in required:
+        with pytest.raises(TypeError, match=f"'{arg}'"):
+            cls(**{k: v for k, v in full.items() if k != arg})
+    with pytest.raises(TypeError, match="positional"):
+        cls(*kwargs.values(), rngs=nnx.Rngs(0))
+
+
+@pytest.mark.parametrize("input_space", ["manifold", "tangent"])
+@pytest.mark.parametrize("x_dtype", [jnp.float32, jnp.float64, jnp.bfloat16], ids=["f32", "f64", "bf16"])
+def test_default_dtype_follows_the_input(x_dtype, input_space):
+    """A layer built without ``dtype`` returns the input's dtype, with the same bits as ``dtype=<input dtype>``."""
+    v = jax.random.normal(jax.random.PRNGKey(3), (4, 5), dtype=jnp.float32).at[:, 0].set(0.0) * 0.5
+    x = v if input_space == "tangent" else jax.vmap(get_hyperboloid(jnp.float32).expmap_0, in_axes=(0, None))(v, 1.0)
+    x = x.astype(x_dtype)
+    kwargs = {"in_dim": 5, "out_dim": 4, "input_space": input_space, "use_gyro_bias": True}
+
+    y_default = HyperboloidPLFCLinear(**kwargs, rngs=nnx.Rngs(0))(x, 1.0)
+    y_pinned = HyperboloidPLFCLinear(**kwargs, rngs=nnx.Rngs(0), dtype=x_dtype)(x, 1.0)
+
+    assert y_default.dtype == jnp.dtype(x_dtype)
+    assert y_pinned.dtype == jnp.dtype(x_dtype)
+    assert jnp.array_equal(y_default, y_pinned)

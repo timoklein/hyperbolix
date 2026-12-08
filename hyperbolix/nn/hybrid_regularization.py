@@ -44,16 +44,18 @@ class HyperPPFeatureScaling(nnx.Module):
     ----------
     dim : int
         Embedding dimension (needed for nnx.Linear and 1/sqrt(d) scaling).
+    rngs : nnx.Rngs
+        Random number generators for sub-layers.
     alpha : float or None, optional
         Value in (0, 1) enabling learned rescaling. None disables it
         and the layer is entirely parameter-free. Default: None.
     activation : Callable or None, optional
         Lipschitz activation function. Default: jax.nn.tanh. None to skip.
+    dtype : DTypeLike or None
+        Compute and output dtype; None (default) uses the input's dtype.
     param_dtype : DTypeLike
-        Storage dtype of the trainable parameters (default: jnp.float32). Compute follows the
-        input's dtype (the parameters are cast to it).
-    rngs : nnx.Rngs
-        Random number generators for sub-layers.
+        Storage dtype of the trainable parameters (default: jnp.float32). The parameters are
+        cast to the compute dtype.
 
     Examples
     --------
@@ -62,21 +64,22 @@ class HyperPPFeatureScaling(nnx.Module):
     >>>
     >>> # Parameter-free mode
     >>> layer = HyperPPFeatureScaling(dim=64, rngs=nnx.Rngs(0))
-    >>> y = layer(x, c=1.0)
+    >>> y = layer(x, 1.0)
     >>>
     >>> # Learned rescaling mode
     >>> layer = HyperPPFeatureScaling(dim=64, alpha=0.9, rngs=nnx.Rngs(0))
-    >>> y = layer(x, c=0.1)
+    >>> y = layer(x, 0.1)
     """
 
     def __init__(
         self,
-        dim: int,
         *,
+        dim: int,
+        rngs: nnx.Rngs,
         alpha: float | None = None,
         activation: Callable | None = jax.nn.tanh,
+        dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
-        rngs: nnx.Rngs,
     ):
         if alpha is not None:
             if not (0.0 < alpha < 1.0):
@@ -98,27 +101,29 @@ class HyperPPFeatureScaling(nnx.Module):
         )
         self._inv_sqrt_dim = 1.0 / math.sqrt(dim)
         self.activation = activation
+        self.dtype = dtype
 
     def __call__(
         self,
-        x_BD: Float[Array, "B D"],
-        c: float = 1.0,
+        x: Float[Array, "B D"],
+        c: float,
     ) -> Float[Array, "B D"]:
         """Apply Hyper++ feature scaling pipeline.
 
         Parameters
         ----------
-        x_BD : Array of shape (B, D)
+        x : Array of shape (B, D)
             Euclidean features from the last Euclidean layer.
         c : float
-            Curvature parameter (positive). Passed at call time per
-            library convention to support learnable curvature.
+            Curvature of the manifold the features are mapped to next (positive).
 
         Returns
         -------
         Array of shape (B, D)
             Scaled features ready for expmap_0.
         """
+        x_BD = x if self.dtype is None else jnp.asarray(x, dtype=self.dtype)
+
         # Step 1: RMSNorm (parameter-free, no learned scale)
         x_BD = self.rms_norm(x_BD)
 

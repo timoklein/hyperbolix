@@ -1,8 +1,8 @@
-"""Tests for HypConv2DHyperboloidFHNN (Chen et al. 2021 hyperboloid conv layer).
+"""Tests for HyperboloidFHNNConv2D (Chen et al. 2021 hyperboloid conv layer).
 
 The shared forward / on-manifold / JIT / gradient / tangent-input contract for
 every layer in the library lives in ``test_layer_contract.py``; only
-HypConv2DHyperboloidFHNN-specific tests stay here.
+HyperboloidFHNNConv2D-specific tests stay here.
 """
 
 import jax
@@ -12,7 +12,7 @@ import pytest
 from flax import nnx
 
 from hyperbolix.manifolds import Hyperboloid
-from hyperbolix.nn import HypConv2DHyperboloidFHNN
+from hyperbolix.nn import HyperboloidFHNNConv2D
 
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
@@ -27,15 +27,18 @@ def test_time_floor(dtype):
     x_manifold = jax.vmap(jax.vmap(jax.vmap(lambda p: manifold.proj(p, c))))(x)
 
     rngs = nnx.Rngs(42)
-    layer = HypConv2DHyperboloidFHNN(
-        manifold_module=manifold,
+    layer = HyperboloidFHNNConv2D(
         in_channels=in_channels,
         out_channels=out_channels,
         kernel_size=2,
         rngs=rngs,
+        input_space="manifold",
+        pad_mode="edge",
+        deterministic=True,
+        dtype=manifold.dtype,
     )
 
-    y = layer(x_manifold, c=c)
+    y = layer(x_manifold, c)
 
     assert (y[..., 0] >= 1.0 / jnp.sqrt(c)).all()
 
@@ -45,22 +48,25 @@ def test_dropout_mode_follows_eval_train_and_view():
     manifold = Hyperboloid(dtype=jnp.float64)
     x = jax.random.normal(jax.random.PRNGKey(42), (2, 4, 4, 3), dtype=jnp.float64) * 0.1
     x_manifold = jax.vmap(jax.vmap(jax.vmap(lambda p: manifold.proj(p, 1.0))))(x)
-    layer = HypConv2DHyperboloidFHNN(
-        manifold_module=manifold,
+    layer = HyperboloidFHNNConv2D(
         in_channels=3,
         out_channels=5,
         kernel_size=2,
         rngs=nnx.Rngs(params=42, dropout=43),
         dropout_rate=0.5,
+        input_space="manifold",
+        pad_mode="edge",
+        deterministic=True,
+        dtype=manifold.dtype,
     )
-    y_eval = layer(x_manifold, c=1.0, deterministic=True)
+    y_eval = layer(x_manifold, 1.0, deterministic=True)
 
-    assert jnp.array_equal(layer(x_manifold, c=1.0), y_eval)  # the default is unchanged: no dropout
+    assert jnp.array_equal(layer(x_manifold, 1.0), y_eval)  # the default is unchanged: no dropout
     assert not jnp.allclose(nnx.view(layer, deterministic=False)(x_manifold, c=1.0), y_eval, atol=1e-4)
     layer.train()
-    assert not jnp.allclose(layer(x_manifold, c=1.0), y_eval, atol=1e-4)
+    assert not jnp.allclose(layer(x_manifold, 1.0), y_eval, atol=1e-4)
     layer.eval()
-    assert jnp.array_equal(layer(x_manifold, c=1.0), y_eval)
+    assert jnp.array_equal(layer(x_manifold, 1.0), y_eval)
 
 
 @pytest.mark.parametrize("c", [0.5, 1.0])
@@ -84,8 +90,7 @@ def test_conv_fhnn_1x1_matches_numpy_transcription(c):
     v = v.at[..., 0].set(0.0)
     x = jax.vmap(jax.vmap(jax.vmap(lambda p: manifold.expmap_0(p, c))))(v)
 
-    layer = HypConv2DHyperboloidFHNN(
-        manifold_module=manifold,
+    layer = HyperboloidFHNNConv2D(
         in_channels=in_channels,
         out_channels=out_channels,
         kernel_size=1,
@@ -93,11 +98,15 @@ def test_conv_fhnn_1x1_matches_numpy_transcription(c):
         eps=eps,
         rngs=nnx.Rngs(0),
         param_dtype=dtype,
+        input_space="manifold",
+        pad_mode="edge",
+        deterministic=True,
+        dtype=manifold.dtype,
     )
     layer.kernel[...] = jax.random.normal(jax.random.PRNGKey(1), (out_channels, in_channels), dtype=dtype) * 0.4
     layer.bias[...] = jax.random.normal(jax.random.PRNGKey(2), (1, out_channels), dtype=dtype) * 0.2
 
-    y = layer(x, c=c)
+    y = layer(x, c)
 
     x_NC = np.asarray(x, dtype=np.float64).reshape(-1, in_channels)
     z_NO = x_NC @ np.asarray(layer.kernel[...], dtype=np.float64).T + np.asarray(layer.bias[...], dtype=np.float64)
@@ -118,8 +127,9 @@ def test_pad_mode_matches_padding_by_hand(pad_mode):
     space = np.random.default_rng(0).standard_normal((2, 5, 6, 3)) * 0.4
     x = jnp.asarray(np.concatenate([np.sqrt(np.sum(space**2, -1, keepdims=True) + 1 / c), space], -1))
     kwargs = {"param_dtype": jnp.float64}  # a fresh nnx.Rngs(0) per layer: the same weights
-    same = HypConv2DHyperboloidFHNN(manifold, 4, 5, 3, padding="SAME", pad_mode=pad_mode, rngs=nnx.Rngs(0), **kwargs)
-    valid = HypConv2DHyperboloidFHNN(manifold, 4, 5, 3, padding="VALID", rngs=nnx.Rngs(0), **kwargs)
+    conv_kw = {"in_channels": 4, "out_channels": 5, "kernel_size": 3, "input_space": "manifold", "dtype": manifold.dtype}
+    same = HyperboloidFHNNConv2D(**conv_kw, padding="SAME", pad_mode=pad_mode, rngs=nnx.Rngs(0), **kwargs)
+    valid = HyperboloidFHNNConv2D(**conv_kw, padding="VALID", rngs=nnx.Rngs(0), **kwargs)
     widths = ((0, 0), (1, 1), (1, 1), (0, 0))
     if pad_mode == "edge":
         x_padded = jnp.pad(x, widths, mode="edge")
@@ -131,9 +141,30 @@ def test_pad_mode_matches_padding_by_hand(pad_mode):
 
 def test_pad_mode_default_is_edge_and_invalid_raises():
     manifold = Hyperboloid(dtype=jnp.float32)
-    assert HypConv2DHyperboloidFHNN(manifold, 4, 5, 3, rngs=nnx.Rngs(0)).pad_mode == "edge"
+    assert (
+        HyperboloidFHNNConv2D(
+            in_channels=4,
+            out_channels=5,
+            kernel_size=3,
+            rngs=nnx.Rngs(0),
+            input_space="manifold",
+            pad_mode="edge",
+            deterministic=True,
+            dtype=manifold.dtype,
+        ).pad_mode
+        == "edge"
+    )
     with pytest.raises(ValueError, match="pad_mode"):
-        HypConv2DHyperboloidFHNN(manifold, 4, 5, 3, rngs=nnx.Rngs(0), pad_mode="zeros")
+        HyperboloidFHNNConv2D(
+            in_channels=4,
+            out_channels=5,
+            kernel_size=3,
+            rngs=nnx.Rngs(0),
+            pad_mode="zeros",
+            input_space="manifold",
+            deterministic=True,
+            dtype=manifold.dtype,
+        )
 
 
 # --------------------------------------------------------------------------- #
@@ -170,11 +201,12 @@ def _max_rel_diff(a, b):
 
 def _fhnn_conv(geometry, dtype, seed=0, **kwargs):
     kernel, stride, padding, pad_mode, _ = geometry
-    conv = HypConv2DHyperboloidFHNN(
-        Hyperboloid(dtype=dtype),
-        4,
-        6,
-        kernel,
+    conv = HyperboloidFHNNConv2D(
+        in_channels=4,
+        out_channels=6,
+        kernel_size=kernel,
+        input_space="manifold",
+        dtype=dtype,
         rngs=nnx.Rngs(params=seed, dropout=seed + 100),
         stride=stride,
         padding=padding,
@@ -218,10 +250,8 @@ def test_native_path_is_taken_only_without_activation_and_active_dropout(monkeyp
     with_activation = _fhnn_conv(geometry, dtype, activation=jnp.tanh)
 
     calls = []
-    native = HypConv2DHyperboloidFHNN._native_forward
-    monkeypatch.setattr(
-        HypConv2DHyperboloidFHNN, "_native_forward", lambda self, *a: calls.append("native") or native(self, *a)
-    )
+    native = HyperboloidFHNNConv2D._native_forward
+    monkeypatch.setattr(HyperboloidFHNNConv2D, "_native_forward", lambda self, *a: calls.append("native") or native(self, *a))
     y_plain = plain(x, c)
     y_det = with_dropout(x, c)  # deterministic by default
     y_det_call = with_dropout(x, c, deterministic=True)
@@ -296,7 +326,16 @@ def test_non_finite_time_coordinate_stays_non_finite(bad, pad_mode):
     At init the kernel's time column is zero, and 0 * NaN is still NaN: the default layer is loud too.
     """
     c, dtype = 1.0, jnp.float32
-    conv = HypConv2DHyperboloidFHNN(Hyperboloid(dtype=dtype), 4, 6, 3, rngs=nnx.Rngs(0), pad_mode=pad_mode)
+    conv = HyperboloidFHNNConv2D(
+        in_channels=4,
+        out_channels=6,
+        kernel_size=3,
+        rngs=nnx.Rngs(0),
+        pad_mode=pad_mode,
+        input_space="manifold",
+        deterministic=True,
+        dtype=dtype,
+    )
     x = _image((1, 5, 5, 4), c, dtype).at[0, 2, 2, 0].set(bad)
     got, expected = np.asarray(conv(x, c)), np.asarray(conv._patch_forward(x, c, None))
     reads_bad = np.zeros((5, 5), dtype=bool)
@@ -316,7 +355,17 @@ def test_native_rounds_like_patch_path_in_bfloat16():
     outputs bitwise equal to the patch path rose from 0.70 to 0.97.
     """
     c, dtype = 0.7, jnp.bfloat16
-    conv = HypConv2DHyperboloidFHNN(Hyperboloid(dtype=dtype), 9, 12, 3, rngs=nnx.Rngs(params=0, dropout=1), param_dtype=dtype)
+    conv = HyperboloidFHNNConv2D(
+        in_channels=9,
+        out_channels=12,
+        kernel_size=3,
+        rngs=nnx.Rngs(params=0, dropout=1),
+        param_dtype=dtype,
+        input_space="manifold",
+        pad_mode="edge",
+        deterministic=True,
+        dtype=dtype,
+    )
     rng = np.random.default_rng(7)
     conv.kernel[...] = conv.kernel[...].at[:, 0].set(jnp.asarray(rng.uniform(-0.3, 0.3, 12), dtype=dtype))
     conv.bias[...] = jnp.asarray(rng.uniform(-0.2, 0.2, (1, 12)), dtype=dtype)
@@ -326,3 +375,35 @@ def test_native_rounds_like_patch_path_in_bfloat16():
     bit_equal = float(np.mean(np.asarray(got.view(jnp.uint16)) == np.asarray(expected.view(jnp.uint16))))
     assert bit_equal >= 0.85
     assert _max_rel_diff(got, expected) <= 2.0**-7
+
+
+# --------------------------------------------------------------------------- #
+# 2.0 signatures: keyword-only constructors, required arguments, curvature required at call time
+# --------------------------------------------------------------------------- #
+# (class, constructor keywords without rngs, input shape, required constructor arguments)
+_SIGNATURE_CASES = {
+    "fhnn_conv": (
+        HyperboloidFHNNConv2D,
+        {"in_channels": 4, "out_channels": 5, "kernel_size": 3, "input_space": "manifold"},
+        (2, 4, 4, 4),
+        ("in_channels", "out_channels", "kernel_size", "input_space", "rngs"),
+    ),
+}
+
+
+@pytest.mark.parametrize("name", sorted(_SIGNATURE_CASES))
+def test_signature_requires_arguments_and_curvature(name):
+    """A constructor without one of its required arguments, a positional constructor and a call without ``c``
+    raise ``TypeError`` instead of running with a silent default."""
+    cls, kwargs, x_shape, required = _SIGNATURE_CASES[name]
+    full = {**kwargs, "rngs": nnx.Rngs(0)}
+    layer = cls(**full)
+    x = jnp.zeros(x_shape, dtype=jnp.float32).at[..., 0].set(1.0)  # the origin at c = 1
+    assert layer(x, 1.0).shape[:-1] == x_shape[:-1]
+    with pytest.raises(TypeError, match="'c'"):
+        layer(x)
+    for arg in required:
+        with pytest.raises(TypeError, match=f"'{arg}'"):
+            cls(**{k: v for k, v in full.items() if k != arg})
+    with pytest.raises(TypeError, match="positional"):
+        cls(*kwargs.values(), rngs=nnx.Rngs(0))

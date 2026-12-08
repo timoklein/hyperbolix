@@ -3042,7 +3042,7 @@ def test_poincare_dist_gradient_is_the_conformal_factor_at_small_separation(dtyp
 # ``proj``/``proj_batch``/``dist_0``, and the layers built on ``spatial_to_hyperboloid``, return
 # ``inf`` with no NaN; the Poincaré/stereographic boundary clamp returns the origin, a finite point
 # (the pre-1.2.0 behaviour, documented in the changelog), and ``Poincare.expmap`` inherits that
-# clamp; ``FGGLinear`` returns non-finite values — NaN or ``inf``, depending on the input.
+# clamp; ``HyperboloidFGGLinear`` returns non-finite values — NaN or ``inf``, depending on the input.
 #
 # The extreme-radius oracles below therefore test the *algorithm*, not float32's range: the two
 # that can be stated exactly run in float64, and the one that cannot (``expmap_0`` past the

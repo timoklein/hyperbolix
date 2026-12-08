@@ -32,12 +32,7 @@ from flax import nnx
 
 from hyperbolix.manifolds.hyperboloid import Hyperboloid
 from hyperbolix.manifolds.poincare import Poincare
-from hyperbolix.nn import (
-    HypConv2DHyperboloidILNN,
-    HypLinearHyperboloidBusemann,
-    HypLinearHyperboloidPLFC,
-    HypLinearPoincareBusemann,
-)
+from hyperbolix.nn import HyperboloidILNNConv2D, HyperboloidPLFCLinear, HypLinearHyperboloidBusemann, HypLinearPoincareBusemann
 
 # The hard-clip guard under test is the SHIPPED implementation, imported rather than re-implemented.
 # This file previously defined its own `jnp.sinh(jnp.clip(x, -c, c))` copies, which made it a gate
@@ -120,7 +115,15 @@ def test_plfc_extreme_input_finite_gradient_hard_clip(dtype):
     xs = 20.0 * xs / jnp.linalg.norm(xs, axis=-1, keepdims=True)
     x0 = jnp.sqrt(jnp.sum(xs**2, axis=-1, keepdims=True) + 1.0 / c)
     x = jnp.concatenate([x0, xs], axis=-1)
-    layer = HypLinearHyperboloidPLFC(manifold, in_dim, out_dim, rngs=nnx.Rngs(0), kernel_init_std=1.0)
+    layer = HyperboloidPLFCLinear(
+        in_dim=in_dim,
+        out_dim=out_dim,
+        rngs=nnx.Rngs(0),
+        init_scale=1.0,
+        input_space="manifold",
+        init="reference",
+        dtype=manifold.dtype,
+    )
 
     def loss_fn(m):
         return jnp.sum(m(x, c=c) ** 2)
@@ -136,9 +139,18 @@ def test_plfc_extreme_input_finite_gradient_hard_clip(dtype):
 # 3. v_max overflow assertion (PLFC/ILNN/Busemann construction guard)
 # ==================================================================================================
 _V_MAX_LAYERS = {
-    "plfc": lambda v_max: HypLinearHyperboloidPLFC(Hyperboloid(dtype=jnp.float32), 8, 8, rngs=nnx.Rngs(0), v_max=v_max),
-    "ilnn": lambda v_max: HypConv2DHyperboloidILNN(
-        Hyperboloid(dtype=jnp.float32), 5, 7, kernel_size=3, rngs=nnx.Rngs(0), v_max=v_max
+    "plfc": lambda v_max: HyperboloidPLFCLinear(
+        in_dim=8,
+        out_dim=8,
+        rngs=nnx.Rngs(0),
+        v_max=v_max,
+        input_space="manifold",
+        init="reference",
+        init_scale=0.02,
+        dtype=jnp.float32,
+    ),
+    "ilnn": lambda v_max: HyperboloidILNNConv2D(
+        in_channels=5, out_channels=7, kernel_size=3, rngs=nnx.Rngs(0), v_max=v_max, input_space="manifold", dtype=jnp.float32
     ),
     "busemann_hyperboloid": lambda v_max: HypLinearHyperboloidBusemann(
         Hyperboloid(dtype=jnp.float32), 5, 4, rngs=nnx.Rngs(0), v_max=v_max

@@ -1,8 +1,8 @@
-"""Tests for HypConv2DHyperboloidILNN (Intrinsic Lorentz convolution: LogCat + PLFC, Shi et al. 2026).
+"""Tests for HyperboloidILNNConv2D (Intrinsic Lorentz convolution: LogCat + PLFC, Shi et al. 2026).
 
 The shared forward / on-manifold / JIT / gradient / tangent-input contract for
 every layer in the library lives in ``test_layer_contract.py``; only
-HypConv2DHyperboloidILNN-specific tests stay here.
+HyperboloidILNNConv2D-specific tests stay here.
 """
 
 import itertools
@@ -14,10 +14,10 @@ import pytest
 from flax import nnx
 
 from hyperbolix.manifolds import Hyperboloid
-from hyperbolix.nn import HypConv2DHyperboloidILNN, HypLinearHyperboloidPLFC
+from hyperbolix.nn import HyperboloidILNNConv2D, HyperboloidPLFCLinear
 from hyperbolix.nn.hyperboloid_conv import _ilnn_conv_forward
 from hyperbolix.nn.hyperboloid_core import extract_patches
-from hyperbolix.nn.hyperboloid_linear import _hyperboloid_plfc_forward
+from hyperbolix.nn.hyperboloid_linear import _hyperboloid_plfc_forward, _layer_hyperboloid
 
 
 def _proj_image(x, manifold, c):
@@ -86,14 +86,15 @@ def _single_patch_setup(c, dtype, kernel_size=2, in_channels=3, out_channels=4, 
     manifold = Hyperboloid(dtype=dtype)
     x = jax.random.normal(jax.random.PRNGKey(seed), (1, kernel_size, kernel_size, in_channels), dtype=dtype) * 0.3
     x_manifold = _proj_image(x, manifold, c)
-    layer = HypConv2DHyperboloidILNN(
-        manifold_module=manifold,
+    layer = HyperboloidILNNConv2D(
         in_channels=in_channels,
         out_channels=out_channels,
         kernel_size=kernel_size,
         rngs=nnx.Rngs(42),
         padding="VALID",
         param_dtype=dtype,
+        input_space="manifold",
+        dtype=manifold.dtype,
     )
     return manifold, x_manifold, layer
 
@@ -119,10 +120,19 @@ def test_single_patch_uses_row_major_logcat_ordering():
     logcat_A = jnp.asarray(_logcat_reference(points_KC, c, scale), dtype=dtype)
 
     logcat_dim = (in_channels - 1) * kernel_size**2 + 1
-    plfc = HypLinearHyperboloidPLFC(manifold, logcat_dim, out_channels, rngs=nnx.Rngs(7), param_dtype=dtype)
+    plfc = HyperboloidPLFCLinear(
+        in_dim=logcat_dim,
+        out_dim=out_channels,
+        rngs=nnx.Rngs(7),
+        param_dtype=dtype,
+        input_space="manifold",
+        init="reference",
+        init_scale=0.02,
+        dtype=manifold.dtype,
+    )
     plfc.kernel[...] = layer.kernel[...]
     plfc.bias[...] = layer.bias[...]
-    expected = plfc(logcat_A[None, :], c=c)
+    expected = plfc(logcat_A[None, :], c)
 
     assert jnp.allclose(y.reshape(1, out_channels), expected, atol=1e-10)
 
@@ -161,16 +171,17 @@ def test_ilnn_forward_is_input_dependent():
 
     x = jax.random.normal(jax.random.PRNGKey(5), (2, 4, 4, in_channels), dtype=dtype) * 0.5
     x_manifold = _proj_image(x, manifold, c)
-    layer = HypConv2DHyperboloidILNN(
-        manifold_module=manifold,
+    layer = HyperboloidILNNConv2D(
         in_channels=in_channels,
         out_channels=out_channels,
         kernel_size=2,
         rngs=nnx.Rngs(42),
         param_dtype=dtype,
+        input_space="manifold",
+        dtype=manifold.dtype,
     )
 
-    y = layer(x_manifold, c=c)
+    y = layer(x_manifold, c)
 
     assert float(jnp.max(jnp.abs(y[0] - y[1]))) > 1e-6
     # Not pinned at the manifold origin [1/sqrt(c), 0, ..., 0].
@@ -189,24 +200,26 @@ def test_origin_vs_edge_padding(dtype):
     x = jax.random.normal(key, (batch_size, height, width, in_channels), dtype=dtype) * 0.1
     x_manifold = _proj_image(x, manifold, c)
 
-    layer_origin = HypConv2DHyperboloidILNN(
-        manifold_module=manifold,
+    layer_origin = HyperboloidILNNConv2D(
         in_channels=in_channels,
         out_channels=out_channels,
         kernel_size=3,
         rngs=nnx.Rngs(42),
+        input_space="manifold",
+        dtype=manifold.dtype,
     )
-    layer_edge = HypConv2DHyperboloidILNN(
-        manifold_module=manifold,
+    layer_edge = HyperboloidILNNConv2D(
         in_channels=in_channels,
         out_channels=out_channels,
         kernel_size=3,
         rngs=nnx.Rngs(42),
         pad_mode="edge",
+        input_space="manifold",
+        dtype=manifold.dtype,
     )
 
-    y_origin = layer_origin(x_manifold, c=c)
-    y_edge = layer_edge(x_manifold, c=c)
+    y_origin = layer_origin(x_manifold, c)
+    y_edge = layer_edge(x_manifold, c)
 
     # Same weights (same seed): interior windows (no padding) agree, border windows differ
     assert jnp.allclose(y_origin[:, 1:3, 1:3, :], y_edge[:, 1:3, 1:3, :], atol=1e-6)
@@ -227,24 +240,26 @@ def test_gyro_bias_zero_is_identity(dtype):
     x = jax.random.normal(key, (batch_size, height, width, in_channels), dtype=dtype) * 0.1
     x_manifold = _proj_image(x, manifold, c)
 
-    layer_plain = HypConv2DHyperboloidILNN(
-        manifold_module=manifold,
+    layer_plain = HyperboloidILNNConv2D(
         in_channels=in_channels,
         out_channels=out_channels,
         kernel_size=2,
         rngs=nnx.Rngs(42),
+        input_space="manifold",
+        dtype=manifold.dtype,
     )
-    layer_gyro = HypConv2DHyperboloidILNN(
-        manifold_module=manifold,
+    layer_gyro = HyperboloidILNNConv2D(
         in_channels=in_channels,
         out_channels=out_channels,
         kernel_size=2,
         rngs=nnx.Rngs(42),
         use_gyro_bias=True,
+        input_space="manifold",
+        dtype=manifold.dtype,
     )
 
-    y_plain = layer_plain(x_manifold, c=c)
-    y_gyro = layer_gyro(x_manifold, c=c)
+    y_plain = layer_plain(x_manifold, c)
+    y_gyro = layer_gyro(x_manifold, c)
 
     assert jnp.allclose(y_plain, y_gyro, atol=atol)
 
@@ -261,18 +276,19 @@ def test_gyro_bias_on_manifold_and_trainable(dtype):
     x = jax.random.normal(key, (batch_size, height, width, in_channels), dtype=dtype) * 0.1
     x_manifold = _proj_image(x, manifold, c)
 
-    layer = HypConv2DHyperboloidILNN(
-        manifold_module=manifold,
+    layer = HyperboloidILNNConv2D(
         in_channels=in_channels,
         out_channels=out_channels,
         kernel_size=2,
         rngs=nnx.Rngs(42),
         use_gyro_bias=True,
+        input_space="manifold",
+        dtype=manifold.dtype,
     )
     bias_key = jax.random.PRNGKey(7)
     layer.gyro_bias[...] = jax.random.normal(bias_key, (out_channels - 1,), dtype=layer.gyro_bias[...].dtype) * 0.3
 
-    y = layer(x_manifold, c=c)
+    y = layer(x_manifold, c)
 
     assert jnp.isfinite(y).all()
     assert _check_on_hyperboloid(y.reshape(-1, out_channels), c=c, atol=atol)
@@ -286,10 +302,10 @@ def test_gyro_bias_on_manifold_and_trainable(dtype):
     assert jnp.any(grads.gyro_bias[...] != 0.0)
 
 
-def test_kernel_init_std():
+def test_init_scale():
     """Default kernel init is fan-out ``sqrt(1/out_spatial)``; explicit values are passed through.
 
-    ``kernel_init_std=0.02`` must still reproduce the Shi et al. 2026 reference draw
+    ``init_scale=0.02`` must still reproduce the Shi et al. 2026 reference draw
     bit-for-bit (same seed), since that is the documented escape hatch.
     """
     manifold = Hyperboloid(dtype=jnp.float32)
@@ -297,16 +313,17 @@ def test_kernel_init_std():
     out_spatial = out_channels - 1
 
     def build(**kwargs):
-        return HypConv2DHyperboloidILNN(
-            manifold_module=manifold,
+        return HyperboloidILNNConv2D(
             in_channels=in_channels,
             out_channels=out_channels,
             kernel_size=kernel_size,
+            input_space="manifold",
             rngs=nnx.Rngs(42),
+            dtype=manifold.dtype,
             **kwargs,
         )
 
-    layer_default, layer_ref, layer_hnnpp = build(), build(kernel_init_std=0.02), build(kernel_init_std=1.0)
+    layer_default, layer_ref, layer_hnnpp = build(), build(init_scale=0.02), build(init_scale=1.0)
 
     expected_std = (1.0 / out_spatial) ** 0.5  # = 0.25 at out_spatial=16
     assert abs(float(jnp.std(layer_default.kernel[...])) - expected_std) < 0.1 * expected_std
@@ -320,7 +337,7 @@ def test_kernel_init_std():
 def test_depth3_stack_preserves_spatial_norm_at_init(kernel_size):
     """A depth-3 stack at the default init neither collapses to the origin nor blows up.
 
-    The default ``kernel_init_std`` is coupled to the LogCat digamma sign fix
+    The default ``init_scale`` is coupled to the LogCat digamma sign fix
     (2026-07-31): the old fixed ``0.02`` was calibrated against the pre-fix ~sqrt(N)
     amplification, so under the corrected shrink it contracts the mean spatial norm by
     ~15x per layer (probe-measured ratio 0.068 for this configuration) and the stack
@@ -338,15 +355,16 @@ def test_depth3_stack_preserves_spatial_norm_at_init(kernel_size):
     rngs = nnx.Rngs(1234)
     norms = [float(jnp.mean(jnp.linalg.norm(x_BHWC[..., 1:], axis=-1)))]
     for _ in range(3):
-        layer = HypConv2DHyperboloidILNN(
-            manifold_module=manifold,
+        layer = HyperboloidILNNConv2D(
             in_channels=channels,
             out_channels=channels,
             kernel_size=kernel_size,
             rngs=rngs,
             param_dtype=dtype,
+            input_space="manifold",
+            dtype=manifold.dtype,
         )
-        x_BHWC = layer(x_BHWC, c=c)
+        x_BHWC = layer(x_BHWC, c)
         norms.append(float(jnp.mean(jnp.linalg.norm(x_BHWC[..., 1:], axis=-1))))
 
     assert norms[0] > 0.5, f"probe input is degenerate: {norms}"
@@ -418,8 +436,7 @@ def test_gyro_bias_far_field_matches_float64():
     gyro_O = 0.2 * gyro_O / jnp.linalg.norm(gyro_O)
 
     def run(dtype, x_BHWC):
-        layer = HypConv2DHyperboloidILNN(
-            manifold_module=Hyperboloid(dtype=dtype),
+        layer = HyperboloidILNNConv2D(
             in_channels=in_channels,
             out_channels=out_channels,
             kernel_size=kernel_size,
@@ -427,6 +444,8 @@ def test_gyro_bias_far_field_matches_float64():
             padding="VALID",
             use_gyro_bias=True,
             param_dtype=dtype,
+            input_space="manifold",
+            dtype=dtype,
         )
         # Round to float32 first in both runs: the float64 reference must differ from the float32
         # layer only in compute precision, not in the parameter values it was handed.
@@ -438,7 +457,7 @@ def test_gyro_bias_far_field_matches_float64():
             return jnp.sum(model(x_BHWC, c=c)[..., 1:])
 
         _, grads = nnx.value_and_grad(loss_fn)(layer)
-        return layer(x_BHWC, c=c), (grads.kernel[...], grads.bias[...], grads.gyro_bias[...])
+        return layer(x_BHWC, c), (grads.kernel[...], grads.bias[...], grads.gyro_bias[...])
 
     y64_BHWC, grads64 = run(jnp.float64, x64_BHWC)
     y32_BHWC, grads32 = run(jnp.float32, x32_BHWC)
@@ -466,14 +485,15 @@ def test_pixel_with_infinite_time_coordinate_stays_non_finite():
     """
     c, in_channels, out_channels, hw, dtype = 0.7, 4, 4, 3, jnp.float32
     manifold = Hyperboloid(dtype=dtype)
-    layer = HypConv2DHyperboloidILNN(
-        manifold_module=manifold,
+    layer = HyperboloidILNNConv2D(
         in_channels=in_channels,
         out_channels=out_channels,
         kernel_size=1,
         rngs=nnx.Rngs(0),
         padding="VALID",
         param_dtype=dtype,
+        input_space="manifold",
+        dtype=manifold.dtype,
     )
     # r != 0 is the hard case: it turns the diverged pixel's MLR score into -inf, which the old
     # output guard clipped to -v_max (r = 0 gives a NaN score, which was always loud).
@@ -482,8 +502,8 @@ def test_pixel_with_infinite_time_coordinate_stays_non_finite():
     x_BHWC = _proj_image(jax.random.normal(jax.random.PRNGKey(0), (1, hw, hw, in_channels), dtype=dtype) * 0.3, manifold, c)
     bad_BHWC = x_BHWC.at[0, 0, 0, 0].set(jnp.inf)
 
-    good_NC = np.asarray(layer(x_BHWC, c=c)).reshape(-1, out_channels)
-    mixed_NC = np.asarray(layer(bad_BHWC, c=c)).reshape(-1, out_channels)
+    good_NC = np.asarray(layer(x_BHWC, c)).reshape(-1, out_channels)
+    mixed_NC = np.asarray(layer(bad_BHWC, c)).reshape(-1, out_channels)
 
     assert not np.isfinite(mixed_NC[0]).any(), f"diverged pixel must stay loud, got {mixed_NC[0]}"
     assert mixed_NC[1:].tobytes() == good_NC[1:].tobytes()
@@ -499,12 +519,13 @@ def test_pixel_with_infinite_time_coordinate_stays_non_finite():
 
 
 def _patch_path(layer, x_BHWC, c, kernel_OI, bias_O1, gyro_O):
+    manifold = _layer_hyperboloid(layer.dtype, x_BHWC)
     patches_BHWkhkwC = extract_patches(
         x_BHWC, c, kernel_size=layer.kernel_size, stride=layer.stride, padding=layer.padding, pad_mode=layer.pad_mode
     )
     batch, out_h, out_w, kh, kw, in_c = patches_BHWkhkwC.shape
-    logcat_NA = jax.vmap(layer.manifold.log_radius_concat, in_axes=(0, None))(patches_BHWkhkwC.reshape(-1, kh * kw, in_c), c)
-    out_NC = _hyperboloid_plfc_forward(logcat_NA, kernel_OI, bias_O1, gyro_O, layer.manifold, c, "manifold", layer.v_max)
+    logcat_NA = jax.vmap(manifold.log_radius_concat, in_axes=(0, None))(patches_BHWkhkwC.reshape(-1, kh * kw, in_c), c)
+    out_NC = _hyperboloid_plfc_forward(logcat_NA, kernel_OI, bias_O1, gyro_O, manifold, c, "manifold", layer.v_max)
     return out_NC.reshape(batch, out_h, out_w, -1)
 
 
@@ -514,7 +535,7 @@ def _native_path(layer, x_BHWC, c, kernel_OI, bias_O1, gyro_O):
         kernel_OI,
         bias_O1,
         gyro_O,
-        layer.manifold,
+        _layer_hyperboloid(layer.dtype, x_BHWC),
         c,
         layer.kernel_size,
         layer.stride,
@@ -555,18 +576,19 @@ def test_native_conv_matches_patch_path(dtype, config):
     """
     padding, pad_mode, stride, kernel_size, use_gyro_bias, kernel_init_std = config
     c, in_channels, out_channels = 0.7, 5, 6
-    layer = HypConv2DHyperboloidILNN(
-        Hyperboloid(dtype=dtype),
-        in_channels,
-        out_channels,
-        kernel_size,
+    layer = HyperboloidILNNConv2D(
+        in_channels=in_channels,
+        out_channels=out_channels,
+        kernel_size=kernel_size,
         rngs=nnx.Rngs(3),
         stride=stride,
         padding=padding,
         pad_mode=pad_mode,
         use_gyro_bias=use_gyro_bias,
-        kernel_init_std=kernel_init_std,
+        init_scale=kernel_init_std,
         param_dtype=dtype,
+        input_space="manifold",
+        dtype=dtype,
     )
     x_BHWC = _random_image(dtype, (2, 7, 6, in_channels), c, 0.8, seed=1)
     kernel_OI = layer.kernel[...]
@@ -611,13 +633,20 @@ def test_non_finite_time_coordinate_stays_non_finite_in_its_windows(bad_value):
     pixels whose window misses it are bit-identical to the clean run.
     """
     c, in_channels, out_channels, dtype = 0.7, 4, 4, jnp.float32
-    layer = HypConv2DHyperboloidILNN(Hyperboloid(dtype=dtype), in_channels, out_channels, 3, rngs=nnx.Rngs(0))
+    layer = HyperboloidILNNConv2D(
+        in_channels=in_channels,
+        out_channels=out_channels,
+        kernel_size=3,
+        rngs=nnx.Rngs(0),
+        input_space="manifold",
+        dtype=dtype,
+    )
     layer.bias[...] = jnp.full_like(layer.bias[...], 1.0)
     x_BHWC = _random_image(dtype, (1, 6, 6, in_channels), c, 0.3, seed=0)
     bad_BHWC = x_BHWC.at[0, 2, 3, 0].set(bad_value)
 
-    good_HWC = np.asarray(layer(x_BHWC, c=c))[0]
-    mixed_HWC = np.asarray(layer(bad_BHWC, c=c))[0]
+    good_HWC = np.asarray(layer(x_BHWC, c))[0]
+    mixed_HWC = np.asarray(layer(bad_BHWC, c))[0]
 
     in_window_HW = np.zeros((6, 6), dtype=bool)
     in_window_HW[1:4, 2:5] = True
@@ -628,8 +657,15 @@ def test_non_finite_time_coordinate_stays_non_finite_in_its_windows(bad_value):
 def test_native_conv_under_jit_and_vmap_over_parameters():
     """``jax.jit`` gives the eager output; a ``jax.vmap`` over stacked parameter sets gives each set's output."""
     c, in_channels, out_channels, dtype = 0.7, 4, 5, jnp.float64
-    layer = HypConv2DHyperboloidILNN(
-        Hyperboloid(dtype=dtype), in_channels, out_channels, 3, rngs=nnx.Rngs(0), use_gyro_bias=True, param_dtype=dtype
+    layer = HyperboloidILNNConv2D(
+        in_channels=in_channels,
+        out_channels=out_channels,
+        kernel_size=3,
+        rngs=nnx.Rngs(0),
+        use_gyro_bias=True,
+        param_dtype=dtype,
+        input_space="manifold",
+        dtype=dtype,
     )
     x_BHWC = _random_image(dtype, (2, 5, 4, in_channels), c, 0.5, seed=2)
     graphdef, state = nnx.split(layer)
@@ -680,7 +716,14 @@ def test_native_conv_keeps_the_optimization_barrier_on_the_convolution():
     barrier on the cotangent of the convolution output. Barriers are matched by the size of that output.
     """
     c, in_channels, out_channels, dtype = 0.7, 3, 5, jnp.float32
-    layer = HypConv2DHyperboloidILNN(Hyperboloid(dtype=dtype), in_channels, out_channels, 3, rngs=nnx.Rngs(0))
+    layer = HyperboloidILNNConv2D(
+        in_channels=in_channels,
+        out_channels=out_channels,
+        kernel_size=3,
+        rngs=nnx.Rngs(0),
+        input_space="manifold",
+        dtype=dtype,
+    )
     x_BHWC = _random_image(dtype, (2, 5, 4, in_channels), c, 0.5, seed=0)
     conv_size = 2 * 5 * 4 * (out_channels - 1)  # (B, H', W', O) of the SAME convolution, O spatial outputs
 
@@ -710,8 +753,15 @@ def test_native_conv_derivatives_match_finite_differences(image):
     ``d/dc`` of the input directional derivative, and the pure second derivative along the direction.
     """
     c, in_channels, out_channels, dtype = 0.7, 3, 4, jnp.float64
-    layer = HypConv2DHyperboloidILNN(
-        Hyperboloid(dtype=dtype), in_channels, out_channels, 3, rngs=nnx.Rngs(0), use_gyro_bias=True, param_dtype=dtype
+    layer = HyperboloidILNNConv2D(
+        in_channels=in_channels,
+        out_channels=out_channels,
+        kernel_size=3,
+        rngs=nnx.Rngs(0),
+        use_gyro_bias=True,
+        param_dtype=dtype,
+        input_space="manifold",
+        dtype=dtype,
     )
     layer.bias[...] = 0.3 * jax.random.normal(jax.random.PRNGKey(1), layer.bias[...].shape, dtype=dtype)
     layer.gyro_bias[...] = 0.2 * jax.random.normal(jax.random.PRNGKey(2), layer.gyro_bias[...].shape, dtype=dtype)

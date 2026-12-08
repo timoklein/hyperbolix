@@ -9,10 +9,10 @@ from flax import nnx
 
 from hyperbolix.manifolds import Hyperboloid
 from hyperbolix.nn import (
+    HyperboloidFHCNNMLR,
     HyperboloidFullAttention,
     HyperboloidLinearAttention,
     HyperboloidSoftmaxAttention,
-    HypRegressionHyperboloid,
     focus_transform,
     hyperboloid_midpoint,
     hyperboloid_residual,
@@ -556,11 +556,8 @@ class _AttentionClassifier(nnx.Module):
     def __init__(self, attn, ambient_out, num_classes, *, rngs, causal=False):
         self.attn = attn
         self.causal = causal
-        self.head = HypRegressionHyperboloid(
-            hyperboloid,
-            ambient_out,
-            num_classes,
-            rngs=rngs,
+        self.head = HyperboloidFHCNNMLR(
+            in_dim=ambient_out, out_dim=num_classes, rngs=rngs, input_space="manifold", dtype=hyperboloid.dtype
         )
 
     def __call__(self, x_BNA, c=1.0):
