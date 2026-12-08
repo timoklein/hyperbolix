@@ -1092,7 +1092,9 @@ from hyperbolix.nn import (
     HyperboloidFHNNConv2D,
     HyperboloidILNNConv2D,
     PoincarePPConv2D,
+    HyperboloidFHCNNLinear,
     HyperboloidFHNNLinear,
+    HyperboloidPLFCLinear,
     PoincareGaneaLinear,
     PoincarePPLinear,
     HyperboloidFHCNNMLR,
@@ -1130,6 +1132,11 @@ def build():
     out["FGGConv2D-fan_out"] = HyperboloidFGGConv2D(
         in_channels=4, out_channels=24, kernel_size=3, rngs=r(), init_gain=1.0, dtype=hyp.dtype
     ).kernel[...]
+    # FGG automatic gain with a ReLU: the factor 2 ** 0.5 on a fan-out size that leaks a JAX-op scale.
+    out["FGGLinear-relu-auto-gain"] = HyperboloidFGGLinear(in_dim=6, out_dim=24, rngs=r(), activation=jax.nn.relu).kernel[...]
+    out["FGGConv2D-relu-auto-gain"] = HyperboloidFGGConv2D(
+        in_channels=4, out_channels=24, kernel_size=3, rngs=r(), activation=jax.nn.relu, dtype=hyp.dtype
+    ).kernel[...]
     out["FGGConv2D-mlr"] = HyperboloidFGGConv2D(
         in_channels=4, out_channels=5, kernel_size=3, rngs=r(), init="mlr", init_gain=1.0, dtype=hyp.dtype
     ).kernel[...]
@@ -1162,9 +1169,23 @@ def build():
     out["HypLinearPoincarePP"] = PoincarePPLinear(
         in_dim=6, out_dim=3, rngs=r(), input_space="manifold", init="fan_in", dtype=poi.dtype
     ).kernel[...]
+    out["PoincarePPLinear-row_norm"] = PoincarePPLinear(
+        in_dim=7, out_dim=5, rngs=r(), input_space="manifold", dtype=poi.dtype
+    ).kernel[...]
     out["HypConv2DPoincare-random"] = PoincarePPConv2D(
         in_channels=2, out_channels=3, kernel_size=3, rngs=r(), init="fan_in", input_space="tangent", dtype=poi.dtype
     ).kernel[...]
+    out["PoincarePPConv2D-row_norm"] = PoincarePPConv2D(
+        in_channels=2, out_channels=3, kernel_size=3, rngs=r(), init="row_norm", input_space="tangent", dtype=poi.dtype
+    ).kernel[...]
+    out["HyperboloidPLFCLinear-row_norm"] = HyperboloidPLFCLinear(
+        in_dim=8, out_dim=6, rngs=r(), input_space="manifold", dtype=hyp.dtype
+    ).kernel[...]
+    # FHCNN fan-out bound sqrt(3/out_dim) at out_dim = 7 and 24 (Python floats).
+    for i, o in [(5, 7), (6, 24)]:
+        out[f"HyperboloidFHCNNLinear-fan_out-{o}"] = HyperboloidFHCNNLinear(
+            in_dim=i, out_dim=o, rngs=r(), input_space="manifold", dtype=hyp.dtype
+        ).kernel[...]
     # FHNN origin fallback: a zero kernel sends every row to the origin, whose time coordinate is 1/sqrt(c).
     fhnn = HyperboloidFHNNLinear(in_dim=4, out_dim=3, rngs=r(), input_space="manifold", deterministic=True, dtype=hyp.dtype)
     fhnn.kernel[...] = jnp.zeros_like(fhnn.kernel[...])

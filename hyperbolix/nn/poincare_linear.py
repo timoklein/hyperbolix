@@ -17,7 +17,7 @@ from hyperbolix.manifolds.poincare import Poincare
 from ..optim import ManifoldParam
 from ..utils.curvature import LearnableCurvature
 from ..utils.math_utils import _pow2_divisor, floor_at, safe_hypot_norm, safe_sqrt
-from ._helpers import init_dtype
+from ._helpers import init_dtype, normal_rows_of_norm
 
 
 class PoincareGaneaLinear(nnx.Module):
@@ -315,10 +315,15 @@ class PoincarePPLinear(nnx.Module):
     rngs : nnx.Rngs
         Random number generators for parameter initialization
     init : str
-        Kernel init scheme (default: ``"fan_in"``). ``"fan_in"``: normal with standard deviation
-        ``1/sqrt(in_dim)``.
+        Kernel init scheme (default: ``"row_norm"``). ``"row_norm"``: rows ``z_k`` of norm exactly
+        1/2 with uniformly distributed directions (normal rows rescaled). A row of norm 1/2 on the
+        ball is a hyperplane row of norm 1 on the hyperboloid (the ball's conformal factor is 2 at
+        the origin). With ``in_dim == out_dim`` it keeps ``E[sinh²(√c·r)]`` of the input radius ``r``
+        (the expected radius itself sits slightly below the input's, as ``sinh²`` is convex).
+        ``"fan_in"``: normal with standard deviation ``1/sqrt(in_dim)``.
     init_scale : float or None
-        Overrides the scheme's standard deviation (default: None, the scheme's own).
+        Overrides the scheme's scale: the row norm of ``"row_norm"``, the standard deviation of
+        ``"fan_in"`` (default: None, the scheme's own).
     dtype : DTypeLike or None
         Compute and output dtype (default: None, the input's dtype).
     param_dtype : DTypeLike
@@ -343,15 +348,15 @@ class PoincarePPLinear(nnx.Module):
         out_dim: int,
         input_space: str,
         rngs: nnx.Rngs,
-        init: str = "fan_in",
+        init: str = "row_norm",
         init_scale: float | None = None,
         dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
     ):
         if input_space not in ["tangent", "manifold"]:
             raise ValueError(f"input_space must be either 'tangent' or 'manifold', got '{input_space}'")
-        if init not in ("fan_in",):
-            raise ValueError(f"init must be 'fan_in', got {init!r}")
+        if init not in ("row_norm", "fan_in"):
+            raise ValueError(f"init must be 'row_norm' or 'fan_in', got {init!r}")
 
         # Static configuration (treated as compile-time constants for JIT)
         self.in_dim = in_dim
@@ -359,14 +364,19 @@ class PoincarePPLinear(nnx.Module):
         self.input_space = input_space
         self.dtype = dtype
 
-        # Trainable parameters
-        # Tangent space weight - initialized with std = 1/sqrt(fan_in)
-        # to prevent outputs from saturating at the Poincaré ball boundary
-        if init_scale is None:
-            std = (1.0 / jnp.sqrt(jnp.asarray(in_dim, dtype=init_dtype(param_dtype)))).astype(param_dtype)
+        # Trainable parameters: kernel rows z_k (O, I)
+        if init == "row_norm":
+            # Rows of norm 1/2: the hyperplane rows of norm 1 of the hyperboloid layer, in ball coordinates
+            norm = 0.5 if init_scale is None else float(init_scale)  # a Python float: never promotes the kernel
+            kernel_OI = normal_rows_of_norm(rngs.params(), (out_dim, in_dim), norm, param_dtype)
         else:
-            std = float(init_scale)  # a Python float: weakly typed, never promotes the kernel
-        self.kernel = nnx.Param(jax.random.normal(rngs.params(), (out_dim, in_dim), dtype=param_dtype) * std)
+            # "fan_in": std = 1/sqrt(in_dim)
+            if init_scale is None:
+                std = (1.0 / jnp.sqrt(jnp.asarray(in_dim, dtype=init_dtype(param_dtype)))).astype(param_dtype)
+            else:
+                std = float(init_scale)  # a Python float: weakly typed, never promotes the kernel
+            kernel_OI = jax.random.normal(rngs.params(), (out_dim, in_dim), dtype=param_dtype) * std
+        self.kernel = nnx.Param(kernel_OI)
         # Scalar bias
         self.bias = nnx.Param(jnp.zeros((out_dim, 1), dtype=param_dtype))
 

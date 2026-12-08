@@ -33,7 +33,7 @@ from hyperbolix.utils.curvature import _inv_softplus
 from hyperbolix.utils.math_utils import MIN_NORM, floor_at, safe_hypot, safe_norm, safe_sqrt
 from hyperbolix.utils.precision import MATMUL_PRECISION
 
-from ._helpers import init_dtype, quotient_in_input_dtype
+from ._helpers import init_dtype, normal_rows_of_norm, quotient_in_input_dtype
 from .hyperboloid_core import build_spacelike_V, hyperboloid_htc, sinh_lift_to_hyperboloid
 
 _INPUT_SPACES = ("tangent", "manifold")
@@ -369,6 +369,27 @@ def _assert_v_max_safe(v_max: float) -> None:
         )
 
 
+def _fgg_auto_gain(activation: Callable[[Array], Array] | None, init: str, use_weight_norm: bool) -> float:
+    """The gain ``init_gain=None`` stands for on the FGG layers: under ``"fan_out"``, 1 without and √2 with a ReLU.
+
+    With variance ``gain²/d_out`` per entry (``"fan_out"``), the space-linear layer keeps
+    ``E[c‖y_s‖²] = alpha·gain²·c‖x_s‖²``, ``alpha = 1`` without and ``1/2`` with a ReLU, so these gains
+    keep ``E[sinh²(√c·r)]`` of the input radius ``r``. For ``"fan_out"`` with any other activation
+    the factor is unknown, and the caller must pass ``init_gain``. Every other scheme is fixed by its
+    own definition (``"kaiming"`` already holds the ReLU factor, ``"lorentz_kaiming"`` and ``"eye"`` are
+    the reference's draws), and under weight normalization the gain is normalized away; there the
+    automatic gain is 1 for every activation, which keeps the scheme's draw bit for bit.
+    """
+    if init != "fan_out" or use_weight_norm or activation is None:
+        return 1.0
+    if activation is jax.nn.relu:
+        return 2.0**0.5  # a Python float: the same weights with and without jax_enable_x64
+    raise ValueError(
+        f"init_gain=None (automatic) has a gain for no activation (1) and for jax.nn.relu (2 ** 0.5) only; "
+        f"pass init_gain explicitly for activation={activation!r} (1.0 draws without a gain)."
+    )
+
+
 def _fgg_weight_init(
     key: Array,
     in_spatial: int,
@@ -377,7 +398,9 @@ def _fgg_weight_init(
     out_ambient: int,
     init: str,
     param_dtype: DTypeLike,
-    init_gain: float = 1.0,
+    init_gain: float | None = 1.0,
+    activation: Callable[[Array], Array] | None = None,
+    use_weight_norm: bool = False,
 ) -> Float[Array, "in_spatial out_spatial"]:
     """Euclidean weight ``U`` of shape ``(I, O)`` for FGG layers (Klis et al. 2026).
 
@@ -404,10 +427,16 @@ def _fgg_weight_init(
         (``||z|| ~= init_gain * ||x_spatial||``) suitable for unnormalized FGG stacks.
     param_dtype : DTypeLike
         Storage dtype the returned weight is pinned to.
-    init_gain : float, optional
+    init_gain : float or None, optional
         Multiplier applied to the random (non-``"eye"``) branches (default: 1.0). For
         ``"fan_out"`` this scales the norm-preservation factor. No-op for ``"eye"``
-        (its ``0.5 * eye`` identity scale must not be rescaled).
+        (its ``0.5 * eye`` identity scale must not be rescaled). None picks it from
+        ``activation`` (:func:`_fgg_auto_gain`).
+    activation : callable or None, optional
+        The layer's activation; read only when ``init_gain`` is None.
+    use_weight_norm : bool, optional
+        Whether the layer stores the draw as a weight-normalized direction; read only when
+        ``init_gain`` is None.
 
     Returns
     -------
@@ -420,6 +449,8 @@ def _fgg_weight_init(
     # the weights a float32 draw rounds to, and float64 only for a float64 `param_dtype`.
     # The scale is computed in the same dtype (`init_dtype`): a bare `jnp.sqrt(1.0 / n)` is float64
     # under x64 and rounds differently from the float32 one at some sizes.
+    if init_gain is None:
+        init_gain = _fgg_auto_gain(activation, init, use_weight_norm)
     draw_dtype = init_dtype(param_dtype)
     shape = (in_spatial, out_spatial)
 
@@ -577,9 +608,14 @@ class HyperboloidFHCNNLinear(nnx.Module):
         Note: This is a static configuration - changing it after initialization requires recompilation.
     rngs : nnx.Rngs
         Random number generators for parameter initialization
-    init : str
-        Kernel initialization scheme (default: ``"reference"``, the init of Bdeir et al. 2023,
-        ``U(-0.02, 0.02)``). The bias starts at zero.
+    init : str or None
+        Kernel initialization scheme. ``"fan_out"``: uniform with variance ``1/out_dim``, i.e.
+        ``U(-sqrt(3/out_dim), sqrt(3/out_dim))``: with ``normalize=False`` and zero bias,
+        ``E[c‖y_s‖²] = g·(1 + 2c‖x_s‖²)`` with gain ``g = (out_dim - 1)/out_dim``, close to 1.
+        ``"reference"``: the init of Bdeir et al. 2023, ``U(-0.02, 0.02)``, whose gain
+        ``0.02²·(out_dim - 1)/3`` maps a deep ``normalize=False`` stack toward the origin.
+        None (default) picks ``"fan_out"`` with ``normalize=False`` and ``"reference"`` with
+        ``normalize=True``. The bias starts at zero.
     init_scale : float
         Initial value of the sigmoid scale parameter ``scale`` (default: 2.3).
     learnable_scale : bool
@@ -631,7 +667,7 @@ class HyperboloidFHCNNLinear(nnx.Module):
         out_dim: int,
         input_space: str,
         rngs: nnx.Rngs,
-        init: str = "reference",
+        init: str | None = None,
         init_scale: float = 2.3,
         learnable_scale: bool = False,
         eps: float = 1e-5,
@@ -641,8 +677,10 @@ class HyperboloidFHCNNLinear(nnx.Module):
         param_dtype: DTypeLike = jnp.float32,
     ):
         _check_input_space(input_space)
-        if init != "reference":
-            raise ValueError(f"init must be 'reference', got '{init}'")
+        if init is None:
+            init = "reference" if normalize else "fan_out"
+        if init not in ("fan_out", "reference"):
+            raise ValueError(f"init must be 'fan_out', 'reference' or None, got '{init}'")
 
         # Static configuration (treated as compile-time constants for JIT)
         self.in_dim = in_dim
@@ -653,9 +691,18 @@ class HyperboloidFHCNNLinear(nnx.Module):
         self.normalize = normalize
         self.dtype = dtype
 
-        # Trainable parameters: the "reference" kernel draw U(-0.02, 0.02)
-        bound = 0.02
-        weight_init = jax.random.uniform(rngs.params(), (out_dim, in_dim), dtype=param_dtype, minval=-bound, maxval=bound)
+        # Trainable parameters: kernel (out_dim, in_dim)
+        if init == "fan_out":
+            # Variance 1/out_dim; the bound is a Python float and the draw runs in init_dtype(param_dtype),
+            # so a seed gives the same weights with and without jax_enable_x64.
+            bound = (3.0 / out_dim) ** 0.5
+            weight_init = jax.random.uniform(
+                rngs.params(), (out_dim, in_dim), dtype=init_dtype(param_dtype), minval=-bound, maxval=bound
+            ).astype(param_dtype)
+        else:
+            # "reference": U(-0.02, 0.02) (Bdeir et al. 2023)
+            bound = 0.02
+            weight_init = jax.random.uniform(rngs.params(), (out_dim, in_dim), dtype=param_dtype, minval=-bound, maxval=bound)
         self.kernel = nnx.Param(weight_init)
         self.bias = nnx.Param(jnp.zeros((1, out_dim), dtype=param_dtype))
 
@@ -905,12 +952,19 @@ class HyperboloidPLFCLinear(nnx.Module):
         ``y ← y ⊕ exp_0([0, b])`` with ``b`` initialized to zero — the gyrogroup
         identity, so the bias is a no-op at initialization (default: False).
     init : str
-        Kernel initialization scheme (default: ``"reference"``, the Shi et al. 2026 PLFC
-        init: a normal draw with standard deviation 0.02). The bias starts at zero.
+        Kernel initialization scheme (default: ``"row_norm"``). ``"row_norm"``: rows ``w_k`` of
+        norm exactly 1 with uniformly distributed directions (normal rows rescaled); a layer with
+        such rows keeps ``E[c‖y_s‖²] = (d_out/d_in)·c‖x_s‖²`` while the ``v_max`` clip is inactive,
+        so with equal widths it keeps ``E[sinh²(√c·r)]`` of the input radius ``r`` (the expected radius
+        itself sits slightly below the input's, as ``sinh²`` is convex). It is
+        :class:`PoincarePPLinear`'s default, rows of norm 1/2 on the ball, in hyperboloid
+        coordinates. ``"reference"``: the Shi et al. 2026 PLFC
+        init, a normal draw with standard deviation 0.02, which shrinks the radius at every layer.
+        The bias starts at zero.
     init_scale : float or None
-        Standard deviation of the normal kernel draw; None (default) uses the scheme's,
-        0.02. Use 1.0 to recover the HNN++-style init (Shimizu et al. 2020); note that
-        large kernels push the pre-guard scores toward the ``v_max`` saturation regime.
+        Overrides the scheme's scale: the row norm of ``"row_norm"`` (1.0), the standard deviation
+        of ``"reference"`` (0.02). None (default) uses the scheme's. Large kernels push the
+        pre-guard scores toward the ``v_max`` saturation regime.
     dtype : DTypeLike or None
         Compute and output dtype; None (default) uses the input's dtype.
     param_dtype : DTypeLike
@@ -939,14 +993,14 @@ class HyperboloidPLFCLinear(nnx.Module):
         rngs: nnx.Rngs,
         v_max: float = 10.0,
         use_gyro_bias: bool = False,
-        init: str = "reference",
+        init: str = "row_norm",
         init_scale: float | None = None,
         dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
     ):
         _check_input_space(input_space)
-        if init != "reference":
-            raise ValueError(f"init must be 'reference', got '{init}'")
+        if init not in ("row_norm", "reference"):
+            raise ValueError(f"init must be 'row_norm' or 'reference', got '{init}'")
 
         # Static configuration (treated as compile-time constants for JIT)
         self.in_dim = in_dim
@@ -956,11 +1010,16 @@ class HyperboloidPLFCLinear(nnx.Module):
         self.v_max = v_max
         self.dtype = dtype
 
-        # Trainable parameters — small normal init (Shi et al. 2026 PLFC reference)
+        # Trainable parameters: kernel rows w_k (O, I) spatial
         in_spatial = in_dim - 1
         out_spatial = out_dim - 1
-        kernel_std = 0.02 if init_scale is None else init_scale
-        kernel_init = kernel_std * jax.random.normal(rngs.params(), (out_spatial, in_spatial), dtype=param_dtype)
+        if init == "row_norm":
+            norm = 1.0 if init_scale is None else float(init_scale)  # a Python float: never promotes the kernel
+            kernel_init = normal_rows_of_norm(rngs.params(), (out_spatial, in_spatial), norm, param_dtype)
+        else:
+            # "reference": small normal init (Shi et al. 2026 PLFC)
+            kernel_std = 0.02 if init_scale is None else float(init_scale)
+            kernel_init = kernel_std * jax.random.normal(rngs.params(), (out_spatial, in_spatial), dtype=param_dtype)
         self.kernel = nnx.Param(kernel_init)
         self.bias = nnx.Param(jnp.zeros((out_spatial, 1), dtype=param_dtype))
 
@@ -1213,10 +1272,9 @@ class HyperboloidFGGLinear(nnx.Module):
     init : str, optional
         Weight initialization scheme: ``"eye"``, ``"xavier"``, ``"kaiming"``,
         ``"lorentz_kaiming"``, ``"fan_out"``, or ``"mlr"`` (default: ``"fan_out"``).
-        The ``"fan_out"`` default (std ``sqrt(1/out_spatial)``) is norm-preserving
-        (``||z|| ~= init_gain * ||x_spatial||``), a deliberate deviation from the Klis et al.
-        2026 classification reference: it suits unnormalized stacks (e.g. an RL backbone
-        feeding a bounded Poincare-ball projection), where the reference's BatchNorm
+        The ``"fan_out"`` default (std ``init_gain·sqrt(1/out_spatial)``) is norm-preserving,
+        a deliberate deviation from the Klis et al. 2026 classification reference: it suits
+        unnormalized stacks (e.g. an RL backbone feeding a bounded Poincare-ball projection), where the reference's BatchNorm
         regime does not apply. Pass ``init="eye", init_bias=0.5`` to recover the
         reference-style init.
     use_weight_norm : bool, optional
@@ -1233,10 +1291,16 @@ class HyperboloidFGGLinear(nnx.Module):
         ``~sqrt(out) * init_bias`` quadrature term that ``build_spacelike_V`` injects
         into the time row (``-||w|| * sinh(-sqrt(c) * b / ||w||)``); pair with
         ``"fan_out"`` for norm preservation.
-    init_gain : float, optional
-        Multiplier on the random init (default: 1.0). With ``init="fan_out"`` it sets the
-        effective column std to ``init_gain / sqrt(out_spatial)``. No-op for ``"eye"``;
-        renormalized away under ``use_weight_norm=True``.
+    init_gain : float or None, optional
+        Multiplier on the random init. With ``init="fan_out"`` it sets the effective column std
+        to ``init_gain / sqrt(out_spatial)``. No-op for ``"eye"``; renormalized away under
+        ``use_weight_norm=True``. None (default) picks it from ``activation`` under ``"fan_out"``
+        without weight normalization: 1 without an activation, ``√2`` with ``jax.nn.relu`` (both
+        keep ``E[sinh²(√c·r)]`` of the input radius ``r``), and a ``ValueError`` for any other
+        activation, which needs an explicit value. For every other scheme and under
+        ``use_weight_norm=True``, None is 1 for every activation, so ``init="lorentz_kaiming"`` or
+        ``"eye"`` draw the reference's weights. ``init_gain=1.0`` draws without a gain for every
+        activation.
     eps : float, optional
         Numerical stability floor (default: 1e-7).
     dtype : DTypeLike or None
@@ -1276,7 +1340,7 @@ class HyperboloidFGGLinear(nnx.Module):
         use_weight_norm: bool = False,
         init_kernel_scale: float | None = None,
         init_bias: float = 0.0,
-        init_gain: float = 1.0,
+        init_gain: float | None = None,
         eps: float = 1e-7,
         dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
@@ -1296,7 +1360,16 @@ class HyperboloidFGGLinear(nnx.Module):
         # Euclidean weight U (I, O). Default "fan_out" std sqrt(1/out_spatial) is
         # norm-preserving; init_gain scales the random init (no-op for "eye").
         U_init = _fgg_weight_init(
-            rngs.params(), in_spatial, out_spatial, in_dim, out_dim, init, param_dtype, init_gain=init_gain
+            rngs.params(),
+            in_spatial,
+            out_spatial,
+            in_dim,
+            out_dim,
+            init,
+            param_dtype,
+            init_gain=init_gain,
+            activation=activation,
+            use_weight_norm=use_weight_norm,
         )
 
         # Weight normalization: decompose kernel = softplus(kernel_scale) * kernel_dir / ||kernel_dir||
