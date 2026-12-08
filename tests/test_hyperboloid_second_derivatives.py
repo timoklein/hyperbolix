@@ -465,6 +465,13 @@ def test_float32_close_pairs_near_the_origin(c: float, kind: str) -> None:
     x_s, y_s = _close_pairs(c, kind, a_N, 1e-6, int(gen.integers(1 << 30)))
     err = _float32_dist_error(c, x_s, y_s)
     assert float(np.max(err)) <= 1e-2, (float(np.max(err)), int(np.sum(err > 1e-2)))
+    # Just outside the near test the far form holds, whose close-pair error is the stored time coordinate's
+    # rounding: the brief's "no pair above 1e-2" on [0.095, 0.105] cannot hold there. Its level is recorded
+    # (measured up to 0.26 on 20,000 pairs, median 9e-3 to 4e-2), so that the step at the near test stays visible.
+    a_N = gen.uniform(0.1 * (1 + 1e-5), 0.105, 5000)
+    x_s, y_s = _close_pairs(c, kind, a_N, 1e-6, int(gen.integers(1 << 30)))
+    err_far = _float32_dist_error(c, x_s, y_s)
+    assert float(np.max(err_far)) <= 0.4, float(np.max(err_far))
 
 
 @pytest.mark.parametrize("c", [1.0, 0.1])
@@ -491,6 +498,28 @@ def test_riemannian_gradient_is_continuous_across_the_near_test(name: str, c: fl
         scale = np.linalg.norm(grads[0])
         assert np.linalg.norm(rgrads[1] - rgrads[0]) <= 1e-5 * np.linalg.norm(rgrads[0]), rgrads
         assert np.linalg.norm(grads[1] - grads[0]) <= 0.3 * scale, grads
+
+
+@pytest.mark.parametrize("c", CURVATURES)
+@pytest.mark.parametrize("name", list(_SQUARED_AND_DIST))
+def test_curvature_derivative_across_the_near_test(name: str, c: float) -> None:
+    """At ``√c·‖x_s‖ = 0.1·(1 ∓ 1e-9)`` with ``y`` at scaled radius 1 (float64): the derivative in ``c`` with both
+    points rebuilt from ``c`` is continuous, and the partial in ``c`` with the stored points held fixed jumps by at
+    most 0.35 of its value, the limit ``_polar_frame``'s docstring states (measured 0.20 to 0.29)."""
+    fn = _SQUARED_AND_DIST[name]
+    gen = np.random.default_rng(6)
+    for _ in range(3):
+        e, f = gen.normal(size=6), gen.normal(size=6)
+        e, f = e / np.linalg.norm(e), f / np.linalg.norm(f)
+        y_s = jnp.asarray(np.sinh(1.0) / np.sqrt(c) * f)
+        lifted, raw = [], []
+        for s in (0.1 * (1 - 1e-9), 0.1 * (1 + 1e-9)):
+            x_s = jnp.asarray(s / np.sqrt(c) * e)
+            c_arr = jnp.float64(c)
+            lifted.append(float(jax.grad(lambda c_, x_s=x_s, y_s=y_s: fn(_lift(x_s, c_), _lift(y_s, c_), c_))(c_arr)))
+            raw.append(float(jax.grad(fn, argnums=2)(_lift(x_s, c_arr), _lift(y_s, c_arr), c_arr)))
+        assert abs(lifted[1] - lifted[0]) <= 1e-6 * abs(lifted[0]), lifted
+        assert abs(raw[1] - raw[0]) <= 0.35 * abs(raw[1]), raw
 
 
 @pytest.mark.parametrize("c", [1.0, 0.1])

@@ -718,8 +718,27 @@ def _polar_frame(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c
     crosses the near test the raw gradient with respect to a stored ambient point jumps by a vector normal to
     the sheet (``dist``: Euclidean norm 0.22 at ``c = 1`` and at ``c = 0.1``); the Riemannian gradient
     (:func:`_egrad2rgrad`) and any gradient taken through a time coordinate rebuilt from the spatial part are
-    continuous. The gradient of ``dist`` overflows for ``c`` below about ``3e-27`` (float32). A spatial part
-    whose largest entry is below ``2.5e-32`` (float32) loses its smallest squares (:func:`_divisor_floor`).
+    continuous. The partial derivative in ``c`` with the stored points held fixed jumps there as well, by 0.2 to
+    0.3 of its value for ``dist``, ``sqdist`` and ``lorentzian_sqdist`` at ``c`` from 0.1 to 2.5, and inside
+    the near region it is the near form's extension, not the far form's. No Riemannian projection acts on it;
+    the derivative with both points rebuilt from ``c`` (layer outputs, ``LorentzEmbedding`` with
+    ``parameterization="spatial"``) is continuous. It concerns a trainable ``c`` used with stored ambient points
+    that are not rebuilt from it.
+
+    The near form reads the stored time coordinate (through ``C_a``, ``C_b`` and ``h``), where the far form's
+    ``P`` reads it only in its denominators. A time coordinate off the sheet by a relative ``δ`` therefore moves
+    a close pair's ``S`` by about ``δ·sinh²(a/2)·r_x/‖x_s - y_s‖`` relative (measured: 0.2 to 4 times that).
+    Float32 points evaluated in float64 are such inputs: a radial pair at scaled radius 0.099 and relative
+    separation 1e-6 gets ``dist`` 1.2e-5 off, where a form that reads the time coordinate only in denominators
+    stays at 2e-8. Call :func:`_proj` first on points whose time coordinate was not computed in the working
+    dtype. In float32 the time coordinate's own rounding stays below the spatial part's, and this does not arise.
+
+    The float32 accuracy of close pairs steps at the near test. At relative separation 1e-6 ``dist`` is at most
+    1.1e-3 off just inside it (scaled radius 0.095 to 0.1) and up to 0.26 just outside (0.1 to 0.105, median
+    1e-2 to 4e-2), where the far form's ``P`` carries the stored time coordinate's rounding.
+
+    The gradient of ``dist`` overflows for ``c`` below about ``3e-27`` (float32). A spatial part whose largest
+    entry is below ``2.5e-32`` (float32) loses its smallest squares (:func:`_divisor_floor`).
 
     Args:
         x: Hyperboloid point, shape (dim+1,)
@@ -1318,6 +1337,11 @@ def _logmap_impl(
     (:func:`~hyperbolix.utils.math_utils._arsinhc`), so the map is analytic in the coordinates: its Jacobian
     at a coincident pair is exactly the identity, and every derivative is right at the origin and on every ray.
     The time component comes from tangency. Near the origin ``2·S²·x_s`` is at most a tenth of the result.
+    The region includes a far base point with a mapped point near the origin. Its values there match the frame
+    form's to rounding, but its backward pass runs through ``S²`` and has less headroom: in float32 the gradient
+    of ``sum(log_x(y)**2)``, whose cotangent is the result itself, is non-finite from a base point at scaled
+    radius 28 (``c = 0.1``) to 30 (``c = 4``), past the storage floor at 16.6; with a unit cotangent it stays
+    finite to the storage limit.
 
     **Frame form** elsewhere (both points far from the origin, ``S > 0.5``), in an orthonormal geodesic frame
     at ``x`` that is exactly tangent analytically::
