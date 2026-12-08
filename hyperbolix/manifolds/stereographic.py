@@ -708,6 +708,10 @@ class Stereographic(ManifoldBase):
         (``B_x·s - c‖s‖²·x``, ``B_x = 1 - c‖x‖²``) and its denominator is ``B_x·B_y + c‖x - y‖²`` for
         ``c > 0`` (the factored or literal form for ``c ≤ 0``, see ``_mobius_denominator``),
         so two close points give a small result without the ``1 - c⟨x, y⟩`` cancellation. At ``c = 0`` it is ``y - x``.
+        For ``c > 0`` its norm is ``tanh(√c·d(x, y)/2)/√c`` up to the ball chart's ceiling, a scaled distance
+        ``√c·d(x, y)`` of about 12.65 in float32 and 27.73 in float64 at every ``c``: for a pair farther apart the
+        result is a point capped at that radius, so ``dist_0(gyro_difference(x, y)) < dist(x, y)``, and no error
+        is raised.
         """
         return _addition(-self._cast(x), self._cast(y), self._cast_c(c))
 
