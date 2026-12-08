@@ -601,7 +601,7 @@ def _compute_mlr_pp(
     z: Float[Array, "out_dim in_dim"],
     r: Float[Array, "out_dim 1"],
     c: ScalarCurvature,
-    min_enorm: float = 1e-15,
+    eps: float = 1e-15,
 ) -> Float[Array, "batch out_dim"]:
     """Compute HNN++ multinomial linear regression on the Poincare ball.
 
@@ -610,7 +610,7 @@ def _compute_mlr_pp(
         z: Hyperplane tangent normals at origin, shape (out_dim, in_dim)
         r: Hyperplane translations, shape (out_dim, 1)
         c: Manifold curvature (positive)
-        min_enorm: Minimum norm to avoid division by zero
+        eps: Floor on ‖z‖ when normalizing z (avoids division by zero)
 
     Returns:
         MLR scores, shape (batch, out_dim)
@@ -622,10 +622,10 @@ def _compute_mlr_pp(
     sqrt_c2r_1P = 2 * sqrt_c * r.T  # (1, P) — r is (P, 1), .T broadcasts
 
     # `safe_norm` + `floor_at`: `z_norm_P1` is a divisor below (`z / z_norm_P1`), so the floor at
-    # `min_enorm` is the deliberate part; the max-scaling removes the old spelling's float32
+    # `eps` is the deliberate part; the max-scaling removes the old spelling's float32
     # overflow and its 1e-15 floor on small hyperplane normals. Mirrors
-    # `poincare_regression._compute_mlr`'s `floor_at(safe_norm(a)[:, None], min_enorm)`.
-    z_norm_P1 = floor_at(safe_norm(z)[:, None], min_enorm)  # (P, 1)
+    # `poincare_regression._compute_mlr`'s `floor_at(safe_norm(a)[:, None], eps)`.
+    z_norm_P1 = floor_at(safe_norm(z)[:, None], eps)  # (P, 1)
 
     # Conformal factor lam(x) = 2 / (1 - c||x||²) per HNN++ Eq. 26 (boundary-clamped).
     # NOTE: van Spengler's poincare-resnet repo has 2*(1 - c||x||²) here — a
@@ -755,7 +755,7 @@ def _compute_mlr_pp_tangent(
     z: Float[Array, "out_dim in_dim"],
     r: Float[Array, "out_dim 1"],
     c: ScalarCurvature,
-    min_enorm: float = 1e-15,
+    eps: float = 1e-15,
 ) -> Float[Array, "batch out_dim"]:
     """:func:`_compute_mlr_pp` of ``x = expmap_0(v)``, evaluated on the tangent vector ``v`` itself.
 
@@ -798,7 +798,7 @@ def _compute_mlr_pp_tangent(
         z: Hyperplane tangent normals at origin, shape (out_dim, in_dim)
         r: Hyperplane translations, shape (out_dim, 1)
         c: Manifold curvature (positive)
-        min_enorm: Minimum norm to avoid division by zero
+        eps: Floor on ‖z‖ when normalizing z (avoids division by zero)
 
     Returns:
         MLR scores, shape (batch, out_dim)
@@ -809,7 +809,7 @@ def _compute_mlr_pp_tangent(
     seam = _mlr_pp_log_seam(v.dtype)
     sqrt_c = jnp.sqrt(c)
     sqrt_c2r_1P = 2 * sqrt_c * r.T  # (1, P) — r is (P, 1), .T broadcasts
-    z_norm_P1 = floor_at(safe_norm(z)[:, None], min_enorm)  # (P, 1), as in `_compute_mlr_pp`
+    z_norm_P1 = floor_at(safe_norm(z)[:, None], eps)  # (P, 1), as in `_compute_mlr_pp`
 
     # One reduction over the input gives ‖v‖ and ‖v‖²: `safe_norm`'s power-of-two rescale (`v` is a
     # tangent vector of unbounded magnitude, see `_expmap_0`) with its divisor D clamped below at 1, as
@@ -1218,10 +1218,11 @@ class Poincare(ManifoldBase):
         z: Float[Array, "out_dim in_dim"],
         r: Float[Array, "out_dim 1"],
         c: ScalarCurvature,
-        min_enorm: float = 1e-15,
+        *,
+        eps: float = 1e-15,
     ) -> Float[Array, "batch out_dim"]:
         """Compute HNN++ multinomial linear regression on the Poincare ball."""
-        return _compute_mlr_pp(self._cast(x), self._cast(z), self._cast(r), self._cast_c(c), min_enorm)
+        return _compute_mlr_pp(self._cast(x), self._cast(z), self._cast(r), self._cast_c(c), eps)
 
     def _compute_mlr_pp_tangent(
         self,
@@ -1229,13 +1230,14 @@ class Poincare(ManifoldBase):
         z: Float[Array, "out_dim in_dim"],
         r: Float[Array, "out_dim 1"],
         c: ScalarCurvature,
-        min_enorm: float = 1e-15,
+        *,
+        eps: float = 1e-15,
     ) -> Float[Array, "batch out_dim"]:
         """``compute_mlr_pp(expmap_0(v), z, r, c)`` from the tangent vector ``v``, without the ball point.
 
         Private: the tangent-input path of the HNN++ layers (see :func:`_compute_mlr_pp_tangent`).
         """
-        return _compute_mlr_pp_tangent(self._cast(v), self._cast(z), self._cast(r), self._cast_c(c), min_enorm)
+        return _compute_mlr_pp_tangent(self._cast(v), self._cast(z), self._cast(r), self._cast_c(c), eps)
 
     def beta_concat(self, points: Float[Array, "M n_i"], c: ScalarCurvature) -> Float[Array, "n"]:
         """Beta-concatenation of M equal-dimensional Poincaré ball points."""

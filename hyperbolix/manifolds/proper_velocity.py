@@ -999,7 +999,8 @@ class ProperVelocity(ManifoldBase):
         z: Float[Array, "out_dim in_dim"],
         r: Float[Array, "out_dim 1"],
         c: ScalarCurvature,
-        min_enorm: float = 1e-15,
+        *,
+        eps: float = 1e-15,
     ) -> Float[Array, "batch out_dim"]:
         """PV multinomial logistic regression (paper Thm 5.2)."""
-        return _compute_mlr(self._cast(x), self._cast(z), self._cast(r), self._cast_c(c), min_enorm)
+        return _compute_mlr(self._cast(x), self._cast(z), self._cast(r), self._cast_c(c), eps)

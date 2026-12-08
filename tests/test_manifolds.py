@@ -2671,3 +2671,21 @@ def test_every_model_satisfies_the_manifold_protocol_with_origin_and_gyro_differ
     assert isinstance(m, mf.Manifold)
     for method in ("proj", "origin", "gyro_difference"):
         assert callable(getattr(m, method))
+
+
+@pytest.mark.parametrize("name", ["Poincare", "Hyperboloid", "ProperVelocity"])
+def test_mlr_floor_is_the_keyword_only_eps(name: str) -> None:
+    """The MLR methods name their divisor floor ``eps`` (keyword-only); ``min_enorm`` is gone."""
+    m = getattr(hj.manifolds, name)(dtype=jnp.float64)
+    method = m.compute_mlr_pp if name == "Poincare" else m.compute_mlr
+    in_dim = 4 if name == "Hyperboloid" else 3
+    x_BI = jnp.zeros((2, in_dim)).at[:, 0].set(1.0) if name == "Hyperboloid" else jnp.zeros((2, in_dim))
+    z_OI = jnp.ones((2, in_dim - 1 if name == "Hyperboloid" else in_dim))
+    r_O1 = jnp.zeros((2, 1))
+    np.testing.assert_array_equal(
+        np.asarray(method(x_BI, z_OI, r_O1, 1.0, eps=1e-15)), np.asarray(method(x_BI, z_OI, r_O1, 1.0))
+    )
+    with pytest.raises(TypeError):
+        method(x_BI, z_OI, r_O1, 1.0, 1e-15)
+    with pytest.raises(TypeError):
+        method(x_BI, z_OI, r_O1, 1.0, min_enorm=1e-15)
