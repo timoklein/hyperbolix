@@ -37,11 +37,11 @@ from flax import nnx
 
 from hyperbolix.manifolds import Hyperboloid, Poincare
 from hyperbolix.nn import (
-    FGGLinear,
-    HTCLinear,
-    HypLinearHyperboloidFHCNN,
-    HypLinearHyperboloidPLFC,
-    HypLinearPoincarePP,
+    HyperboloidFGGLinear,
+    HyperboloidFHCNNLinear,
+    HyperboloidHTCLinear,
+    HyperboloidPLFCLinear,
+    PoincarePPLinear,
 )
 
 F64 = jnp.float64
@@ -155,14 +155,31 @@ def _assert_mean(samples_N: np.ndarray, stated: float, label: str, *, one_sided:
     assert ok, f"{label}: mean {mean:.6g}, stated {stated:.6g}, z = {z:.2f} (SE {se:.3g}, N = {n})"
 
 
-def _plfc(d_in: int, d_out: int) -> HypLinearHyperboloidPLFC:
+def _plfc(d_in: int, d_out: int) -> HyperboloidPLFCLinear:
     """PLFC from ``d_in`` to ``d_out`` space dims, default ``v_max`` (10), float64 parameters."""
-    return HypLinearHyperboloidPLFC(HYPERBOLOID, d_in + 1, d_out + 1, rngs=nnx.Rngs(0), param_dtype=F64)
+    return HyperboloidPLFCLinear(
+        in_dim=d_in + 1,
+        out_dim=d_out + 1,
+        rngs=nnx.Rngs(0),
+        param_dtype=F64,
+        input_space="manifold",
+        init="reference",
+        init_scale=0.02,
+        dtype=HYPERBOLOID.dtype,
+    )
 
 
-def _poincare_pp(d_in: int, d_out: int) -> HypLinearPoincarePP:
+def _poincare_pp(d_in: int, d_out: int) -> PoincarePPLinear:
     """``HypLinearPoincarePP`` from ``d_in`` to ``d_out`` dims, float64 parameters."""
-    return HypLinearPoincarePP(POINCARE, d_in, d_out, rngs=nnx.Rngs(0), param_dtype=F64)
+    return PoincarePPLinear(
+        in_dim=d_in,
+        out_dim=d_out,
+        rngs=nnx.Rngs(0),
+        param_dtype=F64,
+        input_space="manifold",
+        init="fan_in",
+        dtype=POINCARE.dtype,
+    )
 
 
 def _hyperplane_scores(x_BA: np.ndarray, w_OD: np.ndarray, c: float) -> tuple[np.ndarray, np.ndarray]:
@@ -189,12 +206,23 @@ def _linear_layer(name: str, d_in: int, d_out: int):
     rngs = nnx.Rngs(0)
     if name.startswith("FGGLinear"):
         activation = jax.nn.relu if name.endswith("ReLU") else None
-        layer = FGGLinear(d_in + 1, d_out + 1, rngs=rngs, activation=activation, param_dtype=F64)
+        layer = HyperboloidFGGLinear(
+            in_dim=d_in + 1, out_dim=d_out + 1, rngs=rngs, activation=activation, param_dtype=F64, init_gain=1.0
+        )
         return layer, (d_in, d_out), (lambda k: k.T), (lambda x: x[..., 1:])
     if name == "HTCLinear":
-        layer = HTCLinear(d_in + 1, d_out, rngs=rngs, param_dtype=F64)
+        layer = HyperboloidHTCLinear(in_dim=d_in + 1, out_dim=d_out + 1, rngs=rngs, param_dtype=F64)
         return layer, (d_in + 1, d_out), (lambda k: k.T), (lambda x: x)
-    layer = HypLinearHyperboloidFHCNN(HYPERBOLOID, d_in + 1, d_out + 1, rngs=rngs, normalize=False, param_dtype=F64)
+    layer = HyperboloidFHCNNLinear(
+        in_dim=d_in + 1,
+        out_dim=d_out + 1,
+        rngs=rngs,
+        normalize=False,
+        param_dtype=F64,
+        input_space="manifold",
+        init="reference",
+        dtype=HYPERBOLOID.dtype,
+    )
     return layer, (d_out + 1, d_in + 1), (lambda k: k[1:]), (lambda x: x)
 
 
