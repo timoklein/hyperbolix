@@ -1,4 +1,4 @@
-"""Tests for LorentzMLA, the hyperbolic multi-head latent attention of HELM (He et al. 2025).
+"""Tests for HyperboloidMLA, the hyperbolic multi-head latent attention of HELM (He et al. 2025).
 
 Dimension key:
   B batch  S query positions  T key positions  H heads  A model ambient dim
@@ -16,7 +16,7 @@ from flax import nnx
 from hyperbolix.manifolds import Hyperboloid
 from hyperbolix.nn import hyperboloid_mla as mla_module
 from hyperbolix.nn.hyperboloid_core import spatial_to_hyperboloid
-from hyperbolix.nn.hyperboloid_mla import LorentzMLA
+from hyperbolix.nn.hyperboloid_mla import HyperboloidMLA
 
 # Small HELM-shaped config: dim ambient; qk_nope spatial; qk_rope and v ambient.
 DIM, HEADS, KV_RANK, QK_NOPE, QK_ROPE, V_HEAD = 9, 2, 4, 3, 5, 4
@@ -24,7 +24,17 @@ BATCH, SEQ = 2, 6
 
 
 def _make_layer(dtype=jnp.float32, seed=0, **kwargs):
-    return LorentzMLA(DIM, HEADS, KV_RANK, QK_NOPE, QK_ROPE, V_HEAD, rngs=nnx.Rngs(seed), param_dtype=dtype, **kwargs)
+    return HyperboloidMLA(
+        dim=DIM,
+        num_heads=HEADS,
+        kv_lora_rank=KV_RANK,
+        qk_nope_head_dim=QK_NOPE,
+        qk_rope_head_dim=QK_ROPE,
+        v_head_dim=V_HEAD,
+        rngs=nnx.Rngs(seed),
+        param_dtype=dtype,
+        **kwargs,
+    )
 
 
 def _make_points(key, c, dtype=jnp.float32, batch=BATCH, seq=SEQ, scale=0.5):
@@ -190,7 +200,7 @@ def test_matches_helm_reference_float32():
 def test_output_shape_and_on_manifold(c, dtype):
     layer = _make_layer(dtype)
     x = _make_points(jax.random.PRNGKey(0), c, dtype)
-    out = layer(x, c)
+    out = layer(x, c, causal=True)
     assert out.shape == (BATCH, SEQ, DIM)
     assert out.dtype == dtype
     manifold = Hyperboloid(dtype=dtype)
@@ -219,7 +229,7 @@ def test_init_matches_helm_reference():
         assert np.all(np.asarray(proj.bias[...]) == 0.0)
     assert float(jnp.exp(layer.log_tau[...])) == pytest.approx(math.sqrt(HEADS * (QK_NOPE + QK_ROPE)))
     assert float(jnp.exp(_make_layer(init_tau=2.5).log_tau[...])) == pytest.approx(2.5)
-    fixed = _make_layer(init_bound=0.05)
+    fixed = _make_layer(init_scale=0.05)
     assert np.max(np.abs(np.asarray(fixed.wq.kernel[...]))) <= 0.05
 
 
@@ -236,7 +246,7 @@ def test_temperature_stays_positive_where_raw_tau_would_turn_negative():
     x = _make_points(jax.random.PRNGKey(0), c)
 
     def loss_fn(model):
-        return jnp.sum(model(x, c)[..., 1:] ** 2)
+        return jnp.sum(model(x, c, causal=True)[..., 1:] ** 2)
 
     grad_log_tau = float(nnx.grad(loss_fn)(layer).log_tau[...])
     assert grad_log_tau != 0.0
@@ -253,7 +263,7 @@ def test_temperature_stays_positive_where_raw_tau_would_turn_negative():
     tau = float(jnp.exp(layer.log_tau[...]))
     assert 0.0 < tau < init_tau
     assert tau == pytest.approx(init_tau / math.e, rel=1e-4)
-    assert bool(jnp.all(jnp.isfinite(layer(x, c))))
+    assert bool(jnp.all(jnp.isfinite(layer(x, c, causal=True))))
 
 
 @pytest.mark.parametrize(
@@ -280,18 +290,18 @@ def test_rejects_invalid_dims(kwargs):
     }
     config.update(kwargs)
     with pytest.raises(ValueError):
-        LorentzMLA(**config, rngs=nnx.Rngs(0))
+        HyperboloidMLA(**config, rngs=nnx.Rngs(0))
 
 
 def test_rejects_bad_call_shapes():
     layer = _make_layer()
     x = _make_points(jax.random.PRNGKey(0), 1.0)
     with pytest.raises(ValueError):
-        layer(x[..., :-1], 1.0)
+        layer(x[..., :-1], 1.0, causal=True)
     with pytest.raises(ValueError):
-        layer(x, 1.0, positions=jnp.arange(SEQ + 1))
+        layer(x, 1.0, causal=True, positions=jnp.arange(SEQ + 1))
     with pytest.raises(ValueError):
-        layer(x, 1.0, segment_ids=jnp.zeros((BATCH, SEQ + 1), dtype=jnp.int32))
+        layer(x, 1.0, causal=True, segment_ids=jnp.zeros((BATCH, SEQ + 1), dtype=jnp.int32))
 
 
 def test_gemm_centroid_has_no_sequence_squared_times_width_intermediate():
@@ -308,12 +318,21 @@ def test_gemm_centroid_has_no_sequence_squared_times_width_intermediate():
     intermediate_bytes = batch * heads * seq * seq * (v_head - 1) * 4
 
     def temp_bytes(**kwargs):
-        layer = LorentzMLA(DIM, heads, KV_RANK, QK_NOPE, QK_ROPE, v_head, rngs=nnx.Rngs(0), **kwargs)
+        layer = HyperboloidMLA(
+            dim=DIM,
+            num_heads=heads,
+            kv_lora_rank=KV_RANK,
+            qk_nope_head_dim=QK_NOPE,
+            qk_rope_head_dim=QK_ROPE,
+            v_head_dim=v_head,
+            rngs=nnx.Rngs(0),
+            **kwargs,
+        )
         graphdef, state = nnx.split(layer)
         x = _make_points(jax.random.PRNGKey(0), 1.0, batch=batch, seq=seq)
 
         def loss(state, x):
-            return jnp.sum(nnx.merge(graphdef, state)(x, 1.0)[..., 1:] ** 2)
+            return jnp.sum(nnx.merge(graphdef, state)(x, 1.0, causal=True)[..., 1:] ** 2)
 
         analysis = jax.jit(jax.value_and_grad(loss, argnums=(0, 1))).lower(state, x).compile().memory_analysis()
         if analysis is None:
@@ -371,8 +390,8 @@ def _far_value_centroid_errors(seed, centroid_form, c=0.5, seq=16, radius=9.0):
     x_BSA = _make_points(jax.random.PRNGKey(seed), c, jnp.float64, seq=seq)
     mla_module.hyperboloid_midpoint = recording_midpoint
     try:
-        reference(x_BSA, c)  # float64 forward: float32 weights, cast to the input dtype
-        layer(x_BSA.astype(jnp.float32), c)
+        reference(x_BSA, c, causal=True)  # float64 forward: float32 weights, cast to the input dtype
+        layer(x_BSA.astype(jnp.float32), c, causal=True)
     finally:
         mla_module.hyperboloid_midpoint = real_midpoint
     (value_ref_BHTW, weights_ref_BHST, centroid_ref_BHSW), (_, weights_BHST, centroid_BHSW) = recorded
@@ -423,7 +442,7 @@ def test_causal_no_leakage():
     t = 2
     future_BS = jnp.broadcast_to(jnp.arange(SEQ) > t, (BATCH, SEQ))
     x_pert = _perturb(x, jax.random.PRNGKey(9), future_BS, c)
-    out, out_pert = layer(x, c), layer(x_pert, c)
+    out, out_pert = layer(x, c, causal=True), layer(x_pert, c, causal=True)
     np.testing.assert_allclose(out[:, : t + 1], out_pert[:, : t + 1], atol=1e-6)
     assert float(jnp.max(jnp.abs(out[:, t + 1 :] - out_pert[:, t + 1 :]))) > 1e-3  # non-vacuous
 
@@ -464,7 +483,7 @@ def test_fully_masked_row_is_finite():
     layer = _make_layer()
     x = _make_points(jax.random.PRNGKey(0), c)
     attention_mask = jnp.zeros((BATCH, SEQ), dtype=jnp.bool_)
-    out = layer(x, c, attention_mask=attention_mask)
+    out = layer(x, c, causal=True, attention_mask=attention_mask)
     assert bool(jnp.all(jnp.isfinite(out)))
 
 
@@ -474,11 +493,11 @@ def test_hope_shift_invariance():
     layer = _make_layer(jnp.float64)
     _randomize_params(layer)
     x = _make_points(jax.random.PRNGKey(5), c, jnp.float64)
-    out = layer(x, c, positions=jnp.arange(SEQ, dtype=jnp.int32))
-    out_shift = layer(x, c, positions=jnp.arange(SEQ, dtype=jnp.int32) + 37)
+    out = layer(x, c, causal=True, positions=jnp.arange(SEQ, dtype=jnp.int32))
+    out_shift = layer(x, c, causal=True, positions=jnp.arange(SEQ, dtype=jnp.int32) + 37)
     np.testing.assert_allclose(np.asarray(out), np.asarray(out_shift), atol=1e-9)
     # Non-vacuous: permuting positions (a non-uniform change) does move the output.
-    out_perm = layer(x, c, positions=jnp.array([0, 2, 1, 3, 5, 4], dtype=jnp.int32))
+    out_perm = layer(x, c, causal=True, positions=jnp.array([0, 2, 1, 3, 5, 4], dtype=jnp.int32))
     assert float(jnp.max(jnp.abs(out - out_perm))) > 1e-6
 
 
@@ -498,13 +517,13 @@ def test_batched_positions_match_per_row_calls():
     layer = _make_layer()
     x = _make_points(jax.random.PRNGKey(0), c)
     positions_BS = jnp.stack([jnp.arange(SEQ), jnp.array([4, 1, 7, 2, 9, 3])]).astype(jnp.int32)
-    out = layer(x, c, positions=positions_BS)
+    out = layer(x, c, causal=True, positions=positions_BS)
     atol = 1e-6 if jax.default_backend() == "cpu" else 5e-5
     for b in range(BATCH):
-        out_row = layer(x[b : b + 1], c, positions=positions_BS[b])
+        out_row = layer(x[b : b + 1], c, causal=True, positions=positions_BS[b])
         np.testing.assert_allclose(np.asarray(out[b]), np.asarray(out_row[0]), atol=atol)
     # Non-vacuous: the shared default positions give row 1 a different output.
-    assert float(jnp.max(jnp.abs(out[1] - layer(x, c)[1]))) > 0.1
+    assert float(jnp.max(jnp.abs(out[1] - layer(x, c, causal=True)[1]))) > 0.1
 
 
 @pytest.mark.parametrize(("centroid_form", "atol"), [("variance", 1e-6), ("gemm", 2e-5)])
@@ -523,10 +542,10 @@ def test_jit_parity(centroid_form, atol):
 
     @nnx.jit
     def forward(model, x, segment_ids):
-        return model(x, c, segment_ids=segment_ids)
+        return model(x, c, causal=True, segment_ids=segment_ids)
 
     np.testing.assert_allclose(
-        np.asarray(forward(layer, x, segment_ids)), np.asarray(layer(x, c, segment_ids=segment_ids)), atol=atol
+        np.asarray(forward(layer, x, segment_ids)), np.asarray(layer(x, c, causal=True, segment_ids=segment_ids)), atol=atol
     )
 
 
@@ -536,7 +555,7 @@ def test_gradients_finite():
     x = _make_points(jax.random.PRNGKey(0), c)
 
     def loss_fn(model, x):
-        return jnp.sum(model(x, c)[..., 1:] ** 2)
+        return jnp.sum(model(x, c, causal=True)[..., 1:] ** 2)
 
     param_grads, x_grad = nnx.jit(nnx.grad(loss_fn, argnums=(0, 1)))(layer, x)
     leaves = jax.tree_util.tree_leaves_with_path(nnx.state(param_grads, nnx.Param))
@@ -553,7 +572,7 @@ def test_bfloat16_input_runs():
     c = 1.0
     layer = _make_layer()
     x = _make_points(jax.random.PRNGKey(0), c).astype(jnp.bfloat16)
-    out = layer(x, c, segment_ids=jnp.zeros((BATCH, SEQ), dtype=jnp.int32))
+    out = layer(x, c, causal=True, segment_ids=jnp.zeros((BATCH, SEQ), dtype=jnp.int32))
     assert out.dtype == jnp.bfloat16
     assert out.shape == (BATCH, SEQ, DIM)
     assert bool(jnp.all(jnp.isfinite(out.astype(jnp.float32))))
@@ -567,7 +586,7 @@ def test_overfit_reduces_loss():
     optimizer = nnx.Optimizer(layer, optax.adam(1e-2), wrt=nnx.Param)
 
     def loss_fn(model):
-        return jnp.mean((model(x, c)[..., 1:] - target[..., 1:]) ** 2)
+        return jnp.mean((model(x, c, causal=True)[..., 1:] - target[..., 1:]) ** 2)
 
     @nnx.jit
     def step(model, optimizer):
@@ -600,7 +619,7 @@ def _pinned_dot_precisions(layer, x, c):
                     if hasattr(inner, "eqns"):
                         yield from walk(inner)
 
-    jaxpr = jax.make_jaxpr(lambda points: layer(points, c))(x).jaxpr
+    jaxpr = jax.make_jaxpr(lambda points: layer(points, c, causal=True))(x).jaxpr
     return [
         e.params["precision"] for e in walk(jaxpr) if e.primitive.name == "dot_general" and e.params["precision"] is not None
     ]
@@ -638,8 +657,8 @@ def test_score_precision_default_matches_highest_on_cpu():
         pytest.skip("equality of DEFAULT and HIGHEST holds only on CPU")
     c = 1.0
     x = _make_points(jax.random.key(0), c)
-    highest = _make_layer(seed=3)(x, c)
-    default = _make_layer(seed=3, score_precision=jax.lax.Precision.DEFAULT)(x, c)
+    highest = _make_layer(seed=3)(x, c, causal=True)
+    default = _make_layer(seed=3, score_precision=jax.lax.Precision.DEFAULT)(x, c, causal=True)
     np.testing.assert_allclose(np.asarray(default), np.asarray(highest), rtol=1e-6, atol=1e-6)
 
 
@@ -715,7 +734,7 @@ def _score_einsum_operand_dtypes(layer, x, c):
                     if hasattr(inner, "eqns"):
                         yield from walk(inner)
 
-    jaxpr = jax.make_jaxpr(lambda points: layer(points, c))(x).jaxpr
+    jaxpr = jax.make_jaxpr(lambda points: layer(points, c, causal=True))(x).jaxpr
     dots = [e for e in walk(jaxpr) if e.primitive.name == "dot_general" and e.params["precision"] is not None]
     return [(e.invars[0].aval.dtype, e.invars[1].aval.dtype, e.params["precision"]) for e in dots[:2]]
 
@@ -737,8 +756,8 @@ def test_score_dtype_float32_bfloat16_forward_stays_bfloat16_and_follows_the_flo
     """Only the scores widen: the output is bfloat16 and stays near the float32 layer on the same input."""
     c = 1.0
     x16 = _make_points(jax.random.key(2), c, scale=1.5).astype(jnp.bfloat16)
-    ref = np.asarray(_make_layer()(x16.astype(jnp.float32), c), dtype=np.float64)
-    out = _make_layer(score_dtype=jnp.float32)(x16, c)
+    ref = np.asarray(_make_layer()(x16.astype(jnp.float32), c, causal=True), dtype=np.float64)
+    out = _make_layer(score_dtype=jnp.float32)(x16, c, causal=True)
     assert out.dtype == jnp.bfloat16
     assert bool(jnp.all(jnp.isfinite(out.astype(jnp.float32))))
     # The projections still round to bfloat16, so compare per point relative to its norm.
@@ -749,8 +768,8 @@ def test_score_dtype_float32_bfloat16_forward_stays_bfloat16_and_follows_the_flo
 def test_score_dtype_equal_to_the_working_dtype_changes_nothing():
     c = 0.7
     x = _make_points(jax.random.key(3), c)
-    default = _make_layer(seed=4)(x, c)
-    same = _make_layer(seed=4, score_dtype=jnp.float32)(x, c)
+    default = _make_layer(seed=4)(x, c, causal=True)
+    same = _make_layer(seed=4, score_dtype=jnp.float32)(x, c, causal=True)
     assert jnp.array_equal(default, same)
 
 
@@ -765,7 +784,7 @@ def _latent_norm_dtypes(layer, x, c):
         return out
 
     layer.kv_norm.rms.promote_dtype = spy
-    layer(x, c)
+    layer(x, c, causal=True)
     return seen
 
 
@@ -802,4 +821,37 @@ def test_score_dtype_narrower_than_the_input_raises(score_dtype, input_dtype):
     x = _make_points(jax.random.key(6), c).astype(input_dtype)
     layer = _make_layer(score_dtype=score_dtype)
     with pytest.raises(ValueError, match="score_dtype"):
-        layer(x, c)
+        layer(x, c, causal=True)
+
+
+# ---------------------------------------------------------------------------
+# 2.0 signatures: required arguments
+# ---------------------------------------------------------------------------
+
+_MLA_REQUIRED = {
+    "dim": DIM,
+    "num_heads": HEADS,
+    "kv_lora_rank": KV_RANK,
+    "qk_nope_head_dim": QK_NOPE,
+    "qk_rope_head_dim": QK_ROPE,
+    "v_head_dim": V_HEAD,
+}
+
+
+@pytest.mark.parametrize("missing", [*_MLA_REQUIRED, "rngs"])
+def test_mla_constructor_without_required_argument_raises_type_error(missing):
+    kwargs = {**_MLA_REQUIRED, "rngs": nnx.Rngs(0)}
+    del kwargs[missing]
+    with pytest.raises(TypeError, match=missing):
+        HyperboloidMLA(**kwargs)
+
+
+def test_mla_call_needs_c_and_causal():
+    layer = _make_layer()
+    x = _make_points(jax.random.PRNGKey(0), 1.0)
+    with pytest.raises(TypeError, match="'c'"):
+        layer(x, causal=True)
+    with pytest.raises(TypeError, match="causal"):
+        layer(x, 1.0)
+    with pytest.raises(TypeError):
+        HyperboloidMLA(*_MLA_REQUIRED.values(), rngs=nnx.Rngs(0))  # keyword-only

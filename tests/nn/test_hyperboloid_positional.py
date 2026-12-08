@@ -9,12 +9,7 @@ from flax import nnx
 
 from hyperbolix.manifolds import Hyperboloid
 from hyperbolix.nn.hyperboloid_core import hyperboloid_residual
-from hyperbolix.nn.hyperboloid_positional import (
-    HyperbolicRoPE,
-    HypformerPositionalEncoding,
-    hope,
-    hope_rotate_space,
-)
+from hyperbolix.nn.hyperboloid_positional import HyperboloidPositionalEncoding, HyperboloidRoPE, hope, hope_rotate_space
 
 hyperboloid = Hyperboloid()
 
@@ -110,7 +105,7 @@ def test_lorentz_residual_batch_seq_shape():
 
 
 # ============================================================================
-# HOPE / HyperbolicRoPE Tests
+# HOPE / HyperboloidRoPE Tests
 # ============================================================================
 
 
@@ -262,15 +257,15 @@ def test_hope_jit_compatibility(dtype):
 
 
 def test_hyperbolic_rope_module():
-    """HyperbolicRoPE module produces valid output."""
+    """HyperboloidRoPE module produces valid output."""
     key = jax.random.PRNGKey(42)
     batch, seq_len, d = 2, 8, 6
     c = 1.0
     z = _make_hyperboloid_seq(key, batch, seq_len, d, c=c)
     positions = jnp.arange(seq_len)
 
-    rope = HyperbolicRoPE(dim=d, max_seq_len=64)
-    out = rope(z, positions, c=c)
+    rope = HyperboloidRoPE(dim=d + 1)
+    out = rope(z, positions, c)
 
     assert out.shape == z.shape
     # Check manifold
@@ -279,11 +274,11 @@ def test_hyperbolic_rope_module():
             assert hyperboloid.is_in_manifold(out[b, s], c, atol=1e-4)
 
 
-@pytest.mark.parametrize("dim", [0, 3, 5])
+@pytest.mark.parametrize("dim", [1, 4, 6])  # ambient: spatial 0, 3, 5
 def test_hyperbolic_rope_rejects_odd_or_zero_dim(dim):
     # Regression: an odd dim was accepted and failed only at call time inside a reshape (TypeError).
     with pytest.raises(ValueError, match="must be even"):
-        HyperbolicRoPE(dim=dim)
+        HyperboloidRoPE(dim=dim)
 
 
 @pytest.mark.parametrize("d", [1, 3, 5])
@@ -301,10 +296,10 @@ def test_hope_rejects_odd_spatial_dim(d):
 
 @pytest.mark.parametrize("d_input", [4, 8])
 def test_hyperbolic_rope_rejects_wrong_spatial_dim(d_input):
-    # Regression: HyperbolicRoPE(dim=6) rotated points of any even spatial dimension without error.
+    # Regression: the rotary layer built for spatial dimension 6 rotated points of any even spatial dimension without error.
     z = _make_hyperboloid_seq(jax.random.PRNGKey(0), 2, 5, d_input)
     with pytest.raises(ValueError, match="ambient coordinates"):
-        HyperbolicRoPE(dim=6)(z, jnp.arange(5))
+        HyperboloidRoPE(dim=7)(z, jnp.arange(5), 1.0)
 
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
@@ -315,7 +310,7 @@ def test_hope_batched_positions_match_per_row(dtype):
     positions_BS = jnp.arange(seq_len)[None, :] + jnp.array([0, 5, 113])[:, None]  # distinct offsets per row
 
     out = hope(z, positions_BS, c)
-    out_module = HyperbolicRoPE(dim=d)(z, positions_BS, c=c)
+    out_module = HyperboloidRoPE(dim=d + 1)(z, positions_BS, c)
 
     assert out.shape == z.shape
     assert jnp.array_equal(out_module, out)
@@ -379,7 +374,7 @@ def test_hope_rotate_space_low_precision_computes_in_float32(low_dtype):
 
 
 # ============================================================================
-# HypformerPositionalEncoding Tests
+# HyperboloidPositionalEncoding Tests
 # ============================================================================
 
 
@@ -392,8 +387,8 @@ def test_hypformer_pe_manifold_constraint(c, leading):
     in_features = d + 1  # ambient dim
     x = _make_hyperboloid_points(key, (*leading, d), c=c)  # (..., d+1)
 
-    pe = HypformerPositionalEncoding(in_features, d, rngs=nnx.Rngs(0))
-    out = pe(x, c=c)
+    pe = HyperboloidPositionalEncoding(dim=in_features, rngs=nnx.Rngs(0))
+    out = pe(x, c)
 
     assert out.shape == x.shape
     flat = out.reshape(-1, d + 1)
@@ -403,28 +398,28 @@ def test_hypformer_pe_manifold_constraint(c, leading):
 
 @pytest.mark.parametrize("c", [0.5, 1.0])
 def test_hypformer_pe_output_depends_on_encoding(c):
-    """The HTCLinear position encoding must actually enter the output.
+    """The HyperboloidHTCLinear position encoding must actually enter the output.
 
     Regression guard for a silent no-op: dropping the ``w_y * y`` term from
     ``lorentz_residual`` leaves ``ave = x``, whose normalization returns ``x``
     unchanged for on-manifold inputs -- the encoding becomes the identity while
-    every shape / manifold / gradient test still passes. epsilon=0 is the
+    every shape / manifold / gradient test still passes. position_weight=0 is the
     documented "no position contribution" setting and pins the other direction.
     """
     d = 6
     in_features = d + 1
     x = _make_hyperboloid_points(jax.random.PRNGKey(42), (8, d), c=c)
 
-    pe_a = HypformerPositionalEncoding(in_features, d, rngs=nnx.Rngs(0))
-    pe_b = HypformerPositionalEncoding(in_features, d, rngs=nnx.Rngs(7))
-    out_a = pe_a(x, c=c)
+    pe_a = HyperboloidPositionalEncoding(dim=in_features, rngs=nnx.Rngs(0))
+    pe_b = HyperboloidPositionalEncoding(dim=in_features, rngs=nnx.Rngs(7))
+    out_a = pe_a(x, c)
 
     assert not jnp.allclose(out_a, x, atol=1e-5), "positional encoding is a no-op (residual ignores the HTC branch)"
-    assert not jnp.allclose(out_a, pe_b(x, c=c), atol=1e-5), "output is invariant to the HTCLinear weights"
+    assert not jnp.allclose(out_a, pe_b(x, c), atol=1e-5), "output is invariant to the HyperboloidHTCLinear weights"
 
-    # epsilon = 0 switches the position contribution off exactly.
-    pe_off = HypformerPositionalEncoding(in_features, d, rngs=nnx.Rngs(0), epsilon=0.0)
-    assert jnp.allclose(pe_off(x, c=c), x, atol=1e-5)
+    # position_weight = 0 switches the position contribution off exactly.
+    pe_off = HyperboloidPositionalEncoding(dim=in_features, rngs=nnx.Rngs(0), position_weight=0.0)
+    assert jnp.allclose(pe_off(x, c), x, atol=1e-5)
 
 
 def test_hypformer_pe_shape_preservation():
@@ -433,16 +428,16 @@ def test_hypformer_pe_shape_preservation():
     for d in [4, 8, 16]:
         in_features = d + 1
         x = _make_hyperboloid_points(key, (5, d), c=1.0)
-        pe = HypformerPositionalEncoding(in_features, d, rngs=nnx.Rngs(0))
-        out = pe(x, c=1.0)
+        pe = HyperboloidPositionalEncoding(dim=in_features, rngs=nnx.Rngs(0))
+        out = pe(x, 1.0)
         assert out.shape == x.shape, f"Shape mismatch for d={d}"
 
 
-def test_hypformer_pe_fixed_epsilon():
-    """epsilon is a fixed scalar (Hypformer reference), untouched by training.
+def test_hypformer_pe_fixed_position_weight():
+    """position_weight is a fixed scalar (Hypformer reference), untouched by training.
 
-    The reference keeps epsilon a plain tensor fixed at 1.0; a learnable
-    epsilon could be driven below -1, where lorentz_residual returns NaN for a
+    The reference keeps position_weight a plain tensor fixed at 1.0; a learnable
+    position_weight could be driven below -1, where lorentz_residual returns NaN for a
     spacelike combination and a valid-looking but wrong point for a past-directed one.
     """
     d = 6
@@ -450,11 +445,11 @@ def test_hypformer_pe_fixed_epsilon():
     key = jax.random.PRNGKey(42)
     x = _make_hyperboloid_points(key, (4, d), c=1.0)
 
-    pe = HypformerPositionalEncoding(in_features, d, rngs=nnx.Rngs(0))
-    assert not isinstance(pe.epsilon, nnx.Variable), "epsilon must not be trainable"
-    assert pe.epsilon == 1.0
+    pe = HyperboloidPositionalEncoding(dim=in_features, rngs=nnx.Rngs(0))
+    assert not isinstance(pe.position_weight, nnx.Variable), "position_weight must not be trainable"
+    assert pe.position_weight == 1.0
 
-    # A gradient step must leave epsilon untouched.
+    # A gradient step must leave position_weight untouched.
     optimizer = nnx.Optimizer(pe, optax.adam(1e-2), wrt=nnx.Param)
 
     def loss_fn(model):
@@ -463,53 +458,53 @@ def test_hypformer_pe_fixed_epsilon():
 
     _loss, grads = nnx.value_and_grad(loss_fn)(pe)
     optimizer.update(pe, grads)
-    assert pe.epsilon == 1.0
+    assert pe.position_weight == 1.0
 
 
-def test_hypformer_pe_rejects_negative_epsilon():
-    """Negative epsilon weights can leave the upper hyperboloid sheet."""
-    with pytest.raises(ValueError, match="epsilon must be >= 0"):
-        HypformerPositionalEncoding(7, 6, rngs=nnx.Rngs(0), epsilon=-0.5)
+def test_hypformer_pe_rejects_negative_position_weight():
+    """A negative position_weight can leave the upper hyperboloid sheet."""
+    with pytest.raises(ValueError, match="position_weight must be >= 0"):
+        HyperboloidPositionalEncoding(dim=7, rngs=nnx.Rngs(0), position_weight=-0.5)
 
 
-def test_hypformer_pe_custom_epsilon_on_manifold():
-    """A custom non-negative epsilon still produces valid hyperboloid points."""
+def test_hypformer_pe_custom_position_weight_on_manifold():
+    """A custom non-negative position_weight still produces valid hyperboloid points."""
     d = 6
     in_features = d + 1
     key = jax.random.PRNGKey(7)
     x = _make_hyperboloid_points(key, (4, d), c=1.0)
 
-    pe = HypformerPositionalEncoding(in_features, d, rngs=nnx.Rngs(0), epsilon=0.3)
-    out = pe(x, c=1.0)
+    pe = HyperboloidPositionalEncoding(dim=in_features, rngs=nnx.Rngs(0), position_weight=0.3)
+    out = pe(x, 1.0)
     for i in range(out.shape[0]):
         assert hyperboloid.is_in_manifold(out[i], 1.0, atol=1e-4)
 
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 def test_hypformer_pe_param_dtype(dtype):
-    """``param_dtype`` reaches the internal HTCLinear, so a float64 model can be built.
+    """``param_dtype`` reaches the internal HyperboloidHTCLinear, so a float64 model can be built.
 
-    Without the forward the HTCLinear weights are pinned to float32 regardless of the
+    Without the forward the HyperboloidHTCLinear weights are pinned to float32 regardless of the
     requested storage dtype, and ``htc`` casts them down to the input dtype -- silently
     truncating a float64 model to float32 precision.
     """
     d = 6
     in_features = d + 1
-    pe = HypformerPositionalEncoding(in_features, d, rngs=nnx.Rngs(0), param_dtype=dtype)
+    pe = HyperboloidPositionalEncoding(dim=in_features, rngs=nnx.Rngs(0), param_dtype=dtype)
 
     assert pe.htc_linear.kernel[...].dtype == dtype
     assert pe.htc_linear.bias is not None
     assert pe.htc_linear.bias[...].dtype == dtype
 
     x = _make_hyperboloid_points(jax.random.PRNGKey(3), (4, d), c=1.0).astype(dtype)
-    assert pe(x, c=1.0).dtype == dtype
+    assert pe(x, 1.0).dtype == dtype
 
 
 def test_hypformer_pe_has_htclinear_params():
-    """HypformerPE contains HTCLinear kernel and bias parameters."""
+    """HypformerPE contains HyperboloidHTCLinear kernel and bias parameters."""
     d = 6
     in_features = d + 1
-    pe = HypformerPositionalEncoding(in_features, d, rngs=nnx.Rngs(0))
+    pe = HyperboloidPositionalEncoding(dim=in_features, rngs=nnx.Rngs(0))
 
     assert hasattr(pe.htc_linear, "kernel")
     assert isinstance(pe.htc_linear.kernel, nnx.Param)
@@ -525,7 +520,7 @@ def test_hypformer_pe_gradient_flow(dtype):
     in_features = d + 1
     x = _make_hyperboloid_points(key, (4, d), c=1.0).astype(dtype)
 
-    pe = HypformerPositionalEncoding(in_features, d, rngs=nnx.Rngs(0))
+    pe = HyperboloidPositionalEncoding(dim=in_features, rngs=nnx.Rngs(0))
 
     def loss_fn(model):
         out = model(x, c=1.0)
@@ -549,13 +544,40 @@ def test_hypformer_pe_jit_compatibility(dtype):
     in_features = d + 1
     x = _make_hyperboloid_points(key, (4, d), c=1.0).astype(dtype)
 
-    pe = HypformerPositionalEncoding(in_features, d, rngs=nnx.Rngs(0))
+    pe = HyperboloidPositionalEncoding(dim=in_features, rngs=nnx.Rngs(0))
 
     @nnx.jit
     def apply_pe(model, x):
         return model(x, c=1.0)
 
     out_jit = apply_pe(pe, x)
-    out_eager = pe(x, c=1.0)
+    out_eager = pe(x, 1.0)
 
     assert jnp.allclose(out_jit, out_eager, atol=1e-6)
+
+
+# ---------------------------------------------------------------------------
+# 2.0 signatures: required arguments
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("missing", ["dim", "rngs"])
+def test_positional_encoding_constructor_without_required_argument_raises_type_error(missing):
+    kwargs = {"dim": 5, "rngs": nnx.Rngs(0)}
+    del kwargs[missing]
+    with pytest.raises(TypeError, match=missing):
+        HyperboloidPositionalEncoding(**kwargs)
+
+
+def test_positional_layers_need_c_and_keyword_dim():
+    x = _make_hyperboloid_seq(jax.random.PRNGKey(0), 2, 4, 4)
+    with pytest.raises(TypeError, match="'c'"):
+        HyperboloidPositionalEncoding(dim=5, rngs=nnx.Rngs(0))(x)
+    with pytest.raises(TypeError, match="'c'"):
+        HyperboloidRoPE(dim=5)(x, jnp.arange(4))
+    with pytest.raises(TypeError, match="dim"):
+        HyperboloidRoPE()
+    with pytest.raises(TypeError):
+        HyperboloidRoPE(5)  # keyword-only
+    with pytest.raises(TypeError):
+        HyperboloidPositionalEncoding(5, rngs=nnx.Rngs(0))  # keyword-only

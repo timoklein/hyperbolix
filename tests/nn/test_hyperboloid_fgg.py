@@ -23,14 +23,7 @@ import pytest
 from flax import nnx
 
 from hyperbolix.manifolds import Hyperboloid
-from hyperbolix.nn import (
-    FGGConv2D,
-    FGGLinear,
-    FGGLorentzMLR,
-    FGGMeanOnlyBatchNorm,
-    build_spacelike_V,
-    extract_patches,
-)
+from hyperbolix.nn import FGGConv2D, FGGLinear, FGGLorentzMLR, HyperboloidFGGBatchNorm, build_spacelike_V, extract_patches
 
 jax.config.update("jax_enable_x64", True)
 
@@ -914,32 +907,32 @@ def test_fgg_conv2d_edge_padding():
 
 
 # ===========================================================================
-# FGGMeanOnlyBatchNorm tests
+# HyperboloidFGGBatchNorm tests
 # ===========================================================================
 
 
 def test_fgg_mean_only_bn_output_shape():
-    """FGGMeanOnlyBatchNorm preserves input shape."""
-    bn = FGGMeanOnlyBatchNorm(num_features=32)
+    """HyperboloidFGGBatchNorm preserves input shape."""
+    bn = HyperboloidFGGBatchNorm(dim=33)
     x = _make_hyperboloid_points(jax.random.PRNGKey(1), 16, 33)
-    y = bn(x, c_in=1.0, c_out=1.0)
+    y = bn(x, 1.0, c_out=1.0)
     assert y.shape == (16, 33)
 
 
 def test_fgg_mean_only_bn_on_manifold():
-    """FGGMeanOnlyBatchNorm output is on the hyperboloid."""
-    bn = FGGMeanOnlyBatchNorm(num_features=32)
+    """HyperboloidFGGBatchNorm output is on the hyperboloid."""
+    bn = HyperboloidFGGBatchNorm(dim=33)
     x = _make_hyperboloid_points(jax.random.PRNGKey(1), 16, 33)
-    y = bn(x, c_in=1.0, c_out=1.0)
+    y = bn(x, 1.0, c_out=1.0)
     assert _check_on_hyperboloid(y, c=1.0, atol=1e-8)
 
 
 @pytest.mark.parametrize("c", [0.5, 1.0, 2.0])
 def test_fgg_mean_only_bn_curvatures(c):
-    """FGGMeanOnlyBatchNorm works for various curvatures."""
-    bn = FGGMeanOnlyBatchNorm(num_features=8)
+    """HyperboloidFGGBatchNorm works for various curvatures."""
+    bn = HyperboloidFGGBatchNorm(dim=9)
     x = _make_hyperboloid_points(jax.random.PRNGKey(1), 16, 9, c=c)
-    y = bn(x, c_in=c, c_out=c)
+    y = bn(x, c, c_out=c)
     assert _check_on_hyperboloid(y, c=c, atol=1e-7)
 
 
@@ -949,14 +942,14 @@ def test_fgg_mean_only_bn_no_variance_division():
     Compare: if we subtract mean and add bias=0, the spatial norms should
     NOT be normalized to unit variance (unlike standard BatchNorm).
     """
-    bn = FGGMeanOnlyBatchNorm(num_features=32)
+    bn = HyperboloidFGGBatchNorm(dim=33)
     # Use spatially varied inputs
     key = jax.random.PRNGKey(42)
     spatial = jax.random.normal(key, (64, 32), dtype=jnp.float64) * 3.0
     time = jnp.sqrt(jnp.sum(spatial**2, axis=-1, keepdims=True) + 1.0)
     x = jnp.concatenate([time, spatial], axis=-1)  # (64, 33)
 
-    y = bn(x, c_in=1.0, c_out=1.0)
+    y = bn(x, 1.0, c_out=1.0)
     y_spatial = y[:, 1:]
 
     # After mean subtraction, spatial variance should be close to input variance
@@ -969,50 +962,50 @@ def test_fgg_mean_only_bn_no_variance_division():
 
 def test_fgg_mean_only_bn_running_mean_update():
     """Running mean is updated during training and used during eval."""
-    bn = FGGMeanOnlyBatchNorm(num_features=4)
+    bn = HyperboloidFGGBatchNorm(dim=5)
     x = _make_hyperboloid_points(jax.random.PRNGKey(1), 32, 5)
 
     # Initial running mean is zeros
     assert jnp.allclose(bn.running_mean[...], 0.0)
 
     # Forward pass in training mode updates running mean
-    _ = bn(x, c_in=1.0, c_out=1.0, use_running_average=False)
+    _ = bn(x, 1.0, c_out=1.0, use_running_average=False)
     assert not jnp.allclose(bn.running_mean[...], 0.0), "Running mean should be updated"
 
     # Training vs eval should give different results
-    y_train = bn(x, c_in=1.0, c_out=1.0, use_running_average=False)
-    y_eval = bn(x, c_in=1.0, c_out=1.0, use_running_average=True)
+    y_train = bn(x, 1.0, c_out=1.0, use_running_average=False)
+    y_eval = bn(x, 1.0, c_out=1.0, use_running_average=True)
     assert not jnp.allclose(y_train, y_eval, atol=1e-6)
 
 
 def test_fgg_mean_only_bn_eval_train_and_view_reach_the_layer():
     """``model.eval()``/``model.train()`` and ``nnx.view`` set the mode, as for ``nnx.BatchNorm``."""
-    bn = FGGMeanOnlyBatchNorm(num_features=4)
+    bn = HyperboloidFGGBatchNorm(dim=5)
     x = _make_hyperboloid_points(jax.random.PRNGKey(1), 32, 5)
-    _ = bn(x)  # move the running mean off zero
-    y_train = bn(x, use_running_average=False, update_running_mean=False)
-    y_eval = bn(x, use_running_average=True)
+    _ = bn(x, 1.0)  # move the running mean off zero
+    y_train = bn(x, 1.0, use_running_average=False, update_running_mean=False)
+    y_eval = bn(x, 1.0, use_running_average=True)
 
     bn.eval()
     assert bn.use_running_average
-    assert jnp.array_equal(bn(x), y_eval)
+    assert jnp.array_equal(bn(x, 1.0), y_eval)
     bn.train()
     assert not bn.use_running_average
-    assert jnp.array_equal(bn(x, update_running_mean=False), y_train)
+    assert jnp.array_equal(bn(x, 1.0, update_running_mean=False), y_train)
 
     bn_view = nnx.view(bn, use_running_average=True)
-    assert jnp.array_equal(bn_view(x), y_eval)
+    assert jnp.array_equal(bn_view(x, 1.0), y_eval)
     assert not bn.use_running_average  # the view leaves the original in training mode
 
 
 def test_fgg_mean_only_bn_update_running_mean_false():
     """``update_running_mean=False`` centers with the batch mean and leaves the running mean alone."""
     x = _make_hyperboloid_points(jax.random.PRNGKey(1), 32, 5)
-    bn_update = FGGMeanOnlyBatchNorm(num_features=4)
-    bn_frozen = FGGMeanOnlyBatchNorm(num_features=4)
+    bn_update = HyperboloidFGGBatchNorm(dim=5)
+    bn_frozen = HyperboloidFGGBatchNorm(dim=5)
 
-    y_update = bn_update(x)
-    y_frozen = bn_frozen(x, update_running_mean=False)
+    y_update = bn_update(x, 1.0)
+    y_frozen = bn_frozen(x, 1.0, update_running_mean=False)
     assert jnp.array_equal(y_frozen, y_update)
     assert jnp.array_equal(bn_frozen.running_mean[...], jnp.zeros(4))
     assert not jnp.allclose(bn_update.running_mean[...], 0.0)
@@ -1023,12 +1016,12 @@ def test_fgg_mean_only_bn_closed_over_in_fori_loop():
 
     This is how an RL agent calls its actor for target-policy smoothing inside the critic's loop.
     """
-    bn = FGGMeanOnlyBatchNorm(num_features=4)
+    bn = HyperboloidFGGBatchNorm(dim=5)
     x = _make_hyperboloid_points(jax.random.PRNGKey(1), 8, 5)
 
     def run(update_running_mean):
         def body(i, acc):
-            return acc + jnp.sum(bn(x, update_running_mean=update_running_mean))
+            return acc + jnp.sum(bn(x, 1.0, update_running_mean=update_running_mean))
 
         return nnx.fori_loop(0, 2, body, jnp.zeros((), dtype=x.dtype))
 
@@ -1040,12 +1033,12 @@ def test_fgg_mean_only_bn_closed_over_in_fori_loop():
 
 
 def test_fgg_mean_only_bn_gradients():
-    """FGGMeanOnlyBatchNorm has finite gradients."""
-    bn = FGGMeanOnlyBatchNorm(num_features=32)
+    """HyperboloidFGGBatchNorm has finite gradients."""
+    bn = HyperboloidFGGBatchNorm(dim=33)
     x = _make_hyperboloid_points(jax.random.PRNGKey(1), 16, 33)
 
     def loss_fn(model):
-        y = model(x, c_in=1.0, c_out=1.0)
+        y = model(x, 1.0, c_out=1.0)
         return jnp.sum(y**2)
 
     loss, grads = nnx.value_and_grad(loss_fn)(bn)
@@ -1056,13 +1049,13 @@ def test_fgg_mean_only_bn_gradients():
 
 
 def test_fgg_mean_only_bn_jit():
-    """FGGMeanOnlyBatchNorm is JIT-compatible."""
-    bn = FGGMeanOnlyBatchNorm(num_features=32)
+    """HyperboloidFGGBatchNorm is JIT-compatible."""
+    bn = HyperboloidFGGBatchNorm(dim=33)
     x = _make_hyperboloid_points(jax.random.PRNGKey(1), 16, 33)
 
     @nnx.jit
     def forward(model, inputs, c):
-        return model(inputs, c_in=c, c_out=c)
+        return model(inputs, c, c_out=c)
 
     y = forward(bn, x, 1.0)
     assert y.shape == (16, 33)
@@ -1070,15 +1063,15 @@ def test_fgg_mean_only_bn_jit():
 
 
 def test_fgg_mean_only_bn_spatial_dims():
-    """FGGMeanOnlyBatchNorm works with spatial dimensions (conv feature maps)."""
-    bn = FGGMeanOnlyBatchNorm(num_features=8)
+    """HyperboloidFGGBatchNorm works with spatial dimensions (conv feature maps)."""
+    bn = HyperboloidFGGBatchNorm(dim=9)
     # Simulate conv output: (B, H, W, C) where C=9 (8 spatial + 1 time)
     key = jax.random.PRNGKey(1)
     spatial = jax.random.normal(key, (2, 4, 4, 8), dtype=jnp.float64) * 0.3
     time = jnp.sqrt(jnp.sum(spatial**2, axis=-1, keepdims=True) + 1.0)
     x = jnp.concatenate([time, spatial], axis=-1)  # (2, 4, 4, 9)
 
-    y = bn(x, c_in=1.0, c_out=1.0)
+    y = bn(x, 1.0, c_out=1.0)
     assert y.shape == (2, 4, 4, 9)
     y_flat = y.reshape(-1, 9)
     assert _check_on_hyperboloid(y_flat, c=1.0, atol=1e-7)
@@ -1121,8 +1114,8 @@ def test_fgg_mean_only_bn_running_mean_carries_no_gradient():
     x = _make_hyperboloid_points(jax.random.PRNGKey(1), 2, 5)
 
     def running_mean_after_train_step(x):
-        bn = FGGMeanOnlyBatchNorm(num_features=4)
-        bn(x, c_in=1.0, c_out=1.0)
+        bn = HyperboloidFGGBatchNorm(dim=5)
+        bn(x, 1.0, c_out=1.0)
         return bn.running_mean[...]
 
     jac = jax.jacobian(running_mean_after_train_step)(x)
@@ -1138,9 +1131,9 @@ def test_fgg_mean_only_bn_eval_after_train_gradient_treats_running_mean_as_const
     x = _make_hyperboloid_points(jax.random.PRNGKey(2), 4, 5)
 
     def loss(x):
-        bn = FGGMeanOnlyBatchNorm(num_features=4)
-        bn(x, c_in=1.0, c_out=1.0)
-        return jnp.sum(bn(x, c_in=1.0, c_out=1.0, use_running_average=True)[..., 1:])
+        bn = HyperboloidFGGBatchNorm(dim=5)
+        bn(x, 1.0, c_out=1.0)
+        return jnp.sum(bn(x, 1.0, c_out=1.0, use_running_average=True)[..., 1:])
 
     # Eval output spatial part is x_s - running_mean + bias: with the mean constant, d/dx_s = 1.
     grad = np.asarray(jax.grad(loss)(x))

@@ -1,6 +1,5 @@
 """Hyperbolic neural network layers for JAX/Flax NNX."""
 
-from . import hyperboloid_core as _hyperboloid_core
 from .busemann_core import busemann_fc_poincare_output
 from .busemann_linear import HypLinearHyperboloidBusemann, HypLinearPoincareBusemann
 from .busemann_regression import HypRegressionHyperboloidBusemann, HypRegressionPoincareBusemann
@@ -20,9 +19,9 @@ from .hyperboloid_activations import (
     hyperboloid_tanh,
 )
 from .hyperboloid_attention import (
-    HyperbolicFullAttention,
-    HyperbolicLinearAttention,
-    HyperbolicSoftmaxAttention,
+    HyperboloidFullAttention,
+    HyperboloidLinearAttention,
+    HyperboloidSoftmaxAttention,
     focus_transform,
 )
 from .hyperboloid_conv import (
@@ -41,6 +40,7 @@ from .hyperboloid_core import (
     hyperboloid_hrc,
     hyperboloid_htc,
     hyperboloid_midpoint,
+    hyperboloid_residual,
     hyperboloid_scale,
     sinh_lift_to_hyperboloid,
     spatial_to_hyperboloid,
@@ -48,24 +48,30 @@ from .hyperboloid_core import (
 from .hyperboloid_embedding import LorentzEmbedding, hyperboloid_embedding_init
 from .hyperboloid_linear import (
     FGGLinear,
-    HTCLinear,
+    HyperboloidHTCLinear,
     HypLinearHyperboloidFHCNN,
     HypLinearHyperboloidFHNN,
     HypLinearHyperboloidPLFC,
 )
-from .hyperboloid_mla import LorentzMLA
+from .hyperboloid_mla import HyperboloidMLA
 from .hyperboloid_moe import (
-    LorentzMoE,
-    LorentzMoEGate,
-    LorentzSwiGLU,
+    HyperboloidMoE,
+    HyperboloidMoEGate,
+    HyperboloidSwiGLU,
     MoERoutingStats,
     RoutingBias,
     moe_sequence_balance_loss,
 )
-from .hyperboloid_positional import HyperbolicRoPE, HypformerPositionalEncoding, hope, hope_rotate_space
+from .hyperboloid_positional import HyperboloidPositionalEncoding, HyperboloidRoPE, hope, hope_rotate_space
 from .hyperboloid_regression import FGGLorentzMLR, HypRegressionHyperboloid
-from .hyperboloid_regularization import FGGMeanOnlyBatchNorm, HRCBatchNorm, HRCDropout, HRCLayerNorm, HRCRMSNorm
-from .hyperboloid_residual import LorentzResidual
+from .hyperboloid_regularization import (
+    HyperboloidFGGBatchNorm,
+    HyperboloidHRCBatchNorm,
+    HyperboloidHRCDropout,
+    HyperboloidHRCLayerNorm,
+    HyperboloidHRCRMSNorm,
+)
+from .hyperboloid_residual_layer import HyperboloidResidual
 from .poincare_activations import poincare_leaky_relu, poincare_relu, poincare_tanh
 from .poincare_batchnorm import PoincareBatchNorm2D, frechet_variance, poincare_midpoint, poincare_weighted_midpoint
 from .poincare_conv import HypConv2DPoincare
@@ -76,21 +82,10 @@ from .pv_conv import HypConv2DPV
 from .pv_linear import HypLinearPV
 from .pv_regression import HypRegressionPV
 
-# The submodule `hyperboloid_residual` (the residual layer) has the name of the function
-# `hyperboloid_core.hyperboloid_residual`; importing it above rebinds the package attribute to the
-# module. The package exports the function.
-hyperboloid_residual = _hyperboloid_core.hyperboloid_residual
-
 __all__ = [
     "FGGConv2D",
     "FGGLinear",
     "FGGLorentzMLR",
-    "FGGMeanOnlyBatchNorm",
-    "HRCBatchNorm",
-    "HRCDropout",
-    "HRCLayerNorm",
-    "HRCRMSNorm",
-    "HTCLinear",
     "HypConv2DHyperboloid",
     "HypConv2DHyperboloidFHNN",
     "HypConv2DHyperboloidILNN",
@@ -113,20 +108,26 @@ __all__ = [
     "HypVQEmbeddingPoincare",
     "HypVQMLRPoincare",
     "HyperPPFeatureScaling",
-    "HyperbolicFullAttention",
-    "HyperbolicLinearAttention",
-    "HyperbolicRoPE",
-    "HyperbolicSoftmaxAttention",
+    "HyperboloidFGGBatchNorm",
+    "HyperboloidFullAttention",
     "HyperboloidGyroBatchNorm",
     "HyperboloidGyroRMSNorm",
-    "HypformerPositionalEncoding",
+    "HyperboloidHRCBatchNorm",
+    "HyperboloidHRCDropout",
+    "HyperboloidHRCLayerNorm",
+    "HyperboloidHRCRMSNorm",
+    "HyperboloidHTCLinear",
+    "HyperboloidLinearAttention",
+    "HyperboloidMLA",
+    "HyperboloidMoE",
+    "HyperboloidMoEGate",
+    "HyperboloidPositionalEncoding",
+    "HyperboloidResidual",
+    "HyperboloidRoPE",
+    "HyperboloidSoftmaxAttention",
+    "HyperboloidSwiGLU",
     "LorentzConv2D",
     "LorentzEmbedding",
-    "LorentzMLA",
-    "LorentzMoE",
-    "LorentzMoEGate",
-    "LorentzResidual",
-    "LorentzSwiGLU",
     "MoERoutingStats",
     "PoincareBatchNorm2D",
     "PoincareGyroRMSNorm",

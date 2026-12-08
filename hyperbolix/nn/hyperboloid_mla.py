@@ -1,6 +1,6 @@
 """Hyperbolic multi-head latent attention (HMLA) from HELM.
 
-:class:`LorentzMLA` is the attention block of HELM (He et al. 2025): DeepSeek-style multi-head
+:class:`HyperboloidMLA` is the attention block of HELM (He et al. 2025): DeepSeek-style multi-head
 latent attention moved onto the hyperboloid. Keys and values are decompressed from one low-rank
 latent point per token, the queries and keys carry a decoupled HOPE-rotated slice, the score is
 the negative squared Lorentzian distance, and each head aggregates its values with the weighted
@@ -44,9 +44,9 @@ from jax.typing import DTypeLike
 from jaxtyping import Array, Bool, Float, Int
 
 from .hyperboloid_core import MATMUL_PRECISION, hyperboloid_midpoint, spatial_to_hyperboloid
-from .hyperboloid_linear import HTCLinear
+from .hyperboloid_linear import HyperboloidHTCLinear
 from .hyperboloid_positional import hope_rotate_space
-from .hyperboloid_regularization import HRCRMSNorm
+from .hyperboloid_regularization import HyperboloidHRCRMSNorm
 
 # HELM's masked_fill value. Finite, so a fully masked row softmaxes to a finite uniform row
 # instead of NaN; it is added in the (at least float32) softmax dtype, where it is representable.
@@ -63,7 +63,7 @@ def _helm_xavier_bound(in_features: int, out_features: int) -> float:
     return math.sqrt(12.0 / (in_features + out_features))
 
 
-class LorentzMLA(nnx.Module):
+class HyperboloidMLA(nnx.Module):
     """Hyperbolic multi-head latent attention (HMLA, HELM's ``LorentzMLA``).
 
     Forward pass, for input points ``x`` on the hyperboloid ``<x, x>_L = -1/c``:
@@ -72,7 +72,7 @@ class LorentzMLA(nnx.Module):
        ``q_pe`` (``P``); ``q_pe`` is HOPE-rotated.
     2. ``wkv_a(x)`` (spatial, ``R + P`` wide) is split into the latent ``(R,)`` and one ``k_pe``
        ``(P,)`` per token, shared by all heads and HOPE-rotated.
-    3. The latent is RMS-normalized and given a time coordinate (``HRCRMSNorm``, spatial input),
+    3. The latent is RMS-normalized and given a time coordinate (``HyperboloidHRCRMSNorm``, spatial input),
        then ``wkv_b`` decompresses it into ``k_nope`` (``N``) and the value space (``V``) per head.
     4. ``q = [q_nope, q_pe]``, ``k = [k_nope, k_pe]`` and ``v`` get their time coordinates
        rebuilt from the hyperboloid constraint (HELM's "Lorentz concatenation").
@@ -80,7 +80,7 @@ class LorentzMLA(nnx.Module):
        by one learnable temperature ``tau = exp(log_tau)`` shared by all heads; masked,
        softmaxed in at least float32.
     6. Each head takes the weighted Lorentzian centroid of its values (:func:`hyperboloid_midpoint`
-       with ``form=centroid_form``; the default ``"gemm"`` is HELM's ``lorentzian_centroid``, one
+       with ``centroid_form``; the default ``"gemm"`` is HELM's ``lorentzian_centroid``, one
        GEMM plus ``O(S)`` work per head), the per-head ambient points (time included) are
        flattened to ``(H * W,)``, and ``wo`` maps them to the output point.
 
@@ -128,7 +128,7 @@ class LorentzMLA(nnx.Module):
     Float32 score floor
     -------------------
     The score is formed from GEMMs of the ambient coordinates, so it inherits the floor of
-    :class:`HyperbolicFullAttention` (docs: ``numerical-stability.md#attention-score-floor``):
+    :class:`HyperboloidFullAttention` (docs: ``numerical-stability.md#attention-score-floor``):
     ``<q, k>_L = -q_0 k_0 + <q_s, k_s>`` subtracts two terms of size
     ``cosh(a_q) cosh(a_k) / c`` (``a = sqrt(c) d`` the scaled radius) to reach an O(1)
     difference. A typical score is off by about ``eps cosh(a_q) cosh(a_k) / (c tau)``, the
@@ -187,19 +187,18 @@ class LorentzMLA(nnx.Module):
         Random number generators for parameter initialization.
     rope_base : float, optional
         HOPE frequency base (default: 10000.0, HELM's).
-    rms_epsilon : float, optional
-        Epsilon of the latent RMSNorm (default: 1e-8, HELM's ``LorentzRMSNorm``).
+    norm_eps : float, optional
+        Epsilon inside the latent RMSNorm's ``sqrt(mean(x^2) + norm_eps)`` (default: 1e-8, HELM's
+        ``LorentzRMSNorm``).
     init_tau : float or None, optional
         Initial temperature ``tau`` (must be positive; stored as ``log(init_tau)``). ``None``
         (the default) is HELM's ``sqrt(num_heads * (qk_nope_head_dim + qk_rope_head_dim))``;
         see "Differences from the HELM code" for the per-head alternative.
-    init_bound : float or None, optional
+    init_scale : float or None, optional
         Uniform init bound shared by all four projections. ``None`` (the default) gives each
         projection HELM's reference init, Xavier-uniform with gain ``sqrt(2)``:
-        ``sqrt(12 / (in_features + out_features))`` with ambient ``in_features`` and spatial
-        ``out_features``. All biases start at 0.
-    param_dtype : DTypeLike, optional
-        Storage dtype of the parameters (default: jnp.float32). Compute follows the input dtype.
+        ``sqrt(12 / (in + out))`` with the projection's ambient input width ``in`` and spatial
+        output width ``out``. All biases start at 0.
     eps : float, optional
         Numerical floor for the time rebuilds and the centroid (default: 1e-7).
     centroid_form : {"gemm", "variance"}, optional
@@ -229,7 +228,7 @@ class LorentzMLA(nnx.Module):
         before ``-q_0 k_0 + <q_s, k_s>`` cancels, so a score is off by about
         ``2^-8 cosh(a_q) cosh(a_k) / (c tau)``; with ``score_dtype=jnp.float32`` it is off by the
         float32 rounding of the same terms, about ``2^16`` times less. ``jnp.float64`` (with
-        ``jax_enable_x64``) is the float64 island of :class:`HyperbolicFullAttention` for a
+        ``jax_enable_x64``) is the float64 island of :class:`HyperboloidFullAttention` for a
         float32 forward. A ``score_dtype`` equal to the working dtype changes nothing; a narrower
         one (``jnp.bfloat16`` for a float32 input) raises ``ValueError`` at call time.
 
@@ -239,19 +238,24 @@ class LorentzMLA(nnx.Module):
         with ``DEFAULT`` on Ampere/Hopper they run as TF32 (inputs rounded to 10 mantissa bits,
         float32 accumulation), which still keeps the time coordinates and the einsum outputs out
         of bfloat16 but adds TF32's own error (see ``score_precision``).
+    dtype : DTypeLike or None, optional
+        Compute and output dtype (the working dtype); ``None`` (the default) is the input's dtype.
+    param_dtype : DTypeLike, optional
+        Storage dtype of the parameters (default: jnp.float32). The parameters are cast to the
+        compute dtype.
 
     Attributes
     ----------
-    wq : HTCLinear
-        ``dim -> num_heads * (N + P)`` query projection.
-    wkv_a : HTCLinear
-        ``dim -> R + P`` latent and shared rotated-key projection.
-    kv_norm : HRCRMSNorm
+    wq : HyperboloidHTCLinear
+        ``dim -> num_heads * (N + P)`` spatial query projection.
+    wkv_a : HyperboloidHTCLinear
+        ``dim -> R + P`` spatial latent and shared rotated-key projection.
+    kv_norm : HyperboloidHRCRMSNorm
         RMSNorm of the ``R`` latent coordinates.
-    wkv_b : HTCLinear
-        ``R + 1 -> num_heads * (N + V)`` key/value decompression.
-    wo : HTCLinear
-        ``num_heads * v_head_dim -> dim - 1`` output projection.
+    wkv_b : HyperboloidHTCLinear
+        ``R + 1 -> num_heads * (N + V)`` spatial key/value decompression.
+    wo : HyperboloidHTCLinear
+        ``num_heads * v_head_dim -> dim`` output projection (``dim - 1`` spatial outputs).
     log_tau : nnx.Param
         Scalar log temperature, init ``log(init_tau)``; the score temperature (HELM's
         ``softmax_scale``) is ``tau = exp(log_tau)``.
@@ -264,23 +268,24 @@ class LorentzMLA(nnx.Module):
 
     def __init__(
         self,
+        *,
         dim: int,
         num_heads: int,
         kv_lora_rank: int,
         qk_nope_head_dim: int,
         qk_rope_head_dim: int,
         v_head_dim: int,
-        *,
         rngs: nnx.Rngs,
         rope_base: float = 10000.0,
-        rms_epsilon: float = 1e-8,
+        norm_eps: float = 1e-8,
         init_tau: float | None = None,
-        init_bound: float | None = None,
-        param_dtype: DTypeLike = jnp.float32,
+        init_scale: float | None = None,
         eps: float = 1e-7,
         centroid_form: Literal["gemm", "variance"] = "gemm",
         score_precision: jax.lax.PrecisionLike = MATMUL_PRECISION,
         score_dtype: DTypeLike | None = None,
+        dtype: DTypeLike | None = None,
+        param_dtype: DTypeLike = jnp.float32,
     ):
         if dim < 2:
             raise ValueError(f"dim is the ambient model width and must be >= 2, got {dim}")
@@ -313,16 +318,26 @@ class LorentzMLA(nnx.Module):
         self.centroid_form: Literal["gemm", "variance"] = centroid_form
         self.score_precision: jax.lax.PrecisionLike = score_precision
         self.score_dtype = score_dtype
+        self.dtype = dtype
 
-        def projection(in_features: int, out_features: int) -> HTCLinear:
-            bound = init_bound if init_bound is not None else _helm_xavier_bound(in_features, out_features)
-            return HTCLinear(
-                in_features, out_features, rngs=rngs, use_bias=True, init_bound=bound, eps=eps, param_dtype=param_dtype
+        def projection(in_features: int, out_features: int) -> HyperboloidHTCLinear:
+            # `out_features` is the spatial output width (HELM's); the layer takes it ambient.
+            bound = init_scale if init_scale is not None else _helm_xavier_bound(in_features, out_features)
+            return HyperboloidHTCLinear(
+                in_dim=in_features,
+                out_dim=out_features + 1,
+                rngs=rngs,
+                use_bias=True,
+                init_scale=bound,
+                eps=eps,
+                param_dtype=param_dtype,
             )
 
         self.wq = projection(dim, num_heads * (self.qk_head_dim - 1))
         self.wkv_a = projection(dim, kv_lora_rank + rope_spatial)
-        self.kv_norm = HRCRMSNorm(kv_lora_rank, rngs=rngs, epsilon=rms_epsilon, eps=eps, param_dtype=param_dtype)
+        self.kv_norm = HyperboloidHRCRMSNorm(
+            dim=kv_lora_rank + 1, rngs=rngs, norm_eps=norm_eps, eps=eps, param_dtype=param_dtype
+        )
         self.wkv_b = projection(kv_lora_rank + 1, num_heads * (qk_nope_head_dim + v_head_dim - 1))
         self.wo = projection(num_heads * v_head_dim, dim - 1)
         tau = init_tau if init_tau is not None else math.sqrt(num_heads * self.qk_head_dim)
@@ -380,7 +395,7 @@ class LorentzMLA(nnx.Module):
         key_BTHL = spatial_to_hyperboloid(key_space_BTHK.astype(qk_dtype), c, eps=eps)  # (B, T, H, L)
         # Negative squared Lorentzian distance 2/c + 2<q, k>_L.
         # The two GEMMs cancel at large radius (class docstring, "Float32 score floor"), so they default
-        # to HIGHEST as in HyperbolicFullAttention; `score_precision` can lower these two only. The
+        # to HIGHEST as in HyperboloidFullAttention; `score_precision` can lower these two only. The
         # centroid GEMM in step 6 stays HIGHEST, and the projection GEMMs follow JAX's default.
         lorentz_inner_BHST = -jnp.einsum(
             "bshl,bthl->bhst", query_BSHL[..., :1], key_BTHL[..., :1], precision=self.score_precision
@@ -399,11 +414,11 @@ class LorentzMLA(nnx.Module):
 
     def __call__(
         self,
-        x_BSA: Float[Array, "B S A"],
-        c: float = 1.0,
+        x: Float[Array, "B S A"],
+        c: float,
         *,
+        causal: bool,
         positions: Int[Array, "S"] | Int[Array, "B S"] | None = None,
-        causal: bool = True,
         segment_ids: Int[Array, "B S"] | None = None,
         attention_mask: Bool[Array, "B S"] | None = None,
     ) -> Float[Array, "B S A"]:
@@ -411,15 +426,14 @@ class LorentzMLA(nnx.Module):
 
         Parameters
         ----------
-        x_BSA : Array, shape (B, S, A)
+        x : Array, shape (B, S, A)
             Input points on the hyperboloid with curvature ``c``.
-        c : float, optional
-            Curvature (``<x, x>_L = -1/c``); input, attention and output all use it
-            (default: 1.0).
+        c : float
+            Curvature (``<x, x>_L = -1/c``); input, attention and output all use it.
+        causal : bool
+            If True, query ``s`` attends only to keys ``t <= s``; False attends to every key.
         positions : int Array of shape (S,) or (B, S), optional
             HOPE positions of the tokens; ``None`` uses ``arange(S)`` (default: None).
-        causal : bool, optional
-            If True, query ``s`` attends only to keys ``t <= s`` (default: True).
         segment_ids : int Array of shape (B, S), optional
             Document ids of packed sequences; a query attends only to keys with the same id
             (HELM's block-diagonal document mask) (default: None).
@@ -438,8 +452,9 @@ class LorentzMLA(nnx.Module):
         masked scores with ``-1e18``: a query row with no valid key gets a uniform (finite)
         softmax over all keys rather than NaN.
         """
+        x_BSA = x if self.dtype is None else x.astype(self.dtype)
         if x_BSA.ndim != 3 or x_BSA.shape[-1] != self.dim:
-            raise ValueError(f"x_BSA must have shape (B, S, {self.dim}), got {x_BSA.shape}")
+            raise ValueError(f"x must have shape (B, S, {self.dim}), got {x_BSA.shape}")
         B, S, _A = x_BSA.shape
         H = self.num_heads
         N = self.qk_nope_head_dim
@@ -462,7 +477,7 @@ class LorentzMLA(nnx.Module):
             raise ValueError(f"positions must have shape (S,) = {(S,)} or (B, S) = {(B, S)}, got {positions.shape}")
 
         # 1. Queries: one GEMM over all heads, then [nope | rope] per head.
-        query_space_BSX = self.wq(x_BSA, c, c, return_space=True)  # (B, S, X) = (B, S, H*K)
+        query_space_BSX = self.wq(x_BSA, c, c_out=c, return_space=True)  # (B, S, X) = (B, S, H*K)
         query_space_BSHK = query_space_BSX.reshape(B, S, H, N + P)  # (B, S, H, K)
         query_nope_BSHN = query_space_BSHK[..., :N]  # (B, S, H, N)
         # Heads sit after the sequence axis: positions (S,) -> (S, 1), (B, S) -> (B, S, 1).
@@ -470,7 +485,7 @@ class LorentzMLA(nnx.Module):
         query_rope_BSHP = hope_rotate_space(query_space_BSHK[..., N:], positions[..., None], base=self.rope_base)
 
         # 2. Latent and the shared rotated key: one GEMM, split [latent | rope].
-        latent_rope_BSY = self.wkv_a(x_BSA, c, c, return_space=True)  # (B, S, Y) = (B, S, R+P)
+        latent_rope_BSY = self.wkv_a(x_BSA, c, c_out=c, return_space=True)  # (B, S, Y) = (B, S, R+P)
         latent_BSR = latent_rope_BSY[..., :R]  # (B, S, R)
         key_rope_BSP = hope_rotate_space(latent_rope_BSY[..., R:], positions, base=self.rope_base)  # (B, S, P), one per token
 
@@ -478,16 +493,16 @@ class LorentzMLA(nnx.Module):
         # The latent is normalized and given its time coordinate in the promotion of the working
         # dtype and the RMSNorm scale's dtype, then cast back so a bfloat16 forward stays bfloat16
         # (HELM's F.rms_norm keeps the input dtype). That is the dtype Flax's RMSNorm promoted to
-        # before HRCRMSNorm cast its scale to the input's dtype, so every dtype combination gives
+        # before the RMS norm cast its scale to the input's dtype, so every dtype combination gives
         # the values of earlier releases: float32 for a bfloat16 forward with float32 parameters,
         # bfloat16 for pure bfloat16, float64 for float64 parameters.
         kv_norm_scale = self.kv_norm.rms.scale
-        assert kv_norm_scale is not None  # HRCRMSNorm keeps nnx.RMSNorm's default use_scale=True
+        assert kv_norm_scale is not None  # HyperboloidHRCRMSNorm keeps nnx.RMSNorm's default use_scale=True
         norm_dtype = jnp.promote_types(work_dtype, kv_norm_scale[...].dtype)
-        latent_point_BSZ = self.kv_norm(latent_BSR.astype(norm_dtype), c, c, space_only=True).astype(
+        latent_point_BSZ = self.kv_norm(latent_BSR.astype(norm_dtype), c, c_out=c, space_only=True).astype(
             work_dtype
         )  # (B, S, Z) = (B, S, R+1)
-        key_value_BSG = self.wkv_b(latent_point_BSZ, c, c, return_space=True)  # (B, S, G) = (B, S, H*U)
+        key_value_BSG = self.wkv_b(latent_point_BSZ, c, c_out=c, return_space=True)  # (B, S, G) = (B, S, H*U)
         key_value_BSHU = key_value_BSG.reshape(B, S, H, N + V)  # (B, S, H, U)
         key_nope_BSHN = key_value_BSHU[..., :N]  # (B, S, H, N)
         value_space_BSHV = key_value_BSHU[..., N:]  # (B, S, H, V)
@@ -515,4 +530,4 @@ class LorentzMLA(nnx.Module):
 
         # 7. Flatten the per-head ambient points (time included) and project to the output point.
         heads_BSF = jnp.transpose(centroid_BHSW, (0, 2, 1, 3)).reshape(B, S, H * self.v_head_dim)  # (B, S, H*W)
-        return self.wo(heads_BSF, c, c)  # (B, S, A)
+        return self.wo(heads_BSF, c, c_out=c)  # (B, S, A)

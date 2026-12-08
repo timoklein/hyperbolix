@@ -7,12 +7,12 @@ from flax import nnx
 
 from hyperbolix.manifolds import Hyperboloid
 from hyperbolix.nn import (
-    FGGMeanOnlyBatchNorm,
-    HRCBatchNorm,
-    HRCDropout,
-    HRCLayerNorm,
-    HRCRMSNorm,
-    HTCLinear,
+    HyperboloidFGGBatchNorm,
+    HyperboloidHRCBatchNorm,
+    HyperboloidHRCDropout,
+    HyperboloidHRCLayerNorm,
+    HyperboloidHRCRMSNorm,
+    HyperboloidHTCLinear,
     hyperboloid_gelu,
     hyperboloid_hrc,
     hyperboloid_htc,
@@ -233,11 +233,11 @@ def test_gradients_wrt_curvature():
 
 def test_hrc_module_nnx_jit_matches_eager():
     """HRC NNX modules run under nnx.jit and return the eager result."""
-    dropout = HRCDropout(rate=0.1, rngs=nnx.Rngs(dropout=42))
+    dropout = HyperboloidHRCDropout(rate=0.1, rngs=nnx.Rngs(dropout=42))
 
     @nnx.jit
     def forward(model, x, c_in, c_out):
-        return model(x, c_in, c_out, deterministic=True)
+        return model(x, c_in, c_out=c_out, deterministic=True)
 
     c_in = 1.0
     c_out = 2.0
@@ -245,7 +245,7 @@ def test_hrc_module_nnx_jit_matches_eager():
     x = jax.vmap(hyperboloid.proj, in_axes=(0, None))(x, c_in)
 
     y = forward(dropout, x, c_in, c_out)
-    y_eager = dropout(x, c_in, c_out, deterministic=True)
+    y_eager = dropout(x, c_in, c_out=c_out, deterministic=True)
 
     assert y.shape == x.shape
     assert jnp.allclose(y, y_eager, atol=1e-10)
@@ -306,13 +306,13 @@ def test_curvature_ratio_extreme_values():
 
 
 def test_htc_linear_forward():
-    """Test HTCLinear forward pass."""
-    layer = HTCLinear(in_features=5, out_features=8, rngs=nnx.Rngs(0))
+    """Test HyperboloidHTCLinear forward pass."""
+    layer = HyperboloidHTCLinear(in_dim=5, out_dim=9, rngs=nnx.Rngs(0))
 
     x = jnp.ones((32, 5))
     x = jax.vmap(hyperboloid.proj, in_axes=(0, None))(x, 1.0)
 
-    y = layer(x, c_in=1.0, c_out=2.0)
+    y = layer(x, 1.0, c_out=2.0)
 
     assert y.shape == (32, 9)  # 8 spatial + 1 time
     for i in range(32):
@@ -320,14 +320,14 @@ def test_htc_linear_forward():
 
 
 def test_htc_linear_gradient():
-    """Test gradients through HTCLinear."""
-    layer = HTCLinear(in_features=5, out_features=8, rngs=nnx.Rngs(0))
+    """Test gradients through HyperboloidHTCLinear."""
+    layer = HyperboloidHTCLinear(in_dim=5, out_dim=9, rngs=nnx.Rngs(0))
 
     x = jnp.ones((32, 5))
     x = jax.vmap(hyperboloid.proj, in_axes=(0, None))(x, 1.0)
 
     def loss_fn(model):
-        y = model(x, c_in=1.0, c_out=2.0)
+        y = model(x, 1.0, c_out=2.0)
         return jnp.sum(y**2)
 
     loss, grads = nnx.value_and_grad(loss_fn)(layer)
@@ -341,15 +341,15 @@ def test_htc_linear_gradient():
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 def test_htc_linear_return_space_matches_full_output(dtype):
     """return_space=True gives exactly the spatial part y[..., 1:] of the full output (c_in != c_out)."""
-    layer = HTCLinear(in_features=5, out_features=8, rngs=nnx.Rngs(0))
+    layer = HyperboloidHTCLinear(in_dim=5, out_dim=9, rngs=nnx.Rngs(0))
     c_in, c_out = 0.7, 2.0
 
     manifold = Hyperboloid(dtype=dtype)
     x = jax.random.normal(jax.random.PRNGKey(3), (2, 16, 5), dtype=dtype)
     x = jax.vmap(manifold.proj, in_axes=(0, None))(x.reshape(-1, 5), c_in).reshape(2, 16, 5)
 
-    y = layer(x, c_in=c_in, c_out=c_out)
-    y_space = layer(x, c_in=c_in, c_out=c_out, return_space=True)
+    y = layer(x, c_in, c_out=c_out)
+    y_space = layer(x, c_in, c_out=c_out, return_space=True)
 
     assert y_space.shape == (2, 16, 8)
     assert y_space.dtype == dtype
@@ -357,7 +357,7 @@ def test_htc_linear_return_space_matches_full_output(dtype):
 
     @nnx.jit(static_argnums=(4,))
     def forward(model, inputs, a, b, return_space):
-        return model(inputs, a, b, return_space=return_space)
+        return model(inputs, a, c_out=b, return_space=return_space)
 
     assert jnp.array_equal(forward(layer, x, c_in, c_out, True), forward(layer, x, c_in, c_out, False)[..., 1:])
 
@@ -366,7 +366,7 @@ def test_htc_linear_return_space_matches_full_output(dtype):
 def test_htc_linear_return_space_gradients_match_sliced_full_output(dtype):
     """return_space=True skips the time coordinate (1.7.0, ``htc(return_space=True)``); its parameter and input
     gradients equal those of slicing the full output (v1.6.0) to rounding, jitted, at c_in != c_out."""
-    layer = HTCLinear(in_features=5, out_features=8, param_dtype=dtype, rngs=nnx.Rngs(1))
+    layer = HyperboloidHTCLinear(in_dim=5, out_dim=9, param_dtype=dtype, rngs=nnx.Rngs(1))
     c_in, c_out = 0.7, 2.0
     x = jax.random.normal(jax.random.PRNGKey(4), (13, 5), dtype=dtype) * 2.0
     x = jax.vmap(Hyperboloid(dtype=dtype).proj, in_axes=(0, None))(x, c_in)
@@ -374,7 +374,7 @@ def test_htc_linear_return_space_gradients_match_sliced_full_output(dtype):
 
     def loss(return_space):
         def fn(state, x):
-            y = nnx.merge(graphdef, state)(x, c_in, c_out, return_space=return_space)
+            y = nnx.merge(graphdef, state)(x, c_in, c_out=c_out, return_space=return_space)
             return jnp.sum(jnp.sin(y if return_space else y[..., 1:]))
 
         return fn
@@ -387,17 +387,17 @@ def test_htc_linear_return_space_gradients_match_sliced_full_output(dtype):
 
 
 def test_hrc_dropout_training_vs_eval():
-    """Test HRCDropout behaves differently in training vs eval mode."""
-    dropout = HRCDropout(rate=0.5, rngs=nnx.Rngs(dropout=42))
+    """Test HyperboloidHRCDropout behaves differently in training vs eval mode."""
+    dropout = HyperboloidHRCDropout(rate=0.5, rngs=nnx.Rngs(dropout=42))
 
     x = jnp.ones((32, 5))
     x = jax.vmap(hyperboloid.proj, in_axes=(0, None))(x, 1.0)
 
     # Training mode (stochastic)
-    y_train = dropout(x, c_in=1.0, c_out=1.0, deterministic=False)
+    y_train = dropout(x, 1.0, c_out=1.0, deterministic=False)
 
     # Eval mode (deterministic)
-    y_eval = dropout(x, c_in=1.0, c_out=1.0, deterministic=True)
+    y_eval = dropout(x, 1.0, c_out=1.0, deterministic=True)
 
     # In eval mode, output should match input (no dropout)
     assert jnp.allclose(y_eval, x, atol=1e-6)
@@ -409,26 +409,26 @@ def test_hrc_dropout_training_vs_eval():
 
 def test_hrc_dropout_mode_follows_eval_train_and_view():
     """``model.eval()``/``model.train()`` and ``nnx.view`` reach the inner dropout when no flag is passed."""
-    dropout = HRCDropout(rate=0.5, rngs=nnx.Rngs(dropout=42))
+    dropout = HyperboloidHRCDropout(rate=0.5, rngs=nnx.Rngs(dropout=42))
     x = jax.vmap(hyperboloid.proj, in_axes=(0, None))(jnp.ones((32, 5)), 1.0)
 
-    assert not jnp.allclose(dropout(x), x, atol=1e-6)  # default: training
-    assert jnp.allclose(nnx.view(dropout, deterministic=True)(x), x, atol=1e-6)
+    assert not jnp.allclose(dropout(x, 1.0), x, atol=1e-6)  # default: training
+    assert jnp.allclose(nnx.view(dropout, deterministic=True)(x, 1.0), x, atol=1e-6)
     dropout.eval()
-    assert jnp.allclose(dropout(x), x, atol=1e-6)
+    assert jnp.allclose(dropout(x, 1.0), x, atol=1e-6)
     dropout.train()
-    assert not jnp.allclose(dropout(x), x, atol=1e-6)
-    assert jnp.allclose(HRCDropout(rate=0.5, rngs=nnx.Rngs(dropout=42), deterministic=True)(x), x, atol=1e-6)
+    assert not jnp.allclose(dropout(x, 1.0), x, atol=1e-6)
+    assert jnp.allclose(HyperboloidHRCDropout(rate=0.5, rngs=nnx.Rngs(dropout=42), deterministic=True)(x, 1.0), x, atol=1e-6)
 
 
 def test_hrc_layernorm_forward():
-    """Test HRCLayerNorm forward pass."""
-    ln = HRCLayerNorm(num_features=4, rngs=nnx.Rngs(0))
+    """Test HyperboloidHRCLayerNorm forward pass."""
+    ln = HyperboloidHRCLayerNorm(dim=5, rngs=nnx.Rngs(0))
 
     x = jnp.ones((32, 5))
     x = jax.vmap(hyperboloid.proj, in_axes=(0, None))(x, 1.0)
 
-    y = ln(x, c_in=1.0, c_out=2.0)
+    y = ln(x, 1.0, c_out=2.0)
 
     assert y.shape == x.shape
     for i in range(32):
@@ -486,18 +486,18 @@ def test_hrc_batch_consistency():
         assert jnp.allclose(y_batch[i], y_single, atol=1e-6)
 
 
-# HRCBatchNorm tests
+# HyperboloidHRCBatchNorm tests
 
 
 def test_hrc_batchnorm_forward():
-    """Test HRCBatchNorm forward pass with manifold constraint."""
-    bn = HRCBatchNorm(num_features=4, rngs=nnx.Rngs(0))
+    """Test HyperboloidHRCBatchNorm forward pass with manifold constraint."""
+    bn = HyperboloidHRCBatchNorm(dim=5, rngs=nnx.Rngs(0))
 
     x = jax.random.normal(jax.random.PRNGKey(42), (32, 5))
     x = jax.vmap(hyperboloid.proj, in_axes=(0, None))(x, 1.0)
 
     # Training mode
-    y = bn(x, c_in=1.0, c_out=1.0, use_running_average=False)
+    y = bn(x, 1.0, c_out=1.0, use_running_average=False)
 
     assert y.shape == x.shape
     for i in range(32):
@@ -505,15 +505,15 @@ def test_hrc_batchnorm_forward():
 
 
 def test_hrc_batchnorm_curvature_change():
-    """HRCBatchNorm with curvature change, eagerly and under nnx.jit."""
-    bn = HRCBatchNorm(num_features=4, rngs=nnx.Rngs(0))
+    """HyperboloidHRCBatchNorm with curvature change, eagerly and under nnx.jit."""
+    bn = HyperboloidHRCBatchNorm(dim=5, rngs=nnx.Rngs(0))
 
     c_in = 1.0
     c_out = 2.0
     x = jax.random.normal(jax.random.PRNGKey(42), (32, 5))
     x = jax.vmap(hyperboloid.proj, in_axes=(0, None))(x, c_in)
 
-    y = bn(x, c_in=c_in, c_out=c_out, use_running_average=False)
+    y = bn(x, c_in, c_out=c_out, use_running_average=False)
 
     assert y.shape == x.shape
     for i in range(32):
@@ -523,24 +523,24 @@ def test_hrc_batchnorm_curvature_change():
     # forward must reproduce the eager output exactly despite the running-stat update.
     @nnx.jit
     def forward(model, inputs, a, b):
-        return model(inputs, a, b, use_running_average=False)
+        return model(inputs, a, c_out=b, use_running_average=False)
 
     assert jnp.allclose(forward(bn, x, c_in, c_out), y, atol=1e-10)
 
 
 def test_hrc_batchnorm_training_vs_eval():
-    """Test HRCBatchNorm behaves differently in training vs eval mode."""
-    bn = HRCBatchNorm(num_features=4, rngs=nnx.Rngs(0))
+    """Test HyperboloidHRCBatchNorm behaves differently in training vs eval mode."""
+    bn = HyperboloidHRCBatchNorm(dim=5, rngs=nnx.Rngs(0))
 
     x = jax.random.normal(jax.random.PRNGKey(42), (32, 5))
     x = jax.vmap(hyperboloid.proj, in_axes=(0, None))(x, 1.0)
 
     # Training mode - update running statistics
-    y_train1 = bn(x, c_in=1.0, c_out=1.0, use_running_average=False)
-    y_train2 = bn(x, c_in=1.0, c_out=1.0, use_running_average=False)
+    y_train1 = bn(x, 1.0, c_out=1.0, use_running_average=False)
+    y_train2 = bn(x, 1.0, c_out=1.0, use_running_average=False)
 
     # Evaluation mode - use running statistics
-    y_eval = bn(x, c_in=1.0, c_out=1.0, use_running_average=True)
+    y_eval = bn(x, 1.0, c_out=1.0, use_running_average=True)
 
     # All outputs should be valid manifold points
     for i in range(32):
@@ -553,6 +553,39 @@ def test_hrc_batchnorm_training_vs_eval():
     assert not jnp.allclose(y_eval, y_train1, atol=1e-6)
 
 
+def test_hrc_batchnorm_constructor_use_running_average():
+    """The constructor's ``use_running_average`` reaches the inner ``nnx.BatchNorm``.
+
+    Built in eval mode, a call without the switch normalizes with the running statistics and
+    leaves them alone; a call-time ``False`` overrides it; ``.train()``/``.eval()`` flip it.
+    """
+    x = jax.random.normal(jax.random.PRNGKey(42), (32, 5)) + 0.5
+    x = jax.vmap(hyperboloid.proj, in_axes=(0, None))(x, 1.0)
+
+    bn = HyperboloidHRCBatchNorm(dim=5, rngs=nnx.Rngs(0), use_running_average=True)
+    y_default = bn(x, 1.0)
+    assert jnp.all(bn.bn.mean[...] == 0.0) and jnp.all(bn.bn.var[...] == 1.0)
+    y_eval = HyperboloidHRCBatchNorm(dim=5, rngs=nnx.Rngs(0))(x, 1.0, use_running_average=True)
+    assert jnp.array_equal(y_default, y_eval)
+
+    y_batch = HyperboloidHRCBatchNorm(dim=5, rngs=nnx.Rngs(0))(x, 1.0, use_running_average=False)
+    assert not jnp.allclose(y_default, y_batch, atol=1e-3)
+
+    # A call-time False overrides the constructor: batch statistics, running mean moves.
+    override = HyperboloidHRCBatchNorm(dim=5, rngs=nnx.Rngs(0), use_running_average=True)
+    assert jnp.array_equal(override(x, 1.0, use_running_average=False), y_batch)
+    assert not jnp.all(override.bn.mean[...] == 0.0)
+
+    # model.train() switches to batch statistics, model.eval() back.
+    flipped = HyperboloidHRCBatchNorm(dim=5, rngs=nnx.Rngs(0), use_running_average=True)
+    flipped.train()
+    assert jnp.array_equal(flipped(x, 1.0), y_batch)
+    flipped.eval()
+    mean_before = flipped.bn.mean[...]
+    flipped(x, 1.0)
+    assert jnp.array_equal(flipped.bn.mean[...], mean_before)
+
+
 def test_hrc_batchnorm_float64_keeps_float64_running_statistics():
     """``param_dtype=float64`` stores the running statistics in float64.
 
@@ -560,12 +593,12 @@ def test_hrc_batchnorm_float64_keeps_float64_running_statistics():
     ``param_dtype`` says, and NNX casts every update back to that dtype, so a float64 layer stored
     float32-rounded statistics and normalized with them in eval mode.
     """
-    bn = HRCBatchNorm(num_features=4, rngs=nnx.Rngs(0), param_dtype=jnp.float64)
+    bn = HyperboloidHRCBatchNorm(dim=5, rngs=nnx.Rngs(0), param_dtype=jnp.float64)
     assert bn.bn.mean[...].dtype == jnp.float64 and bn.bn.var[...].dtype == jnp.float64
 
     spatial_BD = jax.random.normal(jax.random.PRNGKey(42), (32, 4), dtype=jnp.float64) + 0.3
     x = jnp.concatenate([jnp.sqrt(1.0 + jnp.sum(spatial_BD**2, axis=-1, keepdims=True)), spatial_BD], axis=-1)
-    y_train = bn(x, c_in=1.0, c_out=1.0, use_running_average=False)
+    y_train = bn(x, 1.0, c_out=1.0, use_running_average=False)
     assert bn.bn.mean[...].dtype == jnp.float64 and bn.bn.var[...].dtype == jnp.float64
 
     # One update from the zero init with momentum 0.99: the stored mean is 0.01 * batch mean,
@@ -574,25 +607,25 @@ def test_hrc_batchnorm_float64_keeps_float64_running_statistics():
     assert jnp.allclose(bn.bn.mean[...], expected, rtol=1e-12, atol=0)
     assert not jnp.allclose(expected.astype(jnp.float32).astype(jnp.float64), expected, rtol=1e-12, atol=0)  # non-vacuous
 
-    y_eval = bn(x, c_in=1.0, c_out=1.0, use_running_average=True)
+    y_eval = bn(x, 1.0, c_out=1.0, use_running_average=True)
     assert y_train.dtype == jnp.float64 and y_eval.dtype == jnp.float64
 
     # The float32 default keeps float32 statistics, and so do half-precision parameters: a bfloat16
     # moving average with momentum 0.99 would stop moving.
     for low_or_default in (jnp.float32, jnp.bfloat16, jnp.float16):
-        layer = HRCBatchNorm(num_features=4, rngs=nnx.Rngs(0), param_dtype=low_or_default)
+        layer = HyperboloidHRCBatchNorm(dim=5, rngs=nnx.Rngs(0), param_dtype=low_or_default)
         assert layer.bn.mean[...].dtype == jnp.float32 and layer.bn.var[...].dtype == jnp.float32
 
 
 def test_hrc_batchnorm_gradient():
-    """Test gradients through HRCBatchNorm."""
-    bn = HRCBatchNorm(num_features=4, rngs=nnx.Rngs(0))
+    """Test gradients through HyperboloidHRCBatchNorm."""
+    bn = HyperboloidHRCBatchNorm(dim=5, rngs=nnx.Rngs(0))
 
     x = jax.random.normal(jax.random.PRNGKey(42), (32, 5))
     x = jax.vmap(hyperboloid.proj, in_axes=(0, None))(x, 1.0)
 
     def loss_fn(model):
-        y = model(x, c_in=1.0, c_out=2.0, use_running_average=False)
+        y = model(x, 1.0, c_out=2.0, use_running_average=False)
         return jnp.sum(y**2)
 
     loss, grads = nnx.value_and_grad(loss_fn)(bn)
@@ -606,37 +639,37 @@ def test_hrc_batchnorm_gradient():
 
 
 def test_hrc_batchnorm_extreme_curvatures():
-    """Test HRCBatchNorm with extreme curvature ratios."""
-    bn = HRCBatchNorm(num_features=4, rngs=nnx.Rngs(0))
+    """Test HyperboloidHRCBatchNorm with extreme curvature ratios."""
+    bn = HyperboloidHRCBatchNorm(dim=5, rngs=nnx.Rngs(0))
 
     x = jax.random.normal(jax.random.PRNGKey(42), (32, 5))
 
     # Very small to very large curvature
     x_small = jax.vmap(hyperboloid.proj, in_axes=(0, None))(x, 0.1)
-    y = bn(x_small, c_in=0.1, c_out=10.0, use_running_average=False)
+    y = bn(x_small, 0.1, c_out=10.0, use_running_average=False)
 
     for i in range(32):
         assert hyperboloid.is_in_manifold(y[i], 10.0, atol=1e-4)
 
     # Very large to very small curvature
     x_large = jax.vmap(hyperboloid.proj, in_axes=(0, None))(x, 10.0)
-    y = bn(x_large, c_in=10.0, c_out=0.1, use_running_average=False)
+    y = bn(x_large, 10.0, c_out=0.1, use_running_average=False)
 
     for i in range(32):
         assert hyperboloid.is_in_manifold(y[i], 0.1, atol=1e-4)
 
 
-# HRCRMSNorm tests
+# HyperboloidHRCRMSNorm tests
 
 
 def test_hrc_rmsnorm_forward():
-    """Test HRCRMSNorm forward pass with manifold constraint."""
-    rms = HRCRMSNorm(num_features=4, rngs=nnx.Rngs(0))
+    """Test HyperboloidHRCRMSNorm forward pass with manifold constraint."""
+    rms = HyperboloidHRCRMSNorm(dim=5, rngs=nnx.Rngs(0))
 
     x = jax.random.normal(jax.random.PRNGKey(42), (32, 5))
     x = jax.vmap(hyperboloid.proj, in_axes=(0, None))(x, 1.0)
 
-    y = rms(x, c_in=1.0, c_out=1.0)
+    y = rms(x, 1.0, c_out=1.0)
 
     assert y.shape == x.shape
     for i in range(32):
@@ -644,15 +677,15 @@ def test_hrc_rmsnorm_forward():
 
 
 def test_hrc_rmsnorm_curvature_change():
-    """HRCRMSNorm with curvature change, eagerly and under nnx.jit."""
-    rms = HRCRMSNorm(num_features=4, rngs=nnx.Rngs(0))
+    """HyperboloidHRCRMSNorm with curvature change, eagerly and under nnx.jit."""
+    rms = HyperboloidHRCRMSNorm(dim=5, rngs=nnx.Rngs(0))
 
     c_in = 1.0
     c_out = 2.0
     x = jax.random.normal(jax.random.PRNGKey(42), (32, 5))
     x = jax.vmap(hyperboloid.proj, in_axes=(0, None))(x, c_in)
 
-    y = rms(x, c_in=c_in, c_out=c_out)
+    y = rms(x, c_in, c_out=c_out)
 
     assert y.shape == x.shape
     for i in range(32):
@@ -660,20 +693,20 @@ def test_hrc_rmsnorm_curvature_change():
 
     @nnx.jit
     def forward(model, inputs, a, b):
-        return model(inputs, a, b)
+        return model(inputs, a, c_out=b)
 
     assert jnp.allclose(forward(rms, x, c_in, c_out), y, atol=1e-10)
 
 
 def test_hrc_rmsnorm_gradient():
-    """Test gradients through HRCRMSNorm."""
-    rms = HRCRMSNorm(num_features=4, rngs=nnx.Rngs(0))
+    """Test gradients through HyperboloidHRCRMSNorm."""
+    rms = HyperboloidHRCRMSNorm(dim=5, rngs=nnx.Rngs(0))
 
     x = jax.random.normal(jax.random.PRNGKey(42), (32, 5))
     x = jax.vmap(hyperboloid.proj, in_axes=(0, None))(x, 1.0)
 
     def loss_fn(model):
-        y = model(x, c_in=1.0, c_out=2.0)
+        y = model(x, 1.0, c_out=2.0)
         return jnp.sum(y**2)
 
     loss, grads = nnx.value_and_grad(loss_fn)(rms)
@@ -685,36 +718,36 @@ def test_hrc_rmsnorm_gradient():
 
 
 def test_hrc_rmsnorm_extreme_curvatures():
-    """Test HRCRMSNorm with extreme curvature ratios."""
-    rms = HRCRMSNorm(num_features=4, rngs=nnx.Rngs(0))
+    """Test HyperboloidHRCRMSNorm with extreme curvature ratios."""
+    rms = HyperboloidHRCRMSNorm(dim=5, rngs=nnx.Rngs(0))
 
     x = jax.random.normal(jax.random.PRNGKey(42), (32, 5))
 
     # Very small to very large curvature
     x_small = jax.vmap(hyperboloid.proj, in_axes=(0, None))(x, 0.1)
-    y = rms(x_small, c_in=0.1, c_out=10.0)
+    y = rms(x_small, 0.1, c_out=10.0)
 
     for i in range(32):
         assert hyperboloid.is_in_manifold(y[i], 10.0, atol=1e-4)
 
     # Very large to very small curvature
     x_large = jax.vmap(hyperboloid.proj, in_axes=(0, None))(x, 10.0)
-    y = rms(x_large, c_in=10.0, c_out=0.1)
+    y = rms(x_large, 10.0, c_out=0.1)
 
     for i in range(32):
         assert hyperboloid.is_in_manifold(y[i], 0.1, atol=1e-4)
 
 
 def test_hrc_rmsnorm_vs_layernorm():
-    """Test that HRCRMSNorm and HRCLayerNorm produce different but valid outputs."""
+    """Test that HyperboloidHRCRMSNorm and HyperboloidHRCLayerNorm produce different but valid outputs."""
     x = jax.random.normal(jax.random.PRNGKey(42), (32, 5))
     x = jax.vmap(hyperboloid.proj, in_axes=(0, None))(x, 1.0)
 
-    rms = HRCRMSNorm(num_features=4, rngs=nnx.Rngs(0))
-    ln = HRCLayerNorm(num_features=4, rngs=nnx.Rngs(0))
+    rms = HyperboloidHRCRMSNorm(dim=5, rngs=nnx.Rngs(0))
+    ln = HyperboloidHRCLayerNorm(dim=5, rngs=nnx.Rngs(0))
 
-    y_rms = rms(x, c_in=1.0, c_out=1.0)
-    y_ln = ln(x, c_in=1.0, c_out=1.0)
+    y_rms = rms(x, 1.0, c_out=1.0)
+    y_ln = ln(x, 1.0, c_out=1.0)
 
     # Both should produce valid manifold points
     for i in range(32):
@@ -729,7 +762,7 @@ def test_hrc_rmsnorm_vs_layernorm():
 def test_hrc_rmsnorm_space_only_matches_full_input(dtype):
     """space_only=True on x[..., 1:] equals the full-input path on x bit for bit, and lands on c_out."""
     manifold = Hyperboloid(dtype=dtype)
-    rms = HRCRMSNorm(num_features=4, rngs=nnx.Rngs(0), epsilon=1e-8, param_dtype=dtype)
+    rms = HyperboloidHRCRMSNorm(dim=5, rngs=nnx.Rngs(0), norm_eps=1e-8, param_dtype=dtype)
     # Non-trivial scale so the learned weight enters the comparison.
     assert rms.rms.scale is not None
     rms.rms.scale[...] = jax.random.uniform(jax.random.PRNGKey(1), (4,), dtype=dtype, minval=0.5, maxval=1.5)
@@ -738,8 +771,8 @@ def test_hrc_rmsnorm_space_only_matches_full_input(dtype):
     x = jax.random.normal(jax.random.PRNGKey(42), (32, 5), dtype=dtype)
     x = jax.vmap(manifold.proj, in_axes=(0, None))(x, c_in)
 
-    y_full = rms(x, c_in=c_in, c_out=c_out)
-    y_space = rms(x[..., 1:], c_in=c_in, c_out=c_out, space_only=True)
+    y_full = rms(x, c_in, c_out=c_out)
+    y_space = rms(x[..., 1:], c_in, c_out=c_out, space_only=True)
 
     assert y_space.shape == x.shape
     assert y_space.dtype == dtype
@@ -749,7 +782,7 @@ def test_hrc_rmsnorm_space_only_matches_full_input(dtype):
         assert manifold.is_in_manifold(y_space[i], c_out, atol=atol)
 
 
-# HTCLinear weight-init regression tests (fan-in-aware default; frozen-stack guard)
+# HyperboloidHTCLinear weight-init regression tests (fan-in-aware default; frozen-stack guard)
 
 
 def _sample_hyperboloid_batch(key, ambient_dim, batch, c):
@@ -772,22 +805,22 @@ def _pairwise_dists(points_BA, c):
 
 
 def _htc_stack_forward(x_BA, layers, c):
-    """Chain HTCLinear(A, A-1) layers at fixed curvature (output ambient dim stays A)."""
+    """Chain HyperboloidHTCLinear(in_dim=A, out_dim=A) layers at fixed curvature."""
     for layer in layers:
-        x_BA = layer(x_BA, c_in=c, c_out=c)
+        x_BA = layer(x_BA, c, c_out=c)
     return x_BA
 
 
 @pytest.mark.parametrize("in_features", [17, 65, 257])
 def test_htc_default_init_fan_in_bound(in_features):
     """Default kernel std is ~1/sqrt(in_features) (bound sqrt(3/in_features)); 0.02 override intact."""
-    layer = HTCLinear(in_features, in_features - 1, rngs=nnx.Rngs(0))
+    layer = HyperboloidHTCLinear(in_dim=in_features, out_dim=in_features, rngs=nnx.Rngs(0))
     std = float(jnp.std(layer.kernel[...]))
     expected = (1.0 / in_features) ** 0.5
     assert abs(std - expected) / expected < 0.2
 
-    # Explicit init_bound restores the previous fixed default (bit-reproducibility path)
-    legacy = HTCLinear(in_features, in_features - 1, rngs=nnx.Rngs(0), init_bound=0.02)
+    # Explicit init_scale restores the previous fixed default (bit-reproducibility path)
+    legacy = HyperboloidHTCLinear(in_dim=in_features, out_dim=in_features, rngs=nnx.Rngs(0), init_scale=0.02)
     legacy_std = float(jnp.std(legacy.kernel[...]))
     legacy_expected = 0.02 / 3**0.5
     assert abs(legacy_std - legacy_expected) / legacy_expected < 0.2
@@ -800,7 +833,7 @@ def test_htc_default_init_jacobian_gain(in_features):
     htc applies no nonlinearity to the matmul output (space_out = sqrt(c_in/c_out) * (x @ K + b)),
     so for a random unit input direction v, E||K^T v||^2 = ||K||_F^2 / in_features.
     """
-    layer = HTCLinear(in_features, in_features - 1, rngs=nnx.Rngs(0))
+    layer = HyperboloidHTCLinear(in_dim=in_features, out_dim=in_features, rngs=nnx.Rngs(0))
     gain = float(jnp.linalg.norm(layer.kernel[...])) / in_features**0.5
     assert 0.3 < gain < 3.0
 
@@ -817,7 +850,7 @@ def test_htc_stack_preserves_variation(in_features, depth):
     """
     c = 0.5  # mirrors the GCRL setup where the freeze was observed
     rngs = nnx.Rngs(0)
-    layers = [HTCLinear(in_features, in_features - 1, rngs=rngs) for _ in range(depth)]
+    layers = [HyperboloidHTCLinear(in_dim=in_features, out_dim=in_features, rngs=rngs) for _ in range(depth)]
 
     x_BA = _sample_hyperboloid_batch(jax.random.PRNGKey(42), in_features, 16, c)
     d_in = _pairwise_dists(x_BA, c)
@@ -843,7 +876,7 @@ def test_htc_stack_legacy_init_collapses_variation():
     c = 0.5
     in_features = 65
     rngs = nnx.Rngs(0)
-    layers = [HTCLinear(in_features, in_features - 1, rngs=rngs, init_bound=0.02) for _ in range(2)]
+    layers = [HyperboloidHTCLinear(in_dim=in_features, out_dim=in_features, rngs=rngs, init_scale=0.02) for _ in range(2)]
 
     x_BA = _sample_hyperboloid_batch(jax.random.PRNGKey(42), in_features, 16, c)
     d_in = _pairwise_dists(x_BA, c)
@@ -855,18 +888,18 @@ def test_htc_stack_legacy_init_collapses_variation():
 
 
 def test_htc_wrapper_defaults_inherit_fan_in_init():
-    """Attention and positional wrappers pick up HTCLinear's fan-in default via init_bound=None."""
-    from hyperbolix.nn.hyperboloid_attention import HyperbolicLinearAttention
-    from hyperbolix.nn.hyperboloid_positional import HypformerPositionalEncoding
+    """Attention and positional wrappers pick up HyperboloidHTCLinear's fan-in default via init_scale=None."""
+    from hyperbolix.nn.hyperboloid_attention import HyperboloidLinearAttention
+    from hyperbolix.nn.hyperboloid_positional import HyperboloidPositionalEncoding
 
     in_features = 65
     expected = (1.0 / in_features) ** 0.5
 
-    pe = HypformerPositionalEncoding(in_features, in_features - 1, rngs=nnx.Rngs(0))
+    pe = HyperboloidPositionalEncoding(dim=in_features, rngs=nnx.Rngs(0))
     pe_std = float(jnp.std(pe.htc_linear.kernel[...]))
     assert abs(pe_std - expected) / expected < 0.2
 
-    attn = HyperbolicLinearAttention(in_features, in_features - 1, rngs=nnx.Rngs(0))
+    attn = HyperboloidLinearAttention(in_dim=in_features, out_dim=in_features, rngs=nnx.Rngs(0), num_heads=1)
     q_std = float(jnp.std(attn.query_projections[0].kernel[...]))
     assert abs(q_std - expected) / expected < 0.2
 
@@ -874,18 +907,18 @@ def test_htc_wrapper_defaults_inherit_fan_in_init():
 # c_out defaults to c_in ------------------------------------------------------------------------
 
 _C_OUT_DEFAULT_LAYERS = {
-    "HTCLinear": lambda: HTCLinear(5, 4, rngs=nnx.Rngs(0)),
-    "HRCDropout": lambda: HRCDropout(0.3, rngs=nnx.Rngs(0), deterministic=True),
-    "HRCLayerNorm": lambda: HRCLayerNorm(4, rngs=nnx.Rngs(0)),
-    "HRCRMSNorm": lambda: HRCRMSNorm(4, rngs=nnx.Rngs(0)),
-    "HRCBatchNorm": lambda: HRCBatchNorm(4, rngs=nnx.Rngs(0)),
-    "FGGMeanOnlyBatchNorm": lambda: FGGMeanOnlyBatchNorm(4),
+    "HyperboloidHTCLinear": lambda: HyperboloidHTCLinear(in_dim=5, out_dim=5, rngs=nnx.Rngs(0)),
+    "HyperboloidHRCDropout": lambda: HyperboloidHRCDropout(rate=0.3, rngs=nnx.Rngs(0), deterministic=True),
+    "HyperboloidHRCLayerNorm": lambda: HyperboloidHRCLayerNorm(dim=5, rngs=nnx.Rngs(0)),
+    "HyperboloidHRCRMSNorm": lambda: HyperboloidHRCRMSNorm(dim=5, rngs=nnx.Rngs(0)),
+    "HyperboloidHRCBatchNorm": lambda: HyperboloidHRCBatchNorm(dim=5, rngs=nnx.Rngs(0)),
+    "HyperboloidFGGBatchNorm": lambda: HyperboloidFGGBatchNorm(dim=5),
 }
 
 
 @pytest.mark.parametrize("name", list(_C_OUT_DEFAULT_LAYERS))
 def test_c_out_defaults_to_c_in(name):
-    """Passing only ``c_in`` keeps the output on the ``c_in`` sheet; an explicit ``c_out`` still wins.
+    """Passing only ``c`` keeps the output on the ``c`` sheet; an explicit ``c_out`` still wins.
 
     Up to 1.5.0 ``c_out`` defaulted to 1.0: a caller who passed only ``c_in=0.1`` got points on
     the ``c = 1`` sheet with no error (sheet residual ~9, far above the float32 tolerance here).
@@ -894,10 +927,44 @@ def test_c_out_defaults_to_c_in(name):
     x_BA = _sample_hyperboloid_batch(jax.random.PRNGKey(0), 5, 8, c)  # float32
     layer = _C_OUT_DEFAULT_LAYERS[name]()
 
-    y_BA = layer(x_BA, c_in=c)
+    y_BA = layer(x_BA, c)
     assert y_BA.dtype == jnp.float32
     assert bool(jnp.all(jax.vmap(lambda p: hyperboloid.is_in_manifold(p, c, atol=1e-4))(y_BA)))
-    assert jnp.array_equal(y_BA, layer(x_BA, c, c))
+    assert jnp.array_equal(y_BA, layer(x_BA, c, c_out=c))
 
-    y1_BA = layer(x_BA, c_in=c, c_out=1.0)
+    y1_BA = layer(x_BA, c, c_out=1.0)
     assert bool(jnp.all(jax.vmap(lambda p: hyperboloid.is_in_manifold(p, 1.0, atol=1e-4))(y1_BA)))
+
+
+# ---------------------------------------------------------------------------
+# 2.0 signatures: required arguments
+# ---------------------------------------------------------------------------
+
+_HTC_HRC_REQUIRED = {
+    "HyperboloidHTCLinear": (HyperboloidHTCLinear, {"in_dim": 5, "out_dim": 4, "rngs": nnx.Rngs(0)}),
+    "HyperboloidHRCDropout": (HyperboloidHRCDropout, {"rate": 0.1, "rngs": nnx.Rngs(0)}),
+    "HyperboloidHRCLayerNorm": (HyperboloidHRCLayerNorm, {"dim": 5, "rngs": nnx.Rngs(0)}),
+    "HyperboloidHRCRMSNorm": (HyperboloidHRCRMSNorm, {"dim": 5, "rngs": nnx.Rngs(0)}),
+    "HyperboloidHRCBatchNorm": (HyperboloidHRCBatchNorm, {"dim": 5, "rngs": nnx.Rngs(0)}),
+    "HyperboloidFGGBatchNorm": (HyperboloidFGGBatchNorm, {"dim": 5}),
+}
+
+
+@pytest.mark.parametrize(
+    ("name", "missing"),
+    [(name, key) for name, (_, kwargs) in _HTC_HRC_REQUIRED.items() for key in kwargs],
+)
+def test_htc_hrc_constructor_without_required_argument_raises_type_error(name, missing):
+    cls, kwargs = _HTC_HRC_REQUIRED[name]
+    with pytest.raises(TypeError, match=missing):
+        cls(**{k: v for k, v in kwargs.items() if k != missing})
+
+
+@pytest.mark.parametrize("name", list(_HTC_HRC_REQUIRED))
+def test_htc_hrc_constructors_are_keyword_only_and_calls_need_c(name):
+    cls, kwargs = _HTC_HRC_REQUIRED[name]
+    with pytest.raises(TypeError):
+        cls(*kwargs.values())
+    layer = cls(**kwargs)
+    with pytest.raises(TypeError, match="'c'"):
+        layer(jnp.ones((2, 5)))

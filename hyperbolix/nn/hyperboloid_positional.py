@@ -2,9 +2,9 @@
 
 This module provides positional encoding layers for hyperbolic Transformers:
 
-- **HypformerPositionalEncoding**: Learnable relative positional encoding from
-  Hypformer, combining HTCLinear with a Lorentzian residual connection.
-- **hope** / **HyperbolicRoPE**: Hyperbolic Rotary Positional Encoding (HOPE)
+- **HyperboloidPositionalEncoding**: Learnable relative positional encoding from
+  Hypformer, combining an HTC linear map with a Lorentzian residual connection.
+- **hope** / **HyperboloidRoPE**: Hyperbolic Rotary Positional Encoding (HOPE)
   from HELM, a deterministic rotation-based encoding that preserves manifold
   structure and relative position information. **hope_rotate_space** applies
   the same rotation to a spatial tensor without rebuilding the time coordinate
@@ -23,54 +23,54 @@ from jax.typing import DTypeLike
 from jaxtyping import Array, Float
 
 from .hyperboloid_core import hyperboloid_residual, spatial_to_hyperboloid
-from .hyperboloid_linear import HTCLinear
+from .hyperboloid_linear import HyperboloidHTCLinear
 
 
-class HypformerPositionalEncoding(nnx.Module):
+class HyperboloidPositionalEncoding(nnx.Module):
     """Relative positional encoding from Hypformer.
 
-    Computes a position vector via HTCLinear, then combines it with the input
+    Computes a position vector via an HTC linear map, then combines it with the input
     using a Lorentzian residual connection:
 
-        p = HTCLinear(x)
-        result = hyperboloid_residual(x, p, c, w_y=epsilon)
+        p = HyperboloidHTCLinear(x)
+        result = hyperboloid_residual(x, p, c, w_y=position_weight)
 
-    where epsilon is a FIXED scalar weight on the position contribution. The
+    where position_weight is a FIXED scalar weight on the position contribution. The
     Hypformer reference keeps it a plain (non-learnable) tensor fixed at 1.0;
     making it a trainable parameter is unsafe because gradient descent can
-    drive it below -1, where ``x + epsilon * p`` leaves the upper hyperboloid
+    drive it below -1, where ``x + position_weight * p`` leaves the upper hyperboloid
     sheet: a spacelike combination gives NaN, and a past-directed one a
     valid-looking but wrong point with no error (see
     :func:`~hyperbolix.nn.hyperboloid_core.hyperboloid_residual`).
 
     Parameters
     ----------
-    in_features : int
-        Input ambient dimension (d+1, including time component).
-    out_features : int
-        Output spatial dimension (d). The HTCLinear output will have ambient
-        dimension d+1 (= out_features + 1), matching the input.
+    dim : int
+        Ambient dimension ``d + 1`` of the input and output points, time coordinate
+        included.
     rngs : nnx.Rngs
         Random number generators for parameter initialization.
-    epsilon : float, optional
+    position_weight : float, optional
         Fixed scalar weight for the position encoding contribution
         (default: 1.0, matching the Hypformer reference). Must be >= 0 so the
         Lorentzian residual stays on the upper hyperboloid sheet.
-    init_bound : float or None, optional
-        Bound for HTCLinear uniform weight initialization; ``None`` resolves to
-        HTCLinear's fan-in-aware default ``sqrt(3 / in_features)`` (default: None).
+    init_scale : float or None, optional
+        Bound of the internal HTC linear map's uniform weight init; ``None`` resolves to
+        its fan-in default ``sqrt(3 / dim)`` (default: None).
     eps : float, optional
         Numerical stability floor for hyperboloid_residual (default: 1e-7).
+    dtype : DTypeLike or None, optional
+        Compute and output dtype; ``None`` (the default) is the input's dtype.
     param_dtype : DTypeLike
         Storage dtype of the trainable parameters, forwarded to the internal
-        ``HTCLinear`` (default: jnp.float32). Compute precision follows the input
-        array's dtype.
+        ``HyperboloidHTCLinear`` (default: jnp.float32). The parameters are cast to the
+        compute dtype.
 
     Attributes
     ----------
-    htc_linear : HTCLinear
+    htc_linear : HyperboloidHTCLinear
         Linear transformation producing the position encoding vector.
-    epsilon : float
+    position_weight : float
         Fixed scalar weight for the position encoding contribution.
     eps : float
         Numerical stability parameter.
@@ -84,28 +84,31 @@ class HypformerPositionalEncoding(nnx.Module):
 
     def __init__(
         self,
-        in_features: int,
-        out_features: int,
         *,
+        dim: int,
         rngs: nnx.Rngs,
-        epsilon: float = 1.0,
-        init_bound: float | None = None,
+        position_weight: float = 1.0,
+        init_scale: float | None = None,
         eps: float = 1e-7,
+        dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
     ):
-        if epsilon < 0:
+        if position_weight < 0:
             raise ValueError(
-                f"epsilon must be >= 0 (got {epsilon}): a negative weight can push the "
+                f"position_weight must be >= 0 (got {position_weight}): a negative weight can push the "
                 "Lorentzian residual off the upper hyperboloid sheet."
             )
-        self.htc_linear = HTCLinear(in_features, out_features, rngs=rngs, init_bound=init_bound, param_dtype=param_dtype)
-        self.epsilon = epsilon
+        self.htc_linear = HyperboloidHTCLinear(
+            in_dim=dim, out_dim=dim, rngs=rngs, init_scale=init_scale, param_dtype=param_dtype
+        )
+        self.position_weight = position_weight
         self.eps = eps
+        self.dtype = dtype
 
     def __call__(
         self,
         x: Float[Array, "... dim_plus_1"],
-        c: float = 1.0,
+        c: float,
     ) -> Float[Array, "... dim_plus_1"]:
         """Apply learnable positional encoding.
 
@@ -113,16 +116,18 @@ class HypformerPositionalEncoding(nnx.Module):
         ----------
         x : Array, shape (..., d+1)
             Points on hyperboloid with curvature c.
-        c : float, optional
-            Curvature parameter (default: 1.0).
+        c : float
+            Curvature parameter.
 
         Returns
         -------
         Array, shape (..., d+1)
             Positionally-encoded points on hyperboloid with curvature c.
         """
-        p = self.htc_linear(x, c_in=c, c_out=c)  # (..., d+1)
-        return hyperboloid_residual(x, p, c, w_y=self.epsilon, eps=self.eps)
+        if self.dtype is not None:
+            x = x.astype(self.dtype)
+        p = self.htc_linear(x, c, c_out=c)  # (..., d+1)
+        return hyperboloid_residual(x, p, c, w_y=self.position_weight, eps=self.eps)
 
 
 def _apply_rotary_interleaved(
@@ -287,7 +292,7 @@ def hope(
     return spatial_to_hyperboloid(rotated_SD, c, eps=eps)  # (..., S, A)
 
 
-class HyperbolicRoPE(nnx.Module):
+class HyperboloidRoPE(nnx.Module):
     """NNX module wrapper for HOPE (Hyperbolic Rotary Positional Encoding).
 
     This is a stateless module (no learnable parameters) that wraps the
@@ -296,16 +301,16 @@ class HyperbolicRoPE(nnx.Module):
     Parameters
     ----------
     dim : int
-        Spatial dimension d (must be even; an odd ``dim`` raises ``ValueError``). The call
-        raises ``ValueError`` on points whose spatial dimension is not ``dim``.
-    max_seq_len : int, optional
-        Maximum sequence length (default: 2048). Stored only, it has no effect: the
-        rotation angles are computed from ``positions`` on the fly, and positions of any
-        size are accepted.
+        Ambient dimension ``d + 1`` of the points, time coordinate included. The spatial
+        dimension ``d = dim - 1`` must be even and at least 2 (the rotation acts on adjacent
+        pairs); otherwise ``ValueError``. The call raises ``ValueError`` on points whose last
+        axis is not ``dim``.
     base : float, optional
         Frequency base for rotation angles (default: 10000.0).
     eps : float, optional
         Numerical stability floor (default: 1e-7).
+    dtype : DTypeLike or None, optional
+        Compute and output dtype; ``None`` (the default) is the input's dtype.
 
     References
     ----------
@@ -314,48 +319,51 @@ class HyperbolicRoPE(nnx.Module):
 
     def __init__(
         self,
+        *,
         dim: int,
-        max_seq_len: int = 2048,
         base: float = 10000.0,
         eps: float = 1e-7,
+        dtype: DTypeLike | None = None,
     ):
-        if dim < 2 or dim % 2 != 0:
+        if dim < 3 or (dim - 1) % 2 != 0:
             raise ValueError(
-                f"HyperbolicRoPE: dim is the spatial dimension and must be even and >= 2 (the rotation "
-                f"acts on adjacent pairs), got {dim}"
+                f"HyperboloidRoPE: dim is the ambient dimension; the spatial dimension dim - 1 must be even "
+                f"and >= 2 (the rotation acts on adjacent pairs), got dim = {dim}"
             )
         self.dim = dim
-        self.max_seq_len = max_seq_len
         self.base = base
         self.eps = eps
+        self.dtype = dtype
 
     def __call__(
         self,
-        z: Float[Array, "... seq d_plus_1"],
+        x: Float[Array, "... seq d_plus_1"],
         positions: Float[Array, "..."],
-        c: float = 1.0,
+        c: float,
     ) -> Float[Array, "... seq d_plus_1"]:
         """Apply HOPE positional encoding.
 
         Parameters
         ----------
-        z : Array, shape (..., seq_len, d+1)
-            Points on hyperboloid; the spatial dim ``d`` must equal ``self.dim``, otherwise
-            ``ValueError``.
+        x : Array, shape (..., seq_len, d+1)
+            Points on the hyperboloid with curvature ``c``; the last axis must equal
+            ``self.dim``, otherwise ``ValueError``.
         positions : Array
-            Integer position indices, broadcastable against ``z.shape[:-1]``
+            Integer position indices, broadcastable against ``x.shape[:-1]``
             (``(seq_len,)`` or e.g. ``(batch, seq_len)``; see :func:`hope`).
-        c : float, optional
-            Curvature parameter (default: 1.0).
+        c : float
+            Curvature parameter.
 
         Returns
         -------
         Array, shape (..., seq_len, d+1)
             Rotated points on hyperboloid.
         """
-        if z.shape[-1] != self.dim + 1:
+        if x.shape[-1] != self.dim:
             raise ValueError(
-                f"HyperbolicRoPE: z must have dim + 1 = {self.dim + 1} ambient coordinates (spatial dim "
-                f"{self.dim}) on its last axis, got shape {z.shape}"
+                f"HyperboloidRoPE: x must have dim = {self.dim} ambient coordinates (spatial dim "
+                f"{self.dim - 1}) on its last axis, got shape {x.shape}"
             )
-        return hope(z, positions, c, base=self.base, eps=self.eps)
+        if self.dtype is not None:
+            x = x.astype(self.dtype)
+        return hope(x, positions, c, base=self.base, eps=self.eps)

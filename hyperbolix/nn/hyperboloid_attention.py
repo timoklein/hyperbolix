@@ -3,9 +3,9 @@
 Implements three attention variants from the Hypformer paper (Yang et al. 2025,
 Section 4.3), cross-referenced against the official PyTorch implementation:
 
-- **HyperbolicLinearAttention** — O(N) linear attention with focus function
-- **HyperbolicSoftmaxAttention** — O(N²) spatial softmax attention
-- **HyperbolicFullAttention** — O(N²) Lorentzian similarity + midpoint aggregation
+- **HyperboloidLinearAttention** — O(N) linear attention with focus function
+- **HyperboloidSoftmaxAttention** — O(N²) spatial softmax attention
+- **HyperboloidFullAttention** — O(N²) Lorentzian similarity + midpoint aggregation
 
 Dimension key
 -------------
@@ -13,8 +13,8 @@ B : batch size
 N : sequence length
 H : number of attention heads
 M : key sequence length (``N``; a separate letter for the key axis of pairwise arrays)
-D : spatial dimension per head (``out_features``)
-A : ambient dimension (``D + 1``)
+D : spatial dimension per head (``out_dim - 1``)
+A : ambient dimension per head (``out_dim``)
 
 References
 ----------
@@ -35,9 +35,9 @@ from hyperbolix.utils.math_utils import floor_at, safe_hypot_norm
 
 from ._helpers import _cast_params_to_input_dtype
 from .hyperboloid_core import MATMUL_PRECISION, hyperboloid_midpoint, spatial_to_hyperboloid
-from .hyperboloid_linear import HTCLinear
+from .hyperboloid_linear import HyperboloidHTCLinear
 
-# Masked-score fill of HyperbolicSoftmaxAttention and HyperbolicFullAttention, the value LorentzMLA
+# Masked-score fill of HyperboloidSoftmaxAttention and HyperboloidFullAttention, the value HyperboloidMLA
 # uses. Finite, so a fully masked row softmaxes to a finite uniform row instead of NaN; it is
 # written in the (at least float32) score dtype, where it is representable.
 _MASK_FILL = -1e18
@@ -62,7 +62,7 @@ def focus_transform(
 
     Up to the ``eps`` floors, the output is ``phi(x) / (|t| + eps)`` with ``phi`` independent
     of the temperature ``t``. In a linear-attention kernel ratio, where the query and key
-    features both carry the factor, it cancels; :class:`HyperbolicLinearAttention`
+    features both carry the factor, it cancels; :class:`HyperboloidLinearAttention`
     therefore has no temperature parameter and passes ``t = 1``.
 
     Parameters
@@ -119,64 +119,87 @@ def _kernel_ratio(numerator_D: Float[Array, "... D"], denominator: Float[Array, 
 # ---------------------------------------------------------------------------
 
 
-class _HyperbolicAttentionBase(nnx.Module):
+class _HyperboloidAttentionBase(nnx.Module):
     """Shared base for all hyperbolic attention variants.
 
-    Handles per-head query/key/value projection via :class:`HTCLinear` and
+    Handles per-head query/key/value projection via :class:`HyperboloidHTCLinear` and
     provides the ``__call__`` → ``_attend`` dispatch pattern.
 
     Parameters
     ----------
-    in_features : int
+    in_dim : int
         Ambient input dimension (``d_in + 1``).
-    out_features : int
-        Spatial output dimension per head (``d_out``).
+    out_dim : int
+        Ambient output dimension (``d_out + 1``); every head works in ``out_dim`` coordinates.
     num_heads : int
-        Number of attention heads (default: 1).
-    init_bound : float or None
-        Uniform init bound forwarded to the HTCLinear projections; ``None``
-        resolves to HTCLinear's fan-in-aware default ``sqrt(3 / in_features)``
-        (default: None).
+        Number of attention heads.
+    init_scale : float or None
+        Uniform init bound forwarded to the :class:`HyperboloidHTCLinear` projections;
+        ``None`` resolves to their fan-in-aware default ``sqrt(3 / in_dim)`` (default: None).
     eps : float
         Numerical stability floor (default: 1e-7).
+    dtype : DTypeLike or None
+        Compute and output dtype; ``None`` (the default) is the input's dtype. The
+        parameters are cast to the compute dtype.
     param_dtype : DTypeLike
         Storage dtype of the trainable parameters (default: jnp.float32).
-        This layer takes no ``manifold_module``, so compute precision follows the
-        input array's dtype (the parameters are cast to it).
     rngs : nnx.Rngs
         Random number generators.
     """
 
     def __init__(
         self,
-        in_features: int,
-        out_features: int,
         *,
-        num_heads: int = 1,
-        init_bound: float | None = None,
-        eps: float = 1e-7,
-        param_dtype: DTypeLike = jnp.float32,
+        in_dim: int,
+        out_dim: int,
+        num_heads: int,
         rngs: nnx.Rngs,
+        init_scale: float | None = None,
+        eps: float = 1e-7,
+        dtype: DTypeLike | None = None,
+        param_dtype: DTypeLike = jnp.float32,
     ):
         self.num_heads = num_heads
-        self.out_features = out_features
+        self.out_dim = out_dim
         self.eps = eps
+        self.dtype = dtype
 
         self.query_projections = nnx.List(
             [
-                HTCLinear(in_features, out_features, rngs=rngs, init_bound=init_bound, eps=eps, param_dtype=param_dtype)
+                HyperboloidHTCLinear(
+                    in_dim=in_dim,
+                    out_dim=out_dim,
+                    rngs=rngs,
+                    init_scale=init_scale,
+                    eps=eps,
+                    param_dtype=param_dtype,
+                )
                 for _ in range(num_heads)
             ]
         )
         self.key_projections = nnx.List(
             [
-                HTCLinear(in_features, out_features, rngs=rngs, init_bound=init_bound, eps=eps, param_dtype=param_dtype)
+                HyperboloidHTCLinear(
+                    in_dim=in_dim,
+                    out_dim=out_dim,
+                    rngs=rngs,
+                    init_scale=init_scale,
+                    eps=eps,
+                    param_dtype=param_dtype,
+                )
                 for _ in range(num_heads)
             ]
         )
         self.value_projections = nnx.List(
             [
-                HTCLinear(in_features, out_features, rngs=rngs, init_bound=init_bound, eps=eps, param_dtype=param_dtype)
+                HyperboloidHTCLinear(
+                    in_dim=in_dim,
+                    out_dim=out_dim,
+                    rngs=rngs,
+                    init_scale=init_scale,
+                    eps=eps,
+                    param_dtype=param_dtype,
+                )
                 for _ in range(num_heads)
             ]
         )
@@ -184,13 +207,13 @@ class _HyperbolicAttentionBase(nnx.Module):
     def _project_qkv(
         self,
         x_BNA: Float[Array, "B N A_in"],
-        c_in: float,
+        c: float,
         c_attn: float,
     ) -> tuple[Float[Array, "B N H A"], Float[Array, "B N H A"], Float[Array, "B N H A"]]:
         """Project input to query, key, value and stack across heads."""
-        query_per_head = [self.query_projections[h](x_BNA, c_in, c_attn) for h in range(self.num_heads)]
-        key_per_head = [self.key_projections[h](x_BNA, c_in, c_attn) for h in range(self.num_heads)]
-        value_per_head = [self.value_projections[h](x_BNA, c_in, c_attn) for h in range(self.num_heads)]
+        query_per_head = [self.query_projections[h](x_BNA, c, c_out=c_attn) for h in range(self.num_heads)]
+        key_per_head = [self.key_projections[h](x_BNA, c, c_out=c_attn) for h in range(self.num_heads)]
+        value_per_head = [self.value_projections[h](x_BNA, c, c_out=c_attn) for h in range(self.num_heads)]
         return (
             jnp.stack(query_per_head, axis=2),  # (B, N, H, A)
             jnp.stack(key_per_head, axis=2),
@@ -200,39 +223,42 @@ class _HyperbolicAttentionBase(nnx.Module):
     def __call__(
         self,
         x: Float[Array, "B N A_in"],
-        c_in: float = 1.0,
+        c: float,
+        *,
+        causal: bool,
         c_attn: float | None = None,
         c_out: float | None = None,
-        causal: bool = False,
     ) -> Float[Array, "B N A_out"]:
         """Forward pass.
 
         Parameters
         ----------
-        x : Array, shape (B, N, A_in)
-            Input points on the hyperboloid with curvature ``c_in``.
-        c_in : float
-            Input curvature (default: 1.0).
-        c_attn : float or None
-            Intermediate attention curvature. None (the default) means the same as ``c_in``.
-        c_out : float or None
-            Output curvature. None (the default) means the same as ``c_in``, so a caller who
-            passes only ``c_in`` stays on the input's sheet throughout.
+        x : Array, shape (B, N, in_dim)
+            Input points on the hyperboloid with curvature ``c``.
+        c : float
+            Input curvature.
         causal : bool
             If True, apply causal masking so position n only attends to
-            positions m <= n (autoregressive attention).
+            positions m <= n (autoregressive attention); False attends to every position.
+        c_attn : float or None
+            Intermediate attention curvature. None (the default) means the same as ``c``.
+        c_out : float or None
+            Output curvature. None (the default) means the same as ``c``, so a caller who
+            passes only ``c`` stays on the input's sheet throughout.
 
         Returns
         -------
-        Array, shape (B, N, out_features + 1)
+        Array, shape (B, N, out_dim)
             Output on the hyperboloid with curvature ``c_out``.
         """
+        if self.dtype is not None:
+            x = x.astype(self.dtype)
         # Plain Python branches, static under jit: unset curvatures stay on the input's sheet.
         if c_attn is None:
-            c_attn = c_in
+            c_attn = c
         if c_out is None:
-            c_out = c_in
-        query_BNHA, key_BNHA, value_BNHA = self._project_qkv(x, c_in, c_attn)
+            c_out = c
+        query_BNHA, key_BNHA, value_BNHA = self._project_qkv(x, c, c_attn)
         return self._attend(query_BNHA, key_BNHA, value_BNHA, c_attn, c_out, causal)
 
     def _attend(
@@ -242,7 +268,7 @@ class _HyperbolicAttentionBase(nnx.Module):
         value_BNHA: Float[Array, "B N H A"],
         c_attn: float,
         c_out: float,
-        causal: bool = False,
+        causal: bool,
     ) -> Float[Array, "B N A_out"]:
         raise NotImplementedError
 
@@ -252,7 +278,7 @@ class _HyperbolicAttentionBase(nnx.Module):
 # ---------------------------------------------------------------------------
 
 
-class HyperbolicLinearAttention(_HyperbolicAttentionBase):
+class HyperboloidLinearAttention(_HyperboloidAttentionBase):
     """Hyperbolic linear attention with focus function (Eq 14-19).
 
     The paper's main contribution: O(N) attention using the kernel trick in the
@@ -289,48 +315,50 @@ class HyperbolicLinearAttention(_HyperbolicAttentionBase):
 
     Parameters
     ----------
-    in_features : int
+    in_dim : int
         Ambient input dimension (``d_in + 1``).
-    out_features : int
-        Spatial output dimension per head.
+    out_dim : int
+        Ambient output dimension (``d_out + 1``); every head works in ``out_dim`` coordinates.
     num_heads : int
-        Number of attention heads (default: 1).
+        Number of attention heads.
     power : float
         Focus function sharpening exponent (default: 2.0).
-    init_bound : float or None
-        Uniform init bound forwarded to the HTCLinear projections; ``None``
-        resolves to HTCLinear's fan-in-aware default ``sqrt(3 / in_features)``
-        (default: None).
+    init_scale : float or None
+        Uniform init bound forwarded to the :class:`HyperboloidHTCLinear` projections;
+        ``None`` resolves to their fan-in-aware default ``sqrt(3 / in_dim)`` (default: None).
     eps : float
         Numerical stability floor (default: 1e-7).
+    dtype : DTypeLike or None
+        Compute and output dtype; ``None`` (the default) is the input's dtype. The
+        parameters are cast to the compute dtype.
     param_dtype : DTypeLike
         Storage dtype of the trainable parameters (default: jnp.float32).
-        This layer takes no ``manifold_module``, so compute precision follows the
-        input array's dtype (the parameters are cast to it).
     rngs : nnx.Rngs
         Random number generators.
     """
 
     def __init__(
         self,
-        in_features: int,
-        out_features: int,
         *,
-        num_heads: int = 1,
-        power: float = 2.0,
-        init_bound: float | None = None,
-        eps: float = 1e-7,
-        param_dtype: DTypeLike = jnp.float32,
+        in_dim: int,
+        out_dim: int,
+        num_heads: int,
         rngs: nnx.Rngs,
+        power: float = 2.0,
+        init_scale: float | None = None,
+        eps: float = 1e-7,
+        dtype: DTypeLike | None = None,
+        param_dtype: DTypeLike = jnp.float32,
     ):
         super().__init__(
-            in_features,
-            out_features,
+            in_dim=in_dim,
+            out_dim=out_dim,
             num_heads=num_heads,
-            init_bound=init_bound,
-            eps=eps,
-            param_dtype=param_dtype,
             rngs=rngs,
+            init_scale=init_scale,
+            eps=eps,
+            dtype=dtype,
+            param_dtype=param_dtype,
         )
         self.power = power
         # No temperature parameter: it cancels in the kernel ratio (class docstring).
@@ -340,15 +368,15 @@ class HyperbolicLinearAttention(_HyperbolicAttentionBase):
         # when every attention einsum is already pinned (see hyperbolix.utils.precision). Its
         # parameters are cast to the input dtype at use, so they don't promote a bfloat16 input.
         self.residual_proj = nnx.Linear(
-            out_features,
-            out_features,
+            out_dim - 1,  # spatial
+            out_dim - 1,
             param_dtype=param_dtype,
             precision=MATMUL_PRECISION,
             promote_dtype=_cast_params_to_input_dtype,
             rngs=rngs,
         )
 
-    def _attend(self, query_BNHA, key_BNHA, value_BNHA, c_attn, c_out, causal=False):
+    def _attend(self, query_BNHA, key_BNHA, value_BNHA, c_attn, c_out, causal):
         eps = self.eps
 
         # 1. Strip spatial, apply focus to query and key (not value)
@@ -438,7 +466,7 @@ class HyperbolicLinearAttention(_HyperbolicAttentionBase):
 # ---------------------------------------------------------------------------
 
 
-class HyperbolicSoftmaxAttention(_HyperbolicAttentionBase):
+class HyperboloidSoftmaxAttention(_HyperboloidAttentionBase):
     """Hyperbolic softmax attention in the spatial domain.
 
     Standard scaled dot-product attention applied to spatial components of
@@ -451,45 +479,47 @@ class HyperbolicSoftmaxAttention(_HyperbolicAttentionBase):
 
     Parameters
     ----------
-    in_features : int
+    in_dim : int
         Ambient input dimension (``d_in + 1``).
-    out_features : int
-        Spatial output dimension per head.
+    out_dim : int
+        Ambient output dimension (``d_out + 1``); every head works in ``out_dim`` coordinates.
     num_heads : int
-        Number of attention heads (default: 1).
-    init_bound : float or None
-        Uniform init bound forwarded to the HTCLinear projections; ``None``
-        resolves to HTCLinear's fan-in-aware default ``sqrt(3 / in_features)``
-        (default: None).
+        Number of attention heads.
+    init_scale : float or None
+        Uniform init bound forwarded to the :class:`HyperboloidHTCLinear` projections;
+        ``None`` resolves to their fan-in-aware default ``sqrt(3 / in_dim)`` (default: None).
     eps : float
         Numerical stability floor (default: 1e-7).
+    dtype : DTypeLike or None
+        Compute and output dtype; ``None`` (the default) is the input's dtype. The
+        parameters are cast to the compute dtype.
     param_dtype : DTypeLike
         Storage dtype of the trainable parameters (default: jnp.float32).
-        This layer takes no ``manifold_module``, so compute precision follows the
-        input array's dtype (the parameters are cast to it).
     rngs : nnx.Rngs
         Random number generators.
     """
 
     def __init__(
         self,
-        in_features: int,
-        out_features: int,
         *,
-        num_heads: int = 1,
-        init_bound: float | None = None,
-        eps: float = 1e-7,
-        param_dtype: DTypeLike = jnp.float32,
+        in_dim: int,
+        out_dim: int,
+        num_heads: int,
         rngs: nnx.Rngs,
+        init_scale: float | None = None,
+        eps: float = 1e-7,
+        dtype: DTypeLike | None = None,
+        param_dtype: DTypeLike = jnp.float32,
     ):
         super().__init__(
-            in_features,
-            out_features,
+            in_dim=in_dim,
+            out_dim=out_dim,
             num_heads=num_heads,
-            init_bound=init_bound,
-            eps=eps,
-            param_dtype=param_dtype,
             rngs=rngs,
+            init_scale=init_scale,
+            eps=eps,
+            dtype=dtype,
+            param_dtype=param_dtype,
         )
         # Spatial residual projection ψ: D → D (shared across heads). Its output is added to the
         # attention aggregate, so it is pinned HIGHEST like the aggregate: measured, leaving it at
@@ -497,8 +527,8 @@ class HyperbolicSoftmaxAttention(_HyperbolicAttentionBase):
         # when every attention einsum is already pinned (see hyperbolix.utils.precision). Its
         # parameters are cast to the input dtype at use, so they don't promote a bfloat16 input.
         self.residual_proj = nnx.Linear(
-            out_features,
-            out_features,
+            out_dim - 1,  # spatial
+            out_dim - 1,
             param_dtype=param_dtype,
             precision=MATMUL_PRECISION,
             promote_dtype=_cast_params_to_input_dtype,
@@ -509,12 +539,12 @@ class HyperbolicSoftmaxAttention(_HyperbolicAttentionBase):
         self,
         query_spatial_BNHD: Float[Array, "B N H D"],
         key_spatial_BNHD: Float[Array, "B N H D"],
-        causal: bool = False,
+        causal: bool,
     ) -> Float[Array, "B N H M"]:
         """Masked scores ``<Q_s, K_s> / sqrt(D)``, in the working dtype promoted to at least float32.
 
         The dot product runs in the working dtype; the ``1/sqrt(D)`` scale and the causal mask
-        run in the promoted dtype, as in :class:`HyperbolicFullAttention`. For float32 and
+        run in the promoted dtype, as in :class:`HyperboloidFullAttention`. For float32 and
         float64 inputs that is the working dtype throughout.
         """
         head_dim = query_spatial_BNHD.shape[-1]
@@ -537,14 +567,14 @@ class HyperbolicSoftmaxAttention(_HyperbolicAttentionBase):
         self,
         query_spatial_BNHD: Float[Array, "B N H D"],
         key_spatial_BNHD: Float[Array, "B N H D"],
-        causal: bool = False,
+        causal: bool,
     ) -> Float[Array, "B N H M"]:
         """Softmax weights of :meth:`_attention_scores`, computed in at least float32 and cast to the working dtype."""
         work_dtype = query_spatial_BNHD.dtype
         scores_BNHM = self._attention_scores(query_spatial_BNHD, key_spatial_BNHD, causal)
         return jax.nn.softmax(scores_BNHM, axis=-1).astype(work_dtype)  # (B, N, H, M)
 
-    def _attend(self, query_BNHA, key_BNHA, value_BNHA, c_attn, c_out, causal=False):
+    def _attend(self, query_BNHA, key_BNHA, value_BNHA, c_attn, c_out, causal):
         eps = self.eps
 
         query_spatial_BNHD = query_BNHA[..., 1:]  # (B, N, H, D)
@@ -571,7 +601,7 @@ class HyperbolicSoftmaxAttention(_HyperbolicAttentionBase):
 # ---------------------------------------------------------------------------
 
 
-class HyperbolicFullAttention(_HyperbolicAttentionBase):
+class HyperboloidFullAttention(_HyperboloidAttentionBase):
     """Full Lorentzian attention with midpoint aggregation.
 
     Uses the Lorentzian inner product for similarity and weighted Lorentzian
@@ -589,8 +619,8 @@ class HyperbolicFullAttention(_HyperbolicAttentionBase):
       Nothing keeps it positive: an optimizer step can drive it to 0 or below, and a
       negative value flips the softmax so each query attends to its farthest keys. Here
       the parameter is ``log_tau`` and ``tau = exp(log_tau)`` is positive for any
-      parameter value. The init is Hypformer's, ``tau = sqrt(out_features)`` (the
-      per-head spatial width), unless ``init_tau`` is given.
+      parameter value. The init is Hypformer's, ``tau = sqrt(out_dim - 1)`` (the
+      square root of the per-head spatial width), unless ``init_tau`` is given.
     - **No score bias.** Hypformer adds one learnable scalar to every score. A constant
       shared by all keys of a row cancels in the softmax, so that parameter changes
       nothing and its gradient is exactly zero; it is omitted.
@@ -615,7 +645,7 @@ class HyperbolicFullAttention(_HyperbolicAttentionBase):
     (a typical score is off by about this much, the worst ones by up to 6 times it), which
     with float32's ``eps ≈ 1.19e-7`` (``c = 1``, ``tau = 1``) is about 4.8e-3 at
     ``a = 6``, 0.26 at ``a = 8`` and 2.0 at ``a = 9``. The default
-    ``tau = sqrt(out_features)`` divides these numbers by ``tau``, but it divides the
+    ``tau = sqrt(out_dim - 1)`` divides these numbers by ``tau``, but it divides the
     score spread by the same factor, so the radius where the error overtakes the
     spread does not move: from ``a ≈ 8`` the error exceeds the score spread the
     softmax is meant to resolve, and the weights are wrong while staying perfectly
@@ -643,7 +673,7 @@ class HyperbolicFullAttention(_HyperbolicAttentionBase):
     Centroid form
     -------------
     Each head aggregates its values with :func:`hyperboloid_midpoint` in
-    ``form=centroid_form``. ``"gemm"`` (the default since 1.7.0) normalizes
+    ``centroid_form=centroid_form``. ``"gemm"`` (the default since 1.7.0) normalizes
     ``h = sum_m w_m v_m`` by ``c (h_0^2 - ||h_s||^2)``, floored at its exact lower bound: one
     GEMM plus ``O(N)`` work per head. ``"variance"`` (the default before 1.7.0) is the
     cancellation-free direct variance, accurate to the storage floor, at the cost of an
@@ -679,22 +709,22 @@ class HyperbolicFullAttention(_HyperbolicAttentionBase):
 
     Parameters
     ----------
-    in_features : int
+    in_dim : int
         Ambient input dimension (``d_in + 1``).
-    out_features : int
-        Spatial output dimension per head.
+    out_dim : int
+        Ambient output dimension (``d_out + 1``); every head works in ``out_dim`` coordinates.
     num_heads : int
-        Number of attention heads (default: 1).
-    init_bound : float or None
-        Uniform init bound forwarded to the HTCLinear projections; ``None``
-        resolves to HTCLinear's fan-in-aware default ``sqrt(3 / in_features)``
-        (default: None).
+        Number of attention heads.
+    init_scale : float or None
+        Uniform init bound forwarded to the :class:`HyperboloidHTCLinear` projections;
+        ``None`` resolves to their fan-in-aware default ``sqrt(3 / in_dim)`` (default: None).
     eps : float
         Numerical stability floor (default: 1e-7).
+    dtype : DTypeLike or None
+        Compute and output dtype; ``None`` (the default) is the input's dtype. The
+        parameters are cast to the compute dtype.
     param_dtype : DTypeLike
         Storage dtype of the trainable parameters (default: jnp.float32).
-        This layer takes no ``manifold_module``, so compute precision follows the
-        input array's dtype (the parameters are cast to it).
     score_dtype : DTypeLike or None
         When set, the spatial parts of the queries and keys are cast to this dtype, both
         time coordinates are rebuilt from them in this dtype at the attention curvature,
@@ -711,13 +741,13 @@ class HyperbolicFullAttention(_HyperbolicAttentionBase):
         JAX computes in float32. ``None`` (the default) computes the similarity from the
         stored points in the working dtype and the rest of the score in at least float32.
     centroid_form : {"variance", "gemm"}
-        ``form`` of the per-head :func:`hyperboloid_midpoint` that aggregates the values
+        ``centroid_form`` of the per-head :func:`hyperboloid_midpoint` that aggregates the values
         (default: ``"gemm"`` since 1.7.0; ``"variance"`` gives the aggregation of earlier
         releases, bit for bit, and stays accurate for far values); see "Centroid form".
     init_tau : float or None
         Initial score temperature ``tau`` (must be positive; stored as
         ``log(init_tau)``). ``None`` (the default) is Hypformer's
-        ``sqrt(out_features)``. ``init_tau=1.0`` gives the attention of earlier releases
+        ``sqrt(out_dim - 1)``. ``init_tau=1.0`` gives the attention of earlier releases
         at init (their ``scale = 1``, ``attn_bias = 0``) up to the ``+ eps`` their
         divisor carried; ``init_tau=1.0 + eps`` matches it to rounding (bit for bit at
         ``c = 1``).
@@ -733,31 +763,33 @@ class HyperbolicFullAttention(_HyperbolicAttentionBase):
 
     def __init__(
         self,
-        in_features: int,
-        out_features: int,
         *,
-        num_heads: int = 1,
-        init_bound: float | None = None,
+        in_dim: int,
+        out_dim: int,
+        num_heads: int,
+        rngs: nnx.Rngs,
+        init_scale: float | None = None,
         eps: float = 1e-7,
+        dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
         score_dtype: DTypeLike | None = None,
         centroid_form: Literal["variance", "gemm"] = "gemm",
         init_tau: float | None = None,
-        rngs: nnx.Rngs,
     ):
         if centroid_form not in ("variance", "gemm"):
             raise ValueError(f"centroid_form must be 'variance' or 'gemm', got {centroid_form!r}")
-        tau = init_tau if init_tau is not None else math.sqrt(out_features)
+        tau = init_tau if init_tau is not None else math.sqrt(out_dim - 1)  # sqrt of the per-head spatial width
         if not tau > 0.0:
             raise ValueError(f"init_tau must be positive, got {init_tau}")
         super().__init__(
-            in_features,
-            out_features,
+            in_dim=in_dim,
+            out_dim=out_dim,
             num_heads=num_heads,
-            init_bound=init_bound,
-            eps=eps,
-            param_dtype=param_dtype,
             rngs=rngs,
+            init_scale=init_scale,
+            eps=eps,
+            dtype=dtype,
+            param_dtype=param_dtype,
         )
         self.score_dtype = score_dtype
         self.centroid_form: Literal["variance", "gemm"] = centroid_form
@@ -769,7 +801,7 @@ class HyperbolicFullAttention(_HyperbolicAttentionBase):
         query_BNHA: Float[Array, "B N H A"],
         key_BNHA: Float[Array, "B N H A"],
         c: float,
-        causal: bool = False,
+        causal: bool,
     ) -> Float[Array, "B N H M"]:
         """Masked scores ``(2/c + 2<Q,K>_L) / tau``, the negative squared distance over ``tau``.
 
@@ -799,7 +831,7 @@ class HyperbolicFullAttention(_HyperbolicAttentionBase):
         lorentz_inner_BNHM = -jnp.einsum(
             "bnha,bmha->bnhm", query_BNHA[..., 0:1], key_BNHA[..., 0:1], precision=MATMUL_PRECISION
         ) + jnp.einsum("bnhd,bmhd->bnhm", query_BNHA[..., 1:], key_BNHA[..., 1:], precision=MATMUL_PRECISION)  # (B, N, H, M)
-        # Constant, temperature and mask run in at least float32, as in LorentzMLA; this changes
+        # Constant, temperature and mask run in at least float32, as in HyperboloidMLA; this changes
         # only bfloat16/float16 inputs, and the float64 island stays float64. The scalar parameter
         # is cast to this dtype so its storage dtype (param_dtype) does not drag the scores along.
         arith_dtype = jnp.promote_types(lorentz_inner_BNHM.dtype, jnp.float32)
@@ -819,7 +851,7 @@ class HyperbolicFullAttention(_HyperbolicAttentionBase):
         query_BNHA: Float[Array, "B N H A"],
         key_BNHA: Float[Array, "B N H A"],
         c: float,
-        causal: bool = False,
+        causal: bool,
     ) -> Float[Array, "B N H M"]:
         """Softmax weights of :meth:`_attention_scores`, in the working dtype.
 
@@ -832,7 +864,7 @@ class HyperbolicFullAttention(_HyperbolicAttentionBase):
         scores_BNHM = self._attention_scores(query_BNHA, key_BNHA, c, causal).astype(softmax_dtype)
         return jax.nn.softmax(scores_BNHM, axis=-1).astype(work_dtype)  # (B, N, H, M)
 
-    def _attend(self, query_BNHA, key_BNHA, value_BNHA, c_attn, c_out, causal=False):
+    def _attend(self, query_BNHA, key_BNHA, value_BNHA, c_attn, c_out, causal):
         eps = self.eps
         B, N, H, _A = value_BNHA.shape
 

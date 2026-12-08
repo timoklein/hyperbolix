@@ -28,7 +28,7 @@ from hyperbolix.manifolds.hyperboloid import Hyperboloid
 from hyperbolix.manifolds.poincare import Poincare
 from hyperbolix.manifolds.proper_velocity import ProperVelocity
 from hyperbolix.nn.hyperboloid_conv import FGGConv2D
-from hyperbolix.nn.hyperboloid_linear import FGGLinear, HTCLinear
+from hyperbolix.nn.hyperboloid_linear import FGGLinear, HyperboloidHTCLinear
 from hyperbolix.utils.precision import MATMUL_PRECISION
 
 
@@ -255,7 +255,7 @@ class TestMLRFunctions:
 # The precision split (hyperbolix.utils.precision)
 #
 # The geometry dots are pinned at HIGHEST, and so is the FGG layers' Minkowski product
-# `x @ V`; the other layer weight GEMMs (`HTCLinear` below) pass no `precision` kwarg and follow
+# `x @ V`; the other layer weight GEMMs (`HyperboloidHTCLinear` below) pass no `precision` kwarg and follow
 # JAX's own `jax_default_matmul_precision`. On CPU, DEFAULT and HIGHEST are the same arithmetic
 # (there is no TF32 path), so the only way to observe the setting here is the lowered StableHLO
 # — which is what the lowering tests below read.
@@ -268,19 +268,19 @@ def test_matmul_precision_stays_pinned_at_highest():
 
 
 def _lower_htc_linear_forward():
-    """Lower a jitted float32 HTCLinear forward and return the StableHLO text.
+    """Lower a jitted float32 HyperboloidHTCLinear forward and return the StableHLO text.
 
     The layer is constructed inside this helper on purpose: every site captures the precision
     when it is traced (and `nnx.Linear` already at construction), so the surrounding
     `jax.default_matmul_precision` context has to be entered before the model is built.
     """
-    layer = HTCLinear(9, 5, rngs=nnx.Rngs(0), param_dtype=jnp.float32)
+    layer = HyperboloidHTCLinear(in_dim=9, out_dim=6, rngs=nnx.Rngs(0), param_dtype=jnp.float32)
     x_BAi = jnp.zeros((4, 9), dtype=jnp.float32).at[:, 0].set(1.0)  # origin, curvature 1
-    return jax.jit(lambda a: layer(a, 1.0, 1.0)).lower(x_BAi).as_text()
+    return jax.jit(lambda a: layer(a, 1.0, c_out=1.0)).lower(x_BAi).as_text()
 
 
 def test_default_lowering_leaves_the_layer_gemm_at_the_jax_default_precision():
-    """`HTCLinear`'s weight GEMM carries no `precision` kwarg, so it lowers at DEFAULT."""
+    """`HyperboloidHTCLinear`'s weight GEMM carries no `precision` kwarg, so it lowers at DEFAULT."""
     text = _lower_htc_linear_forward()
     assert "precision = [DEFAULT, DEFAULT]" in text
     assert "HIGHEST" not in text

@@ -8,11 +8,11 @@ For activation functions using HRC, see hyperboloid_activations module.
 For the Hyperbolic Transformation Component (HTC), see hyperboloid_linear module.
 
 Key components:
-- HRCDropout: Hyperbolic dropout with curvature change
-- HRCLayerNorm: Hyperbolic layer normalization with curvature change
-- HRCRMSNorm: Hyperbolic RMS normalization with curvature change
-- HRCBatchNorm: Hyperbolic batch normalization with curvature change
-- FGGMeanOnlyBatchNorm: Mean-only batch normalization for FGG-LNN (no variance division)
+- HyperboloidHRCDropout: Hyperbolic dropout with curvature change
+- HyperboloidHRCLayerNorm: Hyperbolic layer normalization with curvature change
+- HyperboloidHRCRMSNorm: Hyperbolic RMS normalization with curvature change
+- HyperboloidHRCBatchNorm: Hyperbolic batch normalization with curvature change
+- HyperboloidFGGBatchNorm: Mean-only batch normalization for FGG-LNN (no variance division)
 
 References
 ----------
@@ -34,7 +34,7 @@ from .hyperboloid_core import hyperboloid_hrc, spatial_to_hyperboloid
 # Flax NNX Modules
 
 
-class HRCDropout(nnx.Module):
+class HyperboloidHRCDropout(nnx.Module):
     """Hyperbolic Regularization Component with dropout.
 
     Applies dropout to spatial components of hyperboloid points, then reconstructs
@@ -50,6 +50,8 @@ class HRCDropout(nnx.Module):
         If True, no dropout is applied (default: False). Overridable at call time.
     eps : float, optional
         Small value for numerical stability (default: 1e-7).
+    dtype : DTypeLike or None, optional
+        Compute and output dtype; ``None`` (the default) is the input's dtype.
 
     Attributes
     ----------
@@ -61,34 +63,44 @@ class HRCDropout(nnx.Module):
     Examples
     --------
     >>> from flax import nnx
-    >>> from hyperbolix.nn import HRCDropout
+    >>> from hyperbolix.nn import HyperboloidHRCDropout
     >>>
-    >>> dropout = HRCDropout(rate=0.1, rngs=nnx.Rngs(dropout=42))
-    >>> y = dropout(x, c_in=1.0, c_out=1.0, deterministic=False)
+    >>> dropout = HyperboloidHRCDropout(rate=0.1, rngs=nnx.Rngs(dropout=42))
+    >>> y = dropout(x, 1.0, c_out=1.0, deterministic=False)
     """
 
-    def __init__(self, rate: float, *, rngs: nnx.Rngs, deterministic: bool = False, eps: float = 1e-7):
+    def __init__(
+        self,
+        *,
+        rate: float,
+        rngs: nnx.Rngs,
+        deterministic: bool = False,
+        eps: float = 1e-7,
+        dtype: DTypeLike | None = None,
+    ):
         self.dropout = nnx.Dropout(rate, deterministic=deterministic, rngs=rngs)
         self.eps = eps
+        self.dtype = dtype
 
     def __call__(
         self,
-        x: Float[Array, "batch dim_plus_1"],
-        c_in: float = 1.0,
+        x: Float[Array, "batch dim"],
+        c: float,
+        *,
         c_out: float | None = None,
         deterministic: bool | None = None,
-    ) -> Float[Array, "batch dim_plus_1"]:
+    ) -> Float[Array, "batch dim"]:
         """Apply HRC dropout.
 
         Parameters
         ----------
-        x : Array of shape (batch, dim+1)
-            Input points on hyperboloid with curvature c_in.
-        c_in : float, optional
-            Input curvature (default: 1.0).
+        x : Array of shape (batch, dim)
+            Input points on hyperboloid with curvature c.
+        c : float
+            Input curvature.
         c_out : float or None, optional
-            Output curvature. None (the default) means the same as ``c_in``, so a caller who
-            passes only ``c_in`` stays on the input's sheet.
+            Output curvature. None (the default) means the same as ``c``, so the output
+            stays on the input's sheet.
         deterministic : bool or None, optional
             If True, no dropout is applied (for evaluation mode). None uses the
             inner ``nnx.Dropout``'s setting, which the constructor sets and
@@ -96,19 +108,21 @@ class HRCDropout(nnx.Module):
 
         Returns
         -------
-        y : Array of shape (batch, dim+1)
+        y : Array of shape (batch, dim)
             Output points on hyperboloid with curvature c_out.
         """
+        if self.dtype is not None:
+            x = x.astype(self.dtype)
         if c_out is None:  # plain Python branch, static under jit: stay on the input's sheet
-            c_out = c_in
+            c_out = c
 
         def drop_fn(z):
             return self.dropout(z, deterministic=deterministic)
 
-        return hyperboloid_hrc(x, drop_fn, c_in, c_out=c_out, eps=self.eps)
+        return hyperboloid_hrc(x, drop_fn, c, c_out=c_out, eps=self.eps)
 
 
-class HRCLayerNorm(nnx.Module):
+class HyperboloidHRCLayerNorm(nnx.Module):
     """Hyperbolic Regularization Component with layer normalization.
 
     Applies layer normalization to spatial components of hyperboloid points,
@@ -116,17 +130,20 @@ class HRCLayerNorm(nnx.Module):
 
     Parameters
     ----------
-    num_features : int
-        Number of spatial features to normalize.
+    dim : int
+        Ambient dimension of the points (time coordinate included); the ``dim - 1``
+        spatial coordinates are normalized.
     rngs : nnx.Rngs
         Random number generators for parameter initialization.
-    epsilon : float, optional
-        Small value for numerical stability in layer norm (default: 1e-5).
+    norm_eps : float, optional
+        Epsilon inside the layer norm's ``sqrt(var + norm_eps)`` (default: 1e-5).
     eps : float, optional
         Small value for numerical stability in HRC (default: 1e-7).
+    dtype : DTypeLike or None, optional
+        Compute and output dtype; ``None`` (the default) is the input's dtype.
     param_dtype : DTypeLike
-        Storage dtype of the trainable parameters (default: jnp.float32). Compute follows the
-        input's dtype (the parameters are cast to it; the statistics run in at least float32).
+        Storage dtype of the trainable parameters (default: jnp.float32). The parameters are
+        cast to the compute dtype; the statistics run in at least float32.
 
     Attributes
     ----------
@@ -138,58 +155,63 @@ class HRCLayerNorm(nnx.Module):
     Examples
     --------
     >>> from flax import nnx
-    >>> from hyperbolix.nn import HRCLayerNorm
+    >>> from hyperbolix.nn import HyperboloidHRCLayerNorm
     >>>
-    >>> ln = HRCLayerNorm(num_features=64, rngs=nnx.Rngs(0))
-    >>> y = ln(x, c_in=1.0, c_out=2.0)
+    >>> ln = HyperboloidHRCLayerNorm(dim=65, rngs=nnx.Rngs(0))
+    >>> y = ln(x, 1.0, c_out=2.0)
     """
 
     def __init__(
         self,
-        num_features: int,
         *,
+        dim: int,
         rngs: nnx.Rngs,
-        epsilon: float = 1e-5,
+        norm_eps: float = 1e-5,
         eps: float = 1e-7,
+        dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
     ):
         # The scale and bias are cast to the input's dtype, so float32 parameters keep a bfloat16
         # forward in bfloat16 and float64 ones a float32 forward in float32 (Flax's default promoted
         # both). The statistics are computed in at least float32 either way.
         self.ln = nnx.LayerNorm(
-            num_features, epsilon=epsilon, param_dtype=param_dtype, promote_dtype=_cast_params_to_input_dtype, rngs=rngs
+            dim - 1, epsilon=norm_eps, param_dtype=param_dtype, promote_dtype=_cast_params_to_input_dtype, rngs=rngs
         )
         self.eps = eps
+        self.dtype = dtype
 
     def __call__(
         self,
-        x: Float[Array, "batch dim_plus_1"],
-        c_in: float = 1.0,
+        x: Float[Array, "batch dim"],
+        c: float,
+        *,
         c_out: float | None = None,
-    ) -> Float[Array, "batch dim_plus_1"]:
+    ) -> Float[Array, "batch dim"]:
         """Apply HRC layer normalization.
 
         Parameters
         ----------
-        x : Array of shape (batch, dim+1)
-            Input points on hyperboloid with curvature c_in.
-        c_in : float, optional
-            Input curvature (default: 1.0).
+        x : Array of shape (batch, dim)
+            Input points on hyperboloid with curvature c.
+        c : float
+            Input curvature.
         c_out : float or None, optional
-            Output curvature. None (the default) means the same as ``c_in``, so a caller who
-            passes only ``c_in`` stays on the input's sheet.
+            Output curvature. None (the default) means the same as ``c``, so the output
+            stays on the input's sheet.
 
         Returns
         -------
-        y : Array of shape (batch, dim+1)
+        y : Array of shape (batch, dim)
             Output points on hyperboloid with curvature c_out.
         """
+        if self.dtype is not None:
+            x = x.astype(self.dtype)
         if c_out is None:  # plain Python branch, static under jit: stay on the input's sheet
-            c_out = c_in
-        return hyperboloid_hrc(x, self.ln, c_in, c_out=c_out, eps=self.eps)
+            c_out = c
+        return hyperboloid_hrc(x, self.ln, c, c_out=c_out, eps=self.eps)
 
 
-class HRCRMSNorm(nnx.Module):
+class HyperboloidHRCRMSNorm(nnx.Module):
     """Hyperbolic Regularization Component with RMS normalization.
 
     Applies RMS normalization to spatial components of hyperboloid points,
@@ -199,17 +221,20 @@ class HRCRMSNorm(nnx.Module):
 
     Parameters
     ----------
-    num_features : int
-        Number of spatial features to normalize.
+    dim : int
+        Ambient dimension of the points (time coordinate included); the ``dim - 1``
+        spatial coordinates are normalized.
     rngs : nnx.Rngs
         Random number generators for parameter initialization.
-    epsilon : float, optional
-        Small value for numerical stability in RMS norm (default: 1e-6).
+    norm_eps : float, optional
+        Epsilon inside the RMS norm's ``sqrt(mean(x^2) + norm_eps)`` (default: 1e-6).
     eps : float, optional
         Small value for numerical stability in HRC (default: 1e-7).
+    dtype : DTypeLike or None, optional
+        Compute and output dtype; ``None`` (the default) is the input's dtype.
     param_dtype : DTypeLike
-        Storage dtype of the trainable parameters (default: jnp.float32). Compute follows the
-        input's dtype (the scale is cast to it; the statistic runs in at least float32).
+        Storage dtype of the trainable parameters (default: jnp.float32). The scale is cast to
+        the compute dtype; the statistic runs in at least float32.
 
     Attributes
     ----------
@@ -221,7 +246,7 @@ class HRCRMSNorm(nnx.Module):
     Notes
     -----
     RMSNorm Formula:
-        y = x / RMS(x) * scale, where RMS(x) = sqrt(mean(x^2) + epsilon)
+        y = x / RMS(x) * scale, where RMS(x) = sqrt(mean(x^2) + norm_eps)
 
     RMSNorm is more efficient than LayerNorm as it skips mean subtraction
     and is commonly used in modern transformers (e.g., LLaMA, GPT-NeoX).
@@ -229,67 +254,72 @@ class HRCRMSNorm(nnx.Module):
     Examples
     --------
     >>> from flax import nnx
-    >>> from hyperbolix.nn import HRCRMSNorm
+    >>> from hyperbolix.nn import HyperboloidHRCRMSNorm
     >>>
-    >>> rms = HRCRMSNorm(num_features=64, rngs=nnx.Rngs(0))
-    >>> y = rms(x, c_in=1.0, c_out=2.0)
+    >>> rms = HyperboloidHRCRMSNorm(dim=65, rngs=nnx.Rngs(0))
+    >>> y = rms(x, 1.0, c_out=2.0)
     """
 
     def __init__(
         self,
-        num_features: int,
         *,
+        dim: int,
         rngs: nnx.Rngs,
-        epsilon: float = 1e-6,
+        norm_eps: float = 1e-6,
         eps: float = 1e-7,
+        dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
     ):
-        # The scale is cast to the input's dtype (see HRCLayerNorm).
+        # The scale is cast to the input's dtype (see HyperboloidHRCLayerNorm).
         self.rms = nnx.RMSNorm(
-            num_features, epsilon=epsilon, param_dtype=param_dtype, promote_dtype=_cast_params_to_input_dtype, rngs=rngs
+            dim - 1, epsilon=norm_eps, param_dtype=param_dtype, promote_dtype=_cast_params_to_input_dtype, rngs=rngs
         )
         self.eps = eps
+        self.dtype = dtype
 
     def __call__(
         self,
-        x: Float[Array, "batch dim_plus_1"] | Float[Array, "batch dim"],
-        c_in: float = 1.0,
+        x: Float[Array, "batch dim"] | Float[Array, "batch dim_minus_1"],
+        c: float,
+        *,
         c_out: float | None = None,
         space_only: bool = False,
-    ) -> Float[Array, "batch dim_plus_1"]:
+    ) -> Float[Array, "batch dim"]:
         """Apply HRC RMS normalization.
 
         Parameters
         ----------
-        x : Array of shape (batch, dim+1), or (batch, dim) if space_only
-            Input points on hyperboloid with curvature c_in, or only their
+        x : Array of shape (batch, dim), or (batch, dim - 1) if space_only
+            Input points on hyperboloid with curvature c, or only their
             spatial components when ``space_only=True``.
-        c_in : float, optional
-            Input curvature (default: 1.0).
+        c : float
+            Input curvature.
         c_out : float or None, optional
-            Output curvature. None (the default) means the same as ``c_in``, so a caller who
-            passes only ``c_in`` stays on the input's sheet.
+            Output curvature. None (the default) means the same as ``c``, so the output
+            stays on the input's sheet.
         space_only : bool, optional
-            If True, ``x`` is the spatial part ``(..., num_features)`` of a point
-            (no time coordinate); it is normalized, scaled by ``sqrt(c_in / c_out)``
+            If True, ``x`` is the spatial part ``(..., dim - 1)`` of a point
+            (no time coordinate); it is normalized, scaled by ``sqrt(c / c_out)``
             and given a time coordinate for ``c_out``, the same result as the
             full-input path on ``concat([x_0, x])`` for any ``x_0`` (HELM
             ``LorentzRMSNorm(space_only=True)``) (default: False).
 
         Returns
         -------
-        y : Array of shape (batch, dim+1)
+        y : Array of shape (batch, dim)
             Output points on hyperboloid with curvature c_out.
         """
+        if self.dtype is not None:
+            x = x.astype(self.dtype)
         if c_out is None:  # plain Python branch, static under jit: stay on the input's sheet
-            c_out = c_in
+            c_out = c
         if space_only:
             # hrc's tail on an input that is already spatial: the time coordinate is never read.
-            return spatial_to_hyperboloid(self.rms(x), c_in, c_out=c_out, eps=self.eps)  # (..., D+1)
-        return hyperboloid_hrc(x, self.rms, c_in, c_out=c_out, eps=self.eps)
+            return spatial_to_hyperboloid(self.rms(x), c, c_out=c_out, eps=self.eps)  # (..., D+1)
+        return hyperboloid_hrc(x, self.rms, c, c_out=c_out, eps=self.eps)
 
 
-class HRCBatchNorm(nnx.Module):
+class HyperboloidHRCBatchNorm(nnx.Module):
     """Hyperbolic Regularization Component with batch normalization.
 
     Applies batch normalization to spatial components of hyperboloid points,
@@ -297,21 +327,28 @@ class HRCBatchNorm(nnx.Module):
 
     Parameters
     ----------
-    num_features : int
-        Number of spatial features to normalize.
+    dim : int
+        Ambient dimension of the points (time coordinate included); the ``dim - 1``
+        spatial coordinates are normalized.
     rngs : nnx.Rngs
         Random number generators for parameter initialization.
+    use_running_average : bool, optional
+        If True, normalize with the running statistics instead of the batch statistics
+        (default: False, training mode). Overridable at call time; ``model.eval()`` /
+        ``model.train()`` and ``nnx.view`` set it, as for ``nnx.BatchNorm``.
     momentum : float, optional
         Momentum for running statistics (default: 0.99).
-    epsilon : float, optional
-        Small value for numerical stability in batch norm (default: 1e-5).
+    norm_eps : float, optional
+        Epsilon inside the batch norm's ``sqrt(var + norm_eps)`` (default: 1e-5).
     eps : float, optional
         Small value for numerical stability in HRC (default: 1e-7).
+    dtype : DTypeLike or None, optional
+        Compute and output dtype; ``None`` (the default) is the input's dtype.
     param_dtype : DTypeLike
         Storage dtype of the trainable parameters (default: jnp.float32). The running mean and
         variance are stored in the same dtype, and in float32 for half-precision parameters.
-        Compute follows the input's dtype (scale and bias are cast to it); the batch and running
-        statistics enter in at least float32.
+        Scale and bias are cast to the compute dtype; the batch and running statistics enter in
+        at least float32.
 
     Attributes
     ----------
@@ -330,35 +367,39 @@ class HRCBatchNorm(nnx.Module):
     Examples
     --------
     >>> from flax import nnx
-    >>> from hyperbolix.nn import HRCBatchNorm
+    >>> from hyperbolix.nn import HyperboloidHRCBatchNorm
     >>>
     >>> # Create batch norm layer
-    >>> bn = HRCBatchNorm(num_features=64, rngs=nnx.Rngs(0))
+    >>> bn = HyperboloidHRCBatchNorm(dim=65, rngs=nnx.Rngs(0))
     >>>
     >>> # Training mode
-    >>> y_train = bn(x, c_in=1.0, c_out=2.0, use_running_average=False)
+    >>> y_train = bn(x, 1.0, c_out=2.0, use_running_average=False)
     >>>
     >>> # Evaluation mode
-    >>> y_eval = bn(x, c_in=1.0, c_out=2.0, use_running_average=True)
+    >>> y_eval = bn(x, 1.0, c_out=2.0, use_running_average=True)
     """
 
     def __init__(
         self,
-        num_features: int,
         *,
+        dim: int,
         rngs: nnx.Rngs,
+        use_running_average: bool = False,
         momentum: float = 0.99,
-        epsilon: float = 1e-5,
+        norm_eps: float = 1e-5,
         eps: float = 1e-7,
+        dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
     ):
+        num_features = dim - 1  # the spatial coordinates are normalized
         self.bn = nnx.BatchNorm(
             num_features,
+            use_running_average=use_running_average,
             momentum=momentum,
-            epsilon=epsilon,
+            epsilon=norm_eps,
             param_dtype=param_dtype,
-            # Scale and bias in the input's dtype (see HRCLayerNorm), the running statistics in at
-            # least float32, so an eval step normalizes with the float32 statistics.
+            # Scale and bias in the input's dtype (see HyperboloidHRCLayerNorm), the running
+            # statistics in at least float32, so an eval step normalizes with the float32 statistics.
             promote_dtype=_cast_batchnorm_args_to_input_dtype,
             rngs=rngs,
         )
@@ -372,45 +413,49 @@ class HRCBatchNorm(nnx.Module):
         self.bn.mean = nnx.BatchStat(jnp.zeros((num_features,), dtype=stats_dtype))
         self.bn.var = nnx.BatchStat(jnp.ones((num_features,), dtype=stats_dtype))
         self.eps = eps
+        self.dtype = dtype
 
     def __call__(
         self,
-        x: Float[Array, "batch dim_plus_1"],
-        c_in: float = 1.0,
+        x: Float[Array, "batch dim"],
+        c: float,
+        *,
         c_out: float | None = None,
         use_running_average: bool | None = None,
-    ) -> Float[Array, "batch dim_plus_1"]:
+    ) -> Float[Array, "batch dim"]:
         """Apply HRC batch normalization.
 
         Parameters
         ----------
-        x : Array of shape (batch, dim+1)
-            Input points on hyperboloid with curvature c_in.
-        c_in : float, optional
-            Input curvature (default: 1.0).
+        x : Array of shape (batch, dim)
+            Input points on hyperboloid with curvature c.
+        c : float
+            Input curvature.
         c_out : float or None, optional
-            Output curvature. None (the default) means the same as ``c_in``, so a caller who
-            passes only ``c_in`` stays on the input's sheet.
+            Output curvature. None (the default) means the same as ``c``, so the output
+            stays on the input's sheet.
         use_running_average : bool or None, optional
             If True, use running statistics (eval mode).
             If False, use batch statistics (train mode).
-            If None, use the default set during initialization.
+            If None, use the constructor's setting (default: None).
 
         Returns
         -------
-        y : Array of shape (batch, dim+1)
+        y : Array of shape (batch, dim)
             Output points on hyperboloid with curvature c_out.
         """
+        if self.dtype is not None:
+            x = x.astype(self.dtype)
         if c_out is None:  # plain Python branch, static under jit: stay on the input's sheet
-            c_out = c_in
+            c_out = c
 
         def bn_fn(z):
             return self.bn(z, use_running_average=use_running_average)
 
-        return hyperboloid_hrc(x, bn_fn, c_in, c_out=c_out, eps=self.eps)
+        return hyperboloid_hrc(x, bn_fn, c, c_out=c_out, eps=self.eps)
 
 
-class FGGMeanOnlyBatchNorm(nnx.Module):
+class HyperboloidFGGBatchNorm(nnx.Module):
     """Mean-only batch normalization for FGG-LNN layers.
 
     Subtracts the batch mean from spatial components without dividing by variance,
@@ -418,7 +463,7 @@ class FGGMeanOnlyBatchNorm(nnx.Module):
     causes in hyperbolic space (exponentially large/small variance denominators)
     while still centering activations for stable training.
 
-    Designed to pair with weight normalization (``FGGLinear(use_weight_norm=True)``),
+    Designed to pair with weight normalization (``HyperboloidFGGLinear(use_weight_norm=True)``),
     which handles magnitude control. Together they replace standard BatchNorm in
     fully hyperbolic FGG-LNN networks.
 
@@ -427,8 +472,9 @@ class FGGMeanOnlyBatchNorm(nnx.Module):
 
     Parameters
     ----------
-    num_features : int
-        Number of spatial features (D, not D+1).
+    dim : int
+        Ambient dimension of the points (time coordinate included); the ``dim - 1``
+        spatial coordinates are centered.
     use_running_average : bool, optional
         If True, center with the running mean instead of the batch mean
         (default: False). Overridable at call time; ``model.eval()`` /
@@ -438,6 +484,8 @@ class FGGMeanOnlyBatchNorm(nnx.Module):
         Update: ``running_mean = momentum * running_mean + (1 - momentum) * batch_mean``.
     eps : float, optional
         Numerical stability floor for HRC time reconstruction (default: 1e-7).
+    dtype : DTypeLike or None, optional
+        Compute and output dtype; ``None`` (the default) is the input's dtype.
     param_dtype : DTypeLike
         Storage dtype of the learnable bias and the running mean (default: jnp.float32). The
         running mean is stored in float32 for half-precision parameters: its EMA steps
@@ -453,17 +501,20 @@ class FGGMeanOnlyBatchNorm(nnx.Module):
 
     def __init__(
         self,
-        num_features: int,
         *,
+        dim: int,
         use_running_average: bool = False,
         momentum: float = 0.99,
         eps: float = 1e-7,
+        dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
     ):
-        self.num_features = num_features
+        self.dim = dim
         self.use_running_average = use_running_average
         self.momentum = momentum
         self.eps = eps
+        self.dtype = dtype
+        num_features = dim - 1  # the spatial coordinates are centered
 
         # Pin the bias/running-mean storage dtype. NNX casts assignments back
         # to a Variable's init dtype, so a float64 init (which a bare
@@ -473,29 +524,30 @@ class FGGMeanOnlyBatchNorm(nnx.Module):
         # param_dtype=jnp.float64 for a fully float64 network.
         # Learnable bias (shift after centering)
         self.bias = nnx.Param(jnp.zeros((num_features,), dtype=param_dtype))
-        # Running mean for eval mode, never below float32 (as HRCBatchNorm's statistics): float32 and
-        # float64 parameters keep their dtype.
+        # Running mean for eval mode, never below float32 (as HyperboloidHRCBatchNorm's statistics):
+        # float32 and float64 parameters keep their dtype.
         self.running_mean = nnx.BatchStat(jnp.zeros((num_features,), dtype=jnp.promote_types(param_dtype, jnp.float32)))
 
     def __call__(
         self,
-        x: Float[Array, "batch dim_plus_1"],
-        c_in: float = 1.0,
+        x: Float[Array, "batch dim"],
+        c: float,
+        *,
         c_out: float | None = None,
         use_running_average: bool | None = None,
         update_running_mean: bool = True,
-    ) -> Float[Array, "batch dim_plus_1"]:
+    ) -> Float[Array, "batch dim"]:
         """Apply mean-only batch normalization via HRC.
 
         Parameters
         ----------
-        x : Array, shape (B, D+1) or (B, ..., D+1)
-            Input points on hyperboloid with curvature ``c_in``.
-        c_in : float, optional
-            Input curvature (default: 1.0).
+        x : Array, shape (B, dim) or (B, ..., dim)
+            Input points on hyperboloid with curvature ``c``.
+        c : float
+            Input curvature.
         c_out : float or None, optional
-            Output curvature. None (the default) means the same as ``c_in``, so a caller who
-            passes only ``c_in`` stays on the input's sheet.
+            Output curvature. None (the default) means the same as ``c``, so the output
+            stays on the input's sheet.
         use_running_average : bool or None, optional
             If True, use running mean (eval mode). If False, compute from
             batch and update running mean (train mode). None uses the
@@ -515,8 +567,10 @@ class FGGMeanOnlyBatchNorm(nnx.Module):
         # Resolve use_running_average: call-time > constructor
         if use_running_average is None:
             use_running_average = self.use_running_average
+        if self.dtype is not None:
+            x = x.astype(self.dtype)
         if c_out is None:  # plain Python branch, static under jit: stay on the input's sheet
-            c_out = c_in
+            c_out = c
 
         def mean_only_bn(z):
             # z: spatial components, shape (..., D). Cast state to the working
@@ -549,7 +603,7 @@ class FGGMeanOnlyBatchNorm(nnx.Module):
 
             return z - mean + bias
 
-        return hyperboloid_hrc(x, mean_only_bn, c_in, c_out=c_out, eps=self.eps)
+        return hyperboloid_hrc(x, mean_only_bn, c, c_out=c_out, eps=self.eps)
 
     def set_view(self, use_running_average: bool | None = None):
         """Set the eval/train mode for ``nnx.view``, as ``nnx.BatchNorm.set_view``.

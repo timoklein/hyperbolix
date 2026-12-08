@@ -1,15 +1,15 @@
 """Mixture of curvature experts (MiCE) from HELM.
 
-:class:`LorentzMoE` is the feed-forward block of HELM-MiCE (He et al. 2025): a DeepSeek-style
+:class:`HyperboloidMoE` is the feed-forward block of HELM-MiCE (He et al. 2025): a DeepSeek-style
 mixture of experts on the hyperboloid in which every routed expert works on its own hyperboloid
 sheet, with its own (learnable) curvature. A token is mapped onto an expert's sheet by scaling,
-passed through that expert's Lorentzian SwiGLU (:class:`LorentzSwiGLU`), and mapped back; the
+passed through that expert's Lorentzian SwiGLU (:class:`HyperboloidSwiGLU`), and mapped back; the
 gate-weighted routed outputs and the shared-expert outputs are merged by one weighted Lorentzian
 centroid. The Lorentzian residual with the block input is left to the caller (the decoder block),
 as in HELM.
 
-:class:`LorentzMoEGate` is the router, with DeepSeek-V3's auxiliary-loss-free load balancing
-(a non-gradient routing bias, updated by :meth:`LorentzMoEGate.update_bias`), and
+:class:`HyperboloidMoEGate` is the router, with DeepSeek-V3's auxiliary-loss-free load balancing
+(a non-gradient routing bias, updated by :meth:`HyperboloidMoEGate.update_bias`), and
 :func:`moe_sequence_balance_loss` is DeepSeek-V3's complementary sequence-wise balance loss.
 
 Curvature convention: the paper writes the curvature as ``K < 0``; hyperbolix uses ``c = -K > 0``
@@ -57,7 +57,7 @@ from hyperbolix.utils.math_utils import floor_at
 
 from ._helpers import init_dtype
 from .hyperboloid_core import hyperboloid_midpoint, spatial_to_hyperboloid
-from .hyperboloid_linear import HTCLinear
+from .hyperboloid_linear import HyperboloidHTCLinear
 
 ScoreFunc = Literal["softmax", "sigmoid"]
 
@@ -73,10 +73,10 @@ def _helm_xavier_bound(in_features: int, out_features: int) -> float:
 
 
 class RoutingBias(nnx.Variable):
-    """Per-expert routing bias of :class:`LorentzMoEGate`: state, not a parameter.
+    """Per-expert routing bias of :class:`HyperboloidMoEGate`: state, not a parameter.
 
     It only shifts the top-k selection, which has no gradient, and it moves only through
-    :meth:`LorentzMoEGate.update_bias`. Being an ``nnx.Variable`` and not an ``nnx.Param``,
+    :meth:`HyperboloidMoEGate.update_bias`. Being an ``nnx.Variable`` and not an ``nnx.Param``,
     ``nnx.grad`` and ``nnx.Optimizer(..., wrt=nnx.Param)`` skip it.
     """
 
@@ -98,7 +98,7 @@ class MoERoutingStats(NamedTuple):
     mask: Float[Array, "... E"]
 
 
-class LorentzMoEGate(nnx.Module):
+class HyperboloidMoEGate(nnx.Module):
     """Top-k router of HELM-MiCE, in the HELM paper's form, with DeepSeek-V3's balancing bias.
 
     For a token ``x`` on the hyperboloid with spatial part ``x_s``, following the HELM paper (not
@@ -128,6 +128,9 @@ class LorentzMoEGate(nnx.Module):
         Score activation (default: "softmax", HELM's config).
     route_scale : float, optional
         Positive factor on the routing weights (default: 1.0, HELM's config).
+    dtype : DTypeLike or None, optional
+        Dtype the input is cast to before routing; ``None`` (the default) keeps the input's dtype.
+        The scores and weights are computed in that dtype promoted to at least float32.
     param_dtype : DTypeLike, optional
         Storage dtype of the kernel (default: jnp.float32). The routing bias is stored in the same
         dtype, and in float32 for half-precision parameters: its sign-rule steps of size ``speed``
@@ -144,13 +147,14 @@ class LorentzMoEGate(nnx.Module):
 
     def __init__(
         self,
+        *,
         dim: int,
         num_experts: int,
         top_k: int,
-        *,
         rngs: nnx.Rngs,
         score_func: ScoreFunc = "softmax",
         route_scale: float = 1.0,
+        dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
     ):
         if dim < 2:
@@ -168,19 +172,21 @@ class LorentzMoEGate(nnx.Module):
         self.top_k = top_k
         self.score_func = score_func
         self.route_scale = route_scale
+        self.dtype = dtype
         # Xavier-uniform, gain 1: fan_in = A - 1, fan_out = E, as torch's xavier_uniform_ on HELM's (E, A - 1) weight.
         self.kernel = nnx.Param(nnx.initializers.xavier_uniform()(rngs.params(), (dim - 1, num_experts), param_dtype))
-        # Routing state in at least float32 (as HRCBatchNorm's running statistics): a bfloat16 bias
+        # Routing state in at least float32 (as HyperboloidHRCBatchNorm's running statistics): a bfloat16 bias
         # cannot take a +-speed step once half its spacing, about |b| * 2^-8, exceeds speed.
         self.bias = RoutingBias(jnp.zeros((num_experts,), dtype=jnp.promote_types(param_dtype, jnp.float32)))
 
-    def __call__(self, x_NA: Float[Array, "N A"]) -> tuple[Float[Array, "N K"], Int[Array, "N K"], MoERoutingStats]:
+    def __call__(self, x: Float[Array, "N A"]) -> tuple[Float[Array, "N K"], Int[Array, "N K"], MoERoutingStats]:
         """Route a batch of tokens.
 
         Parameters
         ----------
-        x_NA : Array, shape (N, A)
-            Tokens on the hyperboloid (any curvature: the gate reads the spatial part only).
+        x : Array, shape (N, A)
+            Tokens on the hyperboloid (any curvature: the gate reads the spatial part only, so
+            the call takes no curvature).
 
         Returns
         -------
@@ -192,6 +198,7 @@ class LorentzMoEGate(nnx.Module):
         stats : MoERoutingStats
             ``affinity`` and ``mask``, each ``(N, E)``.
         """
+        x_NA = x if self.dtype is None else x.astype(self.dtype)
         score_dtype = jnp.promote_types(x_NA.dtype, jnp.float32)
         space_NO = x_NA[..., 1:].astype(score_dtype)  # (N, O)
         # Gate GEMM: a layer weight GEMM, following JAX's default matmul precision.
@@ -238,7 +245,7 @@ class LorentzMoEGate(nnx.Module):
         self.bias[...] = bias_E + speed * jnp.sign(jnp.mean(load_E) - load_E)
 
 
-class LorentzSwiGLU(nnx.Module):
+class HyperboloidSwiGLU(nnx.Module):
     """HELM's Lorentzian SwiGLU feed-forward (HFFN) in the paper's form, run on an expert's own hyperboloid sheet.
 
     For an input ``x`` on the model sheet (curvature ``c``) and an expert curvature ``c_e``:
@@ -267,32 +274,36 @@ class LorentzSwiGLU(nnx.Module):
         Spatial width ``I`` of the hidden point (HELM's ``inter_dim`` is ambient, ``I + 1``).
     rngs : nnx.Rngs
         Random number generators for parameter initialization.
-    init_bound : float or None, optional
+    init_scale : float or None, optional
         Uniform init bound shared by the three maps. ``None`` (the default) gives each HELM's
         reference init, Xavier-uniform with gain ``sqrt(2)``: ``sqrt(12 / (in + out))`` with
         ambient ``in`` and spatial ``out``. Biases start at 0.
-    param_dtype : DTypeLike, optional
-        Storage dtype of the parameters (default: jnp.float32). Compute follows the input dtype.
     eps : float, optional
         Numerical floor of the time rebuilds (default: 1e-7).
+    dtype : DTypeLike or None, optional
+        Compute and output dtype; ``None`` (the default) is the input's dtype.
+    param_dtype : DTypeLike, optional
+        Storage dtype of the parameters (default: jnp.float32). The parameters are cast to the
+        compute dtype.
 
     Attributes
     ----------
-    w1, w3 : HTCLinear
-        ``A -> I`` gate and up projections.
-    w2 : HTCLinear
-        ``I + 1 -> A - 1`` down projection.
+    w1, w3 : HyperboloidHTCLinear
+        ``A -> I`` spatial gate and up projections.
+    w2 : HyperboloidHTCLinear
+        ``I + 1 -> A`` down projection (``A - 1`` spatial outputs).
     """
 
     def __init__(
         self,
+        *,
         dim: int,
         inter_dim: int,
-        *,
         rngs: nnx.Rngs,
-        init_bound: float | None = None,
-        param_dtype: DTypeLike = jnp.float32,
+        init_scale: float | None = None,
         eps: float = 1e-7,
+        dtype: DTypeLike | None = None,
+        param_dtype: DTypeLike = jnp.float32,
     ):
         if dim < 2:
             raise ValueError(f"dim is the ambient model width and must be >= 2, got {dim}")
@@ -301,11 +312,19 @@ class LorentzSwiGLU(nnx.Module):
         self.dim = dim
         self.inter_dim = inter_dim
         self.eps = eps
+        self.dtype = dtype
 
-        def projection(in_features: int, out_features: int) -> HTCLinear:
-            bound = init_bound if init_bound is not None else _helm_xavier_bound(in_features, out_features)
-            return HTCLinear(
-                in_features, out_features, rngs=rngs, use_bias=True, init_bound=bound, eps=eps, param_dtype=param_dtype
+        def projection(in_features: int, out_features: int) -> HyperboloidHTCLinear:
+            # `out_features` is the spatial output width (HELM's); the layer takes it ambient.
+            bound = init_scale if init_scale is not None else _helm_xavier_bound(in_features, out_features)
+            return HyperboloidHTCLinear(
+                in_dim=in_features,
+                out_dim=out_features + 1,
+                rngs=rngs,
+                use_bias=True,
+                init_scale=bound,
+                eps=eps,
+                param_dtype=param_dtype,
             )
 
         self.w1 = projection(dim, inter_dim)
@@ -314,33 +333,35 @@ class LorentzSwiGLU(nnx.Module):
 
     def __call__(
         self,
-        x_NA: Float[Array, "N A"],
+        x: Float[Array, "N A"],
+        c: ScalarCurvature,
+        *,
         c_expert: ScalarCurvature,
-        c: ScalarCurvature = 1.0,
     ) -> Float[Array, "N A"]:
         """Apply the expert.
 
         Parameters
         ----------
-        x_NA : Array, shape (..., A)
+        x : Array, shape (..., A)
             Points on the model hyperboloid with curvature ``c``.
+        c : float or scalar Array
+            Model curvature.
         c_expert : float or scalar Array
             The expert's curvature ``c_e``.
-        c : float or scalar Array, optional
-            Model curvature (default: 1.0).
 
         Returns
         -------
         Array, shape (..., A)
             Points on the model hyperboloid with curvature ``c``.
         """
-        # HTCLinear annotates its curvatures as float; it takes traced scalars (learnable curvature) at runtime.
+        x_NA = x if self.dtype is None else x.astype(self.dtype)
+        # HyperboloidHTCLinear annotates its curvatures as float; it takes traced scalars (learnable curvature) at runtime.
         c_e, c_m = cast(float, c_expert), cast(float, c)
         x_expert_NA = spatial_to_hyperboloid(x_NA[..., 1:], c_m, c_out=c_e, eps=self.eps)  # (N, A) on the c_e sheet
-        gate_NI = self.w1(x_expert_NA, c_e, c_e, return_space=True)  # (N, I)
-        up_NI = self.w3(x_expert_NA, c_e, c_e, return_space=True)  # (N, I)
+        gate_NI = self.w1(x_expert_NA, c_e, c_out=c_e, return_space=True)  # (N, I)
+        up_NI = self.w3(x_expert_NA, c_e, c_out=c_e, return_space=True)  # (N, I)
         hidden_NH = spatial_to_hyperboloid(jax.nn.silu(gate_NI) * up_NI, c_e, eps=self.eps)  # (N, H)
-        return self.w2(hidden_NH, c_e, c_m)  # (N, A), mapped back onto the c sheet
+        return self.w2(hidden_NH, c_e, c_out=c_m)  # (N, A), mapped back onto the c sheet
 
 
 def _stacked_experts(
@@ -349,22 +370,24 @@ def _stacked_experts(
     inter_dim: int,
     *,
     rngs: nnx.Rngs,
-    init_bound: float | None,
+    init_scale: float | None,
     param_dtype: DTypeLike,
     eps: float,
-) -> LorentzSwiGLU:
-    """``num`` independent :class:`LorentzSwiGLU` experts stacked on a leading parameter axis."""
+) -> HyperboloidSwiGLU:
+    """``num`` independent :class:`HyperboloidSwiGLU` experts stacked on a leading parameter axis."""
 
     @nnx.split_rngs(splits=num)
     @nnx.vmap(in_axes=(0,), out_axes=0)
-    def create(expert_rngs: nnx.Rngs) -> LorentzSwiGLU:
-        return LorentzSwiGLU(dim, inter_dim, rngs=expert_rngs, init_bound=init_bound, param_dtype=param_dtype, eps=eps)
+    def create(expert_rngs: nnx.Rngs) -> HyperboloidSwiGLU:
+        return HyperboloidSwiGLU(
+            dim=dim, inter_dim=inter_dim, rngs=expert_rngs, init_scale=init_scale, param_dtype=param_dtype, eps=eps
+        )
 
     return create(rngs)
 
 
 def _run_stacked_experts(
-    experts: LorentzSwiGLU,
+    experts: HyperboloidSwiGLU,
     c_expert_E: Float[Array, "E"],
     x_NA: Float[Array, "N A"],
     c: ScalarCurvature,
@@ -379,20 +402,20 @@ def _run_stacked_experts(
     graphdef, state = nnx.split(experts)
 
     def run_one(expert_state, c_e):
-        return nnx.merge(graphdef, expert_state)(x_NA, c_e, c)  # (N, A)
+        return nnx.merge(graphdef, expert_state)(x_NA, c, c_expert=c_e)  # (N, A)
 
     return jax.vmap(run_one, in_axes=(0, 0), out_axes=0)(state, c_expert_E)  # (E, N, A)
 
 
-class LorentzMoE(nnx.Module):
+class HyperboloidMoE(nnx.Module):
     """HELM's mixture of curvature experts (MiCE), in the paper's form.
 
     For a token ``x`` on the hyperboloid with curvature ``c`` (paper, Sec. 4, with ``K = -c``):
 
-    1. The gate (:class:`LorentzMoEGate`) selects ``top_k`` of the ``E`` routed experts and gives
+    1. The gate (:class:`HyperboloidMoEGate`) selects ``top_k`` of the ``E`` routed experts and gives
        them weights ``g_i`` (renormalised over the selection; ``g_i = 0`` for the others).
     2. Routed expert ``i`` has its own curvature ``c_i``: ``y_i = sqrt(c_i / c)
-       HFFN_i(sqrt(c / c_i) x)``, a :class:`LorentzSwiGLU` on the ``c_i`` sheet, mapped back.
+       HFFN_i(sqrt(c / c_i) x)``, a :class:`HyperboloidSwiGLU` on the ``c_i`` sheet, mapped back.
     3. Each of the ``R`` shared experts gives ``z_j = HFFN_j(x)`` at the model curvature ``c``.
     4. Output: the weighted Lorentzian centroid ::
 
@@ -402,19 +425,19 @@ class LorentzMoE(nnx.Module):
        ``E + R`` outputs with weights ``[g, 1, ..., 1]``.
 
     The block's Lorentzian residual ``x ⊕_L MiCE(x)`` is not part of this module; HELM applies it
-    in the decoder block. With :class:`~hyperbolix.nn.LorentzResidual` in HELM's block
+    in the decoder block. With :class:`~hyperbolix.nn.HyperboloidResidual` in HELM's block
     configuration (learnable softplus weight, fixed ``sqrt(dim)`` output scale)::
 
-        self.moe = LorentzMoE(dim, inter_dim, num_routed=8, num_shared=1, top_k=2, rngs=rngs)
-        self.ffn_res = LorentzResidual(scale=True, init_gamma=math.sqrt(dim))
+        self.moe = HyperboloidMoE(dim=dim, inter_dim=inter_dim, num_routed=8, num_shared=1, top_k=2, rngs=rngs)
+        self.ffn_res = HyperboloidResidual(scale=True, init_gamma=math.sqrt(dim))
         ...
         moe_out_BSA, stats = self.moe(h_BSA, c)  # h_BSA: the normalised block input
-        x_BSA = self.ffn_res(x_BSA, moe_out_BSA, c=c)
+        x_BSA = self.ffn_res(x_BSA, moe_out_BSA, c)
 
     Load balancing, as the paper takes it from DeepSeek-V3, uses the returned ``stats``: add
     ``moe_sequence_balance_loss(stats, alpha)`` to the loss (HELM's ``alpha = 1e-4``), and after
     the optimizer step call ``moe.update_bias(stats.mask, speed)`` (DeepSeek-V3's sign rule; see
-    :meth:`LorentzMoEGate.update_bias`).
+    :meth:`HyperboloidMoEGate.update_bias`).
 
     Curvatures
     ----------
@@ -448,7 +471,7 @@ class LorentzMoE(nnx.Module):
 
     - **Weights always renormalised.** The code renormalises the top-k weights only for
       sigmoid (``if self.score_func == "sigmoid": weights /= weights.sum(dim=-1, keepdim=True)``);
-      the paper renormalises in both cases, and so does :class:`LorentzMoEGate`, for either
+      the paper renormalises in both cases, and so does :class:`HyperboloidMoEGate`, for either
       score function.
     - **One centroid, order-free.** The code merges routed outputs one expert at a time with an
       LResNet that rescales the space part by a fixed 2 (``y[idx] = self.weighted_sum(y[idx],
@@ -526,21 +549,23 @@ class LorentzMoE(nnx.Module):
         ``[-10, 10]`` for ``identity``. The expert maps need
         ``c_i > 0``, so with ``identity`` pass a positive ``c_min``. A float is used as given
         for every expert; ``None`` disables that side.
-    init_bound : float or None, optional
+    init_scale : float or None, optional
         Uniform init bound of every expert projection; ``None`` (the default) is HELM's
-        ``sqrt(12 / (in + out))`` per projection (see :class:`LorentzSwiGLU`).
-    param_dtype : DTypeLike, optional
-        Storage dtype of the layer weights (default: jnp.float32). The raw curvatures stay
-        float32 (LearnableCurvature's default). Compute follows the input dtype.
+        ``sqrt(12 / (in + out))`` per projection (see :class:`HyperboloidSwiGLU`).
     eps : float, optional
         Numerical floor of the time rebuilds and the centroid (default: 1e-7).
+    dtype : DTypeLike or None, optional
+        Compute and output dtype; ``None`` (the default) is the input's dtype.
+    param_dtype : DTypeLike, optional
+        Storage dtype of the layer weights (default: jnp.float32). The raw curvatures stay
+        float32 (LearnableCurvature's default). The weights are cast to the compute dtype.
 
     Attributes
     ----------
-    gate : LorentzMoEGate
-    experts : LorentzSwiGLU
+    gate : HyperboloidMoEGate
+    experts : HyperboloidSwiGLU
         The ``E`` routed experts, parameters stacked on a leading axis of size ``E``.
-    shared_experts : LorentzSwiGLU or None
+    shared_experts : HyperboloidSwiGLU or None
         The ``R`` shared experts, stacked likewise; None if ``num_shared = 0``.
     curvatures : nnx.List of LearnableCurvature, or None
         One per routed expert if ``learnable_curvature``.
@@ -548,12 +573,12 @@ class LorentzMoE(nnx.Module):
 
     def __init__(
         self,
+        *,
         dim: int,
         inter_dim: int,
         num_routed: int,
         num_shared: int,
         top_k: int,
-        *,
         rngs: nnx.Rngs,
         route_scale: float = 1.0,
         score_func: ScoreFunc = "softmax",
@@ -562,9 +587,10 @@ class LorentzMoE(nnx.Module):
         curvature_parameterization: Parameterization = "log",
         c_min: float | None | Auto = AUTO,
         c_max: float | None | Auto = AUTO,
-        init_bound: float | None = None,
-        param_dtype: DTypeLike = jnp.float32,
+        init_scale: float | None = None,
         eps: float = 1e-7,
+        dtype: DTypeLike | None = None,
+        param_dtype: DTypeLike = jnp.float32,
     ):
         if num_shared < 0:
             raise ValueError(f"num_shared must be >= 0, got {num_shared}")
@@ -584,10 +610,17 @@ class LorentzMoE(nnx.Module):
         self.top_k = top_k
         self.eps = eps
         self.param_dtype = param_dtype
-        self.gate = LorentzMoEGate(
-            dim, num_routed, top_k, rngs=rngs, score_func=score_func, route_scale=route_scale, param_dtype=param_dtype
+        self.dtype = dtype
+        self.gate = HyperboloidMoEGate(
+            dim=dim,
+            num_experts=num_routed,
+            top_k=top_k,
+            rngs=rngs,
+            score_func=score_func,
+            route_scale=route_scale,
+            param_dtype=param_dtype,
         )
-        expert_kwargs = {"rngs": rngs, "init_bound": init_bound, "param_dtype": param_dtype, "eps": eps}
+        expert_kwargs = {"rngs": rngs, "init_scale": init_scale, "param_dtype": param_dtype, "eps": eps}
         self.experts = _stacked_experts(num_routed, dim, inter_dim, **expert_kwargs)
         self.shared_experts = _stacked_experts(num_shared, dim, inter_dim, **expert_kwargs) if num_shared > 0 else None
         self.init_curvatures = init_curvatures  # static Python floats; the fixed values if not learnable
@@ -628,13 +661,13 @@ class LorentzMoE(nnx.Module):
         return c_E if dtype is None else c_E.astype(dtype)
 
     def update_bias(self, mask: Float[Array, "... E"], speed: float) -> None:
-        """Auxiliary-loss-free bias update of the gate; see :meth:`LorentzMoEGate.update_bias`."""
+        """Auxiliary-loss-free bias update of the gate; see :meth:`HyperboloidMoEGate.update_bias`."""
         self.gate.update_bias(mask, speed)
 
     def __call__(
         self,
         x: Float[Array, "... A"],
-        c: ScalarCurvature = 1.0,
+        c: ScalarCurvature,
     ) -> tuple[Float[Array, "... A"], MoERoutingStats]:
         """Apply the mixture of curvature experts.
 
@@ -642,8 +675,8 @@ class LorentzMoE(nnx.Module):
         ----------
         x : Array, shape (..., A)
             Tokens on the hyperboloid with curvature ``c``, e.g. ``(N, A)`` or ``(B, S, A)``.
-        c : float or scalar Array, optional
-            Model curvature (default: 1.0).
+        c : float or scalar Array
+            Model curvature.
 
         Returns
         -------
@@ -654,6 +687,8 @@ class LorentzMoE(nnx.Module):
             ``affinity`` and ``mask``, each of shape ``(..., E)``, for
             :func:`moe_sequence_balance_loss` and :meth:`update_bias`.
         """
+        if self.dtype is not None:
+            x = x.astype(self.dtype)
         if x.shape[-1] != self.dim:
             raise ValueError(f"x must have {self.dim} ambient coordinates on its last axis, got shape {x.shape}")
         lead_shape = x.shape[:-1]

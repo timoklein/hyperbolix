@@ -1,4 +1,4 @@
-"""Tests for lorentz_scale (LResNet Eq. 10) and the LorentzResidual module."""
+"""Tests for lorentz_scale (LResNet Eq. 10) and the HyperboloidResidual module."""
 
 import math
 
@@ -9,7 +9,7 @@ import pytest
 from flax import nnx
 
 from hyperbolix.manifolds.hyperboloid import Hyperboloid
-from hyperbolix.nn import LorentzResidual, hyperboloid_scale
+from hyperbolix.nn import HyperboloidResidual, hyperboloid_scale
 from hyperbolix.nn.hyperboloid_core import _lorentz_sqdist_polar, hyperboloid_residual, spatial_to_hyperboloid
 from hyperbolix.utils.math_utils import floor_at
 
@@ -102,7 +102,7 @@ def test_lorentz_scale_norm_monotonic(dtype):
 
 
 # --------------------------------------------------------------------------- #
-# LorentzResidual module
+# HyperboloidResidual module
 # --------------------------------------------------------------------------- #
 
 
@@ -115,8 +115,8 @@ def test_residual_forward_shape_and_jit(dtype, scale):
     x = _make_points(jax.random.PRNGKey(10), 8, 6, dtype, c)
     y = _make_points(jax.random.PRNGKey(11), 8, 6, dtype, c)
 
-    module = LorentzResidual(scale=scale, learnable_scale=scale)
-    out = module(x, y, c=c)
+    module = HyperboloidResidual(scale=scale, learnable_scale=scale)
+    out = module(x, y, c)
 
     assert out.shape == x.shape
     assert jnp.isfinite(out).all()
@@ -148,12 +148,8 @@ def test_residual_on_manifold(dtype, scale, learnable_weight, learnable_scale):
     x = _make_points(jax.random.PRNGKey(12), 8, 6, dtype, c)
     y = _make_points(jax.random.PRNGKey(13), 8, 6, dtype, c)
 
-    module = LorentzResidual(
-        learnable_weight=learnable_weight,
-        scale=scale,
-        learnable_scale=learnable_scale,
-    )
-    out = module(x, y, c=c)
+    module = HyperboloidResidual(learnable_weight=learnable_weight, scale=scale, learnable_scale=learnable_scale)
+    out = module(x, y, c)
 
     assert _check_on_hyperboloid(out, c=c, atol=atol)
 
@@ -165,7 +161,7 @@ def test_residual_learnable_gradients(dtype):
     x = _make_points(jax.random.PRNGKey(16), 4, 6, dtype, c)
     y = _make_points(jax.random.PRNGKey(17), 4, 6, dtype, c)
 
-    module = LorentzResidual(learnable_weight=True, scale=True, learnable_scale=True)
+    module = HyperboloidResidual(learnable_weight=True, scale=True, learnable_scale=True)
 
     def loss_fn(mod):
         out = mod(x, y, c=c)
@@ -195,7 +191,7 @@ def test_residual_w_y_slides_monotonically_toward_y(dtype):
 
     prev_to_y, prev_to_x = None, None
     for w_y in [0.25, 0.5, 1.0, 2.0, 4.0]:
-        out = LorentzResidual(learnable_weight=False, init_w_y=w_y)(x, y, c=c)
+        out = HyperboloidResidual(learnable_weight=False, init_w_y=w_y)(x, y, c)
         to_y = _dists(out, y, c, dtype)
         to_x = _dists(out, x, c, dtype)
         if prev_to_y is not None:
@@ -204,7 +200,7 @@ def test_residual_w_y_slides_monotonically_toward_y(dtype):
         prev_to_y, prev_to_x = to_y, to_x
 
     # w_y = 1 is the unweighted midpoint: equidistant from both endpoints.
-    mid = LorentzResidual(learnable_weight=False, init_w_y=1.0)(x, y, c=c)
+    mid = HyperboloidResidual(learnable_weight=False, init_w_y=1.0)(x, y, c)
     atol = 4e-3 if dtype == jnp.float32 else 1e-9
     assert jnp.allclose(_dists(mid, x, c, dtype), _dists(mid, y, c, dtype), atol=atol)
 
@@ -224,15 +220,15 @@ def test_residual_output_depends_on_y(dtype):
     y_a = _make_points(jax.random.PRNGKey(31), 8, 6, dtype, c)
     y_b = _make_points(jax.random.PRNGKey(32), 8, 6, dtype, c)
 
-    module = LorentzResidual(learnable_weight=False, init_w_y=1.0)
-    out_a = module(x, y_a, c=c)
-    out_b = module(x, y_b, c=c)
+    module = HyperboloidResidual(learnable_weight=False, init_w_y=1.0)
+    out_a = module(x, y_a, c)
+    out_b = module(x, y_b, c)
 
     assert not jnp.allclose(out_a, x, atol=atol), "residual output equals the skip branch (y ignored)"
     assert not jnp.allclose(out_a, out_b, atol=atol), "residual output is invariant to y"
     # The gamma=1 scaled path must stay y-sensitive too (lorentz_scale is a pure spatial rescale).
-    scaled = LorentzResidual(learnable_weight=False, init_w_y=1.0, scale=True, init_gamma=1.0)
-    assert not jnp.allclose(scaled(x, y_a, c=c), x, atol=atol)
+    scaled = HyperboloidResidual(learnable_weight=False, init_w_y=1.0, scale=True, init_gamma=1.0)
+    assert not jnp.allclose(scaled(x, y_a, c), x, atol=atol)
 
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
@@ -249,11 +245,11 @@ def test_residual_softplus_keeps_weight_safe(dtype):
     x = _make_points(jax.random.PRNGKey(20), 8, 6, dtype, c)
     y = _make_points(jax.random.PRNGKey(21), 8, 6, dtype, c)
 
-    module = LorentzResidual(learnable_weight=True, init_w_y=1.0)
+    module = HyperboloidResidual(learnable_weight=True, init_w_y=1.0)
     # Simulate a training trajectory that drove the raw param very negative.
     module.w_y_raw = nnx.Param(jnp.asarray(-50.0, dtype=dtype))
 
-    out = module(x, y, c=c)
+    out = module(x, y, c)
 
     assert jnp.isfinite(out).all()
     assert _check_on_hyperboloid(out, c=c, atol=atol)
@@ -262,11 +258,11 @@ def test_residual_softplus_keeps_weight_safe(dtype):
 def test_residual_init_validation():
     """Constructor rejects invalid init values."""
     with pytest.raises(ValueError):
-        LorentzResidual(init_w_y=-1.0)
+        HyperboloidResidual(init_w_y=-1.0)
     with pytest.raises(ValueError):
-        LorentzResidual(learnable_weight=True, init_w_y=0.0)
+        HyperboloidResidual(learnable_weight=True, init_w_y=0.0)
     with pytest.raises(ValueError):
-        LorentzResidual(init_gamma=0.0)
+        HyperboloidResidual(init_gamma=0.0)
 
 
 # --------------------------------------------------------------------------- #
@@ -311,7 +307,7 @@ def test_lorentz_residual_radial_pair_at_radius_9_matches_float64(seed):
     Measured (c = 0.5, D = 64, seeds 0-3): 2.5e-4 ... 3.1e-4. The pre-fix spelling of the same
     function is 1.6e-2 ... 6.1e-2 on these inputs.
 
-    The ``LorentzResidual`` module is checked on the same inputs: it is a thin wrapper, and the
+    The ``HyperboloidResidual`` module is checked on the same inputs: it is a thin wrapper, and the
     point is that the layer a user actually calls inherits the accuracy.
     """
     c, d, a, gap = 0.5, 64, 9.0, 0.3
@@ -322,9 +318,9 @@ def test_lorentz_residual_radial_pair_at_radius_9_matches_float64(seed):
     err = _geodesic(hyperboloid_residual(x32_A, y32_A, c, w_y=1.0), hyperboloid_residual(x64_A, y64_A, c, w_y=1.0), c)
     assert err < 1e-3, f"float32 residual {err:.2e} geodesic from the float64 one"
 
-    module = LorentzResidual(learnable_weight=False, init_w_y=1.0)
-    mod_err = _geodesic(module(x32_A, y32_A, c=c), module(x64_A, y64_A, c=c), c)
-    assert mod_err < 1e-3, f"float32 LorentzResidual {mod_err:.2e} geodesic from the float64 one"
+    module = HyperboloidResidual(learnable_weight=False, init_w_y=1.0)
+    mod_err = _geodesic(module(x32_A, y32_A, c), module(x64_A, y64_A, c), c)
+    assert mod_err < 1e-3, f"float32 HyperboloidResidual {mod_err:.2e} geodesic from the float64 one"
 
 
 @pytest.mark.parametrize("w_y", [0.5, 1.0, 2.0])
@@ -455,8 +451,8 @@ def test_residual_exp_scale_matches_softplus_at_init(dtype):
     y = _make_points(jax.random.PRNGKey(45), 8, 6, dtype, c)
     kwargs = dict(init_w_y=1.0, scale=True, init_gamma=2.0, learnable_scale=True, param_dtype=dtype)
 
-    default = LorentzResidual(**kwargs)(x, y, c=c)
-    other = LorentzResidual(**kwargs, scale_parameterization="exp")(x, y, c=c)
+    default = HyperboloidResidual(**kwargs)(x, y, c)
+    other = HyperboloidResidual(**kwargs, scale_parameterization="exp")(x, y, c)
 
     assert jnp.allclose(other, default, atol=atol)
 
@@ -473,8 +469,8 @@ def test_residual_exp_scale_gradients(dtype):
     x = _make_points(jax.random.PRNGKey(46), 4, 6, dtype, c)
     y = _make_points(jax.random.PRNGKey(47), 4, 6, dtype, c)
     kwargs = dict(init_w_y=0.8, scale=True, init_gamma=1.5, learnable_scale=True, param_dtype=dtype)
-    softplus_mod = LorentzResidual(**kwargs)
-    helm_mod = LorentzResidual(**kwargs, scale_parameterization="exp")
+    softplus_mod = HyperboloidResidual(**kwargs)
+    helm_mod = HyperboloidResidual(**kwargs, scale_parameterization="exp")
 
     def loss_fn(mod):
         return jnp.sum(mod(x, y, c=c)[..., 1:] ** 2)
@@ -497,10 +493,10 @@ def test_residual_call_time_weight_override(dtype):
     c = 0.5
     x = _make_points(jax.random.PRNGKey(50), 8, 6, dtype, c)
     y = _make_points(jax.random.PRNGKey(51), 8, 6, dtype, c)
-    module = LorentzResidual(init_w_y=1.0, scale=True, init_gamma=2.0)
+    module = HyperboloidResidual(init_w_y=1.0, scale=True, init_gamma=2.0)
 
-    fixed = LorentzResidual(learnable_weight=False, init_w_y=0.3, scale=True, init_gamma=2.0)
-    assert jnp.allclose(module(x, y, c=c, weight=0.3), fixed(x, y, c=c), atol=atol)
+    fixed = HyperboloidResidual(learnable_weight=False, init_w_y=0.3, scale=True, init_gamma=2.0)
+    assert jnp.allclose(module(x, y, c, weight=0.3), fixed(x, y, c), atol=atol)
 
     w_B = jax.random.uniform(jax.random.PRNGKey(52), (8,), minval=0.1, maxval=2.0, dtype=dtype)
     # Independent float64 NumPy oracle from the documented formula: ave = x + w y,
@@ -513,16 +509,16 @@ def test_residual_call_time_weight_override(dtype):
     time_B1 = np.sqrt(np.sum(space_BD**2, axis=-1, keepdims=True) + 1.0 / c)
     expected_BA = np.concatenate([time_B1, space_BD], axis=-1)
     assert_atol = 1e-5 if dtype == jnp.float32 else 1e-12
-    np.testing.assert_allclose(np.asarray(module(x, y, c=c, weight=w_B), np.float64), expected_BA, atol=assert_atol)
-    np.testing.assert_allclose(np.asarray(module(x, y, c=c, weight=w_B[:, None]), np.float64), expected_BA, atol=assert_atol)
+    np.testing.assert_allclose(np.asarray(module(x, y, c, weight=w_B), np.float64), expected_BA, atol=assert_atol)
+    np.testing.assert_allclose(np.asarray(module(x, y, c, weight=w_B[:, None]), np.float64), expected_BA, atol=assert_atol)
 
 
 def test_residual_parameterization_validation():
     """Unknown scale parameterizations are rejected; the removed weight_parameterization argument is a TypeError."""
     with pytest.raises(ValueError):
-        LorentzResidual(scale_parameterization="identity")  # type: ignore[arg-type]
+        HyperboloidResidual(scale_parameterization="identity")  # type: ignore[arg-type]
     with pytest.raises(TypeError):
-        LorentzResidual(weight_parameterization="identity")  # type: ignore[call-arg]
+        HyperboloidResidual(weight_parameterization="identity")  # type: ignore[call-arg]
 
 
 def _helm_lresnet_numpy(x_NA, y_NA, w_y, k, scale, learned_scale):
@@ -559,25 +555,22 @@ def test_residual_matches_helm_lresnet(dtype, c, config):
     k = 1.0 / c
 
     if config == "block_residual":
-        module = LorentzResidual(init_w_y=0.7, scale=True, init_gamma=math.sqrt(d), param_dtype=dtype)  # softplus w_y = 0.7
-        got = module(x_NA, y_NA, c=c)
+        module = HyperboloidResidual(
+            init_w_y=0.7, scale=True, init_gamma=math.sqrt(d), param_dtype=dtype
+        )  # softplus w_y = 0.7
+        got = module(x_NA, y_NA, c)
         ref = _helm_lresnet_numpy(x_NA, y_NA, 0.7, k, math.sqrt(d), learned_scale=False)
     elif config == "moe_weighted_sum":
         w_N1 = jax.random.uniform(jax.random.PRNGKey(55), (16, 1), minval=0.05, maxval=1.0, dtype=dtype)
-        module = LorentzResidual(learnable_weight=False, scale=True, init_gamma=2.0)
-        got = module(x_NA, y_NA, c=c, weight=w_N1)
+        module = HyperboloidResidual(learnable_weight=False, scale=True, init_gamma=2.0)
+        got = module(x_NA, y_NA, c, weight=w_N1)
         ref = _helm_lresnet_numpy(x_NA, y_NA, np.asarray(w_N1, np.float64), k, 2.0, learned_scale=False)
     else:
-        module = LorentzResidual(
-            init_w_y=1.3,
-            scale=True,
-            init_gamma=2.0,
-            learnable_scale=True,
-            scale_parameterization="exp",
-            param_dtype=dtype,
+        module = HyperboloidResidual(
+            init_w_y=1.3, scale=True, init_gamma=2.0, learnable_scale=True, scale_parameterization="exp", param_dtype=dtype
         )
         module.gamma_raw = nnx.Param(jnp.asarray(0.4, dtype=dtype))  # exp(0.4) ~ 1.49, off init
-        got = module(x_NA, y_NA, c=c)
+        got = module(x_NA, y_NA, c)
         ref = _helm_lresnet_numpy(x_NA, y_NA, 1.3, k, 0.4, learned_scale=True)
 
     np.testing.assert_allclose(np.asarray(got, np.float64), ref, rtol=rtol, atol=atol)
@@ -649,8 +642,8 @@ def test_lorentz_residual_spacelike_combination_is_nan(dtype, w_y, a_y):
     assert jnp.isnan(hyperboloid_residual(x_A, y_A, c, w_y=w_y)).all()
     assert jnp.isnan(jax.jit(hyperboloid_residual, static_argnums=(2,), static_argnames="w_y")(x_A, y_A, c, w_y=w_y)).all()
 
-    module = LorentzResidual(param_dtype=dtype)
-    assert jnp.isnan(module(x_A, y_A, c=c, weight=w_y)).all()
+    module = HyperboloidResidual(param_dtype=dtype)
+    assert jnp.isnan(module(x_A, y_A, c, weight=w_y)).all()
 
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
@@ -709,12 +702,39 @@ def test_residual_w_y_gradient_nonzero_at_zero_matches_finite_differences():
     x_NA = _make_points(jax.random.PRNGKey(502), 8, 6, dtype, c)
     y_NA = _make_points(jax.random.PRNGKey(503), 8, 6, dtype, c)
     cot_NA = jax.random.normal(jax.random.PRNGKey(504), x_NA.shape, dtype=dtype)
-    module = LorentzResidual(learnable_weight=False, init_w_y=0.0, param_dtype=dtype)
+    module = HyperboloidResidual(learnable_weight=False, init_w_y=0.0, param_dtype=dtype)
 
     def loss(weight):
-        return jnp.sum(cot_NA * module(x_NA, y_NA, c=c, weight=weight))
+        return jnp.sum(cot_NA * module(x_NA, y_NA, c, weight=weight))
 
     grad_ad = float(jax.grad(loss)(jnp.asarray(0.0, dtype=dtype)))
     grad_fd = float((loss(h) - loss(-h)) / (2 * h))
     assert abs(grad_fd) > 1e-2
     assert np.isclose(grad_ad, grad_fd, rtol=1e-7)
+
+
+# ---------------------------------------------------------------------------
+# 2.0 signatures: required arguments
+# ---------------------------------------------------------------------------
+
+
+def test_residual_call_needs_c_and_weight_is_keyword_only():
+    module = HyperboloidResidual()
+    x = spatial_to_hyperboloid(jnp.zeros((2, 4)), 1.0, c_out=1.0)
+    with pytest.raises(TypeError, match="'c'"):
+        module(x, x)
+    with pytest.raises(TypeError):
+        module(x, x, 1.0, 0.5)  # weight is keyword-only
+    with pytest.raises(TypeError):
+        HyperboloidResidual(1.0)  # keyword-only constructor
+
+
+def test_residual_dtype_casts_both_branches_and_none_follows_promotion():
+    """An explicit ``dtype`` casts ``x`` and ``y``; ``None`` leaves both as given (type promotion)."""
+    c = 1.0
+    x32 = _make_points(jax.random.PRNGKey(20), 4, 5, jnp.float32, c)
+    y64 = _make_points(jax.random.PRNGKey(21), 4, 5, jnp.float64, c)
+    assert HyperboloidResidual()(x32, y64, c).dtype == jnp.float64
+    out32 = HyperboloidResidual(dtype=jnp.float32)(x32, y64, c)
+    assert out32.dtype == jnp.float32
+    np.testing.assert_array_equal(out32, HyperboloidResidual()(x32, y64.astype(jnp.float32), c))
