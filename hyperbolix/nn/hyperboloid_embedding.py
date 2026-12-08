@@ -114,7 +114,9 @@ class HyperboloidEmbedding(nnx.Module):
         dim: Ambient dimension ``A`` of the output points (spatial dim + 1, ``>= 2``).
         c: Curvature the table is stored on (positive).
         rngs: NNX RNG streams; the init draws from ``rngs.params()``.
-        parameterization: ``"manifold"`` (default) or ``"spatial"``, see above.
+        parameterization: ``"manifold"`` (default) or ``"spatial"``, see above. A table stored as
+            ambient points (``"manifold"``) is trained with ``riemannian_sgd`` or ``riemannian_adam``;
+            with a Euclidean optimizer such as ``optax.adam``, use ``"spatial"``.
         init_radius: Geodesic radius of every row at init for ``"manifold"`` (default 1.0, HELM's
             scale); ignored for ``"spatial"``.
         dtype: Compute and output dtype; None (default) uses the table's dtype (``param_dtype``).
