@@ -29,8 +29,8 @@ from .hyperboloid_conv import (
     HyperboloidFGGConv2D,
     HyperboloidFHCNNConv2D,
     HyperboloidFHNNConv2D,
+    HyperboloidHRCConv2D,
     HyperboloidILNNConv2D,
-    LorentzConv2D,
 )
 from .hyperboloid_core import (
     build_spacelike_V,
@@ -117,10 +117,10 @@ __all__ = [
     "HyperboloidFHNNLinear",
     "HyperboloidGyroBatchNorm",
     "HyperboloidGyroRMSNorm",
+    "HyperboloidHRCConv2D",
     "HyperboloidILNNConv2D",
     "HyperboloidPLFCLinear",
     "HypformerPositionalEncoding",
-    "LorentzConv2D",
     "LorentzEmbedding",
     "LorentzMLA",
     "LorentzMoE",

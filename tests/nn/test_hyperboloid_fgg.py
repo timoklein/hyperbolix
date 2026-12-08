@@ -28,6 +28,7 @@ from hyperbolix.nn import (
     HyperboloidFGGConv2D,
     HyperboloidFGGLinear,
     HyperboloidFGGMLR,
+    HyperboloidHRCConv2D,
     build_spacelike_V,
     extract_patches,
 )
@@ -1380,6 +1381,12 @@ _SIGNATURE_CASES = {
         ("in_channels", "out_channels", "kernel_size", "rngs"),
     ),
     "fgg_mlr": (HyperboloidFGGMLR, {"in_dim": 5, "out_dim": 3}, (3, 5), ("in_dim", "out_dim", "rngs")),
+    "hrc_conv": (
+        HyperboloidHRCConv2D,
+        {"in_channels": 4, "out_channels": 5, "kernel_size": 3},
+        (2, 4, 4, 4),
+        ("in_channels", "out_channels", "kernel_size", "rngs"),
+    ),
 }
 
 

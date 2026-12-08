@@ -22,10 +22,11 @@ from hyperbolix.utils.curvature import _inv_softplus
 from hyperbolix.utils.math_utils import MIN_NORM, floor_at
 from hyperbolix.utils.precision import MATMUL_PRECISION
 
-from ._helpers import _cast_params_to_input_dtype, as_pair, init_dtype, validate_hyperboloid_manifold
+from ._helpers import _cast_params_to_input_dtype, as_pair, init_dtype
 from .hyperboloid_core import extract_patches, hcat_ambient_dim, hyperboloid_hrc
 from .hyperboloid_linear import (
     _assert_v_max_safe,
+    _cast_to_compute_dtype,
     _check_input_space,
     _fgg_point_from_product,
     _fgg_spacelike_V,
@@ -57,7 +58,7 @@ def _map_input_to_manifold(
     return x
 
 
-class LorentzConv2D(nnx.Module):
+class HyperboloidHRCConv2D(nnx.Module):
     """
     Lorentz 2D Convolutional Layer using the Hyperbolic Layer (HL) approach.
 
@@ -74,8 +75,6 @@ class LorentzConv2D(nnx.Module):
 
     Parameters
     ----------
-    manifold_module : object
-        Class-based Hyperboloid manifold instance
     in_channels : int
         Number of input channels (ambient dimension, including time component)
     out_channels : int
@@ -88,26 +87,26 @@ class LorentzConv2D(nnx.Module):
         Stride of the convolution (default: 1)
     padding : str or int or tuple
         Padding mode: 'SAME', 'VALID', or explicit padding (default: 'SAME')
+    dtype : DTypeLike or None
+        Compute and output dtype; None (default) uses the input's dtype.
     param_dtype : DTypeLike
-        Storage dtype of the trainable parameters (default: jnp.float32).
-        Compute precision follows the input array's dtype (the parameters are
-        cast to it); ``manifold_module`` is used only to validate the input
-        family, its ``dtype`` is not consulted.
+        Storage dtype of the trainable parameters (default: jnp.float32). The parameters
+        are cast to the compute dtype.
 
     Notes
     -----
-    Superseded by :class:`FGGConv2D` and :class:`HypConv2DHyperboloidILNN`; kept for
+    Superseded by :class:`HyperboloidFGGConv2D` and :class:`HyperboloidILNNConv2D`; kept for
     reproduction of the LResNet results (He et al. 2025). It is not a hyperbolic
     convolution: it applies a Euclidean convolution to the space-like components and
     reconstructs the time component from the constraint, so the receptive field is
     combined in the ambient tangent directions rather than intrinsically. That makes it
-    cheaper than the HCat-based layers (:class:`HypConv2DHyperboloid`) but geometrically
+    cheaper than the HCat-based layers (:class:`HyperboloidFHCNNConv2D`) but geometrically
     weaker — prefer the superseding layers for new work.
 
     See Also
     --------
     hyperbolix.nn.hyperboloid_core.hyperboloid_hrc : Core HRC function this layer is based on
-    HypConv2DHyperboloid : Full hyperbolic convolution using HCat concatenation
+    HyperboloidFHCNNConv2D : Full hyperbolic convolution using HCat concatenation
 
     References
     ----------
@@ -117,28 +116,26 @@ class LorentzConv2D(nnx.Module):
 
     def __init__(
         self,
-        manifold_module: Hyperboloid,
+        *,
         in_channels: int,
         out_channels: int,
         kernel_size: int | tuple[int, int],
-        *,
         rngs: nnx.Rngs,
         stride: int | tuple[int, int] = 1,
         padding: str = "SAME",
+        dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
     ):
         # Static configuration
-        validate_hyperboloid_manifold(manifold_module, required_methods=("hcat",))
-        self.manifold = manifold_module
         self.in_channels = in_channels
         self.out_channels = out_channels
+        self.dtype = dtype
 
         # Create Euclidean conv layer for space components only
         # in_channels - 1: skip time component at index 0
         # out_channels - 1: time will be reconstructed from constraint
-        # `as_pair`: Flax reads an int kernel_size as a 1-tuple, which built a 1-D convolution over the
-        # width axis (kernel (k, C_in - 1, C_out - 1)) up to 1.5.2. Flax stretches an int stride to
-        # the kernel's rank itself.
+        # `as_pair`: Flax reads an int kernel_size as a 1-tuple, which would build a 1-D convolution
+        # over the width axis. Flax stretches an int stride to the kernel's rank itself.
         self.conv = nnx.Conv(
             in_features=in_channels - 1,
             out_features=out_channels - 1,
@@ -155,7 +152,7 @@ class LorentzConv2D(nnx.Module):
     def __call__(
         self,
         x: Float[Array, "batch height width in_channels"],
-        c: float = 1.0,
+        c: float | Array,
     ) -> Float[Array, "batch out_height out_width out_channels"]:
         """
         Forward pass through the Lorentz convolutional layer.
@@ -171,8 +168,8 @@ class LorentzConv2D(nnx.Module):
         x : Array of shape (batch, height, width, in_channels)
             Input feature map where x[..., 0] is time component and
             x[..., 1:] are space components on the Lorentz manifold
-        c : float
-            Manifold curvature parameter (default: 1.0)
+        c : float or Array
+            Curvature of the input and output hyperboloid (positive).
 
         Returns
         -------
@@ -182,10 +179,11 @@ class LorentzConv2D(nnx.Module):
         Notes
         -----
         This implementation uses the ``hyperboloid_hrc`` function from
-        :mod:`hyperbolix.nn.hyperboloid_core`, demonstrating that LorentzConv2D
+        :mod:`hyperbolix.nn.hyperboloid_core`, demonstrating that this layer
         (from LResNet) and HRC (from Hypformer) are mathematically equivalent approaches
         to adapting Euclidean operations for hyperbolic geometry.
         """
+        x = _cast_to_compute_dtype(self.dtype, x)
 
         # Define convolution as the HRC regularization function f_r
         def conv_fn(x_space):
