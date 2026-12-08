@@ -163,7 +163,7 @@ class PVConv2D(nnx.Module):
         out : Array of shape (batch, out_height, out_width, out_channels)
             Output feature map on the PV manifold.
         """
-        manifold = ProperVelocity(dtype=jnp.result_type(x) if self.dtype is None else self.dtype)
+        manifold = ProperVelocity(dtype=jnp.result_type(x) if self.dtype is None else jnp.dtype(self.dtype))
         # The compute dtype decides: the patches run in it.
         x = manifold._cast(x)
 

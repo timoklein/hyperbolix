@@ -291,7 +291,7 @@ class _GyroBatchNormBase(nnx.Module):
         if use_running_average is None:
             use_running_average = self.use_running_average
 
-        manifold = self._manifold_cls(dtype=jnp.result_type(x) if self.dtype is None else self.dtype)
+        manifold = self._manifold_cls(dtype=jnp.result_type(x) if self.dtype is None else jnp.dtype(self.dtype))
         orig_shape = x.shape
         x_NF = manifold._cast(x.reshape(-1, orig_shape[-1]))  # flatten all leading dims
         c_arr = manifold._cast_c(c)
@@ -581,7 +581,7 @@ class _GyroRMSNormBase(nnx.Module):
         if orig_shape[-1] != self.dim:
             raise ValueError(f"x must have {self.dim} ambient coordinates on its last axis, got shape {orig_shape}")
         # The compute dtype decides: points and curvature are cast as the manifold's own methods cast them.
-        manifold = self._manifold_cls(dtype=jnp.result_type(x) if self.dtype is None else self.dtype)
+        manifold = self._manifold_cls(dtype=jnp.result_type(x) if self.dtype is None else jnp.dtype(self.dtype))
         x_NF = manifold._cast(x.reshape(-1, orig_shape[-1]))
         c_arr = manifold._cast_c(c)
 

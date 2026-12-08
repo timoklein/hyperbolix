@@ -104,7 +104,7 @@ class PoincareGaneaMLR(nnx.Module):
         # Manifold bias (initialized to small random values)
         self.bias = ManifoldParam(
             jax.random.normal(rngs.params(), (out_dim, in_dim), dtype=param_dtype) * 0.01,
-            manifold=Poincare(dtype=param_dtype),
+            manifold=Poincare(dtype=jnp.dtype(param_dtype)),
             c=c,
         )
 
@@ -141,7 +141,7 @@ class PoincareGaneaMLR(nnx.Module):
             Advances in neural information processing systems 31 (2018).
         """
         # The compute dtype decides: points, normals and c are cast at the boundary.
-        manifold = Poincare(dtype=jnp.result_type(x) if self.dtype is None else self.dtype)
+        manifold = Poincare(dtype=jnp.result_type(x) if self.dtype is None else jnp.dtype(self.dtype))
         x, a, p = manifold._cast(x), manifold._cast(a), manifold._cast(p)
         c_arr = jnp.asarray(c, dtype=manifold.dtype)
         sqrt_c = jnp.sqrt(c_arr)
@@ -211,7 +211,7 @@ class PoincareGaneaMLR(nnx.Module):
         res : Array of shape (batch, out_dim)
             Multinomial linear regression scores
         """
-        manifold = Poincare(dtype=jnp.result_type(x) if self.dtype is None else self.dtype)
+        manifold = Poincare(dtype=jnp.result_type(x) if self.dtype is None else jnp.dtype(self.dtype))
 
         # Map to manifold if needed (static branch - JIT friendly)
         if self.input_space == "tangent":
@@ -312,7 +312,7 @@ class PoincarePPMLR(nnx.Module):
         res : Array of shape (batch, out_dim)
             Multinomial linear regression scores
         """
-        manifold = Poincare(dtype=jnp.result_type(x) if self.dtype is None else self.dtype)
+        manifold = Poincare(dtype=jnp.result_type(x) if self.dtype is None else jnp.dtype(self.dtype))
         # Static branch - JIT friendly. A tangent input is scored as expmap_0 would place it, without
         # forming the ball point: in float32 that lift stopped at the ball's ceiling, √c‖v‖ ≈ 6.32
         # at c = 1.

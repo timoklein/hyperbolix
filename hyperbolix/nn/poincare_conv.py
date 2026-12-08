@@ -202,7 +202,7 @@ class PoincarePPConv2D(nnx.Module):
             Use standard activations (e.g., jax.nn.relu) between layers.
         """
         # The compute dtype decides: the beta scaling and the patches run in it.
-        manifold = Poincare(dtype=jnp.result_type(x) if self.dtype is None else self.dtype)
+        manifold = Poincare(dtype=jnp.result_type(x) if self.dtype is None else jnp.dtype(self.dtype))
         x = manifold._cast(x)
 
         # Step 1: Map to tangent space if input is on manifold

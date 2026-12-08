@@ -514,7 +514,7 @@ class PoincareBatchNorm2D(nnx.Module):
         if use_running_average is None:
             use_running_average = self.use_running_average
 
-        manifold = Poincare(dtype=jnp.result_type(x) if self.dtype is None else self.dtype)
+        manifold = Poincare(dtype=jnp.result_type(x) if self.dtype is None else jnp.dtype(self.dtype))
         B, H, W, C = x.shape
 
         # Flatten (B, H, W, C) → (N, C)

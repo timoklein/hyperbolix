@@ -1408,7 +1408,7 @@ def test_end_to_end_hyperboloid(dtype):
 
 @pytest.mark.parametrize("dtype", DTYPES)
 def test_end_to_end_poincare(dtype):
-    """GyroRMSNorm -> HypRegressionPoincarePP: finite loss/grads on on-ball inputs.
+    """GyroRMSNorm -> PoincarePPMLR: finite loss/grads on on-ball inputs.
 
     Poincaré has no gyro BatchNorm (that role is the tangent-space PoincareBatchNorm2D),
     so the radial RMSNorm feeds the on-ball regression head directly.

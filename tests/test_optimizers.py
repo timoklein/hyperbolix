@@ -518,7 +518,7 @@ def test_radam_mixed_parameters():
 
 
 def test_hyplinear_poincare_with_rsgd():
-    """Test HypLinearPoincare with RSGD via nnx.Optimizer."""
+    """Test PoincareGaneaLinear with RSGD via nnx.Optimizer."""
     # Create layer
     layer = PoincareGaneaLinear(in_dim=5, out_dim=3, rngs=nnx.Rngs(0), input_space="manifold", c=1.0, dtype=poincare.dtype)
 
@@ -553,7 +553,7 @@ def test_hyplinear_poincare_with_rsgd():
 
 
 def test_hyplinear_poincare_with_radam():
-    """Test HypLinearPoincare with RAdam via nnx.Optimizer."""
+    """Test PoincareGaneaLinear with RAdam via nnx.Optimizer."""
     layer = PoincareGaneaLinear(in_dim=5, out_dim=3, rngs=nnx.Rngs(0), input_space="manifold", c=1.0, dtype=poincare.dtype)
 
     # Smaller LR for stability with scaled weight init

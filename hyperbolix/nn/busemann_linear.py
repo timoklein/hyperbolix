@@ -123,7 +123,7 @@ class HyperboloidBusemannLinear(nnx.Module):
         c: float,
     ) -> Float[Array, "batch out_dim"]:
         """Forward pass returning a hyperboloid point, shape (batch, out_dim)."""
-        manifold = Hyperboloid(dtype=jnp.result_type(x) if self.dtype is None else self.dtype)
+        manifold = Hyperboloid(dtype=jnp.result_type(x) if self.dtype is None else jnp.dtype(self.dtype))
         u_BO = _busemann_score(manifold, x, self.kernel[...], self.log_scale[...], self.bias[...], c, self.input_space)
         if self.activation is not None:
             u_BO = self.activation(u_BO)
@@ -222,7 +222,7 @@ class PoincareBusemannLinear(nnx.Module):
         c: float,
     ) -> Float[Array, "batch out_dim"]:
         """Forward pass returning a Poincaré ball point, shape (batch, out_dim)."""
-        manifold = Poincare(dtype=jnp.result_type(x) if self.dtype is None else self.dtype)
+        manifold = Poincare(dtype=jnp.result_type(x) if self.dtype is None else jnp.dtype(self.dtype))
         u_BO = _busemann_score(manifold, x, self.kernel[...], self.log_scale[...], self.bias[...], c, self.input_space)
         if self.activation is not None:
             u_BO = self.activation(u_BO)

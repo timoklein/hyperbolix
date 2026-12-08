@@ -169,7 +169,7 @@ class PVLinear(nnx.Module):
             x,
             self.kernel[...],
             self.bias[...],
-            ProperVelocity(dtype=jnp.result_type(x) if self.dtype is None else self.dtype),
+            ProperVelocity(dtype=jnp.result_type(x) if self.dtype is None else jnp.dtype(self.dtype)),
             c,
             self.input_space,
             self.activation,

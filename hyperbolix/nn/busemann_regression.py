@@ -88,7 +88,7 @@ class HyperboloidBusemannMLR(nnx.Module):
         c: float,
     ) -> Float[Array, "batch out_dim"]:
         """Forward pass returning Euclidean Busemann logits, shape (batch, out_dim)."""
-        manifold = Hyperboloid(dtype=jnp.result_type(x) if self.dtype is None else self.dtype)
+        manifold = Hyperboloid(dtype=jnp.result_type(x) if self.dtype is None else jnp.dtype(self.dtype))
         return _busemann_score(manifold, x, self.kernel[...], self.log_scale[...], self.bias[...], c, self.input_space)
 
 
@@ -150,5 +150,5 @@ class PoincareBusemannMLR(nnx.Module):
         c: float,
     ) -> Float[Array, "batch out_dim"]:
         """Forward pass returning Euclidean Busemann logits, shape (batch, out_dim)."""
-        manifold = Poincare(dtype=jnp.result_type(x) if self.dtype is None else self.dtype)
+        manifold = Poincare(dtype=jnp.result_type(x) if self.dtype is None else jnp.dtype(self.dtype))
         return _busemann_score(manifold, x, self.kernel[...], self.log_scale[...], self.bias[...], c, self.input_space)

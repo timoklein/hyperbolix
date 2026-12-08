@@ -69,7 +69,7 @@ def test_beta_concat_single_point(make_poincare_points, dtype):
 
 
 # ============================================================================
-# HypConv2DPoincare Layer Tests
+# PoincarePPConv2D Layer Tests
 # ============================================================================
 #
 # NOTE: The conv layer now returns tangent-space output (matching the reference
@@ -81,7 +81,7 @@ def test_beta_concat_single_point(make_poincare_points, dtype):
 @pytest.mark.parametrize("padding", ["SAME", "VALID"])
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 def test_hypconv_poincare_output_shape(make_tangent_input, kernel_size, padding, dtype):
-    """Test HypConv2DPoincare output shape with different kernel sizes and padding."""
+    """Test PoincarePPConv2D output shape with different kernel sizes and padding."""
     key = jax.random.PRNGKey(42)
     batch_size, height, width, in_channels, out_channels = 2, 8, 8, 3, 4
     c = 1.0
@@ -153,7 +153,7 @@ def test_hypconv_poincare_output_mappable_to_manifold(make_tangent_input, dtype)
 @pytest.mark.parametrize("stride", [1, 2])
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 def test_hypconv_poincare_stride(make_tangent_input, stride, dtype):
-    """Test HypConv2DPoincare with different stride values."""
+    """Test PoincarePPConv2D with different stride values."""
     key = jax.random.PRNGKey(42)
     batch_size, height, width, in_channels, out_channels = 2, 8, 8, 3, 4
     kernel_size = 3
@@ -188,7 +188,7 @@ def test_hypconv_poincare_stride(make_tangent_input, stride, dtype):
 @pytest.mark.parametrize("input_space", ["manifold", "tangent"])
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 def test_hypconv_poincare_input_space(input_space, dtype):
-    """Test HypConv2DPoincare with different input_space settings."""
+    """Test PoincarePPConv2D with different input_space settings."""
     key = jax.random.PRNGKey(42)
     manifold = Poincare(dtype=dtype)
     batch_size, height, width, in_channels, out_channels = 2, 4, 4, 3, 3
@@ -225,7 +225,7 @@ def test_hypconv_poincare_input_space(input_space, dtype):
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 def test_hypconv_poincare_gradient(make_tangent_input, dtype):
-    """Test HypConv2DPoincare has valid gradients."""
+    """Test PoincarePPConv2D has valid gradients."""
     key = jax.random.PRNGKey(42)
     batch_size, height, width, in_channels, out_channels = 2, 4, 4, 3, 3
     c = 1.0
@@ -254,7 +254,7 @@ def test_hypconv_poincare_gradient(make_tangent_input, dtype):
 
 
 def _hnnpp_conv1x1_reference(x_NI, kernel_OI, bias_O1, c):
-    """Independent NumPy transcription of a 1x1 HypConv2DPoincare forward pass.
+    """Independent NumPy transcription of a 1x1 PoincarePPConv2D forward pass.
 
     For a 1x1 kernel the patch extraction is the identity and the beta ratio is
     ``B(C/2, 1/2) / B(C/2, 1/2) = 1``, so the layer reduces exactly to
@@ -349,7 +349,7 @@ def test_hypconv_1x1_matches_hnnpp_fc_reference(c):
 @pytest.mark.parametrize("c", [0.5, 1.0, 2.0], ids=["c0.5", "c1.0", "c2.0"])
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 def test_hypconv_poincare_different_curvatures(make_tangent_input, c, dtype):
-    """Test HypConv2DPoincare with different curvature values."""
+    """Test PoincarePPConv2D with different curvature values."""
     key = jax.random.PRNGKey(42)
     manifold = Poincare(dtype=dtype)
     batch_size, height, width, in_channels, out_channels = 2, 4, 4, 3, 3

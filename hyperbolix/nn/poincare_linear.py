@@ -102,7 +102,7 @@ class PoincareGaneaLinear(nnx.Module):
         # Manifold bias (initialized to small random values to avoid gradient issues at origin)
         self.bias = ManifoldParam(
             jax.random.normal(rngs.params(), (out_dim,), dtype=param_dtype) * 0.01,
-            manifold=Poincare(dtype=param_dtype),
+            manifold=Poincare(dtype=jnp.dtype(param_dtype)),
             c=c,
         )
 
@@ -126,7 +126,7 @@ class PoincareGaneaLinear(nnx.Module):
         res : Array of shape (batch, out_dim)
             Output on the Poincaré ball manifold
         """
-        manifold = Poincare(dtype=jnp.result_type(x) if self.dtype is None else self.dtype)
+        manifold = Poincare(dtype=jnp.result_type(x) if self.dtype is None else jnp.dtype(self.dtype))
 
         # Project bias to manifold
         bias_O = manifold.proj(self.bias[...], c)
@@ -388,7 +388,7 @@ class PoincarePPLinear(nnx.Module):
         res : Array of shape (batch, out_dim)
             Output on the Poincaré ball manifold
         """
-        manifold = Poincare(dtype=jnp.result_type(x) if self.dtype is None else self.dtype)
+        manifold = Poincare(dtype=jnp.result_type(x) if self.dtype is None else jnp.dtype(self.dtype))
         return _poincare_pp_forward(
             x,
             self.kernel[...],

@@ -1,7 +1,7 @@
-"""Test that HypLinearPoincare layers produce finite gradients under various conditions.
+"""Test that PoincareGaneaLinear and PoincarePPLinear layers produce finite gradients under various conditions.
 
 This is a regression test for the NaN gradient issue that occurred when using
-HypLinearPoincarePP with the [None, :]/[0] vmap pattern in downstream applications.
+PoincarePPLinear with the [None, :]/[0] vmap pattern in downstream applications.
 
 The root cause was improper weight initialization (std=1.0 instead of std=1/sqrt(fan_in)),
 which caused layer outputs to saturate at the Poincaré ball boundary, leading to

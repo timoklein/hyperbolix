@@ -102,7 +102,7 @@ class PVMLR(nnx.Module):
         res : Array of shape (batch, out_dim)
             MLR logits (Euclidean, suitable for cross-entropy).
         """
-        manifold = ProperVelocity(dtype=jnp.result_type(x) if self.dtype is None else self.dtype)
+        manifold = ProperVelocity(dtype=jnp.result_type(x) if self.dtype is None else jnp.dtype(self.dtype))
         if self.input_space == "tangent":
             x = jax.vmap(manifold.expmap_0, in_axes=(0, None), out_axes=0)(x, c)
 
