@@ -60,7 +60,8 @@ JIT / batching example::
 
 Note: ``c`` is kept dynamic (a traced value works) so learnable curvature via
 :class:`~hyperbolix.utils.LearnableCurvature` and ``jax.grad`` w.r.t. ``c`` are supported. For a *signed*
-learnable curvature that spans all three regimes, use ``LearnableCurvature(parameterization="identity")``
+learnable curvature that spans all three regimes, use
+``LearnableCurvature(init_c=c0, parameterization="identity")`` with a signed starting value ``c0``
 (``c = raw``, with a symmetric default clamp); the ``softplus``/``log`` parameterizations stay positive
 (hyperbolic-only).
 
