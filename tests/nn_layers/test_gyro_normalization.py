@@ -1109,6 +1109,38 @@ def _rms_composition(layer, x_NF, c, gamma=None):
     return jax.vmap(m.proj, in_axes=(0, None))(out_NF, c)
 
 
+def _rms_composition_exact(layer, x_NF, c):
+    """``_rms_composition`` with its rescale (``dist_0``, then ``scalar_mul``) evaluated exactly and rounded once.
+
+    The rescale is the closed form of ``_rms_decimal_rescale`` at 60 digits from the float64 inputs; the bias and the
+    final ``proj`` stay float64 library calls, well conditioned there (the rescaled points sit at scaled radius
+    ``gamma``·√c ≤ 2). The float64 composition itself is no reference near the ball's edge: ``dist_0`` and
+    ``scalar_mul`` each evaluate ``atanh`` at ``u = √c‖x‖``, whose rounding is amplified by about ``1/(1 - u)``
+    (8e4 at scaled radius 12), and the two errors do not cancel, so it lands up to 7e-13 off the exact value, by an
+    amount that moves with the last bits of the input (7e-13 at the float64 draws of jax 0.12.1, 1.7e-14 at those
+    of jax 0.9.1).
+    """
+    import decimal
+
+    m = layer.manifold
+    time = 1 if isinstance(m, Hyperboloid) else 0
+    gamma, eps, c_dec = decimal.Decimal(float(layer.gamma[...])), decimal.Decimal(layer.eps), decimal.Decimal(float(c))
+    model = "poincare" if isinstance(m, Poincare) else "sinh"
+    rows = []
+    with decimal.localcontext() as ctx:
+        ctx.prec = 60
+        for x_F in np.asarray(x_NF, dtype=np.float64):
+            out_D = _rms_decimal_rescale(model, [decimal.Decimal(float(t)) for t in x_F[time:]], gamma, c_dec, eps)
+            if time:
+                out_D = [(1 / c_dec + sum(o * o for o in out_D)).sqrt(), *out_D]
+            rows.append([float(o) for o in out_D])
+    out_NF = jnp.asarray(rows, dtype=jnp.float64)
+    if layer.use_bias:
+        bias_pt_F = m.expmap_0(layer._lift(layer.bias[...]), c)
+        out_NF = jax.vmap(m.addition, in_axes=(None, 0, None))(bias_pt_F, out_NF, c)
+    return jax.vmap(m.proj, in_axes=(0, None))(out_NF, c)
+
+
 def _points_at_scaled_radius(model, a_N, dim, c, dtype, seed):
     """Points at the scaled radii ``a = √c·dist_0`` along random directions, built in float64 and cast."""
     dir_ND = np.array(jax.random.normal(jax.random.PRNGKey(seed), (len(a_N), dim), dtype=jnp.float64))
@@ -1129,12 +1161,12 @@ def test_rms_one_pass_matches_the_composition(model, dtype, use_bias):
     """The one-pass rescale equals ``dist_0`` + ``scalar_mul`` + ``proj`` to rounding, eager and under jit.
 
     Scaled input radius 0 to 20 (to the float32 ball ceiling 12 on the Poincaré ball), gains 0.5 and 2, ``c`` 0.1
-    and 1, widths 2 and 64, with and without the gyro-bias. The reference is the composition in float64 on the
-    same (rounded) inputs: the float32 composition's own eager result sits up to 2.8e-4 off it at far Poincaré
-    points, where its two ``atanh`` evaluations round differently (not under jit), so float32 is held to float64,
-    not to the float32 composition. Measured largest difference on this grid, relative to the row's largest
-    coordinate or 1: float32 3.4e-7 (the float32 composition: the same on the hyperboloid and PV), float64 1.7e-14
-    (``logs/2026-12-04_v1.7/C-norms/n1_test_grid_margins.out``).
+    and 1, widths 2 and 64, with and without the gyro-bias. The reference is the composition on the same (rounded)
+    inputs with its rescale evaluated exactly (``_rms_composition_exact``): the float32 composition's own eager
+    result sits up to 2.8e-4 off it at far Poincaré points, where its two ``atanh`` evaluations round differently
+    (not under jit), and the float64 composition up to 7e-13, so neither is a reference at rounding level there.
+    Measured largest difference on this grid, relative to the row's largest coordinate or 1: float32 3.4e-7, float64
+    7.2e-16 (jax 0.9.1 and 0.12.1; ``logs/2026-12-07_ci-481/check_5_margins.out``).
     """
     cfg = CONFIGS[model]
     manifold, manifold64 = cfg["make"](dtype), cfg["make"](jnp.float64)
@@ -1153,7 +1185,7 @@ def test_rms_one_pass_matches_the_composition(model, dtype, use_bias):
                         rms.bias[...] = jnp.asarray(np.linspace(-0.3, 0.4, dim), dtype=rms.bias[...].dtype)
                     layers.append(rms)
                 rms, rms64 = layers
-                ref_NF = np.asarray(_rms_composition(rms64, jnp.asarray(x_NF, dtype=jnp.float64), c))
+                ref_NF = np.asarray(_rms_composition_exact(rms64, jnp.asarray(x_NF, dtype=jnp.float64), c))
                 for out_NF in (rms(x_NF, c=c), nnx.jit(lambda rms, x, c: rms(x, c=c))(rms, x_NF, c)):
                     assert out_NF.dtype == dtype
                     err_N = np.max(np.abs(np.asarray(out_NF, dtype=np.float64) - ref_NF), axis=-1)
@@ -1176,24 +1208,30 @@ _RMS_W_TIME = 0.4  # weight of the hyperboloid time slot
 _RMS_GAMMA = 1.5
 
 
-def _rms_decimal_loss(model, x_D, gamma, c, eps):
+def _rms_decimal_rescale(model, x_D, gamma, c, eps):
+    """The closed form above, in the ``decimal`` context's precision: the spatial output for a spatial input."""
     import decimal
 
     sqrt_c = c.sqrt()
     rho = sum(t * t for t in x_D).sqrt()
     if rho == 0:
-        out_D = [decimal.Decimal(0)] * len(x_D)
-    elif model == "poincare":
+        return [decimal.Decimal(0)] * len(x_D)
+    if model == "poincare":
         u = sqrt_c * rho
         a = ((1 + u) / (1 - u)).ln() / 2
         f = gamma / (2 * a / sqrt_c + eps)
         e2 = (2 * f * a).exp()
-        out_D = [(e2 - 1) / (e2 + 1) / (sqrt_c * rho) * t for t in x_D]
-    else:
-        u = sqrt_c * rho
-        a = (u + (u * u + 1).sqrt()).ln()
-        f = gamma / (a / sqrt_c + eps)
-        out_D = [((f * a).exp() - (-f * a).exp()) / 2 / (sqrt_c * rho) * t for t in x_D]
+        return [(e2 - 1) / (e2 + 1) / (sqrt_c * rho) * t for t in x_D]
+    u = sqrt_c * rho
+    a = (u + (u * u + 1).sqrt()).ln()
+    f = gamma / (a / sqrt_c + eps)
+    return [((f * a).exp() - (-f * a).exp()) / 2 / (sqrt_c * rho) * t for t in x_D]
+
+
+def _rms_decimal_loss(model, x_D, gamma, c, eps):
+    import decimal
+
+    out_D = _rms_decimal_rescale(model, x_D, gamma, c, eps)
     loss = sum(decimal.Decimal(float(w)) * o for w, o in zip(_RMS_W_D, out_D, strict=True))
     if model == "hyperboloid":
         loss += decimal.Decimal(_RMS_W_TIME) * (1 / c + sum(o * o for o in out_D)).sqrt()

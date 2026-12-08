@@ -816,8 +816,8 @@ def test_embedding_quantized_matches_logmap_of_the_gathered_codes(dtype, num_tok
     """The STE's forward value is ``logmap_0`` of the gathered codes (the 1.6 order), whether the layer maps
     the K = 16 codes and gathers (K <= N) or maps the N gathered codes (K > N). Codes spread out to scaled
     radius 9 (c = 1). Against the 1.6 path computed the same way, STE sum ``x + (q - x)`` included, the output
-    is bit-identical, eager and under ``jit``; against ``logmap_0`` of the codes alone it differs by the STE
-    sum's rounding (at most 1 ulp in float32)."""
+    is bit-identical eagerly, and under ``jit`` within the change jit makes to the 1.6 path itself; against
+    ``logmap_0`` of the codes alone it differs by the STE sum's rounding (at most 1 ulp in float32)."""
     c, dim = 1.0, 8
     manifold, layer = _embedding(dtype, dim, num_codes=16, out_dtype=dtype)
     rng = np.random.default_rng(24)
@@ -837,10 +837,19 @@ def test_embedding_quantized_matches_logmap_of_the_gathered_codes(dtype, num_tok
         q_tangent_NC = jax.vmap(manifold.logmap_0, in_axes=(0, None))(codebook_KC[indices_N], c)  # (N, C)
         return x_NC + jax.lax.stop_gradient(q_tangent_NC - x_NC)
 
-    assert jnp.array_equal(out.quantized, quantized_1_6(x_NC, codebook_KC, out.indices))
+    eager_1_6_NC = quantized_1_6(x_NC, codebook_KC, out.indices)
+    assert jnp.array_equal(out.quantized, eager_1_6_NC)
+    # Under jit the two spellings are two graphs, and XLA may round logmap_0's reduction differently in each: at the
+    # far codes (scaled radius 9, condition number ~450 in float32) one rounding step moves the output by up to 1e-5
+    # (jax 0.12.1). They must agree to within what jit already changes in the 1.6 spelling alone, its eager value.
     graph, state = nnx.split(layer)
     jitted = jax.jit(lambda s, x: nnx.merge(graph, s)(x, c).quantized)(state, x_NC)
-    assert jnp.array_equal(jitted, jax.jit(quantized_1_6)(x_NC, codebook_KC, out.indices))
+    jitted_1_6_NC = jax.jit(quantized_1_6)(x_NC, codebook_KC, out.indices)
+    jit_spread = max(float(jnp.max(jnp.abs(jitted_1_6_NC - eager_1_6_NC))), tol)
+    assert float(jnp.max(jnp.abs(jitted - jitted_1_6_NC))) <= jit_spread, (
+        jnp.max(jnp.abs(jitted - jitted_1_6_NC)),
+        jit_spread,
+    )
 
 
 @pytest.mark.parametrize("dtype", DTYPES, ids=["f32", "f64"])

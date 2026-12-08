@@ -1585,6 +1585,11 @@ def test_float32_params_keep_float32_updates_and_moments_under_x64(make_tx):
     Only the ``multisteps`` case fails on 1.5.2. The ``radam`` case is a control: eagerly,
     ``optax.apply_updates`` casts a promoted update back to the parameter dtype, so it passed
     there too (the traced case is ``test_traced_update_keeps_float32_dtype_under_x64``).
+
+    The float32 run checks every float leaf of the optimizer state. The float64 run, the reference
+    trajectory, checks the RAdam state and the parameters only: from optax 0.2.7 ``MultiSteps`` keeps
+    its gradient accumulator in its own ``accumulator_dtype``, float32 by default, whatever the
+    parameter dtype, so that leaf's dtype is optax's choice, not the optimizer's.
     """
     finals = {}
     for dtype in (jnp.float32, jnp.float64):
@@ -1592,7 +1597,11 @@ def test_float32_params_keep_float32_updates_and_moments_under_x64(make_tx):
         optimizer = nnx.Optimizer(model, make_tx(), wrt=nnx.Param)
         for _ in range(4):
             optimizer.update(model, nnx.grad(_point_and_weight_loss)(model))
-        leaves = jax.tree.leaves(nnx.state(optimizer, nnx.OptState)) + jax.tree.leaves(nnx.state(model, nnx.Param))
+        opt_state = optimizer.opt_state
+        if dtype == jnp.float64 and isinstance(opt_state, optax.MultiStepsState):
+            opt_state = opt_state.inner_opt_state
+        assert isinstance(opt_state, (RAdamState, optax.MultiStepsState)), type(opt_state)
+        leaves = jax.tree.leaves(opt_state) + jax.tree.leaves(nnx.state(model, nnx.Param))
         float_leaves = [leaf for leaf in leaves if jnp.issubdtype(leaf.dtype, jnp.floating)]
         assert float_leaves and all(leaf.dtype == dtype for leaf in float_leaves), [leaf.dtype for leaf in float_leaves]
         finals[dtype] = (model.point[...], model.w[...])

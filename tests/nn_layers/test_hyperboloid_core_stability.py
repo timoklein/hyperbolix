@@ -1065,6 +1065,10 @@ def test_lorentz_midpoint_gemm_floor_keeps_the_curvature_derivative(a, c):
     ``a = 10`` in units of ``|G| |s| / c`` (v1.6.0: 0.2 and 0.3). Flooring the ``c``-free factor gives
     ~3e-8. ``logs/2026-12-04_v1.7/L-mid/review_floor1_cderiv*.out``. At ``c`` = 0.3 and 2.5 the error is at most
     4.2e-7 (``logs/2026-12-04_v1.7/merge1/probe_cderiv_over_c.out``).
+
+    Whether the floor binds in a cluster depends on the rounding of the float32 GEMM, which changes with the
+    compiler: at ``a = 8``, ``c = 1`` about one seed in five binds (the first 12 seeds gave 2 binding clusters with
+    jax 0.9.1, 1 with jax 0.12.1). The seeds are scanned until 12 binding clusters have been checked, at most 64.
     """
     m, d = 4, 8
     g_D = jnp.asarray(np.random.default_rng(5).standard_normal(d))
@@ -1077,7 +1081,9 @@ def test_lorentz_midpoint_gemm_floor_keeps_the_curvature_derivative(a, c):
         return f
 
     binding = 0
-    for seed in range(12):
+    for seed in range(64):
+        if binding == 12:
+            break
         rng = np.random.default_rng(seed)
         u_D = rng.standard_normal(d)
         u_D /= np.linalg.norm(u_D)
@@ -1093,7 +1099,7 @@ def test_lorentz_midpoint_gemm_floor_keeps_the_curvature_derivative(a, c):
         got = float(jax.grad(loss("gemm", jnp.float32), argnums=2)(s32_MD, w32_M, jnp.float32(c)))
         scale = float(jnp.linalg.norm(g_D)) * float(jnp.linalg.norm(s32_MD[0])) / c
         assert abs(got - truth) < 1e-4 * scale, f"seed {seed}: d/dc {got:.3e}, float64 variance form {truth:.3e}"
-    assert binding >= 2, f"the floor binds in only {binding} of 12 clusters; the test lost its point"
+    assert binding >= 4, f"the floor binds in only {binding} of 64 clusters; the test lost its point"
 
 
 @pytest.mark.parametrize("form", ["variance", "gemm"])
