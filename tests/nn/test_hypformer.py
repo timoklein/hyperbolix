@@ -857,12 +857,12 @@ def test_htc_stack_legacy_init_collapses_variation():
 def test_htc_wrapper_defaults_inherit_fan_in_init():
     """Attention and positional wrappers pick up HTCLinear's fan-in default via init_bound=None."""
     from hyperbolix.nn.hyperboloid_attention import HyperboloidLinearAttention
-    from hyperbolix.nn.hyperboloid_positional import HypformerPositionalEncoding
+    from hyperbolix.nn.hyperboloid_positional import HyperboloidPositionalEncoding
 
     in_features = 65
     expected = (1.0 / in_features) ** 0.5
 
-    pe = HypformerPositionalEncoding(in_features, in_features - 1, rngs=nnx.Rngs(0))
+    pe = HyperboloidPositionalEncoding(dim=in_features, rngs=nnx.Rngs(0))
     pe_std = float(jnp.std(pe.htc_linear.kernel[...]))
     assert abs(pe_std - expected) / expected < 0.2
 

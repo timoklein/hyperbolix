@@ -54,7 +54,7 @@ class HyperboloidResidual(nnx.Module):
 
     Both ``x`` and ``y`` are points on the hyperboloid with curvature ``c``; the
     caller produces ``y`` (e.g. via a conv / linear layer). This mirrors how
-    :class:`~hyperbolix.nn.HypformerPositionalEncoding` composes a
+    :class:`~hyperbolix.nn.HyperboloidPositionalEncoding` composes a
     transform with ``hyperboloid_residual`` -- except that layer keeps its weight
     *fixed* (a trainable position weight is unsafe there), whereas this module
     makes a *trainable* ``w_y`` safe via the softplus reparameterization.
