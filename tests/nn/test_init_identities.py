@@ -786,3 +786,39 @@ def test_fhcnn_default_init_ambient_gain(widths):
         s_y_NB = _s(draws(int(rng.integers(2**31)), x_BA, c), c)
         for b, s_x in enumerate(_s(x_BA, c)):
             _assert_mean(s_y_NB[:, b], g * (1.0 + 2.0 * s_x), f"c={c}, d=({d_in},{d_out}), s(x)={s_x:.4g}")
+
+
+def _rows_of_norm_recipe(seed: int, shape: tuple[int, int], norm: float, param_dtype) -> np.ndarray:
+    """The ``"row_norm"`` draw spelled out: a float32 normal from the layer's key, rows divided by their norm, times norm."""
+    g = jax.random.normal(nnx.Rngs(seed).params(), shape, dtype=jnp.float32)
+    return np.asarray((norm * (g / jnp.linalg.norm(g, axis=-1, keepdims=True))).astype(param_dtype), np.float64)
+
+
+@pytest.mark.parametrize("param_dtype", [jnp.float32, jnp.bfloat16])
+def test_new_default_draws_are_frozen(param_dtype):
+    """The 2.0 default draws equal their recipe bit for bit, so a change of key use, draw dtype or order fails.
+
+    The golden 1.7 comparison pins only the previous schemes (``"fan_in"``, ``"identity"``, ``"reference"``);
+    this test pins the new ones from the layer's own key, without stored PRNG bits: ``PoincarePPLinear``
+    (rows of norm 1/2), ``PoincarePPConv2D(init="row_norm")``, ``HyperboloidPLFCLinear`` (rows of norm 1),
+    and ``HyperboloidFHCNNLinear`` (``U(±√(3/out_dim))`` drawn in float32, bound a Python float).
+    """
+    as64 = lambda a: np.asarray(a, np.float64)  # noqa: E731
+    pp = PoincarePPLinear(in_dim=7, out_dim=5, rngs=nnx.Rngs(11), input_space="manifold", param_dtype=param_dtype)
+    np.testing.assert_array_equal(as64(pp.kernel[...]), _rows_of_norm_recipe(11, (5, 7), 0.5, param_dtype))
+    conv = PoincarePPConv2D(
+        in_channels=3,
+        out_channels=4,
+        kernel_size=3,
+        rngs=nnx.Rngs(12),
+        input_space="tangent",
+        init="row_norm",
+        param_dtype=param_dtype,
+    )
+    np.testing.assert_array_equal(as64(conv.kernel[...]), _rows_of_norm_recipe(12, (4, 27), 0.5, param_dtype))
+    plfc = HyperboloidPLFCLinear(in_dim=8, out_dim=6, rngs=nnx.Rngs(13), input_space="manifold", param_dtype=param_dtype)
+    np.testing.assert_array_equal(as64(plfc.kernel[...]), _rows_of_norm_recipe(13, (5, 7), 1.0, param_dtype))
+    fhcnn = _fhcnn(6, 8, seed=14, param_dtype=param_dtype)
+    bound = (3.0 / 9) ** 0.5
+    expected = jax.random.uniform(nnx.Rngs(14).params(), (9, 7), dtype=jnp.float32, minval=-bound, maxval=bound)
+    np.testing.assert_array_equal(as64(fhcnn.kernel[...]), as64(expected.astype(param_dtype)))
