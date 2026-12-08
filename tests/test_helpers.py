@@ -208,49 +208,6 @@ def test_get_delta_works_on_every_manifold(case: str):
     assert jnp.allclose(rel_delta, delta / diam, rtol=1e-9)
 
 
-@pytest.mark.parametrize("case", ["euclidean", "stereographic_hyperbolic", "product"])
-def test_version_idx_is_accepted_and_ignored_by_the_single_implementation_manifolds(case: str):
-    """Manifolds with one distance implementation return the same matrix for any ``version_idx``.
-
-    Pins the documented contract rather than just the absence of a ``TypeError``: these three
-    accept the argument for protocol uniformity and must not let it select anything.
-    """
-    manifold, c, points, _ = _manifold_case(case)
-
-    base = compute_pairwise_distances(points, manifold, c, 0)
-
-    for version_idx in (1, 2, 7):
-        assert jnp.allclose(compute_pairwise_distances(points, manifold, c, version_idx), base, rtol=0, atol=0)
-
-
-@pytest.mark.parametrize("version_idx", [0, 1])
-def test_hyperboloid_versions(hyperboloid, version_idx: int):
-    """Test that different distance versions work."""
-    key = jax.random.PRNGKey(42)
-    n_points, dim = 5, 5
-    points = jax.random.normal(key, (n_points, dim + 1))
-    points = jax.vmap(hyperboloid.proj, in_axes=(0, None))(points, 1.0)
-
-    distmat = compute_pairwise_distances(points, hyperboloid, c=1.0, version_idx=version_idx)
-
-    assert distmat.shape == (n_points, n_points)
-    assert jnp.all(distmat >= 0.0)
-
-
-@pytest.mark.parametrize("version_idx", [0, 1])
-def test_poincare_versions(poincare, version_idx: int):
-    """Test that different Poincaré distance versions work."""
-    key = jax.random.PRNGKey(42)
-    n_points, dim = 5, 5
-    points = jax.random.normal(key, (n_points, dim)) * 0.3
-    points = jax.vmap(poincare.proj, in_axes=(0, None))(points, 1.0)
-
-    distmat = compute_pairwise_distances(points, poincare, c=1.0, version_idx=version_idx)
-
-    assert distmat.shape == (n_points, n_points)
-    assert jnp.all(distmat >= 0.0)
-
-
 # ---------------------------------------------------------------------------------------------
 # compute_hyperbolic_delta / get_delta
 #

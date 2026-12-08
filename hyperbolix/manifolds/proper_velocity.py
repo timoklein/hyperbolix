@@ -75,11 +75,6 @@ from .hyperboloid import _ptransp_spatial as _hyperboloid_ptransp_spatial
 from .isometry_mappings import pv_to_hyperboloid
 from .protocol import ScalarCurvature
 
-# Version selection constant. PV currently has a single canonical implementation,
-# kept for API consistency with Poincare / Hyperboloid.
-VERSION_DEFAULT = 0
-
-
 # ---------------------------------------------------------------------------
 # Core helpers
 # ---------------------------------------------------------------------------
@@ -858,8 +853,6 @@ class ProperVelocity(ManifoldBase):
         dtype('float64')
     """
 
-    VERSION_DEFAULT = VERSION_DEFAULT
-
     # -- Structural helpers --------------------------------------------------
 
     def create_origin(self, c: ScalarCurvature, dim: int) -> Float[Array, "dim"]:
@@ -904,15 +897,12 @@ class ProperVelocity(ManifoldBase):
         x: Float[Array, "dim"],
         y: Float[Array, "dim"],
         c: ScalarCurvature,
-        version_idx: int = VERSION_DEFAULT,
     ) -> Float[Array, ""]:
         """Geodesic distance between PV points."""
-        del version_idx  # only one implementation currently
         return _dist(self._cast(x), self._cast(y), self._cast_c(c))
 
-    def dist_0(self, x: Float[Array, "dim"], c: ScalarCurvature, version_idx: int = VERSION_DEFAULT) -> Float[Array, ""]:
+    def dist_0(self, x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
         """Geodesic distance from the PV origin."""
-        del version_idx
         return _dist_0(self._cast(x), self._cast_c(c))
 
     # -- Exp / log maps ------------------------------------------------------

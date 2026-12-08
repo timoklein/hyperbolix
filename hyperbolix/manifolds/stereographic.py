@@ -105,12 +105,6 @@ from ._gyrovector_core import (
 )
 from .protocol import ScalarCurvature
 
-# Version selection constant. The κ-stereographic distance has a single implementation; the
-# constant and the ``version_idx`` arguments on ``dist`` / ``dist_0`` exist so manifold-generic
-# callers (e.g. ``hyperbolix.utils.helpers.compute_pairwise_distances``, which always forwards a
-# ``version_idx``) work here. Same accept-and-ignore precedent as ``ProperVelocity``.
-VERSION_DEFAULT = 0
-
 # Switch the κ-trig functions to their (analytic, signed-κ) Taylor series when |κ| falls below this.
 # For |κ| above it the closed forms use the true √|κ| (never the floor), so value AND gradient w.r.t.
 # both the argument and κ are correct; the Taylor branch only carries the neighborhood of κ = 0 where
@@ -682,8 +676,6 @@ class Stereographic(ManifoldBase):
         >>> m.dist(x, y, c=-1.0)     # spherical
     """
 
-    VERSION_DEFAULT = VERSION_DEFAULT
-
     def __init__(self, dtype: jnp.dtype = jnp.float32, *, c: float = 1.0) -> None:
         super().__init__(dtype, c=c)
 
@@ -711,24 +703,15 @@ class Stereographic(ManifoldBase):
         r_cast = jnp.asarray(r, dtype=x.dtype)
         return _scalar_mul(r_cast, x, self._cast_c(c))
 
-    def dist(
-        self, x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature, version_idx: int = VERSION_DEFAULT
-    ) -> Float[Array, ""]:
-        """Geodesic distance ``d_κ(x, y)`` (paper Eq. 4). Note ``→ 2‖x - y‖`` as ``c → 0``.
-
-        ``version_idx`` is accepted and ignored — there is a single κ-stereographic distance.
-        It exists so manifold-generic callers that always forward one (e.g.
-        ``hyperbolix.utils.helpers.compute_pairwise_distances``) work here too.
-        """
-        del version_idx
+    def dist(self, x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
+        """Geodesic distance ``d_κ(x, y)`` (paper Eq. 4). Note ``→ 2‖x - y‖`` as ``c → 0``."""
         return _dist(self._cast(x), self._cast(y), self._cast_c(c))
 
-    def dist_0(self, x: Float[Array, "dim"], c: ScalarCurvature, version_idx: int = VERSION_DEFAULT) -> Float[Array, ""]:
-        """Geodesic distance to the origin ``d_κ(0, x)`` (``version_idx`` accepted and ignored).
+    def dist_0(self, x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
+        """Geodesic distance to the origin ``d_κ(0, x)``.
 
         Note ``→ 2‖x‖`` as ``c → 0``.
         """
-        del version_idx
         return _dist_0(self._cast(x), self._cast_c(c))
 
     def expmap(self, v: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:

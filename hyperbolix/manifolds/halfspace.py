@@ -75,11 +75,6 @@ from ._base import ManifoldBase
 from .hyperboloid import _asinhc
 from .protocol import ScalarCurvature
 
-# Version selection constant. HalfSpace has a single canonical implementation, kept for API
-# consistency with Poincare / Hyperboloid.
-VERSION_DEFAULT = 0
-
-
 # ---------------------------------------------------------------------------
 # Core helpers
 # ---------------------------------------------------------------------------
@@ -424,8 +419,6 @@ class HalfSpace(ManifoldBase):
         Yu & De Sa. HTorch (github.com/ydtydr/HTorch), ``manifolds/halfspace.py``.
     """
 
-    VERSION_DEFAULT = VERSION_DEFAULT
-
     # -- Projection ----------------------------------------------------------
 
     def proj(self, x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
@@ -466,15 +459,12 @@ class HalfSpace(ManifoldBase):
         x: Float[Array, "dim"],
         y: Float[Array, "dim"],
         c: ScalarCurvature,
-        version_idx: int = VERSION_DEFAULT,
     ) -> Float[Array, ""]:
         """Geodesic distance ``(2/√c)·arsinh(‖r‖/2)`` (single implementation)."""
-        del version_idx  # only one implementation
         return _dist(self._cast(x), self._cast(y), self._cast_c(c))
 
-    def dist_0(self, x: Float[Array, "dim"], c: ScalarCurvature, version_idx: int = VERSION_DEFAULT) -> Float[Array, ""]:
+    def dist_0(self, x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
         """Geodesic distance from the origin ``o = e_n/√c``."""
-        del version_idx
         return _dist_0(self._cast(x), self._cast_c(c))
 
     # -- Exp / log maps ------------------------------------------------------

@@ -859,28 +859,35 @@ def test_hyperboloid_dist_stable_exact_along_radial_geodesic(dtype: jnp.dtype) -
 
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
-def test_hyperboloid_version_idx_out_of_range_raises(dtype: jnp.dtype) -> None:
-    """A static ``version_idx`` outside {0, 1} must raise, not be silently clamped.
+def test_hyperboloid_smoothed_must_be_a_static_bool(dtype: jnp.dtype) -> None:
+    """``smoothed`` selects an arm only as a Python bool: an int or a traced value raises, never clamps.
 
-    ``lax.switch`` pins an out-of-range index into range instead of raising, so a stale
-    ``version_idx=2`` (a slot that no longer exists) would quietly run the smoothened arm.
+    ``lax.switch`` pins an out-of-range index into range instead of raising, so an integer that slipped
+    through (a 1.x ``version_idx`` habit, ``smoothed=2``) would quietly run the smoothened arm. It is also
+    keyword-only, so a stale positional ``version_idx`` raises ``TypeError``.
     """
     c = 1.0
     manifold = hj.manifolds.Hyperboloid(dtype=dtype)
-    dim = 5
-    origin = manifold.create_origin(c, dim)
+    origin = jnp.asarray([1.0, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=dtype)
     x = manifold.proj(jnp.asarray([1.0, 0.1, 0.2, 0.0, 0.0, 0.0], dtype=dtype), c)
     y = manifold.proj(jnp.asarray([1.0, 0.3, 0.4, 0.0, 0.0, 0.0], dtype=dtype), c)
 
-    for version_idx in (2, 3, -1):
-        with pytest.raises(ValueError):
-            manifold.dist(x, y, c, version_idx=version_idx)
-        with pytest.raises(ValueError):
-            manifold.dist_0(x, c, version_idx=version_idx)
+    for bad in (0, 1, 2, -1):
+        with pytest.raises(TypeError):
+            manifold.dist(x, y, c, smoothed=bad)
+        with pytest.raises(TypeError):
+            manifold.dist_0(x, c, smoothed=bad)
+    with pytest.raises(TypeError):
+        jax.jit(lambda s: manifold.dist(x, y, c, smoothed=s))(True)
+    with pytest.raises(TypeError):
+        manifold.dist(x, y, c, 1)
+    with pytest.raises(TypeError):
+        manifold.dist_0(x, c, 1)
 
     # The smoothened arm still has its strictly-positive floor at coincidence / the origin.
-    assert float(manifold.dist(x, x, c, version_idx=1)) > 0.0
-    assert float(manifold.dist_0(origin, c, version_idx=1)) > 0.0
+    assert float(manifold.dist(x, x, c, smoothed=True)) > 0.0
+    assert float(manifold.dist_0(origin, c, smoothed=True)) > 0.0
+    assert float(manifold.dist(x, x, c)) == 0.0
 
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])

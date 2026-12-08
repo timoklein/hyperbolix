@@ -1856,7 +1856,7 @@ def test_hyperboloid_dist_matches_the_oracle_at_tiny_curvature():
 def test_hyperboloid_dist_and_logmap_are_jit_and_vmap_clean(dtype):
     """Jitted == eager for the new arms, and a vmapped call equals the Python loop to one ulp.
 
-    ``version_idx`` is static, so the switch must be resolved at trace time; the frame is a
+    ``smoothed`` is static, so the switch must be resolved at trace time; the frame is a
     ``NamedTuple`` (a pytree), which is what keeps it traceable at all.
 
     The vmapped ``dist`` is compared to one ulp, not bitwise: with jax 0.12 (not 0.9) the batched
@@ -1869,13 +1869,13 @@ def test_hyperboloid_dist_and_logmap_are_jit_and_vmap_clean(dtype):
     xs = jnp.stack([_hyperboloid_point(a, c, e1, dtype) for a in (0.5, 5.0, 12.0)])
     ys = jnp.stack([_hyperboloid_point(a + 0.3, c, np.cos(0.4) * e1 + np.sin(0.4) * e2, dtype) for a in (0.5, 5.0, 12.0)])
 
-    for version_idx in (0, 1):
-        eager = np.array([float(manifold.dist(x, y, c, version_idx=version_idx)) for x, y in zip(xs, ys, strict=True)])
-        jitted = jax.jit(manifold.dist, static_argnames=["version_idx"])
+    for smoothed in (False, True):
+        eager = np.array([float(manifold.dist(x, y, c, smoothed=smoothed)) for x, y in zip(xs, ys, strict=True)])
+        jitted = jax.jit(manifold.dist, static_argnames=["smoothed"])
         assert np.array_equal(
-            np.array([float(jitted(x, y, c, version_idx=version_idx)) for x, y in zip(xs, ys, strict=True)]), eager
+            np.array([float(jitted(x, y, c, smoothed=smoothed)) for x, y in zip(xs, ys, strict=True)]), eager
         )
-        batched = jax.vmap(manifold.dist, in_axes=(0, 0, None, None))(xs, ys, c, version_idx)
+        batched = jax.vmap(lambda x, y, s=smoothed: manifold.dist(x, y, c, smoothed=s))(xs, ys)
         batched_np = np.asarray(batched)
         eager_np = eager.astype(batched_np.dtype)
         assert np.all(np.abs(batched_np - eager_np) <= np.spacing(np.abs(eager_np))), (batched_np, eager_np)

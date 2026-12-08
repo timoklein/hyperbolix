@@ -51,11 +51,6 @@ from ..utils.math_utils import floor_at, safe_norm, safe_sqrt
 from ._base import ManifoldBase
 from .protocol import Curvature, ScalarCurvature
 
-# Version selection constant, present so ``dist`` / ``dist_0`` can accept the ``version_idx``
-# that manifold-generic callers always forward. See ``ProductManifold.dist`` for why it cannot
-# be propagated to the factors.
-VERSION_DEFAULT = 0
-
 
 class ProductManifold:
     """Product manifold P = M1 x M2 x ... x Mn.
@@ -97,8 +92,6 @@ class ProductManifold:
         ...     (Poincare, 2, 4, 0.1),      # 4 copies of 2D Poincaré
         ... )
     """
-
-    VERSION_DEFAULT = VERSION_DEFAULT
 
     def __init__(
         self,
@@ -439,18 +432,11 @@ class ProductManifold:
         x: Float[Array, "total_dim"],
         y: Float[Array, "total_dim"],
         c: Curvature,
-        version_idx: int = VERSION_DEFAULT,
     ) -> Float[Array, ""]:
-        """Product distance (L2/Riemannian): d = sqrt(sum d_i^2).
+        """Product distance (L2/Riemannian): d = sqrt(sum d_i^2), each factor with its default distance.
 
-        ``version_idx`` is accepted and **ignored**: it is a per-manifold index (Poincaré's 2
-        means the metric-tensor form, the Hyperboloid has no such variant), so one value cannot
-        be forwarded to a heterogeneous product. Each factor uses its own default. The argument
-        exists so manifold-generic callers that always forward one (e.g.
-        ``hyperbolix.utils.helpers.compute_pairwise_distances``) work with product manifolds;
-        call ``component_dist`` directly if you need per-factor control.
+        Call ``component_dist`` for the per-factor distances.
         """
-        del version_idx
         d_per_factor = self.component_dist(x, y, c)
         # `safe_norm` over the per-factor distances: the L2 combination is a Euclidean norm, so
         # the primitive applies directly. Exact 0 with an exactly-zero gradient when every factor
@@ -461,10 +447,8 @@ class ProductManifold:
         self,
         x: Float[Array, "total_dim"],
         c: Curvature,
-        version_idx: int = VERSION_DEFAULT,
     ) -> Float[Array, ""]:
-        """Distance from origin (L2/Riemannian). ``version_idx`` accepted and ignored (see ``dist``)."""
-        del version_idx
+        """Distance from origin (L2/Riemannian)."""
         cs = self._validate_c(c)
         x = self._cast(x)
         parts = self.split(x)

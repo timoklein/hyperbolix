@@ -33,8 +33,6 @@ from jaxtyping import Array, Float, PRNGKeyArray
 
 from ..manifolds import Hyperboloid, Manifold
 from ..manifolds.hyperboloid import (
-    VERSION_DEFAULT,
-    VERSION_SMOOTHENED,
     _busemann,
     _create_origin,
     _dist,
@@ -96,7 +94,8 @@ def horo_projection(
     x_A: Float[Array, "A"],
     q_ortho_KD: Float[Array, "K D"],
     c: ScalarCurvature,
-    version_idx: int = VERSION_DEFAULT,
+    *,
+    smoothed: bool = False,
 ) -> Float[Array, "A"]:
     """Horospherical projection of a single hyperboloid point onto the K ideal directions.
 
@@ -147,8 +146,8 @@ def horo_projection(
         x_A: Hyperboloid point, shape (A,), A = D + 1.
         q_ortho_KD: Row-orthonormal ideal directions, shape (K, D).
         c: Curvature (positive).
-        version_idx: Distance version used for the geodesic step length (default
-            ``VERSION_DEFAULT``; the loss passes ``VERSION_SMOOTHENED`` for smooth grads).
+        smoothed: Use the smoothed hyperboloid distance (``Hyperboloid.dist(..., smoothed=True)``) for the
+            geodesic step length; static. The loss passes ``True`` for smooth gradients.
 
     Returns:
         Projected hyperboloid point, shape (A,).
@@ -211,7 +210,7 @@ def horo_projection(
     unit_tangent_A = tangent_A / jnp.sqrt(floor_at(tangent_inner, MIN_NORM))
 
     # (3) Geodesic walk of length d(x, spine) along the unit tangent.
-    step = _dist(x_A, spine_A, c, version_idx)
+    step = _dist(x_A, spine_A, c, smoothed)
     return _proj(_expmap(step * unit_tangent_A, spine_A, c), c)
 
 
@@ -233,10 +232,10 @@ def horopca_loss(q_KD: Float[Array, "K D"], x_NA: Float[Array, "N A"], c: Scalar
     """
     c = jnp.asarray(c, dtype=x_NA.dtype)  # the points' dtype decides, not a float64 `c`
     q_ortho_KD = orthonormalize_rows(q_KD)
-    proj_fn = functools.partial(horo_projection, version_idx=VERSION_SMOOTHENED)
+    proj_fn = functools.partial(horo_projection, smoothed=True)
     proj_NA = jax.vmap(proj_fn, in_axes=(0, None, None))(x_NA, q_ortho_KD, c)
 
-    dist_fn = functools.partial(_dist, version_idx=VERSION_SMOOTHENED)
+    dist_fn = functools.partial(_dist, smoothed=True)
     pairwise_NN = jax.vmap(jax.vmap(dist_fn, in_axes=(None, 0, None)), in_axes=(0, None, None))(proj_NA, proj_NA, c)
     return -jnp.mean(pairwise_NN**2)
 
@@ -310,7 +309,7 @@ def transform_horopca(
         low-dimensional Poincaré ball coordinates (N, K).
     """
     c = jnp.asarray(c, dtype=x_NA.dtype)  # the points' dtype decides, not a float64 `c`
-    proj_NA = jax.vmap(horo_projection, in_axes=(0, None, None, None))(x_NA, q_ortho_KD, c, VERSION_DEFAULT)
+    proj_NA = jax.vmap(horo_projection, in_axes=(0, None, None))(x_NA, q_ortho_KD, c)
     ball_ND = jax.vmap(hyperboloid_to_poincare, in_axes=(0, None))(proj_NA, c)  # (N, D) full ball coords
     ball_NK = jnp.matmul(ball_ND, q_ortho_KD.T, precision=MATMUL_PRECISION)  # (N, K) coordinates in the component frame
     return proj_NA, ball_NK
@@ -477,8 +476,8 @@ class HoroPCA:
         proj_work_NA, _ = _transform_jit(x_work_NA, components_KD, c)
 
         # Pairwise variance (mean squared pairwise geodesic distance), matching the objective.
-        work_dists_NN = compute_pairwise_distances(x_work_NA, self._hyperboloid, c, VERSION_DEFAULT)
-        proj_dists_NN = compute_pairwise_distances(proj_work_NA, self._hyperboloid, c, VERSION_DEFAULT)
+        work_dists_NN = compute_pairwise_distances(x_work_NA, self._hyperboloid, c)
+        proj_dists_NN = compute_pairwise_distances(proj_work_NA, self._hyperboloid, c)
         total_variance = jnp.mean(work_dists_NN**2)
         explained_variance = jnp.mean(proj_dists_NN**2)
 

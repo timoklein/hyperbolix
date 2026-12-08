@@ -60,7 +60,7 @@ from jaxtyping import Array, Float, PRNGKeyArray
 
 from ..manifolds import Manifold, Poincare
 from ..manifolds._gyrovector_core import _proj
-from ..manifolds.poincare import VERSION_MOBIUS_DIRECT, _dist, _egrad2rgrad
+from ..manifolds.poincare import _dist, _egrad2rgrad
 from ..manifolds.protocol import ScalarCurvature
 from ..utils.helpers import compute_pairwise_distances
 from ..utils.math_utils import cap_at, floor_at
@@ -220,7 +220,7 @@ def low_dim_probabilities(
     eps = _MACHINE_EPS
     n_points, n_components = y_NK.shape
 
-    dist_fn = functools.partial(_dist, c=c, version_idx=VERSION_MOBIUS_DIRECT)
+    dist_fn = functools.partial(_dist, c=c, version_idx=0)
     d_NN = jax.vmap(jax.vmap(dist_fn, in_axes=(None, 0)), in_axes=(0, None))(y_NK, y_NK)
 
     gamma2 = jnp.asarray(gamma, dtype=dtype) ** 2
@@ -563,7 +563,7 @@ class CoSNE:
         # isometry maps and the embedding to float64. The fitted `c_` keeps the caller's value.
         c = self._poincare._cast_c(c)
         x_ball_ND = self._to_ball(x_ND, c)
-        dist_NN = compute_pairwise_distances(x_ball_ND, self._poincare, c, VERSION_MOBIUS_DIRECT)
+        dist_NN = compute_pairwise_distances(x_ball_ND, self._poincare, c)
         x_sqnorms_N = jnp.sum(x_ball_ND**2, axis=1)
 
         y_NK, kl_trace_S, h_trace_S, final_kl = _fit_jit(

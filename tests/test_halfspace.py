@@ -1060,15 +1060,6 @@ def test_jit_vmap_matches_eager(manifold, points, c, tolerance):
         np.testing.assert_allclose(compiled, eager, atol=atol / math.sqrt(c), rtol=rtol, err_msg=name)
 
 
-def test_version_idx_accepted_and_ignored(manifold, points, c):
-    x, y, _ = _split3(points)
-    x0, y0 = x[0], y[0]
-    assert manifold.VERSION_DEFAULT == 0
-    assert jnp.array_equal(manifold.dist(x0, y0, c, version_idx=0), manifold.dist(x0, y0, c))
-    assert jnp.array_equal(manifold.dist(x0, y0, c, version_idx=7), manifold.dist(x0, y0, c))
-    assert jnp.array_equal(manifold.dist_0(x0, c, version_idx=1), manifold.dist_0(x0, c))
-
-
 def test_implicit_batch_matches_per_row(manifold, points, c):
     """``proj``/``expmap_0``/``logmap_0``/``scalar_mul`` accept a ``(B, dim)`` array and equal the per-row calls.
 

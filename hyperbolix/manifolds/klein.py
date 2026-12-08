@@ -50,11 +50,6 @@ from .poincare import _expmap_0 as _poincare_expmap_0
 from .poincare import _scalar_mul as _poincare_scalar_mul
 from .protocol import ScalarCurvature
 
-# Version selection constant. Klein has a single canonical implementation, kept for API
-# consistency with Poincare / Hyperboloid.
-VERSION_DEFAULT = 0
-
-
 # ---------------------------------------------------------------------------
 # Core helpers
 # ---------------------------------------------------------------------------
@@ -447,8 +442,6 @@ class Klein(ManifoldBase):
         Ungar. "A Gyrovector Space Approach to Hyperbolic Geometry." 2009.
     """
 
-    VERSION_DEFAULT = VERSION_DEFAULT
-
     # -- Projection ----------------------------------------------------------
 
     def proj(self, x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
@@ -491,15 +484,12 @@ class Klein(ManifoldBase):
         x: Float[Array, "dim"],
         y: Float[Array, "dim"],
         c: ScalarCurvature,
-        version_idx: int = VERSION_DEFAULT,
     ) -> Float[Array, ""]:
         """Geodesic distance ``arsinh(S)/√c`` between Klein points (single implementation)."""
-        del version_idx  # only one implementation
         return _dist(self._cast(x), self._cast(y), self._cast_c(c))
 
-    def dist_0(self, x: Float[Array, "dim"], c: ScalarCurvature, version_idx: int = VERSION_DEFAULT) -> Float[Array, ""]:
+    def dist_0(self, x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
         """Geodesic distance from the origin."""
-        del version_idx
         return _dist_0(self._cast(x), self._cast_c(c))
 
     # -- Exp / log maps ------------------------------------------------------
