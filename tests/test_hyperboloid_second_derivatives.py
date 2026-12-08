@@ -245,3 +245,92 @@ def test_lorentz_sqdist_polar_is_sqdist_bitwise(dtype) -> None:
     want_MM = jax.jit(jax.vmap(jax.vmap(hyp_impl._sqdist, in_axes=(None, 0, None)), in_axes=(0, None, None)))(x_NA, y_NA, c)
     assert table_MM.shape == (len(radii_x), len(radii_y))
     assert np.asarray(table_MM).tobytes() == np.asarray(want_MM).tobytes()
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Hessians and mixed c-partials against finite differences, float32 against float64, non-finite inputs (H2)
+# ---------------------------------------------------------------------------------------------------------------
+
+# `dist` is not differentiable at a coincident pair, and its smoothened slot has curvature 1/(10·eps) there, which
+# no finite difference resolves: those combinations are tested by their values (test_coincident_pair_...).
+_FD_PARAMS = [
+    (name, set_name) for name in OPS for set_name in _SETS if not (name in _DIST_OPS and set_name in _COINCIDENT_SETS)
+]
+# Float64 Hessian against fourth-order differences: measured at most 5.7e-9 (PV logmap, both points at the origin;
+# 3.7e-11 elsewhere), the differences' own accuracy. 1.7 was off by 1.2 on a ray and by 2.4e15 at the origin.
+_FD64_BOUND = 1e-7
+# Float32 against float64 at the same stored inputs. The spec's float32 rows (hessian-spec/spec.md section 13, the
+# n1g run of gemini-check, against mpmath, offsets down to 1e-20): Hessian in (x_s, y_s) 5.1e-5, mixed partials in c
+# 1.5e-3, gradient 5.9e-5. Measured here (offsets 0 to 1e-3): 3.2e-6 (logmap, opposite ray), 3.5e-4 (PV
+# gyro_difference, both at the origin), 6.9e-5 (squared distances, coincident set at offset 1e-3, c = 0.1).
+_F32_BOUNDS = {"xy": 1e-4, "c": 3e-3, "grad": 1e-4}
+
+
+@pytest.mark.parametrize(("name", "set_name"), _FD_PARAMS)
+def test_hessian_matches_finite_differences(name: str, set_name: str) -> None:
+    """Float64 Hessian in ``(x_s, y_s, c)``, under ``jit(vmap)`` over the three curvatures and five offsets (0 to
+    1e-3), against fourth-order central differences of the float64 gradient. 1.7 failed on every ray (relative error
+    1.2: the squared norm of a unit-vector difference has Hessian 0 where it should be ``2·I``) and at the origin
+    (2.4e15)."""
+    z_NZ = _cases_Z(set_name)
+    got_NZZ = np.asarray(_hessian_fn(name)(jnp.asarray(z_NZ, jnp.float64)))
+    want_NZZ = _fd_hessian(name, z_NZ)
+    errs = [_rel(g, w) for g, w in zip(got_NZZ, want_NZZ, strict=True)]
+    worst = int(np.argmax(errs))
+    assert errs[worst] <= _FD64_BOUND, (z_NZ[worst], errs[worst])
+
+
+@pytest.mark.parametrize("name", list(OPS))
+def test_eager_hessian_matches_jit(name: str) -> None:
+    """Without ``jit`` and ``vmap`` the Hessian is the same to rounding (one case per set, ``c = 1``, offset 0)."""
+    sets = [s for s in _SETS if not (name in _DIST_OPS and s in _COINCIDENT_SETS)]
+    z_NZ = np.stack([_cases_Z(s)[len(OFFSETS)] for s in sets])  # c = 1, offset 0
+    want_NZZ = np.asarray(_hessian_fn(name)(jnp.asarray(z_NZ)))
+    hess = jax.hessian(OPS[name])
+    for z_Z, want_ZZ in zip(z_NZ, want_NZZ, strict=True):
+        assert _rel(np.asarray(hess(jnp.asarray(z_Z))), want_ZZ) <= 1e-12, z_Z
+
+
+@pytest.mark.parametrize(("name", "set_name"), _FD_PARAMS)
+def test_float32_derivatives_match_float64(name: str, set_name: str) -> None:
+    """Float32 gradient, Hessian in ``(x_s, y_s)`` and mixed partials in ``c`` against float64 at the same stored
+    inputs, within the spec's float32 rows (``_F32_BOUNDS``). 1.7 had NaN Hessian entries on these sets."""
+    z32_NZ = _cases_Z(set_name).astype(np.float32)
+    z64_NZ = z32_NZ.astype(np.float64)
+    h32_NZZ = np.asarray(_hessian_fn(name)(jnp.asarray(z32_NZ)), np.float64)
+    h64_NZZ = np.asarray(_hessian_fn(name)(jnp.asarray(z64_NZ)))
+    g32_NZ = np.asarray(_grad_fn(name)(jnp.asarray(z32_NZ)), np.float64)
+    g64_NZ = np.asarray(_grad_fn(name)(jnp.asarray(z64_NZ)))
+    xy = slice(0, 2 * D)
+    for i, z_Z in enumerate(z64_NZ):
+        errs = {
+            "xy": _rel(h32_NZZ[i, xy, xy], h64_NZZ[i, xy, xy]),
+            "c": _rel(h32_NZZ[i, :, 2 * D], h64_NZZ[i, :, 2 * D]),
+            "grad": _rel(g32_NZ[i], g64_NZ[i]),
+        }
+        assert all(errs[k] <= _F32_BOUNDS[k] for k in errs), (z_Z, errs)
+
+
+def _near_point(dtype, x0):
+    return jnp.asarray([x0, 0.01, 0.02], dtype=dtype)
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_overflowed_time_coordinate_of_a_near_point_stays_non_finite(dtype) -> None:
+    """A stored time coordinate that is ``inf``, ``-inf`` or NaN on a point whose spatial part is near the origin
+    (``hessian-spec/gemini-check/t2_inf_near.py``): every distance and map involving it is non-finite, ``inf`` for
+    ``dist`` against a finite point when the time coordinate is ``+inf``. 1.7 returned the finite ``dist = 91.1``
+    for ``x₀ = -inf`` (and 0 for two such points)."""
+    manifold = Hyperboloid(dtype=dtype)
+    c = 1.0
+    y_A = manifold.proj(jnp.asarray([1.0, 0.03, -0.04], dtype=dtype), c)
+    for x0 in (np.inf, -np.inf, np.nan):
+        bad_A = _near_point(dtype, x0)
+        for a_A, b_A in ((bad_A, y_A), (y_A, bad_A), (bad_A, bad_A)):
+            for fn in (manifold.dist, manifold.sqdist, manifold.lorentzian_sqdist):
+                assert not np.isfinite(float(fn(a_A, b_A, c))), (x0, fn.__name__, a_A, b_A)
+            assert not np.all(np.isfinite(np.asarray(manifold.logmap(a_A, b_A, c)))), (x0, a_A, b_A)
+        assert not np.all(np.isfinite(np.asarray(manifold.gyro_difference(y_A, bad_A, c)))), x0
+        if x0 == np.inf:
+            assert float(manifold.dist(bad_A, y_A, c)) == np.inf
+            assert float(manifold.dist(y_A, bad_A, c)) == np.inf
