@@ -121,7 +121,7 @@ def test_conv_fhnn_1x1_matches_numpy_transcription(c):
 
 @pytest.mark.parametrize("pad_mode", ["edge", "origin"])
 def test_pad_mode_matches_padding_by_hand(pad_mode):
-    """SAME with ``pad_mode`` equals VALID on the input padded by hand (default ``"edge"``, as before)."""
+    """SAME with ``pad_mode`` equals VALID on the input padded by hand."""
     c = 0.5
     manifold = Hyperboloid(dtype=jnp.float64)
     space = np.random.default_rng(0).standard_normal((2, 5, 6, 3)) * 0.4
@@ -139,32 +139,24 @@ def test_pad_mode_matches_padding_by_hand(pad_mode):
     np.testing.assert_allclose(np.asarray(same(x, c)), np.asarray(valid(x_padded, c)), rtol=1e-13, atol=1e-13)
 
 
-def test_pad_mode_default_is_edge_and_invalid_raises():
-    manifold = Hyperboloid(dtype=jnp.float32)
-    assert (
-        HyperboloidFHNNConv2D(
-            in_channels=4,
-            out_channels=5,
-            kernel_size=3,
-            rngs=nnx.Rngs(0),
-            input_space="manifold",
-            pad_mode="edge",
-            deterministic=True,
-            dtype=manifold.dtype,
-        ).pad_mode
-        == "edge"
-    )
+def test_pad_mode_default_is_origin_and_invalid_raises():
+    """The 2.0 default is ``"origin"`` (1.7: ``"edge"``); ``pad_mode="edge"`` still gives the 1.7 layer."""
+    c = 0.5
+    space = np.random.default_rng(0).standard_normal((2, 5, 6, 3)) * 0.4
+    x = jnp.asarray(np.concatenate([np.sqrt(np.sum(space**2, -1, keepdims=True) + 1 / c), space], -1), jnp.float32)
+    conv_kw = {"in_channels": 4, "out_channels": 5, "kernel_size": 3, "input_space": "manifold"}
+    default = HyperboloidFHNNConv2D(**conv_kw, rngs=nnx.Rngs(0))
+    edge = HyperboloidFHNNConv2D(**conv_kw, pad_mode="edge", rngs=nnx.Rngs(0))
+    assert default.pad_mode == "origin"
+    y_default, y_edge = default(x, c), edge(x, c)
+    assert jnp.array_equal(y_default, HyperboloidFHNNConv2D(**conv_kw, pad_mode="origin", rngs=nnx.Rngs(0))(x, c))
+    assert jnp.array_equal(y_default[:, 1:-1, 1:-1], y_edge[:, 1:-1, 1:-1])  # the interior reads no padding
+    assert not jnp.allclose(y_default, y_edge)
+    valid = HyperboloidFHNNConv2D(**conv_kw, padding="VALID", rngs=nnx.Rngs(0))
+    x_edge = jnp.pad(x, ((0, 0), (1, 1), (1, 1), (0, 0)), mode="edge")
+    np.testing.assert_allclose(np.asarray(y_edge), np.asarray(valid(x_edge, c)), rtol=1e-6, atol=1e-6)
     with pytest.raises(ValueError, match="pad_mode"):
-        HyperboloidFHNNConv2D(
-            in_channels=4,
-            out_channels=5,
-            kernel_size=3,
-            rngs=nnx.Rngs(0),
-            pad_mode="zeros",
-            input_space="manifold",
-            deterministic=True,
-            dtype=manifold.dtype,
-        )
+        HyperboloidFHNNConv2D(**conv_kw, pad_mode="zeros", rngs=nnx.Rngs(0))
 
 
 # --------------------------------------------------------------------------- #

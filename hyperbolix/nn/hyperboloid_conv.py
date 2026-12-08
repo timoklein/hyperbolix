@@ -377,10 +377,9 @@ class HyperboloidFHCNNConv2D(nnx.Module):
         bias from ``U(-s, s)`` with ``s = sqrt(2 / ((in_channels - 1) * kh * kw))``,
         which shrinks the spread about 0.8x to 0.9x per layer in the same setting.
     pad_mode : str
-        How ``"SAME"`` padding fills the border pixels: ``"edge"`` replicates the border
-        points (default), ``"origin"`` fills them with the manifold origin
-        ``(1/sqrt(c), 0, ..., 0)``, as :class:`HyperboloidFGGConv2D` and
-        :class:`HyperboloidILNNConv2D` do by default.
+        How ``"SAME"`` padding fills the border pixels: ``"origin"`` fills them with the
+        manifold origin ``(1/sqrt(c), 0, ..., 0)`` (default, as in every hyperboloid
+        convolution), ``"edge"`` replicates the border points.
     dtype : DTypeLike or None
         Compute and output dtype; None (default) uses the input's dtype.
     param_dtype : DTypeLike
@@ -409,7 +408,7 @@ class HyperboloidFHCNNConv2D(nnx.Module):
         stride: int | tuple[int, int] = 1,
         padding: str = "SAME",
         init: str = "fan_in",
-        pad_mode: str = "edge",
+        pad_mode: str = "origin",
         dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
     ):
@@ -539,9 +538,9 @@ class HyperboloidFHNNConv2D(nnx.Module):
         ``dropout_rate`` drops only after ``model.train()`` or an explicit
         ``deterministic=False``). Overridable at call time.
     pad_mode : str
-        How ``"SAME"`` padding fills the border pixels: ``"edge"`` replicates the border
-        points (default), ``"origin"`` fills them with the manifold origin
-        ``(1/sqrt(c), 0, ..., 0)``.
+        How ``"SAME"`` padding fills the border pixels: ``"origin"`` fills them with the
+        manifold origin ``(1/sqrt(c), 0, ..., 0)`` (default, as in every hyperboloid
+        convolution), ``"edge"`` replicates the border points.
     dtype : DTypeLike or None
         Compute and output dtype; None (default) uses the input's dtype.
     param_dtype : DTypeLike
@@ -579,7 +578,7 @@ class HyperboloidFHNNConv2D(nnx.Module):
         activation: Callable[[Array], Array] | None = None,
         dropout_rate: float | None = None,
         deterministic: bool = True,
-        pad_mode: str = "edge",
+        pad_mode: str = "origin",
         dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
     ):

@@ -676,7 +676,7 @@ def test_building_blocks_take_options_keyword_only():
         extract_patches(x_BHWA, (3, 3), (1, 1), "SAME")  # 1.7 order
     with pytest.raises(TypeError):
         extract_patches(x_BHWA, kernel_size=(3, 3), stride=(1, 1), padding="SAME")  # c has no default
-    patches = extract_patches(x_BHWA, None, kernel_size=(3, 3), stride=(1, 1), padding="SAME")
+    patches = extract_patches(x_BHWA, 1.0, kernel_size=(3, 3), stride=(1, 1), padding="SAME")
     assert patches.shape == (1, 4, 4, 3, 3, 3)
     z_SA = jnp.ones((5, 3), jnp.float32) * jnp.asarray([jnp.sqrt(2.0), 1.0, 0.0])
     positions = jnp.arange(5)
