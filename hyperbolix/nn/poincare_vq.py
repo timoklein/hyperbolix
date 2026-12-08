@@ -75,8 +75,8 @@ class PoincareVQOutput(NamedTuple):
     Attributes
     ----------
     quantized : Array, shape (N, C)
-        Decoder input — a tangent vector at the origin, in the layer's ``dtype``.
-        Carries the straight-through gradient.
+        Decoder input — a tangent vector at the origin, in the compute dtype (the layer's
+        ``dtype``, or the input's when it is None). Carries the straight-through gradient.
     indices : Array, shape (N,), int32
         Selected code index per token. Feeds perplexity and the EMA update.
     loss : Array, scalar
@@ -158,7 +158,7 @@ class PoincareVQEmbedding(nnx.Module):
     dead_code_revival : bool
         Enable GGBall dead-code revival in :meth:`ema_update` (default: False).
     dtype : DTypeLike or None
-        Compute and output dtype (default: ``jnp.float32``); ``None`` = the input's dtype.
+        Compute and output dtype; ``None`` (the default) = the input's dtype.
     param_dtype : DTypeLike
         Init draw dtype and storage dtype of the codebook and cluster-size
         buffers, never below float32 for storage (default: jnp.float32).
@@ -177,7 +177,7 @@ class PoincareVQEmbedding(nnx.Module):
         ema_decay: float = 0.99,
         dead_code_threshold: float = 1.0,
         dead_code_revival: bool = False,
-        dtype: DTypeLike | None = jnp.float32,
+        dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
     ) -> None:
         self.num_codes = num_codes
@@ -224,7 +224,9 @@ class PoincareVQEmbedding(nnx.Module):
         (1.6.0: 4224 MiB). The block size is set per call, so under ``vmap`` the memory grows
         with the mapped size: a ``vmap`` over 4 sequences of 8192 tokens needs 4224 MiB.
         """
-        x_NC = x
+        # The compute dtype: the layer's `dtype`, else the input's. The input is cast once here, so the
+        # straight-through sum below and every output are in it too.
+        x_NC = x if self.dtype is None else jnp.asarray(x, dtype=self.dtype)
         manifold = Poincare(dtype=jnp.result_type(x_NC))
 
         # Lift to the ball. expmap_0 is single-vector — MUST be vmapped, else it
@@ -262,7 +264,7 @@ class PoincareVQEmbedding(nnx.Module):
 
         perplexity = _codebook_perplexity(indices_N, self.num_codes)
         return PoincareVQOutput(
-            quantized=quantized_NC if self.dtype is None else quantized_NC.astype(self.dtype),
+            quantized=quantized_NC,
             indices=indices_N,
             loss=loss,
             perplexity=perplexity,
@@ -398,7 +400,7 @@ class PoincareVQMLR(nnx.Module):
     rngs : nnx.Rngs
         RNGs for the MLR parameter init.
     dtype : DTypeLike or None
-        Compute and output dtype (default: ``jnp.float32``); ``None`` = the input's dtype.
+        Compute and output dtype; ``None`` (the default) = the input's dtype.
     param_dtype : DTypeLike
         Storage dtype of the MLR parameters (default: jnp.float32).
     """
@@ -409,7 +411,7 @@ class PoincareVQMLR(nnx.Module):
         num_codes: int,
         dim: int,
         rngs: nnx.Rngs,
-        dtype: DTypeLike | None = jnp.float32,
+        dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
     ) -> None:
         self.num_codes = num_codes
@@ -454,7 +456,9 @@ class PoincareVQMLR(nnx.Module):
         from its ``default`` stream; an ``Rngs`` without one uses its ``gumbel`` stream,
         else its first stream other than ``params``, else ``params`` (which then advances).
         """
-        x_NC = x
+        # The compute dtype: the layer's `dtype`, else the input's. The input is cast once here, so the
+        # straight-through sum below and every output are in it too.
+        x_NC = x if self.dtype is None else jnp.asarray(x, dtype=self.dtype)
         manifold = Poincare(dtype=jnp.result_type(x_NC))
 
         # Score the tangent input as expmap_0 would place it, without forming the ball point: the
@@ -493,7 +497,7 @@ class PoincareVQMLR(nnx.Module):
 
         perplexity = _codebook_perplexity(indices_N, self.num_codes)
         return PoincareVQOutput(
-            quantized=z_q_NC if self.dtype is None else z_q_NC.astype(self.dtype),
+            quantized=z_q_NC,
             indices=indices_N,
             loss=jnp.zeros((), dtype=z_NC.dtype),  # HyperVQ is reconstruction-only
             perplexity=perplexity,

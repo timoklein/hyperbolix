@@ -570,7 +570,7 @@ def _manifold_layer_cases():
             in_dim=5, out_dim=3, rngs=_rngs(), input_space="manifold", dtype=P32.dtype
         )(x5_BI, c),
         "poincare.PoincareBatchNorm2D": lambda c: PoincareBatchNorm2D(dim=3, dtype=P32.dtype)(v_BHWC, c),
-        # The VQ layers cast `quantized` to `dtype`; `z` is in the input's dtype.
+        # The VQ layers compute in `dtype`; the case reads the lifted points `z`.
         "poincare.HypVQEmbeddingPoincare": lambda c: (
             PoincareVQEmbedding(num_codes=6, dim=5, rngs=_rngs(), init_scale=0.3, dtype=jnp.float32)(v_NC, c).z
         ),
@@ -714,7 +714,7 @@ def test_float64_curvature_keeps_float32(name, spelling):
 
 
 def _vq_z(vq):
-    """The VQ layers' manifold-dtype output (``quantized`` is cast to ``out_dtype`` whatever the input)."""
+    """The VQ layers' lifted points ``z``, in the layer's compute dtype."""
     return lambda x, c: vq(x, c).z
 
 
@@ -898,26 +898,7 @@ FLOAT64_INPUT_CASES = {
 }
 
 
-# The quantizers' ``dtype`` is their output dtype only until step 5 of the 2.0 build makes it the
-# compute dtype (build decision of 2026-12-08); until then their ``z`` follows a float64 input. The
-# xfail is strict, so the cases fail again, and the marks have to go, once ``dtype`` decides ``z``.
-_Z_FOLLOWS_THE_INPUT_UNTIL_DTYPE_IS_THE_COMPUTE_DTYPE = ("HypVQEmbeddingPoincare", "HypVQMLRPoincare")
-
-
-@pytest.mark.parametrize(
-    "name",
-    [
-        pytest.param(
-            name,
-            marks=pytest.mark.xfail(
-                strict=True, reason="the quantizers' dtype becomes their compute dtype in a later 2.0 step"
-            ),
-        )
-        if name in _Z_FOLLOWS_THE_INPUT_UNTIL_DTYPE_IS_THE_COMPUTE_DTYPE
-        else name
-        for name in sorted(FLOAT64_INPUT_CASES)
-    ],
-)
+@pytest.mark.parametrize("name", sorted(FLOAT64_INPUT_CASES))
 def test_float64_input_on_float32_manifold_keeps_float32(name):
     layer, x_BI = FLOAT64_INPUT_CASES[name]()
     ref = layer(x_BI, C_VAL)
@@ -991,9 +972,10 @@ def test_poincare_batchnorm_state_float32_with_float64_manifold():
 
 
 def test_vq_embedding_state_float32_with_float64_manifold():
-    # The EMA codebook update runs in the dtype of the points it is given (float64 here; 1.7: a
-    # float64 manifold); the codebook/cluster-size buffers must keep their float32 storage.
-    vq = PoincareVQEmbedding(num_codes=6, dim=3, rngs=nnx.Rngs(0), dtype=jnp.float32)
+    # The EMA codebook update runs in the dtype of the points it is given (float64 here: the layer
+    # computes in float64, 1.7's float64 manifold); the codebook/cluster-size buffers must keep their
+    # float32 storage.
+    vq = PoincareVQEmbedding(num_codes=6, dim=3, rngs=nnx.Rngs(0), dtype=jnp.float64)
     assert vq.codebook[...].dtype == F32
     assert vq.cluster_size[...].dtype == F32
     x = jax.random.normal(jax.random.PRNGKey(1), (12, 3), dtype=F64) * 0.1

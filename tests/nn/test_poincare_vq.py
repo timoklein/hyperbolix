@@ -5,8 +5,8 @@ Implements the verification harness from the porting brief
 
 * **batch-independence** — every per-token op must be vmapped; quantizing a
   1-row slice must match the corresponding row of the full batch (GOTCHA #1);
-* **shape / dtype contract** — the decoder input is float32 even under x64,
-  indices are int (GOTCHA #2);
+* **shape / dtype contract** — every output is in the layer's ``dtype`` (the compute dtype; the
+  input's when it is None), indices are int (GOTCHA #2);
 * **manifold membership** — lifted points and codebook rows lie on the ball;
 * **gradient routing** — the load-bearing checks. For the EMA embedding layer
   the codebook is a *buffer* and receives no gradient (only the commitment loss
@@ -670,12 +670,12 @@ def test_weighted_midpoint_gemm_memory_has_no_pair_tensor():
 # --------------------------------------------------------------------------- #
 # PoincareVQEmbedding (HVQ-VAE, EMA codebook)
 # --------------------------------------------------------------------------- #
-def _embedding(dtype, dim, num_codes=16, output_dtype=jnp.float32, **kw):
+def _embedding(dtype, dim, num_codes=16, **kw):
     manifold = Poincare(dtype=dtype)
     # param_dtype=dtype keeps codebook storage at the test's precision so the
     # f64-parametrized math tests (e.g. the 1e-7-tolerance EMA fixed point)
     # are not limited by the float32 storage default.
-    layer = PoincareVQEmbedding(num_codes=num_codes, dim=dim, rngs=nnx.Rngs(0), dtype=output_dtype, param_dtype=dtype, **kw)
+    layer = PoincareVQEmbedding(num_codes=num_codes, dim=dim, rngs=nnx.Rngs(0), dtype=dtype, param_dtype=dtype, **kw)
     return manifold, layer
 
 
@@ -688,10 +688,10 @@ def test_embedding_forward_contract(dtype, dim, c):
     out = layer(x, c)
     assert isinstance(out, PoincareVQOutput)
     assert out.quantized.shape == x.shape
-    assert out.quantized.dtype == jnp.float32  # manifold→decoder boundary cast
+    assert out.quantized.dtype == dtype  # the compute dtype (1.7: cast to out_dtype, float32)
     assert out.indices.shape == (32,)
     assert jnp.issubdtype(out.indices.dtype, jnp.integer)
-    assert out.z.dtype == dtype  # manifold island stays in manifold dtype
+    assert out.z.dtype == dtype
     assert _all_on_ball(manifold, out.z, c)
     assert jnp.isfinite(out.loss) and jnp.isfinite(out.perplexity)
     assert 1.0 - 1e-4 <= out.perplexity <= layer.num_codes + 1e-4
@@ -787,7 +787,7 @@ def test_embedding_ste_forward_identity(dtype, dim, c):
     x = _inputs(3, 16, dim, dtype)
     out = layer(x, c)
     q = layer.codebook[...][out.indices]
-    expected = jax.vmap(manifold.logmap_0, in_axes=(0, None))(q, c).astype(jnp.float32)
+    expected = jax.vmap(manifold.logmap_0, in_axes=(0, None))(q, c)
     atol, rtol = _tol(dtype)
     assert jnp.allclose(out.quantized, expected, atol=atol, rtol=rtol)
 
@@ -801,7 +801,7 @@ def test_embedding_quantized_matches_logmap_of_the_gathered_codes(dtype, num_tok
     is bit-identical eagerly, and under ``jit`` within the change jit makes to the 1.6 path itself; against
     ``logmap_0`` of the codes alone it differs by the STE sum's rounding (at most 1 ulp in float32)."""
     c, dim = 1.0, 8
-    manifold, layer = _embedding(dtype, dim, num_codes=16, output_dtype=dtype)
+    manifold, layer = _embedding(dtype, dim, num_codes=16)
     rng = np.random.default_rng(24)
     codes_KC = np.stack([_ball_point_at(a, rng.standard_normal(dim), c, jnp.float64) for a in np.linspace(0.0, 9.0, 16)])
     layer.codebook[...] = jnp.asarray(codes_KC, layer.codebook[...].dtype)
@@ -1126,7 +1126,7 @@ def test_embedding_jit(dtype, c):
 # --------------------------------------------------------------------------- #
 def _mlr(dtype, dim, num_codes=16):
     manifold = Poincare(dtype=dtype)
-    layer = PoincareVQMLR(num_codes=num_codes, dim=dim, rngs=nnx.Rngs(0), param_dtype=dtype, dtype=jnp.float32)
+    layer = PoincareVQMLR(num_codes=num_codes, dim=dim, rngs=nnx.Rngs(0), param_dtype=dtype, dtype=dtype)
     return manifold, layer
 
 
@@ -1138,7 +1138,7 @@ def test_mlr_forward_contract(dtype, dim, c):
     x = _inputs(1, 32, dim, dtype)
     out = layer(x, c, rngs=nnx.Rngs(1))
     assert out.quantized.shape == x.shape
-    assert out.quantized.dtype == jnp.float32
+    assert out.quantized.dtype == dtype
     assert out.indices.shape == (32,)
     assert jnp.issubdtype(out.indices.dtype, jnp.integer)
     assert out.z.dtype == dtype
@@ -1333,11 +1333,11 @@ def test_embedding_bfloat16_buffers_keep_moving():
 
 
 def test_mlr_codebook_matmul_computes_in_the_manifold_dtype():
-    """float64 parameters on a float32 input: the implicit-codebook matmul runs in float32, like
-    the scores, so ``dtype=float64`` returns the float32 result (equal to float32 parameters
-    holding the same values) instead of a float64 product."""
+    """float64 parameters on a float32 layer: the implicit-codebook matmul runs in float32, like
+    the scores, so it returns the float32 result (equal to float32 parameters holding the same
+    values) instead of a float64 product."""
     layers = [
-        PoincareVQMLR(num_codes=8, dim=4, rngs=nnx.Rngs(0), dtype=jnp.float64, param_dtype=dt)
+        PoincareVQMLR(num_codes=8, dim=4, rngs=nnx.Rngs(0), dtype=jnp.float32, param_dtype=dt)
         for dt in (jnp.float64, jnp.float32)
     ]
     layers[1].mlr.bias[...] = layers[1].mlr.bias[...] + 0.3
@@ -1348,6 +1348,7 @@ def test_mlr_codebook_matmul_computes_in_the_manifold_dtype():
     for layer in layers:
         layer.train()
         outs.append(layer(x, 1.0, rngs=nnx.Rngs(4)).quantized)
+    assert outs[0].dtype == outs[1].dtype == jnp.float32
     assert jnp.array_equal(outs[0], outs[1])
 
 
@@ -1405,14 +1406,26 @@ def test_vq_layers_require_their_arguments(layer_cls):
 
 
 @pytest.mark.parametrize("layer_cls", [PoincareVQEmbedding, PoincareVQMLR], ids=["embedding", "mlr"])
-def test_vq_dtype_is_the_output_dtype(layer_cls):
-    """``dtype`` (default float32) is the dtype of ``output.quantized``; ``None`` keeps the input's dtype.
-    The lifted points and the loss stay in the input's dtype."""
-    x = _inputs(0, 5, 3, jnp.float64)
-    for dtype, want in ((jnp.float32, jnp.float32), (None, jnp.float64)):
+def test_vq_dtype_is_the_compute_and_output_dtype(layer_cls):
+    """``dtype`` is the compute and output dtype, as on every layer: the default ``None`` is the input's
+    dtype, so a float64 input gives float64 ``quantized``, ``z`` and ``loss`` (1.7 cast ``quantized`` to
+    ``out_dtype``, float32, whatever it computed in). ``dtype=jnp.float32`` on a float64 input computes in
+    float32: every output equals the layer's output on the input cast to float32, bit for bit."""
+    x64 = _inputs(0, 5, 3, jnp.float64)
+
+    def run(dtype, x):
         layer = layer_cls(num_codes=4, dim=3, rngs=nnx.Rngs(0), dtype=dtype)
         if layer_cls is PoincareVQMLR:
             layer.eval()
-        out = layer(x, 1.0)
-        assert out.quantized.dtype == want
-        assert out.z.dtype == jnp.float64 and out.loss.dtype == jnp.float64
+        return layer(x, 1.0)
+
+    default = run(None, x64)
+    for field in ("quantized", "z", "loss"):
+        assert getattr(default, field).dtype == jnp.float64, field
+    pinned = run(jnp.float32, x64)
+    cast_first = run(None, x64.astype(jnp.float32))
+    for field in ("quantized", "z", "loss", "indices"):
+        got, want = getattr(pinned, field), getattr(cast_first, field)
+        assert got.dtype == want.dtype, field
+        assert jnp.array_equal(got, want), field
+    assert pinned.quantized.dtype == jnp.float32
