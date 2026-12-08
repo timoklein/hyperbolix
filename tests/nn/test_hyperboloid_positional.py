@@ -8,7 +8,7 @@ import pytest
 from flax import nnx
 
 from hyperbolix.manifolds import Hyperboloid
-from hyperbolix.nn.hyperboloid_core import lorentz_residual
+from hyperbolix.nn.hyperboloid_core import hyperboloid_residual
 from hyperbolix.nn.hyperboloid_positional import (
     HyperbolicRoPE,
     HypformerPositionalEncoding,
@@ -65,7 +65,7 @@ def test_lorentz_residual_manifold_constraint(dtype, c):
     x = _make_hyperboloid_points(key1, (8, 4), c=c).astype(dtype)
     y = _make_hyperboloid_points(key2, (8, 4), c=c).astype(dtype)
 
-    out = lorentz_residual(x, y, w_y=0.5, c=c)
+    out = hyperboloid_residual(x, y, c, w_y=0.5)
 
     is_valid = jax.vmap(hyperboloid.is_in_manifold, in_axes=(0, None))(out, c)
     assert is_valid.all(), f"Manifold constraint violated for c={c}, dtype={dtype}"
@@ -79,7 +79,7 @@ def test_lorentz_residual_various_weights(w_y):
     x = _make_hyperboloid_points(key1, (8, 6), c=c)
     y = _make_hyperboloid_points(key2, (8, 6), c=c)
 
-    out = lorentz_residual(x, y, w_y=w_y, c=c)
+    out = hyperboloid_residual(x, y, c, w_y=w_y)
 
     is_valid = jax.vmap(hyperboloid.is_in_manifold, in_axes=(0, None))(out, c)
     assert is_valid.all(), f"Manifold constraint violated for w_y={w_y}"
@@ -92,7 +92,7 @@ def test_lorentz_residual_w_y_zero():
     x = _make_hyperboloid_points(key, (4, 6), c=c)
     y = jnp.zeros_like(x)  # y doesn't matter when w_y=0
 
-    out = lorentz_residual(x, y, w_y=0.0, c=c)
+    out = hyperboloid_residual(x, y, c, w_y=0.0)
 
     # For valid hyperboloid points: <x,x>_L = -1/c, so denom = sqrt(c * 1/c) = 1
     assert jnp.allclose(out, x, atol=1e-5), "w_y=0 should return input (up to normalization)"
@@ -105,7 +105,7 @@ def test_lorentz_residual_batch_seq_shape():
     x = _make_hyperboloid_seq(key1, 2, 10, 8, c=c)
     y = _make_hyperboloid_seq(key2, 2, 10, 8, c=c)
 
-    out = lorentz_residual(x, y, w_y=0.3, c=c)
+    out = hyperboloid_residual(x, y, c, w_y=0.3)
     assert out.shape == x.shape
 
 

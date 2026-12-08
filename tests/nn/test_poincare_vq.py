@@ -83,7 +83,7 @@ def test_weighted_midpoint_idempotent(dtype, dim, c):
     p = manifold.expmap_0(jax.random.normal(jax.random.key(0), (dim,), dtype=dtype) * 0.3, c)
     points_MC = jnp.broadcast_to(p, (5, dim))
     weights_NM = jnp.ones((1, 5), dtype=dtype)
-    mid = poincare_weighted_midpoint(points_MC, weights_NM, manifold, c)
+    mid = poincare_weighted_midpoint(points_MC, weights_NM, c)
     assert mid.shape == (1, dim)
     assert jnp.allclose(mid[0], p, atol=atol, rtol=rtol)
 
@@ -96,7 +96,7 @@ def test_weighted_midpoint_on_ball(dtype, dim, c):
     manifold = Poincare(dtype=dtype)
     pts = jax.vmap(manifold.expmap_0, in_axes=(0, None))(_inputs(1, 6, dim, dtype), c)
     weights = jax.random.uniform(jax.random.key(2), (4, 6), dtype=dtype)
-    mids = poincare_weighted_midpoint(pts, weights, manifold, c)
+    mids = poincare_weighted_midpoint(pts, weights, c)
     assert mids.shape == (4, dim)
     assert jnp.isfinite(mids).all()
     assert _all_on_ball(manifold, mids, c)
@@ -114,7 +114,7 @@ def test_weighted_midpoint_empty_row_is_origin(dtype, dim):
     manifold = Poincare(dtype=dtype)
     atol, _ = _tol(dtype)
     pts = jax.vmap(manifold.expmap_0, in_axes=(0, None))(_inputs(3, 6, dim, dtype), c)
-    mid = poincare_weighted_midpoint(pts, jnp.zeros((1, 6), dtype=dtype), manifold, c)
+    mid = poincare_weighted_midpoint(pts, jnp.zeros((1, 6), dtype=dtype), c)
     assert jnp.isfinite(mid).all()
     assert jnp.allclose(mid[0], jnp.zeros((dim,), dtype=dtype), atol=atol)
 
@@ -125,7 +125,7 @@ def test_weighted_midpoint_jit(dtype, c):
     manifold = Poincare(dtype=dtype)
     pts = jax.vmap(manifold.expmap_0, in_axes=(0, None))(_inputs(4, 6, 5, dtype), c)
     weights = jax.random.uniform(jax.random.key(5), (3, 6), dtype=dtype)
-    fn = jax.jit(lambda p, w: poincare_weighted_midpoint(p, w, manifold, c))
+    fn = jax.jit(lambda p, w: poincare_weighted_midpoint(p, w, c))
     assert jnp.isfinite(fn(pts, weights)).all()
 
 
@@ -154,7 +154,7 @@ def test_weighted_midpoint_far_identical_points_f32(a, on_gpu):
 
     def mid_radius(t):
         x_C = manifold.expmap_0(t * jnp.asarray(u_C / np.linalg.norm(u_C), dtype), c)  # scaled radius 2t
-        mid_C = poincare_weighted_midpoint(jnp.broadcast_to(x_C, (4, 5)), weights_1M, manifold, c)[0]
+        mid_C = poincare_weighted_midpoint(jnp.broadcast_to(x_C, (4, 5)), weights_1M, c)[0]
         return manifold.dist_0(mid_C, c)
 
     t = jnp.asarray(a / 2, dtype)
@@ -165,12 +165,12 @@ def test_weighted_midpoint_far_identical_points_f32(a, on_gpu):
 @pytest.mark.parametrize("c", [0.3, 1.0])
 def test_weighted_midpoint_is_the_lorentz_centroid_f64(c, on_gpu):
     """float64: the weighted gyromidpoint equals the Lorentz centroid of the lifted points
-    (``hyperboloid_to_poincare(lorentz_midpoint(...))``) to 1e-12, for clouds out to scaled radius 9
+    (``hyperboloid_to_poincare(hyperboloid_midpoint(...))``) to 1e-12, for clouds out to scaled radius 9
     with zero weights in some rows. float32 agrees with that float64 result to 5e-4 in distance:
     rounding a point at radius 9 to float32 alone moves it by up to λ·eps·‖x‖ ≈ 2.4e-4. On a GPU the
     float32 bound is 1e-3: the A100 gives 6.146e-4 at c = 0.3 (1.6.0 gives the same value there)."""
     from hyperbolix.manifolds.isometry_mappings import hyperboloid_to_poincare, poincare_to_hyperboloid
-    from hyperbolix.nn import lorentz_midpoint
+    from hyperbolix.nn import hyperboloid_midpoint
 
     rng = np.random.default_rng(1)
     radii_M = np.array([0.0, 0.5, 2.0, 5.0, 7.0, 8.5, 9.0])
@@ -183,14 +183,14 @@ def test_weighted_midpoint_is_the_lorentz_centroid_f64(c, on_gpu):
     weights64_NM = jnp.asarray(w_NM)
 
     manifold64 = Poincare(dtype=jnp.float64)
-    got_NC = poincare_weighted_midpoint(points64_MC, weights64_NM, manifold64, c)
+    got_NC = poincare_weighted_midpoint(points64_MC, weights64_NM, c)
     lifted_MA = jax.vmap(poincare_to_hyperboloid, in_axes=(0, None))(points64_MC, c)
-    ref_NC = jax.vmap(hyperboloid_to_poincare, in_axes=(0, None))(lorentz_midpoint(lifted_MA, weights64_NM, c), c)
+    ref_NC = jax.vmap(hyperboloid_to_poincare, in_axes=(0, None))(hyperboloid_midpoint(lifted_MA, weights64_NM, c), c)
     dist_N = jax.vmap(manifold64.dist, in_axes=(0, 0, None))(got_NC, ref_NC, c)
     assert float(jnp.max(dist_N)) < 1e-12, dist_N
 
-    manifold32 = Poincare(dtype=jnp.float32)
-    got32_NC = poincare_weighted_midpoint(points64_MC.astype(jnp.float32), weights64_NM.astype(jnp.float32), manifold32, c)
+    Poincare(dtype=jnp.float32)
+    got32_NC = poincare_weighted_midpoint(points64_MC.astype(jnp.float32), weights64_NM.astype(jnp.float32), c)
     dist32_N = jax.vmap(manifold64.dist, in_axes=(0, 0, None))(got32_NC.astype(jnp.float64), ref_NC, c)
     assert float(jnp.max(dist32_N)) < (1e-3 if on_gpu else 5e-4), dist32_N
 
@@ -211,7 +211,7 @@ def test_segment_midpoint_matches_the_dense_one_hot_midpoint(dtype):
     single_MC = [_ball_point_at(4.0, rng.standard_normal(4), c, dtype)]
     points_MC = jnp.stack(far_MC + spread_MC + single_MC)
     ids_M = jnp.asarray([0] * 5 + [1] * 4 + [3], dtype=jnp.int32)  # segment 2 is empty
-    dense_KC = poincare_weighted_midpoint(points_MC, jax.nn.one_hot(ids_M, 4, dtype=dtype).T, manifold, c)
+    dense_KC = poincare_weighted_midpoint(points_MC, jax.nn.one_hot(ids_M, 4, dtype=dtype).T, c)
     seg_KC = _poincare_segment_midpoint(points_MC, ids_M, 4, manifold, c)
     assert seg_KC.dtype == dtype
     assert jnp.array_equal(seg_KC[2], jnp.zeros(4, dtype))
@@ -242,9 +242,7 @@ def test_pair_midpoint_matches_the_two_point_weighted_midpoint(dtype, beta):
         + [_ball_point_at(a, rng.standard_normal(4), c, dtype) for a in rng.uniform(0.0, 8.0, 6)]
     )
     weights_12 = jnp.asarray([[beta, 1.0 - beta]], dtype)
-    reference_KC = jax.vmap(lambda x_C, y_C: poincare_weighted_midpoint(jnp.stack([x_C, y_C]), weights_12, manifold, c)[0])(
-        x_KC, y_KC
-    )
+    reference_KC = jax.vmap(lambda x_C, y_C: poincare_weighted_midpoint(jnp.stack([x_C, y_C]), weights_12, c)[0])(x_KC, y_KC)
     got_KC = _poincare_pair_midpoint(x_KC, y_KC, jnp.asarray(beta, dtype), manifold, c)
     assert got_KC.dtype == dtype
     dist_K = jax.vmap(manifold.dist, in_axes=(0, 0, None))(got_KC, reference_KC, c)
@@ -279,13 +277,13 @@ def test_weighted_midpoint_memory_is_bounded_for_many_rows():
     use): the Klein deviations are taken in row blocks, so the compiled temporary memory stays far
     below the (N, M, C) tensor, which is 1 GiB at N = 512, M = 8192, C = 64 in float32 (v1.5.2's
     GEMM form needed 2 MiB). Forward and gradient."""
-    manifold = Poincare(dtype=jnp.float32)
+    Poincare(dtype=jnp.float32)
     N, M, C = 512, 8192, 64
     points_MC = jax.ShapeDtypeStruct((M, C), jnp.float32)
     weights_NM = jax.ShapeDtypeStruct((N, M), jnp.float32)
 
     def fwd(p, w):
-        return poincare_weighted_midpoint(p, w, manifold, 1.0)
+        return poincare_weighted_midpoint(p, w, 1.0)
 
     def grad(p, w):
         return jax.grad(lambda p, w: jnp.sum(fwd(p, w)), argnums=(0, 1))(p, w)
@@ -304,13 +302,13 @@ def test_weighted_midpoint_row_blocks_match_the_dense_form(dtype, monkeypatch):
     from hyperbolix.nn import poincare_batchnorm
 
     c = 1.0
-    manifold = Poincare(dtype=dtype)
+    Poincare(dtype=dtype)
     rng = np.random.default_rng(5)
     points_MC = jnp.stack([_ball_point_at(a, rng.standard_normal(4), c, dtype) for a in (0.5, 2.0, 5.0, 8.0, 9.0, 3.0)])
     weights_NM = jnp.asarray(rng.uniform(0.0, 1.0, (7, 6)), dtype).at[2].set(0.0)
 
     def run(p, w):
-        return poincare_weighted_midpoint(p, w, manifold, c)
+        return poincare_weighted_midpoint(p, w, c)
 
     def loss(p, w):
         return jnp.sum(jnp.sin(run(p, w)))
@@ -348,69 +346,67 @@ def test_weighted_midpoint_derivatives_match_central_differences(form):
     may let ``form="gemm"`` take its floor, whose first derivative is exact there; at c = 0 it must not
     take it, because the floor lacks the spread term's c-derivative."""
     dtype = jnp.float64
-    manifold = Poincare(dtype=dtype)
+    Poincare(dtype=dtype)
     rng = np.random.default_rng(2)
     weights_NM = jnp.asarray(rng.uniform(0.2, 1.0, (2, 4)))
 
     def mid_of_points(c):
-        return lambda p_MC: poincare_weighted_midpoint(p_MC, weights_NM, manifold, c, form=form)
+        return lambda p_MC: poincare_weighted_midpoint(p_MC, weights_NM, c, centroid_form=form)
 
     _assert_matches_central_differences(mid_of_points(1.0), jnp.zeros((4, 3), dtype))  # origin cloud
     coincident_MC = jnp.broadcast_to(_ball_point_at(2.0, rng.standard_normal(3), 1.0, dtype), (4, 3))
     _assert_matches_central_differences(mid_of_points(1.0), coincident_MC)
     cloud_MC = jnp.stack([_ball_point_at(a, rng.standard_normal(3), 0.5, dtype) for a in (0.3, 1.0, 2.0, 3.0)])
+    _assert_matches_central_differences(lambda w: poincare_weighted_midpoint(cloud_MC, w, 0.5, centroid_form=form), weights_NM)
     _assert_matches_central_differences(
-        lambda w: poincare_weighted_midpoint(cloud_MC, w, manifold, 0.5, form=form), weights_NM
-    )
-    _assert_matches_central_differences(
-        lambda c: poincare_weighted_midpoint(cloud_MC, weights_NM, manifold, c, form=form), jnp.asarray(0.0, dtype)
+        lambda c: poincare_weighted_midpoint(cloud_MC, weights_NM, c, centroid_form=form), jnp.asarray(0.0, dtype)
     )
 
 
 @pytest.mark.parametrize("form", ["variance", "gemm"])
-def test_weighted_midpoint_computes_in_the_manifold_dtype(form):
-    """float64 points, weights and c into a float32 manifold give a float32 midpoint (the manifold's
-    dtype decides), equal to the result from float32 inputs."""
-    manifold = Poincare(dtype=jnp.float32)
+def test_weighted_midpoint_computes_in_the_points_dtype(form):
+    """float32 points with float64 weights and c give a float32 midpoint (the points' dtype decides),
+    equal to the result from float32 inputs; float64 points give a float64 midpoint."""
     pts64 = jax.vmap(Poincare(dtype=jnp.float64).expmap_0, in_axes=(0, None))(_inputs(6, 5, 3, jnp.float64), 1.0)
     w64 = jax.random.uniform(jax.random.key(7), (2, 5), dtype=jnp.float64)
-    got = poincare_weighted_midpoint(pts64, w64, manifold, jnp.asarray(1.0, jnp.float64), form=form)
+    got = poincare_weighted_midpoint(pts64.astype(jnp.float32), w64, jnp.asarray(1.0, jnp.float64), centroid_form=form)
     assert got.dtype == jnp.float32
-    ref = poincare_weighted_midpoint(pts64.astype(jnp.float32), w64.astype(jnp.float32), manifold, 1.0, form=form)
+    ref = poincare_weighted_midpoint(pts64.astype(jnp.float32), w64.astype(jnp.float32), 1.0, centroid_form=form)
     assert jnp.array_equal(got, ref)
+    assert poincare_weighted_midpoint(pts64, w64, 1.0, centroid_form=form).dtype == jnp.float64
 
 
 # --------------------------------------------------------------------------- #
-# poincare_weighted_midpoint(form="gemm"): S² from the contractions, floored where it is rounding
+# poincare_weighted_midpoint(centroid_form="gemm"): S² from the contractions, floored where it is rounding
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("dtype", DTYPES, ids=["f32", "f64"])
 def test_weighted_midpoint_variance_form_is_the_default(dtype):
     """``form="variance"`` is the call without ``form``, bit for bit, in value and gradient."""
     c = 1.0
-    manifold = Poincare(dtype=dtype)
+    Poincare(dtype=dtype)
     rng = np.random.default_rng(11)
     points_MC = jnp.stack([_ball_point_at(a, rng.standard_normal(4), c, dtype) for a in (0.5, 2.0, 5.0, 8.0, 9.0)])
     weights_NM = jnp.asarray(rng.uniform(0.0, 1.0, (3, 5)), dtype).at[1].set(0.0)
 
     def loss(p, w, **kw):
-        return jnp.sum(jnp.sin(poincare_weighted_midpoint(p, w, manifold, c, **kw)))
+        return jnp.sum(jnp.sin(poincare_weighted_midpoint(p, w, c, **kw)))
 
     base = (
-        poincare_weighted_midpoint(points_MC, weights_NM, manifold, c),
+        poincare_weighted_midpoint(points_MC, weights_NM, c),
         *jax.grad(loss, argnums=(0, 1))(points_MC, weights_NM),
     )
     named = (
-        poincare_weighted_midpoint(points_MC, weights_NM, manifold, c, form="variance"),
-        *jax.grad(lambda p, w: loss(p, w, form="variance"), argnums=(0, 1))(points_MC, weights_NM),
+        poincare_weighted_midpoint(points_MC, weights_NM, c, centroid_form="variance"),
+        *jax.grad(lambda p, w: loss(p, w, centroid_form="variance"), argnums=(0, 1))(points_MC, weights_NM),
     )
     for got, ref in zip(named, base, strict=True):
         assert jnp.array_equal(got, ref)
 
 
 def test_weighted_midpoint_rejects_an_unknown_form():
-    manifold = Poincare(dtype=jnp.float32)
+    Poincare(dtype=jnp.float32)
     with pytest.raises(ValueError, match="form must be"):
-        poincare_weighted_midpoint(jnp.zeros((2, 3)), jnp.ones((1, 2)), manifold, 1.0, form="literal")
+        poincare_weighted_midpoint(jnp.zeros((2, 3)), jnp.ones((1, 2)), 1.0, centroid_form="literal")
 
 
 @pytest.mark.parametrize("dtype", DTYPES, ids=["f32", "f64"])
@@ -425,8 +421,8 @@ def test_weighted_midpoint_gemm_matches_variance_near_the_origin(dtype, c):
     w_NM[1] = 0.0
     w_NM[2] = np.eye(7)[3]
     weights_NM = jnp.asarray(w_NM, dtype)
-    gemm_NC = poincare_weighted_midpoint(points_MC, weights_NM, manifold, c, form="gemm")
-    var_NC = poincare_weighted_midpoint(points_MC, weights_NM, manifold, c, form="variance")
+    gemm_NC = poincare_weighted_midpoint(points_MC, weights_NM, c, centroid_form="gemm")
+    var_NC = poincare_weighted_midpoint(points_MC, weights_NM, c, centroid_form="variance")
     dist_N = jax.vmap(manifold.dist, in_axes=(0, 0, None))(gemm_NC, var_NC, c)
     assert float(jnp.max(dist_N)) < (1e-5 if dtype == jnp.float32 else 1e-12), dist_N
 
@@ -484,12 +480,12 @@ def test_weighted_midpoint_gemm_floor_is_exact_on_coincident_points_far_out_f32(
 
     def radii_N(t):
         points_MC, weights_NM = _far_layout(kind, t, u_GC)
-        mid_NC = poincare_weighted_midpoint(points_MC, weights_NM, manifold32, 1.0, form="gemm")
+        mid_NC = poincare_weighted_midpoint(points_MC, weights_NM, 1.0, centroid_form="gemm")
         return jax.vmap(manifold32.dist_0, in_axes=(0, None))(mid_NC, 1.0)
 
     points_MC, weights_NM = _far_layout(kind, t, u_GC)
-    got_NC = poincare_weighted_midpoint(points_MC, weights_NM, manifold32, 1.0, form="gemm")
-    ref_NC = poincare_weighted_midpoint(points_MC.astype(jnp.float64), weights_NM.astype(jnp.float64), manifold64, 1.0)
+    got_NC = poincare_weighted_midpoint(points_MC, weights_NM, 1.0, centroid_form="gemm")
+    ref_NC = poincare_weighted_midpoint(points_MC.astype(jnp.float64), weights_NM.astype(jnp.float64), 1.0)
     plain_NC, floored_N = _unfloored_gemm_and_floor_rows(points_MC, weights_NM, manifold32, 1.0)
     dist_N = jax.vmap(manifold64.dist, in_axes=(0, 0, None))(got_NC.astype(jnp.float64), ref_NC, 1.0)
     slope_err_N = jnp.abs(jax.jacfwd(radii_N)(t) - 2.0)
@@ -526,8 +522,8 @@ def test_weighted_midpoint_gemm_floor_bounds_the_outward_error_of_tight_groups_f
     own_NM = np.repeat(np.eye(8, dtype=bool), 4, axis=1)
     weights_NM = jax.nn.softmax(jnp.where(own_NM, jnp.asarray(rng.standard_normal((8, 32)), jnp.float32), -jnp.inf), axis=-1)
 
-    got_NC = poincare_weighted_midpoint(points_MC, weights_NM, manifold32, c, form="gemm")
-    ref_NC = poincare_weighted_midpoint(points_MC.astype(jnp.float64), weights_NM.astype(jnp.float64), manifold64, c)
+    got_NC = poincare_weighted_midpoint(points_MC, weights_NM, c, centroid_form="gemm")
+    ref_NC = poincare_weighted_midpoint(points_MC.astype(jnp.float64), weights_NM.astype(jnp.float64), c)
     plain_NC, floored_N = _unfloored_gemm_and_floor_rows(points_MC, weights_NM, manifold32, c)
     assert bool(jnp.any(floored_N)), floored_N
     assert _outward_excess(got_NC, ref_NC, c) < 1e-2
@@ -550,11 +546,11 @@ def test_weighted_midpoint_gemm_takes_no_floor_for_negative_weights_or_nonpositi
         (sphere_points_MC, jnp.ones((1, 3)), -1.0, [True]),
         (sphere_points_MC, jnp.ones((1, 3)), 0.0, [False]),
     ):
-        got_NC = poincare_weighted_midpoint(points_MC, weights_NM, manifold, c, form="gemm")
+        got_NC = poincare_weighted_midpoint(points_MC, weights_NM, c, centroid_form="gemm")
         plain_NC, below_floor_N = _unfloored_gemm_and_floor_rows(points_MC, weights_NM, manifold, c)
         assert below_floor_N.tolist() == floored_rows, (c, below_floor_N)
         assert jnp.array_equal(got_NC[jnp.asarray(floored_rows)], plain_NC[jnp.asarray(floored_rows)]), c
-        var_NC = poincare_weighted_midpoint(points_MC, weights_NM, manifold, c)
+        var_NC = poincare_weighted_midpoint(points_MC, weights_NM, c)
         assert jnp.allclose(got_NC, var_NC, rtol=0.0, atol=1e-12), (c, got_NC, var_NC)
 
 
@@ -569,14 +565,14 @@ def test_weighted_midpoint_gemm_second_derivatives_match_central_differences():
     the floor get the floor's second derivative in the points, which misses the spread term's (its value and
     first derivative there are 0, its second derivative is not)."""
     dtype = jnp.float64
-    manifold = Poincare(dtype=dtype)
+    Poincare(dtype=dtype)
     rng = np.random.default_rng(2)
     weights_NM = jnp.asarray(rng.uniform(0.2, 1.0, (2, 4)))
     cloud_MC = jnp.stack([_ball_point_at(a, rng.standard_normal(3), 1.0, dtype) for a in (0.3, 1.0, 2.0, 3.0)])
     coincident_MC = jnp.broadcast_to(_ball_point_at(2.0, rng.standard_normal(3), 1.0, dtype), (4, 3))
 
     def mid(p_MC, c):
-        return poincare_weighted_midpoint(p_MC, weights_NM, manifold, c, form="gemm")
+        return poincare_weighted_midpoint(p_MC, weights_NM, c, centroid_form="gemm")
 
     for c0 in (0.0, 1e-6):
         c0 = jnp.asarray(c0, dtype)
@@ -614,7 +610,7 @@ def test_weighted_midpoint_gemm_c_derivative_where_nothing_cancels(dtype, c, rad
 
     def dmid_dc(manifold, form):
         def one(p_MC, w_NM, c):
-            return jax.jacfwd(lambda c: poincare_weighted_midpoint(p_MC, w_NM, manifold, c, form=form))(c)
+            return jax.jacfwd(lambda c: poincare_weighted_midpoint(p_MC, w_NM, c, centroid_form=form))(c)
 
         return jax.jit(jax.vmap(one, in_axes=(0, 0, None)))
 
@@ -634,14 +630,14 @@ def test_weighted_midpoint_gemm_empty_row_and_negative_weights(dtype):
     weights_NM = jnp.zeros((2, 6), dtype).at[1].set(jnp.linspace(0.1, 1.0, 6, dtype=dtype))
 
     def run(p):
-        return poincare_weighted_midpoint(p, weights_NM, manifold, c, form="gemm")
+        return poincare_weighted_midpoint(p, weights_NM, c, centroid_form="gemm")
 
     assert jnp.array_equal(run(pts)[0], jnp.zeros(4, dtype))
     grad = jax.grad(lambda p: jnp.sum(run(p) ** 2))(pts)
     assert jnp.isfinite(grad).all()
     signed_NM = jnp.asarray(np.random.default_rng(16).uniform(-0.5, 1.0, (4, 6)), dtype)
     for form in ("variance", "gemm"):
-        assert jnp.isfinite(poincare_weighted_midpoint(pts, signed_NM, manifold, c, form=form)).all(), form
+        assert jnp.isfinite(poincare_weighted_midpoint(pts, signed_NM, c, centroid_form=form)).all(), form
 
 
 @pytest.mark.parametrize("dtype", DTYPES, ids=["f32", "f64"])
@@ -655,7 +651,7 @@ def test_weighted_midpoint_gemm_under_jit_and_vmap(dtype):
     weights_HNM = jax.random.uniform(jax.random.key(18), (3, 5, 6), dtype)
 
     def run(p, w):
-        return poincare_weighted_midpoint(p, w, manifold, c, form="gemm")
+        return poincare_weighted_midpoint(p, w, c, centroid_form="gemm")
 
     loop_HNC = jnp.stack([run(points_HMC[h], weights_HNM[h]) for h in range(3)])
     tol = 1e-6 if dtype == jnp.float32 else 1e-14
@@ -668,12 +664,12 @@ def test_weighted_midpoint_gemm_memory_has_no_pair_tensor():
     temporary memory than one (N, M, C) block (64 MiB): the form contracts and never broadcasts, and the
     floor's per-row sign check of the weights is a plain reduction. (XLA:CPU measured 2.1 MiB forward and
     2.3 MiB for the gradient.)"""
-    manifold = Poincare(dtype=jnp.float32)
+    Poincare(dtype=jnp.float32)
     points_MC = jax.ShapeDtypeStruct((8192, 64), jnp.float32)
     weights_NM = jax.ShapeDtypeStruct((512, 8192), jnp.float32)
 
     def fwd(p, w):
-        return poincare_weighted_midpoint(p, w, manifold, 1.0, form="gemm")
+        return poincare_weighted_midpoint(p, w, 1.0, centroid_form="gemm")
 
     def grad(p, w):
         return jax.grad(lambda p, w: jnp.sum(fwd(p, w)), argnums=(0, 1))(p, w)

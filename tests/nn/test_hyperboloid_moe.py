@@ -39,7 +39,7 @@ ATOL = {jnp.float32: 2e-5, jnp.float64: 1e-10}
 def _make_points(key, c, dtype=jnp.float32, shape=(BATCH, SEQ), scale=0.5):
     """Hyperboloid points of shape (*shape, A) at moderate radius."""
     spatial = jax.random.normal(key, (*shape, DIM - 1), dtype=dtype) * scale
-    return spatial_to_hyperboloid(spatial, c, c)
+    return spatial_to_hyperboloid(spatial, c, c_out=c)
 
 
 def _make_moe(dtype=jnp.float32, seed=0, num_shared=NUM_SHARED, top_k=TOP_K, **kwargs):
@@ -205,7 +205,7 @@ def test_gate_update_bias_moves_toward_balance():
     kernel_OE = np.asarray(gate.kernel[...], np.float64)
     noise = np.random.default_rng(0).standard_normal((64, DIM - 1))
     spatial = 3.0 * kernel_OE[:, 0] / np.linalg.norm(kernel_OE[:, 0]) + 0.3 * noise
-    x = spatial_to_hyperboloid(jnp.asarray(spatial, dtype=jnp.float32), 1.0, 1.0)
+    x = spatial_to_hyperboloid(jnp.asarray(spatial, dtype=jnp.float32), 1.0, c_out=1.0)
 
     _, _, stats = gate(x)
     load0 = np.asarray(stats.mask).sum(0)

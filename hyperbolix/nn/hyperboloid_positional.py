@@ -22,7 +22,7 @@ from flax import nnx
 from jax.typing import DTypeLike
 from jaxtyping import Array, Float
 
-from .hyperboloid_core import lorentz_residual, spatial_to_hyperboloid
+from .hyperboloid_core import hyperboloid_residual, spatial_to_hyperboloid
 from .hyperboloid_linear import HTCLinear
 
 
@@ -33,7 +33,7 @@ class HypformerPositionalEncoding(nnx.Module):
     using a Lorentzian residual connection:
 
         p = HTCLinear(x)
-        result = lorentz_residual(x, p, w_y=epsilon, c=c)
+        result = hyperboloid_residual(x, p, c, w_y=epsilon)
 
     where epsilon is a FIXED scalar weight on the position contribution. The
     Hypformer reference keeps it a plain (non-learnable) tensor fixed at 1.0;
@@ -41,7 +41,7 @@ class HypformerPositionalEncoding(nnx.Module):
     drive it below -1, where ``x + epsilon * p`` leaves the upper hyperboloid
     sheet: a spacelike combination gives NaN, and a past-directed one a
     valid-looking but wrong point with no error (see
-    :func:`~hyperbolix.nn.hyperboloid_core.lorentz_residual`).
+    :func:`~hyperbolix.nn.hyperboloid_core.hyperboloid_residual`).
 
     Parameters
     ----------
@@ -60,7 +60,7 @@ class HypformerPositionalEncoding(nnx.Module):
         Bound for HTCLinear uniform weight initialization; ``None`` resolves to
         HTCLinear's fan-in-aware default ``sqrt(3 / in_features)`` (default: None).
     eps : float, optional
-        Numerical stability floor for lorentz_residual (default: 1e-7).
+        Numerical stability floor for hyperboloid_residual (default: 1e-7).
     param_dtype : DTypeLike
         Storage dtype of the trainable parameters, forwarded to the internal
         ``HTCLinear`` (default: jnp.float32). Compute precision follows the input
@@ -122,7 +122,7 @@ class HypformerPositionalEncoding(nnx.Module):
             Positionally-encoded points on hyperboloid with curvature c.
         """
         p = self.htc_linear(x, c_in=c, c_out=c)  # (..., d+1)
-        return lorentz_residual(x, p, w_y=self.epsilon, c=c, eps=self.eps)
+        return hyperboloid_residual(x, p, c, w_y=self.epsilon, eps=self.eps)
 
 
 def _apply_rotary_interleaved(
@@ -282,7 +282,7 @@ def hope(
 
     # Reconstruct time via the hyperboloid constraint (scale = 1 since c_in == c_out),
     # which is exactly the hrc(z, R, c, c) tail this function is documented to equal.
-    return spatial_to_hyperboloid(rotated_SD, c_in=c, c_out=c, eps=eps)  # (..., S, A)
+    return spatial_to_hyperboloid(rotated_SD, c, eps=eps)  # (..., S, A)
 
 
 class HyperbolicRoPE(nnx.Module):

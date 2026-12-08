@@ -33,7 +33,7 @@ def test_poincare_midpoint_on_manifold(make_poincare_points, dtype):
     manifold = Poincare(dtype=dtype)
     x_NC = make_poincare_points(key, (16, 8), c, dtype)
 
-    mid_C = poincare_midpoint(x_NC, manifold, c)
+    mid_C = poincare_midpoint(x_NC, c)
 
     assert mid_C.shape == (8,)
     assert manifold.is_in_manifold(mid_C, c, atol=1e-4)
@@ -44,11 +44,11 @@ def test_poincare_midpoint_identical_points(make_poincare_points, dtype):
     """Midpoint of N copies of the same point equals that point."""
     key = jax.random.PRNGKey(0)
     c = 1.0
-    manifold = Poincare(dtype=dtype)
+    Poincare(dtype=dtype)
     single = make_poincare_points(key, (4,), c, dtype)  # (C,)
     repeated_NC = jnp.tile(single, (10, 1))  # (10, C)
 
-    mid_C = poincare_midpoint(repeated_NC, manifold, c)
+    mid_C = poincare_midpoint(repeated_NC, c)
 
     atol = 1e-3 if dtype == jnp.float32 else 1e-7
     assert jnp.allclose(mid_C, single, atol=atol)
@@ -67,7 +67,7 @@ def test_poincare_midpoint_equidistant_two_points(dtype):
     manifold = Poincare(dtype=dtype)
     x_NC = jnp.array([[0.9, 0.0], [0.0, 0.0]], dtype=dtype)
 
-    mid_C = poincare_midpoint(x_NC, manifold, c)
+    mid_C = poincare_midpoint(x_NC, c)
 
     atol = 4e-3 if dtype == jnp.float32 else 1e-7
     expected_x = jnp.tanh(jnp.arctanh(jnp.asarray(0.9, dtype=dtype)) / 2.0)
@@ -83,11 +83,11 @@ def test_poincare_midpoint_gradients(make_poincare_points, dtype):
     """Gradients through midpoint are finite."""
     key = jax.random.PRNGKey(1)
     c = 1.0
-    manifold = Poincare(dtype=dtype)
+    Poincare(dtype=dtype)
     x_NC = make_poincare_points(key, (8, 4), c, dtype)
 
     def loss_fn(x):
-        mid = poincare_midpoint(x, manifold, c)
+        mid = poincare_midpoint(x, c)
         return jnp.sum(mid**2)
 
     grads = jax.grad(loss_fn)(x_NC)
@@ -227,7 +227,7 @@ def test_poincare_bn_rescales_geodesic_radii_about_learned_mean(dtype):
     out_BHWC = bn(x_BHWC, c=c, use_running_average=False)
 
     x_NC = jax.vmap(manifold.expmap_0, in_axes=(0, None))(x_BHWC.reshape(-1, C), c)
-    midpoint_C = poincare_midpoint(x_NC, manifold, c)
+    midpoint_C = poincare_midpoint(x_NC, c)
     d_in_N = jax.vmap(manifold.dist, in_axes=(0, None, None))(x_NC, midpoint_C, c)
     batch_var = jnp.mean(d_in_N**2)
     scale = jnp.sqrt(bn.var[...] / (batch_var + bn.eps))

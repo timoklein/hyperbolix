@@ -30,7 +30,7 @@ def _make_layer(dtype=jnp.float32, seed=0, **kwargs):
 def _make_points(key, c, dtype=jnp.float32, batch=BATCH, seq=SEQ, scale=0.5):
     """(B, S, A) hyperboloid points at moderate radius."""
     spatial = jax.random.normal(key, (batch, seq, DIM - 1), dtype=dtype) * scale
-    return spatial_to_hyperboloid(spatial, c, c)
+    return spatial_to_hyperboloid(spatial, c, c_out=c)
 
 
 def _randomize_params(layer, seed=1):
@@ -360,7 +360,7 @@ def _far_value_centroid_errors(seed, centroid_form, c=0.5, seq=16, radius=9.0):
         model.wkv_b.kernel[...] = jnp.asarray(kernel_ZG, dtype=jnp.float32)
         model.wkv_b.bias[...] = jnp.asarray(bias_G, dtype=jnp.float32)
 
-    real_midpoint = mla_module.lorentz_midpoint
+    real_midpoint = mla_module.hyperboloid_midpoint
     recorded = []
 
     def recording_midpoint(points, weights, *args, **kwargs):
@@ -369,12 +369,12 @@ def _far_value_centroid_errors(seed, centroid_form, c=0.5, seq=16, radius=9.0):
         return centroid
 
     x_BSA = _make_points(jax.random.PRNGKey(seed), c, jnp.float64, seq=seq)
-    mla_module.lorentz_midpoint = recording_midpoint
+    mla_module.hyperboloid_midpoint = recording_midpoint
     try:
         reference(x_BSA, c)  # float64 forward: float32 weights, cast to the input dtype
         layer(x_BSA.astype(jnp.float32), c)
     finally:
-        mla_module.lorentz_midpoint = real_midpoint
+        mla_module.hyperboloid_midpoint = real_midpoint
     (value_ref_BHTW, weights_ref_BHST, centroid_ref_BHSW), (_, weights_BHST, centroid_BHSW) = recorded
     assert centroid_ref_BHSW.dtype == jnp.float64 and centroid_BHSW.dtype == jnp.float32
 

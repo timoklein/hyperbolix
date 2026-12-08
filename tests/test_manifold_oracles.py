@@ -525,7 +525,7 @@ def _old_sinh_lift(spatial_BO, c: float, v_max: float, eps: float = 1e-7):
     sqrt_c = jnp.sqrt(c)
     sinh_arg_BO = clamp_to(sqrt_c * spatial_BO, -v_max, v_max)
     res_rem_BO = safe_sinh(sinh_arg_BO) / sqrt_c
-    return spatial_to_hyperboloid(res_rem_BO, c_in=c, c_out=c, eps=eps)
+    return spatial_to_hyperboloid(res_rem_BO, c, c_out=c, eps=eps)
 
 
 @pytest.mark.parametrize("seed", [0, 1, 2])

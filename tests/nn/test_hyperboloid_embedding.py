@@ -12,7 +12,7 @@ import pytest
 from flax import nnx
 
 from hyperbolix.manifolds.hyperboloid import Hyperboloid
-from hyperbolix.nn.hyperboloid_embedding import LorentzEmbedding, lorentz_embedding_init
+from hyperbolix.nn.hyperboloid_embedding import LorentzEmbedding, hyperboloid_embedding_init
 from hyperbolix.optim import ManifoldParam, riemannian_adam
 
 V, A = 32, 9
@@ -74,7 +74,7 @@ def test_manifold_table_on_manifold_at_init(dtype, c):
 @pytest.mark.parametrize("c", [0.5, 1.0, 2.0])
 @pytest.mark.parametrize("radius", [0.3, 1.0, 3.0])
 def test_init_rows_at_intended_geodesic_radius(dtype, c, radius):
-    table_VA = lorentz_embedding_init(jax.random.key(1), V, A, c, radius=radius, dtype=dtype)
+    table_VA = hyperboloid_embedding_init(jax.random.key(1), c, num_embeddings=V, dim=A, radius=radius, dtype=dtype)
 
     assert _on_manifold(table_VA, c, dtype)
     rtol = 1e-5 if dtype == jnp.float32 else 1e-12
@@ -89,7 +89,7 @@ def test_default_init_radius_is_one():
 def test_init_directions_are_isotropic():
     """Directions u = x_s/‖x_s‖: mean near 0 and second moment near I/S (loose, 4096 rows, S = 8)."""
     n_rows, spatial = 4096, A - 1
-    table_VA = lorentz_embedding_init(jax.random.key(3), n_rows, A, 1.0, dtype=jnp.float64)
+    table_VA = hyperboloid_embedding_init(jax.random.key(3), 1.0, num_embeddings=n_rows, dim=A, dtype=jnp.float64)
     space_VS = np.asarray(table_VA[:, 1:])
     u_VS = space_VS / np.linalg.norm(space_VS, axis=-1, keepdims=True)
 
@@ -121,7 +121,7 @@ def test_reference_init_radius_agrees_within_its_u0_perturbation(c):
         d_ref_V, np.sqrt(k) * np.arcsinh(np.linalg.norm(ref_VA[:, 1:], axis=-1) / np.sqrt(k)), atol=1e-12
     )
 
-    clean_VA = lorentz_embedding_init(jax.random.key(4), n_rows, A, c, dtype=jnp.float64)
+    clean_VA = hyperboloid_embedding_init(jax.random.key(4), c, num_embeddings=n_rows, dim=A, dtype=jnp.float64)
     np.testing.assert_allclose(np.asarray(_dist_0(clean_VA, c, jnp.float64)), 1.0, rtol=1e-12)
 
     regular = u0_V**2 < 0.5

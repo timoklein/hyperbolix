@@ -571,3 +571,73 @@ def test_old_activation_names_are_gone():
         assert not hasattr(nn, f"hyp_{act}")
         assert not hasattr(nn, f"hrc_{act}")
         assert hasattr(nn, f"hyperboloid_{act}")
+
+
+# ============================================================================
+# 2.0 signatures of the other building blocks: tensors, then c (required), then keyword-only options
+# ============================================================================
+
+
+def _sheet_points(n, a, c=1.0):
+    """``n`` hyperboloid points with ``a`` ambient coordinates at curvature ``c``."""
+    s_NS = 0.3 * jax.random.normal(jax.random.PRNGKey(3), (n, a - 1), dtype=jnp.float32)
+    return jnp.concatenate([jnp.sqrt(jnp.sum(s_NS**2, axis=-1, keepdims=True) + 1.0 / c), s_NS], axis=-1)
+
+
+def test_hyperboloid_core_functions_require_c_and_keyword_options():
+    from hyperbolix.nn import (
+        hyperboloid_embedding_init,
+        hyperboloid_midpoint,
+        hyperboloid_residual,
+        hyperboloid_scale,
+        spatial_to_hyperboloid,
+    )
+
+    x_NA, y_NA = _sheet_points(4, 5), _sheet_points(4, 5)[::-1]
+    w_1N = jnp.full((1, 4), 0.25, dtype=jnp.float32)
+    with pytest.raises(TypeError):
+        hyperboloid_midpoint(x_NA, w_1N)
+    with pytest.raises(TypeError):
+        hyperboloid_midpoint(x_NA, w_1N, 1.0, 1e-7)  # eps keyword-only
+    with pytest.raises(TypeError):
+        hyperboloid_midpoint(x_NA, w_1N, 1.0, form="gemm")  # 1.7 name
+    assert hyperboloid_midpoint(x_NA, w_1N, 1.0, centroid_form="gemm").shape == (1, 5)
+    with pytest.raises(TypeError):
+        hyperboloid_residual(x_NA, y_NA, 0.5, 1.0)  # 1.7 order (x, y, w_y, c)
+    with pytest.raises(TypeError):
+        hyperboloid_residual(x_NA, y_NA, 1.0)  # w_y has no default
+    with pytest.raises(TypeError):
+        hyperboloid_scale(x_NA, 1.5, 1.0)  # 1.7 order (m, gamma, c)
+    with pytest.raises(TypeError):
+        spatial_to_hyperboloid(x_NA[:, 1:])
+    with pytest.raises(TypeError):
+        spatial_to_hyperboloid(x_NA[:, 1:], 1.0, 0.5)  # c_out keyword-only
+    # c_out defaults to c, bit for bit
+    assert jnp.array_equal(spatial_to_hyperboloid(x_NA[:, 1:], 0.7), spatial_to_hyperboloid(x_NA[:, 1:], 0.7, c_out=0.7))
+    key = jax.random.PRNGKey(0)
+    with pytest.raises(TypeError):
+        hyperboloid_embedding_init(key, 16, 9, 1.0)  # 1.7 order (key, num_embeddings, features, c)
+    with pytest.raises(TypeError):
+        hyperboloid_embedding_init(key, 1.0, num_embeddings=16)  # dim has no default
+    assert hyperboloid_embedding_init(key, 1.0, num_embeddings=16, dim=9).shape == (16, 9)
+
+
+def test_poincare_midpoints_take_no_manifold_and_centroid_form():
+    from hyperbolix.manifolds import Poincare
+    from hyperbolix.nn import poincare_midpoint, poincare_weighted_midpoint
+
+    x_NC = 0.1 * jax.random.normal(jax.random.PRNGKey(5), (6, 3), dtype=jnp.float32)
+    w_2N = jnp.full((2, 6), 1.0 / 6.0, dtype=jnp.float32)
+    with pytest.raises(TypeError):
+        poincare_midpoint(x_NC, Poincare(dtype=jnp.float32), 1.0)
+    with pytest.raises(TypeError):
+        poincare_midpoint(x_NC)
+    with pytest.raises(TypeError):
+        poincare_weighted_midpoint(x_NC, w_2N, Poincare(dtype=jnp.float32), 1.0)
+    with pytest.raises(TypeError):
+        poincare_weighted_midpoint(x_NC, w_2N, 1.0, form="gemm")
+    gemm_2C = poincare_weighted_midpoint(x_NC, w_2N, 1.0, centroid_form="gemm")
+    assert gemm_2C.shape == (2, 3)
+    assert jnp.array_equal(
+        poincare_midpoint(x_NC, 1.0), poincare_weighted_midpoint(x_NC, jnp.ones((1, 6), jnp.float32), 1.0)[0]
+    )

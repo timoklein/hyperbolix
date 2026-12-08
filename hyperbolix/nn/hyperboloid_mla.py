@@ -43,7 +43,7 @@ from flax import nnx
 from jax.typing import DTypeLike
 from jaxtyping import Array, Bool, Float, Int
 
-from .hyperboloid_core import MATMUL_PRECISION, lorentz_midpoint, spatial_to_hyperboloid
+from .hyperboloid_core import MATMUL_PRECISION, hyperboloid_midpoint, spatial_to_hyperboloid
 from .hyperboloid_linear import HTCLinear
 from .hyperboloid_positional import hope_rotate_space
 from .hyperboloid_regularization import HRCRMSNorm
@@ -79,7 +79,7 @@ class LorentzMLA(nnx.Module):
     5. Scores ``(2/c + 2 <q, k>_L) / tau`` -- the negative squared Lorentzian distance divided
        by one learnable temperature ``tau = exp(log_tau)`` shared by all heads; masked,
        softmaxed in at least float32.
-    6. Each head takes the weighted Lorentzian centroid of its values (:func:`lorentz_midpoint`
+    6. Each head takes the weighted Lorentzian centroid of its values (:func:`hyperboloid_midpoint`
        with ``form=centroid_form``; the default ``"gemm"`` is HELM's ``lorentzian_centroid``, one
        GEMM plus ``O(S)`` work per head), the per-head ambient points (time included) are
        flattened to ``(H * W,)``, and ``wo`` maps them to the output point.
@@ -106,7 +106,7 @@ class LorentzMLA(nnx.Module):
       (``scores / self.softmax_scale + self.bias``). A constant shared by all keys of a row
       cancels in the softmax, so that parameter changes nothing and its gradient is exactly zero;
       it is omitted.
-    - **Library forms** replace HELM's clamps: the centroid is :func:`lorentz_midpoint`, whose
+    - **Library forms** replace HELM's clamps: the centroid is :func:`hyperboloid_midpoint`, whose
       ``eps`` floor sits on ``c |<h, h>_L|`` rather than HELM's ``1e-8`` on ``|<h, h>_L|`` and
       whose time coordinate is rebuilt from the spatial part; the other time coordinates come
       from :func:`spatial_to_hyperboloid`.
@@ -148,7 +148,7 @@ class LorentzMLA(nnx.Module):
     ``c (h_0^2 - ||h_s||^2)``: one GEMM and ``O(S T)`` memory per head, like the scores. This
     is the HELM paper form of the centroid, the one HELM uses. It is the default because at LLM
     context lengths the alternative is impractical on GPU: ``centroid_form="variance"``, the cancellation-free direct variance
-    of :func:`lorentz_midpoint`, forms an elementwise ``(B, H, S, T, v_head_dim - 1)``
+    of :func:`hyperboloid_midpoint`, forms an elementwise ``(B, H, S, T, v_head_dim - 1)``
     intermediate, ``O(S T D)`` work outside the GEMMs and as much memory where XLA
     materializes it (XLA:CPU does in the backward, about 100 GB in float32 at ``B = 8,
     H = 12, S = T = 2048, v_head_dim = 64``). XLA:GPU fuses it away, but that fused kernel
@@ -203,12 +203,12 @@ class LorentzMLA(nnx.Module):
     eps : float, optional
         Numerical floor for the time rebuilds and the centroid (default: 1e-7).
     centroid_form : {"gemm", "variance"}, optional
-        ``form`` of the per-head :func:`lorentz_midpoint` (default: ``"gemm"``, ``O(S T)``
+        ``form`` of the per-head :func:`hyperboloid_midpoint` (default: ``"gemm"``, ``O(S T)``
         memory, HELM's centroid); ``"variance"`` for short sequences or far-out values. See
         "Centroid form".
     score_precision : jax.lax.PrecisionLike, optional
         Precision of the two attention-score einsums only (default: ``MATMUL_PRECISION``, i.e.
-        ``jax.lax.Precision.HIGHEST``). The centroid GEMM inside :func:`lorentz_midpoint` stays
+        ``jax.lax.Precision.HIGHEST``). The centroid GEMM inside :func:`hyperboloid_midpoint` stays
         HIGHEST. The Q/K/V projections (``wq``, ``wkv_a``, ``wkv_b``) and ``wo`` follow JAX's
         default regardless. See "Float32 score floor" for why the default is pinned.
 
@@ -376,8 +376,8 @@ class LorentzMLA(nnx.Module):
         """
         eps = self.eps
         qk_dtype = query_space_BSHK.dtype if self.score_dtype is None else self.score_dtype
-        query_BSHL = spatial_to_hyperboloid(query_space_BSHK.astype(qk_dtype), c, c, eps)  # (B, S, H, L)
-        key_BTHL = spatial_to_hyperboloid(key_space_BTHK.astype(qk_dtype), c, c, eps)  # (B, T, H, L)
+        query_BSHL = spatial_to_hyperboloid(query_space_BSHK.astype(qk_dtype), c, eps=eps)  # (B, S, H, L)
+        key_BTHL = spatial_to_hyperboloid(key_space_BTHK.astype(qk_dtype), c, eps=eps)  # (B, T, H, L)
         # Negative squared Lorentzian distance 2/c + 2<q, k>_L.
         # The two GEMMs cancel at large radius (class docstring, "Float32 score floor"), so they default
         # to HIGHEST as in HyperbolicFullAttention; `score_precision` can lower these two only. The
@@ -496,7 +496,7 @@ class LorentzMLA(nnx.Module):
         query_space_BSHK = jnp.concatenate([query_nope_BSHN, query_rope_BSHP], axis=-1)  # (B, S, H, K)
         key_rope_BSHP = jnp.broadcast_to(key_rope_BSP[:, :, None, :], (B, S, H, P))  # shared by all heads
         key_space_BTHK = jnp.concatenate([key_nope_BSHN, key_rope_BSHP], axis=-1)  # (B, T, H, K)
-        value_BTHW = spatial_to_hyperboloid(value_space_BSHV, c, c, eps)  # (B, T, H, W)
+        value_BTHW = spatial_to_hyperboloid(value_space_BSHV, c, eps=eps)  # (B, T, H, W)
 
         # 5. Scores: negative squared Lorentzian distance over tau; mask and softmax in at least
         # float32 (HELM: softmax(dtype=float32)), a float64 forward keeps float64.
@@ -509,7 +509,8 @@ class LorentzMLA(nnx.Module):
 
         # 6. Per-head weighted Lorentzian centroid of the values.
         value_BHTW = jnp.transpose(value_BTHW, (0, 2, 1, 3))  # (B, H, T, W)
-        centroid_BHSW = lorentz_midpoint(value_BHTW, weights_BHST, c, eps, form=self.centroid_form)  # (B, H, S, W)
+        # (B, H, S, W)
+        centroid_BHSW = hyperboloid_midpoint(value_BHTW, weights_BHST, c, eps=eps, centroid_form=self.centroid_form)
 
         # 7. Flatten the per-head ambient points (time included) and project to the output point.
         heads_BSF = jnp.transpose(centroid_BHSW, (0, 2, 1, 3)).reshape(B, S, H * self.v_head_dim)  # (B, S, H*W)

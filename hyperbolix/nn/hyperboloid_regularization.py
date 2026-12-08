@@ -285,7 +285,7 @@ class HRCRMSNorm(nnx.Module):
             c_out = c_in
         if space_only:
             # hrc's tail on an input that is already spatial: the time coordinate is never read.
-            return spatial_to_hyperboloid(self.rms(x), c_in, c_out, self.eps)  # (..., D+1)
+            return spatial_to_hyperboloid(self.rms(x), c_in, c_out=c_out, eps=self.eps)  # (..., D+1)
         return hyperboloid_hrc(x, self.rms, c_in, c_out=c_out, eps=self.eps)
 
 

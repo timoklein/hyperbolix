@@ -29,7 +29,7 @@ from jaxtyping import Array, Float
 
 from ..manifolds import Hyperboloid, Manifold, Poincare, ProductManifold
 from ..manifolds.protocol import ScalarCurvature
-from ..nn.hyperboloid_core import lorentz_midpoint
+from ..nn.hyperboloid_core import hyperboloid_midpoint
 from ..utils.math_utils import tanh
 
 # Below this scaled distance a·coth(a) is evaluated as 1 + a²/3 (dropped term a⁴/45 ≈ 2e-14).
@@ -70,7 +70,7 @@ def frechet_mean(
     purely as a numerical solver.
 
     The initial estimate is dispatched by manifold type: Hyperboloid uses the closed-form
-    Lorentz centroid (:func:`lorentz_midpoint` with uniform weights); Poincaré uses the
+    Lorentz centroid (:func:`hyperboloid_midpoint` with uniform weights); Poincaré uses the
     projected Euclidean mean; every other manifold uses the first point (on a ProductManifold,
     each factor by its own type). Pass ``init_D`` to override (a point in the manifold's
     representation space; on a ProductManifold it is split per factor).
@@ -121,7 +121,7 @@ def frechet_mean(
     elif isinstance(manifold, Hyperboloid):
         # Closed-form Lorentz centroid with uniform weights (M = N points → 1 midpoint).
         weights_1N = jnp.full((1, num_points), 1.0 / num_points, dtype=dtype)
-        mean_R = lorentz_midpoint(x_NR, weights_1N, c)[0]
+        mean_R = hyperboloid_midpoint(x_NR, weights_1N, c)[0]
     elif isinstance(manifold, Poincare):
         # Projected Euclidean mean (the ball is convex, so the mean stays inside it).
         mean_R = manifold.proj(jnp.mean(x_NR, axis=0), c)

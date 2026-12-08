@@ -16,7 +16,7 @@ Pinned to ``HIGHEST``
   Lorentz inner product, the Busemann coordinate and the boundary factors) and the
   ``decomposition/`` (HoroPCA) contractions. XLA lowers a vector-vector dot to a reduction
   rather than a tensor-core GEMM, so ``HIGHEST`` costs essentially nothing here;
-- ``lorentz_midpoint`` and ``poincare_weighted_midpoint`` — the two Fréchet-mean normalizers,
+- ``hyperboloid_midpoint`` and ``poincare_weighted_midpoint`` — the two Fréchet-mean normalizers,
   whose whole design is a cancellation-free identity that only holds to ``O(eps)`` if its
   inputs are float32-accurate;
 - the patch extraction in the Poincaré and proper-velocity convolutions and in
@@ -165,13 +165,13 @@ budget on cancellations whose entire design assumes float32 accuracy:
   dots (hyperboloid ``dist``/``expmap``/``ptransp``, the attention scores, the Busemann
   coordinate, the HoroPCA ideal-span projections) or inside one accumulation, with the metric
   absorbed into the weight (the FGG product and the ``FGGLorentzMLR`` logits);
-- the ``lorentz_midpoint`` normalizer, a cancellation-free identity that exists precisely to
+- the ``hyperboloid_midpoint`` normalizer, a cancellation-free identity that exists precisely to
   keep the float32 error at ``O(eps)`` at any radius;
 - the Poincaré/stereographic boundary factors ``1 - c*||x||^2`` and
   ``1 - 2c<x,y> + c^2||x||^2||y||^2``, which cancel to ``O(eps)`` for a near-boundary point;
 - the MLR ``asinh`` arguments on both models, a difference of a radial and an angular term.
 
-Measured on an A100 (jax 0.9.1): the f32-vs-f64 relative error of ``lorentz_midpoint`` is
+Measured on an A100 (jax 0.9.1): the f32-vs-f64 relative error of ``hyperboloid_midpoint`` is
 4.6e-5 … 2.6e-4 at the TF32 default and 2.6e-8 … 1.6e-7 with ``HIGHEST`` — a ~2000x accuracy
 loss that ``HIGHEST`` removes. The eager float32 gradient of the hyperboloid MLR improves from
 1.5e-4 to 2.7e-7 relative over the same switch. These are not throughput-critical sites, so

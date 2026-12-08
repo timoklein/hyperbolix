@@ -44,9 +44,9 @@ _MIDPOINT_DEVIATION_BUDGET = 1 << 24
 
 
 def poincare_midpoint(
-    x_NC: Float[Array, "N C"],
-    manifold: Poincare,
+    x: Float[Array, "N C"],
     c: float,
+    *,
     eps: float = 1e-6,
 ) -> Float[Array, "C"]:
     """Compute the (Einstein) gyromidpoint of Poincaré ball points.
@@ -62,10 +62,8 @@ def poincare_midpoint(
 
     Parameters
     ----------
-    x_NC : Array, shape (N, C)
-        Points on the Poincaré ball.
-    manifold : Poincare
-        Poincaré manifold instance.
+    x : Array, shape (N, C)
+        Points on the Poincaré ball. The midpoint is computed in their dtype.
     c : float
         Curvature (positive).
     eps : float
@@ -76,23 +74,23 @@ def poincare_midpoint(
     Array, shape (C,)
         Gyromidpoint on the Poincaré ball.
     """
-    weights_1N = jnp.ones((1, x_NC.shape[0]), dtype=x_NC.dtype)  # (1, N) uniform
-    return poincare_weighted_midpoint(x_NC, weights_1N, manifold, c, eps, form="variance")[0]
+    weights_1N = jnp.ones((1, x.shape[0]), dtype=x.dtype)  # (1, N) uniform
+    return poincare_weighted_midpoint(x, weights_1N, c, eps=eps, centroid_form="variance")[0]
 
 
 def poincare_weighted_midpoint(
-    points_MC: Float[Array, "M C"],
-    weights_NM: Float[Array, "N M"],
-    manifold: Poincare,
+    points: Float[Array, "M C"],
+    weights: Float[Array, "N M"],
     c: float,
+    *,
     eps: float = 1e-6,
-    form: Literal["variance", "gemm"] = "variance",
+    centroid_form: Literal["variance", "gemm"] = "variance",
 ) -> Float[Array, "N C"]:
     """Weighted Poincaré gyromidpoint over M points (GGBall Eq. 41).
 
     Generalises :func:`poincare_midpoint` (the unweighted Einstein midpoint of N
     points) to N *weighted* midpoints, mirroring the hyperboloid
-    :func:`hyperbolix.nn.lorentz_midpoint`. For weight-vector ``w_n`` over
+    :func:`hyperbolix.nn.hyperboloid_midpoint`. For weight-vector ``w_n`` over
     the M points::
 
         mu_n = (1/2) ⊗_c [ Σ_m w_nm · λ(x_m) · x_m  /  Σ_m w_nm · (λ(x_m) - 1) ]
@@ -105,7 +103,7 @@ def poincare_weighted_midpoint(
     cannot hold more than half the ball's radius (``√c·d ≈ 6.32``), and the ``proj``
     the old evaluation needed there clamped every midpoint past it with a zero radial
     gradient. Here the same midpoint is formed on the hyperboloid, as
-    ``hyperboloid_to_poincare(lorentz_midpoint(...))`` of the lifted points would, in
+    ``hyperboloid_to_poincare(hyperboloid_midpoint(...))`` of the lifted points would, in
     closed form on the ball: with ``gamma_m = λ_m - 1`` (the lifted time coordinate times
     ``√c``), ``k_m = λ_m·x_m/gamma_m`` (Klein), ``A_n = Σ_m w_nm λ_m x_m``,
     ``D_n = Σ_m w_nm gamma_m`` and ``k̄_n = A_n/D_n``::
@@ -114,17 +112,17 @@ def poincare_weighted_midpoint(
                                          = D_n · Σ_m w_nm (1/gamma_m + c·gamma_m·‖k_m - k̄_n‖²).
 
     The second form of ``S_n²`` (the Klein variance identity of
-    :func:`~hyperbolix.nn.lorentz_midpoint`) has only non-negative terms for
+    :func:`~hyperbolix.nn.hyperboloid_midpoint`) has only non-negative terms for
     non-negative weights, so nothing cancels; ``D_n + S_n`` adds two positive numbers.
     Its cost is one ``(N, M, C)`` elementwise reduction on top of the two contractions,
-    as in ``lorentz_midpoint``'s default form. Past ``2^24`` elements (64 MiB in float32) it
+    as in ``hyperboloid_midpoint``'s default form. Past ``2^24`` elements (64 MiB in float32) it
     is taken in blocks of rows, so many weight rows keep the forward's temporary memory of one
     call near that cap plus ``O(N·C + M·C)`` (68 MiB at N = 512, M = 8192, C = 64 in float32,
     where 1.5.2's Klein average needed 2.1 MiB; ``value_and_grad`` needs 2 to 2.7 times the cap).
     The block size is set per call, so under ``vmap`` the memory grows with the mapped size:
     8 heads of N = M = 1024, C = 64 need 566 MiB in the forward on XLA:CPU (1.5.2: 2.1 MiB).
 
-    **``form="gemm"``** (opt-in) takes ``S_n²`` from the contractions instead: the GEMM value
+    **``centroid_form="gemm"``** (opt-in) takes ``S_n²`` from the contractions instead: the GEMM value
     ``D_n² - c‖A_n‖²`` and one more matrix-vector contraction ``Σ_m w_nm/gamma_m``, with no
     ``(N, M, C)`` intermediate. On XLA:CPU in float32, at N = 512, M = 8192, C = 64 the forward needs
     2.1 MiB of temporary memory and 10 ms (``"variance"``: 68 MiB, 340 ms) and ``value_and_grad``
@@ -183,22 +181,19 @@ def poincare_weighted_midpoint(
 
     Parameters
     ----------
-    points_MC : Array, shape (M, C)
-        Points on the Poincaré ball with curvature ``c``.
-    weights_NM : Array, shape (N, M)
+    points : Array, shape (M, C)
+        Points on the Poincaré ball with curvature ``c``. The midpoints are computed in their
+        dtype: weights and ``c`` are cast to it, and so is the result.
+    weights : Array, shape (N, M)
         Combination weights, one row per output midpoint. Typically non-negative
         (assignment / attention weights). Because ``λ(x) ≥ 2`` the denominator
         ``Σ_m w_nm (λ-1)`` is strictly positive whenever a row carries any mass;
         an all-zero row maps to the origin.
-    manifold : Poincare
-        Poincaré manifold instance (supplies the dtype, ``conformal_factor`` and
-        ``proj``). Points, weights and ``c`` are cast to its dtype, and so is the
-        result.
     c : float
         Curvature (positive).
     eps : float
         Denominator floor guarding the empty-row 0/0 (default: 1e-6).
-    form : {"variance", "gemm"}
+    centroid_form : {"variance", "gemm"}
         How ``S_n²`` is evaluated; a static Python choice (default: ``"variance"``, exact; ``"gemm"``
         is the cheaper form from the contractions, see above).
 
@@ -210,14 +205,16 @@ def poincare_weighted_midpoint(
     Raises
     ------
     ValueError
-        If ``form`` is not ``"variance"`` or ``"gemm"``.
+        If ``centroid_form`` is not ``"variance"`` or ``"gemm"``.
     """
-    if form not in ("variance", "gemm"):
-        raise ValueError(f"form must be 'variance' or 'gemm', got {form!r}")
+    if centroid_form not in ("variance", "gemm"):
+        raise ValueError(f"centroid_form must be 'variance' or 'gemm', got {centroid_form!r}")
+    points_MC = jnp.asarray(points)
+    manifold = Poincare(dtype=points_MC.dtype)  # the points' dtype decides
     weights_NM, gamma_M, inv_gamma_M, klein_MC, numerator_NC, denom_safe_N, c_arr = _weighted_moments(
-        points_MC, weights_NM, manifold, c, eps
+        points_MC, weights, manifold, c, eps
     )
-    if form == "gemm":
+    if centroid_form == "gemm":
         raw_N, floor_N = _gemm_spread_sq_terms(weights_NM, inv_gamma_M, numerator_NC, denom_safe_N, c_arr)
         spread_sq_N = _floored_spread_sq(raw_N, floor_N, weights_NM, numerator_NC, denom_safe_N, c_arr)  # (N,), S_n²
         # abs: negative weights are unsupported, but keep the square root real for them.
@@ -255,7 +252,7 @@ def _weighted_moments(
     lambda_M, gamma_M, inv_gamma_M, klein_MC = _klein_lift(points_MC, manifold, c_arr)
 
     # A_n = Σ_m w_nm λ_m x_m and D_n = Σ_m w_nm gamma_m. Both contractions are pinned HIGHEST: this is the
-    # Poincaré counterpart of `lorentz_midpoint`, and λ grows without bound near the boundary, so a
+    # Poincaré counterpart of `hyperboloid_midpoint`, and λ grows without bound near the boundary, so a
     # TF32 ~1e-3 relative error on either sum lands directly on the midpoint (see hyperbolix.utils.precision).
     numerator_NC = jnp.einsum("nm,mc->nc", weights_NM, lambda_M[:, None] * points_MC, precision=MATMUL_PRECISION)  # (N, C)
     denom_N = jnp.einsum("nm,m->n", weights_NM, gamma_M, precision=MATMUL_PRECISION)  # (N,)
@@ -537,7 +534,7 @@ class PoincareBatchNorm2D(nnx.Module):
             batch_var = self.running_var[...]  # scalar
         else:
             # Compute batch stats on manifold
-            batch_midpoint_C = poincare_midpoint(x_manifold_NC, self.manifold, c, self.eps)  # (C,)
+            batch_midpoint_C = poincare_midpoint(x_manifold_NC, c, eps=self.eps)  # (C,)
             batch_var = frechet_variance(x_manifold_NC, batch_midpoint_C, self.manifold, c)  # scalar
 
             # Map midpoint back to tangent space for running stat storage

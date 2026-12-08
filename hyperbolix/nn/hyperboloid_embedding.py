@@ -31,12 +31,12 @@ from ..optim import ManifoldParam
 from .hyperboloid_core import spatial_to_hyperboloid
 
 
-def lorentz_embedding_init(
+def hyperboloid_embedding_init(
     key: jax.Array,
-    num_embeddings: int,
-    features: int,
     c: float,
     *,
+    num_embeddings: int,
+    dim: int,
     radius: float = 1.0,
     dtype: DTypeLike = jnp.float32,
 ) -> Float[Array, "V A"]:
@@ -59,9 +59,9 @@ def lorentz_embedding_init(
 
     Args:
         key: PRNG key for the direction draw.
-        num_embeddings: Vocabulary size ``V``.
-        features: Ambient dimension ``A`` (``>= 2``).
         c: Curvature the table is stored on (positive).
+        num_embeddings: Vocabulary size ``V``.
+        dim: Ambient dimension ``A`` (``>= 2``).
         radius: Geodesic distance of every row from the origin (default 1.0, HELM's scale).
         dtype: Storage dtype of the table.
 
@@ -69,7 +69,7 @@ def lorentz_embedding_init(
         Table of shape ``(V, A)`` on the hyperboloid of curvature ``c``.
     """
     manifold = Hyperboloid(dtype=jnp.dtype(dtype))
-    direction_VS = jax.random.normal(key, (num_embeddings, features - 1), dtype=dtype)
+    direction_VS = jax.random.normal(key, (num_embeddings, dim - 1), dtype=dtype)
     direction_VS = direction_VS / jnp.linalg.norm(direction_VS, axis=-1, keepdims=True)
     tangent_VA = jnp.concatenate(
         [jnp.zeros((num_embeddings, 1), dtype=dtype), jnp.asarray(radius, dtype=dtype) * direction_VS], axis=-1
@@ -89,7 +89,7 @@ class LorentzEmbedding(nnx.Module):
 
     - ``"manifold"`` (HELM ``project_emb=0``, the 120M model): the table is a
       :class:`~hyperbolix.optim.ManifoldParam` of shape ``(V, A)`` on ``Hyperboloid`` at ``c``,
-      initialized by :func:`lorentz_embedding_init` (isotropic directions at geodesic radius
+      initialized by :func:`hyperboloid_embedding_init` (isotropic directions at geodesic radius
       ``init_radius``, the clean form of HELM's ``random_normal`` init). Train it with
       :func:`~hyperbolix.optim.riemannian_adam`, which ``nnx.Optimizer(model, riemannian_adam(lr),
       wrt=nnx.Param)`` applies to this leaf while every other ``nnx.Param`` takes a plain Adam
@@ -154,7 +154,9 @@ class LorentzEmbedding(nnx.Module):
 
         key = rngs.params()
         if parameterization == "manifold":
-            table_VA = lorentz_embedding_init(key, num_embeddings, features, c, radius=init_radius, dtype=param_dtype)
+            table_VA = hyperboloid_embedding_init(
+                key, c, num_embeddings=num_embeddings, dim=features, radius=init_radius, dtype=param_dtype
+            )
             self.embedding = ManifoldParam(table_VA, manifold=self.manifold, curvature=c)
         else:
             self.embedding = nnx.Param(jax.random.normal(key, (num_embeddings, features - 1), dtype=param_dtype))
@@ -186,7 +188,7 @@ class LorentzEmbedding(nnx.Module):
             spatial_S = jnp.take(table_VS, ids, axis=0)  # (..., S)
             target_c = self.c if c_out is None else c_out
             return spatial_to_hyperboloid(
-                spatial_S, jnp.asarray(self.c, dtype=dtype), jnp.asarray(target_c, dtype=dtype)
+                spatial_S, jnp.asarray(self.c, dtype=dtype), c_out=jnp.asarray(target_c, dtype=dtype)
             )  # (..., A)
 
         table_VA = self.embedding[...]  # (V, A)

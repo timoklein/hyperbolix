@@ -34,7 +34,7 @@ from jaxtyping import Array, Float
 from hyperbolix.utils.math_utils import floor_at, safe_hypot_norm
 
 from ._helpers import _cast_params_to_input_dtype
-from .hyperboloid_core import MATMUL_PRECISION, lorentz_midpoint, spatial_to_hyperboloid
+from .hyperboloid_core import MATMUL_PRECISION, hyperboloid_midpoint, spatial_to_hyperboloid
 from .hyperboloid_linear import HTCLinear
 
 # Masked-score fill of HyperbolicSoftmaxAttention and HyperbolicFullAttention, the value LorentzMLA
@@ -428,7 +428,7 @@ class HyperbolicLinearAttention(_HyperbolicAttentionBase):
         # 4. Average heads + time calibration (Eq 18)
         output_spatial_BND = output_spatial_BNHD.mean(axis=2)  # (B, N, D)
 
-        return spatial_to_hyperboloid(output_spatial_BND, c_attn, c_out, eps)  # (B, N, D+1)
+        return spatial_to_hyperboloid(output_spatial_BND, c_attn, c_out=c_out, eps=eps)  # (B, N, D+1)
 
 
 # ---------------------------------------------------------------------------
@@ -561,7 +561,7 @@ class HyperbolicSoftmaxAttention(_HyperbolicAttentionBase):
         # Average heads + time calibration
         output_spatial_BND = output_spatial_BNHD.mean(axis=2)  # (B, N, D)
 
-        return spatial_to_hyperboloid(output_spatial_BND, c_attn, c_out, eps)  # (B, N, D+1)
+        return spatial_to_hyperboloid(output_spatial_BND, c_attn, c_out=c_out, eps=eps)  # (B, N, D+1)
 
 
 # ---------------------------------------------------------------------------
@@ -640,7 +640,7 @@ class HyperbolicFullAttention(_HyperbolicAttentionBase):
 
     Centroid form
     -------------
-    Each head aggregates its values with :func:`lorentz_midpoint` in
+    Each head aggregates its values with :func:`hyperboloid_midpoint` in
     ``form=centroid_form``. ``"gemm"`` (the default since 1.7.0) normalizes
     ``h = sum_m w_m v_m`` by ``c (h_0^2 - ||h_s||^2)``, floored at its exact lower bound: one
     GEMM plus ``O(N)`` work per head. ``"variance"`` (the default before 1.7.0) is the
@@ -709,7 +709,7 @@ class HyperbolicFullAttention(_HyperbolicAttentionBase):
         JAX computes in float32. ``None`` (the default) computes the similarity from the
         stored points in the working dtype and the rest of the score in at least float32.
     centroid_form : {"variance", "gemm"}
-        ``form`` of the per-head :func:`lorentz_midpoint` that aggregates the values
+        ``form`` of the per-head :func:`hyperboloid_midpoint` that aggregates the values
         (default: ``"gemm"`` since 1.7.0; ``"variance"`` gives the aggregation of earlier
         releases, bit for bit, and stays accurate for far values); see "Centroid form".
     init_tau : float or None
@@ -786,8 +786,8 @@ class HyperbolicFullAttention(_HyperbolicAttentionBase):
             # `score_dtype` at the scores' curvature. The stored time coordinate is already rounded
             # in the working dtype (it sits off the sheet by its own rounding), and casting it
             # would carry that error into the cancelling difference below.
-            query_BNHA = spatial_to_hyperboloid(query_BNHA[..., 1:].astype(score_dtype), c, c, self.eps)  # (B, N, H, A)
-            key_BNHA = spatial_to_hyperboloid(key_BNHA[..., 1:].astype(score_dtype), c, c, self.eps)  # (B, M, H, A)
+            query_BNHA = spatial_to_hyperboloid(query_BNHA[..., 1:].astype(score_dtype), c, eps=self.eps)  # (B, N, H, A)
+            key_BNHA = spatial_to_hyperboloid(key_BNHA[..., 1:].astype(score_dtype), c, eps=self.eps)  # (B, M, H, A)
 
         # Pairwise Lorentzian similarity: <Q,K>_L = -Q_0 K_0 + Q_s · K_s
         # This is the exact cancellation `_polar_frame` was written to avoid, with both halves
@@ -838,19 +838,20 @@ class HyperbolicFullAttention(_HyperbolicAttentionBase):
         attn_weights_BNHM = self._attention_weights(query_BNHA, key_BNHA, c_attn, causal)  # (B, N, H, M)
 
         # 2. Weighted Lorentzian midpoint per head
-        #    Transpose to (B, H, ...) layout for lorentz_midpoint which expects (..., M, A) and (..., N, M)
+        #    Transpose to (B, H, ...) layout for hyperboloid_midpoint which expects (..., M, A) and (..., N, M)
         value_BHMA = jnp.transpose(value_BNHA, (0, 2, 1, 3))  # (B, H, M, A)
         attn_weights_BHNM = jnp.transpose(attn_weights_BNHM, (0, 2, 1, 3))  # (B, H, N, M)
-        midpoint_BHNA = lorentz_midpoint(value_BHMA, attn_weights_BHNM, c_attn, eps, form=self.centroid_form)  # (B, H, N, A)
+        # (B, H, N, A)
+        midpoint_BHNA = hyperboloid_midpoint(value_BHMA, attn_weights_BHNM, c_attn, eps=eps, centroid_form=self.centroid_form)
         midpoint_BNHA = jnp.transpose(midpoint_BHNA, (0, 2, 1, 3))  # (B, N, H, A)
 
         # 3. Average heads via Lorentzian midpoint (uniform weights). Always the variance form: its
         #    (B, N, 1, H, D) intermediate is the size of the input, and the GEMM form would cancel
         #    when the H head aggregates of a token lie close together (class docstring).
         uniform_BN1H = jnp.ones((B, N, 1, H), dtype=midpoint_BNHA.dtype) / H
-        averaged_BN1A = lorentz_midpoint(midpoint_BNHA, uniform_BN1H, c_attn, eps)  # (B, N, 1, A)
+        averaged_BN1A = hyperboloid_midpoint(midpoint_BNHA, uniform_BN1H, c_attn, eps=eps)  # (B, N, 1, A)
         output_BNA = averaged_BN1A.squeeze(axis=2)  # (B, N, A)
 
         # 4. Curvature change via spatial rescaling + time reconstruction
         output_spatial_BND = output_BNA[..., 1:]  # (B, N, D)
-        return spatial_to_hyperboloid(output_spatial_BND, c_attn, c_out, eps)  # (B, N, A)
+        return spatial_to_hyperboloid(output_spatial_BND, c_attn, c_out=c_out, eps=eps)  # (B, N, A)
