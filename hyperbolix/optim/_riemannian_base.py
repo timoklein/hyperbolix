@@ -310,8 +310,8 @@ def _euclidean_pass(rule: _Rule, infos, grad_leaves, param_values, update_leaves
             continue
         moments = tuple(_unwrap(moment_leaves[k][i]) for k in range(rule.n_moments))
         param_update, new_moments = rule.euclidean_leaf_fn(grad_value, moments, lr, count_inc)
-        # Cast back to the storage dtypes, as the manifold branch does: under x64 the traced bias
-        # correction `1 - beta**count` is a float64 array and would promote a float32 leaf's update.
+        # Cast back to the storage dtypes, as the manifold branch does: a gradient in another dtype than
+        # the parameter (a float64 gradient of a float32 leaf, say) would otherwise promote the update.
         update_leaves[i] = param_update.astype(param_values[i].dtype)
         for k in range(rule.n_moments):
             moment_leaves[k][i] = new_moments[k].astype(moments[k].dtype)
