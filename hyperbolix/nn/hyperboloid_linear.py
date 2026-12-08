@@ -969,7 +969,7 @@ class HypLinearHyperboloidPLFC(nnx.Module):
         )
 
 
-class HTCLinear(nnx.Module):
+class HyperboloidHTCLinear(nnx.Module):
     """Hyperbolic Transformation Component with learnable linear transformation.
 
     This module wraps a Euclidean linear layer with the HTC operation, enabling
@@ -977,58 +977,59 @@ class HTCLinear(nnx.Module):
 
     Parameters
     ----------
-    in_features : int
-        Input feature dimension (full hyperboloid dimension, including time component).
-    out_features : int
-        Output spatial dimension (time component is reconstructed automatically).
+    in_dim : int
+        Input ambient dimension (time coordinate included).
+    out_dim : int
+        Output ambient dimension (time coordinate included). The linear map produces the
+        ``out_dim - 1`` spatial coordinates; the time coordinate is reconstructed.
     rngs : nnx.Rngs
         Random number generators for parameter initialization.
     use_bias : bool, optional
         Whether to include a bias term (default: True).
-    init_bound : float or None, optional
-        Bound for uniform weight initialization: weights are drawn from
-        Uniform(-init_bound, init_bound). The default ``None`` resolves to the
-        fan-in-aware, norm-preserving bound ``sqrt(3 / in_features)`` (per-layer
-        input-Jacobian gain ~= 1; see Notes). Pass ``init_bound=0.02`` to restore
-        the previous fixed default bit-for-bit (default: None).
+    init_scale : float or None, optional
+        Bound of the uniform weight initialization: weights are drawn from
+        Uniform(-init_scale, init_scale). The default ``None`` resolves to the
+        fan-in-aware, norm-preserving bound ``sqrt(3 / in_dim)`` (per-layer
+        input-Jacobian gain ~= 1; see Notes) (default: None).
     eps : float, optional
         Small value for numerical stability (default: 1e-7).
+    dtype : DTypeLike or None, optional
+        Compute and output dtype; ``None`` (the default) is the input's dtype. The input
+        is cast to it and the parameters are cast to the compute dtype.
     param_dtype : DTypeLike
         Storage dtype of the trainable parameters (default: jnp.float32).
-        This layer takes no ``manifold_module``, so compute precision follows the
-        input array's dtype (the parameters are cast to it).
 
     Attributes
     ----------
     kernel : nnx.Param
-        Weight matrix of shape (in_features, out_features).
+        Weight matrix of shape (in_dim, out_dim - 1).
     bias : nnx.Param or None
-        Bias vector of shape (out_features,) if use_bias=True, else None.
+        Bias vector of shape (out_dim - 1,) if use_bias=True, else None.
     eps : float
         Numerical stability parameter.
 
     Notes
     -----
     Weight Initialization:
-        The default bound ``sqrt(3 / in_features)`` is norm-preserving: ``U(-a, a)``
+        The default bound ``sqrt(3 / in_dim)`` is norm-preserving: ``U(-a, a)``
         has entry std ``a / sqrt(3)``, and ``htc`` applies no nonlinearity to the
         matmul output, so the per-layer input-Jacobian RMS gain is
-        ``(a / sqrt(3)) * sqrt(in_features) ~= 1``. The previous fixed default
+        ``(a / sqrt(3)) * sqrt(in_dim) ~= 1``. A fixed bound such as
         ``U(-0.02, 0.02)`` (an in-house convention inherited from the FHNN/FHCNN
         family, not the Hypformer reference) is width-dependent *contractive*:
-        its gain ``0.02 / sqrt(3) * sqrt(in_features)`` is ~0.09 at
-        ``in_features=65``, so stacks of two or more layers collapse
+        its gain ``0.02 / sqrt(3) * sqrt(in_dim)`` is ~0.09 at
+        ``in_dim=65``, so stacks of two or more layers collapse
         input-dependent variation below the float32 noise floor -- the stack
         becomes a constant map with near-zero gradients and training freezes from
         step 0 (observed in goal-conditioned RL: depth-2 head, c=0.5, frozen
         through 3.1M steps).
 
         The official Hypformer reference initializes with Xavier-uniform and gain
-        ``sqrt(2)``, i.e. ``bound = 2 * sqrt(3 / (in_features + out_features))``
+        ``sqrt(2)``, i.e. ``bound = 2 * sqrt(3 / (in_dim + out_dim - 1))``
         (per-layer gain ~= sqrt(2) at equal widths), intended for its
         ReLU + LayerNorm regime where normalization absorbs the growth. Recover it
-        by passing that bound explicitly; for bare ReLU stacks without
-        normalization, the He-style ``bound = sqrt(6 / in_features)`` compensates
+        by passing that bound as ``init_scale``; for bare ReLU stacks without
+        normalization, the He-style ``init_scale = sqrt(6 / in_dim)`` compensates
         the ReLU variance halving.
 
         Caution: the norm-preserving default is validated for shallow stacks
@@ -1039,7 +1040,7 @@ class HTCLinear(nnx.Module):
     See Also
     --------
     hyperbolix.nn.hyperboloid_core.hyperboloid_htc : Core HTC function for functional transformations.
-    HypLinearHyperboloidFHCNN : Alternative hyperbolic linear layer with sigmoid scaling.
+    HyperboloidFHCNNLinear : Alternative hyperbolic linear layer with sigmoid scaling.
 
     References
     ----------
@@ -1049,85 +1050,89 @@ class HTCLinear(nnx.Module):
     Examples
     --------
     >>> from flax import nnx
-    >>> from hyperbolix.nn import HTCLinear
+    >>> from hyperbolix.nn import HyperboloidHTCLinear
     >>> from hyperbolix.manifolds import Hyperboloid
     >>>
     >>> # Create layer
-    >>> layer = HTCLinear(in_features=5, out_features=8, rngs=nnx.Rngs(0))
+    >>> layer = HyperboloidHTCLinear(in_dim=5, out_dim=9, rngs=nnx.Rngs(0))
     >>>
     >>> # Forward pass
     >>> manifold = Hyperboloid()
     >>> x = jnp.ones((32, 5))  # batch of 32 points
     >>> x = jax.vmap(manifold.proj, in_axes=(0, None))(x, 1.0)
-    >>> y = layer(x, c_in=1.0, c_out=2.0)
+    >>> y = layer(x, 1.0, c_out=2.0)
     >>> y.shape
     (32, 9)  # 8 spatial + 1 time
     """
 
     def __init__(
         self,
-        in_features: int,
-        out_features: int,
         *,
+        in_dim: int,
+        out_dim: int,
         rngs: nnx.Rngs,
         use_bias: bool = True,
-        init_bound: float | None = None,
+        init_scale: float | None = None,
         eps: float = 1e-7,
+        dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
     ):
         # Norm-preserving fan-in bound: U(-a, a) has entry std a/sqrt(3), and htc applies
         # no nonlinearity to the matmul output, so the per-layer input-Jacobian RMS gain
-        # is (a/sqrt(3)) * sqrt(in_features) ~= 1 for a = sqrt(3/in_features). Any fixed
-        # width-independent bound cannot hold gain ~= 1: the old 0.02 default gave gain
-        # ~0.09 at in_features=65, so depth>=2 stacks contracted input variation below
+        # is (a/sqrt(3)) * sqrt(in_dim) ~= 1 for a = sqrt(3/in_dim). Any fixed
+        # width-independent bound cannot hold gain ~= 1: a 0.02 bound gives gain
+        # ~0.09 at in_dim=65, so depth>=2 stacks contract input variation below
         # the float32 noise floor (constant map, zero gradients, frozen training).
-        # in_features counts the near-constant time column -- slightly conservative.
-        if init_bound is None:
+        # in_dim counts the near-constant time column -- slightly conservative.
+        if init_scale is None:
             # float(): see the note in HypConv2DHyperboloidILNN -- `float.__pow__` returns Any,
             # so without it the narrowing from `float | None` to `float` does not happen.
-            init_bound = float((3.0 / in_features) ** 0.5)
+            init_scale = float((3.0 / in_dim) ** 0.5)
+        out_spatial = out_dim - 1  # the linear map produces the spatial coordinates
         self.kernel = nnx.Param(
-            jax.random.uniform(
-                rngs.params(), (in_features, out_features), dtype=param_dtype, minval=-init_bound, maxval=init_bound
-            )
+            jax.random.uniform(rngs.params(), (in_dim, out_spatial), dtype=param_dtype, minval=-init_scale, maxval=init_scale)
         )
         if use_bias:
-            self.bias = nnx.Param(jnp.zeros((out_features,), dtype=param_dtype))
+            self.bias = nnx.Param(jnp.zeros((out_spatial,), dtype=param_dtype))
         else:
             self.bias = None
         self.eps = eps
+        self.dtype = dtype
 
     def __call__(
         self,
-        x: Float[Array, "batch in_features"],
-        c_in: float = 1.0,
+        x: Float[Array, "batch in_dim"],
+        c: float,
+        *,
         c_out: float | None = None,
         return_space: bool = False,
-    ) -> Float[Array, "batch out_features_plus_1"] | Float[Array, "batch out_features"]:
+    ) -> Float[Array, "batch out_dim"] | Float[Array, "batch out_dim_minus_1"]:
         """Apply HTC linear transformation.
 
         Parameters
         ----------
-        x : Array of shape (batch, in_features)
-            Input points on hyperboloid with curvature c_in.
-        c_in : float, optional
-            Input curvature (default: 1.0).
+        x : Array of shape (batch, in_dim)
+            Input points on hyperboloid with curvature c.
+        c : float
+            Input curvature.
         c_out : float or None, optional
-            Output curvature. None (the default) means the same as ``c_in``, so a caller who
-            passes only ``c_in`` stays on the input's sheet.
+            Output curvature. None (the default) means the same as ``c``, so the
+            output stays on the input's sheet.
         return_space : bool, optional
-            If True, return only the spatial components ``(batch, out_features)``
-            of the output point, already scaled by ``sqrt(c_in / c_out)``, i.e.
+            If True, return only the spatial components ``(batch, out_dim - 1)``
+            of the output point, already scaled by ``sqrt(c / c_out)``, i.e.
             exactly ``y[..., 1:]`` of the full output (HELM ``LorentzLinear``'s
             ``return_space``). The time coordinate is not computed (default: False).
 
         Returns
         -------
-        y : Array of shape (batch, out_features+1), or (batch, out_features) if return_space
+        y : Array of shape (batch, out_dim), or (batch, out_dim - 1) if return_space
             Output points on hyperboloid with curvature c_out, or their spatial part.
         """
+        if self.dtype is not None:
+            x = x.astype(self.dtype)
         if c_out is None:  # plain Python branch, static under jit: stay on the input's sheet
-            c_out = c_in
+            c_out = c
 
         def linear_fn(z):
             # Cast params to the working dtype so float64 weights (from global
@@ -1141,7 +1146,9 @@ class HTCLinear(nnx.Module):
 
         # return_space: the scaled spatial part without the time coordinate, bit for bit y[..., 1:] of the full
         # output. Under jit the forward already dropped the dead time reduction; the backward did not.
-        return hyperboloid_htc(x, linear_fn, c_in, c_out=c_out, eps=self.eps, return_space=return_space)  # (..., out[+1])
+        return hyperboloid_htc(
+            x, linear_fn, c, c_out=c_out, eps=self.eps, return_space=return_space
+        )  # (..., out_dim) or (..., out_dim - 1)
 
 
 class FGGLinear(nnx.Module):

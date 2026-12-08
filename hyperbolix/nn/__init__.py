@@ -48,7 +48,7 @@ from .hyperboloid_core import (
 from .hyperboloid_embedding import LorentzEmbedding, hyperboloid_embedding_init
 from .hyperboloid_linear import (
     FGGLinear,
-    HTCLinear,
+    HyperboloidHTCLinear,
     HypLinearHyperboloidFHCNN,
     HypLinearHyperboloidFHNN,
     HypLinearHyperboloidPLFC,
@@ -90,7 +90,6 @@ __all__ = [
     "HRCDropout",
     "HRCLayerNorm",
     "HRCRMSNorm",
-    "HTCLinear",
     "HypConv2DHyperboloid",
     "HypConv2DHyperboloidFHNN",
     "HypConv2DHyperboloidILNN",
@@ -119,6 +118,7 @@ __all__ = [
     "HyperbolicSoftmaxAttention",
     "HyperboloidGyroBatchNorm",
     "HyperboloidGyroRMSNorm",
+    "HyperboloidHTCLinear",
     "HypformerPositionalEncoding",
     "LorentzConv2D",
     "LorentzEmbedding",

@@ -12,7 +12,7 @@ from hyperbolix.nn import (
     HRCDropout,
     HRCLayerNorm,
     HRCRMSNorm,
-    HTCLinear,
+    HyperboloidHTCLinear,
     hyperboloid_gelu,
     hyperboloid_hrc,
     hyperboloid_htc,
@@ -307,12 +307,12 @@ def test_curvature_ratio_extreme_values():
 
 def test_htc_linear_forward():
     """Test HTCLinear forward pass."""
-    layer = HTCLinear(in_features=5, out_features=8, rngs=nnx.Rngs(0))
+    layer = HyperboloidHTCLinear(in_dim=5, out_dim=9, rngs=nnx.Rngs(0))
 
     x = jnp.ones((32, 5))
     x = jax.vmap(hyperboloid.proj, in_axes=(0, None))(x, 1.0)
 
-    y = layer(x, c_in=1.0, c_out=2.0)
+    y = layer(x, 1.0, c_out=2.0)
 
     assert y.shape == (32, 9)  # 8 spatial + 1 time
     for i in range(32):
@@ -321,13 +321,13 @@ def test_htc_linear_forward():
 
 def test_htc_linear_gradient():
     """Test gradients through HTCLinear."""
-    layer = HTCLinear(in_features=5, out_features=8, rngs=nnx.Rngs(0))
+    layer = HyperboloidHTCLinear(in_dim=5, out_dim=9, rngs=nnx.Rngs(0))
 
     x = jnp.ones((32, 5))
     x = jax.vmap(hyperboloid.proj, in_axes=(0, None))(x, 1.0)
 
     def loss_fn(model):
-        y = model(x, c_in=1.0, c_out=2.0)
+        y = model(x, 1.0, c_out=2.0)
         return jnp.sum(y**2)
 
     loss, grads = nnx.value_and_grad(loss_fn)(layer)
@@ -341,15 +341,15 @@ def test_htc_linear_gradient():
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 def test_htc_linear_return_space_matches_full_output(dtype):
     """return_space=True gives exactly the spatial part y[..., 1:] of the full output (c_in != c_out)."""
-    layer = HTCLinear(in_features=5, out_features=8, rngs=nnx.Rngs(0))
+    layer = HyperboloidHTCLinear(in_dim=5, out_dim=9, rngs=nnx.Rngs(0))
     c_in, c_out = 0.7, 2.0
 
     manifold = Hyperboloid(dtype=dtype)
     x = jax.random.normal(jax.random.PRNGKey(3), (2, 16, 5), dtype=dtype)
     x = jax.vmap(manifold.proj, in_axes=(0, None))(x.reshape(-1, 5), c_in).reshape(2, 16, 5)
 
-    y = layer(x, c_in=c_in, c_out=c_out)
-    y_space = layer(x, c_in=c_in, c_out=c_out, return_space=True)
+    y = layer(x, c_in, c_out=c_out)
+    y_space = layer(x, c_in, c_out=c_out, return_space=True)
 
     assert y_space.shape == (2, 16, 8)
     assert y_space.dtype == dtype
@@ -366,7 +366,7 @@ def test_htc_linear_return_space_matches_full_output(dtype):
 def test_htc_linear_return_space_gradients_match_sliced_full_output(dtype):
     """return_space=True skips the time coordinate (1.7.0, ``htc(return_space=True)``); its parameter and input
     gradients equal those of slicing the full output (v1.6.0) to rounding, jitted, at c_in != c_out."""
-    layer = HTCLinear(in_features=5, out_features=8, param_dtype=dtype, rngs=nnx.Rngs(1))
+    layer = HyperboloidHTCLinear(in_dim=5, out_dim=9, param_dtype=dtype, rngs=nnx.Rngs(1))
     c_in, c_out = 0.7, 2.0
     x = jax.random.normal(jax.random.PRNGKey(4), (13, 5), dtype=dtype) * 2.0
     x = jax.vmap(Hyperboloid(dtype=dtype).proj, in_axes=(0, None))(x, c_in)
@@ -772,22 +772,22 @@ def _pairwise_dists(points_BA, c):
 
 
 def _htc_stack_forward(x_BA, layers, c):
-    """Chain HTCLinear(A, A-1) layers at fixed curvature (output ambient dim stays A)."""
+    """Chain HyperboloidHTCLinear(in_dim=A, out_dim=A) layers at fixed curvature."""
     for layer in layers:
-        x_BA = layer(x_BA, c_in=c, c_out=c)
+        x_BA = layer(x_BA, c, c_out=c)
     return x_BA
 
 
 @pytest.mark.parametrize("in_features", [17, 65, 257])
 def test_htc_default_init_fan_in_bound(in_features):
     """Default kernel std is ~1/sqrt(in_features) (bound sqrt(3/in_features)); 0.02 override intact."""
-    layer = HTCLinear(in_features, in_features - 1, rngs=nnx.Rngs(0))
+    layer = HyperboloidHTCLinear(in_dim=in_features, out_dim=in_features, rngs=nnx.Rngs(0))
     std = float(jnp.std(layer.kernel[...]))
     expected = (1.0 / in_features) ** 0.5
     assert abs(std - expected) / expected < 0.2
 
     # Explicit init_bound restores the previous fixed default (bit-reproducibility path)
-    legacy = HTCLinear(in_features, in_features - 1, rngs=nnx.Rngs(0), init_bound=0.02)
+    legacy = HyperboloidHTCLinear(in_dim=in_features, out_dim=in_features, rngs=nnx.Rngs(0), init_scale=0.02)
     legacy_std = float(jnp.std(legacy.kernel[...]))
     legacy_expected = 0.02 / 3**0.5
     assert abs(legacy_std - legacy_expected) / legacy_expected < 0.2
@@ -800,7 +800,7 @@ def test_htc_default_init_jacobian_gain(in_features):
     htc applies no nonlinearity to the matmul output (space_out = sqrt(c_in/c_out) * (x @ K + b)),
     so for a random unit input direction v, E||K^T v||^2 = ||K||_F^2 / in_features.
     """
-    layer = HTCLinear(in_features, in_features - 1, rngs=nnx.Rngs(0))
+    layer = HyperboloidHTCLinear(in_dim=in_features, out_dim=in_features, rngs=nnx.Rngs(0))
     gain = float(jnp.linalg.norm(layer.kernel[...])) / in_features**0.5
     assert 0.3 < gain < 3.0
 
@@ -817,7 +817,7 @@ def test_htc_stack_preserves_variation(in_features, depth):
     """
     c = 0.5  # mirrors the GCRL setup where the freeze was observed
     rngs = nnx.Rngs(0)
-    layers = [HTCLinear(in_features, in_features - 1, rngs=rngs) for _ in range(depth)]
+    layers = [HyperboloidHTCLinear(in_dim=in_features, out_dim=in_features, rngs=rngs) for _ in range(depth)]
 
     x_BA = _sample_hyperboloid_batch(jax.random.PRNGKey(42), in_features, 16, c)
     d_in = _pairwise_dists(x_BA, c)
@@ -843,7 +843,7 @@ def test_htc_stack_legacy_init_collapses_variation():
     c = 0.5
     in_features = 65
     rngs = nnx.Rngs(0)
-    layers = [HTCLinear(in_features, in_features - 1, rngs=rngs, init_bound=0.02) for _ in range(2)]
+    layers = [HyperboloidHTCLinear(in_dim=in_features, out_dim=in_features, rngs=rngs, init_scale=0.02) for _ in range(2)]
 
     x_BA = _sample_hyperboloid_batch(jax.random.PRNGKey(42), in_features, 16, c)
     d_in = _pairwise_dists(x_BA, c)
@@ -874,7 +874,7 @@ def test_htc_wrapper_defaults_inherit_fan_in_init():
 # c_out defaults to c_in ------------------------------------------------------------------------
 
 _C_OUT_DEFAULT_LAYERS = {
-    "HTCLinear": lambda: HTCLinear(5, 4, rngs=nnx.Rngs(0)),
+    "HTCLinear": lambda: HyperboloidHTCLinear(in_dim=5, out_dim=5, rngs=nnx.Rngs(0)),
     "HRCDropout": lambda: HRCDropout(0.3, rngs=nnx.Rngs(0), deterministic=True),
     "HRCLayerNorm": lambda: HRCLayerNorm(4, rngs=nnx.Rngs(0)),
     "HRCRMSNorm": lambda: HRCRMSNorm(4, rngs=nnx.Rngs(0)),

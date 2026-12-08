@@ -23,7 +23,7 @@ from jax.typing import DTypeLike
 from jaxtyping import Array, Float
 
 from .hyperboloid_core import hyperboloid_residual, spatial_to_hyperboloid
-from .hyperboloid_linear import HTCLinear
+from .hyperboloid_linear import HyperboloidHTCLinear
 
 
 class HypformerPositionalEncoding(nnx.Module):
@@ -98,7 +98,9 @@ class HypformerPositionalEncoding(nnx.Module):
                 f"epsilon must be >= 0 (got {epsilon}): a negative weight can push the "
                 "Lorentzian residual off the upper hyperboloid sheet."
             )
-        self.htc_linear = HTCLinear(in_features, out_features, rngs=rngs, init_bound=init_bound, param_dtype=param_dtype)
+        self.htc_linear = HyperboloidHTCLinear(
+            in_dim=in_features, out_dim=out_features + 1, rngs=rngs, init_scale=init_bound, param_dtype=param_dtype
+        )
         self.epsilon = epsilon
         self.eps = eps
 
@@ -121,7 +123,7 @@ class HypformerPositionalEncoding(nnx.Module):
         Array, shape (..., d+1)
             Positionally-encoded points on hyperboloid with curvature c.
         """
-        p = self.htc_linear(x, c_in=c, c_out=c)  # (..., d+1)
+        p = self.htc_linear(x, c, c_out=c)  # (..., d+1)
         return hyperboloid_residual(x, p, c, w_y=self.epsilon, eps=self.eps)
 
 

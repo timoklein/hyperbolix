@@ -44,7 +44,7 @@ from jax.typing import DTypeLike
 from jaxtyping import Array, Bool, Float, Int
 
 from .hyperboloid_core import MATMUL_PRECISION, hyperboloid_midpoint, spatial_to_hyperboloid
-from .hyperboloid_linear import HTCLinear
+from .hyperboloid_linear import HyperboloidHTCLinear
 from .hyperboloid_positional import hope_rotate_space
 from .hyperboloid_regularization import HRCRMSNorm
 
@@ -314,10 +314,17 @@ class LorentzMLA(nnx.Module):
         self.score_precision: jax.lax.PrecisionLike = score_precision
         self.score_dtype = score_dtype
 
-        def projection(in_features: int, out_features: int) -> HTCLinear:
+        def projection(in_features: int, out_features: int) -> HyperboloidHTCLinear:
+            # `out_features` is the spatial output width (HELM's); the layer takes it ambient.
             bound = init_bound if init_bound is not None else _helm_xavier_bound(in_features, out_features)
-            return HTCLinear(
-                in_features, out_features, rngs=rngs, use_bias=True, init_bound=bound, eps=eps, param_dtype=param_dtype
+            return HyperboloidHTCLinear(
+                in_dim=in_features,
+                out_dim=out_features + 1,
+                rngs=rngs,
+                use_bias=True,
+                init_scale=bound,
+                eps=eps,
+                param_dtype=param_dtype,
             )
 
         self.wq = projection(dim, num_heads * (self.qk_head_dim - 1))
@@ -462,7 +469,7 @@ class LorentzMLA(nnx.Module):
             raise ValueError(f"positions must have shape (S,) = {(S,)} or (B, S) = {(B, S)}, got {positions.shape}")
 
         # 1. Queries: one GEMM over all heads, then [nope | rope] per head.
-        query_space_BSX = self.wq(x_BSA, c, c, return_space=True)  # (B, S, X) = (B, S, H*K)
+        query_space_BSX = self.wq(x_BSA, c, c_out=c, return_space=True)  # (B, S, X) = (B, S, H*K)
         query_space_BSHK = query_space_BSX.reshape(B, S, H, N + P)  # (B, S, H, K)
         query_nope_BSHN = query_space_BSHK[..., :N]  # (B, S, H, N)
         # Heads sit after the sequence axis: positions (S,) -> (S, 1), (B, S) -> (B, S, 1).
@@ -470,7 +477,7 @@ class LorentzMLA(nnx.Module):
         query_rope_BSHP = hope_rotate_space(query_space_BSHK[..., N:], positions[..., None], base=self.rope_base)
 
         # 2. Latent and the shared rotated key: one GEMM, split [latent | rope].
-        latent_rope_BSY = self.wkv_a(x_BSA, c, c, return_space=True)  # (B, S, Y) = (B, S, R+P)
+        latent_rope_BSY = self.wkv_a(x_BSA, c, c_out=c, return_space=True)  # (B, S, Y) = (B, S, R+P)
         latent_BSR = latent_rope_BSY[..., :R]  # (B, S, R)
         key_rope_BSP = hope_rotate_space(latent_rope_BSY[..., R:], positions, base=self.rope_base)  # (B, S, P), one per token
 
@@ -487,7 +494,7 @@ class LorentzMLA(nnx.Module):
         latent_point_BSZ = self.kv_norm(latent_BSR.astype(norm_dtype), c, c, space_only=True).astype(
             work_dtype
         )  # (B, S, Z) = (B, S, R+1)
-        key_value_BSG = self.wkv_b(latent_point_BSZ, c, c, return_space=True)  # (B, S, G) = (B, S, H*U)
+        key_value_BSG = self.wkv_b(latent_point_BSZ, c, c_out=c, return_space=True)  # (B, S, G) = (B, S, H*U)
         key_value_BSHU = key_value_BSG.reshape(B, S, H, N + V)  # (B, S, H, U)
         key_nope_BSHN = key_value_BSHU[..., :N]  # (B, S, H, N)
         value_space_BSHV = key_value_BSHU[..., N:]  # (B, S, H, V)
@@ -515,4 +522,4 @@ class LorentzMLA(nnx.Module):
 
         # 7. Flatten the per-head ambient points (time included) and project to the output point.
         heads_BSF = jnp.transpose(centroid_BHSW, (0, 2, 1, 3)).reshape(B, S, H * self.v_head_dim)  # (B, S, H*W)
-        return self.wo(heads_BSF, c, c)  # (B, S, A)
+        return self.wo(heads_BSF, c, c_out=c)  # (B, S, A)

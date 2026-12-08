@@ -35,7 +35,7 @@ from hyperbolix.utils.math_utils import floor_at, safe_hypot_norm
 
 from ._helpers import _cast_params_to_input_dtype
 from .hyperboloid_core import MATMUL_PRECISION, hyperboloid_midpoint, spatial_to_hyperboloid
-from .hyperboloid_linear import HTCLinear
+from .hyperboloid_linear import HyperboloidHTCLinear
 
 # Masked-score fill of HyperbolicSoftmaxAttention and HyperbolicFullAttention, the value LorentzMLA
 # uses. Finite, so a fully masked row softmaxes to a finite uniform row instead of NaN; it is
@@ -164,19 +164,40 @@ class _HyperbolicAttentionBase(nnx.Module):
 
         self.query_projections = nnx.List(
             [
-                HTCLinear(in_features, out_features, rngs=rngs, init_bound=init_bound, eps=eps, param_dtype=param_dtype)
+                HyperboloidHTCLinear(
+                    in_dim=in_features,
+                    out_dim=out_features + 1,
+                    rngs=rngs,
+                    init_scale=init_bound,
+                    eps=eps,
+                    param_dtype=param_dtype,
+                )
                 for _ in range(num_heads)
             ]
         )
         self.key_projections = nnx.List(
             [
-                HTCLinear(in_features, out_features, rngs=rngs, init_bound=init_bound, eps=eps, param_dtype=param_dtype)
+                HyperboloidHTCLinear(
+                    in_dim=in_features,
+                    out_dim=out_features + 1,
+                    rngs=rngs,
+                    init_scale=init_bound,
+                    eps=eps,
+                    param_dtype=param_dtype,
+                )
                 for _ in range(num_heads)
             ]
         )
         self.value_projections = nnx.List(
             [
-                HTCLinear(in_features, out_features, rngs=rngs, init_bound=init_bound, eps=eps, param_dtype=param_dtype)
+                HyperboloidHTCLinear(
+                    in_dim=in_features,
+                    out_dim=out_features + 1,
+                    rngs=rngs,
+                    init_scale=init_bound,
+                    eps=eps,
+                    param_dtype=param_dtype,
+                )
                 for _ in range(num_heads)
             ]
         )
@@ -188,9 +209,9 @@ class _HyperbolicAttentionBase(nnx.Module):
         c_attn: float,
     ) -> tuple[Float[Array, "B N H A"], Float[Array, "B N H A"], Float[Array, "B N H A"]]:
         """Project input to query, key, value and stack across heads."""
-        query_per_head = [self.query_projections[h](x_BNA, c_in, c_attn) for h in range(self.num_heads)]
-        key_per_head = [self.key_projections[h](x_BNA, c_in, c_attn) for h in range(self.num_heads)]
-        value_per_head = [self.value_projections[h](x_BNA, c_in, c_attn) for h in range(self.num_heads)]
+        query_per_head = [self.query_projections[h](x_BNA, c_in, c_out=c_attn) for h in range(self.num_heads)]
+        key_per_head = [self.key_projections[h](x_BNA, c_in, c_out=c_attn) for h in range(self.num_heads)]
+        value_per_head = [self.value_projections[h](x_BNA, c_in, c_out=c_attn) for h in range(self.num_heads)]
         return (
             jnp.stack(query_per_head, axis=2),  # (B, N, H, A)
             jnp.stack(key_per_head, axis=2),

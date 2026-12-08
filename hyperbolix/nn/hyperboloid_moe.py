@@ -57,7 +57,7 @@ from hyperbolix.utils.math_utils import floor_at
 
 from ._helpers import init_dtype
 from .hyperboloid_core import hyperboloid_midpoint, spatial_to_hyperboloid
-from .hyperboloid_linear import HTCLinear
+from .hyperboloid_linear import HyperboloidHTCLinear
 
 ScoreFunc = Literal["softmax", "sigmoid"]
 
@@ -302,10 +302,17 @@ class LorentzSwiGLU(nnx.Module):
         self.inter_dim = inter_dim
         self.eps = eps
 
-        def projection(in_features: int, out_features: int) -> HTCLinear:
+        def projection(in_features: int, out_features: int) -> HyperboloidHTCLinear:
+            # `out_features` is the spatial output width (HELM's); the layer takes it ambient.
             bound = init_bound if init_bound is not None else _helm_xavier_bound(in_features, out_features)
-            return HTCLinear(
-                in_features, out_features, rngs=rngs, use_bias=True, init_bound=bound, eps=eps, param_dtype=param_dtype
+            return HyperboloidHTCLinear(
+                in_dim=in_features,
+                out_dim=out_features + 1,
+                rngs=rngs,
+                use_bias=True,
+                init_scale=bound,
+                eps=eps,
+                param_dtype=param_dtype,
             )
 
         self.w1 = projection(dim, inter_dim)
@@ -337,10 +344,10 @@ class LorentzSwiGLU(nnx.Module):
         # HTCLinear annotates its curvatures as float; it takes traced scalars (learnable curvature) at runtime.
         c_e, c_m = cast(float, c_expert), cast(float, c)
         x_expert_NA = spatial_to_hyperboloid(x_NA[..., 1:], c_m, c_out=c_e, eps=self.eps)  # (N, A) on the c_e sheet
-        gate_NI = self.w1(x_expert_NA, c_e, c_e, return_space=True)  # (N, I)
-        up_NI = self.w3(x_expert_NA, c_e, c_e, return_space=True)  # (N, I)
+        gate_NI = self.w1(x_expert_NA, c_e, c_out=c_e, return_space=True)  # (N, I)
+        up_NI = self.w3(x_expert_NA, c_e, c_out=c_e, return_space=True)  # (N, I)
         hidden_NH = spatial_to_hyperboloid(jax.nn.silu(gate_NI) * up_NI, c_e, eps=self.eps)  # (N, H)
-        return self.w2(hidden_NH, c_e, c_m)  # (N, A), mapped back onto the c sheet
+        return self.w2(hidden_NH, c_e, c_out=c_m)  # (N, A), mapped back onto the c sheet
 
 
 def _stacked_experts(
