@@ -295,7 +295,7 @@ class TestLearnableCurvatureClamping:
             assert float(c()) == float(jnp.float32(hi))
 
     def test_passing_the_public_auto_sentinel_equals_the_default(self):
-        """``hyperbolix.utils.AUTO`` is the default bound, so passing it explicitly (as ``LorentzMoE`` forwards it)
+        """``hyperbolix.utils.AUTO`` is the default bound, so passing it explicitly (as ``HyperboloidMoE`` forwards it)
         resolves exactly like omitting it. Its repr is the name users see in the rendered signature."""
         assert isinstance(AUTO, Auto)
         assert repr(AUTO) == "AUTO"

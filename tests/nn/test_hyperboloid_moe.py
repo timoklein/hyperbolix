@@ -1,7 +1,7 @@
-"""Tests for LorentzMoE, HELM's mixture of curvature experts (He et al. 2025), in the paper's form.
+"""Tests for HyperboloidMoE, HELM's mixture of curvature experts (He et al. 2025), in the paper's form.
 
 The reference transcriptions below follow the HELM paper's equations (hyperbolix ``c = -K``),
-not the released code, which the layer deliberately does not copy (see the LorentzMoE docstring).
+not the released code, which the layer deliberately does not copy (see the HyperboloidMoE docstring).
 
 Dimension key:
   B batch  S sequence  N tokens  A model ambient dim  E routed experts  K selected experts
@@ -18,9 +18,9 @@ from flax import nnx
 
 from hyperbolix.nn.hyperboloid_core import spatial_to_hyperboloid
 from hyperbolix.nn.hyperboloid_moe import (
-    LorentzMoE,
-    LorentzMoEGate,
-    LorentzSwiGLU,
+    HyperboloidMoE,
+    HyperboloidMoEGate,
+    HyperboloidSwiGLU,
     MoERoutingStats,
     RoutingBias,
     moe_sequence_balance_loss,
@@ -43,14 +43,23 @@ def _make_points(key, c, dtype=jnp.float32, shape=(BATCH, SEQ), scale=0.5):
 
 
 def _make_moe(dtype=jnp.float32, seed=0, num_shared=NUM_SHARED, top_k=TOP_K, **kwargs):
-    return LorentzMoE(DIM, INTER, NUM_ROUTED, num_shared, top_k, rngs=nnx.Rngs(seed), param_dtype=dtype, **kwargs)
+    return HyperboloidMoE(
+        dim=DIM,
+        inter_dim=INTER,
+        num_routed=NUM_ROUTED,
+        num_shared=num_shared,
+        top_k=top_k,
+        rngs=nnx.Rngs(seed),
+        param_dtype=dtype,
+        **kwargs,
+    )
 
 
 def _randomize_biases(module, seed=1):
     """Move every HTCLinear bias off its zero init so the reference match exercises it."""
     rng = np.random.default_rng(seed)
     for _, leaf in nnx.iter_graph(module):
-        if isinstance(leaf, LorentzSwiGLU):
+        if isinstance(leaf, HyperboloidSwiGLU):
             for proj in (leaf.w1, leaf.w2, leaf.w3):
                 bias = proj.bias
                 bias[...] = jnp.asarray(0.1 * rng.standard_normal(bias.shape), dtype=bias[...].dtype)
@@ -141,7 +150,9 @@ def _ref_moe(moe, x, c, score_func="softmax", route_scale=1.0):
 @pytest.mark.parametrize("score_func", ["softmax", "sigmoid"])
 @pytest.mark.parametrize("route_scale", [1.0, 2.5])
 def test_gate_matches_paper_transcription(dtype, score_func, route_scale):
-    gate = LorentzMoEGate(DIM, NUM_ROUTED, TOP_K, rngs=nnx.Rngs(0), score_func=score_func, route_scale=route_scale)
+    gate = HyperboloidMoEGate(
+        dim=DIM, num_experts=NUM_ROUTED, top_k=TOP_K, rngs=nnx.Rngs(0), score_func=score_func, route_scale=route_scale
+    )
     x = _make_points(jax.random.key(1), 1.0, dtype, shape=(32,), scale=1.0)
     weights_NK, indices_NK, stats = gate(x)
     dense = np.zeros((32, NUM_ROUTED))
@@ -157,7 +168,7 @@ def test_gate_matches_paper_transcription(dtype, score_func, route_scale):
 
 @pytest.mark.parametrize("score_func", ["softmax", "sigmoid"])
 def test_gate_bias_changes_selection_not_weights(score_func):
-    gate = LorentzMoEGate(DIM, NUM_ROUTED, TOP_K, rngs=nnx.Rngs(0), score_func=score_func)
+    gate = HyperboloidMoEGate(dim=DIM, num_experts=NUM_ROUTED, top_k=TOP_K, rngs=nnx.Rngs(0), score_func=score_func)
     x = _make_points(jax.random.key(1), 1.0, jnp.float64, shape=(32,), scale=1.0)
     _, _, stats_before = gate(x)
     bias = np.array([0.0, 0.0, 0.0, 10.0])  # forces expert 3 into every selection
@@ -200,7 +211,7 @@ def test_gate_bias_is_state_without_gradient():
 
 def test_gate_update_bias_moves_toward_balance():
     num_experts = 4
-    gate = LorentzMoEGate(DIM, num_experts, 1, rngs=nnx.Rngs(0))
+    gate = HyperboloidMoEGate(dim=DIM, num_experts=num_experts, top_k=1, rngs=nnx.Rngs(0))
     # Tokens aligned with expert 0's gate vector: expert 0 takes almost all of them.
     kernel_OE = np.asarray(gate.kernel[...], np.float64)
     noise = np.random.default_rng(0).standard_normal((64, DIM - 1))
@@ -241,7 +252,7 @@ def _hand_mask():
 def test_gate_update_bias_sign_rule_matches_hand_computation():
     """DeepSeek-V3's rule: ``b_i += speed * sign(mean(load) - load_i)``."""
     bias0 = jnp.asarray([0.1, -0.2, 0.3, 0.05], dtype=jnp.float32)
-    gate = LorentzMoEGate(DIM, 4, 2, rngs=nnx.Rngs(0))
+    gate = HyperboloidMoEGate(dim=DIM, num_experts=4, top_k=2, rngs=nnx.Rngs(0))
     gate.bias[...] = bias0
     gate.update_bias(_hand_mask(), 0.01)
     expected = np.asarray(bias0) + 0.01 * np.sign(2.0 - np.array([3.0, 1.0, 0.0, 4.0]))
@@ -249,8 +260,8 @@ def test_gate_update_bias_sign_rule_matches_hand_computation():
 
 
 def test_moe_update_bias_forwards_to_gate():
-    moe = LorentzMoE(DIM, INTER, 4, NUM_SHARED, 2, rngs=nnx.Rngs(0))
-    gate = LorentzMoEGate(DIM, 4, 2, rngs=nnx.Rngs(0))
+    moe = HyperboloidMoE(dim=DIM, inter_dim=INTER, num_routed=4, num_shared=NUM_SHARED, top_k=2, rngs=nnx.Rngs(0))
+    gate = HyperboloidMoEGate(dim=DIM, num_experts=4, top_k=2, rngs=nnx.Rngs(0))
     moe.update_bias(_hand_mask(), 0.005)
     gate.update_bias(_hand_mask(), 0.005)
     assert np.any(np.asarray(gate.bias[...]) != 0)
@@ -265,10 +276,10 @@ def test_moe_update_bias_forwards_to_gate():
 @pytest.mark.parametrize("dtype", DTYPES, ids=DTYPE_IDS)
 @pytest.mark.parametrize("c,c_expert", [(1.0, 1.0), (1.0, 0.1), (0.5, 2.0), (2.0, 0.7)])
 def test_expert_output_on_model_sheet(dtype, c, c_expert):
-    expert = LorentzSwiGLU(DIM, INTER, rngs=nnx.Rngs(0), param_dtype=dtype)
+    expert = HyperboloidSwiGLU(dim=DIM, inter_dim=INTER, rngs=nnx.Rngs(0), param_dtype=dtype)
     _randomize_biases(expert)
     x = _make_points(jax.random.key(3), c, dtype, shape=(16,))
-    y = expert(x, c_expert, c)
+    y = expert(x, c, c_expert=c_expert)
     assert y.shape == x.shape and y.dtype == dtype
     tol = 1e-6 if dtype == jnp.float32 else 1e-14
     assert np.max(_sheet_residual(y, c)) < tol
@@ -278,10 +289,10 @@ def test_expert_output_on_model_sheet(dtype, c, c_expert):
 @pytest.mark.parametrize("dtype", DTYPES, ids=DTYPE_IDS)
 @pytest.mark.parametrize("c,c_expert", [(1.0, 0.1), (0.5, 2.0), (1.0, 1.0)])
 def test_expert_matches_paper_transcription(dtype, c, c_expert):
-    expert = LorentzSwiGLU(DIM, INTER, rngs=nnx.Rngs(0), param_dtype=dtype)
+    expert = HyperboloidSwiGLU(dim=DIM, inter_dim=INTER, rngs=nnx.Rngs(0), param_dtype=dtype)
     _randomize_biases(expert)
     x = _make_points(jax.random.key(4), c, dtype, shape=(16,))
-    y = expert(x, c_expert, c)
+    y = expert(x, c, c_expert=c_expert)
     params = {
         "w1": _f64(expert.w1.kernel),
         "b1": _f64(expert.w1.bias),
@@ -295,7 +306,7 @@ def test_expert_matches_paper_transcription(dtype, c, c_expert):
 
 
 def test_expert_init_is_helm_xavier():
-    expert = LorentzSwiGLU(DIM, INTER, rngs=nnx.Rngs(0))
+    expert = HyperboloidSwiGLU(dim=DIM, inter_dim=INTER, rngs=nnx.Rngs(0))
     for proj, (fan_in, fan_out) in ((expert.w1, (DIM, INTER)), (expert.w3, (DIM, INTER)), (expert.w2, (INTER + 1, DIM - 1))):
         bound = math.sqrt(12.0 / (fan_in + fan_out))
         kernel = np.asarray(proj.kernel[...])
@@ -595,15 +606,15 @@ def test_balance_loss_gradient_reaches_gate_only_through_affinity():
 
 
 def test_moe_routes_through_the_gate_call():
-    """LorentzMoE routes through the gate's public ``__call__``, so a subclassed gate that overrides it is used."""
+    """HyperboloidMoE routes through the gate's public ``__call__``, so a subclassed gate that overrides it is used."""
     calls = []
 
-    class RecordingGate(LorentzMoEGate):
-        def __call__(self, x_NA):
-            calls.append(x_NA.shape)
-            return super().__call__(x_NA)
+    class RecordingGate(HyperboloidMoEGate):
+        def __call__(self, x):
+            calls.append(x.shape)
+            return super().__call__(x)
 
     moe = _make_moe()
-    moe.gate = RecordingGate(DIM, NUM_ROUTED, TOP_K, rngs=nnx.Rngs(0))
+    moe.gate = RecordingGate(dim=DIM, num_experts=NUM_ROUTED, top_k=TOP_K, rngs=nnx.Rngs(0))
     moe(_make_points(jax.random.PRNGKey(0), 1.0), 1.0)
     assert len(calls) == 1
