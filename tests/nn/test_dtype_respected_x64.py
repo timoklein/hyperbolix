@@ -1126,6 +1126,13 @@ from hyperbolix.nn import (
     poincare_weighted_midpoint,
 )
 from hyperbolix.nn import PoincareVQEmbedding, focus_transform
+from hyperbolix.optim import ManifoldParam, riemannian_adam
+
+
+class AdamModel(nnx.Module):
+    def __init__(self, point, w):
+        self.point = ManifoldParam(point, manifold=Poincare(dtype=jnp.float32), c=0.9)
+        self.w = nnx.Param(w)
 
 
 def on_sheet(space, c):
@@ -1266,6 +1273,18 @@ def build():
         vq_out = vq(z_NC, 0.9)
         vq.ema_update(vq_out.z, vq_out.indices, 0.9, reset_key=jax.random.PRNGKey(3))
         out["PoincareVQEmbedding-revival"] = vq.codebook[...]
+        # riemannian_adam: the bias correction `1 - beta**count` ran in float64 under x64.
+        model = AdamModel(
+            jnp.asarray(np.linspace(-0.4, 0.5, 12, dtype=np.float32).reshape(3, 4)),
+            jnp.asarray(np.linspace(-0.6, 0.6, 4, dtype=np.float32)),
+        )
+        opt = nnx.Optimizer(model, riemannian_adam(learning_rate=0.05, beta1=0.8, beta2=0.99, eps=1e-6), wrt=nnx.Param)
+        target_C = jnp.asarray(np.float32([0.1, -0.2, 0.3, 0.05]))
+        for _ in range(2):
+            grads = nnx.grad(lambda m: jnp.sum((m.point[...] - target_C) ** 2) + jnp.sum(m.w[...] ** 3))(model)
+            opt.update(model, grads)
+        out["riemannian_adam-point"] = model.point[...]
+        out["riemannian_adam-w"] = model.w[...]
     return out
 """
 
