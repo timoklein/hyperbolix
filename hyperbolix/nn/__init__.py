@@ -68,7 +68,7 @@ from .hyperboloid_regularization import FGGMeanOnlyBatchNorm, HRCBatchNorm, HRCD
 from .hyperboloid_residual import LorentzResidual
 from .poincare_activations import poincare_leaky_relu, poincare_relu, poincare_tanh
 from .poincare_batchnorm import PoincareBatchNorm2D, frechet_variance, poincare_midpoint, poincare_weighted_midpoint
-from .poincare_conv import HypConv2DPoincare
+from .poincare_conv import PoincarePPConv2D
 from .poincare_linear import PoincareGaneaLinear, PoincarePPLinear
 from .poincare_regression import HypRegressionPoincare, HypRegressionPoincarePP
 from .poincare_vq import HypVQEmbeddingPoincare, HypVQMLRPoincare, PoincareVQOutput
@@ -95,7 +95,6 @@ __all__ = [
     "HypConv2DHyperboloidFHNN",
     "HypConv2DHyperboloidILNN",
     "HypConv2DPV",
-    "HypConv2DPoincare",
     "HypLinearHyperboloidBusemann",
     "HypLinearHyperboloidFHCNN",
     "HypLinearHyperboloidFHNN",
@@ -129,6 +128,7 @@ __all__ = [
     "PoincareBatchNorm2D",
     "PoincareGaneaLinear",
     "PoincareGyroRMSNorm",
+    "PoincarePPConv2D",
     "PoincarePPLinear",
     "PoincareVQOutput",
     "ProperVelocityGyroBatchNorm",

@@ -225,7 +225,7 @@ def _poincare_sinh_logmap_0_from_u(u_BO: Float[Array, "... out_dim"], c: float) 
     reads that radius back as ``rho/(2√c)``. Going through the ball, float32's ``proj`` margin capped
     the result at ``√c‖out‖ ≈ 6.32`` (c = 1) with a zero radial gradient; going through ``sinh(u)``,
     its ±87.8 clip capped ``√c‖out‖`` at ≈ 43.9 and bent the direction. Used by
-    :class:`~hyperbolix.nn.poincare_conv.HypConv2DPoincare`; the Jacobian at ``u = 0`` is
+    :class:`~hyperbolix.nn.poincare_conv.PoincarePPConv2D`; the Jacobian at ``u = 0`` is
     exactly ``I/(2√c)``.
 
     On ``(s̃, alpha)`` from :func:`_rescaled_sinh`, ``‖s‖ = ‖s̃‖/alpha`` and

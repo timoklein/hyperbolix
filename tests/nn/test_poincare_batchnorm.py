@@ -350,30 +350,30 @@ def test_poincare_bn_train_vs_eval(make_tangent_input, dtype):
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 def test_poincare_bn_chained_with_conv(make_tangent_input, dtype):
     """conv → bn → relu → conv → bn → relu chain produces finite output and gradients."""
-    from hyperbolix.nn.poincare_conv import HypConv2DPoincare
+    from hyperbolix.nn.poincare_conv import PoincarePPConv2D
 
     manifold = Poincare(dtype=dtype)
     c = 0.5
 
-    conv1 = HypConv2DPoincare(
-        manifold,
+    conv1 = PoincarePPConv2D(
         in_channels=4,
         out_channels=4,
         kernel_size=3,
         rngs=nnx.Rngs(0),
         padding="SAME",
         input_space="tangent",
+        dtype=manifold.dtype,
     )
     bn1 = PoincareBatchNorm2D(manifold, num_features=4)
 
-    conv2 = HypConv2DPoincare(
-        manifold,
+    conv2 = PoincarePPConv2D(
         in_channels=4,
         out_channels=4,
         kernel_size=3,
         rngs=nnx.Rngs(1),
         padding="SAME",
         input_space="tangent",
+        dtype=manifold.dtype,
     )
     bn2 = PoincareBatchNorm2D(manifold, num_features=4)
 

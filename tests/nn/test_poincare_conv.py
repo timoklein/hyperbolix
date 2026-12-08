@@ -15,7 +15,7 @@ from flax import nnx
 
 from hyperbolix.manifolds import Poincare
 from hyperbolix.manifolds.poincare import beta_concat_scale
-from hyperbolix.nn.poincare_conv import HypConv2DPoincare
+from hyperbolix.nn.poincare_conv import PoincarePPConv2D
 
 # ============================================================================
 # Beta-Concatenation Tests
@@ -91,17 +91,18 @@ def test_hypconv_poincare_output_shape(make_tangent_input, kernel_size, padding,
 
     # Create layer
     rngs = nnx.Rngs(42)
-    layer = HypConv2DPoincare(
-        manifold_module=Poincare(dtype=dtype),
+    layer = PoincarePPConv2D(
         in_channels=in_channels,
         out_channels=out_channels,
         kernel_size=kernel_size,
         rngs=rngs,
         padding=padding,
+        input_space="tangent",
+        dtype=dtype,
     )
 
     # Forward pass
-    y = layer(x, c=c)
+    y = layer(x, c)
 
     # Check output shape
     if padding == "SAME":
@@ -130,16 +131,17 @@ def test_hypconv_poincare_output_mappable_to_manifold(make_tangent_input, dtype)
 
     # Create layer
     rngs = nnx.Rngs(42)
-    layer = HypConv2DPoincare(
-        manifold_module=manifold,
+    layer = PoincarePPConv2D(
         in_channels=in_channels,
         out_channels=out_channels,
         kernel_size=2,
         rngs=rngs,
+        input_space="tangent",
+        dtype=manifold.dtype,
     )
 
     # Forward pass (returns tangent space)
-    y = layer(x, c=c)
+    y = layer(x, c)
 
     # Map to manifold and verify all points are valid
     y_flat = y.reshape(-1, out_channels)
@@ -162,18 +164,19 @@ def test_hypconv_poincare_stride(make_tangent_input, stride, dtype):
 
     # Create layer
     rngs = nnx.Rngs(42)
-    layer = HypConv2DPoincare(
-        manifold_module=Poincare(dtype=dtype),
+    layer = PoincarePPConv2D(
         in_channels=in_channels,
         out_channels=out_channels,
         kernel_size=kernel_size,
         stride=stride,
         rngs=rngs,
         padding="SAME",
+        input_space="tangent",
+        dtype=dtype,
     )
 
     # Forward pass
-    y = layer(x, c=c)
+    y = layer(x, c)
 
     # Check output shape matches expected stride behavior
     expected_height = (height + stride - 1) // stride
@@ -204,17 +207,17 @@ def test_hypconv_poincare_input_space(input_space, dtype):
 
     # Create layer
     rngs = nnx.Rngs(42)
-    layer = HypConv2DPoincare(
-        manifold_module=manifold,
+    layer = PoincarePPConv2D(
         in_channels=in_channels,
         out_channels=out_channels,
         kernel_size=2,
         rngs=rngs,
         input_space=input_space,
+        dtype=manifold.dtype,
     )
 
     # Forward pass
-    y = layer(x_input, c=c)
+    y = layer(x_input, c)
 
     # Output is in tangent space, should be finite
     assert jnp.isfinite(y).all(), f"Output contains NaN/Inf for input_space={input_space}"
@@ -232,12 +235,8 @@ def test_hypconv_poincare_gradient(make_tangent_input, dtype):
 
     # Create layer
     rngs = nnx.Rngs(42)
-    layer = HypConv2DPoincare(
-        manifold_module=Poincare(dtype=dtype),
-        in_channels=in_channels,
-        out_channels=out_channels,
-        kernel_size=2,
-        rngs=rngs,
+    layer = PoincarePPConv2D(
+        in_channels=in_channels, out_channels=out_channels, kernel_size=2, rngs=rngs, input_space="tangent", dtype=dtype
     )
 
     # Define loss function
@@ -311,8 +310,7 @@ def test_hypconv_1x1_matches_hnnpp_fc_reference(c):
     batch, height, width, in_dim, out_dim = 2, 3, 3, 4, 5
     manifold = Poincare(dtype=dtype)
 
-    layer = HypConv2DPoincare(
-        manifold_module=manifold,
+    layer = PoincarePPConv2D(
         in_channels=in_dim,
         out_channels=out_dim,
         kernel_size=1,
@@ -320,6 +318,7 @@ def test_hypconv_1x1_matches_hnnpp_fc_reference(c):
         padding="VALID",
         input_space="tangent",
         param_dtype=dtype,
+        dtype=manifold.dtype,
     )
     assert layer.beta_scale == pytest.approx(1.0)  # 1x1 ⇒ no beta rescale
     key_k, key_b, key_x = jax.random.split(jax.random.PRNGKey(3), 3)
@@ -328,7 +327,7 @@ def test_hypconv_1x1_matches_hnnpp_fc_reference(c):
 
     x_BHWI = jax.random.normal(key_x, (batch, height, width, in_dim), dtype=dtype) * 0.25
 
-    y_BHWO = layer(x_BHWI, c=c)
+    y_BHWO = layer(x_BHWI, c)
 
     expected_NO, arg_NO = _hnnpp_conv1x1_reference(
         np.asarray(x_BHWI.reshape(-1, in_dim), dtype=np.float64),
@@ -357,15 +356,16 @@ def test_hypconv_poincare_different_curvatures(make_tangent_input, c, dtype):
 
     x = make_tangent_input(key, (batch_size, height, width, in_channels), dtype)
 
-    layer = HypConv2DPoincare(
-        manifold_module=manifold,
+    layer = PoincarePPConv2D(
         in_channels=in_channels,
         out_channels=out_channels,
         kernel_size=2,
         rngs=nnx.Rngs(42),
+        input_space="tangent",
+        dtype=manifold.dtype,
     )
 
-    y = layer(x, c=c)
+    y = layer(x, c)
 
     # Output is tangent space, verify finite
     assert jnp.isfinite(y).all(), f"Output contains NaN/Inf for curvature {c}"
@@ -393,21 +393,11 @@ def test_hypconv_poincare_chained_tangent_flow(make_tangent_input, dtype):
 
     # Two conv layers
     rngs = nnx.Rngs(42)
-    conv1 = HypConv2DPoincare(
-        manifold_module=manifold,
-        in_channels=3,
-        out_channels=8,
-        kernel_size=3,
-        rngs=rngs,
-        stride=2,
+    conv1 = PoincarePPConv2D(
+        in_channels=3, out_channels=8, kernel_size=3, rngs=rngs, stride=2, input_space="tangent", dtype=manifold.dtype
     )
-    conv2 = HypConv2DPoincare(
-        manifold_module=manifold,
-        in_channels=8,
-        out_channels=16,
-        kernel_size=3,
-        rngs=nnx.Rngs(43),
-        stride=2,
+    conv2 = PoincarePPConv2D(
+        in_channels=8, out_channels=16, kernel_size=3, rngs=nnx.Rngs(43), stride=2, input_space="tangent", dtype=manifold.dtype
     )
 
     # Forward: conv → relu → conv → relu (all tangent space)
@@ -469,7 +459,7 @@ def _ball_route(layer, x_BHWC, c):
     from hyperbolix.nn.poincare_linear import _poincare_sinh_lift
     from hyperbolix.utils.math_utils import sinh
 
-    manifold = layer.manifold
+    manifold = Poincare(dtype=layer.dtype)
     patches_BHWK = _patches(layer, x_BHWC)
     batch, out_h, out_w, concat_dim = patches_BHWK.shape
     x_NK = jax.vmap(manifold.expmap_0, in_axes=(0, None))(patches_BHWK.reshape(-1, concat_dim), c)
@@ -483,7 +473,9 @@ def test_hypconv_poincare_matches_the_ball_route(c):
     """float64, patch vectors at t = √c‖v‖ ≤ 3: outputs and input gradients equal the ball route
     (expmap_0 → compute_mlr_pp → sinh → lift → proj → logmap_0) to 1e-12 relative."""
     dtype = jnp.float64
-    layer = HypConv2DPoincare(Poincare(dtype=dtype), 3, 5, 3, rngs=nnx.Rngs(0), input_space="tangent", param_dtype=dtype)
+    layer = PoincarePPConv2D(
+        in_channels=3, out_channels=5, kernel_size=3, rngs=nnx.Rngs(0), input_space="tangent", param_dtype=dtype, dtype=dtype
+    )
     key_k, key_b, key_x, key_w = jax.random.split(jax.random.PRNGKey(0), 4)
     # Identity init plus a perturbation, so every patch coordinate reaches every output channel.
     layer.kernel[...] = layer.kernel[...] + 0.05 * jax.random.normal(key_k, layer.kernel[...].shape, dtype=dtype)
@@ -589,7 +581,16 @@ def test_hypconv_poincare_large_tangent_input_f32_matches_f64(c):
     inputs and parameters to 3e-5 (v1.5.2: 4.4e-1 / 4.3e-1)."""
     in_ch = out_ch = 64
     layer32, layer64 = (
-        HypConv2DPoincare(Poincare(dtype=dt), in_ch, out_ch, 3, rngs=nnx.Rngs(0), id_init=False, param_dtype=dt)
+        PoincarePPConv2D(
+            in_channels=in_ch,
+            out_channels=out_ch,
+            kernel_size=3,
+            rngs=nnx.Rngs(0),
+            param_dtype=dt,
+            init="fan_in",
+            input_space="tangent",
+            dtype=dt,
+        )
         for dt in (jnp.float32, jnp.float64)
     )
     layer64.kernel[...] = layer32.kernel[...].astype(jnp.float64)
@@ -618,7 +619,16 @@ def test_hypconv_poincare_far_patches_f32(c):
     """
     in_ch, out_ch, t = 4, 8, 8.0
     layer32, layer64 = (
-        HypConv2DPoincare(Poincare(dtype=dt), in_ch, out_ch, 3, rngs=nnx.Rngs(0), padding="VALID", param_dtype=dt)
+        PoincarePPConv2D(
+            in_channels=in_ch,
+            out_channels=out_ch,
+            kernel_size=3,
+            rngs=nnx.Rngs(0),
+            padding="VALID",
+            param_dtype=dt,
+            input_space="tangent",
+            dtype=dt,
+        )
         for dt in (jnp.float32, jnp.float64)
     )
     layer32.bias[...] = 0.2 * jax.random.normal(jax.random.PRNGKey(1), (out_ch, 1), dtype=jnp.float32)
@@ -652,7 +662,9 @@ def test_beta_scale_is_the_double_precision_ratio(in_channels, kernel):
     """
     n, n_i = kernel * kernel * in_channels, in_channels
     expected = scipy.special.beta(n / 2.0, 0.5) / scipy.special.beta(n_i / 2.0, 0.5)
-    layer = HypConv2DPoincare(Poincare(), in_channels, 4, kernel, rngs=nnx.Rngs(0))
+    layer = PoincarePPConv2D(
+        in_channels=in_channels, out_channels=4, kernel_size=kernel, rngs=nnx.Rngs(0), input_space="tangent", dtype=jnp.float32
+    )
     assert type(layer.beta_scale) is float
     assert layer.beta_scale == beta_concat_scale(n, n_i)
     assert layer.beta_scale == pytest.approx(expected, rel=1e-10, abs=0)
@@ -668,10 +680,45 @@ def test_beta_scale_is_the_double_precision_ratio(in_channels, kernel):
 def test_hypconv_poincare_computes_in_the_manifold_dtype(input_space):
     """float64 input on a float32 manifold: the beta scaling and the patches run in float32, so the
     output equals the float32 input's (v1.5.2 scaled in float64 first)."""
-    layer = HypConv2DPoincare(Poincare(dtype=jnp.float32), 3, 4, 3, rngs=nnx.Rngs(0), input_space=input_space, id_init=False)
+    layer = PoincarePPConv2D(
+        in_channels=3,
+        out_channels=4,
+        kernel_size=3,
+        rngs=nnx.Rngs(0),
+        input_space=input_space,
+        init="fan_in",
+        dtype=jnp.float32,
+    )
     x64 = 0.3 * jax.random.normal(jax.random.PRNGKey(0), (2, 5, 5, 3), dtype=jnp.float64)
     if input_space == "manifold":
         x64 = jax.vmap(Poincare(dtype=jnp.float64).expmap_0, in_axes=(0, None))(x64.reshape(-1, 3), 1.0).reshape(x64.shape)
     out = layer(x64, 1.0)
     assert out.dtype == jnp.float32
     assert jnp.array_equal(out, layer(x64.astype(jnp.float32), 1.0))
+
+
+def test_poincare_pp_conv_requires_its_arguments():
+    """Each required constructor argument has no default, the constructor takes no positional
+    argument, and a call without ``c`` raises ``TypeError``."""
+    required = {"in_channels": 3, "out_channels": 4, "kernel_size": 3, "input_space": "tangent", "rngs": nnx.Rngs(0)}
+    for name in required:
+        with pytest.raises(TypeError):
+            PoincarePPConv2D(**{k: v for k, v in required.items() if k != name})
+    with pytest.raises(TypeError):
+        PoincarePPConv2D(*required.values())
+    with pytest.raises(TypeError):
+        PoincarePPConv2D(**required)(jnp.zeros((1, 5, 5, 3)))
+
+
+def test_poincare_pp_conv_init_schemes():
+    """``init_scale`` replaces the scheme's scale (the identity's diagonal, the fan-in standard
+    deviation of the same draw); an unknown scheme raises."""
+    kw = {"in_channels": 2, "out_channels": 3, "kernel_size": 2, "input_space": "tangent", "rngs": nnx.Rngs(0)}
+    identity = PoincarePPConv2D(**kw).kernel[...]
+    assert jnp.array_equal(identity, 0.5 * jnp.eye(3, 8, dtype=identity.dtype))
+    assert jnp.array_equal(PoincarePPConv2D(**kw, init_scale=1.0).kernel[...], 2.0 * identity)
+    unit = PoincarePPConv2D(**{**kw, "rngs": nnx.Rngs(0)}, init="fan_in", init_scale=1.0).kernel[...]
+    half = PoincarePPConv2D(**{**kw, "rngs": nnx.Rngs(0)}, init="fan_in", init_scale=0.5).kernel[...]
+    assert jnp.array_equal(half, 0.5 * unit)
+    with pytest.raises(ValueError, match="init"):
+        PoincarePPConv2D(**kw, init="uniform")
