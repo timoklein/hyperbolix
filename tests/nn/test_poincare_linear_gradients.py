@@ -21,7 +21,7 @@ import pytest
 from flax import nnx
 
 from hyperbolix.manifolds.poincare import Poincare
-from hyperbolix.nn import PoincareGaneaLinear, PoincarePPLinear, PoincarePPMLR
+from hyperbolix.nn import PoincareGaneaLinear, PoincareGaneaMLR, PoincarePPLinear, PoincarePPMLR
 
 poincare = Poincare(dtype=jnp.float64)
 poincare_f32 = Poincare(dtype=jnp.float32)
@@ -476,7 +476,7 @@ def test_ganea_layers_curvature_tag_matches_call_time_c():
     Regression: the tag was hardcoded to 1.0 while __call__ accepted dynamic c,
     so Riemannian bias updates used the wrong curvature whenever c != 1.0.
     """
-    from hyperbolix.nn import HypRegressionPoincare
+    from hyperbolix.nn import PoincareGaneaMLR
     from hyperbolix.optim import get_manifold_info
 
     manifold = Poincare()
@@ -486,7 +486,7 @@ def test_ganea_layers_curvature_tag_matches_call_time_c():
     _, tag_c = get_manifold_info(linear.bias)
     assert tag_c == c
 
-    regression = HypRegressionPoincare(manifold, 4, 3, rngs=nnx.Rngs(0), curvature=c)
+    regression = PoincareGaneaMLR(in_dim=4, out_dim=3, rngs=nnx.Rngs(0), c=c, input_space="manifold", dtype=manifold.dtype)
     _, tag_c = get_manifold_info(regression.bias)
     assert tag_c == c
 
@@ -660,6 +660,7 @@ def test_poincare_linear_layers_and_heads_require_their_arguments():
     _assert_required_arguments(PoincarePPLinear, required, x_BI)
     _assert_required_arguments(PoincareGaneaLinear, {**required, "c": 1.0}, x_BI)
     _assert_required_arguments(PoincarePPMLR, required, x_BI)
+    _assert_required_arguments(PoincareGaneaMLR, {**required, "c": 1.0}, x_BI)
 
 
 def test_poincare_pp_linear_init_scale_and_dtype():
