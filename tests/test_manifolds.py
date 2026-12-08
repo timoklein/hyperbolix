@@ -1581,24 +1581,37 @@ def test_poincare_mobius_add_gradients_survive_the_analytic_norm(dtype: jnp.dtyp
 
     ``‖num‖²`` is now built from an explicit sum of three terms, so ``sqrt`` sees an exact 0
     whenever ``y = -x`` — and ``sqrt`` has an infinite derivative there. The ``degenerate`` guard
-    is a ``where`` placed *before* the ``sqrt`` for exactly that reason; this test is what would
-    catch it being moved after. The gradient of ``logmap`` is checked too, since it feeds
-    ``(-x) ⊕ y`` with nearby near-boundary points.
+    is a ``where`` placed *before* the ``sqrt`` for exactly that reason. (The clamp branch now takes
+    its own root behind a double ``where``, so the gradients here stay finite even without that
+    guard: removing it fails no case of this test.) The gradient of ``logmap`` is checked too, since
+    it feeds ``(-x) ⊕ y`` with nearby near-boundary points, and so is ``gyro_difference(x, x) = (-x) ⊕ x``
+    with its norm taken as a distance (``dist_0``), the composition the removed Möbius ``dist`` slot
+    computed: a plain ``sqrt`` in place of ``dist_0``'s ``safe_sqrt`` makes that case NaN. Both
+    ``gyro_difference`` cases also run on points on the ball's ceiling.
 
     The old form did *not* give an exact zero here — ``A`` and ``B`` are rounded independently, so
     ``A·x + B·y`` left a residue of up to 1.3e-3 of the ball radius in float32.
     """
     x_ND, _ = _mobius_random_pairs(dtype, c, seed=7)
+    x_ceiling_ND, _ = _mobius_boundary_pairs(dtype, c, seed=7)
     zero_D = jnp.zeros((_MOBIUS_DIM,), dtype=dtype)
+    ball = hj.manifolds.Poincare(dtype=dtype)
+    gyro_difference_N = jax.vmap(ball.gyro_difference, in_axes=(0, 0, None))
+    dist_0_N = jax.vmap(ball.dist_0, in_axes=(0, None))
 
     assert float(jnp.max(jnp.abs(_mobius_add_batch(x_ND, -x_ND, c)))) == 0.0
+    assert float(jnp.max(jnp.abs(gyro_difference_N(x_ceiling_ND, x_ceiling_ND, c)))) == 0.0
 
     for name, fn in (
         ("antipode", lambda a: jnp.sum(_mobius_add_batch(a, -a, c))),
         ("coincident", lambda a: jnp.sum(_mobius_add_batch(a, a, c))),
         ("logmap", lambda a: jnp.sum(jax.vmap(poincare_impl._logmap, in_axes=(0, 0, None))(a, a, c))),
+        ("gyro_difference", lambda a: jnp.sum(gyro_difference_N(a, a, c))),
+        ("gyro_difference_norm", lambda a: jnp.sum(dist_0_N(gyro_difference_N(a, a, c), c))),
     ):
         assert jnp.all(jnp.isfinite(jax.grad(fn)(x_ND))), f"NaN grad: {name}, c={c}, {dtype}"
+        if name.startswith("gyro_difference"):
+            assert jnp.all(jnp.isfinite(jax.grad(fn)(x_ceiling_ND))), f"NaN grad on the ceiling: {name}, c={c}"
 
     # The origin: x = y = 0 makes every reduction, and therefore `terms`, exactly 0.
     assert jnp.all(jnp.isfinite(jax.grad(lambda a: jnp.sum(poincare_impl._addition(a, -a, c)))(zero_D)))
@@ -2602,6 +2615,44 @@ def test_mobius_gyro_difference_is_the_point_moved_to_the_origin(name: str) -> N
         np.testing.assert_allclose(np.asarray(g_D), np.asarray(m.addition(-x_D, y_D, c)), rtol=1e-12, atol=1e-15)
         assert not np.any(np.asarray(m.gyro_difference(x_D, x_D, c)))
         np.testing.assert_allclose(np.asarray(m.gyro_difference(jnp.zeros(5), y_D, c)), np.asarray(y_D), rtol=1e-14)
+
+
+_GD_ISOMETRIC_MODELS = {
+    # model: (map from the ball, map back to the ball)
+    "Hyperboloid": (isometry_mappings.poincare_to_hyperboloid, isometry_mappings.hyperboloid_to_poincare),
+    "Klein": (isometry_mappings.poincare_to_klein, isometry_mappings.klein_to_poincare),
+    "ProperVelocity": (isometry_mappings.poincare_to_pv, isometry_mappings.pv_to_poincare),
+    "HalfSpace": (isometry_mappings.poincare_to_halfspace, isometry_mappings.halfspace_to_poincare),
+}
+
+
+@pytest.mark.parametrize("model", list(_GD_ISOMETRIC_MODELS))
+@pytest.mark.parametrize("name", ["Poincare", "Stereographic"])
+@pytest.mark.parametrize("c", [0.3, 1.0, 2.5])
+def test_mobius_gyro_difference_matches_the_other_models_through_the_isometries(name: str, model: str, c: float) -> None:
+    """``(⊖x) ⊕ y`` on the ball equals the other model's ``gyro_difference`` of the mapped points, mapped back
+    (float64). Swapping the arguments gives ``⊖((⊖y) ⊕ x)`` rotated by a gyration, a different point: that control
+    shows the comparison can fail."""
+    ball = _mobius_model(name, jnp.float64)
+    other = getattr(hj.manifolds, model)(dtype=jnp.float64)
+    to_other, to_ball = _GD_ISOMETRIC_MODELS[model]
+    rng = np.random.default_rng(11)
+
+    def ball_point():  # scaled radius up to 6, inside every model's float64 chart (Klein's ends at 13.86)
+        u_D = rng.normal(size=4)
+        return jnp.asarray(np.tanh(rng.uniform(0.0, 6.0) / 2) / np.sqrt(c) * u_D / np.linalg.norm(u_D))
+
+    worst, swapped_min = 0.0, np.inf
+    for _ in range(20):
+        x_D, y_D = ball_point(), ball_point()
+        got_D = np.asarray(ball.gyro_difference(x_D, y_D, c))
+        want_D = np.asarray(to_ball(other.gyro_difference(to_other(x_D, c), to_other(y_D, c), c), c))
+        swapped_D = np.asarray(ball.gyro_difference(y_D, x_D, c))
+        worst = max(worst, float(np.max(np.abs(got_D - want_D))))
+        swapped_min = min(swapped_min, float(np.max(np.abs(swapped_D - want_D))))
+    # Measured: up to 2.5e-12 through Klein (its floor eps·cosh²(a) at a = 6), at most 8.9e-16 through the others.
+    assert worst < (1e-11 if model == "Klein" else 1e-14), worst
+    assert swapped_min > 1e-3, swapped_min
 
 
 def test_stereographic_gyro_difference_is_y_minus_x_at_c_zero_and_finite_on_the_sphere() -> None:
