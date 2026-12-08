@@ -26,7 +26,6 @@ def _apply_in_tangent_space(
     x: Float[Array, "... dim"],
     activation_fn,
     c: float,
-    manifold_module: Poincare | None = None,
 ) -> Float[Array, "... dim"]:
     """Apply an activation function in the tangent space at the origin.
 
@@ -40,19 +39,14 @@ def _apply_in_tangent_space(
         Pointwise activation function to apply in tangent space.
     c : float
         Curvature parameter (positive).
-    manifold_module : Poincare or None
-        Manifold to use. Defaults to ``Poincare(dtype=x.dtype)`` so the
-        activation preserves the input dtype — manifold methods cast inputs
-        to the *manifold's* dtype, so a fixed float64 instance here would
-        silently promote float32 activations (and everything downstream)
-        under ``JAX_ENABLE_X64=1``.
 
     Returns
     -------
     y : Array of shape (..., dim)
         Output point(s) on the Poincaré ball.
     """
-    manifold = manifold_module if manifold_module is not None else Poincare(dtype=x.dtype)
+    # The input's dtype decides: manifold methods cast to the manifold's dtype.
+    manifold = Poincare(dtype=x.dtype)
 
     # Flatten all leading dims: (..., dim) -> (N, dim)
     orig_shape = x.shape
@@ -74,7 +68,6 @@ def _apply_in_tangent_space(
 def poincare_relu(
     x: Float[Array, "... dim"],
     c: float,
-    manifold_module: Poincare | None = None,
 ) -> Float[Array, "... dim"]:
     """Poincaré ReLU activation: exp_0^c ∘ ReLU ∘ log_0^c.
 
@@ -86,11 +79,10 @@ def poincare_relu(
     ----------
     x : Array of shape (..., dim)
         Input point(s) on the Poincaré ball. Supports arbitrary batch
-        dimensions (e.g., (batch, H, W, channels) for feature maps).
+        dimensions (e.g., (batch, H, W, channels) for feature maps). The activation computes
+        in their dtype.
     c : float
         Curvature parameter (positive).
-    manifold_module : Poincare or None
-        Manifold to use (default: ``Poincare(dtype=x.dtype)`` — dtype-preserving).
 
     Returns
     -------
@@ -108,24 +100,24 @@ def poincare_relu(
     >>>
     >>> # Single point
     >>> x = jnp.array([0.1, -0.2, 0.15])
-    >>> y = poincare_relu(x, c=1.0)
+    >>> y = poincare_relu(x, 1.0)
     >>> y.shape
     (3,)
     >>>
     >>> # Batch of feature maps
     >>> x_batch = jnp.ones((4, 14, 14, 8)) * 0.1
-    >>> y_batch = poincare_relu(x_batch, c=1.0)
+    >>> y_batch = poincare_relu(x_batch, 1.0)
     >>> y_batch.shape
     (4, 14, 14, 8)
     """
-    return _apply_in_tangent_space(x, jax.nn.relu, c, manifold_module)
+    return _apply_in_tangent_space(x, jax.nn.relu, c)
 
 
 def poincare_leaky_relu(
     x: Float[Array, "... dim"],
     c: float,
+    *,
     negative_slope: float = 0.01,
-    manifold_module: Poincare | None = None,
 ) -> Float[Array, "... dim"]:
     """Poincaré LeakyReLU activation: exp_0^c ∘ LeakyReLU ∘ log_0^c.
 
@@ -137,8 +129,6 @@ def poincare_leaky_relu(
         Curvature parameter (positive).
     negative_slope : float, optional
         Negative slope coefficient (default: 0.01).
-    manifold_module : Poincare or None
-        Manifold to use (default: ``Poincare(dtype=x.dtype)`` — dtype-preserving).
 
     Returns
     -------
@@ -149,13 +139,12 @@ def poincare_leaky_relu(
     def f(z):
         return jax.nn.leaky_relu(z, negative_slope)
 
-    return _apply_in_tangent_space(x, f, c, manifold_module)
+    return _apply_in_tangent_space(x, f, c)
 
 
 def poincare_tanh(
     x: Float[Array, "... dim"],
     c: float,
-    manifold_module: Poincare | None = None,
 ) -> Float[Array, "... dim"]:
     """Poincaré tanh activation: exp_0^c ∘ tanh ∘ log_0^c.
 
@@ -165,12 +154,10 @@ def poincare_tanh(
         Input point(s) on the Poincaré ball.
     c : float
         Curvature parameter (positive).
-    manifold_module : Poincare or None
-        Manifold to use (default: ``Poincare(dtype=x.dtype)`` — dtype-preserving).
 
     Returns
     -------
     y : Array of shape (..., dim)
         Output point(s) on the Poincaré ball.
     """
-    return _apply_in_tangent_space(x, jnp.tanh, c, manifold_module)
+    return _apply_in_tangent_space(x, jnp.tanh, c)

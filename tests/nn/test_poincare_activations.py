@@ -46,12 +46,16 @@ def test_activation_preserves_dtype(activation, dtype):
     assert jnp.all(jnp.isfinite(y_BC))
 
 
-@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64], ids=["f32", "f64"])
-def test_activation_manifold_module_override(dtype):
-    """An explicit manifold_module controls the compute dtype."""
+@pytest.mark.parametrize("activation", ACTIVATIONS, ids=["relu", "leaky_relu", "tanh"])
+def test_activation_requires_c_and_takes_no_manifold(activation):
+    """2.0 signature ``(x, c, *, ...)``: no ``c`` or a 1.7 ``manifold_module`` raises ``TypeError``."""
     x_BC = jnp.full((2, 3), 0.1, dtype=jnp.float32)
-    y_BC = poincare_relu(x_BC, c=1.0, manifold_module=Poincare(dtype=dtype))
-    assert y_BC.dtype == dtype
+    with pytest.raises(TypeError):
+        activation(x_BC)
+    with pytest.raises(TypeError):
+        activation(x_BC, 1.0, manifold_module=Poincare(dtype=jnp.float32))
+    with pytest.raises(TypeError):
+        activation(x_BC, 1.0, 0.1)  # options are keyword-only
 
 
 @pytest.mark.parametrize("c", [0.3, 1.0, 2.5], ids=["c0.3", "c1.0", "c2.5"])
