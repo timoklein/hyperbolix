@@ -168,7 +168,7 @@ def test_pad_mode_default_is_edge_and_invalid_raises():
 
 
 # --------------------------------------------------------------------------- #
-# Native convolution (1.7, no activation, dropout inactive) against the patch path
+# Native convolution (dropout inactive) against the patch path
 # --------------------------------------------------------------------------- #
 # (kernel, stride, padding, pad_mode, (H, W)): odd/even and non-square kernels, stride 1 and 2,
 # SAME and VALID, both pad modes, non-square inputs.
@@ -240,8 +240,9 @@ def test_native_matches_patch_path(geometry, dtype):
     assert _max_rel_diff(got, expected) <= (1e-12 if dtype == jnp.float64 else 2e-6)
 
 
-def test_native_path_is_taken_only_without_activation_and_active_dropout(monkeypatch):
-    """Which configurations take the native path, and that a deterministic dropout agrees with no dropout."""
+def test_native_path_is_taken_unless_dropout_is_active(monkeypatch):
+    """Which configurations take the native path (all but active dropout, an activation included), and that a
+    deterministic dropout agrees with no dropout."""
     c, dtype = 0.7, jnp.float64
     geometry = FHNN_NATIVE_GEOMETRIES[1]
     x = _image((2, *geometry[4], 4), c, dtype)
@@ -255,19 +256,68 @@ def test_native_path_is_taken_only_without_activation_and_active_dropout(monkeyp
     y_plain = plain(x, c)
     y_det = with_dropout(x, c)  # deterministic by default
     y_det_call = with_dropout(x, c, deterministic=True)
-    assert calls == ["native"] * 3
+    y_act = with_activation(x, c)
+    assert calls == ["native"] * 4
     np.testing.assert_array_equal(np.asarray(y_det), np.asarray(y_plain))
     np.testing.assert_array_equal(np.asarray(y_det_call), np.asarray(y_plain))
+    assert np.all(np.isfinite(np.asarray(y_act)))
 
     calls.clear()
     y_drop = with_dropout(x, c, deterministic=False)
     nnx.view(with_dropout, deterministic=False)(x, c)
-    y_act = with_activation(x, c)
-    assert calls == []  # active dropout and an activation keep the patch path
+    assert calls == []  # active dropout keeps the patch path
     assert not np.allclose(np.asarray(y_drop), np.asarray(y_plain), atol=1e-4)
     # The patch path with dropout off is the native value to rounding.
     assert _max_rel_diff(with_dropout._patch_forward(x, c, True), y_plain) <= 1e-12
-    assert np.all(np.isfinite(np.asarray(y_act)))
+
+
+def _shifted_tanh(z):
+    """An elementwise activation with f(0) != 0: the origin padding must go through it as in the patch path."""
+    return jnp.tanh(z) + 0.25
+
+
+FHNN_ACTIVATIONS = [jax.nn.relu, jnp.tanh, jax.nn.gelu, jax.nn.softplus, _shifted_tanh]
+
+
+@pytest.mark.parametrize("activation", FHNN_ACTIVATIONS, ids=lambda f: f.__name__)
+@pytest.mark.parametrize("geometry", [FHNN_NATIVE_GEOMETRIES[i] for i in (0, 2, 4, 6)], ids=_geometry_id)
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_native_with_activation_matches_patch_path(geometry, dtype, activation):
+    """With an elementwise activation the native path gives the patch-path output: float64 to 1e-12, float32
+    to rounding. The activation acts on every HCat coordinate, the padding (edge or origin) included."""
+    c = 0.7
+    conv = _fhnn_conv(geometry, dtype, activation=activation)
+    x = _image((2, *geometry[4], 4), c, dtype)
+    with jax.default_matmul_precision("highest"):
+        got, expected = conv(x, c), conv._patch_forward(x, c, None)
+    assert got.dtype == expected.dtype == dtype and got.shape == expected.shape
+    assert _max_rel_diff(got, expected) <= (1e-12 if dtype == jnp.float64 else 2e-6)
+
+
+@pytest.mark.parametrize("activation", [jax.nn.relu, _shifted_tanh], ids=lambda f: f.__name__)
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_native_with_activation_gradients_match_patch_path(dtype, activation):
+    """d/dx, d/d(kernel, bias, scale) and d/dc with an activation equal those of the patch path."""
+    geometry = FHNN_NATIVE_GEOMETRIES[2]
+    c = jnp.asarray(0.7, dtype=dtype)
+    conv = _fhnn_conv(geometry, dtype, activation=activation)
+    x = _image((2, *geometry[4], 4), 0.7, dtype)
+    graphdef, params = nnx.split(conv)
+    probe = jnp.asarray(np.random.default_rng(5).standard_normal(conv(x, c).shape), dtype=dtype)
+
+    def grads(forward):
+        def loss(params, x, c):
+            return jnp.sum(forward(nnx.merge(graphdef, params), x, c) * probe)
+
+        return jax.jit(jax.grad(loss, argnums=(0, 1, 2)))(params, x, c)
+
+    with jax.default_matmul_precision("highest"):
+        g_new = grads(lambda m, x, c: m(x, c))
+        g_old = grads(lambda m, x, c: m._patch_forward(x, c, None))
+    tol = 1e-11 if dtype == jnp.float64 else 2e-5
+    for new, old in zip(jax.tree.leaves(g_new), jax.tree.leaves(g_old), strict=True):
+        assert np.all(np.isfinite(np.asarray(new)))
+        assert _max_rel_diff(new, old) <= tol
 
 
 @pytest.mark.parametrize("geometry", FHNN_NATIVE_GEOMETRIES[:3] + FHNN_NATIVE_GEOMETRIES[6:], ids=_geometry_id)

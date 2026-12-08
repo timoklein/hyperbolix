@@ -501,12 +501,13 @@ class HyperboloidFHNNConv2D(nnx.Module):
         3) Apply HCat (Lorentz direct concatenation) to combine receptive field points
         4) Pass through FHNN linear (sigmoid time + spatial rescaling)
 
-    Without an ``activation`` and while dropout is inactive (no ``dropout_rate``, or
-    deterministic), the layer computes steps 2-4 without building the patches: the linear map of
-    the HCat point is a convolution of the spatial coordinates with the kernel's spatial columns
-    plus the patch's HCat time coordinate, a window sum, times the kernel's time column. The value
-    is that of steps 2-4 up to rounding. An ``activation`` or active dropout acts on the HCat-ed
-    point itself, so those configurations keep the explicit patches.
+    While dropout is inactive (no ``dropout_rate``, or deterministic), the layer computes steps
+    2-4 without building the patches: the linear map of the HCat point is a convolution of the
+    spatial coordinates with the kernel's spatial columns plus the patch's HCat time coordinate, a
+    window sum, times the kernel's time column. The ``activation`` acts elementwise on the HCat
+    point, so it is applied to the padded spatial map and to that time coordinate. The value is
+    that of steps 2-4 up to rounding. Active dropout draws its own mask for every HCat-ed patch,
+    so it keeps the explicit patches.
 
     Parameters
     ----------
@@ -531,7 +532,10 @@ class HyperboloidFHNNConv2D(nnx.Module):
     eps : float
         Numerical stability epsilon (default: 1e-5)
     activation : callable or None
-        Activation function to apply before the linear transformation (default: None).
+        Elementwise activation (``jax.nn.relu``, ``jnp.tanh``, ...) applied to every coordinate of the
+        HCat point, time coordinate included, before the linear transformation, as in Chen et al.
+        (default: None). It must act on each coordinate alone: a function of the whole point (a
+        hyperboloid activation, a normalization) gives a different result.
     dropout_rate : float or None
         Dropout rate applied before the linear transformation (default: None).
     deterministic : bool, optional
@@ -652,16 +656,17 @@ class HyperboloidFHNNConv2D(nnx.Module):
         # Map to manifold if needed (static branch - JIT friendly)
         x = _map_input_to_manifold(x, manifold, self.input_space, c)
 
-        # Static choice of the path (Python bools, baked in at trace time). Dropout and the
-        # activation act on the HCat-ed point itself (the activation may be any function of it, such
-        # as a hyperboloid activation that rebuilds the time coordinate), so either one keeps the
-        # patch path. `nnx.Dropout` returns its input unchanged when deterministic, so a
-        # deterministic dropout takes the native path, with the same value.
+        # Static choice of the path (Python bools, baked in at trace time). Active dropout draws an
+        # independent mask for every coordinate of every HCat-ed patch, so overlapping patches see
+        # different masks of the same pixel: it keeps the patch path. `nnx.Dropout` returns its input
+        # unchanged when deterministic, so a deterministic dropout takes the native path, with the same
+        # value. The activation is elementwise, so the native path applies it to the padded spatial map
+        # and to the HCat time coordinate.
         dropout_active = False
         if self.dropout is not None:
             dropout_deterministic = deterministic if deterministic is not None else self.dropout.deterministic
             dropout_active = self.dropout.rate > 0.0 and not dropout_deterministic
-        if self.activation is None and not dropout_active:
+        if not dropout_active:
             return self._native_forward(x, c)
         return self._patch_forward(x, c, deterministic)
 
@@ -670,14 +675,20 @@ class HyperboloidFHNNConv2D(nnx.Module):
         x: Float[Array, "batch height width in_channels"],
         c: float,
     ) -> Float[Array, "batch out_height out_width out_channels"]:
-        """HCat + FHNN linear without the patch tensor (no activation, dropout inactive).
+        """HCat + activation + FHNN linear without the patch tensor (dropout inactive).
 
         The linear map of the HCat point is conv(spatial map, kernel's spatial columns) + (patch
-        time) * (kernel's time column) + bias; the same value as :meth:`_patch_forward` up to
-        rounding.
+        time) * (kernel's time column) + bias. Every spatial coordinate of an HCat point is a
+        coordinate of a pixel of the padded map, so an elementwise activation of the HCat point is
+        the activation of the padded spatial map and of the patch time. The same value as
+        :meth:`_patch_forward` up to rounding.
         """
         manifold = _layer_hyperboloid(self.dtype, x)
         xs_BPQD, time_BHW1 = _hcat_conv_operands(x, manifold, self.kernel_size, self.stride, self.padding, self.pad_mode, c)
+        if self.activation is not None:
+            # After the padding: the origin fill's zeros go through the activation as in the patch path.
+            xs_BPQD = self.activation(xs_BPQD)  # (B, H_pad, W_pad, D)
+            time_BHW1 = self.activation(time_BHW1)  # (B, H', W', 1)
         # Parameters in the compute dtype, as in `_fhnn_forward`.
         kernel_OA = self.kernel[...].astype(xs_BPQD.dtype)  # (O, A), A = hcat ambient
         bias_O = self.bias[...].astype(xs_BPQD.dtype)[0]  # (O,)
