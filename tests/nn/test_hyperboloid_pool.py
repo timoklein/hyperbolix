@@ -1,6 +1,6 @@
 """Tests for the hyperboloid conv → FC bridges.
 
-``hyp_avg_pool2d`` (dimension-preserving global average pool) and ``hyp_flatten2d``
+``hyperboloid_avg_pool2d`` (dimension-preserving global average pool) and ``hyperboloid_flatten2d``
 (LogCat flatten of the whole feature map into one wider point).
 
 Dimension key:
@@ -177,7 +177,7 @@ def test_pool_uniform_spatial():
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 def test_pool_gradients_finite(dtype):
-    """Gradients through hyp_avg_pool2d are finite."""
+    """Gradients through hyperboloid_avg_pool2d are finite."""
     key = jax.random.PRNGKey(40)
     c = 1.0
     x = _make_hyperboloid_feature_map(key, batch=2, height=4, width=4, spatial_dim=8, c=c, dtype=dtype)
@@ -209,7 +209,7 @@ def test_pool_jit():
 
 
 # ============================================================================
-# hyp_flatten2d — LogCat flatten at the conv → FC boundary
+# hyperboloid_flatten2d — LogCat flatten at the conv → FC boundary
 # ============================================================================
 
 
@@ -339,7 +339,7 @@ def test_flatten_jit_matches_eager(dtype):
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 def test_flatten_gradients_finite(dtype):
-    """Gradients through hyp_flatten2d are finite."""
+    """Gradients through hyperboloid_flatten2d are finite."""
     Hyperboloid(dtype=dtype)
     key = jax.random.PRNGKey(67)
     c = 1.0

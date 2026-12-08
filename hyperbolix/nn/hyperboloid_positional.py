@@ -283,7 +283,7 @@ def hope(
     rotated_SD = hope_rotate_space(spatial_SD, positions, base=base)  # (..., S, D)
 
     # Reconstruct time via the hyperboloid constraint (scale = 1 since c_in == c_out),
-    # which is exactly the hrc(z, R, c, c) tail this function is documented to equal.
+    # which is exactly the hyperboloid_hrc(z, R, c) tail this function is documented to equal.
     return spatial_to_hyperboloid(rotated_SD, c, eps=eps)  # (..., S, A)
 
 
