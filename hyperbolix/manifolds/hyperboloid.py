@@ -2037,7 +2037,7 @@ def _is_in_tangent_space(
 
 def _hcat(
     points: Float[Array, "N n"],
-    c: ScalarCurvature = 1.0,
+    c: ScalarCurvature,
 ) -> Float[Array, "dN_plus_1"]:
     """Lorentz direct concatenation for Hyperboloid points.
 
@@ -2107,7 +2107,7 @@ def _hcat(
 
 def _log_radius_concat(
     points: Float[Array, "N n"],
-    c: ScalarCurvature = 1.0,
+    c: ScalarCurvature,
 ) -> Float[Array, "dN_plus_1"]:
     """Log-radius-preserving concatenation of N Hyperboloid points.
 
@@ -2690,7 +2690,7 @@ class Hyperboloid(ManifoldBase):
     def hcat(
         self,
         points: Float[Array, "N n"],
-        c: ScalarCurvature = 1.0,
+        c: ScalarCurvature,
     ) -> Float[Array, "dN_plus_1"]:
         """Hyperbolic concatenation of N points into one point."""
         return _hcat(self._cast(points), self._cast_c(c))
@@ -2698,7 +2698,7 @@ class Hyperboloid(ManifoldBase):
     def log_radius_concat(
         self,
         points: Float[Array, "N n"],
-        c: ScalarCurvature = 1.0,
+        c: ScalarCurvature,
     ) -> Float[Array, "dN_plus_1"]:
         """Log-radius-preserving concatenation of N points (Shi et al. 2026, Sec. 4.3).
 

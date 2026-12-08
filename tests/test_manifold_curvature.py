@@ -887,6 +887,51 @@ class TestStereographicCurvatureTraining:
 # ===========================================================================
 
 
+_CURVATURE_MODULES = [
+    "hyperbolix.manifolds.isometry_mappings",
+    "hyperbolix.distributions.wrapped_normal_hyperboloid",
+    "hyperbolix.distributions.wrapped_normal_poincare",
+    "hyperbolix.distributions.uniform_poincare",
+    "hyperbolix.utils.helpers",
+    "hyperbolix.utils.curvature",
+    "hyperbolix.utils.math_utils",
+    "hyperbolix.optim.manifold_metadata",
+    "hyperbolix.optim.riemannian_adam",
+    "hyperbolix.optim.riemannian_sgd",
+    "hyperbolix.decomposition.frechet",
+    "hyperbolix.decomposition.horopca",
+    "hyperbolix.decomposition.cosne",
+    "hyperbolix.nn.hyperboloid_core",
+    "hyperbolix.nn.hyperboloid_activations",
+    "hyperbolix.nn.poincare_activations",
+]
+
+
+@pytest.mark.parametrize("module_name", _CURVATURE_MODULES)
+def test_no_public_callable_gives_the_curvature_a_default(module_name: str):
+    """Signature sweep (spec rule 3): the curvature of a call (``c``) and ``init_c`` have no default on any
+    public function, class constructor or public method defined in these modules. ``c_out`` keeps its
+    ``None`` (= ``c``), and ``LearnableCurvature``'s clamp bounds keep theirs: they are not the curvature."""
+    import importlib
+    import inspect
+
+    module = importlib.import_module(module_name)
+    offenders = []
+    for name, obj in vars(module).items():
+        if name.startswith("_") or getattr(obj, "__module__", None) != module_name:
+            continue
+        targets = [(name, obj)] if inspect.isfunction(obj) else []
+        if inspect.isclass(obj):
+            targets.append((f"{name}.__init__", obj.__init__))
+            targets += [(f"{name}.{m}", f) for m, f in vars(obj).items() if not m.startswith("_") and inspect.isfunction(f)]
+        for qual, fn in targets:
+            params = inspect.signature(fn).parameters
+            offenders += [
+                f"{qual}({p}=...)" for p in ("c", "init_c") if p in params and params[p].default is not inspect.Parameter.empty
+            ]
+    assert not offenders, offenders
+
+
 def test_learnable_curvature_requires_init_c():
     with pytest.raises(TypeError):
         LearnableCurvature()  # type: ignore[call-arg]

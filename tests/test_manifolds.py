@@ -10,6 +10,8 @@ request the dedicated ``poincare_and_c`` / ``hyperboloid_and_c`` fixtures instea
 three quarters of a four-way parametrization.
 """
 
+import inspect
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -2691,27 +2693,62 @@ def test_mlr_floor_is_the_keyword_only_eps(name: str) -> None:
         method(x_BI, z_OI, r_O1, 1.0, min_enorm=1e-15)
 
 
-_CURVED_MODELS = ["Poincare", "Hyperboloid", "Klein", "HalfSpace", "ProperVelocity", "Stereographic"]
-
-
-@pytest.mark.parametrize("name", _CURVED_MODELS)
-def test_curved_model_operations_require_c(name: str) -> None:
-    """Every operation of a curved model takes ``c`` without a default (Euclidean keeps ``c=0.0``)."""
+@pytest.mark.parametrize("name", _ORIGIN_MODELS)
+def test_model_operations_require_c(name: str) -> None:
+    """Every operation of every model takes ``c`` without a default, Euclidean included (its ``c`` is 0)."""
     m = getattr(hj.manifolds, name)(dtype=jnp.float64)
-    x = m.origin(0.5, dim=3)
+    c = 0.0 if name == "Euclidean" else 0.5
+    x = m.origin(c, dim=3)
     v = jnp.zeros(3)
     for call in (
         lambda: m.dist(x, x),
         lambda: m.dist_0(x),
         lambda: m.proj(x),
+        lambda: m.expmap(v, x),
         lambda: m.expmap_0(v),
+        lambda: m.logmap(x, x),
         lambda: m.logmap_0(x),
         lambda: m.addition(x, x),
         lambda: m.gyro_difference(x, x),
+        lambda: m.ptransp(v, x, x),
+        lambda: m.tangent_norm(v, x),
+        lambda: m.egrad2rgrad(v, x),
+        lambda: m.is_in_manifold(x),
         lambda: m.origin(dim=3),
     ):
         with pytest.raises(TypeError):
             call()
+    # The same calls with c go through.
+    assert float(m.dist(x, x, c)) == 0.0
+    assert bool(m.is_in_manifold(x, c))
+
+
+@pytest.mark.parametrize("name", [*_ORIGIN_MODELS, "ProductManifold"])
+def test_no_model_method_gives_the_curvature_a_default(name: str) -> None:
+    """Signature sweep: no public method of a model has a default for ``c`` (spec rule 3)."""
+    mf = hj.manifolds
+    m = mf.ProductManifold((mf.Poincare(), 2)) if name == "ProductManifold" else getattr(mf, name)()
+    checked = 0
+    for attr in dir(m):
+        if attr.startswith("_"):
+            continue
+        method = getattr(m, attr)
+        if not callable(method):
+            continue
+        params = inspect.signature(method).parameters
+        if "c" in params:
+            checked += 1
+            assert params["c"].default is inspect.Parameter.empty, f"{name}.{attr} gives c a default"
+    assert checked >= 10, checked
+
+
+def test_hyperboloid_concatenations_require_c() -> None:
+    m = hj.manifolds.Hyperboloid(dtype=jnp.float64)
+    points_NA = jnp.stack([m.origin(1.0, dim=3), m.expmap_0(jnp.asarray([0.0, 0.2, -0.1]), 1.0)])
+    for method in (m.hcat, m.log_radius_concat):
+        with pytest.raises(TypeError):
+            method(points_NA)  # type: ignore[call-arg]
+        assert method(points_NA, 1.0).shape == (5,)
 
 
 def test_product_manifold_operations_require_c() -> None:
