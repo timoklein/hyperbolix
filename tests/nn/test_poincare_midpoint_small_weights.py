@@ -107,6 +107,71 @@ def test_derivatives_at_the_old_guard_boundary_f64(total_weight, form):
     np.testing.assert_allclose(float(g_c), float(fd_c), rtol=1e-6)
 
 
+@pytest.mark.parametrize("form", FORMS)
+@pytest.mark.parametrize("total_weight", [1e-20, 1e-25, 1e-30])
+def test_float32_tiny_total_weight_derivatives_match_float64(total_weight, form):
+    """float32 rows of total weight 1e-20 to 1e-30: value and first derivatives in the points, the
+    weights and ``c`` against float64 at the same input.
+
+    Without the row rescale the backward of ``A/(D + S)`` and ``sqrt(D)`` overflows float32 once ``D``
+    is below about 5e-20 (``1/y²`` and ``1/sqrt(D)``): finite values with NaN gradients for every
+    point. The ``"gemm"`` form also lost the value there (``D²`` underflows; error 0.19 at 1e-20).
+    The weight gradient scales as ``1/total_weight``, so it is compared after multiplying by it.
+    """
+    probe_NC = jnp.asarray(np.random.default_rng(7).standard_normal((3, 5)))
+    w_NM = _unit_weights()
+
+    def grads(dtype):
+        points_MC = _points(dtype)
+        weights_NM = jnp.asarray(total_weight * w_NM, dtype)
+
+        def f(p, w, c):
+            return jnp.sum(probe_NC.astype(dtype) * poincare_weighted_midpoint(p, w, c, centroid_form=form))
+
+        mid_NC = poincare_weighted_midpoint(points_MC, weights_NM, C_CURV, centroid_form=form)
+        g_p, g_w, g_c = jax.grad(f, argnums=(0, 1, 2))(points_MC, weights_NM, jnp.asarray(C_CURV, dtype))
+        return [np.asarray(a, np.float64) for a in (mid_NC, g_p, g_w * total_weight, g_c)]
+
+    for name, got, want in zip(["value", "d/points", "d/weights", "d/c"], grads(jnp.float32), grads(jnp.float64), strict=True):
+        assert np.all(np.isfinite(got)), name
+        np.testing.assert_allclose(got, want, rtol=0, atol=2e-5 * max(1.0, float(np.max(np.abs(want)))), err_msg=name)
+
+
+@pytest.mark.parametrize("form", FORMS)
+def test_positive_eps_still_sends_tiny_rows_near_the_origin(form):
+    """A positive ``eps`` treats ``|D_n| <= eps`` on the caller's weight scale, whatever the internal
+    rescale of tiny rows: a row of total weight 1e-20 with ``eps = 1e-6`` stays at ``A_n/(1 + S_n)``,
+    within about 1e-20 of the origin, and its float32 derivatives stay finite."""
+    points_MC = _points(jnp.float32)
+    w_NM = jnp.asarray(1e-20 * _unit_weights(), jnp.float32)
+    mid_NC = poincare_weighted_midpoint(points_MC, w_NM, C_CURV, eps=1e-6, centroid_form=form)
+    assert float(jnp.max(jnp.abs(mid_NC))) < 1e-18
+    g_points = jax.grad(lambda p: jnp.sum(poincare_weighted_midpoint(p, w_NM, C_CURV, eps=1e-6, centroid_form=form)))(
+        points_MC
+    )
+    assert jnp.all(jnp.isfinite(g_points))
+
+
+@pytest.mark.parametrize("form", FORMS)
+def test_tiny_row_beside_ordinary_rows_leaves_them_bit_identical(form):
+    """The rescale touches only the tiny row: the ordinary rows' values and derivatives are the bits of
+    the same rows computed alone."""
+    points_MC = _points(jnp.float32)
+    w_NM = _unit_weights()
+    mixed_NM = jnp.asarray(np.concatenate([w_NM[:2], 1e-25 * w_NM[2:]]), jnp.float32)
+
+    def f(p, w):
+        return jnp.sum(poincare_weighted_midpoint(p, w, C_CURV, centroid_form=form)[:2])
+
+    np.testing.assert_array_equal(
+        np.asarray(poincare_weighted_midpoint(points_MC, mixed_NM, C_CURV, centroid_form=form)[:2]),
+        np.asarray(poincare_weighted_midpoint(points_MC, mixed_NM[:2], C_CURV, centroid_form=form)),
+    )
+    g_mixed = jax.grad(f)(points_MC, mixed_NM)
+    g_alone = jax.grad(f)(points_MC, mixed_NM[:2])
+    np.testing.assert_array_equal(np.asarray(g_mixed), np.asarray(g_alone))
+
+
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64], ids=["f32", "f64"])
 def test_siblings_agree_with_the_weighted_midpoint(dtype):
     """The VQ helpers (segment sums, two-point blend) use the same guard: an empty segment is the origin and

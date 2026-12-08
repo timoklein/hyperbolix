@@ -198,9 +198,11 @@ def poincare_weighted_midpoint(
         near the origin.
     centroid_form : {"variance", "gemm"}
         How ``S_n²`` is evaluated; a static Python choice (default: ``"variance"``, exact; ``"gemm"``
-        is the cheaper form from the contractions, see above). ``"gemm"`` squares ``D_n``, so in float32
-        it loses rows of total weight below about 1e-17 to underflow; ``"variance"`` holds down to
-        about 1e-35.
+        is the cheaper form from the contractions, see above). The weight sums of a row whose ``D_n`` is
+        below ``tiny**(1/4)`` of the dtype (float32: 3.3e-10) are multiplied by an exact power of 4, so in
+        float32 both forms give the value and the first derivatives to float32 accuracy for rows of total
+        weight down to 1e-30 (1e-4 at 1e-35, where the products ``w_nm·λ_m·x_m`` reach the subnormal
+        range; subnormal weights may be flushed to zero, which empties the row).
 
     Returns
     -------
@@ -216,11 +218,11 @@ def poincare_weighted_midpoint(
         raise ValueError(f"centroid_form must be 'variance' or 'gemm', got {centroid_form!r}")
     points_MC = jnp.asarray(points)
     manifold = Poincare(dtype=points_MC.dtype)  # the points' dtype decides
-    weights_NM, gamma_M, inv_gamma_M, klein_MC, numerator_NC, denom_safe_N, c_arr = _weighted_moments(
+    weights_NM, gamma_M, inv_gamma_M, klein_MC, numerator_NC, denom_safe_N, c_arr, scale_N = _weighted_moments(
         points_MC, weights, manifold, c, eps
     )
     if centroid_form == "gemm":
-        raw_N, floor_N = _gemm_spread_sq_terms(weights_NM, inv_gamma_M, numerator_NC, denom_safe_N, c_arr)
+        raw_N, floor_N = _gemm_spread_sq_terms(weights_NM, inv_gamma_M, numerator_NC, denom_safe_N, c_arr, scale_N)
         spread_sq_N = _floored_spread_sq(raw_N, floor_N, weights_NM, numerator_NC, denom_safe_N, c_arr)  # (N,), S_n²
         # abs: negative weights are unsupported, but keep the square root real for them.
         return _midpoint_from_spread(numerator_NC, denom_safe_N, safe_sqrt(jnp.abs(spread_sq_N)), manifold, c_arr)
@@ -241,15 +243,17 @@ def poincare_weighted_midpoint(
             return jnp.sum(w_M * (inv_gamma_M + c_arr * gamma_M * sq_dev_M))  # scalar
 
         var_N = jax.lax.map(jax.checkpoint(row_variance), (klein_mean_NC, weights_NM), batch_size=rows_per_block)  # (N,)
-    return _midpoint_from_moments(numerator_NC, denom_safe_N, var_N, manifold, c_arr)
+    return _midpoint_from_moments(numerator_NC, denom_safe_N, scale_N * var_N, manifold, c_arr)
 
 
 def _weighted_moments(
     points_MC: Array, weights_NM: Array, manifold: Poincare, c: float, eps: float
-) -> tuple[Array, Array, Array, Array, Array, Array, Array]:
+) -> tuple[Array, Array, Array, Array, Array, Array, Array, Array]:
     """Cast the inputs and form ``A_n``, ``D_n`` (empty rows set to 1) and the per-point lift.
 
-    Returns ``(weights_NM, gamma_M, 1/gamma_M, klein_MC, A_NC, D_safe_N, c)``, all in the manifold's dtype.
+    Returns ``(weights_NM, gamma_M, 1/gamma_M, klein_MC, A_NC, D_safe_N, c, scale_N)``, all in the manifold's
+    dtype. ``A_n`` and ``D_n`` are multiplied by the row's ``scale_N`` (:func:`_tiny_row_scale`); every other
+    weight sum of the row must be multiplied by it too.
     """
     points_MC = manifold._cast(jnp.asarray(points_MC))
     weights_NM = manifold._cast(jnp.asarray(weights_NM))
@@ -261,21 +265,61 @@ def _weighted_moments(
     # TF32 ~1e-3 relative error on either sum lands directly on the midpoint (see hyperbolix.utils.precision).
     numerator_NC = jnp.einsum("nm,mc->nc", weights_NM, lambda_M[:, None] * points_MC, precision=MATMUL_PRECISION)  # (N, C)
     denom_N = jnp.einsum("nm,m->n", weights_NM, gamma_M, precision=MATMUL_PRECISION)  # (N,)
-    return weights_NM, gamma_M, inv_gamma_M, klein_MC, numerator_NC, _empty_rows_to_one(denom_N, eps), c_arr
+    # Rows of tiny weight are brought to D_n in [1/4, 1) by an exact power of 4, applied to the contractions'
+    # results (the same bits as scaling the weights, without an (N, M) copy).
+    scale_N = _tiny_row_scale(denom_N)  # (N,), 1 except in rows of tiny weight
+    numerator_NC = scale_N[:, None] * numerator_NC  # (N, C)
+    denom_N = scale_N * denom_N  # (N,)
+    # The empty-row test and its replacement on the caller's weight scale: D_n/scale_n <= eps becomes
+    # D_n <= eps·scale_n (exact for eps = 0), and 1 becomes scale_n, so a row a positive eps sends near the
+    # origin keeps the result A_n/(1 + S_n) it has without the rescale.
+    denom_safe_N = _empty_rows_to_one(denom_N, eps * scale_N, one_N=scale_N)  # (N,)
+    return weights_NM, gamma_M, inv_gamma_M, klein_MC, numerator_NC, denom_safe_N, c_arr, scale_N
 
 
-def _empty_rows_to_one(denom_N: Array, eps: float) -> Array:
+def _tiny_row_scale(denom_N: Array) -> Array:
+    """The exact power of 4 by which a row's weight sums are multiplied: 1, or more where the row's weight is tiny.
+
+    A row whose ``|D_n|`` is positive but below ``tiny**(1/4)`` of the dtype (float32: 3.3e-10) gets the factor
+    that brings it into ``[1/4, 1)``; ``D_n`` is at least the row's total weight for non-negative weights.
+
+    The midpoint does not depend on a row's common weight scale, but the arithmetic does: in float32 a row
+    of total weight below about 1e-18 underflows ``D_n²`` (the ``"gemm"`` form), and below about 5e-20 the
+    backward of ``A_n/(D_n + S_n)`` and ``sqrt(D_n)`` overflows (``1/y²``, ``1/sqrt(D_n)``), which turns the
+    gradient of every point NaN. The factor is a power of 4, so every weight sum of the row (``A_n``, ``D_n``,
+    ``var_n``, and with them ``sqrt(D_n)``) is scaled exactly and the midpoint's value is unchanged; it is a
+    constant to the derivative, which is right because the midpoint does not change along the scale. Every
+    other row is multiplied by exactly 1, so its value and derivatives keep their bits. ``tiny**(1/4)``
+    keeps ``D_n²``, ``1/D_n²`` and ``1/sqrt(D_n)`` of an unscaled row a quarter of the exponent range from
+    either end. Taken from ``D_n`` rather than from the weights, it adds no reduction over the ``(N, M)``
+    weights (on XLA:CPU a row maximum of them cost 1.4 to 1.5 times the whole midpoint at N = 64, M = 256).
+    """
+    finfo = jnp.finfo(denom_N.dtype)
+    size_N = jax.lax.stop_gradient(jnp.abs(denom_N))  # (N,), the factor is a constant to the derivative
+    tiny_N = (size_N > 0) & (size_N < float(finfo.tiny) ** 0.25)  # (N,)
+    size_safe_N = jnp.where(tiny_N, size_N, jnp.ones_like(size_N))  # (N,), 1 outside the rescaled rows
+    mantissa_N, exponent_N = jnp.frexp(size_safe_N)  # |D| = m·2^e, m in [1/2, 1)
+    # 2^e exactly (the true quotient is representable), or 2^(e+1) for odd e, so the factor is a power of 4;
+    # the floor at the smallest normal keeps 1/power finite for a subnormal D_n.
+    power_N = (size_safe_N / mantissa_N) * jnp.where(exponent_N % 2 == 0, 1.0, 2.0).astype(size_N.dtype)  # (N,)
+    power_N = jnp.maximum(power_N, jnp.asarray(finfo.tiny, size_N.dtype))  # (N,)
+    return jnp.where(tiny_N, 1.0 / power_N, jnp.ones_like(power_N))  # (N,), 4^k, or 1
+
+
+def _empty_rows_to_one(denom_N: Array, eps: float | Array, one_N: Array | None = None) -> Array:
     """``D_n`` with the rows ``|D_n| <= eps`` set to 1, so that an empty row maps to the origin instead of 0/0.
 
     An empty row has ``A_n = 0`` and spread 0, so it gives ``0/(1 + 0)``. Any row with positive mass has
     ``D_n >= Σ_m w_nm > 0`` (``gamma >= 1``) and a midpoint that does not depend on the row's common weight
     scale, so the default ``eps = 0`` leaves every such row alone, down to the smallest positive total weight.
+    ``one_N`` replaces the 1 for rows whose weight sums were rescaled (``_tiny_row_scale``).
     """
-    return jnp.where(jnp.abs(denom_N) <= eps, jnp.ones_like(denom_N), denom_N)  # (N,)
+    one_N = jnp.ones_like(denom_N) if one_N is None else one_N
+    return jnp.where(jnp.abs(denom_N) <= eps, one_N, denom_N)  # (N,)
 
 
 def _gemm_spread_sq_terms(
-    weights_NM: Array, inv_gamma_M: Array, numerator_NC: Array, denom_N: Array, c_arr: Array
+    weights_NM: Array, inv_gamma_M: Array, numerator_NC: Array, denom_N: Array, c_arr: Array, scale_N: Array
 ) -> tuple[Array, Array]:
     """``(D_n² - c‖A_n‖², D_n·Σ_m w_nm/gamma_m)``: ``S_n²`` from the contractions, and its floor.
 
@@ -284,7 +328,7 @@ def _gemm_spread_sq_terms(
     sits on coincident points (one point, in particular).
     """
     raw_N = denom_N * denom_N - c_arr * jnp.sum(numerator_NC * numerator_NC, axis=-1)  # (N,), cancels far out
-    inv_sum_N = jnp.einsum("nm,m->n", weights_NM, inv_gamma_M, precision=MATMUL_PRECISION)  # (N,)
+    inv_sum_N = scale_N * jnp.einsum("nm,m->n", weights_NM, inv_gamma_M, precision=MATMUL_PRECISION)  # (N,)
     return raw_N, denom_N * inv_sum_N
 
 

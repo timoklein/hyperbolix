@@ -436,8 +436,9 @@ def _unfloored_gemm_and_floor_rows(points_MC, weights_NM, manifold, c):
     """The ``"gemm"`` midpoint with ``S² = |D² - c‖A‖²|`` (no floor), and the rows where the floor exceeds that value."""
     from hyperbolix.nn.poincare_batchnorm import _gemm_spread_sq_terms, _midpoint_from_spread, _weighted_moments
 
-    w_NM, _, inv_gamma_M, _, numerator_NC, denom_N, c_arr = _weighted_moments(points_MC, weights_NM, manifold, c, 1e-6)
-    raw_N, floor_N = _gemm_spread_sq_terms(w_NM, inv_gamma_M, numerator_NC, denom_N, c_arr)
+    moments = _weighted_moments(points_MC, weights_NM, manifold, c, 1e-6)
+    w_NM, _, inv_gamma_M, _, numerator_NC, denom_N, c_arr, scale_N = moments
+    raw_N, floor_N = _gemm_spread_sq_terms(w_NM, inv_gamma_M, numerator_NC, denom_N, c_arr, scale_N)
     plain_NC = _midpoint_from_spread(numerator_NC, denom_N, jnp.sqrt(jnp.abs(raw_N)), manifold, c_arr)
     return plain_NC, raw_N < floor_N
 
