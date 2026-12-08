@@ -11,7 +11,7 @@ Create a Poincare instance with desired dtype, then use its methods:
 
     >>> import jax
     >>> import jax.numpy as jnp
-    >>> from hyperbolix.manifolds.poincare import Poincare, VERSION_MOBIUS_DIRECT
+    >>> from hyperbolix.manifolds.poincare import Poincare
     >>>
     >>> # Create manifold with float32 (default) or float64
     >>> manifold = Poincare(dtype=jnp.float32)
@@ -19,25 +19,21 @@ Create a Poincare instance with desired dtype, then use its methods:
     >>> # Single point operations
     >>> x = jnp.array([0.1, 0.2])
     >>> y = jnp.array([0.3, 0.4])
-    >>> distance = manifold.dist(x, y, c=1.0, version_idx=VERSION_MOBIUS_DIRECT)
+    >>> distance = manifold.dist(x, y, 1.0)
     >>>
     >>> # Batch operations with vmap
     >>> x_batch = jnp.array([[0.1, 0.2], [0.15, 0.25]])  # (batch, dim)
     >>> y_batch = jnp.array([[0.3, 0.4], [0.35, 0.45]])
-    >>> dist_batched = jax.vmap(manifold.dist, in_axes=(0, 0, None, None))
-    >>> distances = dist_batched(x_batch, y_batch, 1.0, VERSION_MOBIUS_DIRECT)
+    >>> dist_batched = jax.vmap(manifold.dist, in_axes=(0, 0, None))
+    >>> distances = dist_batched(x_batch, y_batch, 1.0)
     >>>
     >>> # JIT compilation
-    >>> dist_jit = jax.jit(manifold.dist, static_argnames=['version_idx'])
-    >>> distance = dist_jit(x, y, c=1.0, version_idx=VERSION_MOBIUS_DIRECT)
+    >>> dist_jit = jax.jit(manifold.dist)
+    >>> distance = dist_jit(x, y, 1.0)
 
-Version Constants:
-    VERSION_MOBIUS_DIRECT (0): the arcsinh distance 2·arcsinh(√c||x - y||/√(B_x·B_y))/√c with
-        B_x = 1 - c||x||² (default)
-    VERSION_MOBIUS (1): Möbius distance via addition
+The distance is the arcsinh form 2·arcsinh(√c||x - y||/√(B_x·B_y))/√c with B_x = 1 - c||x||².
 
 Note: Keep curvature parameter 'c' dynamic to support learnable curvature.
-Use version_idx as static argument for JIT (static_argnames=['version_idx']).
 
 Numerical Precision and Float32 Limitations
 -------------------------------------------
@@ -56,15 +52,11 @@ Float32 (~7 significant digits) loses precision in operations like:
 
 For numerical accuracy with large distances or near-boundary points:
 - Use Poincare(dtype=jnp.float64)
-- Far pairs: the default dist (slot 0), logmap and ptransp stay accurate up to the ball
+- Far pairs: dist, logmap and ptransp stay accurate up to the ball
   chart's ceiling, scaled radius √c·d(0,x) ≈ 12.6 per point in float32 (27.7 in float64) at
   c = 1. What is left is the rounding of 1 - c||x||², eps/(1 - c||x||²) relative (ptransp up to
   1.7 times that). Two float32 points at scaled radius 7.2 on opposite sides (true √c·d = 14.4,
   c = 1) give 14.400112.
-  VERSION_MOBIUS (1) takes the norm of the projected (-x) ⊕ y, which cannot pass the ceiling,
-  so in float32 it still saturates: 12.637328 for the same pair, and its gradient is lost
-  (relative error 1.0). In float64 it saturates once √c·d passes the float64 ceiling 27.7:
-  27.725826 for a true 29 or 40, with the same loss of gradient.
 - Consider projection after operations to maintain manifold constraints
 """
 
@@ -113,8 +105,6 @@ from ._gyrovector_core import _mobius_denominator as _mobius_denominator  # re-e
 from .protocol import ScalarCurvature
 
 # Version selection constants for dist() and dist_0()
-VERSION_MOBIUS_DIRECT = 0
-VERSION_MOBIUS = 1
 
 
 def _scalar_mul(r: float | Float[Array, ""], x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
@@ -174,9 +164,9 @@ def _embed_spatial_0(v_spatial: Float[Array, "... n"]) -> Float[Array, "... n"]:
 
 # Distance implementations for lax.switch
 def _dist_mobius_direct(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
-    """Geodesic distance in the ``arcsinh`` form ``2·arcsinh(√t)/√c`` — version slot 0.
+    """Geodesic distance in the ``arcsinh`` form ``2·arcsinh(√t)/√c``.
 
-    The Möbius form (slot 0) is ``2·atanh(u)/√c`` with ``u = √c‖x - y‖/√D₋`` and
+    The Möbius form is ``2·atanh(u)/√c`` with ``u = √c‖x - y‖/√D₋`` and
     ``D₋ = 1 - 2c⟨x,y⟩ + c²‖x‖²‖y‖²``. Writing ``B_x = 1 - c‖x‖²`` (``= 2/λ_x``), the identity
     ``D₋ = B_x·B_y + c‖x - y‖²`` gives ``1 - u² = B_x·B_y/D₋``, and ``atanh(u) = arcsinh(u/√(1 - u²))``
     turns the distance into::
@@ -224,20 +214,6 @@ def _dist_mobius_direct(x: Float[Array, "dim"], y: Float[Array, "dim"], c: Scala
     one_minus_cy = floor_at(1.0 - c * jnp.dot(y, y, precision=MATMUL_PRECISION), floor_b)
     sqrt_t = sqrt_c * num / jnp.sqrt(one_minus_cx * one_minus_cy)
     return 2.0 * asinh(sqrt_t) / sqrt_c
-
-
-def _dist_mobius(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
-    """Möbius distance via addition."""
-    sqrt_c = jnp.sqrt(c)
-    diff = _addition(-x, y, c, positive_c=True)
-    # `safe_sqrt`, not `safe_norm`: the argument is a **ball point** (or a difference of two),
-    # so `sum(.**2) <= 4/c` and the max-scaling `safe_norm` pays a second reduction for is
-    # unreachable here. `safe_sqrt`'s double-`where` supplies the same finite (zero) derivative
-    # at 0 that the old `+ MIN_NORM**2` did, without its 1e-15 floor on the value.
-    # `diff` is `_addition`'s projected output, so it is a ball point. Not a divisor, so no floor.
-    diff_norm = safe_sqrt(jnp.sum(diff**2))
-    dist_c = atanh(sqrt_c * diff_norm)
-    return 2 * dist_c / sqrt_c
 
 
 def _apollonian_dist(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
@@ -295,19 +271,13 @@ def _apollonian_dist(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCu
     return jnp.log(num / one_minus_cy)
 
 
-def _dist(
-    x: Float[Array, "dim"],
-    y: Float[Array, "dim"],
-    c: ScalarCurvature,
-    version_idx: int = VERSION_MOBIUS_DIRECT,
-) -> Float[Array, ""]:
-    """Compute geodesic distance between Poincaré ball points.
+def _dist(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
+    """Compute geodesic distance between Poincaré ball points (:func:`_dist_mobius_direct`).
 
     Args:
         x: Poincaré ball point, shape (dim,)
         y: Poincaré ball point, shape (dim,)
         c: Curvature (positive)
-        version_idx: Distance version index (use VERSION_* constants)
 
     Returns:
         Geodesic distance d(x, y), scalar
@@ -315,12 +285,14 @@ def _dist(
     References:
         Ganea et al. "Hyperbolic neural networks." NeurIPS 2018.
     """
-    return lax.switch(version_idx, [_dist_mobius_direct, _dist_mobius], x, y, c)
+    # The two-arm switch with a constant index is the conditional that 1.x compiled around its distance slots.
+    # Under jit XLA folds it to the one arm. Called eagerly, the conditional runs the arm as one compiled program
+    # and a direct call runs it op by op, which differs in the last bit, so the switch keeps 1.x's eager values.
+    return lax.switch(0, [_dist_mobius_direct, _dist_mobius_direct], x, y, c)
 
 
-# Distance from origin implementations for lax.switch
 def _dist_0_mobius(x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
-    """Möbius distance from origin (mobius_direct and mobius use same formula)."""
+    """Möbius distance from origin, ``2·atanh(√c‖x‖)/√c``."""
     sqrt_c = jnp.sqrt(c)
     # `safe_sqrt`, not `safe_norm`: the argument is a **ball point** (or a difference of two),
     # so `sum(.**2) <= 4/c` and the max-scaling `safe_norm` pays a second reduction for is
@@ -333,14 +305,12 @@ def _dist_0_mobius(x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "
     return 2 * dist_c / sqrt_c
 
 
-def _dist_0(x: Float[Array, "dim"], c: ScalarCurvature, version_idx: int = VERSION_MOBIUS_DIRECT) -> Float[Array, ""]:
-    """Compute geodesic distance from Poincaré ball origin.
+def _dist_0(x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
+    """Compute geodesic distance from Poincaré ball origin (:func:`_dist_0_mobius`).
 
     Args:
         x: Poincaré ball point, shape (dim,)
         c: Curvature (positive)
-        version_idx: Distance version index (use VERSION_* constants)
-                     Note: VERSION_MOBIUS_DIRECT and VERSION_MOBIUS produce same result
 
     Returns:
         Geodesic distance d(0, x), scalar
@@ -348,8 +318,8 @@ def _dist_0(x: Float[Array, "dim"], c: ScalarCurvature, version_idx: int = VERSI
     References:
         Ganea et al. "Hyperbolic neural networks." NeurIPS 2018.
     """
-    # mobius_direct and mobius use same implementation for dist_0
-    return lax.switch(version_idx, [_dist_0_mobius, _dist_0_mobius], x, c)
+    # Two-arm switch with a constant index: keeps 1.x's eager values (see `_dist`).
+    return lax.switch(0, [_dist_0_mobius, _dist_0_mobius], x, c)
 
 
 def _expmap(v: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
@@ -462,7 +432,7 @@ def _logmap(y: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) 
     #
     # The bracket is the numerator of (-x) ⊕ y in `_addition`'s grouping (A - B = c‖y - x‖² exactly), and
     # D₋ its denominator (`_mobius_denominator`'s c > 0 form). √c‖(-x) ⊕ y‖ = √(c‖y - x‖²/D₋), and artanh of
-    # that is asinh(u), slot 0's `dist` argument (cancellation-free for far pairs, where the artanh form hit
+    # that is asinh(u), `dist`'s argument (cancellation-free for far pairs, where the artanh form hit
     # its float32 domain clip). `arsinhc` (`math_utils._arsinhc`) is asinh(u)/u as a smooth function of the
     # squared u², rational in (x, y, c), so every derivative is finite and right at y = x. The form before
     # 1.7.0 normalised (-x) ⊕ y by a floored norm: same values, but NaN (float32) or wrong second derivatives
@@ -1167,7 +1137,7 @@ class Poincare(ManifoldBase):
 
     Examples:
         >>> import jax.numpy as jnp
-        >>> from hyperbolix.manifolds.poincare import Poincare, VERSION_MOBIUS_DIRECT
+        >>> from hyperbolix.manifolds.poincare import Poincare
         >>>
         >>> # Create manifold with float64 for better precision
         >>> manifold = Poincare(dtype=jnp.float64)
@@ -1176,9 +1146,6 @@ class Poincare(ManifoldBase):
         >>> manifold = Poincare(c=0.1)
         >>> c = manifold.c  # returns 0.1
     """
-
-    VERSION_MOBIUS_DIRECT = VERSION_MOBIUS_DIRECT
-    VERSION_MOBIUS = VERSION_MOBIUS
 
     def proj(self, x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
         """Project point onto Poincaré ball by clipping norm."""
@@ -1208,19 +1175,13 @@ class Poincare(ManifoldBase):
         r_cast = jnp.asarray(r, dtype=x.dtype)
         return _scalar_mul(r_cast, x, self._cast_c(c))  # type: ignore[arg-type]
 
-    def dist(
-        self,
-        x: Float[Array, "dim"],
-        y: Float[Array, "dim"],
-        c: ScalarCurvature,
-        version_idx: int = VERSION_MOBIUS_DIRECT,
-    ) -> Float[Array, ""]:
-        """Compute geodesic distance between Poincaré ball points."""
-        return _dist(self._cast(x), self._cast(y), self._cast_c(c), version_idx)
+    def dist(self, x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
+        """Geodesic distance ``2·arcsinh(√c‖x - y‖/√(B_x·B_y))/√c``, ``B_x = 1 - c‖x‖²``."""
+        return _dist(self._cast(x), self._cast(y), self._cast_c(c))
 
-    def dist_0(self, x: Float[Array, "dim"], c: ScalarCurvature, version_idx: int = VERSION_MOBIUS_DIRECT) -> Float[Array, ""]:
-        """Compute geodesic distance from Poincaré ball origin."""
-        return _dist_0(self._cast(x), self._cast_c(c), version_idx)
+    def dist_0(self, x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
+        """Geodesic distance from the origin, ``2·atanh(√c‖x‖)/√c``."""
+        return _dist_0(self._cast(x), self._cast_c(c))
 
     def apollonian_dist(self, x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
         """Apollonian weak metric δ(x, y) — non-symmetric; symmetrizes to √c·dist(x, y).

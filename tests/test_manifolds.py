@@ -1728,8 +1728,8 @@ def test_poincare_mobius_add_gradients_survive_the_analytic_norm(dtype: jnp.dtyp
     ``‖num‖²`` is now built from an explicit sum of three terms, so ``sqrt`` sees an exact 0
     whenever ``y = -x`` — and ``sqrt`` has an infinite derivative there. The ``degenerate`` guard
     is a ``where`` placed *before* the ``sqrt`` for exactly that reason; this test is what would
-    catch it being moved after. The gradients of ``dist`` and ``logmap`` are checked too, since
-    those are the two callers that feed ``(-x) ⊕ y`` with nearby near-boundary points.
+    catch it being moved after. The gradient of ``logmap`` is checked too, since it feeds
+    ``(-x) ⊕ y`` with nearby near-boundary points.
 
     The old form did *not* give an exact zero here — ``A`` and ``B`` are rounded independently, so
     ``A·x + B·y`` left a residue of up to 1.3e-3 of the ball radius in float32.
@@ -1742,7 +1742,6 @@ def test_poincare_mobius_add_gradients_survive_the_analytic_norm(dtype: jnp.dtyp
     for name, fn in (
         ("antipode", lambda a: jnp.sum(_mobius_add_batch(a, -a, c))),
         ("coincident", lambda a: jnp.sum(_mobius_add_batch(a, a, c))),
-        ("dist", lambda a: jnp.sum(jax.vmap(poincare_impl._dist_mobius, in_axes=(0, 0, None))(a, a, c))),
         ("logmap", lambda a: jnp.sum(jax.vmap(poincare_impl._logmap, in_axes=(0, 0, None))(a, a, c))),
     ):
         assert jnp.all(jnp.isfinite(jax.grad(fn)(x_ND))), f"NaN grad: {name}, c={c}, {dtype}"

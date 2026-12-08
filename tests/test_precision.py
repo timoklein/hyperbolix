@@ -38,8 +38,6 @@ class TestPoincareClassConstants:
 
     def test_module_constants(self):
         """Verify constants are available from module."""
-        assert hasattr(poincare_module, "VERSION_MOBIUS_DIRECT")
-        assert hasattr(poincare_module, "VERSION_MOBIUS")
         assert hasattr(poincare_module, "MIN_NORM")
 
     def test_hyperboloid_module_constants(self):
@@ -63,9 +61,8 @@ class TestSingularPointGradients:
         for dtype in [jnp.float32, jnp.float64]:
             manifold = Poincare(dtype=dtype)
             x = jnp.array([0.3, -0.4], dtype=dtype)
-            for version_idx in (0, 1, 2):
-                g = jax.grad(lambda a, m=manifold, y=x, v=version_idx: m.dist(a, y, 1.0, version_idx=v))(x)
-                assert jnp.all(jnp.isfinite(g)), f"NaN grad: dist v{version_idx} {dtype}"
+            g = jax.grad(lambda a, m=manifold, y=x: m.dist(a, y, 1.0))(x)
+            assert jnp.all(jnp.isfinite(g)), f"NaN grad: dist {dtype}"
             g0 = jax.grad(lambda a, m=manifold: m.dist_0(a, 1.0))(jnp.zeros(2, dtype=dtype))
             assert jnp.all(jnp.isfinite(g0))
 

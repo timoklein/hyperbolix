@@ -220,7 +220,7 @@ def low_dim_probabilities(
     eps = _MACHINE_EPS
     n_points, n_components = y_NK.shape
 
-    dist_fn = functools.partial(_dist, c=c, version_idx=0)
+    dist_fn = functools.partial(_dist, c=c)
     d_NN = jax.vmap(jax.vmap(dist_fn, in_axes=(None, 0)), in_axes=(0, None))(y_NK, y_NK)
 
     gamma2 = jnp.asarray(gamma, dtype=dtype) ** 2
