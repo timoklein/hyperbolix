@@ -31,12 +31,7 @@ import pytest
 from flax import nnx
 
 from hyperbolix.manifolds import Poincare
-from hyperbolix.nn import (
-    HypVQEmbeddingPoincare,
-    HypVQMLRPoincare,
-    PoincareVQOutput,
-    poincare_weighted_midpoint,
-)
+from hyperbolix.nn import PoincareVQEmbedding, PoincareVQMLR, PoincareVQOutput, poincare_weighted_midpoint
 
 DTYPES = [jnp.float32, jnp.float64]
 
@@ -253,9 +248,8 @@ def test_pair_midpoint_matches_the_two_point_weighted_midpoint(dtype, beta):
 def test_ema_update_memory_is_linear_in_points():
     """The EMA update's compiled temporary memory stays O(N·C + N·K): no (K, N, C) deviation tensor,
     which is 128 MiB at K = 256, N = 4096, C = 32 in float32 (the dense midpoint form)."""
-    manifold = Poincare(dtype=jnp.float32)
     K, N, C = 256, 4096, 32
-    vq = HypVQEmbeddingPoincare(manifold, K, C, rngs=nnx.Rngs(0))
+    vq = PoincareVQEmbedding(num_codes=K, dim=C, rngs=nnx.Rngs(0), dtype=jnp.float32)
     graphdef, state = nnx.split(vq)
     z_NC = _inputs(0, N, C, jnp.float32)
     idx_N = jax.random.randint(jax.random.key(1), (N,), 0, K)
@@ -674,14 +668,14 @@ def test_weighted_midpoint_gemm_memory_has_no_pair_tensor():
 
 
 # --------------------------------------------------------------------------- #
-# HypVQEmbeddingPoincare (HVQ-VAE, EMA codebook)
+# PoincareVQEmbedding (HVQ-VAE, EMA codebook)
 # --------------------------------------------------------------------------- #
-def _embedding(dtype, dim, num_codes=16, **kw):
+def _embedding(dtype, dim, num_codes=16, output_dtype=jnp.float32, **kw):
     manifold = Poincare(dtype=dtype)
     # param_dtype=dtype keeps codebook storage at the test's precision so the
     # f64-parametrized math tests (e.g. the 1e-7-tolerance EMA fixed point)
     # are not limited by the float32 storage default.
-    layer = HypVQEmbeddingPoincare(manifold, num_codes=num_codes, code_dim=dim, rngs=nnx.Rngs(0), param_dtype=dtype, **kw)
+    layer = PoincareVQEmbedding(num_codes=num_codes, dim=dim, rngs=nnx.Rngs(0), dtype=output_dtype, param_dtype=dtype, **kw)
     return manifold, layer
 
 
@@ -807,7 +801,7 @@ def test_embedding_quantized_matches_logmap_of_the_gathered_codes(dtype, num_tok
     is bit-identical eagerly, and under ``jit`` within the change jit makes to the 1.6 path itself; against
     ``logmap_0`` of the codes alone it differs by the STE sum's rounding (at most 1 ulp in float32)."""
     c, dim = 1.0, 8
-    manifold, layer = _embedding(dtype, dim, num_codes=16, out_dtype=dtype)
+    manifold, layer = _embedding(dtype, dim, num_codes=16, output_dtype=dtype)
     rng = np.random.default_rng(24)
     codes_KC = np.stack([_ball_point_at(a, rng.standard_normal(dim), c, jnp.float64) for a in np.linspace(0.0, 9.0, 16)])
     layer.codebook[...] = jnp.asarray(codes_KC, layer.codebook[...].dtype)
@@ -935,12 +929,11 @@ def test_embedding_search_in_row_blocks_matches_the_dense_search(dtype, monkeypa
 
 
 def test_embedding_search_memory_is_bounded():
-    """The compiled forward and ``value_and_grad`` of ``HypVQEmbeddingPoincare`` at N = 32768, K = 512, C = 64
+    """The compiled forward and ``value_and_grad`` of ``PoincareVQEmbedding`` at N = 32768, K = 512, C = 64
     (float32) need less than half the temporary memory of one (N, K, C) block of query-code pairs (4 GiB): past
     2^28 pair elements the search goes in row blocks of at most 2^28 elements (1 GiB). (XLA:CPU measured 1058 MiB
     forward and 1066 MiB for ``value_and_grad``; one dense search, as in 1.6.0, needs 4224 MiB for both.)"""
-    manifold = Poincare(dtype=jnp.float32)
-    vq = HypVQEmbeddingPoincare(manifold, 512, 64, rngs=nnx.Rngs(0))
+    vq = PoincareVQEmbedding(num_codes=512, dim=64, rngs=nnx.Rngs(0), dtype=jnp.float32)
     graphdef, state = nnx.split(vq)
     x_NC = jax.ShapeDtypeStruct((32768, 64), jnp.float32)
 
@@ -1129,11 +1122,11 @@ def test_embedding_jit(dtype, c):
 
 
 # --------------------------------------------------------------------------- #
-# HypVQMLRPoincare (HyperVQ, MLR codebook)
+# PoincareVQMLR (HyperVQ, MLR codebook)
 # --------------------------------------------------------------------------- #
 def _mlr(dtype, dim, num_codes=16):
     manifold = Poincare(dtype=dtype)
-    layer = HypVQMLRPoincare(manifold, num_codes=num_codes, code_dim=dim, rngs=nnx.Rngs(0), param_dtype=dtype)
+    layer = PoincareVQMLR(num_codes=num_codes, dim=dim, rngs=nnx.Rngs(0), param_dtype=dtype, dtype=jnp.float32)
     return manifold, layer
 
 
@@ -1239,7 +1232,7 @@ def test_mlr_scores_far_tangent_inputs_without_the_ball_ceiling():
     ray past the ceiling and the derivative was exactly 0 (t ≈ 6.32 in float32).
     """
     c, dtype = 1.0, jnp.float64
-    layer = HypVQMLRPoincare(Poincare(dtype=dtype), 8, 4, rngs=nnx.Rngs(0), out_dtype=dtype, param_dtype=dtype)
+    layer = PoincareVQMLR(num_codes=8, dim=4, rngs=nnx.Rngs(0), dtype=dtype, param_dtype=dtype)
     layer.mlr.bias[...] = 0.5 * jax.random.normal(jax.random.key(3), (8, 1), dtype=dtype)
     layer.train()
     u_NC = jax.random.normal(jax.random.key(4), (3, 4), dtype=dtype)
@@ -1254,7 +1247,7 @@ def test_mlr_scores_far_tangent_inputs_without_the_ball_ceiling():
         # The STE's backward path is the softmax over (scores + Gumbel noise); its value is
         # differentiable in s, unlike the hard forward.
         noise_NK = jax.random.gumbel(nnx.Rngs(9)["gumbel"](), (3, 8), dtype=dtype)
-        scores_NK = layer.manifold._compute_mlr_pp_tangent(s * u_NC, layer.mlr.kernel[...], layer.mlr.bias[...], c)
+        scores_NK = Poincare(dtype=dtype)._compute_mlr_pp_tangent(s * u_NC, layer.mlr.kernel[...], layer.mlr.bias[...], c)
         soft_NK = jax.nn.softmax(scores_NK + noise_NK, axis=-1)
         return jnp.sum((soft_NK @ (layer.mlr.bias[...] * layer.mlr.kernel[...])) * w_NC)
 
@@ -1288,14 +1281,12 @@ def test_mlr_accepts_rngs_without_a_default_stream():
 # --------------------------------------------------------------------------- #
 def test_embedding_integration_smoke():
     """Tiny Euclidean encoder/decoder around the EMA-VQ bottleneck trains a few steps."""
-    dtype = jnp.float64
     dim_in, code_dim, num_codes, c = 12, 6, 8, 0.5
-    manifold = Poincare(dtype=dtype)
 
     class Toy(nnx.Module):
         def __init__(self, rngs):
             self.enc = nnx.Linear(dim_in, code_dim, rngs=rngs)
-            self.vq = HypVQEmbeddingPoincare(manifold, num_codes=num_codes, code_dim=code_dim, rngs=rngs)
+            self.vq = PoincareVQEmbedding(num_codes=num_codes, dim=code_dim, rngs=rngs, dtype=jnp.float32)
             self.dec = nnx.Linear(code_dim, dim_in, rngs=rngs)
 
         def __call__(self, x, c):
@@ -1328,9 +1319,8 @@ def test_embedding_integration_smoke():
 def test_embedding_bfloat16_buffers_keep_moving():
     """``param_dtype=bfloat16``: the codebook and cluster-size buffers are stored in float32 (the init
     draw is unchanged), so a decay-0.99 EMA step moves a code; in bfloat16 it rounded back."""
-    manifold = Poincare(dtype=jnp.float32)
-    layer = HypVQEmbeddingPoincare(manifold, num_codes=2, code_dim=4, rngs=nnx.Rngs(0), param_dtype=jnp.bfloat16)
-    ref = HypVQEmbeddingPoincare(manifold, num_codes=2, code_dim=4, rngs=nnx.Rngs(0), param_dtype=jnp.bfloat16)
+    layer = PoincareVQEmbedding(num_codes=2, dim=4, rngs=nnx.Rngs(0), param_dtype=jnp.bfloat16, dtype=jnp.float32)
+    ref = PoincareVQEmbedding(num_codes=2, dim=4, rngs=nnx.Rngs(0), param_dtype=jnp.bfloat16, dtype=jnp.float32)
     assert layer.codebook[...].dtype == jnp.float32 and layer.cluster_size[...].dtype == jnp.float32
     layer.codebook[...] = jnp.full((2, 4), 0.5, jnp.float32)
     before = layer.codebook[...]
@@ -1343,12 +1333,11 @@ def test_embedding_bfloat16_buffers_keep_moving():
 
 
 def test_mlr_codebook_matmul_computes_in_the_manifold_dtype():
-    """float64 parameters on a float32 manifold: the implicit-codebook matmul runs in float32, like
-    the scores, so ``out_dtype=float64`` returns the float32 result (equal to float32 parameters
+    """float64 parameters on a float32 input: the implicit-codebook matmul runs in float32, like
+    the scores, so ``dtype=float64`` returns the float32 result (equal to float32 parameters
     holding the same values) instead of a float64 product."""
-    manifold = Poincare(dtype=jnp.float32)
     layers = [
-        HypVQMLRPoincare(manifold, 8, 4, rngs=nnx.Rngs(0), out_dtype=jnp.float64, param_dtype=dt)
+        PoincareVQMLR(num_codes=8, dim=4, rngs=nnx.Rngs(0), dtype=jnp.float64, param_dtype=dt)
         for dt in (jnp.float64, jnp.float32)
     ]
     layers[1].mlr.bias[...] = layers[1].mlr.bias[...] + 0.3
@@ -1363,11 +1352,10 @@ def test_mlr_codebook_matmul_computes_in_the_manifold_dtype():
 
 
 def test_mlr_codebook_is_the_manifold_dtype_product_of_the_parameters():
-    """float32 parameters on a float64 manifold: the implicit codes are the float64 product
+    """float32 parameters on a float64 input: the implicit codes are the float64 product
     bias·kernel (exact for float32 factors), as the comment promises, not its float32 rounding
     (the product was formed in the parameter dtype and cast afterwards)."""
-    manifold = Poincare(dtype=jnp.float64)
-    layer = HypVQMLRPoincare(manifold, 8, 4, rngs=nnx.Rngs(0), out_dtype=jnp.float64, param_dtype=jnp.float32)
+    layer = PoincareVQMLR(num_codes=8, dim=4, rngs=nnx.Rngs(0), dtype=jnp.float64, param_dtype=jnp.float32)
     layer.mlr.bias[...] = layer.mlr.bias[...] + 0.3
     layer.eval()
     out = layer(_inputs(15, 16, 4, jnp.float64), 1.0)
@@ -1390,3 +1378,41 @@ def test_mlr_gumbel_draw_leaves_the_params_stream_alone():
     params_only = nnx.Rngs(params=3)
     assert jnp.isfinite(layer(x, 1.0, rngs=params_only).quantized).all()
     assert int(params_only["params"].count[...]) == 1
+
+
+@pytest.mark.parametrize("layer_cls", [PoincareVQEmbedding, PoincareVQMLR], ids=["embedding", "mlr"])
+def test_vq_layers_require_their_arguments(layer_cls):
+    """``num_codes``, ``dim`` and ``rngs`` have no default, the constructor takes no positional
+    argument and no manifold, and a call (or ``ema_update``) without ``c`` raises ``TypeError``."""
+    required = {"num_codes": 4, "dim": 3, "rngs": nnx.Rngs(0)}
+    for name in required:
+        with pytest.raises(TypeError):
+            layer_cls(**{k: v for k, v in required.items() if k != name})
+    with pytest.raises(TypeError):
+        layer_cls(*required.values())
+    with pytest.raises(TypeError):
+        layer_cls(Poincare(dtype=jnp.float32), **required)
+    layer = layer_cls(**required)
+    if layer_cls is PoincareVQMLR:
+        layer.eval()
+    x = _inputs(0, 5, 3, jnp.float32)
+    with pytest.raises(TypeError):
+        layer(x)
+    out = layer(x, 1.0)
+    if layer_cls is PoincareVQEmbedding:
+        with pytest.raises(TypeError):
+            layer.ema_update(out.z, out.indices)
+
+
+@pytest.mark.parametrize("layer_cls", [PoincareVQEmbedding, PoincareVQMLR], ids=["embedding", "mlr"])
+def test_vq_dtype_is_the_output_dtype(layer_cls):
+    """``dtype`` (default float32) is the dtype of ``output.quantized``; ``None`` keeps the input's dtype.
+    The lifted points and the loss stay in the input's dtype."""
+    x = _inputs(0, 5, 3, jnp.float64)
+    for dtype, want in ((jnp.float32, jnp.float32), (None, jnp.float64)):
+        layer = layer_cls(num_codes=4, dim=3, rngs=nnx.Rngs(0), dtype=dtype)
+        if layer_cls is PoincareVQMLR:
+            layer.eval()
+        out = layer(x, 1.0)
+        assert out.quantized.dtype == want
+        assert out.z.dtype == jnp.float64 and out.loss.dtype == jnp.float64

@@ -71,7 +71,7 @@ from .poincare_batchnorm import PoincareBatchNorm2D, frechet_variance, poincare_
 from .poincare_conv import PoincarePPConv2D
 from .poincare_linear import PoincareGaneaLinear, PoincarePPLinear
 from .poincare_regression import PoincareGaneaMLR, PoincarePPMLR
-from .poincare_vq import HypVQEmbeddingPoincare, HypVQMLRPoincare, PoincareVQOutput
+from .poincare_vq import PoincareVQEmbedding, PoincareVQMLR, PoincareVQOutput
 from .pv_conv import HypConv2DPV
 from .pv_linear import HypLinearPV
 from .pv_regression import HypRegressionPV
@@ -101,8 +101,6 @@ __all__ = [
     "HypLinearPV",
     "HypRegressionHyperboloid",
     "HypRegressionPV",
-    "HypVQEmbeddingPoincare",
-    "HypVQMLRPoincare",
     "HyperPPFeatureScaling",
     "HyperbolicFullAttention",
     "HyperbolicLinearAttention",
@@ -132,6 +130,8 @@ __all__ = [
     "PoincarePPConv2D",
     "PoincarePPLinear",
     "PoincarePPMLR",
+    "PoincareVQEmbedding",
+    "PoincareVQMLR",
     "PoincareVQOutput",
     "RoutingBias",
     "build_spacelike_V",
