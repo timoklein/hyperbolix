@@ -97,6 +97,8 @@ OPS = {
     "logmap": lambda z: _covector(z, True) @ hyp_impl._logmap(_points(z)[1], _points(z)[0], z[2 * D]),
     "gyro_difference": lambda z: _covector(z, True) @ hyp_impl._gyro_difference(*_points(z)),
     "gyro_difference (close_pairs)": lambda z: _covector(z, True) @ hyp_impl._gyro_difference(*_points(z), True),
+    # transports the fixed vector with spatial part _G_D from x to y (the time slot of v is not read)
+    "ptransp": lambda z: _covector(z, True) @ hyp_impl._ptransp(_covector(z, True).at[0].set(0.0), *_points(z)),
     "PV dist": lambda z: pv_impl._dist(z[:D], z[D : 2 * D], z[2 * D]),
     "PV logmap": lambda z: _covector(z, False) @ pv_impl._logmap(z[D : 2 * D], z[:D], z[2 * D]),
     "PV gyro_difference": lambda z: _covector(z, False) @ pv_impl._gyro_difference(z[:D], z[D : 2 * D], z[2 * D]),
