@@ -45,7 +45,7 @@ def poincare_midpoint(
     x: Float[Array, "N C"],
     c: float,
     *,
-    eps: float = 1e-6,
+    eps: float = 0.0,
 ) -> Float[Array, "C"]:
     """Compute the (Einstein) gyromidpoint of Poincaré ball points.
 
@@ -65,7 +65,8 @@ def poincare_midpoint(
     c : float
         Curvature (positive).
     eps : float
-        Numerical stability floor (default: 1e-6).
+        Rows whose denominator ``Σ (λ(x_n) - 1)`` is at most ``eps`` count as empty (default: 0.0). With
+        uniform weights the denominator is at least N, so it never binds.
 
     Returns
     -------
@@ -81,7 +82,7 @@ def poincare_weighted_midpoint(
     weights: Float[Array, "N M"],
     c: float,
     *,
-    eps: float = 1e-6,
+    eps: float = 0.0,
     centroid_form: Literal["variance", "gemm"] = "variance",
 ) -> Float[Array, "N C"]:
     """Weighted Poincaré gyromidpoint over M points (GGBall Eq. 41).
@@ -184,16 +185,22 @@ def poincare_weighted_midpoint(
         dtype: weights and ``c`` are cast to it, and so is the result.
     weights : Array, shape (N, M)
         Combination weights, one row per output midpoint. Typically non-negative
-        (assignment / attention weights). Because ``λ(x) ≥ 2`` the denominator
-        ``Σ_m w_nm (λ-1)`` is strictly positive whenever a row carries any mass;
-        an all-zero row maps to the origin.
+        (assignment / attention weights). The midpoint does not depend on a row's
+        common weight scale, and because ``λ(x) ≥ 2`` the denominator
+        ``D_n = Σ_m w_nm (λ-1)`` is at least the row's total weight, so a row with any
+        positive mass gets its midpoint, however small that mass; an all-zero row maps
+        to the origin.
     c : float
         Curvature (positive).
     eps : float
-        Denominator floor guarding the empty-row 0/0 (default: 1e-6).
+        Rows with ``|D_n| <= eps`` count as empty and map to the origin instead of 0/0 (default: 0.0, only
+        an all-zero row). A positive ``eps`` also sends every row of total weight below about ``eps``
+        near the origin.
     centroid_form : {"variance", "gemm"}
         How ``S_n²`` is evaluated; a static Python choice (default: ``"variance"``, exact; ``"gemm"``
-        is the cheaper form from the contractions, see above).
+        is the cheaper form from the contractions, see above). ``"gemm"`` squares ``D_n``, so in float32
+        it loses rows of total weight below about 1e-17 to underflow; ``"variance"`` holds down to
+        about 1e-35.
 
     Returns
     -------
@@ -254,10 +261,17 @@ def _weighted_moments(
     # TF32 ~1e-3 relative error on either sum lands directly on the midpoint (see hyperbolix.utils.precision).
     numerator_NC = jnp.einsum("nm,mc->nc", weights_NM, lambda_M[:, None] * points_MC, precision=MATMUL_PRECISION)  # (N, C)
     denom_N = jnp.einsum("nm,m->n", weights_NM, gamma_M, precision=MATMUL_PRECISION)  # (N,)
-    # Empty row (all-zero weights) -> denom 0 and numerator 0; map to origin rather than 0/0.
-    # λ ≥ 2 keeps denom > 0 for any row with mass.
-    denom_safe_N = jnp.where(jnp.abs(denom_N) < eps, jnp.ones_like(denom_N), denom_N)  # (N,)
-    return weights_NM, gamma_M, inv_gamma_M, klein_MC, numerator_NC, denom_safe_N, c_arr
+    return weights_NM, gamma_M, inv_gamma_M, klein_MC, numerator_NC, _empty_rows_to_one(denom_N, eps), c_arr
+
+
+def _empty_rows_to_one(denom_N: Array, eps: float) -> Array:
+    """``D_n`` with the rows ``|D_n| <= eps`` set to 1, so that an empty row maps to the origin instead of 0/0.
+
+    An empty row has ``A_n = 0`` and spread 0, so it gives ``0/(1 + 0)``. Any row with positive mass has
+    ``D_n >= Σ_m w_nm > 0`` (``gamma >= 1``) and a midpoint that does not depend on the row's common weight
+    scale, so the default ``eps = 0`` leaves every such row alone, down to the smallest positive total weight.
+    """
+    return jnp.where(jnp.abs(denom_N) <= eps, jnp.ones_like(denom_N), denom_N)  # (N,)
 
 
 def _gemm_spread_sq_terms(
@@ -326,7 +340,6 @@ def _poincare_segment_midpoint(
     num_segments: int,
     manifold: Poincare,
     c: float,
-    eps: float = 1e-6,
 ) -> Float[Array, "K C"]:
     """:func:`poincare_weighted_midpoint` with one-hot weights ``w_km = [segment_ids_m == k]``.
 
@@ -341,7 +354,7 @@ def _poincare_segment_midpoint(
 
     numerator_KC = jax.ops.segment_sum(lambda_M[:, None] * points_MC, segment_ids_M, num_segments)  # (K, C)
     denom_K = jax.ops.segment_sum(gamma_M, segment_ids_M, num_segments)  # (K,)
-    denom_safe_K = jnp.where(jnp.abs(denom_K) < eps, jnp.ones_like(denom_K), denom_K)  # (K,)
+    denom_safe_K = _empty_rows_to_one(denom_K, 0.0)  # (K,), an empty segment -> origin
     klein_mean_KC = numerator_KC / denom_safe_K[:, None]  # (K, C)
 
     # Each point's deviation from its own segment's Klein mean, taken directly.
@@ -356,7 +369,6 @@ def _poincare_pair_midpoint(
     weight_x: float | Array,
     manifold: Poincare,
     c: float,
-    eps: float = 1e-6,
 ) -> Float[Array, "K C"]:
     """Row-wise two-point :func:`poincare_weighted_midpoint` of ``{x_k, y_k}`` with weights ``(weight_x, 1 - weight_x)``.
 
@@ -373,7 +385,7 @@ def _poincare_pair_midpoint(
 
     numerator_KC = w_x * lambda_x_K[:, None] * x_KC + w_y * lambda_y_K[:, None] * y_KC  # (K, C)
     denom_K = w_x * gamma_x_K + w_y * gamma_y_K  # (K,)
-    denom_safe_K = jnp.where(jnp.abs(denom_K) < eps, jnp.ones_like(denom_K), denom_K)  # (K,)
+    denom_safe_K = _empty_rows_to_one(denom_K, 0.0)  # (K,)
     klein_mean_KC = numerator_KC / denom_safe_K[:, None]  # (K, C)
 
     sq_dev_x_K = jnp.sum((klein_x_KC - klein_mean_KC) ** 2, axis=-1)  # (K,)
