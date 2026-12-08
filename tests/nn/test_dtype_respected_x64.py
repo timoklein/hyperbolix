@@ -1148,6 +1148,11 @@ def build():
     out["FGGConv2D-fan_out"] = HyperboloidFGGConv2D(
         in_channels=4, out_channels=24, kernel_size=3, rngs=r(), init_gain=1.0, dtype=hyp.dtype
     ).kernel[...]
+    # FGG automatic gain with a ReLU: the factor 2 ** 0.5 on a fan-out size that leaks a JAX-op scale.
+    out["FGGLinear-relu-auto-gain"] = HyperboloidFGGLinear(in_dim=6, out_dim=24, rngs=r(), activation=jax.nn.relu).kernel[...]
+    out["FGGConv2D-relu-auto-gain"] = HyperboloidFGGConv2D(
+        in_channels=4, out_channels=24, kernel_size=3, rngs=r(), activation=jax.nn.relu, dtype=hyp.dtype
+    ).kernel[...]
     out["FGGConv2D-mlr"] = HyperboloidFGGConv2D(
         in_channels=4, out_channels=5, kernel_size=3, rngs=r(), init="mlr", init_gain=1.0, dtype=hyp.dtype
     ).kernel[...]

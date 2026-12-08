@@ -792,10 +792,12 @@ class HyperboloidFGGConv2D(nnx.Module):
         Initial bias of the FGG linear map (default: 0.0). A zero bias removes the
         ``~sqrt(out) * init_bias`` time-row term; pair with ``"fan_out"`` for norm
         preservation.
-    init_gain : float, optional
-        Multiplier on the random init (default: 1.0). With ``"fan_out"`` it sets the
-        effective column std to ``init_gain / sqrt(out_spatial)``. No-op for ``"eye"``;
-        renormalized away under ``use_weight_norm=True``.
+    init_gain : float or None, optional
+        Multiplier on the random init. With ``"fan_out"`` it sets the effective column std to
+        ``init_gain / sqrt(out_spatial)``. No-op for ``"eye"``; renormalized away under
+        ``use_weight_norm=True``. None (default) picks it from ``activation``: 1 without an
+        activation, ``√2`` with ``jax.nn.relu``, and a ``ValueError`` for any other activation,
+        which needs an explicit value. ``init_gain=1.0`` draws without a gain for every activation.
     eps : float, optional
         Numerical stability floor (default: 1e-7).
     dtype : DTypeLike or None
@@ -823,7 +825,7 @@ class HyperboloidFGGConv2D(nnx.Module):
         use_weight_norm: bool = False,
         init_kernel_scale: float | None = None,
         init_bias: float = 0.0,
-        init_gain: float = 1.0,
+        init_gain: float | None = None,
         eps: float = 1e-7,
         dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
@@ -858,7 +860,16 @@ class HyperboloidFGGConv2D(nnx.Module):
         # Euclidean weight U (I, O). Default "fan_out" std sqrt(1/out_spatial) is
         # norm-preserving; init_gain scales the random init (no-op for "eye").
         U_init = _fgg_weight_init(
-            rngs.params(), in_spatial, out_spatial, hcat_out_ambient, out_channels, init, param_dtype, init_gain=init_gain
+            rngs.params(),
+            in_spatial,
+            out_spatial,
+            hcat_out_ambient,
+            out_channels,
+            init,
+            param_dtype,
+            init_gain=init_gain,
+            activation=activation,
+            use_weight_norm=use_weight_norm,
         )
 
         # Weight normalization: decompose kernel = softplus(kernel_scale) * kernel_dir / ||kernel_dir||

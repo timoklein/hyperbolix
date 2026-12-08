@@ -37,6 +37,7 @@ from flax import nnx
 
 from hyperbolix.manifolds import Hyperboloid, Poincare
 from hyperbolix.nn import (
+    HyperboloidFGGConv2D,
     HyperboloidFGGLinear,
     HyperboloidFHCNNLinear,
     HyperboloidHTCLinear,
@@ -569,3 +570,40 @@ def test_poincare_pp_conv_row_norm_rows_have_norm_half(param_dtype):
     np.testing.assert_allclose(_row_norms(scaled.kernel[...]), 0.25, rtol=_ROW_NORM_RTOL[param_dtype], atol=0)
     identity = PoincarePPConv2D(rngs=nnx.Rngs(0), **kw)
     np.testing.assert_array_equal(np.asarray(identity.kernel[...], np.float64), 0.5 * np.eye(5, 27))
+
+
+def _fgg(kind: str, activation=None, **kw):
+    """``HyperboloidFGGLinear`` (6 -> 8 ambient) or ``HyperboloidFGGConv2D`` (4 -> 6 channels, 3x3) from seed 0."""
+    if kind == "linear":
+        return HyperboloidFGGLinear(in_dim=6, out_dim=8, rngs=nnx.Rngs(0), activation=activation, **kw)
+    return HyperboloidFGGConv2D(in_channels=4, out_channels=6, kernel_size=3, rngs=nnx.Rngs(0), activation=activation, **kw)
+
+
+@pytest.mark.parametrize("kind", ["linear", "conv"])
+def test_fgg_automatic_gain(kind):
+    """``init_gain=None`` (the default) is 1 without an activation and √2 with ``jax.nn.relu``.
+
+    Compared bit for bit with the explicit gains; ``init_gain=1.0`` with a ReLU keeps the draw without a
+    gain. The gain has no effect on ``"eye"`` and under weight normalization, where the automatic value
+    is 1 for every activation (the stored direction is the draw without a gain).
+    """
+    k = lambda layer: np.asarray(layer.kernel[...])  # noqa: E731
+    np.testing.assert_array_equal(k(_fgg(kind)), k(_fgg(kind, init_gain=1.0)))
+    relu_auto, relu_one = k(_fgg(kind, jax.nn.relu)), k(_fgg(kind, jax.nn.relu, init_gain=1.0))
+    np.testing.assert_array_equal(relu_auto, k(_fgg(kind, jax.nn.relu, init_gain=2.0**0.5)))
+    np.testing.assert_allclose(relu_auto, math.sqrt(2.0) * relu_one, rtol=1e-6)
+    assert not np.array_equal(relu_auto, relu_one)
+    for act in (jax.nn.relu, jax.nn.gelu):
+        np.testing.assert_array_equal(k(_fgg(kind, act, init="eye")), k(_fgg(kind, init="eye", init_gain=1.0)))
+        wn_auto = _fgg(kind, act, use_weight_norm=True)
+        wn_one = _fgg(kind, act, use_weight_norm=True, init_gain=1.0)
+        np.testing.assert_array_equal(np.asarray(wn_auto.kernel_dir[...]), np.asarray(wn_one.kernel_dir[...]))
+
+
+@pytest.mark.parametrize("kind", ["linear", "conv"])
+@pytest.mark.parametrize("activation", [jax.nn.gelu, jnp.tanh, jax.nn.leaky_relu])
+def test_fgg_automatic_gain_refuses_other_activations(kind, activation):
+    """Any activation other than ``jax.nn.relu`` needs an explicit ``init_gain``; with one the layer builds."""
+    with pytest.raises(ValueError, match="init_gain"):
+        _fgg(kind, activation)
+    assert _fgg(kind, activation, init_gain=1.0).kernel[...].shape == _fgg(kind, init_gain=1.0).kernel[...].shape
