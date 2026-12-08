@@ -4,7 +4,7 @@ This module provides positional encoding layers for hyperbolic Transformers:
 
 - **HypformerPositionalEncoding**: Learnable relative positional encoding from
   Hypformer, combining HTCLinear with a Lorentzian residual connection.
-- **hope** / **HyperbolicRoPE**: Hyperbolic Rotary Positional Encoding (HOPE)
+- **hope** / **HyperboloidRoPE**: Hyperbolic Rotary Positional Encoding (HOPE)
   from HELM, a deterministic rotation-based encoding that preserves manifold
   structure and relative position information. **hope_rotate_space** applies
   the same rotation to a spatial tensor without rebuilding the time coordinate
@@ -289,7 +289,7 @@ def hope(
     return spatial_to_hyperboloid(rotated_SD, c, eps=eps)  # (..., S, A)
 
 
-class HyperbolicRoPE(nnx.Module):
+class HyperboloidRoPE(nnx.Module):
     """NNX module wrapper for HOPE (Hyperbolic Rotary Positional Encoding).
 
     This is a stateless module (no learnable parameters) that wraps the
@@ -298,12 +298,16 @@ class HyperbolicRoPE(nnx.Module):
     Parameters
     ----------
     dim : int
-        Spatial dimension d (must be even; an odd ``dim`` raises ``ValueError``). The call
-        raises ``ValueError`` on points whose spatial dimension is not ``dim``.
+        Ambient dimension ``d + 1`` of the points, time coordinate included. The spatial
+        dimension ``d = dim - 1`` must be even and at least 2 (the rotation acts on adjacent
+        pairs); otherwise ``ValueError``. The call raises ``ValueError`` on points whose last
+        axis is not ``dim``.
     base : float, optional
         Frequency base for rotation angles (default: 10000.0).
     eps : float, optional
         Numerical stability floor (default: 1e-7).
+    dtype : DTypeLike or None, optional
+        Compute and output dtype; ``None`` (the default) is the input's dtype.
 
     References
     ----------
@@ -312,46 +316,51 @@ class HyperbolicRoPE(nnx.Module):
 
     def __init__(
         self,
+        *,
         dim: int,
         base: float = 10000.0,
         eps: float = 1e-7,
+        dtype: DTypeLike | None = None,
     ):
-        if dim < 2 or dim % 2 != 0:
+        if dim < 3 or (dim - 1) % 2 != 0:
             raise ValueError(
-                f"HyperbolicRoPE: dim is the spatial dimension and must be even and >= 2 (the rotation "
-                f"acts on adjacent pairs), got {dim}"
+                f"HyperboloidRoPE: dim is the ambient dimension; the spatial dimension dim - 1 must be even "
+                f"and >= 2 (the rotation acts on adjacent pairs), got dim = {dim}"
             )
         self.dim = dim
         self.base = base
         self.eps = eps
+        self.dtype = dtype
 
     def __call__(
         self,
-        z: Float[Array, "... seq d_plus_1"],
+        x: Float[Array, "... seq d_plus_1"],
         positions: Float[Array, "..."],
-        c: float = 1.0,
+        c: float,
     ) -> Float[Array, "... seq d_plus_1"]:
         """Apply HOPE positional encoding.
 
         Parameters
         ----------
-        z : Array, shape (..., seq_len, d+1)
-            Points on hyperboloid; the spatial dim ``d`` must equal ``self.dim``, otherwise
-            ``ValueError``.
+        x : Array, shape (..., seq_len, d+1)
+            Points on the hyperboloid with curvature ``c``; the last axis must equal
+            ``self.dim``, otherwise ``ValueError``.
         positions : Array
-            Integer position indices, broadcastable against ``z.shape[:-1]``
+            Integer position indices, broadcastable against ``x.shape[:-1]``
             (``(seq_len,)`` or e.g. ``(batch, seq_len)``; see :func:`hope`).
-        c : float, optional
-            Curvature parameter (default: 1.0).
+        c : float
+            Curvature parameter.
 
         Returns
         -------
         Array, shape (..., seq_len, d+1)
             Rotated points on hyperboloid.
         """
-        if z.shape[-1] != self.dim + 1:
+        if x.shape[-1] != self.dim:
             raise ValueError(
-                f"HyperbolicRoPE: z must have dim + 1 = {self.dim + 1} ambient coordinates (spatial dim "
-                f"{self.dim}) on its last axis, got shape {z.shape}"
+                f"HyperboloidRoPE: x must have dim = {self.dim} ambient coordinates (spatial dim "
+                f"{self.dim - 1}) on its last axis, got shape {x.shape}"
             )
-        return hope(z, positions, c, base=self.base, eps=self.eps)
+        if self.dtype is not None:
+            x = x.astype(self.dtype)
+        return hope(x, positions, c, base=self.base, eps=self.eps)

@@ -62,7 +62,7 @@ from .hyperboloid_moe import (
     RoutingBias,
     moe_sequence_balance_loss,
 )
-from .hyperboloid_positional import HyperbolicRoPE, HypformerPositionalEncoding, hope, hope_rotate_space
+from .hyperboloid_positional import HyperboloidRoPE, HypformerPositionalEncoding, hope, hope_rotate_space
 from .hyperboloid_regression import FGGLorentzMLR, HypRegressionHyperboloid
 from .hyperboloid_regularization import (
     HyperboloidFGGBatchNorm,
@@ -108,7 +108,6 @@ __all__ = [
     "HypVQEmbeddingPoincare",
     "HypVQMLRPoincare",
     "HyperPPFeatureScaling",
-    "HyperbolicRoPE",
     "HyperboloidFGGBatchNorm",
     "HyperboloidFullAttention",
     "HyperboloidGyroBatchNorm",
@@ -123,6 +122,7 @@ __all__ = [
     "HyperboloidMoE",
     "HyperboloidMoEGate",
     "HyperboloidResidual",
+    "HyperboloidRoPE",
     "HyperboloidSoftmaxAttention",
     "HyperboloidSwiGLU",
     "HypformerPositionalEncoding",

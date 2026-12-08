@@ -10,7 +10,7 @@ from flax import nnx
 from hyperbolix.manifolds import Hyperboloid
 from hyperbolix.nn.hyperboloid_core import hyperboloid_residual
 from hyperbolix.nn.hyperboloid_positional import (
-    HyperbolicRoPE,
+    HyperboloidRoPE,
     HypformerPositionalEncoding,
     hope,
     hope_rotate_space,
@@ -110,7 +110,7 @@ def test_lorentz_residual_batch_seq_shape():
 
 
 # ============================================================================
-# HOPE / HyperbolicRoPE Tests
+# HOPE / HyperboloidRoPE Tests
 # ============================================================================
 
 
@@ -262,15 +262,15 @@ def test_hope_jit_compatibility(dtype):
 
 
 def test_hyperbolic_rope_module():
-    """HyperbolicRoPE module produces valid output."""
+    """HyperboloidRoPE module produces valid output."""
     key = jax.random.PRNGKey(42)
     batch, seq_len, d = 2, 8, 6
     c = 1.0
     z = _make_hyperboloid_seq(key, batch, seq_len, d, c=c)
     positions = jnp.arange(seq_len)
 
-    rope = HyperbolicRoPE(dim=d)
-    out = rope(z, positions, c=c)
+    rope = HyperboloidRoPE(dim=d + 1)
+    out = rope(z, positions, c)
 
     assert out.shape == z.shape
     # Check manifold
@@ -279,11 +279,11 @@ def test_hyperbolic_rope_module():
             assert hyperboloid.is_in_manifold(out[b, s], c, atol=1e-4)
 
 
-@pytest.mark.parametrize("dim", [0, 3, 5])
+@pytest.mark.parametrize("dim", [1, 4, 6])  # ambient: spatial 0, 3, 5
 def test_hyperbolic_rope_rejects_odd_or_zero_dim(dim):
     # Regression: an odd dim was accepted and failed only at call time inside a reshape (TypeError).
     with pytest.raises(ValueError, match="must be even"):
-        HyperbolicRoPE(dim=dim)
+        HyperboloidRoPE(dim=dim)
 
 
 @pytest.mark.parametrize("d", [1, 3, 5])
@@ -301,10 +301,10 @@ def test_hope_rejects_odd_spatial_dim(d):
 
 @pytest.mark.parametrize("d_input", [4, 8])
 def test_hyperbolic_rope_rejects_wrong_spatial_dim(d_input):
-    # Regression: HyperbolicRoPE(dim=6) rotated points of any even spatial dimension without error.
+    # Regression: the rotary layer built for spatial dimension 6 rotated points of any even spatial dimension without error.
     z = _make_hyperboloid_seq(jax.random.PRNGKey(0), 2, 5, d_input)
     with pytest.raises(ValueError, match="ambient coordinates"):
-        HyperbolicRoPE(dim=6)(z, jnp.arange(5))
+        HyperboloidRoPE(dim=7)(z, jnp.arange(5), 1.0)
 
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
@@ -315,7 +315,7 @@ def test_hope_batched_positions_match_per_row(dtype):
     positions_BS = jnp.arange(seq_len)[None, :] + jnp.array([0, 5, 113])[:, None]  # distinct offsets per row
 
     out = hope(z, positions_BS, c)
-    out_module = HyperbolicRoPE(dim=d)(z, positions_BS, c=c)
+    out_module = HyperboloidRoPE(dim=d + 1)(z, positions_BS, c)
 
     assert out.shape == z.shape
     assert jnp.array_equal(out_module, out)
