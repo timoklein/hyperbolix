@@ -39,76 +39,71 @@ from hyperbolix.manifolds.hyperboloid import Hyperboloid
 from hyperbolix.manifolds.poincare import Poincare
 from hyperbolix.manifolds.proper_velocity import ProperVelocity
 from hyperbolix.nn import (
-    FGGConv2D,
-    FGGLinear,
-    FGGLorentzMLR,
-    FGGMeanOnlyBatchNorm,
-    HRCBatchNorm,
-    HRCDropout,
-    HRCLayerNorm,
-    HRCRMSNorm,
-    HTCLinear,
-    HypConv2DHyperboloid,
-    HypConv2DHyperboloidFHNN,
-    HypConv2DHyperboloidILNN,
-    HypConv2DPoincare,
-    HypConv2DPV,
-    HyperbolicFullAttention,
-    HyperbolicLinearAttention,
-    HyperbolicRoPE,
-    HyperbolicSoftmaxAttention,
+    PVMLR,
+    HyperboloidBusemannLinear,
+    HyperboloidBusemannMLR,
+    HyperboloidEmbedding,
+    HyperboloidFGGBatchNorm,
+    HyperboloidFGGConv2D,
+    HyperboloidFGGLinear,
+    HyperboloidFGGMLR,
+    HyperboloidFHCNNConv2D,
+    HyperboloidFHCNNLinear,
+    HyperboloidFHCNNMLR,
+    HyperboloidFHNNConv2D,
+    HyperboloidFHNNLinear,
+    HyperboloidFullAttention,
     HyperboloidGyroBatchNorm,
     HyperboloidGyroRMSNorm,
+    HyperboloidHRCBatchNorm,
+    HyperboloidHRCConv2D,
+    HyperboloidHRCDropout,
+    HyperboloidHRCLayerNorm,
+    HyperboloidHRCRMSNorm,
+    HyperboloidHTCLinear,
+    HyperboloidILNNConv2D,
+    HyperboloidLinearAttention,
+    HyperboloidMLA,
+    HyperboloidMoE,
+    HyperboloidMoEGate,
+    HyperboloidPLFCLinear,
+    HyperboloidPositionalEncoding,
+    HyperboloidResidual,
+    HyperboloidRoPE,
+    HyperboloidSoftmaxAttention,
+    HyperboloidSwiGLU,
     HyperPPFeatureScaling,
-    HypformerPositionalEncoding,
-    HypLinearHyperboloidBusemann,
-    HypLinearHyperboloidFHCNN,
-    HypLinearHyperboloidFHNN,
-    HypLinearHyperboloidPLFC,
-    HypLinearPoincare,
-    HypLinearPoincareBusemann,
-    HypLinearPoincarePP,
-    HypLinearPV,
-    HypRegressionHyperboloid,
-    HypRegressionHyperboloidBusemann,
-    HypRegressionPoincare,
-    HypRegressionPoincareBusemann,
-    HypRegressionPoincarePP,
-    HypRegressionPV,
-    HypVQEmbeddingPoincare,
-    HypVQMLRPoincare,
-    LorentzConv2D,
-    LorentzEmbedding,
-    LorentzMLA,
-    LorentzMoE,
-    LorentzMoEGate,
-    LorentzResidual,
-    LorentzSwiGLU,
     PoincareBatchNorm2D,
+    PoincareBusemannLinear,
+    PoincareBusemannMLR,
+    PoincareGaneaLinear,
+    PoincareGaneaMLR,
     PoincareGyroRMSNorm,
-    ProperVelocityGyroBatchNorm,
-    ProperVelocityGyroRMSNorm,
+    PoincarePPConv2D,
+    PoincarePPLinear,
+    PoincarePPMLR,
+    PoincareVQEmbedding,
+    PoincareVQMLR,
+    PVConv2D,
+    PVGyroBatchNorm,
+    PVGyroRMSNorm,
+    PVLinear,
     build_spacelike_V,
     busemann_fc_poincare_output,
     extract_patches,
     hope,
     hope_rotate_space,
-    hrc,
-    hrc_gelu,
-    hrc_leaky_relu,
-    hrc_relu,
-    hrc_swish,
-    hrc_tanh,
-    htc,
-    hyp_avg_pool2d,
-    hyp_gelu,
-    hyp_leaky_relu,
-    hyp_relu,
-    hyp_swish,
-    hyp_tanh,
-    lorentz_midpoint,
-    lorentz_residual,
-    lorentz_scale,
+    hyperboloid_avg_pool2d,
+    hyperboloid_gelu,
+    hyperboloid_hrc,
+    hyperboloid_htc,
+    hyperboloid_leaky_relu,
+    hyperboloid_midpoint,
+    hyperboloid_relu,
+    hyperboloid_residual,
+    hyperboloid_scale,
+    hyperboloid_swish,
+    hyperboloid_tanh,
     poincare_weighted_midpoint,
     sinh_lift_to_hyperboloid,
     spatial_to_hyperboloid,
@@ -138,7 +133,7 @@ def test_hope_respects_float32():
     z = jax.vmap(jax.vmap(Hyperboloid(dtype=F32).expmap_0, in_axes=(0, None)), in_axes=(0, None))(tangent, 1.0)
     positions = jnp.arange(seq)  # int — must not drag the output to float64
 
-    out = hope(z, positions, c=1.0)
+    out = hope(z, positions, 1.0)
     assert out.dtype == F32
 
 
@@ -152,25 +147,27 @@ def test_hope_rotate_space_respects_float32():
 def test_htclinear_respects_float32():
     # HTCLinear: out = z @ kernel; kernel is float64 under x64 without the cast.
     x = _hyperboloid_points(jax.random.PRNGKey(1), batch=8, ambient=5)
-    layer = HTCLinear(in_features=5, out_features=8, rngs=nnx.Rngs(0))
-    assert layer(x, c_in=1.0, c_out=1.0).dtype == F32
+    layer = HyperboloidHTCLinear(in_dim=5, out_dim=9, rngs=nnx.Rngs(0))
+    assert layer(x, 1.0, c_out=1.0).dtype == F32
 
 
 def test_lorentz_mla_respects_float32():
     # HOPE angles, the score temperature, the softmax and the centroid all mix float32 data with
     # scalars/tables that are float64 under x64 unless cast.
     x = _hyperboloid_points(jax.random.PRNGKey(10), batch=2 * 5, ambient=9).reshape(2, 5, 9)
-    layer = LorentzMLA(9, 2, 4, 3, 5, 4, rngs=nnx.Rngs(0))
-    assert layer(x, c=1.0).dtype == F32
-    assert layer(x, c=1.0, positions=jnp.tile(jnp.arange(5), (2, 1))).dtype == F32
+    layer = HyperboloidMLA(
+        dim=9, num_heads=2, kv_lora_rank=4, qk_nope_head_dim=3, qk_rope_head_dim=5, v_head_dim=4, rngs=nnx.Rngs(0)
+    )
+    assert layer(x, 1.0, causal=True).dtype == F32
+    assert layer(x, 1.0, positions=jnp.tile(jnp.arange(5), (2, 1)), causal=True).dtype == F32
 
 
 def test_lorentz_moe_respects_float32():
     # Learnable expert curvatures are float32 params; the gate scores, one-hot weights and the
     # stacked-expert vmap must keep the float32 activations.
     x = _hyperboloid_points(jax.random.PRNGKey(11), batch=2 * 5, ambient=9).reshape(2, 5, 9)
-    moe = LorentzMoE(9, 6, 4, 1, 2, rngs=nnx.Rngs(0))
-    out, stats = moe(x, c=1.0)
+    moe = HyperboloidMoE(dim=9, inter_dim=6, num_routed=4, num_shared=1, top_k=2, rngs=nnx.Rngs(0))
+    out, stats = moe(x, 1.0)
     assert out.dtype == F32
     assert stats.affinity.dtype == F32
     assert stats.mask.dtype == F32
@@ -180,50 +177,54 @@ def test_lorentz_moe_respects_float32():
 
 def test_lorentz_swiglu_respects_float32():
     x = _hyperboloid_points(jax.random.PRNGKey(12), batch=8, ambient=9)
-    expert = LorentzSwiGLU(9, 6, rngs=nnx.Rngs(0))
-    assert expert(x, 0.5, 1.0).dtype == F32
+    expert = HyperboloidSwiGLU(dim=9, inter_dim=6, rngs=nnx.Rngs(0))
+    assert expert(x, 1.0, c_expert=0.5).dtype == F32
 
 
 @pytest.mark.parametrize("parameterization", ["manifold", "spatial"])
 def test_lorentz_embedding_respects_float32(parameterization):
     # The table init (jax.random.normal) and the sqrt(c / c_out) map are the promotion sites.
-    emb = LorentzEmbedding(16, 9, rngs=nnx.Rngs(0), parameterization=parameterization)
+    emb = HyperboloidEmbedding(num_embeddings=16, dim=9, rngs=nnx.Rngs(0), parameterization=parameterization, c=1.0)
     ids = jnp.arange(6).reshape(2, 3)
     assert emb.embedding[...].dtype == F32
-    assert emb(ids).dtype == F32
-    assert emb(ids, c_out=0.5).dtype == F32
+    assert emb(ids, 1.0).dtype == F32
+    assert emb(ids, 0.5).dtype == F32
 
 
 def test_fhcnn_linear_respects_float32():
     # _fhcnn_forward: einsum(x, kernel) + bias before spatial_to_hyperboloid.
     manifold = Hyperboloid(dtype=F32)
     x = _hyperboloid_points(jax.random.PRNGKey(2), batch=8, ambient=6)
-    layer = HypLinearHyperboloidFHCNN(manifold, 6, 10, rngs=nnx.Rngs(0))
-    assert layer(x, c=1.0).dtype == F32
+    layer = HyperboloidFHCNNLinear(
+        in_dim=6, out_dim=10, rngs=nnx.Rngs(0), input_space="manifold", init="reference", dtype=manifold.dtype
+    )
+    assert layer(x, 1.0).dtype == F32
 
 
 def test_fhnn_linear_respects_float32():
     # _fhnn_forward: same einsum-before-reconstruction path as FHCNN.
     manifold = Hyperboloid(dtype=F32)
     x = _hyperboloid_points(jax.random.PRNGKey(3), batch=8, ambient=6)
-    layer = HypLinearHyperboloidFHNN(manifold, 6, 10, rngs=nnx.Rngs(0))
-    assert layer(x, c=1.0).dtype == F32
+    layer = HyperboloidFHNNLinear(
+        in_dim=6, out_dim=10, rngs=nnx.Rngs(0), input_space="manifold", deterministic=True, dtype=manifold.dtype
+    )
+    assert layer(x, 1.0).dtype == F32
 
 
 def test_poincare_linear_respects_float32():
     # HypLinearPoincare: jnp.einsum(x_BI, kernel) in tangent space.
     manifold = Poincare(dtype=F32)
     x = jax.random.normal(jax.random.PRNGKey(4), (8, 5), dtype=F32) * 0.1  # tangent input
-    layer = HypLinearPoincare(manifold, in_dim=5, out_dim=3, input_space="tangent", rngs=nnx.Rngs(0))
-    assert layer(x, c=1.0).dtype == F32
+    layer = PoincareGaneaLinear(in_dim=5, out_dim=3, input_space="tangent", rngs=nnx.Rngs(0), c=1.0, dtype=manifold.dtype)
+    assert layer(x, 1.0).dtype == F32
 
 
 def test_poincare_batchnorm_respects_float32():
     # var / running stats were float64 params; the tangent-space scaling promoted.
     manifold = Poincare(dtype=F32)
-    bn = PoincareBatchNorm2D(manifold, num_features=8)
+    bn = PoincareBatchNorm2D(dim=8, dtype=manifold.dtype)
     x = jax.random.normal(jax.random.PRNGKey(5), (2, 4, 4, 8), dtype=F32) * 0.1  # tangent input
-    out = bn(x, c=1.0)  # train mode (default) — also updates running stats
+    out = bn(x, 1.0)  # train mode (default) — also updates running stats
     assert out.dtype == F32
     # Persistent state must not silently become float64 either.
     assert bn.running_mean[...].dtype == F32
@@ -233,9 +234,9 @@ def test_poincare_batchnorm_respects_float32():
 
 def test_fgg_mean_only_batchnorm_respects_float32():
     # bias / running_mean were float64; z - mean + bias promoted under x64.
-    bn = FGGMeanOnlyBatchNorm(num_features=8)
+    bn = HyperboloidFGGBatchNorm(dim=9)
     x = _hyperboloid_points(jax.random.PRNGKey(6), batch=16, ambient=9)
-    out = bn(x, c_in=1.0, c_out=1.0)  # train mode — updates running_mean
+    out = bn(x, 1.0, c_out=1.0)  # train mode — updates running_mean
     assert out.dtype == F32
     assert bn.running_mean[...].dtype == F32
 
@@ -266,18 +267,29 @@ def test_fhcnn_learnable_scale_respects_float32_after_optimizer_step():
     # _fhcnn_forward; kernel/bias were cast but the scale param was not.
     manifold = Hyperboloid(dtype=F32)
     x = _hyperboloid_points(jax.random.PRNGKey(8), batch=8, ambient=6)
-    layer = HypLinearHyperboloidFHCNN(manifold, 6, 10, rngs=nnx.Rngs(0), learnable_scale=True, normalize=True)
+    layer = HyperboloidFHCNNLinear(
+        in_dim=6,
+        out_dim=10,
+        rngs=nnx.Rngs(0),
+        learnable_scale=True,
+        normalize=True,
+        input_space="manifold",
+        init="reference",
+        dtype=manifold.dtype,
+    )
     _one_adam_step(layer, x, c=1.0)
-    assert layer(x, c=1.0).dtype == F32
+    assert layer(x, 1.0).dtype == F32
 
 
 def test_fhnn_linear_respects_float32_after_optimizer_step():
     # FHNN's scale is always learnable and always used (time coordinate).
     manifold = Hyperboloid(dtype=F32)
     x = _hyperboloid_points(jax.random.PRNGKey(9), batch=8, ambient=6)
-    layer = HypLinearHyperboloidFHNN(manifold, 6, 10, rngs=nnx.Rngs(0))
+    layer = HyperboloidFHNNLinear(
+        in_dim=6, out_dim=10, rngs=nnx.Rngs(0), input_space="manifold", deterministic=True, dtype=manifold.dtype
+    )
     _one_adam_step(layer, x, c=1.0)
-    assert layer(x, c=1.0).dtype == F32
+    assert layer(x, 1.0).dtype == F32
 
 
 # ---------------------------------------------------------------------------
@@ -344,29 +356,32 @@ def _core_cases():
     W_AD = _t((6, 5), seed=8)
     return {
         "core.build_spacelike_V": lambda c: build_spacelike_V(U_IO, b_O, c),
-        "core.spatial_to_hyperboloid": lambda c: spatial_to_hyperboloid(s_BD, c, c),
-        "core.sinh_lift_to_hyperboloid": lambda c: sinh_lift_to_hyperboloid(s_BD, c, 10.0),
-        "core.lorentz_midpoint[variance]": lambda c: lorentz_midpoint(x_BMA, w_BNM, c),
-        "core.lorentz_midpoint[gemm]": lambda c: lorentz_midpoint(x_BMA, w_BNM, c, form="gemm"),
-        "core.lorentz_residual": lambda c: lorentz_residual(x_BA, y_BA, 0.7, c),
+        "core.spatial_to_hyperboloid": lambda c: spatial_to_hyperboloid(s_BD, c, c_out=c),
+        "core.sinh_lift_to_hyperboloid": lambda c: sinh_lift_to_hyperboloid(s_BD, c, v_max=10.0),
+        "core.lorentz_midpoint[variance]": lambda c: hyperboloid_midpoint(x_BMA, w_BNM, c),
+        "core.lorentz_midpoint[gemm]": lambda c: hyperboloid_midpoint(x_BMA, w_BNM, c, centroid_form="gemm"),
+        "core.lorentz_residual": lambda c: hyperboloid_residual(x_BA, y_BA, c, w_y=0.7),
         # gamma is spelled like c, so the float64 legs also pass a float64 gamma.
-        "core.lorentz_scale": lambda c: lorentz_scale(x_BA, _like_c(c, 1.5), c),
-        "core.hyp_avg_pool2d": lambda c: hyp_avg_pool2d(x_BHWA, c),
-        "core.hrc": lambda c: hrc(x_BA, jax.nn.relu, c, c),
-        "core.htc": lambda c: htc(x_BA, lambda z_BA: z_BA @ W_AD, c, c),
-        "core.htc[return_space]": lambda c: htc(x_BA, lambda z_BA: z_BA @ W_AD, c, c, return_space=True),
+        "core.lorentz_scale": lambda c: hyperboloid_scale(x_BA, c, gamma=_like_c(c, 1.5)),
+        "core.hyp_avg_pool2d": lambda c: hyperboloid_avg_pool2d(x_BHWA, c),
+        "core.hrc": lambda c: hyperboloid_hrc(x_BA, jax.nn.relu, c, c_out=c),
+        "core.htc": lambda c: hyperboloid_htc(x_BA, lambda z_BA: z_BA @ W_AD, c, c_out=c),
+        "core.htc[return_space]": lambda c: hyperboloid_htc(x_BA, lambda z_BA: z_BA @ W_AD, c, c_out=c, return_space=True),
         # np.float64 c used to raise a JAX FutureWarning here; the test turns it into an error.
-        "core.extract_patches[origin]": lambda c: extract_patches(x_BHWA, (3, 3), (1, 1), "SAME", "origin", c),
+        "core.extract_patches[origin]": lambda c: extract_patches(
+            x_BHWA, c, kernel_size=(3, 3), stride=(1, 1), padding="SAME", pad_mode="origin"
+        ),
     }
 
 
 def _activation_cases():
     x_BA = _h((4, 6))
     cases = {
-        f"act.{f.__name__}": functools.partial(f, x_BA) for f in (hyp_relu, hyp_leaky_relu, hyp_tanh, hyp_swish, hyp_gelu)
+        f"act.{f.__name__}": functools.partial(f, x_BA)
+        for f in (hyperboloid_relu, hyperboloid_leaky_relu, hyperboloid_tanh, hyperboloid_swish, hyperboloid_gelu)
     }
-    for f in (hrc_relu, hrc_leaky_relu, hrc_tanh, hrc_swish, hrc_gelu):
-        cases[f"act.{f.__name__}"] = functools.partial(lambda f_, c: f_(x_BA, c, c), f)
+    for f in (hyperboloid_relu, hyperboloid_leaky_relu, hyperboloid_tanh, hyperboloid_swish, hyperboloid_gelu):
+        cases[f"act.{f.__name__}[c_out]"] = functools.partial(lambda f_, c: f_(x_BA, c, c_out=c), f)
     return cases
 
 
@@ -374,25 +389,51 @@ def _hyperboloid_layer_cases():
     x_BA = _h((4, 6))
     x_BHWA = _h((2, 4, 4, 4), seed=2)
     return {
-        "hyp.FHCNN[normalize]": lambda c: HypLinearHyperboloidFHCNN(H32, 6, 8, rngs=_rngs(), normalize=True)(x_BA, c),
-        "hyp.PLFC": lambda c: HypLinearHyperboloidPLFC(H32, 6, 8, rngs=_rngs())(x_BA, c),
-        "hyp.HTCLinear": lambda c: HTCLinear(6, 7, rngs=_rngs())(x_BA, c, c),
-        "hyp.HTCLinear[return_space]": lambda c: HTCLinear(6, 7, rngs=_rngs())(x_BA, c, c, return_space=True),
-        "hyp.LorentzConv2D": lambda c: LorentzConv2D(H32, 4, 5, 3, rngs=_rngs())(x_BHWA, c),
-        "hyp.HypConv2DHyperboloid": lambda c: HypConv2DHyperboloid(H32, 4, 5, 3, rngs=_rngs())(x_BHWA, c),
-        "hyp.HypConv2DHyperboloid[origin]": lambda c: HypConv2DHyperboloid(H32, 4, 5, 3, rngs=_rngs(), pad_mode="origin")(
+        "hyp.FHCNN[normalize]": lambda c: HyperboloidFHCNNLinear(
+            in_dim=6, out_dim=8, rngs=_rngs(), normalize=True, input_space="manifold", init="reference", dtype=H32.dtype
+        )(x_BA, c),
+        "hyp.PLFC": lambda c: HyperboloidPLFCLinear(
+            in_dim=6, out_dim=8, rngs=_rngs(), input_space="manifold", init="reference", init_scale=0.02, dtype=H32.dtype
+        )(x_BA, c),
+        "hyp.HTCLinear": lambda c: HyperboloidHTCLinear(in_dim=6, out_dim=8, rngs=_rngs())(x_BA, c, c_out=c),
+        "hyp.HTCLinear[return_space]": lambda c: HyperboloidHTCLinear(in_dim=6, out_dim=8, rngs=_rngs())(
+            x_BA, c, c_out=c, return_space=True
+        ),
+        "hyp.LorentzConv2D": lambda c: HyperboloidHRCConv2D(in_channels=4, out_channels=5, kernel_size=3, rngs=_rngs())(
             x_BHWA, c
         ),
-        "hyp.ILNN": lambda c: HypConv2DHyperboloidILNN(H32, 4, 5, 3, rngs=_rngs())(x_BHWA, c),
-        "hyp.FGGLinear": lambda c: FGGLinear(6, 8, rngs=_rngs())(x_BA, c),
-        "hyp.FGGConv2D": lambda c: FGGConv2D(H32, 4, 5, 3, rngs=_rngs())(x_BHWA, c),
-        "hyp.FGGLorentzMLR": lambda c: FGGLorentzMLR(6, 3, rngs=_rngs())(x_BA, c),
+        "hyp.HypConv2DHyperboloid": lambda c: HyperboloidFHCNNConv2D(
+            in_channels=4,
+            out_channels=5,
+            kernel_size=3,
+            rngs=_rngs(),
+            input_space="manifold",
+            pad_mode="edge",
+            dtype=H32.dtype,
+        )(x_BHWA, c),
+        "hyp.HypConv2DHyperboloid[origin]": lambda c: HyperboloidFHCNNConv2D(
+            in_channels=4,
+            out_channels=5,
+            kernel_size=3,
+            rngs=_rngs(),
+            pad_mode="origin",
+            input_space="manifold",
+            dtype=H32.dtype,
+        )(x_BHWA, c),
+        "hyp.ILNN": lambda c: HyperboloidILNNConv2D(
+            in_channels=4, out_channels=5, kernel_size=3, rngs=_rngs(), input_space="manifold", dtype=H32.dtype
+        )(x_BHWA, c),
+        "hyp.FGGLinear": lambda c: HyperboloidFGGLinear(in_dim=6, out_dim=8, rngs=_rngs(), init_gain=1.0)(x_BA, c),
+        "hyp.FGGConv2D": lambda c: HyperboloidFGGConv2D(
+            in_channels=4, out_channels=5, kernel_size=3, rngs=_rngs(), init_gain=1.0, dtype=H32.dtype
+        )(x_BHWA, c),
+        "hyp.FGGLorentzMLR": lambda c: HyperboloidFGGMLR(in_dim=6, out_dim=3, rngs=_rngs())(x_BA, c),
         # Train mode: the same Rngs(0) seed draws the same mask in every leg.
-        "hyp.HRCDropout": lambda c: HRCDropout(0.3, rngs=_rngs())(x_BA, c, c),
-        "hyp.HRCLayerNorm": lambda c: HRCLayerNorm(5, rngs=_rngs())(x_BA, c, c),
-        "hyp.HRCRMSNorm": lambda c: HRCRMSNorm(5, rngs=_rngs())(x_BA, c, c),
-        "hyp.HRCBatchNorm": lambda c: HRCBatchNorm(5, rngs=_rngs())(x_BA, c, c),
-        "hyp.FGGMeanOnlyBatchNorm": lambda c: FGGMeanOnlyBatchNorm(5)(x_BA, c, c),
+        "hyp.HRCDropout": lambda c: HyperboloidHRCDropout(rate=0.3, rngs=_rngs())(x_BA, c, c_out=c),
+        "hyp.HRCLayerNorm": lambda c: HyperboloidHRCLayerNorm(dim=6, rngs=_rngs())(x_BA, c, c_out=c),
+        "hyp.HRCRMSNorm": lambda c: HyperboloidHRCRMSNorm(dim=6, rngs=_rngs())(x_BA, c, c_out=c),
+        "hyp.HRCBatchNorm": lambda c: HyperboloidHRCBatchNorm(dim=6, rngs=_rngs())(x_BA, c, c_out=c),
+        "hyp.FGGMeanOnlyBatchNorm": lambda c: HyperboloidFGGBatchNorm(dim=6)(x_BA, c, c_out=c),
     }
 
 
@@ -402,27 +443,33 @@ def _sequence_cases():
     ids_BS = jnp.arange(10).reshape(2, 5)
     positions_S = jnp.arange(5)
     return {
-        "seq.HyperbolicFullAttention": lambda c: HyperbolicFullAttention(a, a - 1, num_heads=2, rngs=_rngs())(x_BSA, c, c, c),
-        "seq.HyperbolicFullAttention[variance]": lambda c: HyperbolicFullAttention(
-            a, a - 1, num_heads=2, centroid_form="variance", rngs=_rngs()
-        )(x_BSA, c, c, c),
-        "seq.HyperbolicLinearAttention": lambda c: HyperbolicLinearAttention(a, a - 1, num_heads=2, rngs=_rngs())(
-            x_BSA, c, c, c
+        "seq.HyperbolicFullAttention": lambda c: HyperboloidFullAttention(in_dim=a, out_dim=a, num_heads=2, rngs=_rngs())(
+            x_BSA, c, c_attn=c, c_out=c, causal=False
         ),
-        "seq.HyperbolicSoftmaxAttention": lambda c: HyperbolicSoftmaxAttention(a, a - 1, num_heads=2, rngs=_rngs())(
-            x_BSA, c, c, c
+        "seq.HyperbolicFullAttention[variance]": lambda c: HyperboloidFullAttention(
+            in_dim=a, out_dim=a, num_heads=2, centroid_form="variance", rngs=_rngs()
+        )(x_BSA, c, c_attn=c, c_out=c, causal=False),
+        "seq.HyperbolicLinearAttention": lambda c: HyperboloidLinearAttention(in_dim=a, out_dim=a, num_heads=2, rngs=_rngs())(
+            x_BSA, c, c_attn=c, c_out=c, causal=False
         ),
-        "seq.LorentzMLA": lambda c: LorentzMLA(a, 2, 4, 3, 5, 4, rngs=_rngs())(x_BSA, c),
-        "seq.LorentzSwiGLU": lambda c: LorentzSwiGLU(a, 6, rngs=_rngs())(x_BSA, 2.0 * c, c),
-        "seq.LorentzResidual": lambda c: LorentzResidual()(x_BSA, y_BSA, c=c),
-        "seq.LorentzResidual[scaled]": lambda c: LorentzResidual(scale=True, init_gamma=3.0, learnable_scale=True)(
-            x_BSA, y_BSA, c=c
+        "seq.HyperbolicSoftmaxAttention": lambda c: HyperboloidSoftmaxAttention(
+            in_dim=a, out_dim=a, num_heads=2, rngs=_rngs()
+        )(x_BSA, c, c_attn=c, c_out=c, causal=False),
+        "seq.LorentzMLA": lambda c: HyperboloidMLA(
+            dim=a, num_heads=2, kv_lora_rank=4, qk_nope_head_dim=3, qk_rope_head_dim=5, v_head_dim=4, rngs=_rngs()
+        )(x_BSA, c, causal=True),
+        "seq.LorentzSwiGLU": lambda c: HyperboloidSwiGLU(dim=a, inter_dim=6, rngs=_rngs())(x_BSA, c, c_expert=2.0 * c),
+        "seq.LorentzResidual": lambda c: HyperboloidResidual()(x_BSA, y_BSA, c),
+        "seq.LorentzResidual[scaled]": lambda c: HyperboloidResidual(scale=True, init_gamma=3.0, learnable_scale=True)(
+            x_BSA, y_BSA, c
         ),
-        "seq.HypformerPositionalEncoding": lambda c: HypformerPositionalEncoding(a, a - 1, rngs=_rngs())(x_BSA, c),
-        "seq.HyperbolicRoPE": lambda c: HyperbolicRoPE(a - 1)(x_BSA, positions_S, c),
+        "seq.HypformerPositionalEncoding": lambda c: HyperboloidPositionalEncoding(dim=a, rngs=_rngs())(x_BSA, c),
+        "seq.HyperbolicRoPE": lambda c: HyperboloidRoPE(dim=a)(x_BSA, positions_S, c),
         "seq.hope": lambda c: hope(x_BSA, positions_S, c),
-        "seq.LorentzMoE": lambda c: LorentzMoE(a, 6, 4, 1, 2, rngs=_rngs())(x_BSA, c)[0],
-        "seq.LorentzEmbedding": lambda c: LorentzEmbedding(16, a, c=c, rngs=_rngs())(ids_BS, c_out=c),
+        "seq.LorentzMoE": lambda c: HyperboloidMoE(dim=a, inter_dim=6, num_routed=4, num_shared=1, top_k=2, rngs=_rngs())(
+            x_BSA, c
+        )[0],
+        "seq.LorentzEmbedding": lambda c: HyperboloidEmbedding(num_embeddings=16, dim=a, c=c, rngs=_rngs())(ids_BS, c),
     }
 
 
@@ -432,27 +479,37 @@ def _poincare_busemann_cases():
     v_BHWC = _t((2, 4, 4, 3), seed=13)
     x_BHWC = _p((2, 4, 4, 3), seed=13)
     return {
-        "poincare.HypConv2DPoincare[tangent]": lambda c: HypConv2DPoincare(
-            P32, 3, 4, 2, rngs=_rngs(), input_space="tangent", id_init=False
+        "poincare.HypConv2DPoincare[tangent]": lambda c: PoincarePPConv2D(
+            in_channels=3, out_channels=4, kernel_size=2, rngs=_rngs(), input_space="tangent", init="fan_in", dtype=P32.dtype
         )(v_BHWC, c),
-        "poincare.HypConv2DPoincare[manifold]": lambda c: HypConv2DPoincare(
-            P32, 3, 4, 2, rngs=_rngs(), input_space="manifold", id_init=False
+        "poincare.HypConv2DPoincare[manifold]": lambda c: PoincarePPConv2D(
+            in_channels=3, out_channels=4, kernel_size=2, rngs=_rngs(), input_space="manifold", init="fan_in", dtype=P32.dtype
         )(x_BHWC, c),
-        "poincare.HypRegressionPoincare": lambda c: HypRegressionPoincare(P32, 5, 3, rngs=_rngs())(x5_BI, c),
-        "poincare.HypLinearPoincarePP": lambda c: HypLinearPoincarePP(P32, 5, 3, rngs=_rngs())(x5_BI, c),
-        "busemann.HypLinearPoincareBusemann": lambda c: HypLinearPoincareBusemann(P32, 6, 4, rngs=_rngs(), use_gyro_bias=True)(
-            x6_BI, c
-        ),
-        "busemann.HypLinearHyperboloidBusemann[gyro_bias]": lambda c: HypLinearHyperboloidBusemann(
-            H32, 7, 5, rngs=_rngs(), use_gyro_bias=True
+        "poincare.HypRegressionPoincare": lambda c: PoincareGaneaMLR(
+            in_dim=5, out_dim=3, rngs=_rngs(), input_space="manifold", c=1.0, dtype=P32.dtype
+        )(x5_BI, c),
+        "poincare.HypLinearPoincarePP": lambda c: PoincarePPLinear(
+            in_dim=5, out_dim=3, rngs=_rngs(), input_space="manifold", init="fan_in", dtype=P32.dtype
+        )(x5_BI, c),
+        "busemann.HypLinearPoincareBusemann": lambda c: PoincareBusemannLinear(
+            in_dim=6, out_dim=4, rngs=_rngs(), use_gyro_bias=True, input_space="manifold", dtype=P32.dtype
+        )(x6_BI, c),
+        "busemann.HypLinearHyperboloidBusemann[gyro_bias]": lambda c: HyperboloidBusemannLinear(
+            in_dim=7, out_dim=5, rngs=_rngs(), use_gyro_bias=True, input_space="manifold", dtype=H32.dtype
         )(x7_BA, c),
-        "busemann.HypLinearHyperboloidBusemann": lambda c: HypLinearHyperboloidBusemann(H32, 7, 5, rngs=_rngs())(x7_BA, c),
-        "busemann.HypRegressionPoincareBusemann": lambda c: HypRegressionPoincareBusemann(P32, 6, 4, rngs=_rngs())(x6_BI, c),
-        "busemann.HypRegressionHyperboloidBusemann": lambda c: HypRegressionHyperboloidBusemann(H32, 7, 4, rngs=_rngs())(
-            x7_BA, c
+        "busemann.HypLinearHyperboloidBusemann": lambda c: HyperboloidBusemannLinear(
+            in_dim=7, out_dim=5, rngs=_rngs(), input_space="manifold", dtype=H32.dtype
+        )(x7_BA, c),
+        "busemann.HypRegressionPoincareBusemann": lambda c: PoincareBusemannMLR(
+            in_dim=6, out_dim=4, rngs=_rngs(), input_space="manifold", dtype=P32.dtype
+        )(x6_BI, c),
+        "busemann.HypRegressionHyperboloidBusemann": lambda c: HyperboloidBusemannMLR(
+            in_dim=7, out_dim=4, rngs=_rngs(), input_space="manifold", dtype=H32.dtype
+        )(x7_BA, c),
+        "busemann.busemann_fc_poincare_output": lambda c: busemann_fc_poincare_output(
+            _t((8, 4), seed=14, scale=2.0), c, v_max=10.0
         ),
-        "busemann.busemann_fc_poincare_output": lambda c: busemann_fc_poincare_output(_t((8, 4), seed=14, scale=2.0), c, 10.0),
-        "hybrid.HyperPPFeatureScaling[alpha]": lambda c: HyperPPFeatureScaling(5, alpha=0.9, rngs=_rngs())(
+        "hybrid.HyperPPFeatureScaling[alpha]": lambda c: HyperPPFeatureScaling(dim=5, alpha=0.9, rngs=_rngs())(
             _t((8, 5), seed=15, scale=1.0), c
         ),
     }
@@ -460,7 +517,7 @@ def _poincare_busemann_cases():
 
 def _vq_mlr_eval():
     # Eval mode: a deterministic argmax instead of a Gumbel sample, so every leg selects the same codes.
-    vq = HypVQMLRPoincare(P32, 6, 5, rngs=_rngs())
+    vq = PoincareVQMLR(num_codes=6, dim=5, rngs=_rngs(), dtype=jnp.float32)
     vq.eval()
     return vq
 
@@ -476,32 +533,63 @@ def _manifold_layer_cases():
     v_BHWC = _t((2, 4, 4, 3), seed=19)
     p_MC, w_NM = _p((6, 5), seed=20), jnp.abs(_t((3, 6), seed=21))
     return {
-        "poincare.poincare_weighted_midpoint[variance]": lambda c: poincare_weighted_midpoint(p_MC, w_NM, P32, c),
-        "poincare.poincare_weighted_midpoint[gemm]": lambda c: poincare_weighted_midpoint(p_MC, w_NM, P32, c, form="gemm"),
-        "hyp.FHNN": lambda c: HypLinearHyperboloidFHNN(H32, 6, 8, rngs=_rngs())(x_BA, c),
-        "hyp.HypConv2DHyperboloidFHNN": lambda c: HypConv2DHyperboloidFHNN(H32, 4, 5, 3, rngs=_rngs())(x_BHWA, c),
-        # An activation keeps the patch path (the default above runs the native convolution).
-        "hyp.HypConv2DHyperboloidFHNN[patches]": lambda c: HypConv2DHyperboloidFHNN(
-            H32, 4, 5, 3, rngs=_rngs(), activation=jnp.tanh
+        "poincare.poincare_weighted_midpoint[variance]": lambda c: poincare_weighted_midpoint(p_MC, w_NM, c),
+        "poincare.poincare_weighted_midpoint[gemm]": lambda c: poincare_weighted_midpoint(p_MC, w_NM, c, centroid_form="gemm"),
+        "hyp.FHNN": lambda c: HyperboloidFHNNLinear(
+            in_dim=6, out_dim=8, rngs=_rngs(), input_space="manifold", deterministic=True, dtype=H32.dtype
+        )(x_BA, c),
+        "hyp.HypConv2DHyperboloidFHNN": lambda c: HyperboloidFHNNConv2D(
+            in_channels=4,
+            out_channels=5,
+            kernel_size=3,
+            rngs=_rngs(),
+            input_space="manifold",
+            pad_mode="edge",
+            deterministic=True,
+            dtype=H32.dtype,
         )(x_BHWA, c),
-        "hyp.HypRegressionHyperboloid": lambda c: HypRegressionHyperboloid(H32, 6, 3, rngs=_rngs())(x_BA, c),
-        "poincare.HypLinearPoincare": lambda c: HypLinearPoincare(P32, 5, 3, rngs=_rngs())(x5_BI, c),
-        "poincare.HypRegressionPoincarePP": lambda c: HypRegressionPoincarePP(P32, 5, 3, rngs=_rngs())(x5_BI, c),
-        "poincare.PoincareBatchNorm2D": lambda c: PoincareBatchNorm2D(P32, 3)(v_BHWC, c),
-        # The VQ layers cast `quantized` to `out_dtype`; `z` is in the manifold's dtype.
+        # An activation keeps the patch path (the default above runs the native convolution).
+        "hyp.HypConv2DHyperboloidFHNN[patches]": lambda c: HyperboloidFHNNConv2D(
+            in_channels=4,
+            out_channels=5,
+            kernel_size=3,
+            rngs=_rngs(),
+            activation=jnp.tanh,
+            input_space="manifold",
+            pad_mode="edge",
+            deterministic=True,
+            dtype=H32.dtype,
+        )(x_BHWA, c),
+        "hyp.HypRegressionHyperboloid": lambda c: HyperboloidFHCNNMLR(
+            in_dim=6, out_dim=3, rngs=_rngs(), input_space="manifold", dtype=H32.dtype
+        )(x_BA, c),
+        "poincare.HypLinearPoincare": lambda c: PoincareGaneaLinear(
+            in_dim=5, out_dim=3, rngs=_rngs(), input_space="manifold", c=1.0, dtype=P32.dtype
+        )(x5_BI, c),
+        "poincare.HypRegressionPoincarePP": lambda c: PoincarePPMLR(
+            in_dim=5, out_dim=3, rngs=_rngs(), input_space="manifold", dtype=P32.dtype
+        )(x5_BI, c),
+        "poincare.PoincareBatchNorm2D": lambda c: PoincareBatchNorm2D(dim=3, dtype=P32.dtype)(v_BHWC, c),
+        # The VQ layers cast `quantized` to `dtype`; `z` is in the input's dtype.
         "poincare.HypVQEmbeddingPoincare": lambda c: (
-            HypVQEmbeddingPoincare(P32, 6, 5, rngs=_rngs(), init_scale=0.3)(v_NC, c).z
+            PoincareVQEmbedding(num_codes=6, dim=5, rngs=_rngs(), init_scale=0.3, dtype=jnp.float32)(v_NC, c).z
         ),
         "poincare.HypVQMLRPoincare": lambda c: _vq_mlr_eval()(v_NC, c).z,
-        "pv.HypLinearPV": lambda c: HypLinearPV(PV32, 5, 3, rngs=_rngs())(pv_BI, c),
-        "pv.HypRegressionPV": lambda c: HypRegressionPV(PV32, 5, 3, rngs=_rngs())(pv_BI, c),
-        "pv.HypConv2DPV": lambda c: HypConv2DPV(PV32, 3, 4, 2, rngs=_rngs())(pv_BHWC, c),
+        "pv.HypLinearPV": lambda c: PVLinear(in_dim=5, out_dim=3, rngs=_rngs(), input_space="manifold", dtype=PV32.dtype)(
+            pv_BI, c
+        ),
+        "pv.HypRegressionPV": lambda c: PVMLR(in_dim=5, out_dim=3, rngs=_rngs(), input_space="manifold", dtype=PV32.dtype)(
+            pv_BI, c
+        ),
+        "pv.HypConv2DPV": lambda c: PVConv2D(
+            in_channels=3, out_channels=4, kernel_size=2, rngs=_rngs(), input_space="manifold", dtype=PV32.dtype
+        )(pv_BHWC, c),
         # Train mode (the default) for the batch norms, so the batch statistics go through c.
-        "gyro.HyperboloidGyroBatchNorm": lambda c: HyperboloidGyroBatchNorm(H32, 5)(x_BA, c),
-        "gyro.HyperboloidGyroRMSNorm": lambda c: HyperboloidGyroRMSNorm(H32, 5, use_bias=True)(x_BA, c),
-        "gyro.PoincareGyroRMSNorm": lambda c: PoincareGyroRMSNorm(P32, 5, use_bias=True)(x5_BI, c),
-        "gyro.ProperVelocityGyroBatchNorm": lambda c: ProperVelocityGyroBatchNorm(PV32, 5)(pv_BI, c),
-        "gyro.ProperVelocityGyroRMSNorm": lambda c: ProperVelocityGyroRMSNorm(PV32, 5, use_bias=True)(pv_BI, c),
+        "gyro.HyperboloidGyroBatchNorm": lambda c: HyperboloidGyroBatchNorm(dim=6, dtype=H32.dtype)(x_BA, c),
+        "gyro.HyperboloidGyroRMSNorm": lambda c: HyperboloidGyroRMSNorm(dim=6, use_bias=True, dtype=H32.dtype)(x_BA, c),
+        "gyro.PoincareGyroRMSNorm": lambda c: PoincareGyroRMSNorm(dim=5, use_bias=True, dtype=P32.dtype)(x5_BI, c),
+        "gyro.ProperVelocityGyroBatchNorm": lambda c: PVGyroBatchNorm(dim=5, dtype=PV32.dtype)(pv_BI, c),
+        "gyro.ProperVelocityGyroRMSNorm": lambda c: PVGyroRMSNorm(dim=5, use_bias=True, dtype=PV32.dtype)(pv_BI, c),
     }
 
 
@@ -529,8 +617,14 @@ C64_CASE_NAMES = (
     "core.htc",
     "core.htc[return_space]",
     "core.extract_patches[origin]",
-    *(f"act.{f.__name__}" for f in (hyp_relu, hyp_leaky_relu, hyp_tanh, hyp_swish, hyp_gelu)),
-    *(f"act.{f.__name__}" for f in (hrc_relu, hrc_leaky_relu, hrc_tanh, hrc_swish, hrc_gelu)),
+    *(
+        f"act.{f.__name__}"
+        for f in (hyperboloid_relu, hyperboloid_leaky_relu, hyperboloid_tanh, hyperboloid_swish, hyperboloid_gelu)
+    ),
+    *(
+        f"act.{f.__name__}[c_out]"
+        for f in (hyperboloid_relu, hyperboloid_leaky_relu, hyperboloid_tanh, hyperboloid_swish, hyperboloid_gelu)
+    ),
     "hyp.FHCNN[normalize]",
     "hyp.PLFC",
     "hyp.HTCLinear",
@@ -630,73 +724,200 @@ def _vq_z(vq):
 # legitimately follows a float64 input and they are not listed; neither is LorentzConv2D, whose
 # manifold only validates the input family (its docstring: compute follows the input's dtype).
 FLOAT64_INPUT_CASES = {
-    "HypLinearHyperboloidFHCNN": lambda: (HypLinearHyperboloidFHCNN(H32, 6, 8, rngs=_rngs()), _h((4, 6))),
+    "HypLinearHyperboloidFHCNN": lambda: (
+        HyperboloidFHCNNLinear(in_dim=6, out_dim=8, rngs=_rngs(), input_space="manifold", init="reference", dtype=H32.dtype),
+        _h((4, 6)),
+    ),
     "HypLinearHyperboloidFHCNN[tangent]": lambda: (
-        HypLinearHyperboloidFHCNN(H32, 6, 8, rngs=_rngs(), input_space="tangent"),
+        HyperboloidFHCNNLinear(in_dim=6, out_dim=8, rngs=_rngs(), input_space="tangent", init="reference", dtype=H32.dtype),
         _t((4, 6)).at[:, 0].set(0.0),
     ),
-    "HypLinearHyperboloidFHNN": lambda: (HypLinearHyperboloidFHNN(H32, 6, 8, rngs=_rngs()), _h((4, 6))),
-    "HypLinearHyperboloidPLFC": lambda: (HypLinearHyperboloidPLFC(H32, 6, 8, rngs=_rngs()), _h((4, 6))),
-    "HypRegressionHyperboloid": lambda: (HypRegressionHyperboloid(H32, 6, 3, rngs=_rngs()), _h((4, 6))),
-    "HypConv2DHyperboloid": lambda: (HypConv2DHyperboloid(H32, 4, 5, 3, rngs=_rngs()), _h((2, 4, 4, 4), seed=2)),
+    "HypLinearHyperboloidFHNN": lambda: (
+        HyperboloidFHNNLinear(in_dim=6, out_dim=8, rngs=_rngs(), input_space="manifold", deterministic=True, dtype=H32.dtype),
+        _h((4, 6)),
+    ),
+    "HypLinearHyperboloidPLFC": lambda: (
+        HyperboloidPLFCLinear(
+            in_dim=6, out_dim=8, rngs=_rngs(), input_space="manifold", init="reference", init_scale=0.02, dtype=H32.dtype
+        ),
+        _h((4, 6)),
+    ),
+    "HypRegressionHyperboloid": lambda: (
+        HyperboloidFHCNNMLR(in_dim=6, out_dim=3, rngs=_rngs(), input_space="manifold", dtype=H32.dtype),
+        _h((4, 6)),
+    ),
+    "HypConv2DHyperboloid": lambda: (
+        HyperboloidFHCNNConv2D(
+            in_channels=4,
+            out_channels=5,
+            kernel_size=3,
+            rngs=_rngs(),
+            input_space="manifold",
+            pad_mode="edge",
+            dtype=H32.dtype,
+        ),
+        _h((2, 4, 4, 4), seed=2),
+    ),
     "HypConv2DHyperboloid[origin]": lambda: (
-        HypConv2DHyperboloid(H32, 4, 5, 3, rngs=_rngs(), pad_mode="origin"),
+        HyperboloidFHCNNConv2D(
+            in_channels=4,
+            out_channels=5,
+            kernel_size=3,
+            rngs=_rngs(),
+            pad_mode="origin",
+            input_space="manifold",
+            dtype=H32.dtype,
+        ),
         _h((2, 4, 4, 4), seed=2),
     ),
-    "HypConv2DHyperboloidFHNN": lambda: (HypConv2DHyperboloidFHNN(H32, 4, 5, 3, rngs=_rngs()), _h((2, 4, 4, 4), seed=2)),
+    "HypConv2DHyperboloidFHNN": lambda: (
+        HyperboloidFHNNConv2D(
+            in_channels=4,
+            out_channels=5,
+            kernel_size=3,
+            rngs=_rngs(),
+            input_space="manifold",
+            pad_mode="edge",
+            deterministic=True,
+            dtype=H32.dtype,
+        ),
+        _h((2, 4, 4, 4), seed=2),
+    ),
     "HypConv2DHyperboloidFHNN[patches]": lambda: (
-        HypConv2DHyperboloidFHNN(H32, 4, 5, 3, rngs=_rngs(), activation=jnp.tanh),
+        HyperboloidFHNNConv2D(
+            in_channels=4,
+            out_channels=5,
+            kernel_size=3,
+            rngs=_rngs(),
+            activation=jnp.tanh,
+            input_space="manifold",
+            pad_mode="edge",
+            deterministic=True,
+            dtype=H32.dtype,
+        ),
         _h((2, 4, 4, 4), seed=2),
     ),
-    "HypConv2DHyperboloidILNN": lambda: (HypConv2DHyperboloidILNN(H32, 4, 5, 3, rngs=_rngs()), _h((2, 4, 4, 4), seed=2)),
-    "FGGConv2D": lambda: (FGGConv2D(H32, 4, 5, 3, rngs=_rngs()), _h((2, 4, 4, 4), seed=2)),
-    "HyperboloidGyroBatchNorm": lambda: (HyperboloidGyroBatchNorm(H32, 5), _h((8, 6))),
-    "HyperboloidGyroRMSNorm": lambda: (HyperboloidGyroRMSNorm(H32, 5, use_bias=True), _h((8, 6))),
-    "HypLinearPoincare": lambda: (HypLinearPoincare(P32, 5, 3, rngs=_rngs()), _p((8, 5))),
-    "HypLinearPoincarePP": lambda: (HypLinearPoincarePP(P32, 5, 3, rngs=_rngs()), _p((8, 5))),
-    "HypLinearPoincarePP[tangent]": lambda: (HypLinearPoincarePP(P32, 5, 3, rngs=_rngs(), input_space="tangent"), _t((8, 5))),
-    "HypRegressionPoincare": lambda: (HypRegressionPoincare(P32, 5, 3, rngs=_rngs()), _p((8, 5))),
-    "HypRegressionPoincarePP": lambda: (HypRegressionPoincarePP(P32, 5, 3, rngs=_rngs()), _p((8, 5))),
-    "HypConv2DPoincare": lambda: (HypConv2DPoincare(P32, 3, 4, 2, rngs=_rngs(), id_init=False), _p((2, 4, 4, 3), seed=13)),
+    "HypConv2DHyperboloidILNN": lambda: (
+        HyperboloidILNNConv2D(
+            in_channels=4, out_channels=5, kernel_size=3, rngs=_rngs(), input_space="manifold", dtype=H32.dtype
+        ),
+        _h((2, 4, 4, 4), seed=2),
+    ),
+    "FGGConv2D": lambda: (
+        HyperboloidFGGConv2D(in_channels=4, out_channels=5, kernel_size=3, rngs=_rngs(), init_gain=1.0, dtype=H32.dtype),
+        _h((2, 4, 4, 4), seed=2),
+    ),
+    "HyperboloidGyroBatchNorm": lambda: (HyperboloidGyroBatchNorm(dim=6, dtype=H32.dtype), _h((8, 6))),
+    "HyperboloidGyroRMSNorm": lambda: (HyperboloidGyroRMSNorm(dim=6, use_bias=True, dtype=H32.dtype), _h((8, 6))),
+    "HypLinearPoincare": lambda: (
+        PoincareGaneaLinear(in_dim=5, out_dim=3, rngs=_rngs(), input_space="manifold", c=1.0, dtype=P32.dtype),
+        _p((8, 5)),
+    ),
+    "HypLinearPoincarePP": lambda: (
+        PoincarePPLinear(in_dim=5, out_dim=3, rngs=_rngs(), input_space="manifold", init="fan_in", dtype=P32.dtype),
+        _p((8, 5)),
+    ),
+    "HypLinearPoincarePP[tangent]": lambda: (
+        PoincarePPLinear(in_dim=5, out_dim=3, rngs=_rngs(), input_space="tangent", init="fan_in", dtype=P32.dtype),
+        _t((8, 5)),
+    ),
+    "HypRegressionPoincare": lambda: (
+        PoincareGaneaMLR(in_dim=5, out_dim=3, rngs=_rngs(), input_space="manifold", c=1.0, dtype=P32.dtype),
+        _p((8, 5)),
+    ),
+    "HypRegressionPoincarePP": lambda: (
+        PoincarePPMLR(in_dim=5, out_dim=3, rngs=_rngs(), input_space="manifold", dtype=P32.dtype),
+        _p((8, 5)),
+    ),
+    "HypConv2DPoincare": lambda: (
+        PoincarePPConv2D(
+            in_channels=3, out_channels=4, kernel_size=2, rngs=_rngs(), init="fan_in", input_space="tangent", dtype=P32.dtype
+        ),
+        _p((2, 4, 4, 3), seed=13),
+    ),
     "HypConv2DPoincare[tangent]": lambda: (
-        HypConv2DPoincare(P32, 3, 4, 2, rngs=_rngs(), id_init=False, input_space="tangent"),
+        PoincarePPConv2D(
+            in_channels=3, out_channels=4, kernel_size=2, rngs=_rngs(), input_space="tangent", init="fan_in", dtype=P32.dtype
+        ),
         _t((2, 4, 4, 3), seed=13),
     ),
-    "PoincareGyroRMSNorm": lambda: (PoincareGyroRMSNorm(P32, 5, use_bias=True), _p((8, 5))),
-    "PoincareBatchNorm2D": lambda: (PoincareBatchNorm2D(P32, 3), _t((2, 4, 4, 3), seed=19)),
-    "HypVQEmbeddingPoincare": lambda: (_vq_z(HypVQEmbeddingPoincare(P32, 6, 5, rngs=_rngs(), init_scale=0.3)), _t((16, 5))),
+    "PoincareGyroRMSNorm": lambda: (PoincareGyroRMSNorm(dim=5, use_bias=True, dtype=P32.dtype), _p((8, 5))),
+    "PoincareBatchNorm2D": lambda: (PoincareBatchNorm2D(dim=3, dtype=P32.dtype), _t((2, 4, 4, 3), seed=19)),
+    "HypVQEmbeddingPoincare": lambda: (
+        _vq_z(PoincareVQEmbedding(num_codes=6, dim=5, rngs=_rngs(), init_scale=0.3, dtype=jnp.float32)),
+        _t((16, 5)),
+    ),
     "HypVQMLRPoincare": lambda: (_vq_z(_vq_mlr_eval()), _t((16, 5))),
-    "HypLinearPV": lambda: (HypLinearPV(PV32, 5, 3, rngs=_rngs()), _t((8, 5), seed=16, scale=1.0)),
+    "HypLinearPV": lambda: (
+        PVLinear(in_dim=5, out_dim=3, rngs=_rngs(), input_space="manifold", dtype=PV32.dtype),
+        _t((8, 5), seed=16, scale=1.0),
+    ),
     "HypLinearPV[tangent]": lambda: (
-        HypLinearPV(PV32, 5, 3, rngs=_rngs(), input_space="tangent"),
+        PVLinear(in_dim=5, out_dim=3, rngs=_rngs(), input_space="tangent", dtype=PV32.dtype),
         _t((8, 5), seed=16, scale=1.0),
     ),
-    "HypRegressionPV": lambda: (HypRegressionPV(PV32, 5, 3, rngs=_rngs()), _t((8, 5), seed=16, scale=1.0)),
-    "HypConv2DPV": lambda: (HypConv2DPV(PV32, 3, 4, 2, rngs=_rngs()), _t((2, 4, 4, 3), seed=17, scale=1.0)),
-    "ProperVelocityGyroBatchNorm": lambda: (ProperVelocityGyroBatchNorm(PV32, 5), _t((8, 5), seed=16, scale=1.0)),
+    "HypRegressionPV": lambda: (
+        PVMLR(in_dim=5, out_dim=3, rngs=_rngs(), input_space="manifold", dtype=PV32.dtype),
+        _t((8, 5), seed=16, scale=1.0),
+    ),
+    "HypConv2DPV": lambda: (
+        PVConv2D(in_channels=3, out_channels=4, kernel_size=2, rngs=_rngs(), input_space="manifold", dtype=PV32.dtype),
+        _t((2, 4, 4, 3), seed=17, scale=1.0),
+    ),
+    "ProperVelocityGyroBatchNorm": lambda: (PVGyroBatchNorm(dim=5, dtype=PV32.dtype), _t((8, 5), seed=16, scale=1.0)),
     "ProperVelocityGyroRMSNorm": lambda: (
-        ProperVelocityGyroRMSNorm(PV32, 5, use_bias=True),
+        PVGyroRMSNorm(dim=5, use_bias=True, dtype=PV32.dtype),
         _t((8, 5), seed=16, scale=1.0),
     ),
-    "HypRegressionPoincareBusemann": lambda: (HypRegressionPoincareBusemann(P32, 6, 4, rngs=_rngs()), _p((8, 6), seed=1)),
+    "HypRegressionPoincareBusemann": lambda: (
+        PoincareBusemannMLR(in_dim=6, out_dim=4, rngs=_rngs(), input_space="manifold", dtype=P32.dtype),
+        _p((8, 6), seed=1),
+    ),
     "HypRegressionHyperboloidBusemann": lambda: (
-        HypRegressionHyperboloidBusemann(H32, 7, 4, rngs=_rngs()),
+        HyperboloidBusemannMLR(in_dim=7, out_dim=4, rngs=_rngs(), input_space="manifold", dtype=H32.dtype),
         _h((8, 7), seed=12),
     ),
-    "HypLinearHyperboloidBusemann": lambda: (HypLinearHyperboloidBusemann(H32, 7, 5, rngs=_rngs()), _h((8, 7), seed=12)),
+    "HypLinearHyperboloidBusemann": lambda: (
+        HyperboloidBusemannLinear(in_dim=7, out_dim=5, rngs=_rngs(), input_space="manifold", dtype=H32.dtype),
+        _h((8, 7), seed=12),
+    ),
     "HypLinearHyperboloidBusemann[gyro_bias]": lambda: (
-        HypLinearHyperboloidBusemann(H32, 7, 5, rngs=_rngs(), use_gyro_bias=True),
+        HyperboloidBusemannLinear(
+            in_dim=7, out_dim=5, rngs=_rngs(), use_gyro_bias=True, input_space="manifold", dtype=H32.dtype
+        ),
         _h((8, 7), seed=12),
     ),
-    "HypLinearPoincareBusemann": lambda: (HypLinearPoincareBusemann(P32, 6, 4, rngs=_rngs()), _p((8, 6), seed=1)),
+    "HypLinearPoincareBusemann": lambda: (
+        PoincareBusemannLinear(in_dim=6, out_dim=4, rngs=_rngs(), input_space="manifold", dtype=P32.dtype),
+        _p((8, 6), seed=1),
+    ),
     "HypLinearPoincareBusemann[gyro_bias]": lambda: (
-        HypLinearPoincareBusemann(P32, 6, 4, rngs=_rngs(), use_gyro_bias=True),
+        PoincareBusemannLinear(in_dim=6, out_dim=4, rngs=_rngs(), use_gyro_bias=True, input_space="manifold", dtype=P32.dtype),
         _p((8, 6), seed=1),
     ),
 }
 
 
-@pytest.mark.parametrize("name", sorted(FLOAT64_INPUT_CASES))
+# The quantizers' ``dtype`` is their output dtype only until step 5 of the 2.0 build makes it the
+# compute dtype (build decision of 2026-12-08); until then their ``z`` follows a float64 input. The
+# xfail is strict, so the cases fail again, and the marks have to go, once ``dtype`` decides ``z``.
+_Z_FOLLOWS_THE_INPUT_UNTIL_DTYPE_IS_THE_COMPUTE_DTYPE = ("HypVQEmbeddingPoincare", "HypVQMLRPoincare")
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        pytest.param(
+            name,
+            marks=pytest.mark.xfail(
+                strict=True, reason="the quantizers' dtype becomes their compute dtype in a later 2.0 step"
+            ),
+        )
+        if name in _Z_FOLLOWS_THE_INPUT_UNTIL_DTYPE_IS_THE_COMPUTE_DTYPE
+        else name
+        for name in sorted(FLOAT64_INPUT_CASES)
+    ],
+)
 def test_float64_input_on_float32_manifold_keeps_float32(name):
     layer, x_BI = FLOAT64_INPUT_CASES[name]()
     ref = layer(x_BI, C_VAL)
@@ -706,9 +927,9 @@ def test_float64_input_on_float32_manifold_keeps_float32(name):
 
 # ---------------------------------------------------------------------------
 # param_dtype storage contract: param_dtype (default float32) controls the
-# STORAGE dtype of all trainable params and persistent state; manifold.dtype
-# controls the COMPUTE precision of manifold operations. The tests below all
-# use float64 manifolds to prove the two are decoupled.
+# STORAGE dtype of all trainable params and persistent state; ``dtype`` (1.7: the
+# manifold's dtype) controls the COMPUTE precision. The tests below all compute
+# in float64 to prove the two are decoupled.
 # ---------------------------------------------------------------------------
 
 
@@ -727,20 +948,30 @@ def test_param_storage_float32_with_float64_manifold():
     p64 = Poincare(dtype=F64)
     h64 = Hyperboloid(dtype=F64)
     layers = [
-        HypLinearPoincare(p64, 5, 3, rngs=nnx.Rngs(0)),
-        FGGLinear(5, 9, rngs=nnx.Rngs(0), use_weight_norm=True),
-        HTCLinear(5, 8, rngs=nnx.Rngs(0)),
-        FGGLorentzMLR(9, 4, rngs=nnx.Rngs(0)),
-        HypConv2DHyperboloid(h64, 4, 8, 3, rngs=nnx.Rngs(0)),
-        LorentzConv2D(h64, 4, 8, (3, 3), rngs=nnx.Rngs(0)),
-        HyperbolicFullAttention(5, 4, num_heads=2, rngs=nnx.Rngs(0)),
-        HRCBatchNorm(8, rngs=nnx.Rngs(0)),
-        LorentzMLA(9, 2, 4, 3, 5, 4, rngs=nnx.Rngs(0)),
-        LorentzMoE(9, 6, 4, 1, 2, rngs=nnx.Rngs(0)),
-        LorentzSwiGLU(9, 6, rngs=nnx.Rngs(0)),
-        LorentzMoEGate(9, 4, 2, rngs=nnx.Rngs(0)),
-        LorentzEmbedding(16, 9, rngs=nnx.Rngs(0)),
-        LorentzEmbedding(16, 9, rngs=nnx.Rngs(0), parameterization="spatial"),
+        PoincareGaneaLinear(in_dim=5, out_dim=3, rngs=nnx.Rngs(0), input_space="manifold", c=1.0, dtype=p64.dtype),
+        HyperboloidFGGLinear(in_dim=5, out_dim=9, rngs=nnx.Rngs(0), use_weight_norm=True, init_gain=1.0),
+        HyperboloidHTCLinear(in_dim=5, out_dim=9, rngs=nnx.Rngs(0)),
+        HyperboloidFGGMLR(in_dim=9, out_dim=4, rngs=nnx.Rngs(0)),
+        HyperboloidFHCNNConv2D(
+            in_channels=4,
+            out_channels=8,
+            kernel_size=3,
+            rngs=nnx.Rngs(0),
+            input_space="manifold",
+            pad_mode="edge",
+            dtype=h64.dtype,
+        ),
+        HyperboloidHRCConv2D(in_channels=4, out_channels=8, kernel_size=(3, 3), rngs=nnx.Rngs(0)),
+        HyperboloidFullAttention(in_dim=5, out_dim=5, num_heads=2, rngs=nnx.Rngs(0)),
+        HyperboloidHRCBatchNorm(dim=9, rngs=nnx.Rngs(0)),
+        HyperboloidMLA(
+            dim=9, num_heads=2, kv_lora_rank=4, qk_nope_head_dim=3, qk_rope_head_dim=5, v_head_dim=4, rngs=nnx.Rngs(0)
+        ),
+        HyperboloidMoE(dim=9, inter_dim=6, num_routed=4, num_shared=1, top_k=2, rngs=nnx.Rngs(0)),
+        HyperboloidSwiGLU(dim=9, inter_dim=6, rngs=nnx.Rngs(0)),
+        HyperboloidMoEGate(dim=9, num_experts=4, top_k=2, rngs=nnx.Rngs(0)),
+        HyperboloidEmbedding(num_embeddings=16, dim=9, rngs=nnx.Rngs(0), c=1.0),
+        HyperboloidEmbedding(num_embeddings=16, dim=9, rngs=nnx.Rngs(0), parameterization="spatial", c=1.0),
     ]
     for layer in layers:
         _assert_param_leaves(layer, F32)
@@ -750,9 +981,9 @@ def test_poincare_batchnorm_state_float32_with_float64_manifold():
     # Stats are computed via manifold ops (float64 here); the EMA update must
     # cast back to the float32 storage dtype at store time.
     p64 = Poincare(dtype=F64)
-    bn = PoincareBatchNorm2D(p64, num_features=8)
+    bn = PoincareBatchNorm2D(dim=8, dtype=p64.dtype)
     x = jax.random.normal(jax.random.PRNGKey(0), (2, 4, 4, 8), dtype=F32) * 0.1
-    bn(x, c=1.0)  # train mode — updates running stats
+    bn(x, 1.0)  # train mode — updates running stats
     assert bn.mean[...].dtype == F32
     assert bn.var[...].dtype == F32
     assert bn.running_mean[...].dtype == F32
@@ -760,15 +991,15 @@ def test_poincare_batchnorm_state_float32_with_float64_manifold():
 
 
 def test_vq_embedding_state_float32_with_float64_manifold():
-    # The EMA codebook update runs entirely in manifold dtype (float64); the
-    # codebook/cluster-size buffers must keep their float32 storage.
-    p64 = Poincare(dtype=F64)
-    vq = HypVQEmbeddingPoincare(p64, num_codes=6, code_dim=3, rngs=nnx.Rngs(0))
+    # The EMA codebook update runs in the dtype of the points it is given (float64 here; 1.7: a
+    # float64 manifold); the codebook/cluster-size buffers must keep their float32 storage.
+    vq = PoincareVQEmbedding(num_codes=6, dim=3, rngs=nnx.Rngs(0), dtype=jnp.float32)
     assert vq.codebook[...].dtype == F32
     assert vq.cluster_size[...].dtype == F32
-    x = jax.random.normal(jax.random.PRNGKey(1), (12, 3), dtype=F32) * 0.1
-    out = vq(x, c=1.0)
-    vq.ema_update(out.z, out.indices, c=1.0)
+    x = jax.random.normal(jax.random.PRNGKey(1), (12, 3), dtype=F64) * 0.1
+    out = vq(x, 1.0)
+    assert out.z.dtype == F64
+    vq.ema_update(out.z, out.indices, 1.0)
     assert vq.codebook[...].dtype == F32
     assert vq.cluster_size[...].dtype == F32
 
@@ -781,11 +1012,7 @@ def test_riemannian_adam_update_and_moments_keep_param_dtype():
     # vmapped point_update path.
     manifold = Poincare(dtype=F64)
     # mark_manifold_param RETURNS the tagged param (it does not mutate).
-    p = mark_manifold_param(
-        nnx.Param(jax.random.normal(jax.random.PRNGKey(0), (4, 3), dtype=F32) * 0.01),
-        manifold=manifold,
-        curvature=1.0,
-    )
+    p = mark_manifold_param(nnx.Param(jax.random.normal(jax.random.PRNGKey(0), (4, 3), dtype=F32) * 0.01), manifold, 1.0)
     params = {"emb": p}
     tx = riemannian_adam(1e-2)
     state = tx.init(params)
@@ -801,11 +1028,7 @@ def test_riemannian_sgd_momentum_keeps_param_dtype():
     # whose output is manifold.dtype (float64 here) — without the storage
     # cast-back the optimizer state would silently turn float64 after step 1.
     manifold = Poincare(dtype=F64)
-    p = mark_manifold_param(
-        nnx.Param(jax.random.normal(jax.random.PRNGKey(2), (4, 3), dtype=F32) * 0.01),
-        manifold=manifold,
-        curvature=1.0,
-    )
+    p = mark_manifold_param(nnx.Param(jax.random.normal(jax.random.PRNGKey(2), (4, 3), dtype=F32) * 0.01), manifold, 1.0)
     params = {"emb": p}
     tx = riemannian_sgd(1e-2, momentum=0.9)
     state = tx.init(params)
@@ -819,7 +1042,7 @@ def test_hyplinear_poincare_params_float32_after_riemannian_step():
     # End-to-end nnx path: kernel (Euclidean update) and bias (ManifoldParam,
     # Riemannian update through float64 expmap) both keep float32 storage.
     manifold = Poincare(dtype=F64)
-    layer = HypLinearPoincare(manifold, 5, 3, rngs=nnx.Rngs(0))
+    layer = PoincareGaneaLinear(in_dim=5, out_dim=3, rngs=nnx.Rngs(0), input_space="manifold", c=1.0, dtype=manifold.dtype)
     optimizer = nnx.Optimizer(layer, riemannian_adam(1e-2), wrt=nnx.Param)
     x = jax.random.normal(jax.random.PRNGKey(4), (4, 5), dtype=F32) * 0.1
     grads = nnx.grad(lambda m: jnp.sum(m(x, c=1.0) ** 2))(layer)
@@ -837,17 +1060,30 @@ def test_param_dtype_float64_opt_in():
     # Explicit param_dtype=float64 must reach every creation site, including
     # the renamed FGGMeanOnlyBatchNorm argument (previously ``dtype``).
     p64 = Poincare(dtype=F64)
-    layer = HypLinearPoincarePP(p64, 5, 3, rngs=nnx.Rngs(0), param_dtype=F64)
+    layer = PoincarePPLinear(
+        in_dim=5, out_dim=3, rngs=nnx.Rngs(0), param_dtype=F64, input_space="manifold", init="fan_in", dtype=p64.dtype
+    )
     _assert_param_leaves(layer, F64)
-    bn = PoincareBatchNorm2D(p64, num_features=8, param_dtype=F64)
+    bn = PoincareBatchNorm2D(dim=8, param_dtype=F64, dtype=p64.dtype)
     assert bn.running_mean[...].dtype == F64
-    mla = LorentzMLA(9, 2, 4, 3, 5, 4, rngs=nnx.Rngs(0), param_dtype=F64)
+    mla = HyperboloidMLA(
+        dim=9,
+        num_heads=2,
+        kv_lora_rank=4,
+        qk_nope_head_dim=3,
+        qk_rope_head_dim=5,
+        v_head_dim=4,
+        rngs=nnx.Rngs(0),
+        param_dtype=F64,
+    )
     _assert_param_leaves(mla, F64)
     # The routed experts' raw curvatures stay float32 by design, so fix them here.
-    moe = LorentzMoE(9, 6, 4, 1, 2, rngs=nnx.Rngs(0), param_dtype=F64, learnable_curvature=False)
+    moe = HyperboloidMoE(
+        dim=9, inter_dim=6, num_routed=4, num_shared=1, top_k=2, rngs=nnx.Rngs(0), param_dtype=F64, learnable_curvature=False
+    )
     _assert_param_leaves(moe, F64)
-    _assert_param_leaves(LorentzEmbedding(16, 9, rngs=nnx.Rngs(0), param_dtype=F64), F64)
-    fgg_bn = FGGMeanOnlyBatchNorm(8, param_dtype=F64)
+    _assert_param_leaves(HyperboloidEmbedding(num_embeddings=16, dim=9, rngs=nnx.Rngs(0), param_dtype=F64, c=1.0), F64)
+    fgg_bn = HyperboloidFGGBatchNorm(dim=9, param_dtype=F64)
     assert fgg_bn.bias[...].dtype == F64
     assert fgg_bn.running_mean[...].dtype == F64
 
@@ -867,10 +1103,26 @@ from flax import nnx
 from hyperbolix.distributions import uniform_poincare
 from hyperbolix.manifolds import Hyperboloid, Poincare, ProperVelocity
 from hyperbolix.nn import (
-    FGGConv2D, FGGLinear, FGGLorentzMLR, HypConv2DHyperboloid, HypConv2DHyperboloidFHNN, HypConv2DHyperboloidILNN,
-    HypConv2DPoincare, HypLinearHyperboloidFHNN, HypLinearPoincare, HypLinearPoincarePP, HypRegressionHyperboloid,
-    HypRegressionPoincare, HypRegressionPoincarePP, HyperboloidGyroBatchNorm, HyperboloidGyroRMSNorm,
-    PoincareGyroRMSNorm, ProperVelocityGyroBatchNorm, ProperVelocityGyroRMSNorm, htc, lorentz_midpoint,
+    HyperboloidFGGConv2D,
+    HyperboloidFGGLinear,
+    HyperboloidFGGMLR,
+    HyperboloidFHCNNConv2D,
+    HyperboloidFHNNConv2D,
+    HyperboloidILNNConv2D,
+    PoincarePPConv2D,
+    HyperboloidFHNNLinear,
+    PoincareGaneaLinear,
+    PoincarePPLinear,
+    HyperboloidFHCNNMLR,
+    PoincareGaneaMLR,
+    PoincarePPMLR,
+    HyperboloidGyroBatchNorm,
+    HyperboloidGyroRMSNorm,
+    PoincareGyroRMSNorm,
+    PVGyroBatchNorm,
+    PVGyroRMSNorm,
+    hyperboloid_htc,
+    hyperboloid_midpoint,
     poincare_weighted_midpoint,
 )
 
@@ -888,29 +1140,57 @@ def build():
     r = lambda: nnx.Rngs(0)
     out = {}
     # FGG: (reset_params, in_features, out_features), each at a size its scale formula leaks at.
-    for rp, i, o in [("fan_out", 6, 24), ("xavier", 14, 16), ("kaiming", 15, 8),
-                     ("lorentz_kaiming", 23, 8), ("mlr", 7, 8)]:
-        out[f"FGGLinear-{rp}"] = FGGLinear(i, o, rngs=r(), reset_params=rp).kernel[...]
-    out["FGGLinear-weight-norm-scale"] = FGGLinear(14, 16, rngs=r(), use_weight_norm=True).kernel_scale[...]
-    out["FGGConv2D-fan_out"] = FGGConv2D(hyp, 4, 24, 3, rngs=r()).kernel[...]
-    out["FGGConv2D-mlr"] = FGGConv2D(hyp, 4, 5, 3, rngs=r(), reset_params="mlr").kernel[...]
-    out["FGGConv2D-weight-norm-scale"] = FGGConv2D(hyp, 4, 11, 3, rngs=r(), use_weight_norm=True).kernel_scale[...]
-    out["FGGLorentzMLR-mlr"] = FGGLorentzMLR(7, 3, rngs=r()).kernel[...]
-    out["HypRegressionHyperboloid"] = HypRegressionHyperboloid(hyp, 4, 3, rngs=r()).kernel[...]
-    out["HypRegressionPoincare"] = HypRegressionPoincare(poi, 3, 3, rngs=r()).kernel[...]
-    out["HypRegressionPoincarePP"] = HypRegressionPoincarePP(poi, 3, 3, rngs=r()).kernel[...]
-    out["HypConv2DHyperboloid-fan_in"] = HypConv2DHyperboloid(hyp, 10, 4, 3, rngs=r(), reset_params="fan_in").kernel[...]
-    out["HypLinearPoincare"] = HypLinearPoincare(poi, 6, 3, rngs=r()).kernel[...]
-    out["HypLinearPoincarePP"] = HypLinearPoincarePP(poi, 6, 3, rngs=r()).kernel[...]
-    out["HypConv2DPoincare-random"] = HypConv2DPoincare(poi, 2, 3, 3, rngs=r(), id_init=False).kernel[...]
+    for rp, i, o in [("fan_out", 6, 24), ("xavier", 14, 16), ("kaiming", 15, 8), ("lorentz_kaiming", 23, 8), ("mlr", 7, 8)]:
+        out[f"FGGLinear-{rp}"] = HyperboloidFGGLinear(in_dim=i, out_dim=o, rngs=r(), init=rp, init_gain=1.0).kernel[...]
+    out["FGGLinear-weight-norm-scale"] = HyperboloidFGGLinear(
+        in_dim=14, out_dim=16, rngs=r(), use_weight_norm=True, init_gain=1.0
+    ).kernel_scale[...]
+    out["FGGConv2D-fan_out"] = HyperboloidFGGConv2D(
+        in_channels=4, out_channels=24, kernel_size=3, rngs=r(), init_gain=1.0, dtype=hyp.dtype
+    ).kernel[...]
+    out["FGGConv2D-mlr"] = HyperboloidFGGConv2D(
+        in_channels=4, out_channels=5, kernel_size=3, rngs=r(), init="mlr", init_gain=1.0, dtype=hyp.dtype
+    ).kernel[...]
+    out["FGGConv2D-weight-norm-scale"] = HyperboloidFGGConv2D(
+        in_channels=4, out_channels=11, kernel_size=3, rngs=r(), use_weight_norm=True, init_gain=1.0, dtype=hyp.dtype
+    ).kernel_scale[...]
+    out["FGGLorentzMLR-mlr"] = HyperboloidFGGMLR(in_dim=7, out_dim=3, rngs=r()).kernel[...]
+    out["HypRegressionHyperboloid"] = HyperboloidFHCNNMLR(
+        in_dim=4, out_dim=3, rngs=r(), input_space="manifold", dtype=hyp.dtype
+    ).kernel[...]
+    out["HypRegressionPoincare"] = PoincareGaneaMLR(
+        in_dim=3, out_dim=3, rngs=r(), input_space="manifold", c=1.0, dtype=poi.dtype
+    ).kernel[...]
+    out["HypRegressionPoincarePP"] = PoincarePPMLR(
+        in_dim=3, out_dim=3, rngs=r(), input_space="manifold", dtype=poi.dtype
+    ).kernel[...]
+    out["HypConv2DHyperboloid-fan_in"] = HyperboloidFHCNNConv2D(
+        in_channels=10,
+        out_channels=4,
+        kernel_size=3,
+        rngs=r(),
+        init="fan_in",
+        input_space="manifold",
+        pad_mode="edge",
+        dtype=hyp.dtype,
+    ).kernel[...]
+    out["HypLinearPoincare"] = PoincareGaneaLinear(
+        in_dim=6, out_dim=3, rngs=r(), input_space="manifold", c=1.0, dtype=poi.dtype
+    ).kernel[...]
+    out["HypLinearPoincarePP"] = PoincarePPLinear(
+        in_dim=6, out_dim=3, rngs=r(), input_space="manifold", init="fan_in", dtype=poi.dtype
+    ).kernel[...]
+    out["HypConv2DPoincare-random"] = PoincarePPConv2D(
+        in_channels=2, out_channels=3, kernel_size=3, rngs=r(), init="fan_in", input_space="tangent", dtype=poi.dtype
+    ).kernel[...]
     # FHNN origin fallback: a zero kernel sends every row to the origin, whose time coordinate is 1/sqrt(c).
-    fhnn = HypLinearHyperboloidFHNN(hyp, 4, 3, rngs=r())
+    fhnn = HyperboloidFHNNLinear(in_dim=4, out_dim=3, rngs=r(), input_space="manifold", deterministic=True, dtype=hyp.dtype)
     fhnn.kernel[...] = jnp.zeros_like(fhnn.kernel[...])
     x_1A = np.float32([[np.sqrt(np.float32(1) / np.float32(0.9)), 0.0, 0.0, 0.0]])
     out["HypLinearHyperboloidFHNN-origin"] = fhnn(jnp.asarray(x_1A), 0.9)
     # Rejection sampler (n >= 3): sqrt(c) sets u_max and so every draw.
     out["uniform_poincare.sample-n3"] = uniform_poincare.sample(
-        jax.random.key(0), 3, 0.9, 1.0, sample_shape=(6,), dtype=jnp.float32
+        jax.random.key(0), 0.9, dim=3, radius=1.0, sample_shape=(6,), dtype=jnp.float32
     )
     # LogCat of 3 points with 4 spatial dims, built in NumPy float32 so both processes get the same input.
     space_ND = np.linspace(-0.9, 1.3, 12, dtype=np.float32).reshape(3, 4)
@@ -924,18 +1204,39 @@ def build():
     pts_MC = (np.tanh(radii_M1 / 2) / np.sqrt(0.9) * u_MC / np.linalg.norm(u_MC, axis=-1, keepdims=True)).astype(np.float32)
     w_NM = np.float32([[1, 1, 1, 1, 0, 0, 0], [0, 0, 0.5, 0, 1, 1, 0], [0.2, 0, 0, 0, 0, 0, 1]])
     for form in ("variance", "gemm"):
-        out[f"poincare_weighted_midpoint-{form}"] = poincare_weighted_midpoint(pts_MC, w_NM, poi, 0.9, form=form)
+        out[f"poincare_weighted_midpoint-{form}"] = poincare_weighted_midpoint(pts_MC, w_NM, 0.9, centroid_form=form)
     # 1.7.0 forward paths at c = 0.9, on NumPy-built float32 hyperboloid points. They run on the CPU device in
     # both processes: on a GPU two launches of the same program may round differently (up to 735 ulp measured on
     # an A100 between two x64-off processes), which says nothing about x64. A no-op where the CPU is the default.
     with jax.default_device(jax.devices("cpu")[0]):
         x_BHWA = on_sheet(np.linspace(-0.6, 0.8, 2 * 5 * 5 * 3).reshape(2, 5, 5, 3), 0.9)
         for pad_mode in ("edge", "origin"):
-            conv = HypConv2DHyperboloid(hyp, 4, 5, 3, rngs=r(), pad_mode=pad_mode)
+            conv = HyperboloidFHCNNConv2D(
+                in_channels=4,
+                out_channels=5,
+                kernel_size=3,
+                rngs=r(),
+                pad_mode=pad_mode,
+                input_space="manifold",
+                dtype=hyp.dtype,
+            )
             out[f"HypConv2DHyperboloid-{pad_mode}"] = conv(x_BHWA, 0.9)
-        out["HypConv2DHyperboloidFHNN"] = HypConv2DHyperboloidFHNN(hyp, 4, 5, 3, rngs=r())(x_BHWA, 0.9)
-        out["FGGConv2D-forward"] = FGGConv2D(hyp, 4, 5, 3, rngs=r())(x_BHWA, 0.9)
-        out["HypConv2DHyperboloidILNN"] = HypConv2DHyperboloidILNN(hyp, 4, 5, 3, rngs=r(), use_gyro_bias=True)(x_BHWA, 0.9)
+        out["HypConv2DHyperboloidFHNN"] = HyperboloidFHNNConv2D(
+            in_channels=4,
+            out_channels=5,
+            kernel_size=3,
+            rngs=r(),
+            input_space="manifold",
+            pad_mode="edge",
+            deterministic=True,
+            dtype=hyp.dtype,
+        )(x_BHWA, 0.9)
+        out["FGGConv2D-forward"] = HyperboloidFGGConv2D(
+            in_channels=4, out_channels=5, kernel_size=3, rngs=r(), init_gain=1.0, dtype=hyp.dtype
+        )(x_BHWA, 0.9)
+        out["HypConv2DHyperboloidILNN"] = HyperboloidILNNConv2D(
+            in_channels=4, out_channels=5, kernel_size=3, rngs=r(), use_gyro_bias=True, input_space="manifold", dtype=hyp.dtype
+        )(x_BHWA, 0.9)
         # A tight cluster at scaled radius 8 (the gemm floor binds there) and a spread group near the origin.
         dir_MD = np.array([[0.6, -0.48, 0.64]] * 3 + [[0.6, -0.47, 0.64], [0.1, 0.5, -0.3], [-0.4, 0.2, 0.1]])
         dir_MD = dir_MD / np.linalg.norm(dir_MD, axis=-1, keepdims=True)
@@ -943,18 +1244,18 @@ def build():
         x_1MA = on_sheet((np.sinh(radius_M1) / np.sqrt(0.9) * dir_MD)[None], 0.9)
         w_1NM = jnp.asarray(np.float32([[[1, 1, 1, 1, 0, 0], [0, 0, 0, 0, 1, 1], [0.5, 0, 0, 0.2, 0.3, 0]]]))
         for form in ("variance", "gemm"):
-            out[f"lorentz_midpoint-{form}"] = lorentz_midpoint(x_1MA, w_1NM, 0.9, form=form)
+            out[f"lorentz_midpoint-{form}"] = hyperboloid_midpoint(x_1MA, w_1NM, 0.9, centroid_form=form)
         x_BA = x_BHWA.reshape(-1, 4)
         W_AO = jnp.asarray(np.linspace(-0.5, 0.5, 4 * 6, dtype=np.float32).reshape(4, 6))
-        out["htc-return_space"] = htc(x_BA, lambda z: z @ W_AO, 0.9, 0.4, return_space=True)
+        out["htc-return_space"] = hyperboloid_htc(x_BA, lambda z: z @ W_AO, 0.9, c_out=0.4, return_space=True)
         pv_BD = jnp.asarray(np.linspace(-1.5, 2.0, 50 * 3, dtype=np.float32).reshape(50, 3))
         p_BD = jnp.asarray(np.linspace(-0.5, 0.55, 50 * 3, dtype=np.float32).reshape(50, 3))  # ball radius < 0.95 / sqrt(0.9)
         pv = ProperVelocity(dtype=jnp.float32)
-        out["HyperboloidGyroRMSNorm"] = HyperboloidGyroRMSNorm(hyp, 3, use_bias=True)(x_BA, 0.9)
-        out["PoincareGyroRMSNorm"] = PoincareGyroRMSNorm(poi, 3, use_bias=True)(p_BD, 0.9)
-        out["ProperVelocityGyroRMSNorm"] = ProperVelocityGyroRMSNorm(pv, 3, use_bias=True)(pv_BD, 0.9)
-        out["HyperboloidGyroBatchNorm-train"] = HyperboloidGyroBatchNorm(hyp, 3)(x_BA, 0.9)
-        out["ProperVelocityGyroBatchNorm-train"] = ProperVelocityGyroBatchNorm(pv, 3)(pv_BD, 0.9)
+        out["HyperboloidGyroRMSNorm"] = HyperboloidGyroRMSNorm(dim=4, use_bias=True, dtype=hyp.dtype)(x_BA, 0.9)
+        out["PoincareGyroRMSNorm"] = PoincareGyroRMSNorm(dim=3, use_bias=True, dtype=poi.dtype)(p_BD, 0.9)
+        out["ProperVelocityGyroRMSNorm"] = PVGyroRMSNorm(dim=3, use_bias=True, dtype=pv.dtype)(pv_BD, 0.9)
+        out["HyperboloidGyroBatchNorm-train"] = HyperboloidGyroBatchNorm(dim=4, dtype=hyp.dtype)(x_BA, 0.9)
+        out["ProperVelocityGyroBatchNorm-train"] = PVGyroBatchNorm(dim=3, dtype=pv.dtype)(pv_BD, 0.9)
     return out
 """
 
