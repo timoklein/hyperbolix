@@ -754,6 +754,12 @@ def _bn_cluster(model, a, spread, n, dim, c, dtype, seed):
     return jnp.asarray(x_NF, dtype=dtype)
 
 
+# The float32 jitted layer's error against float64 in train mode at scaled radius 9, c = 0.1 (relative to the row's
+# largest coordinate or 1), measured 4.17e-4 (hyperboloid) and 1.452e-3 (PV) on CPU; the bounds are 1.44 times that,
+# so a doubled error fails.
+_BN_JIT_FAR_BOUND = {"hyperboloid": 6e-4, "pv": 2.1e-3}
+
+
 @pytest.mark.parametrize("use_running_average", [False, True], ids=["train", "eval"])
 @pytest.mark.parametrize("dtype", DTYPES)
 @pytest.mark.parametrize("model", BN_MODELS)
@@ -763,11 +769,18 @@ def test_bn_one_frame_matches_the_composition(model, dtype, use_running_average)
     Clusters of spread 0.05 to 2 centred at scaled radius 0 to 9 (the Cartesian near-origin branch and the polar
     frame), ``c`` 0.1 and 1, gain 1.3, a nonzero bias, a running mean and variance away from their init; output and
     stored running statistics (kept in at least float32), eager and under jit. Both are compared with the composition
-    in float64 on the same inputs; float32 may be as far from it as the float32 composition is (times 1.25), which in
-    train mode at scaled radius 9 is 1e-3 (the batch mean's float32 rounding, amplified by the small variance).
-    Measured largest difference, relative to the row's largest coordinate or 1: float32 train 1.8e-3 (composition
-    1.9e-3), eval 1.4e-6 (composition 1.9e-6); float64 2.3e-13 (``logs/2026-12-04_v1.7/C-norms/
+    in float64 on the same inputs; float32 may be as far from it as the eager float32 composition is (times 1.25),
+    which in train mode at scaled radius 9 is 1e-3 (the batch mean's float32 rounding, amplified by the small
+    variance). Measured largest difference, relative to the row's largest coordinate or 1: float32 train 1.8e-3
+    (composition 1.9e-3), eval 1.4e-6 (composition 1.9e-6); float64 2.3e-13 (``logs/2026-12-04_v1.7/C-norms/
     n2_test_grid_margins.out``).
+
+    The jitted layer in train mode at scaled radius 9, ``c = 0.1`` is bounded against float64 directly
+    (``_BN_JIT_FAR_BOUND``): there the eager composition and the jitted code (layer and composition alike) are two
+    rounding draws of the same float32 error. Since the 2.0 polar frame the eager composition draws 3.0e-4
+    (hyperboloid) and 9.9e-4 (PV) at this seed, the jitted layer 4.2e-4 and 1.45e-3, as the jitted composition does
+    (4.2e-4, 1.46e-3); over 20 seeds the jitted layer is 0.93 to 1.03 times the jitted composition and 0.72 to 1.47
+    times the eager one (``logs/2026-12-07_v2.0/merge-6/p1_bn_margin.txt``, ``p1_seeds.txt``).
     """
     cfg = CONFIGS[model]
     tol = 1e-5 if dtype == jnp.float32 else 4e-12
@@ -800,7 +813,10 @@ def test_bn_one_frame_matches_the_composition(model, dtype, use_running_average)
                 assert out_NF.dtype == dtype
                 err_N = np.max(np.abs(np.asarray(out_NF, dtype=np.float64) - ref_NF), axis=-1)
                 where = (c, a, spread, jit, float(np.max(err_N / scale_N)))
-                assert np.all(err_N <= allowed * scale_N), (*where, allowed)
+                bound = allowed
+                if dtype == jnp.float32 and not use_running_average and jit and (c, a) == (0.1, 9.0):
+                    bound = _BN_JIT_FAR_BOUND[model]
+                assert np.all(err_N <= bound * scale_N), (*where, bound)
                 # The statistics are stored in at least float32: compare against the reference as stored.
                 stat_dtype = bn.running_mean[...].dtype
                 stat_tol = max(tol, 4 * float(jnp.finfo(stat_dtype).eps))
