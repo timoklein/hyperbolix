@@ -13,7 +13,7 @@ For each:
   step ``(1 - momentum) * (target - stat)`` falls under half a bfloat16 ulp, and misses by many eps.
 
 Measured on CPU (300 steps): every statistic within 0.35 eps of the float32 run. Before 1.6.0,
-``HypVQEmbeddingPoincare.ema_update`` ran its blend in the bfloat16 manifold's dtype, and after
+``PoincareVQEmbedding.ema_update`` (1.7: ``HypVQEmbeddingPoincare``) ran its blend in the bfloat16 manifold's dtype, and after
 300 steps its codebook was 8.9 eps (float32 parameters) and 20.5 eps (bfloat16 parameters) from
 the float32 run: 0.07 and 0.16 short on a 0.32 move.
 
@@ -30,22 +30,22 @@ import numpy as np
 import pytest
 from flax import nnx
 
-from hyperbolix.manifolds import Hyperboloid, Poincare, ProperVelocity
+from hyperbolix.manifolds import Poincare
 from hyperbolix.nn import (
-    FGGMeanOnlyBatchNorm,
-    HRCBatchNorm,
-    HRCLayerNorm,
-    HRCRMSNorm,
+    HyperboloidFGGBatchNorm,
     HyperboloidGyroBatchNorm,
     HyperboloidGyroRMSNorm,
-    HypVQEmbeddingPoincare,
-    LorentzMLA,
-    LorentzMoE,
-    LorentzMoEGate,
+    HyperboloidHRCBatchNorm,
+    HyperboloidHRCLayerNorm,
+    HyperboloidHRCRMSNorm,
+    HyperboloidMLA,
+    HyperboloidMoE,
+    HyperboloidMoEGate,
     PoincareBatchNorm2D,
     PoincareGyroRMSNorm,
-    ProperVelocityGyroBatchNorm,
-    ProperVelocityGyroRMSNorm,
+    PoincareVQEmbedding,
+    PVGyroBatchNorm,
+    PVGyroRMSNorm,
 )
 
 BF16, F32 = jnp.bfloat16, jnp.float32
@@ -118,82 +118,94 @@ def _vq_step(vq, v_NC):
 CASES: dict[str, Case] = {
     # HRC norms: the scale and bias are cast to the input's dtype, so the output follows it.
     "HRCBatchNorm": Case(
-        lambda act, pd: HRCBatchNorm(5, rngs=nnx.Rngs(0), param_dtype=pd),
-        lambda m, x: m(x, C, C),
+        lambda act, pd: HyperboloidHRCBatchNorm(dim=6, rngs=nnx.Rngs(0), param_dtype=pd),
+        lambda m, x: m(x, C, c_out=C),
         X_HYP_BA,
         _bf16,
-        train_step=lambda m, x: m(x, C, C),
+        train_step=lambda m, x: m(x, C, c_out=C),
     ),
     "HRCLayerNorm": Case(
-        lambda act, pd: HRCLayerNorm(5, rngs=nnx.Rngs(0), param_dtype=pd), lambda m, x: m(x, C, C), X_HYP_BA, _bf16
-    ),
-    "HRCRMSNorm": Case(
-        lambda act, pd: HRCRMSNorm(5, rngs=nnx.Rngs(0), param_dtype=pd), lambda m, x: m(x, C, C), X_HYP_BA, _bf16
-    ),
-    "FGGMeanOnlyBatchNorm": Case(
-        lambda act, pd: FGGMeanOnlyBatchNorm(5, param_dtype=pd),
-        lambda m, x: m(x, C, C),
+        lambda act, pd: HyperboloidHRCLayerNorm(dim=6, rngs=nnx.Rngs(0), param_dtype=pd),
+        lambda m, x: m(x, C, c_out=C),
         X_HYP_BA,
         _bf16,
-        train_step=lambda m, x: m(x, C, C),
     ),
-    # Manifold-holding layers: the manifold's dtype (bfloat16 here) decides the output.
+    "HRCRMSNorm": Case(
+        lambda act, pd: HyperboloidHRCRMSNorm(dim=6, rngs=nnx.Rngs(0), param_dtype=pd),
+        lambda m, x: m(x, C, c_out=C),
+        X_HYP_BA,
+        _bf16,
+    ),
+    "FGGMeanOnlyBatchNorm": Case(
+        lambda act, pd: HyperboloidFGGBatchNorm(dim=6, param_dtype=pd),
+        lambda m, x: m(x, C, c_out=C),
+        X_HYP_BA,
+        _bf16,
+        train_step=lambda m, x: m(x, C, c_out=C),
+    ),
+    # Layers with a compute dtype: ``dtype`` (bfloat16 here) decides the output.
     "PoincareBatchNorm2D": Case(
-        lambda act, pd: PoincareBatchNorm2D(Poincare(dtype=act), 3, param_dtype=pd),
+        lambda act, pd: PoincareBatchNorm2D(dim=3, param_dtype=pd, dtype=act),
         lambda m, x: m(x, C),
         V_TANGENT_BHWC,
         _bf16,
         train_step=lambda m, x: m(x, C),
     ),
     "HyperboloidGyroBatchNorm": Case(
-        lambda act, pd: HyperboloidGyroBatchNorm(Hyperboloid(dtype=act), 5, param_dtype=pd),
+        lambda act, pd: HyperboloidGyroBatchNorm(dim=6, param_dtype=pd, dtype=act),
         lambda m, x: m(x, C),
         X_HYP_BA,
         _bf16,
         train_step=lambda m, x: m(x, C),
     ),
     "ProperVelocityGyroBatchNorm": Case(
-        lambda act, pd: ProperVelocityGyroBatchNorm(ProperVelocity(dtype=act), 5, param_dtype=pd),
+        lambda act, pd: PVGyroBatchNorm(dim=5, param_dtype=pd, dtype=act),
         lambda m, x: m(x, C),
         X_PV_BD,
         _bf16,
         train_step=lambda m, x: m(x, C),
     ),
     "HyperboloidGyroRMSNorm": Case(
-        lambda act, pd: HyperboloidGyroRMSNorm(Hyperboloid(dtype=act), 5, use_bias=True, param_dtype=pd),
+        lambda act, pd: HyperboloidGyroRMSNorm(dim=6, use_bias=True, param_dtype=pd, dtype=act),
         lambda m, x: m(x, C),
         X_HYP_BA,
         _bf16,
     ),
     "PoincareGyroRMSNorm": Case(
-        lambda act, pd: PoincareGyroRMSNorm(Poincare(dtype=act), 5, use_bias=True, param_dtype=pd),
+        lambda act, pd: PoincareGyroRMSNorm(dim=5, use_bias=True, param_dtype=pd, dtype=act),
         lambda m, x: m(x, C),
         X_POINCARE_BD,
         _bf16,
     ),
     "ProperVelocityGyroRMSNorm": Case(
-        lambda act, pd: ProperVelocityGyroRMSNorm(ProperVelocity(dtype=act), 5, use_bias=True, param_dtype=pd),
+        lambda act, pd: PVGyroRMSNorm(dim=5, use_bias=True, param_dtype=pd, dtype=act),
         lambda m, x: m(x, C),
         X_PV_BD,
         _bf16,
     ),
-    # `quantized` is cast to out_dtype (default float32); `z` is in the manifold's dtype.
+    # `quantized` is cast to `dtype` (float32 here); `z` is in the input's dtype.
     "HypVQEmbeddingPoincare[quantized]": Case(
-        lambda act, pd: HypVQEmbeddingPoincare(Poincare(dtype=act), 6, 5, rngs=nnx.Rngs(0), init_scale=0.3, param_dtype=pd),
+        lambda act, pd: PoincareVQEmbedding(
+            num_codes=6, dim=5, rngs=nnx.Rngs(0), init_scale=0.3, param_dtype=pd, dtype=jnp.float32
+        ),
         lambda m, x: m(x, C).quantized,
         V_VQ_NC,
         lambda pd: F32,
         train_step=_vq_step,
     ),
     "HypVQEmbeddingPoincare[z]": Case(
-        lambda act, pd: HypVQEmbeddingPoincare(Poincare(dtype=act), 6, 5, rngs=nnx.Rngs(0), init_scale=0.3, param_dtype=pd),
+        lambda act, pd: PoincareVQEmbedding(
+            num_codes=6, dim=5, rngs=nnx.Rngs(0), init_scale=0.3, param_dtype=pd, dtype=jnp.float32
+        ),
         lambda m, x: m(x, C).z,
         V_VQ_NC,
         _bf16,
     ),
     # HELM layers follow the input's dtype.
     "LorentzMoE": Case(
-        lambda act, pd: LorentzMoE(9, 6, 4, 1, 2, rngs=nnx.Rngs(0), param_dtype=pd),
+        lambda act, pd: HyperboloidMoE(
+            dim=9, inter_dim=6, num_routed=4, num_shared=1, top_k=2, rngs=nnx.Rngs(0), param_dtype=pd
+        ),
         lambda m, x: m(x, C)[0],
         X_SEQ_BSA,
         _bf16,
@@ -201,21 +213,40 @@ CASES: dict[str, Case] = {
     ),
     # The routing weights are computed and returned in at least float32 (docstring).
     "LorentzMoEGate": Case(
-        lambda act, pd: LorentzMoEGate(9, 4, 2, rngs=nnx.Rngs(0), param_dtype=pd),
+        lambda act, pd: HyperboloidMoEGate(dim=9, num_experts=4, top_k=2, rngs=nnx.Rngs(0), param_dtype=pd),
         lambda m, x: m(x)[0],
         X_GATE_NA,
         lambda pd: F32,
         train_step=_gate_step,
     ),
     "LorentzMLA": Case(
-        lambda act, pd: LorentzMLA(9, 2, 4, 3, 5, 4, rngs=nnx.Rngs(0), param_dtype=pd),
-        lambda m, x: m(x, C),
+        lambda act, pd: HyperboloidMLA(
+            dim=9,
+            num_heads=2,
+            kv_lora_rank=4,
+            qk_nope_head_dim=3,
+            qk_rope_head_dim=5,
+            v_head_dim=4,
+            rngs=nnx.Rngs(0),
+            param_dtype=pd,
+        ),
+        lambda m, x: m(x, C, causal=True),
         X_SEQ_BSA,
         _bf16,
     ),
     "LorentzMLA[score_dtype=float32]": Case(
-        lambda act, pd: LorentzMLA(9, 2, 4, 3, 5, 4, rngs=nnx.Rngs(0), param_dtype=pd, score_dtype=F32),
-        lambda m, x: m(x, C),
+        lambda act, pd: HyperboloidMLA(
+            dim=9,
+            num_heads=2,
+            kv_lora_rank=4,
+            qk_nope_head_dim=3,
+            qk_rope_head_dim=5,
+            v_head_dim=4,
+            rngs=nnx.Rngs(0),
+            param_dtype=pd,
+            score_dtype=F32,
+        ),
+        lambda m, x: m(x, C, causal=True),
         X_SEQ_BSA,
         _bf16,
     ),
@@ -306,57 +337,34 @@ def test_bfloat16_moving_averages_reach_float32_run(name, param_dtype):
         assert err <= EMA_TOL, f"{name}: {path} is {err:.2f} bfloat16 eps from the float32 run (moved {travel:.3f})"
 
 
-# Calls of `proj` on the VQ subclasses below: (the subclass's own setting, the dtype it ran in).
-_PROJ_CALLS: list[tuple[float, jnp.dtype]] = []
+# Calls of `proj` inside the VQ's EMA update: the dtype each ran in.
+_PROJ_CALLS: list[jnp.dtype] = []
 
 
-class _KeywordPoincare(Poincare):
-    """A user subclass with an extra keyword attribute."""
+def test_bfloat16_vq_ema_runs_in_float32_and_traces_once(monkeypatch):
+    """A bfloat16 forward runs the EMA blend on a float32 ball, and three jitted updates trace once.
 
-    def __init__(self, dtype=F32, *, c=1.0, setting=0.01):
-        super().__init__(dtype, c=c)
-        self.setting = setting
-
-    def proj(self, x, c):
-        _PROJ_CALLS.append((self.setting, jnp.dtype(self.dtype)))
-        return super().proj(x, c)
-
-
-class _PositionalPoincare(Poincare):
-    """A user subclass whose first positional argument is not the dtype."""
-
-    def __init__(self, setting, dtype=F32, *, c=1.0):
-        super().__init__(dtype, c=c)
-        self.setting = setting
-
-    def proj(self, x, c):
-        _PROJ_CALLS.append((self.setting, jnp.dtype(self.dtype)))
-        return super().proj(x, c)
-
-
-@pytest.mark.parametrize(
-    "make_manifold",
-    [lambda: _KeywordPoincare(BF16, c=C, setting=0.5), lambda: _PositionalPoincare(0.5, BF16, c=C)],
-    ids=["extra_keyword", "non_dtype_positional"],
-)
-def test_bfloat16_vq_ema_keeps_the_manifold_subclass_state(make_manifold):
-    """The float32 manifold the bfloat16 EMA runs on carries every attribute of a user subclass.
-
-    Before the fix the copy was rebuilt as ``type(manifold)(float32, c=c)``: the extra keyword
-    attribute fell back to its default, and the positional subclass received the dtype as its
-    setting, both without an error. The layer's own manifold stays bfloat16, and three jitted
-    updates trace once.
+    In 1.7 the layer held a user manifold, and the test checked that the float32 copy kept a user
+    subclass's attributes. The 2.0 layer takes no manifold (it builds ``Poincare`` itself), so what is
+    left to check is the dtype of that ball and that building it does not retrace.
     """
-    manifold = make_manifold()
-    vq = HypVQEmbeddingPoincare(manifold, 6, 5, rngs=nnx.Rngs(0), init_scale=0.3)
+    import hyperbolix.nn.poincare_vq as poincare_vq
+
+    class _RecordingPoincare(Poincare):
+        def proj(self, x, c):
+            _PROJ_CALLS.append(jnp.dtype(self.dtype))
+            return super().proj(x, c)
+
+    monkeypatch.setattr(poincare_vq, "Poincare", _RecordingPoincare)
+    vq = PoincareVQEmbedding(num_codes=6, dim=5, rngs=nnx.Rngs(0), init_scale=0.3, dtype=jnp.float32)
     out = vq(V_VQ_NC, C)
+    assert out.z.dtype == BF16
     ema_update = nnx.jit(lambda m, z_NC, indices_N: m.ema_update(z_NC, indices_N, C))
     _PROJ_CALLS.clear()
     ema_update(vq, out.z, out.indices)
     n_traced = len(_PROJ_CALLS)
     for _ in range(2):
         ema_update(vq, out.z, out.indices)
-    assert n_traced > 0, "ema_update never called the manifold's proj"
+    assert n_traced > 0, "ema_update never called the ball's proj"
     assert len(_PROJ_CALLS) == n_traced, "ema_update retraced"
-    assert set(_PROJ_CALLS) == {(0.5, jnp.dtype(F32))}, f"the EMA ran with {set(_PROJ_CALLS)}"
-    assert vq.manifold is manifold and jnp.dtype(manifold.dtype) == BF16 and manifold.setting == 0.5
+    assert set(_PROJ_CALLS) == {jnp.dtype(F32)}, f"the EMA ran with {set(_PROJ_CALLS)}"
