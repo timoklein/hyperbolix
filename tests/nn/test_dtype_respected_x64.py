@@ -1110,6 +1110,7 @@ from hyperbolix.nn import (
     HyperboloidFHNNConv2D,
     HyperboloidILNNConv2D,
     PoincarePPConv2D,
+    HyperboloidFHCNNLinear,
     HyperboloidFHNNLinear,
     HyperboloidPLFCLinear,
     PoincareGaneaLinear,
@@ -1198,6 +1199,11 @@ def build():
     out["HyperboloidPLFCLinear-row_norm"] = HyperboloidPLFCLinear(
         in_dim=8, out_dim=6, rngs=r(), input_space="manifold", dtype=hyp.dtype
     ).kernel[...]
+    # FHCNN fan-out bound sqrt(3/out_dim) at out_dim = 7 and 24 (Python floats).
+    for i, o in [(5, 7), (6, 24)]:
+        out[f"HyperboloidFHCNNLinear-fan_out-{o}"] = HyperboloidFHCNNLinear(
+            in_dim=i, out_dim=o, rngs=r(), input_space="manifold", dtype=hyp.dtype
+        ).kernel[...]
     # FHNN origin fallback: a zero kernel sends every row to the origin, whose time coordinate is 1/sqrt(c).
     fhnn = HyperboloidFHNNLinear(in_dim=4, out_dim=3, rngs=r(), input_space="manifold", deterministic=True, dtype=hyp.dtype)
     fhnn.kernel[...] = jnp.zeros_like(fhnn.kernel[...])

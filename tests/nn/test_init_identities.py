@@ -722,3 +722,65 @@ def test_plfc_default_init_is_the_unit_row_hyperplane_layer(widths):
         s_y_NB = _s(draws(int(rng.integers(2**31)), x_BA, c), c)
         for b, s_x in enumerate(_s(x_BA, c)):
             _assert_mean(s_y_NB[:, b], d_out / d_in * s_x, f"c={c}, d=({d_in},{d_out}), s(x)={s_x:.4g}")
+
+
+def _fhcnn(d_in: int, d_out: int, seed: int = 0, **kw) -> HyperboloidFHCNNLinear:
+    """``HyperboloidFHCNNLinear`` from ``d_in`` to ``d_out`` space dims (kernel ``(d_out + 1, d_in + 1)``)."""
+    return HyperboloidFHCNNLinear(in_dim=d_in + 1, out_dim=d_out + 1, rngs=nnx.Rngs(seed), input_space="manifold", **kw)
+
+
+@pytest.mark.parametrize("param_dtype", [jnp.float64, jnp.float32, jnp.bfloat16])
+def test_fhcnn_default_init_is_uniform_with_variance_one_over_out_dim(param_dtype):
+    """``HyperboloidFHCNNLinear(normalize=False)`` draws its kernel from ``U(±√(3/out_dim))`` by default.
+
+    ``out_dim`` is the ambient output size, the kernel's row count. Checked on a 257 x 129 kernel: every
+    entry inside the bound, the largest within 1 % of it, the variance ``1/out_dim`` within 4.5 standard
+    errors (sample standard deviation of the squared entries / √n), the mean within 4.5 standard errors of
+    0. ``normalize=True`` keeps ``U(-0.02, 0.02)``, as does ``init="reference"`` with ``normalize=False``:
+    both equal the draw of the previous default bit for bit; the learnable ``scale`` still starts at
+    ``init_scale``.
+    """
+    d_in, d_out = 128, 256
+    out_dim = d_out + 1
+    kernel = np.asarray(_fhcnn(d_in, d_out, param_dtype=param_dtype).kernel[...], dtype=np.float64)
+    assert kernel.shape == (out_dim, d_in + 1)
+    bound = math.sqrt(3.0 / out_dim)
+    assert np.max(np.abs(kernel)) <= bound * (1 + 2.0**-7) and np.max(np.abs(kernel)) >= 0.99 * bound
+    n = kernel.size
+    sq = kernel.ravel() ** 2
+    assert abs(sq.mean() - 1.0 / out_dim) <= Z_MAX * sq.std(ddof=1) / math.sqrt(n), sq.mean() * out_dim
+    assert abs(kernel.mean()) <= Z_MAX * kernel.std(ddof=1) / math.sqrt(n)
+
+    previous = jax.random.uniform(nnx.Rngs(0).params(), (out_dim, d_in + 1), dtype=param_dtype, minval=-0.02, maxval=0.02)
+    for layer in (
+        _fhcnn(d_in, d_out, param_dtype=param_dtype, normalize=True, learnable_scale=True, init_scale=1.7),
+        _fhcnn(d_in, d_out, param_dtype=param_dtype, init="reference"),
+    ):
+        np.testing.assert_array_equal(np.asarray(layer.kernel[...], np.float64), np.asarray(previous, np.float64))
+    assert float(_fhcnn(2, 3, normalize=True, learnable_scale=True, init_scale=1.7).scale[...]) == pytest.approx(1.7)
+    with pytest.raises(ValueError, match="init"):
+        _fhcnn(2, 3, init="uniform")
+
+
+@pytest.mark.parametrize("widths", GAIN_WIDTHS)
+def test_fhcnn_default_init_ambient_gain(widths):
+    """``E[s(y)] = g·(1 + 2 s(x))``, ``g = d_out·sigma² = d_out/(d_out + 1)``, on the default draws of FHCNN.
+
+    ``HyperboloidFHCNNLinear(normalize=False)`` with its default kernel (variance ``1/out_dim``,
+    ``out_dim = d_out + 1``) and zero bias, the ambient-linear layer of ``prop:init-linear``: N = 20,000
+    layers from independent keys, c ∈ {1, 0.3}, radii 0.5, 2 and 5. Tolerance: per point, within 4.5
+    standard errors. The previous default ``U(±0.02)`` has ``g = 0.02²·d_out/3``.
+    """
+    d_in, d_out = widths
+    rng = np.random.default_rng([1004, d_in, d_out])
+    draws = _default_draws(
+        lambda rngs: HyperboloidFHCNNLinear(
+            in_dim=d_in + 1, out_dim=d_out + 1, rngs=rngs, input_space="manifold", param_dtype=F64
+        )
+    )
+    g = d_out / (d_out + 1)
+    for c in GAIN_CURVATURES:
+        x_BA = _hyperboloid_points(rng, d_in, GAIN_RADII, c)
+        s_y_NB = _s(draws(int(rng.integers(2**31)), x_BA, c), c)
+        for b, s_x in enumerate(_s(x_BA, c)):
+            _assert_mean(s_y_NB[:, b], g * (1.0 + 2.0 * s_x), f"c={c}, d=({d_in},{d_out}), s(x)={s_x:.4g}")

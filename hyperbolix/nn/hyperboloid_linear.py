@@ -606,9 +606,14 @@ class HyperboloidFHCNNLinear(nnx.Module):
         Note: This is a static configuration - changing it after initialization requires recompilation.
     rngs : nnx.Rngs
         Random number generators for parameter initialization
-    init : str
-        Kernel initialization scheme (default: ``"reference"``, the init of Bdeir et al. 2023,
-        ``U(-0.02, 0.02)``). The bias starts at zero.
+    init : str or None
+        Kernel initialization scheme. ``"fan_out"``: uniform with variance ``1/out_dim``, i.e.
+        ``U(-sqrt(3/out_dim), sqrt(3/out_dim))``: with ``normalize=False`` and zero bias,
+        ``E[c‖y_s‖²] = g·(1 + 2c‖x_s‖²)`` with gain ``g = (out_dim - 1)/out_dim``, close to 1.
+        ``"reference"``: the init of Bdeir et al. 2023, ``U(-0.02, 0.02)``, whose gain
+        ``0.02²·(out_dim - 1)/3`` maps a deep ``normalize=False`` stack toward the origin.
+        None (default) picks ``"fan_out"`` with ``normalize=False`` and ``"reference"`` with
+        ``normalize=True``. The bias starts at zero.
     init_scale : float
         Initial value of the sigmoid scale parameter ``scale`` (default: 2.3).
     learnable_scale : bool
@@ -660,7 +665,7 @@ class HyperboloidFHCNNLinear(nnx.Module):
         out_dim: int,
         input_space: str,
         rngs: nnx.Rngs,
-        init: str = "reference",
+        init: str | None = None,
         init_scale: float = 2.3,
         learnable_scale: bool = False,
         eps: float = 1e-5,
@@ -670,8 +675,10 @@ class HyperboloidFHCNNLinear(nnx.Module):
         param_dtype: DTypeLike = jnp.float32,
     ):
         _check_input_space(input_space)
-        if init != "reference":
-            raise ValueError(f"init must be 'reference', got '{init}'")
+        if init is None:
+            init = "reference" if normalize else "fan_out"
+        if init not in ("fan_out", "reference"):
+            raise ValueError(f"init must be 'fan_out', 'reference' or None, got '{init}'")
 
         # Static configuration (treated as compile-time constants for JIT)
         self.in_dim = in_dim
@@ -682,9 +689,18 @@ class HyperboloidFHCNNLinear(nnx.Module):
         self.normalize = normalize
         self.dtype = dtype
 
-        # Trainable parameters: the "reference" kernel draw U(-0.02, 0.02)
-        bound = 0.02
-        weight_init = jax.random.uniform(rngs.params(), (out_dim, in_dim), dtype=param_dtype, minval=-bound, maxval=bound)
+        # Trainable parameters: kernel (out_dim, in_dim)
+        if init == "fan_out":
+            # Variance 1/out_dim; the bound is a Python float and the draw runs in init_dtype(param_dtype),
+            # so a seed gives the same weights with and without jax_enable_x64.
+            bound = (3.0 / out_dim) ** 0.5
+            weight_init = jax.random.uniform(
+                rngs.params(), (out_dim, in_dim), dtype=init_dtype(param_dtype), minval=-bound, maxval=bound
+            ).astype(param_dtype)
+        else:
+            # "reference": U(-0.02, 0.02) (Bdeir et al. 2023)
+            bound = 0.02
+            weight_init = jax.random.uniform(rngs.params(), (out_dim, in_dim), dtype=param_dtype, minval=-bound, maxval=bound)
         self.kernel = nnx.Param(weight_init)
         self.bias = nnx.Param(jnp.zeros((1, out_dim), dtype=param_dtype))
 
