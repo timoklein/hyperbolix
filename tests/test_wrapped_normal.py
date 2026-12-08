@@ -7,8 +7,6 @@ Dimension key:
   Q: radial quadrature nodes                T: angular quadrature nodes
 """
 
-import warnings
-
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -21,9 +19,12 @@ from hyperbolix.distributions._wrapped_normal_base import _log_det_jacobian_from
 from hyperbolix.manifolds import Hyperboloid, Poincare
 from hyperbolix.manifolds import isometry_mappings as iso
 
-# Most tests here pass the deprecated ``sigma`` on purpose: it keeps its meaning until 2.0, so its path stays
-# under test. The tests of the deprecation itself record the warning with ``pytest.warns``.
-pytestmark = pytest.mark.filterwarnings("ignore:`sigma` is deprecated:DeprecationWarning")
+
+def _noise(sigma) -> dict:
+    """The keyword for a noise value: an array of 2 or more axes is a covariance (``cov=``), anything else standard deviations
+    (``scale=``). Many tests below draw their noise in this one variable."""
+    return {"cov": sigma} if jnp.ndim(sigma) >= 2 else {"scale": sigma}
+
 
 # ---------------------------------------------------------------------------
 # Helper functions
@@ -65,7 +66,7 @@ def test_sample_single_point_isotropic(dtype: jnp.dtype, tolerance: tuple[float,
 
     # Sample with isotropic covariance
     sigma = 0.1
-    z = wrapped_normal_hyperboloid.sample(key, mu, sigma, c)
+    z = wrapped_normal_hyperboloid.sample(key, mu, c, **_noise(sigma))
 
     # Check output shape
     assert z.shape == (3,), f"Expected shape (3,), got {z.shape}"
@@ -77,7 +78,7 @@ def test_sample_single_point_isotropic(dtype: jnp.dtype, tolerance: tuple[float,
     # JIT must reproduce the eager draw exactly (folded in from the former standalone
     # test_sample_jit_compatibility, which only re-asserted the eager properties above).
     sample_jit = jax.jit(wrapped_normal_hyperboloid.sample, static_argnames=["sample_shape"])
-    assert jnp.allclose(sample_jit(key, mu, sigma, c, sample_shape=()), z, atol=atol)
+    assert jnp.allclose(sample_jit(key, mu, c, scale=sigma, sample_shape=()), z, atol=atol)
 
 
 def test_sample_shape_parameter(dtype: jnp.dtype, tolerance: tuple[float, float]) -> None:
@@ -92,7 +93,7 @@ def test_sample_shape_parameter(dtype: jnp.dtype, tolerance: tuple[float, float]
     sigma = 0.1
 
     # Sample with sample_shape
-    z = wrapped_normal_hyperboloid.sample(key, mu, sigma, c, sample_shape=(5, 3))
+    z = wrapped_normal_hyperboloid.sample(key, mu, c, **_noise(sigma), sample_shape=(5, 3))
 
     # Check output shape: sample_shape + mu.shape
     assert z.shape == (5, 3, 3), f"Expected shape (5, 3, 3), got {z.shape}"
@@ -116,7 +117,7 @@ def test_sample_diagonal_covariance(dtype: jnp.dtype, tolerance: tuple[float, fl
     # Diagonal covariance for spatial dimension (n=2)
     sigma_diag = jnp.array([0.1, 0.2], dtype=dtype)
 
-    z = wrapped_normal_hyperboloid.sample(key, mu, sigma_diag, c)
+    z = wrapped_normal_hyperboloid.sample(key, mu, c, **_noise(sigma_diag))
 
     # Check output shape
     assert z.shape == (3,), f"Expected shape (3,), got {z.shape}"
@@ -139,7 +140,7 @@ def test_sample_full_covariance(dtype: jnp.dtype, tolerance: tuple[float, float]
     # Full covariance for spatial dimension (n=2)
     sigma_full = jnp.array([[0.1, 0.01], [0.01, 0.1]], dtype=dtype)
 
-    z = wrapped_normal_hyperboloid.sample(key, mu, sigma_full, c)
+    z = wrapped_normal_hyperboloid.sample(key, mu, c, **_noise(sigma_full))
 
     # Check output shape
     assert z.shape == (3,), f"Expected shape (3,), got {z.shape}"
@@ -162,13 +163,13 @@ def test_sample_dtype_propagation(tolerance: tuple[float, float]) -> None:
     sigma = 0.1
 
     # Sample with explicit float64 dtype
-    z_f64 = wrapped_normal_hyperboloid.sample(key, mu, sigma, c, dtype=jnp.float64)
+    z_f64 = wrapped_normal_hyperboloid.sample(key, mu, c, **_noise(sigma), dtype=jnp.float64)
 
     assert z_f64.dtype == jnp.float64, f"Expected dtype float64, got {z_f64.dtype}"
     assert hyperboloid_f64.is_in_manifold(z_f64, c, atol=1e-10), "Float64 sample not on hyperboloid"
 
     # Sample with explicit float32 dtype
-    z_f32 = wrapped_normal_hyperboloid.sample(key, mu, sigma, c, dtype=jnp.float32)
+    z_f32 = wrapped_normal_hyperboloid.sample(key, mu, c, **_noise(sigma), dtype=jnp.float32)
 
     assert z_f32.dtype == jnp.float32, f"Expected dtype float32, got {z_f32.dtype}"
     assert hyperboloid_f32.is_in_manifold(z_f32, c, atol=1e-5), "Float32 sample not on hyperboloid"
@@ -194,7 +195,7 @@ def test_sample_batched_means(dtype: jnp.dtype, tolerance: tuple[float, float]) 
 
     sigma = 0.1
 
-    z = wrapped_normal_hyperboloid.sample(key, mu_batch, sigma, c)
+    z = wrapped_normal_hyperboloid.sample(key, mu_batch, c, **_noise(sigma))
 
     # Check output shape: should match mu_batch.shape
     assert z.shape == (2, 3), f"Expected shape (2, 3), got {z.shape}"
@@ -214,7 +215,7 @@ def test_sample_different_curvatures(dtype: jnp.dtype, tolerance: tuple[float, f
         mu = _create_hyperboloid_origin(hyperboloid, c, dim=2, dtype=dtype)
         sigma = 0.1
 
-        z = wrapped_normal_hyperboloid.sample(key, mu, sigma, c)
+        z = wrapped_normal_hyperboloid.sample(key, mu, c, **_noise(sigma))
 
         assert z.shape == (3,), f"Expected shape (3,), got {z.shape}"
         assert hyperboloid.is_in_manifold(z, c, atol=atol), f"Sample not on hyperboloid with c={c}"
@@ -239,7 +240,7 @@ def test_sample_vmap_compatibility(dtype: jnp.dtype, tolerance: tuple[float, flo
     sigma = 0.1
 
     # vmap over keys
-    sample_vmap = jax.vmap(lambda k: wrapped_normal_hyperboloid.sample(k, mu, sigma, c))
+    sample_vmap = jax.vmap(lambda k: wrapped_normal_hyperboloid.sample(k, mu, c, **_noise(sigma)))
     z_batch = sample_vmap(keys)
 
     assert z_batch.shape == (10, 3), f"Expected shape (10, 3), got {z_batch.shape}"
@@ -259,7 +260,7 @@ def test_sample_gradient_flow(dtype: jnp.dtype, tolerance: tuple[float, float]) 
     # Define a simple loss that uses sampling
     def loss_fn(mu_param):
         # Sample and compute some loss (e.g., distance from origin)
-        z = wrapped_normal_hyperboloid.sample(key, mu_param, sigma, c)
+        z = wrapped_normal_hyperboloid.sample(key, mu_param, c, **_noise(sigma))
         origin = _create_hyperboloid_origin(hyperboloid, c, dim=3, dtype=dtype)
         dist = hyperboloid.dist(z, origin, c)
         return dist
@@ -318,7 +319,7 @@ def test_sample_poincare_single_point_isotropic(dtype: jnp.dtype, tolerance: tup
 
     # Sample with isotropic covariance
     sigma = 0.1
-    z = wrapped_normal_poincare.sample(key, mu, sigma, c)
+    z = wrapped_normal_poincare.sample(key, mu, c, **_noise(sigma))
 
     # Check output shape
     assert z.shape == (2,), f"Expected shape (2,), got {z.shape}"
@@ -330,7 +331,7 @@ def test_sample_poincare_single_point_isotropic(dtype: jnp.dtype, tolerance: tup
     # JIT must reproduce the eager draw exactly (folded in from the former standalone
     # test_sample_poincare_jit_compatibility, which only re-asserted the eager properties).
     sample_jit = jax.jit(wrapped_normal_poincare.sample, static_argnames=["sample_shape"])
-    assert jnp.allclose(sample_jit(key, mu, sigma, c, sample_shape=()), z, atol=atol)
+    assert jnp.allclose(sample_jit(key, mu, c, scale=sigma, sample_shape=()), z, atol=atol)
 
 
 def test_sample_poincare_shape_parameter(dtype: jnp.dtype, tolerance: tuple[float, float]) -> None:
@@ -344,7 +345,7 @@ def test_sample_poincare_shape_parameter(dtype: jnp.dtype, tolerance: tuple[floa
     sigma = 0.1
 
     # Sample with sample_shape
-    z = wrapped_normal_poincare.sample(key, mu, sigma, c, sample_shape=(5, 3))
+    z = wrapped_normal_poincare.sample(key, mu, c, **_noise(sigma), sample_shape=(5, 3))
 
     # Check output shape: sample_shape + mu.shape
     assert z.shape == (5, 3, 2), f"Expected shape (5, 3, 2), got {z.shape}"
@@ -367,7 +368,7 @@ def test_sample_poincare_diagonal_covariance(dtype: jnp.dtype, tolerance: tuple[
     # Diagonal covariance
     sigma_diag = jnp.array([0.1, 0.2], dtype=dtype)
 
-    z = wrapped_normal_poincare.sample(key, mu, sigma_diag, c)
+    z = wrapped_normal_poincare.sample(key, mu, c, **_noise(sigma_diag))
 
     assert z.shape == (2,), f"Expected shape (2,), got {z.shape}"
     assert z.dtype == dtype, f"Expected dtype {dtype}, got {z.dtype}"
@@ -386,7 +387,7 @@ def test_sample_poincare_full_covariance(dtype: jnp.dtype, tolerance: tuple[floa
     # Full covariance
     sigma_full = jnp.array([[0.1, 0.01], [0.01, 0.1]], dtype=dtype)
 
-    z = wrapped_normal_poincare.sample(key, mu, sigma_full, c)
+    z = wrapped_normal_poincare.sample(key, mu, c, **_noise(sigma_full))
 
     assert z.shape == (2,), f"Expected shape (2,), got {z.shape}"
     assert z.dtype == dtype, f"Expected dtype {dtype}, got {z.dtype}"
@@ -412,7 +413,7 @@ def test_sample_poincare_batched_means(dtype: jnp.dtype, tolerance: tuple[float,
 
     sigma = 0.1
 
-    z = wrapped_normal_poincare.sample(key, mu_batch, sigma, c)
+    z = wrapped_normal_poincare.sample(key, mu_batch, c, **_noise(sigma))
 
     assert z.shape == (2, 2), f"Expected shape (2, 2), got {z.shape}"
     assert z.dtype == dtype, f"Expected dtype {dtype}, got {z.dtype}"
@@ -429,7 +430,7 @@ def test_sample_poincare_different_curvatures(dtype: jnp.dtype, tolerance: tuple
         mu = jnp.zeros(2, dtype=dtype)
         sigma = 0.1
 
-        z = wrapped_normal_poincare.sample(key, mu, sigma, c)
+        z = wrapped_normal_poincare.sample(key, mu, c, **_noise(sigma))
 
         assert z.shape == (2,), f"Expected shape (2,), got {z.shape}"
         assert poincare.is_in_manifold(z, c, atol=atol), f"Sample not in Poincaré ball with c={c}"
@@ -449,7 +450,7 @@ def test_sample_poincare_vmap_compatibility(dtype: jnp.dtype, tolerance: tuple[f
     sigma = 0.1
 
     # vmap over keys
-    sample_vmap = jax.vmap(lambda k: wrapped_normal_poincare.sample(k, mu, sigma, c))
+    sample_vmap = jax.vmap(lambda k: wrapped_normal_poincare.sample(k, mu, c, **_noise(sigma)))
     z_batch = sample_vmap(keys)
 
     assert z_batch.shape == (10, 2), f"Expected shape (10, 2), got {z_batch.shape}"
@@ -468,7 +469,7 @@ def test_sample_poincare_gradient_flow(dtype: jnp.dtype, tolerance: tuple[float,
     # Define a simple loss that uses sampling
     def loss_fn(mu_param):
         # Sample and compute some loss (e.g., norm)
-        z = wrapped_normal_poincare.sample(key, mu_param, sigma, c)
+        z = wrapped_normal_poincare.sample(key, mu_param, c, **_noise(sigma))
         return jnp.linalg.norm(z)
 
     # Compute gradient
@@ -537,7 +538,7 @@ def test_sample_hyperboloid_tangent_moments_match_sigma(sigma_kind: str) -> None
     mu = hyperboloid.expmap_0(hyperboloid.embed_spatial_0(jnp.asarray([0.4, -0.3, 0.2], dtype=dtype)), c)
     sigma = _sigma_for(sigma_kind, n, dtype)
 
-    z_NA = wrapped_normal_hyperboloid.sample(key, mu, sigma, c, sample_shape=(_DIST_N,), manifold_module=hyperboloid)
+    z_NA = wrapped_normal_hyperboloid.sample(key, mu, c, **_noise(sigma), sample_shape=(_DIST_N,), manifold_module=hyperboloid)
     u_NA = jax.vmap(hyperboloid.logmap, in_axes=(0, None, None))(z_NA, mu, c)
     v_NA = jax.vmap(hyperboloid.ptransp, in_axes=(0, None, None, None))(u_NA, mu, origin, c)
 
@@ -559,7 +560,7 @@ def test_sample_poincare_tangent_moments_match_sigma(sigma_kind: str) -> None:
     mu = jnp.asarray([0.2, -0.1, 0.15], dtype=dtype)
     sigma = _sigma_for(sigma_kind, n, dtype)
 
-    z_ND = wrapped_normal_poincare.sample(key, mu, sigma, c, sample_shape=(_DIST_N,), manifold_module=poincare)
+    z_ND = wrapped_normal_poincare.sample(key, mu, c, **_noise(sigma), sample_shape=(_DIST_N,), manifold_module=poincare)
     z0_ND = jax.vmap(poincare.addition, in_axes=(None, 0, None))(-mu, z_ND, c)
     v_ND = 2.0 * jax.vmap(poincare.logmap_0, in_axes=(0, None))(z0_ND, c)
 
@@ -632,7 +633,7 @@ def test_log_prob_integrates_to_one_over_h2(c: float) -> None:
     z_NA = jnp.asarray(z_QTA.reshape(-1, 3))
     mu_jax_A = jnp.asarray(mu_A)
 
-    lp_N = wrapped_normal_hyperboloid.log_prob(z_NA, mu_jax_A, sigma, c, manifold_module=hyperboloid)
+    lp_N = wrapped_normal_hyperboloid.log_prob(z_NA, mu_jax_A, c, **_noise(sigma), manifold_module=hyperboloid)
     mass_hyp = float(np.sum(quad_QT * np.asarray(jnp.exp(lp_N)).reshape(quad_QT.shape)))
     assert mass_hyp == pytest.approx(1.0, abs=1e-3), f"hyperboloid density integrates to {mass_hyp}"
 
@@ -640,7 +641,7 @@ def test_log_prob_integrates_to_one_over_h2(c: float) -> None:
     # density must integrate to 1 against the very same weights.
     z_ball_ND = jax.vmap(iso.hyperboloid_to_poincare, in_axes=(0, None))(z_NA, c)
     mu_ball_D = iso.hyperboloid_to_poincare(mu_jax_A, c)
-    lp_ball_N = wrapped_normal_poincare.log_prob(z_ball_ND, mu_ball_D, sigma, c, manifold_module=poincare)
+    lp_ball_N = wrapped_normal_poincare.log_prob(z_ball_ND, mu_ball_D, c, **_noise(sigma), manifold_module=poincare)
     mass_ball = float(np.sum(quad_QT * np.asarray(jnp.exp(lp_ball_N)).reshape(quad_QT.shape)))
     assert mass_ball == pytest.approx(1.0, abs=1e-3), f"ball density integrates to {mass_ball}"
 
@@ -678,14 +679,14 @@ def test_log_prob_matches_pushforward_change_of_variables(c: float) -> None:
         s_D = spatial_of(v_D)
         x0 = jnp.sqrt(1.0 / c + jnp.sum(s_D**2))
         z_A = jnp.concatenate([x0[None], s_D])
-        lp_A = wrapped_normal_hyperboloid.log_prob(z_A, mu_A, sigma_DD, c, manifold_module=hyperboloid)
+        lp_A = wrapped_normal_hyperboloid.log_prob(z_A, mu_A, c, **_noise(sigma_DD), manifold_module=hyperboloid)
         lhs_hyp = float(lp_A - jnp.log(jnp.sqrt(c) * x0))  # log(p_vol · √det G)
         rhs_hyp = log_n_v - float(jnp.log(jnp.abs(jnp.linalg.det(jax.jacfwd(spatial_of)(v_D)))))
         assert lhs_hyp == pytest.approx(rhs_hyp, abs=1e-10)
 
         z_D = ball_of(v_D)
         lam = 2.0 / (1.0 - c * jnp.sum(z_D**2))
-        lp_D = wrapped_normal_poincare.log_prob(z_D, mu_ball_D, sigma_DD, c, manifold_module=poincare)
+        lp_D = wrapped_normal_poincare.log_prob(z_D, mu_ball_D, c, **_noise(sigma_DD), manifold_module=poincare)
         lhs_ball = float(lp_D + n * jnp.log(lam))  # log(p_vol · λ^n)
         rhs_ball = log_n_v - float(jnp.log(jnp.abs(jnp.linalg.det(jax.jacfwd(ball_of)(v_D)))))
         assert lhs_ball == pytest.approx(rhs_ball, abs=1e-10)
@@ -707,12 +708,14 @@ def test_log_prob_flat_limit_matches_scipy_gaussian() -> None:
 
     mu_0_A = hyperboloid.origin(c, dim=n + 1)
     z_NA = jax.vmap(lambda v_D: hyperboloid.expmap(hyperboloid.embed_spatial_0(v_D), mu_0_A, c))(v_ND)
-    lp_N = wrapped_normal_hyperboloid.log_prob(z_NA, mu_0_A, sigma_DD, c, manifold_module=hyperboloid)
+    lp_N = wrapped_normal_hyperboloid.log_prob(z_NA, mu_0_A, c, **_noise(sigma_DD), manifold_module=hyperboloid)
     assert np.allclose(np.asarray(lp_N), reference_N, atol=1e-3)
 
     # Ball: exp_0 consumes v/2 because λ(0) = 2, so v is again the Riemannian displacement.
     z_ND = jax.vmap(lambda v_D: poincare.expmap_0(v_D / 2.0, c))(v_ND)
-    lp_ball_N = wrapped_normal_poincare.log_prob(z_ND, jnp.zeros(n, dtype=_F64), sigma_DD, c, manifold_module=poincare)
+    lp_ball_N = wrapped_normal_poincare.log_prob(
+        z_ND, jnp.zeros(n, dtype=_F64), c, **_noise(sigma_DD), manifold_module=poincare
+    )
     assert np.allclose(np.asarray(lp_ball_N), reference_N, atol=1e-3)
 
 
@@ -729,13 +732,13 @@ def test_log_prob_agrees_across_the_stereographic_isometry() -> None:
     mu_A = hyperboloid.expmap_0(hyperboloid.embed_spatial_0(jnp.asarray([0.4, -0.25, 0.1], dtype=_F64)), c)
 
     z_NA = wrapped_normal_hyperboloid.sample(
-        jax.random.PRNGKey(3), mu_A, sigma_DD, c, sample_shape=(16,), manifold_module=hyperboloid
+        jax.random.PRNGKey(3), mu_A, c, **_noise(sigma_DD), sample_shape=(16,), manifold_module=hyperboloid
     )
-    lp_hyp_N = wrapped_normal_hyperboloid.log_prob(z_NA, mu_A, sigma_DD, c, manifold_module=hyperboloid)
+    lp_hyp_N = wrapped_normal_hyperboloid.log_prob(z_NA, mu_A, c, **_noise(sigma_DD), manifold_module=hyperboloid)
 
     z_ball_ND = jax.vmap(iso.hyperboloid_to_poincare, in_axes=(0, None))(z_NA, c)
     mu_ball_D = iso.hyperboloid_to_poincare(mu_A, c)
-    lp_ball_N = wrapped_normal_poincare.log_prob(z_ball_ND, mu_ball_D, sigma_DD, c, manifold_module=poincare)
+    lp_ball_N = wrapped_normal_poincare.log_prob(z_ball_ND, mu_ball_D, c, **_noise(sigma_DD), manifold_module=poincare)
 
     assert jnp.allclose(lp_hyp_N, lp_ball_N, atol=1e-10)
 
@@ -767,31 +770,39 @@ def test_log_prob_accepts_batched_mu_with_sample_shape() -> None:
     # S != B (the TypeError case) and S == B (the silent-mispairing case).
     for n_samples in (5, 3):
         z_SBA = wrapped_normal_hyperboloid.sample(
-            key, mu_hyp_BA, sigma, c, sample_shape=(n_samples,), manifold_module=hyperboloid
+            key, mu_hyp_BA, c, **_noise(sigma), sample_shape=(n_samples,), manifold_module=hyperboloid
         )
-        lp_SB = wrapped_normal_hyperboloid.log_prob(z_SBA, mu_hyp_BA, sigma, c, manifold_module=hyperboloid)
+        lp_SB = wrapped_normal_hyperboloid.log_prob(z_SBA, mu_hyp_BA, c, **_noise(sigma), manifold_module=hyperboloid)
         assert lp_SB.shape == (n_samples, 3)
         for s in range(n_samples):
             for b in range(3):
-                one = wrapped_normal_hyperboloid.log_prob(z_SBA[s, b], mu_hyp_BA[b], sigma, c, manifold_module=hyperboloid)
+                one = wrapped_normal_hyperboloid.log_prob(
+                    z_SBA[s, b], mu_hyp_BA[b], c, **_noise(sigma), manifold_module=hyperboloid
+                )
                 assert float(lp_SB[s, b]) == pytest.approx(float(one), abs=1e-12)
 
         z_ball_SBD = wrapped_normal_poincare.sample(
-            key, mu_ball_BD, sigma, c, sample_shape=(n_samples,), manifold_module=poincare
+            key, mu_ball_BD, c, **_noise(sigma), sample_shape=(n_samples,), manifold_module=poincare
         )
-        lp_ball_SB = wrapped_normal_poincare.log_prob(z_ball_SBD, mu_ball_BD, sigma, c, manifold_module=poincare)
+        lp_ball_SB = wrapped_normal_poincare.log_prob(z_ball_SBD, mu_ball_BD, c, **_noise(sigma), manifold_module=poincare)
         assert lp_ball_SB.shape == (n_samples, 3)
         for s in range(n_samples):
             for b in range(3):
-                one = wrapped_normal_poincare.log_prob(z_ball_SBD[s, b], mu_ball_BD[b], sigma, c, manifold_module=poincare)
+                one = wrapped_normal_poincare.log_prob(
+                    z_ball_SBD[s, b], mu_ball_BD[b], c, **_noise(sigma), manifold_module=poincare
+                )
                 assert float(lp_ball_SB[s, b]) == pytest.approx(float(one), abs=1e-12)
 
     # Multi-axis sample_shape keeps every sample axis outside the batch axis.
-    z_224A = wrapped_normal_hyperboloid.sample(key, mu_hyp_BA, sigma, c, sample_shape=(2, 4), manifold_module=hyperboloid)
-    lp_224 = wrapped_normal_hyperboloid.log_prob(z_224A, mu_hyp_BA, sigma, c, manifold_module=hyperboloid)
+    z_224A = wrapped_normal_hyperboloid.sample(
+        key, mu_hyp_BA, c, **_noise(sigma), sample_shape=(2, 4), manifold_module=hyperboloid
+    )
+    lp_224 = wrapped_normal_hyperboloid.log_prob(z_224A, mu_hyp_BA, c, **_noise(sigma), manifold_module=hyperboloid)
     assert lp_224.shape == (2, 4, 3)
     assert float(lp_224[1, 2, 0]) == pytest.approx(
-        float(wrapped_normal_hyperboloid.log_prob(z_224A[1, 2, 0], mu_hyp_BA[0], sigma, c, manifold_module=hyperboloid)),
+        float(
+            wrapped_normal_hyperboloid.log_prob(z_224A[1, 2, 0], mu_hyp_BA[0], c, **_noise(sigma), manifold_module=hyperboloid)
+        ),
         abs=1e-12,
     )
 
@@ -816,14 +827,16 @@ def test_log_prob_broadcasts_a_single_point_against_a_batch_of_means(model: str,
         mu_BA = jnp.asarray([[0.0, 0.0, 0.0], [0.2, -0.1, 0.3], [-0.3, 0.15, 0.1], [0.5, 0.1, -0.2]], dtype=_F64)[:n_means]
         z_A = jnp.asarray([0.4, -0.25, 0.1], dtype=_F64)
 
-    lp_B = dist.log_prob(z_A, mu_BA, sigma, c, manifold_module=manifold)
-    expected_B = np.array([float(dist.log_prob(z_A, mu_A, sigma, c, manifold_module=manifold)) for mu_A in mu_BA])
+    lp_B = dist.log_prob(z_A, mu_BA, c, **_noise(sigma), manifold_module=manifold)
+    expected_B = np.array([float(dist.log_prob(z_A, mu_A, c, **_noise(sigma), manifold_module=manifold)) for mu_A in mu_BA])
     assert lp_B.shape == (n_means,)
     np.testing.assert_allclose(np.asarray(lp_B), expected_B, rtol=0, atol=1e-12)
 
     # Mirrored: a size-1 mean batch broadcasts over the points' batch axis.
-    lp_mirror_B = dist.log_prob(mu_BA, z_A[None], sigma, c, manifold_module=manifold)
-    expected_mirror_B = np.array([float(dist.log_prob(mu_A, z_A, sigma, c, manifold_module=manifold)) for mu_A in mu_BA])
+    lp_mirror_B = dist.log_prob(mu_BA, z_A[None], c, **_noise(sigma), manifold_module=manifold)
+    expected_mirror_B = np.array(
+        [float(dist.log_prob(mu_A, z_A, c, **_noise(sigma), manifold_module=manifold)) for mu_A in mu_BA]
+    )
     assert lp_mirror_B.shape == (n_means,)
     np.testing.assert_allclose(np.asarray(lp_mirror_B), expected_mirror_B, rtol=0, atol=1e-12)
 
@@ -845,11 +858,11 @@ def test_log_prob_and_sample_keep_float32_with_a_float64_curvature(model: str, c
         manifold, dist = Poincare(dtype=jnp.float32), wrapped_normal_poincare
         mu = jnp.asarray([0.3, -0.2], dtype=jnp.float32)
     key = jax.random.PRNGKey(0)
-    z = dist.sample(key, mu, 0.4, c_64, sample_shape=(4,), manifold_module=manifold)
+    z = dist.sample(key, mu, c_64, **_noise(0.4), sample_shape=(4,), manifold_module=manifold)
     assert z.dtype == jnp.float32
-    lp = dist.log_prob(z, mu, 0.4, c_64, manifold_module=manifold)
+    lp = dist.log_prob(z, mu, c_64, **_noise(0.4), manifold_module=manifold)
     assert lp.dtype == jnp.float32
-    np.testing.assert_array_equal(np.asarray(lp), np.asarray(dist.log_prob(z, mu, 0.4, c, manifold_module=manifold)))
+    np.testing.assert_array_equal(np.asarray(lp), np.asarray(dist.log_prob(z, mu, c, **_noise(0.4), manifold_module=manifold)))
 
 
 # =============================================================================================
@@ -883,7 +896,7 @@ def test_log_prob_gradient_at_the_mean_is_finite_and_zero(dtype) -> None:
         ("ball offset", wrapped_normal_poincare, poincare, jnp.asarray([0.2, -0.1, 0.05], dtype=dtype)),
     ]
     for name, module, manifold, mu in cases:
-        grad = jax.grad(lambda z: module.log_prob(z, mu, sigma, c, manifold_module=manifold))(mu)  # noqa: B023
+        grad = jax.grad(lambda z: module.log_prob(z, mu, c, **_noise(sigma), manifold_module=manifold))(mu)  # noqa: B023
         assert bool(jnp.all(jnp.isfinite(grad))), f"{name}: non-finite gradient {grad}"
         assert float(jnp.max(jnp.abs(grad))) == pytest.approx(0.0, abs=1e-6), f"{name}: gradient {grad}"
 
@@ -1043,7 +1056,7 @@ def test_hyperboloid_log_prob_float32_tracks_float64_past_the_sinh_clip(a: float
         mu_A = hyperboloid.expmap_0(hyperboloid.embed_spatial_0(jnp.asarray(0.5 * a * direction, dtype=dtype)), c)
         z_A = hyperboloid.expmap_0(hyperboloid.embed_spatial_0(jnp.asarray(-0.5 * a * direction, dtype=dtype)), c)
         assert float(hyperboloid.dist(mu_A, z_A, c)) == pytest.approx(a, rel=1e-6)
-        lp[dtype] = float(wrapped_normal_hyperboloid.log_prob(z_A, mu_A, sigma, c, manifold_module=hyperboloid))
+        lp[dtype] = float(wrapped_normal_hyperboloid.log_prob(z_A, mu_A, c, **_noise(sigma), manifold_module=hyperboloid))
     assert lp[jnp.float32] == pytest.approx(lp[_F64], rel=1e-6)
 
 
@@ -1181,8 +1194,12 @@ def test_sample_hyperboloid_float32_tracks_float64_at_scaled_radius_10() -> None
     mu_A_64 = mu_A_32.astype(_F64)  # same numbers, wider arithmetic
     assert float(hyp64.dist_0(mu_A_64, c)) * np.sqrt(c) == pytest.approx(a, abs=1e-4)
 
-    z_NA_32 = wrapped_normal_hyperboloid.sample(key, mu_A_32, sigma, c, (n_draw,), dtype=_F64, manifold_module=hyp32)
-    z_NA_64 = wrapped_normal_hyperboloid.sample(key, mu_A_64, sigma, c, (n_draw,), dtype=_F64, manifold_module=hyp64)
+    z_NA_32 = wrapped_normal_hyperboloid.sample(
+        key, mu_A_32, c, **_noise(sigma), sample_shape=(n_draw,), dtype=_F64, manifold_module=hyp32
+    )
+    z_NA_64 = wrapped_normal_hyperboloid.sample(
+        key, mu_A_64, c, **_noise(sigma), sample_shape=(n_draw,), dtype=_F64, manifold_module=hyp64
+    )
     assert z_NA_32.dtype == jnp.float32, "the float32 leg did not run in float32"
     assert bool(jnp.all(jnp.isfinite(z_NA_32)))
 
@@ -1238,9 +1255,11 @@ def test_log_prob_hyperboloid_float32_tracks_float64_for_radial_displacements(a:
     z32_NA, z64_NA = _f32_points_and_f64_twins(np.concatenate([zeros_N1, z_s_ND], -1), c)
     sigma32 = _sigma_for(sigma_kind, n, jnp.float32)
 
-    lp32_N = wrapped_normal_hyperboloid.log_prob(z32_NA, mu32_NA, sigma32, c, manifold_module=Hyperboloid(dtype=jnp.float32))
+    lp32_N = wrapped_normal_hyperboloid.log_prob(
+        z32_NA, mu32_NA, c, **_noise(sigma32), manifold_module=Hyperboloid(dtype=jnp.float32)
+    )
     lp64_N = wrapped_normal_hyperboloid.log_prob(
-        z64_NA, mu64_NA, sigma32.astype(_F64), c, manifold_module=Hyperboloid(dtype=_F64)
+        z64_NA, mu64_NA, c, **_noise(sigma32.astype(_F64)), manifold_module=Hyperboloid(dtype=_F64)
     )
     assert lp32_N.dtype == jnp.float32, "the float32 leg did not run in float32"
 
@@ -1268,7 +1287,7 @@ def test_log_prob_hyperboloid_gradients_match_finite_differences_near_the_origin
     z_A = hyp.expmap(hyp.ptransp_0(hyp.embed_spatial_0(v_D), mu_A, c), mu_A, c)
 
     def log_p(z_A, mu_A):
-        return wrapped_normal_hyperboloid.log_prob(z_A, mu_A, sigma, c, manifold_module=hyp)
+        return wrapped_normal_hyperboloid.log_prob(z_A, mu_A, c, **_noise(sigma), manifold_module=hyp)
 
     grad_z_A, grad_mu_A = jax.grad(log_p, argnums=(0, 1))(z_A, mu_A)
     step_AA = h * jnp.eye(n + 1, dtype=_F64)
@@ -1292,7 +1311,9 @@ def test_log_prob_hyperboloid_mean_gradient_is_finite_at_tiny_radius() -> None:
     z_A = hyp32.expmap_0(hyp32.embed_spatial_0(jnp.asarray([0.3, -0.2, 0.25], dtype=jnp.float32)), c)
     for radius in (0.0, 1e-30, 1e-20, 1e-12, 1e-6, 0.05):
         mu_A = hyp32.proj(jnp.asarray([0.0, radius, -0.5 * radius, 0.25 * radius], dtype=jnp.float32), c)
-        grad_mu_A = jax.grad(lambda m_A: wrapped_normal_hyperboloid.log_prob(z_A, m_A, 0.3, c, manifold_module=hyp32))(mu_A)
+        grad_mu_A = jax.grad(
+            lambda m_A: wrapped_normal_hyperboloid.log_prob(z_A, m_A, c, **_noise(0.3), manifold_module=hyp32)
+        )(mu_A)
         assert bool(jnp.all(jnp.isfinite(grad_mu_A))), f"radius {radius}: {grad_mu_A}"
 
 
@@ -1320,7 +1341,7 @@ def _log_prob_and_mean_grad(z_s_ND: np.ndarray, mu_s_ND: np.ndarray, sigma, c: f
 
     def log_p(mu_s_D, z_s_D):
         if not closed_form:
-            return wrapped_normal_hyperboloid.log_prob(lift(z_s_D), lift(mu_s_D), sigma, c, manifold_module=hyp)
+            return wrapped_normal_hyperboloid.log_prob(lift(z_s_D), lift(mu_s_D), c, **_noise(sigma), manifold_module=hyp)
         d = hyp.dist(lift(z_s_D), lift(mu_s_D), c)
         return -(d**2) / (2 * sigma**2) - _log_det_jacobian_from_r(d, c, n) - 0.5 * n * jnp.log(2 * jnp.pi * sigma**2)
 
@@ -1426,14 +1447,14 @@ def test_log_prob_hessian_at_the_mean_matches_the_closed_form(model: str, mean_r
 
         def log_p(w_D):
             z_A = hyp.expmap(hyp.ptransp_0(hyp.embed_spatial_0(w_D), mu, c), mu, c)
-            return wrapped_normal_hyperboloid.log_prob(z_A, mu, sigma, c, manifold_module=hyp)
+            return wrapped_normal_hyperboloid.log_prob(z_A, mu, c, **_noise(sigma), manifold_module=hyp)
     else:
         ball = Poincare(dtype=dtype)
         mu = ball.expmap_0(mean_tangent_D / 2.0, c)
 
         def log_p(w_D):
             z_D = ball.addition(mu, ball.expmap_0(w_D / 2.0, c), c)
-            return wrapped_normal_poincare.log_prob(z_D, mu, sigma, c, manifold_module=ball)
+            return wrapped_normal_poincare.log_prob(z_D, mu, c, **_noise(sigma), manifold_module=ball)
 
     hess_DD = jax.hessian(log_p)(jnp.zeros(n, dtype=dtype))
     expected_DD = -(1.0 / sigma**2 + (n - 1) * c / 3.0) * np.eye(n)
@@ -1441,12 +1462,8 @@ def test_log_prob_hessian_at_the_mean_matches_the_closed_form(model: str, mean_r
 
 
 @pytest.mark.parametrize("module", [wrapped_normal_hyperboloid, wrapped_normal_poincare], ids=["hyperboloid", "poincare"])
-def test_stack_of_covariances_works_in_log_prob_and_is_rejected_in_sample(module):
-    """``log_prob`` takes one covariance per mean; ``sample`` takes one covariance and says so.
-
-    ``sample`` used to fail on a ``(B, n, n)`` stack inside ``jax.random.multivariate_normal``, with a
-    message about mismatched shapes.
-    """
+def test_stack_of_covariances_works_in_log_prob(module):
+    """``log_prob`` takes one covariance per mean (a ``(B, n, n)`` stack of ``cov=``)."""
     n, c = 3, 1.0
     is_hyperboloid = module is wrapped_normal_hyperboloid
     manifold = (Hyperboloid if is_hyperboloid else Poincare)(dtype=jnp.float64)
@@ -1457,17 +1474,16 @@ def test_stack_of_covariances_works_in_log_prob_and_is_rejected_in_sample(module
     cov_BDD = jnp.stack([jnp.eye(n), 2.0 * jnp.eye(n) + 0.1])
     assert sigma_to_cov(cov_BDD, n, jnp.float64).shape == (2, n, n)
 
-    batched = module.log_prob(z_BD, mu_BD, cov_BDD, c, manifold_module=manifold)
-    looped = jnp.stack([module.log_prob(z_BD[b], mu_BD[b], cov_BDD[b], c, manifold_module=manifold) for b in range(2)])
+    batched = module.log_prob(z_BD, mu_BD, c, **_noise(cov_BDD), manifold_module=manifold)
+    looped = jnp.stack(
+        [module.log_prob(z_BD[b], mu_BD[b], c, **_noise(cov_BDD[b]), manifold_module=manifold) for b in range(2)]
+    )
     np.testing.assert_allclose(np.asarray(batched), np.asarray(looped), rtol=1e-12)
     assert not np.isclose(float(batched[0]), float(batched[1]))
 
-    with pytest.raises(ValueError, match="sampling takes one covariance"):
-        module.sample(jax.random.PRNGKey(1), mu_BD[0], cov_BDD, c, manifold_module=manifold)
-
 
 # =============================================================================================
-# scale= and cov= keywords, sigma deprecated (audit B15); log_prob in the manifold's dtype (D3)
+# scale= and cov= keywords (sigma removed in 2.0); log_prob in the manifold's dtype (D3)
 # =============================================================================================
 
 _MODULES = [wrapped_normal_hyperboloid, wrapped_normal_poincare]
@@ -1512,10 +1528,9 @@ def _origin_tangents(module, manifold, z_NX, mu_X, c: float):
 def test_scale_takes_a_batch_of_standard_deviations_per_row(module, n_rows: int) -> None:
     """``scale=`` with a (B, n) batch gives each (mean, point) row its own diagonal standard deviations.
 
-    ``sigma`` reads every 2-D array as a covariance: a (3, 3) batch of standard deviations against (3, 3)
+    1.x's ``sigma`` read every 2-D array as a covariance: a (3, 3) batch of standard deviations against (3, 3)
     means came back NaN (the batch was taken as one non-SPD covariance), and a (4, 3) batch raised. Oracles:
-    the row-by-row call with that row's standard deviations, and the deprecated 1-D ``sigma``, which means
-    the same thing.
+    the row-by-row call with that row's standard deviations, and ``cov=`` with the same diagonal covariance.
     """
     n, c = 3, 1.0
     manifold, mu_BX, z_BX = _means_and_points(module, n, n_rows)
@@ -1525,10 +1540,10 @@ def test_scale_takes_a_batch_of_standard_deviations_per_row(module, n_rows: int)
     assert batched_B.shape == (n_rows,)
     for b in range(n_rows):
         row = module.log_prob(z_BX[b], mu_BX[b], c=c, scale=std_BD[b], manifold_module=manifold)
-        with pytest.warns(DeprecationWarning):
-            via_sigma = module.log_prob(z_BX[b], mu_BX[b], std_BD[b], c, manifold_module=manifold)
+        # Independent oracle: the Cholesky path of cov= with the diagonal covariance diag(std²).
+        via_cov = module.log_prob(z_BX[b], mu_BX[b], c, cov=jnp.diag(std_BD[b] ** 2), manifold_module=manifold)
         np.testing.assert_allclose(float(batched_B[b]), float(row), rtol=1e-13)
-        np.testing.assert_allclose(float(batched_B[b]), float(via_sigma), rtol=1e-12)
+        np.testing.assert_allclose(float(batched_B[b]), float(via_cov), rtol=1e-12)
 
 
 @pytest.mark.parametrize("kind", ["scale", "cov"])
@@ -1557,49 +1572,8 @@ def test_sample_with_a_batch_of_scales_or_covariances_spreads_each_mean_by_its_o
 
 
 @pytest.mark.parametrize("module", _MODULES, ids=_MODULE_IDS)
-def test_sigma_is_deprecated_and_keeps_its_meaning(module, on_gpu) -> None:
-    """``sigma`` warns (naming ``scale=`` and ``cov=``) and means what it meant; the keywords give the same numbers.
-
-    A scalar or 1-D ``sigma`` is a standard deviation (``scale=``), a matrix is a covariance (``cov=``). The
-    draws are bit-identical (the diagonal path multiplies the same normal draws by the standard deviations,
-    which is what the Cholesky factor of a diagonal covariance does), and ``log_prob`` agrees to rounding.
-
-    On a GPU the ``sigma`` route and the keyword route do not round identically (a Cholesky factor of a diagonal
-    covariance against the standard deviations, for one), so the draws are held to 2 eps times the largest draw
-    coordinate instead: the A100 gives float64 differences of 2.2e-16 (hyperboloid) and 1.1e-16 (Poincaré),
-    at most 0.68 and 1.28 eps times the largest coordinate of the case with the smallest draws.
-    """
-    n, c = 3, 1.0
-    manifold, mu_BX, z_BX = _means_and_points(module, n, 1)
-    mu_X, z_X = mu_BX[0], z_BX[0]
-    key = jax.random.PRNGKey(2)
-    chol_DD = jnp.asarray([[0.30, 0.0, 0.0], [0.12, 0.25, 0.0], [0.05, 0.08, 0.20]], dtype=_F64)
-    cases = [
-        (jnp.asarray(0.3, dtype=_F64), "scale"),
-        (jnp.asarray([0.2, 0.3, 0.4], dtype=_F64), "scale"),
-        (chol_DD @ chol_DD.T, "cov"),
-        (jnp.asarray(_STD_ROWS[:3], dtype=_F64) ** 2 + 0.5 * jnp.eye(3), "cov"),  # a (3, 3) is a covariance
-    ]
-    for sigma, name in cases:
-        with pytest.warns(DeprecationWarning, match=r"`sigma` is deprecated.*scale=.*cov="):
-            z_old_SX = module.sample(key, mu_X, sigma, c, sample_shape=(6,), manifold_module=manifold)
-        with pytest.warns(DeprecationWarning, match=r"`sigma` is deprecated.*scale=.*cov="):
-            lp_old = module.log_prob(z_X, mu_X, sigma, c, manifold_module=manifold)
-        with warnings.catch_warnings():
-            warnings.simplefilter("error", DeprecationWarning)
-            z_new_SX = module.sample(key, mu_X, c=c, sample_shape=(6,), manifold_module=manifold, **{name: sigma})
-            lp_new = module.log_prob(z_X, mu_X, c=c, manifold_module=manifold, **{name: sigma})
-        if on_gpu:
-            bound = 2 * float(jnp.finfo(_F64).eps) * float(np.max(np.abs(np.asarray(z_old_SX))))
-            np.testing.assert_allclose(np.asarray(z_new_SX), np.asarray(z_old_SX), rtol=0, atol=bound)
-        else:
-            np.testing.assert_array_equal(np.asarray(z_new_SX), np.asarray(z_old_SX))
-        np.testing.assert_allclose(float(lp_new), float(lp_old), rtol=1e-13)
-
-
-@pytest.mark.parametrize("module", _MODULES, ids=_MODULE_IDS)
-def test_negative_scale_means_its_absolute_value_as_sigma_does(module) -> None:
-    """``scale=-s`` is the distribution N(0, diag(s²)) in ``log_prob`` as in ``sample``, and as ``sigma=-s`` was.
+def test_negative_scale_means_its_absolute_value(module) -> None:
+    """``scale=-s`` is the distribution N(0, diag(s²)) in ``log_prob`` as in ``sample`` (and as ``cov=diag(s²)``).
 
     ``sample`` drew ``std·noise`` (a valid draw for either sign) while ``log_prob`` took ``log(std)`` and returned
     NaN, so code moving a signed parameter from ``sigma`` (which squares it) to ``scale=`` sampled normally and got
@@ -1614,9 +1588,9 @@ def test_negative_scale_means_its_absolute_value_as_sigma_does(module) -> None:
     lp_pos_B = module.log_prob(z_BX, mu_BX, c=c, scale=jnp.abs(std_BD), manifold_module=manifold)
     np.testing.assert_array_equal(np.asarray(lp_neg_B), np.asarray(lp_pos_B))
     for b in range(2):
-        with pytest.warns(DeprecationWarning):
-            via_sigma = module.log_prob(z_BX[b], mu_BX[b], std_BD[b], c, manifold_module=manifold)
-        np.testing.assert_allclose(float(lp_neg_B[b]), float(via_sigma), rtol=1e-12)
+        # Independent oracle: the Cholesky path of cov= with the diagonal covariance diag(std²).
+        via_cov = module.log_prob(z_BX[b], mu_BX[b], c, cov=jnp.diag(std_BD[b] ** 2), manifold_module=manifold)
+        np.testing.assert_allclose(float(lp_neg_B[b]), float(via_cov), rtol=1e-12)
     lp_scalar = module.log_prob(z_BX[0], mu_BX[0], c=c, scale=-0.3, manifold_module=manifold)
     np.testing.assert_array_equal(
         np.asarray(lp_scalar), np.asarray(module.log_prob(z_BX[0], mu_BX[0], c=c, scale=0.3, manifold_module=manifold))
@@ -1637,8 +1611,8 @@ def test_negative_scale_means_its_absolute_value_as_sigma_does(module) -> None:
 
 
 @pytest.mark.parametrize("module", _MODULES, ids=_MODULE_IDS)
-def test_exactly_one_of_sigma_scale_and_cov(module) -> None:
-    """None, or more than one, of ``sigma``/``scale=``/``cov=`` raises, as do a missing ``c`` and misshapen arrays."""
+def test_exactly_one_of_scale_and_cov(module) -> None:
+    """None, or both, of ``scale=``/``cov=`` raises, as do a missing ``c``, a ``sigma=`` and misshapen arrays."""
     n, c = 3, 1.0
     manifold, mu_BX, z_BX = _means_and_points(module, n, 1)
     mu_X, z_X = mu_BX[0], z_BX[0]
@@ -1647,7 +1621,9 @@ def test_exactly_one_of_sigma_scale_and_cov(module) -> None:
     with pytest.raises(TypeError, match="exactly one of"):
         module.log_prob(z_X, mu_X, c=c, manifold_module=manifold)
     with pytest.raises(TypeError, match="exactly one of"):
-        module.log_prob(z_X, mu_X, 0.3, c, scale=0.3, manifold_module=manifold)
+        module.log_prob(z_X, mu_X, c, scale=0.3, cov=eye_DD, manifold_module=manifold)
+    with pytest.raises(TypeError, match="sigma"):
+        module.log_prob(z_X, mu_X, c, sigma=0.3, manifold_module=manifold)
     with pytest.raises(TypeError, match="exactly one of"):
         module.sample(key, mu_X, c=c, scale=0.3, cov=eye_DD, manifold_module=manifold)
     with pytest.raises(TypeError, match="'c'"):
@@ -1677,8 +1653,8 @@ def test_log_prob_computes_in_the_manifold_dtype(module, manifold_dtype, input_d
     z_cast, mu_cast = z_in.astype(manifold_dtype), mu_in.astype(manifold_dtype)
 
     sigma_in = jnp.asarray(0.4, dtype=input_dtype)
-    lp = module.log_prob(z_in, mu_in, sigma_in, c, manifold_module=manifold)
-    expected = module.log_prob(z_cast, mu_cast, sigma_in.astype(manifold_dtype), c, manifold_module=manifold)
+    lp = module.log_prob(z_in, mu_in, c, **_noise(sigma_in), manifold_module=manifold)
+    expected = module.log_prob(z_cast, mu_cast, c, **_noise(sigma_in.astype(manifold_dtype)), manifold_module=manifold)
     assert lp.dtype == manifold_dtype
     np.testing.assert_array_equal(np.asarray(lp), np.asarray(expected))
 
