@@ -2735,9 +2735,7 @@ class Hyperboloid(ManifoldBase):
         See Also
         --------
         For an *asymmetric* quasimetric energy, compose this Busemann coordinate with an
-        external Euclidean quasimetric (e.g. IQE/MRN). Do **not** reach for
-        :meth:`Poincare.apollonian_dist` expecting asymmetry — it is a coboundary
-        (symmetrizes to ``√c·dist``) and cannot deliver circulation.
+        external Euclidean quasimetric (e.g. IQE/MRN).
         """
         return _busemann(self._cast(x), self._cast(v), self._cast_c(c))
 

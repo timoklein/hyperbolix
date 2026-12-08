@@ -216,61 +216,6 @@ def _dist_mobius_direct(x: Float[Array, "dim"], y: Float[Array, "dim"], c: Scala
     return 2.0 * asinh(sqrt_t) / sqrt_c
 
 
-def _apollonian_dist(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
-    """Apollonian weak metric δ(x, y) on the Poincaré ball.
-
-    A *weak metric*: δ(x, y) ≥ 0, δ(x, x) = 0 and the triangle inequality hold, but δ is
-    NON-SYMMETRIC (δ(x, y) ≠ δ(y, x) in general). It is defined as the boundary supremum
-    δ(x, y) = sup_{‖a‖=1/√c} log(‖x - a‖ / ‖y - a‖). Its symmetrization recovers the geodesic
-    distance: δ(x, y) + δ(y, x) = √c · dist(x, y).
-
-    Closed form (curvature-c, n-dimensional generalization of Papadopoulos & Troyanov, Thm 2):
-        δ_c(x, y) = log( (√c‖x - y‖ + G) / (1 - c‖y‖²) )
-        G = √(c²‖x‖²‖y‖² - 2c⟨x, y⟩ + 1)        (= |c·x·ȳ - 1| in the n=2 / C case)
-
-    The paper's Theorem 2 covers the unit disk (c=1, n=2, x,y ∈ C). The complex term |x·ȳ - 1|
-    expands to the real, dimension-free radical G; curvature enters via the similarity x ↦ √c·x
-    (δ is a log of a *ratio* of distances, so similarity-invariant — paper Prop 4.3).
-
-    Args:
-        x: Poincaré ball point, shape (dim,)
-        y: Poincaré ball point, shape (dim,)
-        c: Curvature (positive)
-
-    Returns:
-        Apollonian weak metric δ(x, y), scalar
-
-    References:
-        Papadopoulos & Troyanov. "Weak metrics on Euclidean domains." (Theorem 2.)
-    """
-    sqrt_c = jnp.sqrt(c)
-    diff_sqnorm = jnp.sum((x - y) ** 2)
-    # 1 - c‖x‖² and 1 - c‖y‖² (= 2/λ) floored below the cap's rounding band, as in
-    # `_dist_mobius_direct` (δ → ∞ as y → ∂ball is expected; see `_boundary_divisor_floor`). Taken
-    # directly rather than as `2/λ`, whose two roundings left δ(x, x) one ulp off 0 (2.2e-16 in
-    # float64 at scaled radius 3, 1.2e-7 in float32 at 12).
-    floor_b = _boundary_divisor_floor(x, c)
-    one_minus_cx = floor_at(1.0 - c * jnp.dot(x, x, precision=MATMUL_PRECISION), floor_b)
-    one_minus_cy = floor_at(1.0 - c * jnp.dot(y, y, precision=MATMUL_PRECISION), floor_b)
-    # G = |c·x·ȳ - 1| generalized to ℝⁿ, i.e. G² = c²‖x‖²‖y‖² - 2c⟨x,y⟩ + 1, spelled as
-    # (1 - c‖x‖²)(1 - c‖y‖²) + c‖x - y‖² (expand both to check): for c > 0 a sum of two
-    # non-negative terms, nothing cancels. The Gram-determinant form (1 - c⟨x,y⟩)² +
-    # c²(‖x‖²‖y‖² - ⟨x,y⟩²) used before only looked that way: its Gram determinant is itself a
-    # difference of O(1) terms that cancels for a close pair, and near the boundary G is
-    # O(1 - c‖x‖²), so float32 came back off by eps/(1 - c‖x‖²)² relative. Measured on a 0.05-nat
-    # pair (|δ| ≈ 0.03, max over 20 directions, float32 vs float64): 9.5e-4 absolute at scaled
-    # radius 5.7 and 6.7e-2 at 8 before, 5.3e-6 and 5.3e-5 after. It also reuses ‖x - y‖² and
-    # drops the ⟨x,y⟩ reduction (three instead of four). The sum is at least the squared floor, so
-    # the sqrt needs no guard, and at x = y the two factors are bitwise equal: G is exactly the
-    # denominator and δ(x, x) an exact 0.
-    G = jnp.sqrt(one_minus_cx * one_minus_cy + c * diff_sqnorm)
-    # `safe_sqrt`, not `jnp.linalg.norm`: at x == y the latter's VJP is 0/0 = NaN, and 0*NaN
-    # survives every downstream operation, so grad(delta)(x, x) was NaN. Both arguments are ball
-    # points, so the sum of squares cannot overflow and no max-scaling is needed.
-    num = sqrt_c * safe_sqrt(diff_sqnorm) + G
-    return jnp.log(num / one_minus_cy)
-
-
 def _dist(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
     """Compute geodesic distance between Poincaré ball points (:func:`_dist_mobius_direct`).
 
@@ -1183,18 +1128,6 @@ class Poincare(ManifoldBase):
         """Geodesic distance from the origin, ``2·atanh(√c‖x‖)/√c``."""
         return _dist_0(self._cast(x), self._cast_c(c))
 
-    def apollonian_dist(self, x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
-        """Apollonian weak metric δ(x, y) — non-symmetric; symmetrizes to √c·dist(x, y).
-
-        .. warning::
-            Although ``δ`` is non-symmetric, its antisymmetric part is an exact **coboundary**
-            (``δ(x, y) - δ(y, x)`` is a difference of a per-point potential), so it carries
-            **no circulation** and is useless as a quasimetric energy. Do not reach for this
-            expecting genuine asymmetry — use a :meth:`busemann` coordinate fed to an external
-            quasimetric combinator (IQE/MRN) instead.
-        """
-        return _apollonian_dist(self._cast(x), self._cast(y), self._cast_c(c))
-
     def expmap(self, v: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
         """Exponential map: map tangent vector v at point x to manifold."""
         return _expmap(self._cast(v), self._cast(x), self._cast_c(c))
@@ -1304,9 +1237,7 @@ class Poincare(ManifoldBase):
         See Also
         --------
         For an *asymmetric* quasimetric energy, compose this Busemann coordinate with an
-        external Euclidean quasimetric (e.g. IQE/MRN). Do **not** reach for
-        :meth:`apollonian_dist` expecting asymmetry — it is a coboundary (symmetrizes to
-        ``√c·dist``) and cannot deliver circulation.
+        external Euclidean quasimetric (e.g. IQE/MRN).
         """
         return _busemann(self._cast(x), self._cast(v), self._cast_c(c))
 

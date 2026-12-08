@@ -128,9 +128,8 @@ def _shrink_for_float32(manifold, points: jnp.ndarray, c: float) -> jnp.ndarray:
     """Pull points toward the origin in float32 so geodesic distances stay in the library's
     reliable range (< 7); a no-op in float64.
 
-    The Apollonian identities tested below (symmetrization, closed-form values, δ(x,x)=0) hold
-    at every interior point, so shrinking is harmless — it just avoids the near-boundary regime
-    where float32 underflows the conformal factor. The float64 parametrization runs the same
+    The identities tested with it hold at every interior point, so shrinking is harmless — it just
+    avoids the near-boundary regime where float32 underflows the conformal factor. The float64 parametrization runs the same
     tests unshrunk and so still covers the full near-boundary range.
     """
     if points.dtype != jnp.dtype("float32"):
@@ -1015,153 +1014,6 @@ def test_poincare_logmap_coincident_finite_grad() -> None:
     grad_x = jax.grad(lambda x: jnp.sum(manifold.logmap(y0, x, c)))(x0)
     assert jnp.all(jnp.isfinite(grad_y))
     assert jnp.all(jnp.isfinite(grad_x))
-
-
-# ---------------------------------------------------------------------------
-# Apollonian weak metric (Poincaré-only) — Papadopoulos & Troyanov, Theorem 2
-
-
-def test_apollonian_symmetrization_is_dist(
-    poincare_and_c, tolerance: tuple[float, float], poincare_points: jnp.ndarray
-) -> None:
-    """Symmetrizing the Apollonian weak metric recovers the geodesic distance.
-
-    δ(x, y) + δ(y, x) = √c · dist(x, y)  (Papadopoulos & Troyanov Cor 5.1).
-    The √c factor reflects that the paper's Poincaré metric h_{D²} uses the curvature -4
-    normalization — exactly half of hyperbolix's curvature -1 ``dist`` (so the factor is 1 at c=1).
-    """
-    manifold, c = poincare_and_c
-    uniform_points = poincare_points
-    atol, rtol = tolerance
-
-    x, y = _split(uniform_points, 2)
-    x, y = _shrink_for_float32(manifold, x, c), _shrink_for_float32(manifold, y, c)
-    if uniform_points.dtype == jnp.dtype("float32"):
-        atol, rtol = max(atol, 1e-2), max(rtol, 2e-2)
-
-    apoll_batch = jax.vmap(manifold.apollonian_dist, in_axes=(0, 0, None))
-    dist_batch = jax.vmap(manifold.dist, in_axes=(0, 0, None))
-
-    symmetrized = apoll_batch(x, y, c) + apoll_batch(y, x, c)
-    geodesic = jnp.sqrt(c) * dist_batch(x, y, c)
-
-    assert jnp.allclose(symmetrized, geodesic, atol=atol, rtol=rtol)
-
-
-def test_apollonian_special_values(poincare_and_c, tolerance: tuple[float, float], poincare_points: jnp.ndarray) -> None:
-    """Closed-form values against the origin (Papadopoulos & Troyanov Cor 5.2, generalized to c):
-
-    δ(x, 0) = log(1 + √c‖x‖)   and   δ(0, x) = -log(1 - √c‖x‖).
-
-    These two closed forms also pin the weak-metric asymmetry δ(x, y) ≠ δ(y, x): they are
-    unequal by construction for x ≠ 0, which is why no separate "non-symmetric" test is needed.
-    """
-    manifold, c = poincare_and_c
-    uniform_points = poincare_points
-    atol, rtol = tolerance
-
-    x = _shrink_for_float32(manifold, uniform_points, c)
-    if uniform_points.dtype == jnp.dtype("float32"):
-        atol, rtol = max(atol, 1e-2), max(rtol, 2e-2)
-    origin = jnp.zeros_like(x)
-    apoll_batch = jax.vmap(manifold.apollonian_dist, in_axes=(0, 0, None))
-
-    sqrt_c_norm = jnp.sqrt(c) * jnp.linalg.norm(x, axis=-1)  # √c‖x‖, shape (N,)
-
-    d_x0 = apoll_batch(x, origin, c)  # δ(x, 0)
-    d_0x = apoll_batch(origin, x, c)  # δ(0, x)
-
-    assert jnp.allclose(d_x0, jnp.log1p(sqrt_c_norm), atol=atol, rtol=rtol)
-    assert jnp.allclose(d_0x, -jnp.log1p(-sqrt_c_norm), atol=atol, rtol=rtol)
-
-    # δ is a *weak* metric: it is not symmetric. Tight tolerance so "not close" is a meaningful
-    # assertion, not float noise.
-    assert not jnp.allclose(d_x0, d_0x, atol=1e-4, rtol=1e-4)
-
-
-def test_apollonian_basic_properties(poincare_and_c, tolerance: tuple[float, float], poincare_points: jnp.ndarray) -> None:
-    """Weak-metric basics: δ(x, x) = 0 and δ(x, y) ≥ 0."""
-    manifold, c = poincare_and_c
-    uniform_points = poincare_points
-    atol, rtol = tolerance
-
-    x, y = _split(uniform_points, 2)
-    x, y = _shrink_for_float32(manifold, x, c), _shrink_for_float32(manifold, y, c)
-
-    apoll_batch = jax.vmap(manifold.apollonian_dist, in_axes=(0, 0, None))
-
-    d_xx = apoll_batch(x, x, c)
-    assert jnp.allclose(d_xx, 0.0, atol=atol, rtol=rtol)
-
-    d_xy = apoll_batch(x, y, c)
-    assert jnp.all(d_xy >= -atol)
-
-
-@pytest.mark.parametrize("dim", [2, 3])
-def test_apollonian_matches_boundary_supremum(dim: int, rng: np.random.Generator) -> None:
-    """Validate the closed form directly against the definition (Papadopoulos & Troyanov Eq. 6):
-
-        δ(x, y) = sup_{‖a‖=1/√c} log(‖x - a‖ / ‖y - a‖),
-
-    the supremum over the ball boundary sphere. Running dim=3 (not just the disk) confirms the
-    maximizer lies in span(x, y) — i.e. the closed form genuinely generalizes beyond n=2.
-    """
-    manifold = hj.manifolds.Poincare(dtype=jnp.float64)
-    c = 1.0
-    radius = 1.0 / np.sqrt(c)
-    n_theta = 8192
-    theta = jnp.asarray(np.linspace(0.0, 2.0 * np.pi, n_theta, endpoint=False), dtype=jnp.float64)
-
-    for _ in range(5):
-        # Keep points off the boundary so the finite-sample sup is clean (δ blows up at ∂ball).
-        x = jnp.asarray(_random_ball_point(rng, dim, radius * 0.85), dtype=jnp.float64)
-        y = jnp.asarray(_random_ball_point(rng, dim, radius * 0.85), dtype=jnp.float64)
-
-        # Orthonormal basis {e1, e2} of span(x, y) via Gram-Schmidt (non-collinear almost surely).
-        e1 = x / jnp.linalg.norm(x)
-        w = y - jnp.dot(y, e1) * e1
-        e2 = w / jnp.linalg.norm(w)
-
-        # Sweep the great circle a(θ) = radius·(cosθ·e1 + sinθ·e2) on the boundary sphere.
-        a_TD = radius * (jnp.outer(jnp.cos(theta), e1) + jnp.outer(jnp.sin(theta), e2))  # (n_theta, dim)
-        f_T = jnp.log(jnp.linalg.norm(x - a_TD, axis=-1) / jnp.linalg.norm(y - a_TD, axis=-1))
-        sup_numeric = jnp.max(f_T)
-
-        closed_form = manifold.apollonian_dist(x, y, c)
-
-        # Closed form is the true supremum (dominates any finite sample) and a dense sweep matches.
-        assert closed_form >= sup_numeric - 1e-9
-        assert jnp.allclose(closed_form, sup_numeric, atol=1e-4, rtol=1e-4)
-
-
-@pytest.mark.parametrize("a", [0.0, 3.0, 8.0, 12.0])
-def test_apollonian_is_exactly_zero_at_coincidence_with_the_central_difference_gradient(a: float) -> None:
-    """``δ(x, x) == 0`` bit-for-bit in both dtypes, and ``∂δ`` at ``x = y`` matches float64 central differences.
-
-    ``G`` at ``x = y`` is ``√(B_x·B_y)`` of two bitwise-equal factors, i.e. exactly the denominator
-    ``B_y = 1 - c‖y‖²``. Before, the denominator went through ``2/λ_y`` (two roundings) and
-    ``δ(x, x)`` came back 2.2e-16 in float64 at a = 3, and 1.2e-7 in float32 at a = 12, for this
-    point. Along another direction (``logs/2026-09-29_cancellation-free/1a/probe_old.out``) it was
-    -1.1e-16 in float64 at a = 12, and the Gram-determinant ``G`` was noisy enough there that
-    central differences landed 8 % off the gradient.
-
-    The derivative at ``x = y`` exists apart from the ``√c‖x - y‖`` cone, whose ``safe_sqrt``
-    zero is what a central difference returns up to a bias of ``√c·h/B`` relative. With rounding
-    (``eps/h``) that sets the step to ``h = √(eps·B)``: at most ~6e-6 relative error at a = 12.
-    """
-    ray_D = np.linspace(1.0, 2.0, 8) / np.linalg.norm(np.linspace(1.0, 2.0, 8))
-    x_D = np.tanh(a / 2.0) * ray_D
-    for dtype in (jnp.float32, jnp.float64):
-        x = jnp.asarray(x_D.astype(np.dtype(jnp.dtype(dtype).name)))
-        assert float(hj.manifolds.Poincare(dtype=dtype).apollonian_dist(x, x, 1.0)) == 0.0, f"{dtype} a={a}"
-
-    manifold = hj.manifolds.Poincare(dtype=jnp.float64)
-    x = jnp.asarray(x_D)
-    h = float(np.sqrt(np.finfo(np.float64).eps * (1.0 - x_D @ x_D)))
-    for f in (lambda q: manifold.apollonian_dist(x, q, 1.0), lambda p: manifold.apollonian_dist(p, x, 1.0)):
-        g_D = np.asarray(jax.grad(f)(x))
-        fd_D = _central_difference_jacobian(f, x_D, h)[0]
-        assert np.max(np.abs(g_D - fd_D)) <= 3e-5 * max(1.0, np.max(np.abs(fd_D))), f"a={a}"
 
 
 def test_expmap_logmap_basic(
@@ -2065,25 +1917,6 @@ def test_poincare_logmap_jacobian_matches_central_differences_at_and_near_coinci
                 assert np.max(np.abs(np.asarray(jac) - np.eye(8))) <= 1e-10, f"c={c} a={a}"
 
 
-_APOLLONIAN_SHORT_STEP_ATOL = {5.7: 1e-4, 8.0: 1e-3}
-
-
-@pytest.mark.parametrize("a", [5.7, 8.0])
-def test_apollonian_dist_of_a_close_pair_near_the_boundary_is_float32_accurate(a: float) -> None:
-    """``apollonian_dist`` for a 0.05-nat pair at scaled radius ``a``: float32 vs float64, ``|δ| ≈ 0.03``.
-
-    ``G² = 1 - 2c⟨x,y⟩ + c²‖x‖²‖y‖²`` was formed as ``(1 - c⟨x,y⟩)² + c²(‖x‖²‖y‖² - ⟨x,y⟩²)``,
-    whose Gram determinant is itself a cancelling difference for a close pair; it is now
-    ``(1 - c‖x‖²)(1 - c‖y‖²) + c‖x - y‖²``, a sum of non-negative terms. Measured absolute error,
-    max over the 8 pairs, before → after: 3.9e-4 → 3.5e-6 (a = 5.7), 6.0e-2 → 3.3e-5 (a = 8).
-    """
-    manifold32, manifold64 = hj.manifolds.Poincare(dtype=jnp.float32), hj.manifolds.Poincare(dtype=jnp.float64)
-    for x_D, y_D in _poincare_short_step_pairs(a, 1.0, 8, seed=11):
-        got = float(manifold32.apollonian_dist(x_D, y_D, 1.0))
-        x64_D, y64_D = jnp.asarray(np.asarray(x_D, np.float64)), jnp.asarray(np.asarray(y_D, np.float64))
-        assert abs(got - float(manifold64.apollonian_dist(x64_D, y64_D, 1.0))) <= _APOLLONIAN_SHORT_STEP_ATOL[a]
-
-
 def _poincare_capped_points(manifold, c: float, n: int, seed: int) -> dict[str, jnp.ndarray]:
     """``n`` points on the ball's cap from each capping producer: ``proj``, ``expmap_0``, ``addition``."""
     dtype = manifold.dtype
@@ -2137,11 +1970,10 @@ def test_poincare_divisor_floor_sits_below_the_gap_of_every_capped_point(dtype: 
 
 
 def _capped_pair_reference(x_D: jnp.ndarray, y_D: jnp.ndarray, c: float) -> dict[str, np.ndarray]:
-    """Unfloored gradients of ``d``, ``‖logmap_x(y)‖₂`` and ``δ`` from the STORED coordinates, in longdouble.
+    """Unfloored gradients of ``d`` and ``‖logmap_x(y)‖₂`` from the STORED coordinates, in longdouble.
 
-    With ``B = 1 - c‖·‖²``, ``s = ‖y - x‖`` and ``√t = √c·s/√(B_x·B_y)``: ``d = 2·asinh(√t)/√c``,
-    ``‖logmap_x(y)‖₂ = B_x·d/2`` (``= d/λ_x``) and ``δ = log((√c·s + G)/B_y)`` with
-    ``G = √(B_x·B_y + c·s²)``, differentiated by hand.
+    With ``B = 1 - c‖·‖²``, ``s = ‖y - x‖`` and ``√t = √c·s/√(B_x·B_y)``: ``d = 2·asinh(√t)/√c`` and
+    ``‖logmap_x(y)‖₂ = B_x·d/2`` (``= d/λ_x``), differentiated by hand.
     """
     ld = np.longdouble
     x, y, cc = np.asarray(x_D, dtype=ld), np.asarray(y_D, dtype=ld), ld(c)
@@ -2154,23 +1986,17 @@ def _capped_pair_reference(x_D: jnp.ndarray, y_D: jnp.ndarray, c: float) -> dict
     d = 2 * np.arcsinh(sqrt_t) / sqrt_c
     slope = 2 / sqrt_c * sqrt_t / np.sqrt(1 + sqrt_t * sqrt_t)
     dist_x, dist_y = slope * (-diff / s2 + cc * x / b_x), slope * (diff / s2 + cc * y / b_y)
-    g = np.sqrt(b_x * b_y + cc * s2)
-    apo = sqrt_c * s + g
     return {
         "B_min": min(b_x, b_y),
         "dist": (dist_x, dist_y),
         "logmap": (-cc * x * d + b_x / 2 * dist_x, b_x / 2 * dist_y),
-        "apollonian": (
-            (-sqrt_c * diff / s - cc * (b_y * x + diff) / g) / apo,
-            (sqrt_c * diff / s + cc * (diff - b_x * y) / g) / apo + 2 * cc * y / b_y,
-        ),
     }
 
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64], ids=["f32", "f64"])
 @pytest.mark.parametrize("c", [0.3, 1.0])
 def test_poincare_gradients_at_capped_points_match_the_unfloored_reference(dtype: jnp.dtype, c: float) -> None:
-    """``dist`` (slots 0 and 2), ``‖logmap_x(y)‖₂`` and ``apollonian_dist``, differentiated w.r.t. capped points.
+    """``dist`` and ``‖logmap_x(y)‖₂``, differentiated w.r.t. capped points.
 
     Oracle: :func:`_capped_pair_reference`, exact on the stored inputs. The tolerance is the chart
     floor, ``8·eps/min(B_x, B_y)``: a capped point's ``B`` is itself only known to a few eps. When
@@ -2193,7 +2019,6 @@ def test_poincare_gradients_at_capped_points_match_the_unfloored_reference(dtype
     grads = {
         "dist": jax.vmap(jax.grad(lambda p, q: manifold.dist(p, q, c), argnums=(0, 1))),
         "logmap": jax.vmap(jax.grad(lambda p, q: jnp.linalg.norm(manifold.logmap(q, p, c)), argnums=(0, 1))),
-        "apollonian": jax.vmap(jax.grad(lambda p, q: manifold.apollonian_dist(p, q, c), argnums=(0, 1))),
     }
     for kind, (x_ND, y_ND, capped_args) in pairs.items():
         refs = [_capped_pair_reference(x_D, y_D, c) for x_D, y_D in zip(x_ND, y_ND, strict=True)]
