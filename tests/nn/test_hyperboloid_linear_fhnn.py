@@ -552,6 +552,22 @@ def test_fhcnn_inverse_curvature_in_float64(normalize):
     np.testing.assert_allclose(np.asarray(out), np.asarray(ref), rtol=1e-15, atol=0)
 
 
+@pytest.mark.parametrize("init", [None, "fan_out", "reference"])
+@pytest.mark.parametrize("normalize", [False, True])
+@pytest.mark.parametrize("out_dim", [0, 1])
+def test_fhcnn_out_dim_below_two_raises(out_dim, normalize, init):
+    """An ambient ``out_dim`` below 2 has no spatial output: every init and ``normalize`` raise ``ValueError``.
+
+    ``out_dim=1`` maps every input to the origin (``normalize=False``) or off the sheet (``normalize=True``), and
+    the ``fan_out`` bound ``sqrt(3/(out_dim - 1))`` raised a bare ``ZeroDivisionError``.
+    """
+    with pytest.raises(ValueError, match="out_dim must be at least 2"):
+        HyperboloidFHCNNLinear(
+            in_dim=4, out_dim=out_dim, input_space="manifold", rngs=nnx.Rngs(0), init=init, normalize=normalize
+        )
+    HyperboloidFHCNNLinear(in_dim=4, out_dim=2, input_space="manifold", rngs=nnx.Rngs(0), init=init, normalize=normalize)
+
+
 # --------------------------------------------------------------------------- #
 # 2.0 signatures: keyword-only constructors, required arguments, curvature required at call time
 # --------------------------------------------------------------------------- #

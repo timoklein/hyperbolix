@@ -678,6 +678,12 @@ class HyperboloidFHCNNLinear(nnx.Module):
         param_dtype: DTypeLike = jnp.float32,
     ):
         _check_input_space(input_space)
+        # One ambient output is a time slot with no spatial part: normalize=False maps every input to the
+        # origin, normalize=True to a time coordinate off the sheet, and the fan_out bound divides by zero.
+        if out_dim < 2:
+            raise ValueError(
+                f"out_dim must be at least 2 (ambient: the time coordinate plus one spatial output), got {out_dim}"
+            )
         if init is None:
             init = "reference" if normalize else "fan_out"
         if init not in ("fan_out", "reference"):
