@@ -12,10 +12,7 @@ import pytest
 from flax import nnx
 
 from hyperbolix.manifolds.poincare import Poincare
-from hyperbolix.nn import (
-    HypLinearPoincare,
-    HypLinearPoincarePP,
-)
+from hyperbolix.nn import PoincareGaneaLinear, PoincarePPLinear
 
 
 def _mobius_linear_reference(x_BI, kernel_OI, bias_O, c):
@@ -64,11 +61,13 @@ def test_hyp_linear_poincare_matches_mobius_transcription(c):
     v = jax.random.normal(jax.random.PRNGKey(0), (batch_size, in_dim), dtype=dtype) * 0.3
     x = jax.vmap(manifold.expmap_0, in_axes=(0, None))(v, c)
 
-    layer = HypLinearPoincare(manifold, in_dim, out_dim, rngs=nnx.Rngs(0), curvature=c, param_dtype=dtype)
+    layer = PoincareGaneaLinear(
+        in_dim=in_dim, out_dim=out_dim, rngs=nnx.Rngs(0), c=c, param_dtype=dtype, input_space="manifold", dtype=manifold.dtype
+    )
     layer.kernel[...] = jax.random.normal(jax.random.PRNGKey(1), (out_dim, in_dim), dtype=dtype) * 0.5
     layer.bias[...] = jax.random.normal(jax.random.PRNGKey(2), (out_dim,), dtype=dtype) * 0.1
 
-    y = layer(x, c=c)
+    y = layer(x, c)
     expected = _mobius_linear_reference(x, layer.kernel[...], layer.bias[...], c)
 
     assert np.allclose(np.asarray(y), expected, atol=1e-12)
@@ -84,8 +83,10 @@ def test_hyp_linear_poincare_output_depends_on_input():
     v = jax.random.normal(jax.random.PRNGKey(3), (2, in_dim), dtype=dtype) * 0.4
     x = jax.vmap(manifold.expmap_0, in_axes=(0, None))(v, c)
 
-    layer = HypLinearPoincare(manifold, in_dim, out_dim, rngs=nnx.Rngs(0), curvature=c, param_dtype=dtype)
-    y = layer(x, c=c)
+    layer = PoincareGaneaLinear(
+        in_dim=in_dim, out_dim=out_dim, rngs=nnx.Rngs(0), c=c, param_dtype=dtype, input_space="manifold", dtype=manifold.dtype
+    )
+    y = layer(x, c)
 
     assert float(jnp.max(jnp.abs(y[0] - y[1]))) > 1e-6
 
@@ -101,11 +102,13 @@ def test_hyp_linear_poincare_pp_jitted_gradient(dtype):
     x = jax.vmap(poincare.proj, in_axes=(0, None))(x, 1.0)
 
     rngs = nnx.Rngs(42)
-    layer = HypLinearPoincarePP(poincare, in_dim, out_dim, rngs=rngs)
+    layer = PoincarePPLinear(
+        in_dim=in_dim, out_dim=out_dim, rngs=rngs, input_space="manifold", init="fan_in", dtype=poincare.dtype
+    )
 
     @nnx.jit
     def loss_fn(module, inputs, curvature):
-        y = module(inputs, c=curvature)
+        y = module(inputs, curvature)
         return jnp.sum(y**2)
 
     loss, grads = nnx.value_and_grad(lambda model: loss_fn(model, x, 1.0))(layer)
