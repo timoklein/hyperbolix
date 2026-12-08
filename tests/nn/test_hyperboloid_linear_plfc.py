@@ -126,21 +126,18 @@ def test_plfc_forward_is_input_dependent():
 
 
 def test_default_init_scale():
-    """Default kernel init follows the Shi et al. 2026 PLFC reference (std=0.02)."""
-    rngs = nnx.Rngs(42)
-    layer = HyperboloidPLFCLinear(
-        in_dim=65,
-        out_dim=65,
-        rngs=rngs,
-        input_space="manifold",
-        init="reference",
-        init_scale=0.02,
-        dtype=get_hyperboloid(jnp.float32).dtype,
-    )
+    """Default kernel init follows the Shi et al. 2026 PLFC reference (std=0.02).
+
+    The layer is built with its defaults (no ``init``, no ``init_scale``), so the ``init_scale=None``
+    fallback is what is checked; its kernel equals the one drawn with ``init_scale=0.02`` bit for bit.
+    """
+    layer = HyperboloidPLFCLinear(in_dim=65, out_dim=65, rngs=nnx.Rngs(42), input_space="manifold")
 
     kernel = layer.kernel[...]
     assert jnp.std(kernel) == pytest.approx(0.02, rel=0.2)
     assert jnp.all(layer.bias[...] == 0.0)
+    pinned = HyperboloidPLFCLinear(in_dim=65, out_dim=65, rngs=nnx.Rngs(42), input_space="manifold", init_scale=0.02)
+    assert jnp.array_equal(kernel, pinned.kernel[...])
 
 
 @pytest.mark.parametrize("c", [0.1, 1.0])
