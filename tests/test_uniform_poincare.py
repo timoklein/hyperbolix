@@ -91,17 +91,18 @@ def test_log_prob_dtype_follows_input(dtype):
 
 @pytest.mark.parametrize(("x_dtype", "center_dtype"), [(jnp.float32, jnp.float64), (jnp.float64, jnp.float32)])
 def test_log_prob_computes_in_x_dtype(x_dtype, center_dtype):
-    """``x``'s dtype decides: a ``center`` of the other dtype is cast to it, and the log-volume is computed in it."""
+    """``x``'s dtype decides: a ``center`` of the other dtype is cast to it, and the log-volume is computed in it.
+
+    The oracle is the same call with the center pre-cast to ``x``'s dtype, so a regression that computes in the
+    promoted dtype and casts only the result is caught by value, not only by dtype.
+    """
     x_ND = jnp.array([[0.1, -0.2, 0.05], [0.0, 0.0, 0.0], [0.9, 0.0, 0.0]], dtype=x_dtype)
     center_D = jnp.array([0.05, 0.0, 0.0], dtype=center_dtype)
-    expected_N = uniform_poincare.log_prob(x_ND, 1.0, radius=1.5)
-    for center in (None, center_D):
-        lp_N = uniform_poincare.log_prob(x_ND, 1.0, radius=1.5, center=center)
-        assert lp_N.dtype == x_dtype
-        if center is None:
-            np.testing.assert_array_equal(np.asarray(lp_N), np.asarray(expected_N))
-        else:
-            assert np.all(np.isfinite(np.asarray(lp_N[:2]))) and lp_N[2] == -jnp.inf
+    lp_N = uniform_poincare.log_prob(x_ND, 1.0, radius=1.5, center=center_D)
+    expected_N = uniform_poincare.log_prob(x_ND, 1.0, radius=1.5, center=center_D.astype(x_dtype))
+    assert lp_N.dtype == x_dtype
+    np.testing.assert_array_equal(np.asarray(lp_N), np.asarray(expected_N))
+    assert np.all(np.isfinite(np.asarray(lp_N[:2]))) and lp_N[2] == -jnp.inf
 
 
 def test_sample_dtype_follows_center(dtype):
