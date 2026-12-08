@@ -110,7 +110,7 @@ jobs:
           - "test_wrapped_normal.py test_uniform_poincare.py"
           - "test_busemann.py test_frechet_mean.py test_horopca.py test_cosne.py"
           - "test_helpers.py test_math_utils.py test_precision.py test_smooth_clamp.py"
-          - "test_imports.py test_package_surface.py"
+          - "test_imports.py test_package_surface.py test_v2_old_calls.py"
           # Derivative oracles at the origin, at coincidence and at c = 0 (both levels)
           - "test_origin_map_derivatives.py test_signed_origin_derivatives.py nn/test_midpoint_origin_derivatives.py nn/test_origin_derivative_consumers.py"
           - "test_origin_second_derivatives.py test_second_derivative_windows.py"
