@@ -641,3 +641,48 @@ def test_poincare_midpoints_take_no_manifold_and_centroid_form():
     assert jnp.array_equal(
         poincare_midpoint(x_NC, 1.0), poincare_weighted_midpoint(x_NC, jnp.ones((1, 6), jnp.float32), 1.0)[0]
     )
+
+
+def test_building_blocks_take_options_keyword_only():
+    """Tensors, then ``c`` (required), then keyword-only options; the 1.7 positional spellings raise."""
+    from hyperbolix.nn import (
+        build_spacelike_V,
+        busemann_fc_poincare_output,
+        extract_patches,
+        focus_transform,
+        hcat_ambient_dim,
+        hope,
+        hope_rotate_space,
+        sinh_lift_to_hyperboloid,
+    )
+
+    U_IO, b_O = jnp.ones((3, 2), jnp.float32), jnp.zeros((2,), jnp.float32)
+    with pytest.raises(TypeError):
+        build_spacelike_V(U_IO, b_O, 1.0, 1e-7)
+    assert build_spacelike_V(U_IO, b_O, 1.0, eps=1e-7).shape == (4, 2)
+    u_BO = jnp.ones((2, 3), jnp.float32)
+    with pytest.raises(TypeError):
+        busemann_fc_poincare_output(u_BO, 1.0, 10.0)
+    with pytest.raises(TypeError):
+        sinh_lift_to_hyperboloid(u_BO, 1.0, 10.0)
+    assert sinh_lift_to_hyperboloid(u_BO, 1.0, v_max=10.0).shape == (2, 4)
+    with pytest.raises(TypeError):
+        focus_transform(u_BO, 1.0, 2.0)
+    with pytest.raises(TypeError):
+        hcat_ambient_dim(4, (3, 3))
+    assert hcat_ambient_dim(in_channels=4, kernel_size=(3, 3)) == 28
+    x_BHWA = jnp.ones((1, 4, 4, 3), jnp.float32) * jnp.asarray([jnp.sqrt(2.0), 1.0, 0.0])
+    with pytest.raises(TypeError):
+        extract_patches(x_BHWA, (3, 3), (1, 1), "SAME")  # 1.7 order
+    with pytest.raises(TypeError):
+        extract_patches(x_BHWA, kernel_size=(3, 3), stride=(1, 1), padding="SAME")  # c has no default
+    patches = extract_patches(x_BHWA, None, kernel_size=(3, 3), stride=(1, 1), padding="SAME")
+    assert patches.shape == (1, 4, 4, 3, 3, 3)
+    z_SA = jnp.ones((5, 3), jnp.float32) * jnp.asarray([jnp.sqrt(2.0), 1.0, 0.0])
+    positions = jnp.arange(5)
+    with pytest.raises(TypeError):
+        hope(z_SA, positions)  # c has no default (1.7: 1.0)
+    with pytest.raises(TypeError):
+        hope(z_SA, positions, 1.0, 100.0)
+    with pytest.raises(TypeError):
+        hope_rotate_space(z_SA[:, 1:], positions, 100.0)

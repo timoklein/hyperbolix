@@ -217,7 +217,7 @@ class FGGLorentzMLR(nnx.Module):
         # 1. Build V_mink from (z, a) in the wider of the parameter and input dtypes, then round it
         # to the input dtype once (see `_fgg_linear_forward`); a no-op for equal dtypes.
         v_dtype = jnp.promote_types(self.kernel[...].dtype, x_BAi.dtype)
-        V_AiK = build_spacelike_V(self.kernel[...].astype(v_dtype), self.bias[...].astype(v_dtype), c, self.eps)  # (Ai, K)
+        V_AiK = build_spacelike_V(self.kernel[...].astype(v_dtype), self.bias[...].astype(v_dtype), c, eps=self.eps)  # (Ai, K)
         V_AiK = V_AiK.astype(x_BAi.dtype)
 
         # 2. Minkowski inner products, pinned HIGHEST: the metric is absorbed into V, so the

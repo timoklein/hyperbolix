@@ -123,7 +123,7 @@ def test_hope_manifold_constraint_batch(dtype, c):
     z = _make_hyperboloid_seq(key, batch, seq_len, d, c=c).astype(dtype)
     positions = jnp.arange(seq_len)
 
-    out = hope(z, positions, c=c)
+    out = hope(z, positions, c)
 
     assert out.shape == z.shape
     for b in range(batch):
@@ -139,7 +139,7 @@ def test_hope_spatial_norm_preservation():
     z = _make_hyperboloid_seq(key, batch, seq_len, d, c=c)
     positions = jnp.arange(seq_len)
 
-    out = hope(z, positions, c=c)
+    out = hope(z, positions, c)
 
     original_norms = jnp.linalg.norm(z[..., 1:], axis=-1)  # (batch, seq)
     rotated_norms = jnp.linalg.norm(out[..., 1:], axis=-1)  # (batch, seq)
@@ -157,7 +157,7 @@ def test_hope_identity_at_position_zero():
     z = _make_hyperboloid_seq(key, 1, seq_len, d, c=c)  # (1, 1, d+1)
     positions = jnp.array([0])
 
-    out = hope(z, positions, c=c)
+    out = hope(z, positions, c)
 
     assert jnp.allclose(out, z, atol=1e-6), f"Position 0 should be identity, max diff = {jnp.max(jnp.abs(out - z))}"
 
@@ -178,8 +178,8 @@ def test_hope_relative_position_property():
 
     for i, j in pairs:
         # hope expects (..., seq, d+1) so add batch and seq dims
-        q_enc = hope(q[None, None, :], jnp.array([i]), c=c)[0, 0]
-        k_enc = hope(k[None, None, :], jnp.array([j]), c=c)[0, 0]
+        q_enc = hope(q[None, None, :], jnp.array([i]), c)[0, 0]
+        k_enc = hope(k[None, None, :], jnp.array([j]), c)[0, 0]
         ip = _minkowski_inner_batch(q_enc, k_enc)
         inner_products.append(ip)
 
@@ -200,12 +200,12 @@ def test_hope_different_offsets_differ():
     k = _make_hyperboloid_points(key2, (d,), c=c)
 
     # Offset = 0 vs offset = 5
-    q0 = hope(q[None, None, :], jnp.array([0]), c=c)[0, 0]
-    k0 = hope(k[None, None, :], jnp.array([0]), c=c)[0, 0]
+    q0 = hope(q[None, None, :], jnp.array([0]), c)[0, 0]
+    k0 = hope(k[None, None, :], jnp.array([0]), c)[0, 0]
     ip_offset_0 = _minkowski_inner_batch(q0, k0)
 
-    q5 = hope(q[None, None, :], jnp.array([0]), c=c)[0, 0]
-    k5 = hope(k[None, None, :], jnp.array([5]), c=c)[0, 0]
+    q5 = hope(q[None, None, :], jnp.array([0]), c)[0, 0]
+    k5 = hope(k[None, None, :], jnp.array([5]), c)[0, 0]
     ip_offset_5 = _minkowski_inner_batch(q5, k5)
 
     assert not jnp.allclose(ip_offset_0, ip_offset_5, atol=1e-4), "Different offsets should yield different inner products"
@@ -219,7 +219,7 @@ def test_hope_shape_preservation():
     z = _make_hyperboloid_seq(key, batch, seq_len, d, c=c)
     positions = jnp.arange(seq_len)
 
-    out = hope(z, positions, c=c)
+    out = hope(z, positions, c)
     assert out.shape == (batch, seq_len, d + 1)
 
 
@@ -233,7 +233,7 @@ def test_hope_gradient_flow(dtype):
     positions = jnp.arange(seq_len)
 
     def loss_fn(z):
-        out = hope(z, positions, c=c)
+        out = hope(z, positions, c)
         return jnp.sum(out**2)
 
     grad = jax.grad(loss_fn)(z)
@@ -253,10 +253,10 @@ def test_hope_jit_compatibility(dtype):
 
     @jax.jit
     def apply_hope(z):
-        return hope(z, positions, c=c)
+        return hope(z, positions, c)
 
     out = apply_hope(z)
-    out_eager = hope(z, positions, c=c)
+    out_eager = hope(z, positions, c)
 
     assert jnp.allclose(out, out_eager, atol=1e-6)
 
@@ -294,9 +294,9 @@ def test_hope_rejects_odd_spatial_dim(d):
     with pytest.raises(ValueError, match="must be even, got"):
         hope_rotate_space(z[..., 1:], positions)
     with pytest.raises(ValueError, match="must be even, got"):
-        hope(z, positions)
+        hope(z, positions, 1.0)
     with pytest.raises(ValueError, match="must be even, got"):
-        jax.jit(hope)(z, positions)
+        jax.jit(hope)(z, positions, 1.0)
 
 
 @pytest.mark.parametrize("d_input", [4, 8])
@@ -314,13 +314,13 @@ def test_hope_batched_positions_match_per_row(dtype):
     z = _make_hyperboloid_seq(jax.random.PRNGKey(21), batch, seq_len, d, c=c).astype(dtype)
     positions_BS = jnp.arange(seq_len)[None, :] + jnp.array([0, 5, 113])[:, None]  # distinct offsets per row
 
-    out = hope(z, positions_BS, c=c)
+    out = hope(z, positions_BS, c)
     out_module = HyperbolicRoPE(dim=d)(z, positions_BS, c=c)
 
     assert out.shape == z.shape
     assert jnp.array_equal(out_module, out)
     for b in range(batch):
-        assert jnp.array_equal(out[b], hope(z[b], positions_BS[b], c=c))
+        assert jnp.array_equal(out[b], hope(z[b], positions_BS[b], c))
 
 
 def _helm_apply_rotary_emb_np(x, positions, base):
@@ -362,7 +362,7 @@ def test_hope_rotate_space_matches_helm_complex_rotation(dtype):
 
     # hope rotates the spatial part with this function, then rebuilds time.
     z = _make_hyperboloid_seq(jax.random.PRNGKey(6), batch, seq_len, d).astype(dtype)
-    assert jnp.array_equal(hope(z, positions)[..., 1:], hope_rotate_space(z[..., 1:], positions))
+    assert jnp.array_equal(hope(z, positions, 1.0)[..., 1:], hope_rotate_space(z[..., 1:], positions))
 
 
 @pytest.mark.parametrize("low_dtype", [jnp.bfloat16, jnp.float16])

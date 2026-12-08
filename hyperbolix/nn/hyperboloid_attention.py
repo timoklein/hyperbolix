@@ -49,7 +49,8 @@ _MASK_FILL = -1e18
 
 
 def focus_transform(
-    x_D: Float[Array, "... D"],
+    x: Float[Array, "... D"],
+    *,
     temperature: Float[Array, ""],
     power: float,
     eps: float = 1e-7,
@@ -66,7 +67,7 @@ def focus_transform(
 
     Parameters
     ----------
-    x_D : Array, shape (..., D)
+    x : Array, shape (..., D)
         Input spatial features.
     temperature : scalar Array
         Temperature ``t``; the features are divided by ``|t| + eps``.
@@ -80,6 +81,7 @@ def focus_transform(
     Array, shape (..., D)
         Focus-transformed features with ``||output|| ≈ ||relu(x)/|t|||``.
     """
+    x_D = x
     # Temperature-scaled ReLU
     scaled_relu_D = (jax.nn.relu(x_D) + eps) / (jnp.abs(temperature) + eps)  # (..., D)
 
@@ -357,8 +359,8 @@ class HyperbolicLinearAttention(_HyperbolicAttentionBase):
         # Fixed t = 1 in the compute dtype: a temperature scales phi(Q) and phi(K) alike and
         # cancels in the ratio below (class docstring).
         temperature = jnp.asarray(1.0, dtype=query_spatial_BNHD.dtype)
-        focused_query_BNHD = focus_transform(query_spatial_BNHD, temperature, self.power, eps)
-        focused_key_BNHD = focus_transform(key_spatial_BNHD, temperature, self.power, eps)
+        focused_query_BNHD = focus_transform(query_spatial_BNHD, temperature=temperature, power=self.power, eps=eps)
+        focused_key_BNHD = focus_transform(key_spatial_BNHD, temperature=temperature, power=self.power, eps=eps)
 
         if causal:
             # Causal linear attention via cumulative sum (Katharopoulos et al. 2020)

@@ -466,12 +466,13 @@ class LorentzMLA(nnx.Module):
         query_space_BSHK = query_space_BSX.reshape(B, S, H, N + P)  # (B, S, H, K)
         query_nope_BSHN = query_space_BSHK[..., :N]  # (B, S, H, N)
         # Heads sit after the sequence axis: positions (S,) -> (S, 1), (B, S) -> (B, S, 1).
-        query_rope_BSHP = hope_rotate_space(query_space_BSHK[..., N:], positions[..., None], self.rope_base)  # (B, S, H, P)
+        # (B, S, H, P)
+        query_rope_BSHP = hope_rotate_space(query_space_BSHK[..., N:], positions[..., None], base=self.rope_base)
 
         # 2. Latent and the shared rotated key: one GEMM, split [latent | rope].
         latent_rope_BSY = self.wkv_a(x_BSA, c, c, return_space=True)  # (B, S, Y) = (B, S, R+P)
         latent_BSR = latent_rope_BSY[..., :R]  # (B, S, R)
-        key_rope_BSP = hope_rotate_space(latent_rope_BSY[..., R:], positions, self.rope_base)  # (B, S, P), one per token
+        key_rope_BSP = hope_rotate_space(latent_rope_BSY[..., R:], positions, base=self.rope_base)  # (B, S, P), one per token
 
         # 3. Normalize the latent into a point, then decompress keys and values for all heads.
         # The latent is normalized and given its time coordinate in the promotion of the working

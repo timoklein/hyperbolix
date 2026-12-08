@@ -344,7 +344,7 @@ def test_hypconv_hyperboloid_kernel_init_reset_params():
     expected_uniform_std = bound / jnp.sqrt(3.0)  # std of U(-bound, bound)
     assert abs(float(jnp.std(layer_uniform.kernel[...])) - float(expected_uniform_std)) < 0.2 * float(expected_uniform_std)
 
-    hcat_out_ambient_dim = hcat_ambient_dim(in_channels, (kernel_size, kernel_size))
+    hcat_out_ambient_dim = hcat_ambient_dim(in_channels=in_channels, kernel_size=(kernel_size, kernel_size))
     expected_fan_in_std = float(jnp.sqrt(1.0 / hcat_out_ambient_dim))
     assert abs(float(jnp.std(layer_fan_in.kernel[...])) - expected_fan_in_std) < 0.2 * expected_fan_in_std
     assert jnp.array_equal(layer_default.kernel[...], layer_fan_in.kernel[...])
@@ -357,7 +357,7 @@ def test_hypconv_hyperboloid_uniform_and_default_alias_keep_old_kernel():
     # The old default's draw, spelled out: U(-0.02, 0.02) from the first params key of the seed.
     old_kernel = jax.random.uniform(
         nnx.Rngs(42).params(),
-        (out_channels, hcat_ambient_dim(in_channels, (kernel_size, kernel_size))),
+        (out_channels, hcat_ambient_dim(in_channels=in_channels, kernel_size=(kernel_size, kernel_size))),
         dtype=jnp.float32,
         minval=-0.02,
         maxval=0.02,
@@ -526,7 +526,7 @@ def test_extract_patches_rejects_invalid_padding(padding):
     from hyperbolix.nn import extract_patches
 
     with pytest.raises(ValueError, match="padding"):
-        extract_patches(_feature_map(1.0), (3, 3), (1, 1), padding)
+        extract_patches(_feature_map(1.0), None, kernel_size=(3, 3), stride=(1, 1), padding=padding, pad_mode="edge")
 
 
 @pytest.mark.parametrize("pad_mode", ["zeros", "Origin", "reflect"])
@@ -535,7 +535,7 @@ def test_extract_patches_rejects_invalid_pad_mode(pad_mode):
     from hyperbolix.nn import extract_patches
 
     with pytest.raises(ValueError, match="pad_mode"):
-        extract_patches(_feature_map(1.0), (3, 3), (1, 1), "SAME", pad_mode, 1.0)
+        extract_patches(_feature_map(1.0), 1.0, kernel_size=(3, 3), stride=(1, 1), padding="SAME", pad_mode=pad_mode)
 
 
 # --------------------------------------------------------------------------- #
@@ -567,7 +567,7 @@ def _hcat_of_patches(x, manifold, kernel_size, stride, padding, pad_mode, c):
     """The 1.6 route: explicit patches, then one `hcat` per patch. Returns (B, H', W', A)."""
     from hyperbolix.nn import extract_patches
 
-    patches = extract_patches(x, kernel_size, stride, padding, pad_mode, c)
+    patches = extract_patches(x, c, kernel_size=kernel_size, stride=stride, padding=padding, pad_mode=pad_mode)
     batch, out_h, out_w, kh, kw, in_c = patches.shape
     hcat_NA = jax.vmap(manifold.hcat, in_axes=(0, None))(patches.reshape(-1, kh * kw, in_c), c)
     return hcat_NA.reshape(batch, out_h, out_w, -1)

@@ -160,6 +160,7 @@ def _apply_rotary_interleaved(
 def hope_rotate_space(
     x_space: Float[Array, "... seq d"],
     positions: Float[Array, "..."],
+    *,
     base: float = 10000.0,
 ) -> Float[Array, "... seq d"]:
     """Rotate a spatial tensor with the HOPE / RoPE interleaved-pair rotation.
@@ -232,7 +233,8 @@ def hope_rotate_space(
 def hope(
     z: Float[Array, "... seq d_plus_1"],
     positions: Float[Array, "..."],
-    c: float = 1.0,
+    c: float,
+    *,
     base: float = 10000.0,
     eps: float = 1e-7,
 ) -> Float[Array, "... seq d_plus_1"]:
@@ -259,8 +261,8 @@ def hope(
         ``(batch, seq_len, d+1)``. Axes are aligned from the right, so axes between
         batch and sequence need singleton axes (``(batch, 1, seq_len)`` for
         ``(batch, heads, seq_len, d+1)``). See :func:`hope_rotate_space`.
-    c : float, optional
-        Curvature parameter (default: 1.0).
+    c : float
+        Curvature parameter (positive).
     base : float, optional
         Frequency base for rotation angles (default: 10000.0).
     eps : float, optional
@@ -278,7 +280,7 @@ def hope(
     spatial_SD = z[..., 1:]  # (..., S, D) where S=seq, D=spatial dim
 
     # Rotate spatial components (interleaved pairs)
-    rotated_SD = hope_rotate_space(spatial_SD, positions, base)  # (..., S, D)
+    rotated_SD = hope_rotate_space(spatial_SD, positions, base=base)  # (..., S, D)
 
     # Reconstruct time via the hyperboloid constraint (scale = 1 since c_in == c_out),
     # which is exactly the hrc(z, R, c, c) tail this function is documented to equal.
@@ -356,4 +358,4 @@ class HyperbolicRoPE(nnx.Module):
                 f"HyperbolicRoPE: z must have dim + 1 = {self.dim + 1} ambient coordinates (spatial dim "
                 f"{self.dim}) on its last axis, got shape {z.shape}"
             )
-        return hope(z, positions, c, self.base, self.eps)
+        return hope(z, positions, c, base=self.base, eps=self.eps)

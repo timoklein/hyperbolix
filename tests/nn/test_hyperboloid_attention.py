@@ -146,7 +146,7 @@ def test_lorentz_midpoint_gradients_finite():
 def test_focus_all_non_negative():
     """All outputs non-negative (ReLU ensures this)."""
     x = jax.random.normal(jax.random.PRNGKey(5), (8, 16))
-    out = focus_transform(x, jnp.array(1.0), power=2.0)
+    out = focus_transform(x, temperature=jnp.array(1.0), power=2.0)
     assert jnp.all(out >= 0)
 
 
@@ -155,7 +155,7 @@ def test_focus_norm_preserved():
     x = jax.random.normal(jax.random.PRNGKey(6), (8, 16))
     t = jnp.array(1.0)
     eps = 1e-7
-    out = focus_transform(x, t, power=2.0, eps=eps)
+    out = focus_transform(x, temperature=t, power=2.0, eps=eps)
 
     e_tilde = (jax.nn.relu(x) + eps) / (jnp.abs(t) + eps)
     expected_norm = jnp.sqrt(jnp.sum(e_tilde**2, axis=-1) + eps)
@@ -163,7 +163,7 @@ def test_focus_norm_preserved():
 
     assert jnp.allclose(actual_norm, expected_norm, atol=1e-5)
 
-    out_jit = jax.jit(lambda a, b: focus_transform(a, b, power=2.0, eps=eps))(x, t)
+    out_jit = jax.jit(lambda a, b: focus_transform(a, temperature=b, power=2.0, eps=eps))(x, t)
     assert jnp.allclose(out_jit, out, atol=1e-12)
 
 
@@ -171,8 +171,8 @@ def test_focus_higher_power_concentrates():
     """Higher p concentrates mass (entropy decreases)."""
     x = jax.random.normal(jax.random.PRNGKey(7), (16,))
     t = jnp.array(1.0)
-    out_low = focus_transform(x, t, power=1.5)
-    out_high = focus_transform(x, t, power=4.0)
+    out_low = focus_transform(x, temperature=t, power=1.5)
+    out_high = focus_transform(x, temperature=t, power=4.0)
 
     # Normalise to distributions
     def entropy(v):
@@ -189,7 +189,7 @@ def test_focus_temperature_gradient_finite():
     t = jnp.array(1.0)
 
     def fn(x_in, temp):
-        return jnp.sum(focus_transform(x_in, temp, power=2.0) ** 2)
+        return jnp.sum(focus_transform(x_in, temperature=temp, power=2.0) ** 2)
 
     assert jnp.isfinite(fn(x, t))
     assert jnp.isfinite(jax.grad(fn, argnums=1)(x, t))
@@ -444,8 +444,8 @@ def _ref_linear_attend(model, q, k, v, c_attn, c_out, temperature=1.0, den_eps=0
     temp = jnp.asarray(temperature, jnp.float64)
     # focus_transform is a separately-tested public primitive; the roles (applied to
     # query and key, never to value) are what this oracle pins.
-    fq = np.asarray(focus_transform(jnp.asarray(q[..., 1:]), temp, model.power, eps), np.float64)
-    fk = np.asarray(focus_transform(jnp.asarray(k[..., 1:]), temp, model.power, eps), np.float64)
+    fq = np.asarray(focus_transform(jnp.asarray(q[..., 1:]), temperature=temp, power=model.power, eps=eps), np.float64)
+    fk = np.asarray(focus_transform(jnp.asarray(k[..., 1:]), temperature=temp, power=model.power, eps=eps), np.float64)
     vs = v[..., 1:]
 
     kv = np.einsum("bnhd,bnhe->bhde", fk, vs)
@@ -475,8 +475,8 @@ def _ref_causal_linear_attend(model, q, k, v, c_attn, c_out, temperature=1.0, de
     q, k, v = (np.asarray(a, np.float64) for a in (q, k, v))
     eps = model.eps
     temp = jnp.asarray(temperature, jnp.float64)
-    fq = np.asarray(focus_transform(jnp.asarray(q[..., 1:]), temp, model.power, eps), np.float64)
-    fk = np.asarray(focus_transform(jnp.asarray(k[..., 1:]), temp, model.power, eps), np.float64)
+    fq = np.asarray(focus_transform(jnp.asarray(q[..., 1:]), temperature=temp, power=model.power, eps=eps), np.float64)
+    fk = np.asarray(focus_transform(jnp.asarray(k[..., 1:]), temperature=temp, power=model.power, eps=eps), np.float64)
     vs = v[..., 1:]
 
     seq_len = fq.shape[1]
@@ -801,8 +801,8 @@ def test_linear_attention_output_unchanged_where_denominator_is_large(causal):
 
     q, k, v = _ref_project_qkv(model, x, c, c)
     one = jnp.asarray(1.0, jnp.float64)
-    fq_BNHD = np.asarray(focus_transform(jnp.asarray(q[..., 1:]), one, model.power, model.eps))
-    fk_BNHD = np.asarray(focus_transform(jnp.asarray(k[..., 1:]), one, model.power, model.eps))
+    fq_BNHD = np.asarray(focus_transform(jnp.asarray(q[..., 1:]), temperature=one, power=model.power, eps=model.eps))
+    fk_BNHD = np.asarray(focus_transform(jnp.asarray(k[..., 1:]), temperature=one, power=model.power, eps=model.eps))
     seq_len = fq_BNHD.shape[1]
     mask_NM = np.tril(np.ones((seq_len, seq_len))) if causal else np.ones((seq_len, seq_len))
     den_BNH = (np.einsum("bnhd,bmhd->bnhm", fq_BNHD, fk_BNHD) * mask_NM[None, :, None, :]).sum(-1)

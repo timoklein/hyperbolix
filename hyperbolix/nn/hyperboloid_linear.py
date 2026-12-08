@@ -294,7 +294,7 @@ def _hyperboloid_plfc_lift(
     # sinh_lift_to_hyperboloid hard-clips sqrt(c)*v to ±v_max before the sinh (NOT expmap_0, which
     # applies sinh to the norm). The constructor's
     # _assert_v_max_safe keeps the bare jnp.sinh inside the helper safe from float32 overflow.
-    res_BAo = sinh_lift_to_hyperboloid(v_BO, c, v_max)  # (B, Ao)
+    res_BAo = sinh_lift_to_hyperboloid(v_BO, c, v_max=v_max)  # (B, Ao)
 
     # Intrinsic gyro-bias: y ← y ⊕ exp_0([0, b]) (Shi et al. 2026, Sec. 4.1)
     if gyro_bias_O is not None:
@@ -495,7 +495,7 @@ def _fgg_spacelike_V(
     # float32 parameters (the usual mixed precision) would run the sinh/cosh in bfloat16. For equal
     # dtypes the casts are no-ops and V is the same bit for bit.
     v_dtype = jnp.promote_types(U_IO.dtype, x_dtype)
-    V_AiO = build_spacelike_V(U_IO.astype(v_dtype), bias_O.astype(v_dtype), c, eps)  # (Ai, O)
+    V_AiO = build_spacelike_V(U_IO.astype(v_dtype), bias_O.astype(v_dtype), c, eps=eps)  # (Ai, O)
     return V_AiO.astype(x_dtype)
 
 

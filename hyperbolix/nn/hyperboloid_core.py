@@ -53,9 +53,10 @@ from hyperbolix.utils.precision import MATMUL_PRECISION as MATMUL_PRECISION  # r
 
 
 def build_spacelike_V(
-    U_IO: Float[Array, "I O"],
-    b_O: Float[Array, "O"],
+    U: Float[Array, "I O"],
+    b: Float[Array, "O"],
     c: ScalarCurvature,
+    *,
     eps: float = 1e-7,
 ) -> Float[Array, "Ai O"]:
     """Build spacelike V matrix with Minkowski metric absorbed.
@@ -67,9 +68,9 @@ def build_spacelike_V(
 
     Parameters
     ----------
-    U_IO : Array, shape (I, O)
+    U : Array, shape (I, O)
         Euclidean weight matrix. I = in_spatial, O = out_spatial.
-    b_O : Array, shape (O,)
+    b : Array, shape (O,)
         Bias per output neuron.
     c : float
         Curvature parameter (positive).
@@ -87,6 +88,7 @@ def build_spacelike_V(
     Klis et al. "Fast and Geometrically Grounded Lorentz Neural Networks" (2026), Eq. 12.
     """
     # Dimension key: I=in_spatial, O=out_spatial, Ai=in_ambient (I+1)
+    U_IO, b_O = U, b
 
     # The weight's dtype decides: a float64 `c` must not promote a float32 V under x64.
     c = jnp.asarray(c, dtype=U_IO.dtype)
@@ -120,11 +122,12 @@ def build_spacelike_V(
 
 def extract_patches(
     x: Float[Array, "batch height width in_channels"],
+    c: float | None,
+    *,
     kernel_size: tuple[int, int],
     stride: tuple[int, int],
     padding: str,
     pad_mode: str = "edge",
-    c: float | None = None,
 ) -> Float[Array, "batch out_height out_width kernel_h kernel_w in_channels"]:
     """Extract receptive-field patches for hyperboloid convolutions.
 
@@ -149,6 +152,9 @@ def extract_patches(
     ----------
     x : Array, shape (B, H, W, in_channels)
         Input feature map of hyperboloid points (ambient channels, time first).
+    c : float or None
+        Curvature of the points. Read only for ``pad_mode="origin"``, where ``None`` raises;
+        ``pad_mode="edge"`` and ``"VALID"`` padding accept ``None``.
     kernel_size : tuple[int, int]
         ``(kernel_h, kernel_w)``.
     stride : tuple[int, int]
@@ -157,8 +163,6 @@ def extract_patches(
         ``"SAME"`` or ``"VALID"``. Only ``"SAME"`` triggers manual padding.
     pad_mode : str, optional
         ``"edge"`` or ``"origin"`` (default: ``"edge"``).
-    c : float or None, optional
-        Curvature, required only for ``pad_mode="origin"`` (default: None).
 
     Returns
     -------
@@ -237,7 +241,7 @@ def extract_patches(
     return patches_BHWkhkwC
 
 
-def hcat_ambient_dim(in_channels: int, kernel_size: tuple[int, int]) -> int:
+def hcat_ambient_dim(*, in_channels: int, kernel_size: tuple[int, int]) -> int:
     """Output ambient dimension of HCat/LogCat over a ``kh*kw`` receptive field.
 
     Concatenating ``N = kh*kw`` hyperboloid points (each with ``in_channels - 1``
@@ -305,8 +309,9 @@ def spatial_to_hyperboloid(
 
 
 def sinh_lift_to_hyperboloid(
-    spatial_BO: Float[Array, "... O"],
+    spatial: Float[Array, "... O"],
     c: ScalarCurvature,
+    *,
     v_max: float,
     eps: float = 1e-7,
 ) -> Float[Array, "... O_plus_1"]:
@@ -338,7 +343,7 @@ def sinh_lift_to_hyperboloid(
 
     Parameters
     ----------
-    spatial_BO : Array, shape (..., O)
+    spatial : Array, shape (..., O)
         Per-output scores (the sinh argument, pre-scaling). ``O = out_dim - 1``.
     c : float
         Curvature parameter (positive).
@@ -352,6 +357,7 @@ def sinh_lift_to_hyperboloid(
     Array, shape (..., O+1)
         Points on the hyperboloid with curvature ``c`` (time coordinate first).
     """
+    spatial_BO = spatial
     c = jnp.asarray(c, dtype=spatial_BO.dtype)  # the input's dtype decides, not a float64 `c`
     sqrt_c = jnp.sqrt(c)
     arg_BO = sqrt_c * spatial_BO

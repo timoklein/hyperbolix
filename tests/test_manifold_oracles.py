@@ -476,7 +476,7 @@ def test_sinh_lift_is_elementwise_sinh_over_sqrt_c_with_lorentz_time(c: float):
     v_max = 5.0
     spatial_BO = jnp.array([[0.3, -0.5, 0.1], [0.0, 0.2, -0.05]], dtype=F64)
 
-    lifted_BA = sinh_lift_to_hyperboloid(spatial_BO, c, v_max)
+    lifted_BA = sinh_lift_to_hyperboloid(spatial_BO, c, v_max=v_max)
 
     sqrt_c = np.sqrt(c)
     expected_spatial = np.sinh(sqrt_c * np.asarray(spatial_BO)) / sqrt_c
@@ -498,8 +498,8 @@ def test_sinh_lift_saturates_at_v_max(c: float):
     v_max = 5.0
     big_BO = jnp.array([[100.0, -200.0]], dtype=F64)
 
-    lifted_once = sinh_lift_to_hyperboloid(big_BO, c, v_max)
-    lifted_twice = sinh_lift_to_hyperboloid(2.0 * big_BO, c, v_max)
+    lifted_once = sinh_lift_to_hyperboloid(big_BO, c, v_max=v_max)
+    lifted_twice = sinh_lift_to_hyperboloid(2.0 * big_BO, c, v_max=v_max)
 
     assert np.allclose(np.asarray(lifted_once), np.asarray(lifted_twice), rtol=1e-14)
     saturated = np.sinh(v_max) / np.sqrt(c)
@@ -544,9 +544,9 @@ def test_sinh_lift_is_bit_identical_to_the_old_spelling_on_finite_scores(c: floa
     weight_BA = jax.random.normal(key_w, (6, 5), dtype=dtype)
 
     def contraction(lift):
-        return lambda s: jnp.sum(weight_BA * lift(s, c, v_max))
+        return lambda s: jnp.sum(weight_BA * lift(s, c, v_max=v_max))
 
-    new_BA = sinh_lift_to_hyperboloid(spatial_BO, c, v_max)
+    new_BA = sinh_lift_to_hyperboloid(spatial_BO, c, v_max=v_max)
     old_BA = _old_sinh_lift(spatial_BO, c, v_max)
     grad_new_BO = jax.grad(contraction(sinh_lift_to_hyperboloid))(spatial_BO)
     grad_old_BO = jax.grad(contraction(_old_sinh_lift))(spatial_BO)
@@ -571,8 +571,8 @@ def test_sinh_lift_passes_a_non_finite_score_through_instead_of_clipping_it(c: f
     good_O = jnp.array([0.4, -0.2, 0.7, 0.3], dtype=F64)
     bad_O = jnp.array([jnp.inf, -jnp.inf, jnp.nan, 0.3], dtype=F64)
 
-    lifted_BA = sinh_lift_to_hyperboloid(jnp.stack([good_O, bad_O]), c, v_max)
-    finite_only_BA = sinh_lift_to_hyperboloid(good_O[None, :], c, v_max)
+    lifted_BA = sinh_lift_to_hyperboloid(jnp.stack([good_O, bad_O]), c, v_max=v_max)
+    finite_only_BA = sinh_lift_to_hyperboloid(good_O[None, :], c, v_max=v_max)
 
     bad_A = np.asarray(lifted_BA[1])
     assert np.isposinf(bad_A[1]) and np.isneginf(bad_A[2]) and np.isnan(bad_A[3])
@@ -582,7 +582,7 @@ def test_sinh_lift_passes_a_non_finite_score_through_instead_of_clipping_it(c: f
     # Neighbouring row: untouched, bit for bit.
     assert np.asarray(lifted_BA[0]).tobytes() == np.asarray(finite_only_BA[0]).tobytes()
     # The finite column of the diverged row itself: also the value an all-finite call would give.
-    healthy_BA = sinh_lift_to_hyperboloid(bad_O.at[:3].set(good_O[:3])[None, :], c, v_max)
+    healthy_BA = sinh_lift_to_hyperboloid(bad_O.at[:3].set(good_O[:3])[None, :], c, v_max=v_max)
     assert np.asarray(lifted_BA[1, 4]).tobytes() == np.asarray(healthy_BA[0, 4]).tobytes()
 
 
