@@ -269,7 +269,7 @@ def test_hyperbolic_rope_module():
     z = _make_hyperboloid_seq(key, batch, seq_len, d, c=c)
     positions = jnp.arange(seq_len)
 
-    rope = HyperbolicRoPE(dim=d, max_seq_len=64)
+    rope = HyperbolicRoPE(dim=d)
     out = rope(z, positions, c=c)
 
     assert out.shape == z.shape

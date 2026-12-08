@@ -300,10 +300,6 @@ class HyperbolicRoPE(nnx.Module):
     dim : int
         Spatial dimension d (must be even; an odd ``dim`` raises ``ValueError``). The call
         raises ``ValueError`` on points whose spatial dimension is not ``dim``.
-    max_seq_len : int, optional
-        Maximum sequence length (default: 2048). Stored only, it has no effect: the
-        rotation angles are computed from ``positions`` on the fly, and positions of any
-        size are accepted.
     base : float, optional
         Frequency base for rotation angles (default: 10000.0).
     eps : float, optional
@@ -317,7 +313,6 @@ class HyperbolicRoPE(nnx.Module):
     def __init__(
         self,
         dim: int,
-        max_seq_len: int = 2048,
         base: float = 10000.0,
         eps: float = 1e-7,
     ):
@@ -327,7 +322,6 @@ class HyperbolicRoPE(nnx.Module):
                 f"acts on adjacent pairs), got {dim}"
             )
         self.dim = dim
-        self.max_seq_len = max_seq_len
         self.base = base
         self.eps = eps
 
