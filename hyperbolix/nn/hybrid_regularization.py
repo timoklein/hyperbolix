@@ -106,7 +106,7 @@ class HyperPPFeatureScaling(nnx.Module):
     def __call__(
         self,
         x: Float[Array, "B D"],
-        c: float | Array,
+        c: float,
     ) -> Float[Array, "B D"]:
         """Apply Hyper++ feature scaling pipeline.
 
@@ -114,7 +114,7 @@ class HyperPPFeatureScaling(nnx.Module):
         ----------
         x : Array of shape (B, D)
             Euclidean features from the last Euclidean layer.
-        c : float or Array
+        c : float
             Curvature of the manifold the features are mapped to next (positive).
 
         Returns

@@ -90,7 +90,7 @@ class HyperboloidFHCNNMLR(nnx.Module):
     def __call__(
         self,
         x: Float[Array, "batch in_dim"],
-        c: float | Array,
+        c: float,
     ) -> Float[Array, "batch out_dim"]:
         """
         Forward pass through the hyperbolic regression layer.
@@ -99,7 +99,7 @@ class HyperboloidFHCNNMLR(nnx.Module):
         ----------
         x : Array of shape (batch, in_dim)
             Input tensor where the hyperbolic_axis is last
-        c : float or Array
+        c : float
             Curvature of the input hyperboloid (positive).
 
         Returns
@@ -209,7 +209,7 @@ class HyperboloidFGGMLR(nnx.Module):
         ----------
         x : Array, shape (B, Ai)
             Input points on the hyperboloid with curvature ``c``.
-        c : float or Array
+        c : float
             Curvature of the input hyperboloid (positive).
 
         Returns

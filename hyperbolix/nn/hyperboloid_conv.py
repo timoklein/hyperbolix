@@ -152,7 +152,7 @@ class HyperboloidHRCConv2D(nnx.Module):
     def __call__(
         self,
         x: Float[Array, "batch height width in_channels"],
-        c: float | Array,
+        c: float,
     ) -> Float[Array, "batch out_height out_width out_channels"]:
         """
         Forward pass through the Lorentz convolutional layer.
@@ -168,7 +168,7 @@ class HyperboloidHRCConv2D(nnx.Module):
         x : Array of shape (batch, height, width, in_channels)
             Input feature map where x[..., 0] is time component and
             x[..., 1:] are space components on the Lorentz manifold
-        c : float or Array
+        c : float
             Curvature of the input and output hyperboloid (positive).
 
         Returns
@@ -445,7 +445,7 @@ class HyperboloidFHCNNConv2D(nnx.Module):
     def __call__(
         self,
         x: Float[Array, "batch height width in_channels"],
-        c: float | Array,
+        c: float,
     ) -> Float[Array, "batch out_height out_width out_channels"]:
         """
         Forward pass through the hyperbolic convolutional layer.
@@ -454,7 +454,7 @@ class HyperboloidFHCNNConv2D(nnx.Module):
         ----------
         x : Array of shape (batch, height, width, in_channels)
             Input feature map where each pixel is a point on the Hyperboloid manifold
-        c : float or Array
+        c : float
             Curvature of the input and output hyperboloid (positive).
 
         Returns
@@ -626,7 +626,7 @@ class HyperboloidFHNNConv2D(nnx.Module):
     def __call__(
         self,
         x: Float[Array, "batch height width in_channels"],
-        c: float | Array,
+        c: float,
         *,
         deterministic: bool | None = None,
     ) -> Float[Array, "batch out_height out_width out_channels"]:
@@ -636,7 +636,7 @@ class HyperboloidFHNNConv2D(nnx.Module):
         ----------
         x : Array of shape (batch, height, width, in_channels)
             Input feature map where each pixel is a point on the Hyperboloid manifold
-        c : float or Array
+        c : float
             Curvature of the input and output hyperboloid (positive).
         deterministic : bool or None
             If True, dropout is disabled. None uses the inner ``nnx.Dropout``'s
@@ -668,7 +668,7 @@ class HyperboloidFHNNConv2D(nnx.Module):
     def _native_forward(
         self,
         x: Float[Array, "batch height width in_channels"],
-        c: float | Array,
+        c: float,
     ) -> Float[Array, "batch out_height out_width out_channels"]:
         """HCat + FHNN linear without the patch tensor (no activation, dropout inactive).
 
@@ -693,7 +693,7 @@ class HyperboloidFHNNConv2D(nnx.Module):
     def _patch_forward(
         self,
         x: Float[Array, "batch height width in_channels"],
-        c: float | Array,
+        c: float,
         deterministic: bool | None,
     ) -> Float[Array, "batch out_height out_width out_channels"]:
         """Explicit patches, one ``hcat`` per patch, then activation, dropout and the FHNN linear map."""
@@ -877,7 +877,7 @@ class HyperboloidFGGConv2D(nnx.Module):
     def __call__(
         self,
         x: Float[Array, "batch height width in_channels"],
-        c: float | Array,
+        c: float,
     ) -> Float[Array, "batch out_height out_width out_channels"]:
         """Forward pass through the FGG convolutional layer.
 
@@ -885,7 +885,7 @@ class HyperboloidFGGConv2D(nnx.Module):
         ----------
         x : Array, shape (B, H, W, in_channels)
             Input feature map on the hyperboloid.
-        c : float or Array
+        c : float
             Curvature of the input and output hyperboloid (positive).
 
         Returns
@@ -1224,7 +1224,7 @@ class HyperboloidILNNConv2D(nnx.Module):
     def __call__(
         self,
         x: Float[Array, "batch height width in_channels"],
-        c: float | Array,
+        c: float,
     ) -> Float[Array, "batch out_height out_width out_channels"]:
         """
         Forward pass through the ILNN hyperboloid convolutional layer (LogCat + PLFC).
@@ -1233,7 +1233,7 @@ class HyperboloidILNNConv2D(nnx.Module):
         ----------
         x : Array of shape (batch, height, width, in_channels)
             Input feature map where each pixel is a point on the Hyperboloid manifold
-        c : float or Array
+        c : float
             Curvature of the input and output hyperboloid (positive).
 
         Returns

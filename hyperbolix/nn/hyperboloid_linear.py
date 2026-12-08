@@ -668,7 +668,7 @@ class HyperboloidFHCNNLinear(nnx.Module):
     def __call__(
         self,
         x: Float[Array, "batch in_dim"],
-        c: float | Array,
+        c: float,
     ) -> Float[Array, "batch out_dim"]:
         """
         Forward pass through the FHCNN hyperbolic linear layer.
@@ -677,7 +677,7 @@ class HyperboloidFHCNNLinear(nnx.Module):
         ----------
         x : Array of shape (batch, in_dim)
             Input tensor where the hyperbolic_axis is last. x.shape[-1] must equal self.in_dim.
-        c : float or Array
+        c : float
             Curvature of the input and output hyperboloid (positive).
 
         Returns
@@ -820,7 +820,7 @@ class HyperboloidFHNNLinear(nnx.Module):
     def __call__(
         self,
         x: Float[Array, "batch in_dim"],
-        c: float | Array,
+        c: float,
         *,
         deterministic: bool | None = None,
     ) -> Float[Array, "batch out_dim"]:
@@ -830,7 +830,7 @@ class HyperboloidFHNNLinear(nnx.Module):
         ----------
         x : Array of shape (batch, in_dim)
             Input tensor. x.shape[-1] must equal self.in_dim.
-        c : float or Array
+        c : float
             Curvature of the input and output hyperboloid (positive).
         deterministic : bool or None
             If True, dropout is disabled. None uses the inner ``nnx.Dropout``'s
@@ -972,7 +972,7 @@ class HyperboloidPLFCLinear(nnx.Module):
     def __call__(
         self,
         x: Float[Array, "batch in_dim"],
-        c: float | Array,
+        c: float,
     ) -> Float[Array, "batch out_dim"]:
         """
         Forward pass through the PLFC hyperboloid linear layer.
@@ -981,7 +981,7 @@ class HyperboloidPLFCLinear(nnx.Module):
         ----------
         x : Array of shape (batch, in_dim)
             Input tensor. x.shape[-1] must equal self.in_dim.
-        c : float or Array
+        c : float
             Curvature of the input and output hyperboloid (positive).
 
         Returns
@@ -1323,7 +1323,7 @@ class HyperboloidFGGLinear(nnx.Module):
     def __call__(
         self,
         x: Float[Array, "batch in_dim"],
-        c: float | Array,
+        c: float,
     ) -> Float[Array, "batch out_dim"]:
         """Forward pass through the FGG linear layer.
 
@@ -1332,7 +1332,7 @@ class HyperboloidFGGLinear(nnx.Module):
         x : Array, shape (B, Ai)
             Input points on the hyperboloid with curvature ``c``.
             Ai = in_dim (ambient dimension).
-        c : float or Array
+        c : float
             Curvature of the input and output hyperboloid (positive).
 
         Returns
