@@ -1693,3 +1693,17 @@ def test_radam_accepts_a_second_moment_saved_with_the_full_point_shape():
     assert jnp.array_equal(
         cast(RAdamState, state_old).m2["table"], jnp.broadcast_to(cast(RAdamState, state_new).m2["table"], table0.shape)
     )
+
+
+def test_optimizers_require_learning_rate_and_take_options_by_keyword():
+    """2.0 signature: ``riemannian_sgd(learning_rate, *, ...)`` and ``riemannian_adam(learning_rate, *, ...)``."""
+    with pytest.raises(TypeError):
+        riemannian_sgd()  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        riemannian_adam()  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        riemannian_sgd(0.1, 0.9)  # type: ignore[misc]
+    with pytest.raises(TypeError):
+        riemannian_adam(0.1, 0.9)  # type: ignore[misc]
+    riemannian_sgd(0.1, momentum=0.9)
+    riemannian_adam(0.1, beta1=0.9)
