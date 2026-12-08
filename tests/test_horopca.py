@@ -32,7 +32,6 @@ from hyperbolix.decomposition.horopca import _fit_jit, lift_ideals, orthonormali
 from hyperbolix.distributions import wrapped_normal_hyperboloid as wn
 from hyperbolix.manifolds import Euclidean, HalfSpace, Hyperboloid, Klein, Poincare, ProperVelocity
 from hyperbolix.manifolds import isometry_mappings as iso
-from hyperbolix.manifolds.hyperboloid import VERSION_DEFAULT
 from hyperbolix.utils.helpers import compute_pairwise_distances
 
 # One seed suffices for the geometric identities below: each item already checks the identity
@@ -131,8 +130,8 @@ def test_boost_is_isometry(dtype, c, seed):
     boost = H.lorentz_boost(mean, c)
     x_boosted = H.proj_batch(x @ boost.T, c)
 
-    d_before = compute_pairwise_distances(x, H, c, VERSION_DEFAULT)
-    d_after = compute_pairwise_distances(x_boosted, H, c, VERSION_DEFAULT)
+    d_before = compute_pairwise_distances(x, H, c)
+    d_after = compute_pairwise_distances(x_boosted, H, c)
     assert jnp.allclose(d_before, d_after, atol=atol)
     assert bool(jax.vmap(H.is_in_manifold, in_axes=(0, None))(x_boosted, c).all())
 
@@ -149,7 +148,7 @@ def test_horo_projection_preserves_busemann(dtype, c, dim, seed):
     x = _hyp_points(seed, 16, dim, c, sigma=0.5, dtype=dtype)
     for k in (2, 3):
         q = _ortho_q(seed + k, k, dim, dtype)
-        proj = jax.vmap(horo_projection, in_axes=(0, None, None, None))(x, q, c, VERSION_DEFAULT)
+        proj = jax.vmap(horo_projection, in_axes=(0, None, None))(x, q, c)
         b_x = _busemann_coords(H, x, q, c)
         b_proj = _busemann_coords(H, proj, q, c)
         assert jnp.allclose(b_x, b_proj, atol=atol)
@@ -170,13 +169,13 @@ def test_horo_projection_properties(dtype, c, k):
     dim = 6
     x = _hyp_points(10, 16, dim, c, sigma=0.5, dtype=dtype)
     q = _ortho_q(1, k, dim, dtype)
-    proj = jax.vmap(horo_projection, in_axes=(0, None, None, None))(x, q, c, VERSION_DEFAULT)
+    proj = jax.vmap(horo_projection, in_axes=(0, None, None))(x, q, c)
 
     # (a) π(x) is a valid hyperboloid point.
     assert bool(jax.vmap(H.is_in_manifold, in_axes=(0, None))(proj, c).all())
 
     # (b) π(π(x)) == π(x).
-    proj2 = jax.vmap(horo_projection, in_axes=(0, None, None, None))(proj, q, c, VERSION_DEFAULT)
+    proj2 = jax.vmap(horo_projection, in_axes=(0, None, None))(proj, q, c)
     assert jnp.allclose(proj, proj2, atol=atol)
 
     # (c) The spatial part lies in the row span of q (q rows orthonormal ⇒ residual ≈ 0).
@@ -216,7 +215,7 @@ def test_horo_projection_fixes_origin_side_geodesic(dtype, c):
 
     for s in (0.2, 0.5, 1.0):
         candidate = H.expmap(jnp.asarray(s, dtype=dtype) * t_hat, spine, c)
-        proj = horo_projection(candidate, q, c, VERSION_DEFAULT)
+        proj = horo_projection(candidate, q, c)
         assert jnp.allclose(proj, candidate, atol=atol)
 
 
@@ -230,7 +229,7 @@ def test_horo_projection_k1(dtype, c):
     dim = 5
     x = _hyp_points(13, 16, dim, c, sigma=0.5, dtype=dtype)
     q = _ortho_q(5, 1, dim, dtype)  # (1, dim)
-    proj = jax.vmap(horo_projection, in_axes=(0, None, None, None))(x, q, c, VERSION_DEFAULT)
+    proj = jax.vmap(horo_projection, in_axes=(0, None, None))(x, q, c)
 
     q_vec = q[0]
     b_x = jax.vmap(H.busemann, in_axes=(0, None, None))(x, q_vec, c)
@@ -283,8 +282,8 @@ def test_horo_projection_large_radius_matches_float64(k, a, atol):
     q64_KD = _ortho_q(7, k, dim, jnp.float64)
     x64_A = _point_off_first_ideal(q64_KD, a, c, seed=80)
 
-    ref_A = horo_projection(x64_A, q64_KD, c, VERSION_DEFAULT)
-    got_A = horo_projection(x64_A.astype(jnp.float32), q64_KD.astype(jnp.float32), c, VERSION_DEFAULT)
+    ref_A = horo_projection(x64_A, q64_KD, c)
+    got_A = horo_projection(x64_A.astype(jnp.float32), q64_KD.astype(jnp.float32), c)
 
     err = float(H.dist(got_A.astype(jnp.float64), ref_A, c))
     assert err < atol, f"K={k}, a={a}: float32 projection {err:.2e} geodesic from the float64 one"
@@ -421,8 +420,8 @@ def test_input_model_equivalence(dtype, c, model):
     z = HoroPCA(manifold, 2, max_steps=50).fit_transform(_in_model(x_hyp, from_hyp, c), c, key)
     z_ball = HoroPCA(P, 2, max_steps=50).fit_transform(x_ball, c, key)
 
-    d_model = compute_pairwise_distances(z, manifold, c, VERSION_DEFAULT)
-    d_ball = compute_pairwise_distances(z_ball, P, c, VERSION_DEFAULT)
+    d_model = compute_pairwise_distances(z, manifold, c)
+    d_ball = compute_pairwise_distances(z_ball, P, c)
     assert jnp.allclose(d_model, d_ball, atol=atol)
 
 
@@ -494,7 +493,7 @@ def test_centering_at_large_radius_matches_float64():
     x64 = H64.proj_batch(x32.astype(jnp.float64), c)  # the same float32 points, time slot rebuilt in float64
     model32 = HoroPCA(H32, 2, max_steps=20).fit(x32, c, jax.random.PRNGKey(0))
 
-    var64 = float(jnp.mean(compute_pairwise_distances(x64, H64, c, VERSION_DEFAULT) ** 2))
+    var64 = float(jnp.mean(compute_pairwise_distances(x64, H64, c) ** 2))
     assert float(model32.total_variance_) == pytest.approx(var64, rel=1e-3)
 
     model64 = HoroPCA(H64, 2)
@@ -533,8 +532,8 @@ def test_end_to_end_recovery(dtype):
     z = model.transform(x_rot)  # (n, 3) hyperboloid
 
     # Pairwise distances of the recovered 2-D embedding match the original 2-D points.
-    d_orig = np.asarray(compute_pairwise_distances(x2, H, c, VERSION_DEFAULT))
-    d_out = np.asarray(compute_pairwise_distances(z, H, c, VERSION_DEFAULT))
+    d_orig = np.asarray(compute_pairwise_distances(x2, H, c))
+    d_out = np.asarray(compute_pairwise_distances(z, H, c))
     iu = np.triu_indices(n, 1)
     rel = np.abs(d_out[iu] - d_orig[iu]) / (np.abs(d_orig[iu]) + 1e-9)
 
@@ -593,8 +592,8 @@ def test_transform_horopca_ball_coordinates_are_isometric(dtype, c, k):
     proj_NA, ball_NK = transform_horopca(x_NA, q_KD, c)
     assert ball_NK.shape == (20, k)
 
-    d_hyp_NN = compute_pairwise_distances(proj_NA, H, c, VERSION_DEFAULT)
-    d_ball_NN = compute_pairwise_distances(ball_NK, P, c, VERSION_DEFAULT)
+    d_hyp_NN = compute_pairwise_distances(proj_NA, H, c)
+    d_ball_NN = compute_pairwise_distances(ball_NK, P, c)
     assert jnp.allclose(d_hyp_NN, d_ball_NN, atol=atol)
 
 

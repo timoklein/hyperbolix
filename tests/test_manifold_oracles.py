@@ -1466,10 +1466,10 @@ def test_hyperboloid_dist_0_matches_the_arcsinh_closed_form_at_every_radius(dtyp
         x_A = _hyperboloid_point_at_spatial_radius(r, c, direction, dtype)
 
         expected = np.arcsinh(sqrt_c * r) / sqrt_c
-        assert float(manifold.dist_0(x_A, c, version_idx=0)) == pytest.approx(expected, rel=rtol), f"r={r}"
+        assert float(manifold.dist_0(x_A, c)) == pytest.approx(expected, rel=rtol), f"r={r}"
 
         expected_floored = np.arcsinh(np.hypot(sqrt_c * r, 20.0 * eps)) / sqrt_c
-        assert float(manifold.dist_0(x_A, c, version_idx=1)) == pytest.approx(expected_floored, rel=rtol), f"r={r}"
+        assert float(manifold.dist_0(x_A, c, smoothed=True)) == pytest.approx(expected_floored, rel=rtol), f"r={r}"
 
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64], ids=_HYP_DTYPE_IDS)
@@ -1593,9 +1593,9 @@ def test_hyperboloid_gyro_bias_at_the_origin_has_a_nonzero_jacobian(dtype, c: fl
     # The companion guarantee: dist_0's own gradient at the origin must stay finite for both
     # arms (safe_norm / safe_hypot give an exactly-zero, hence finite, VJP there).
     origin_A = manifold.origin(c, dim=dim + 1)
-    for version_idx in (0, 1):
-        g_A = jax.grad(lambda p, v=version_idx: manifold.dist_0(p, c, version_idx=v))(origin_A)
-        assert bool(jnp.all(jnp.isfinite(g_A))), f"non-finite dist_0 gradient at the origin, slot {version_idx}"
+    for smoothed in (False, True):
+        g_A = jax.grad(lambda p, s=smoothed: manifold.dist_0(p, c, smoothed=s))(origin_A)
+        assert bool(jnp.all(jnp.isfinite(g_A))), f"non-finite dist_0 gradient at the origin, smoothed={smoothed}"
 
 
 _EXPMAP_ORIGIN_JACOBIAN_ATOL = {jnp.float32: 1e-6, jnp.float64: 1e-12}
@@ -1770,7 +1770,7 @@ def test_hyperboloid_dist_gradient_agrees_between_float32_and_float64(a: float):
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64], ids=_HYP_DTYPE_IDS)
 def test_hyperboloid_smoothened_arm_has_a_strictly_positive_floor(dtype):
-    """version_idx 1 never returns 0, and equals the plain arm everywhere above its floor.
+    """``smoothed=True`` never returns 0, and equals the plain arm everywhere above its floor.
 
     The floor is ``2·arcsinh(10·eps)/√c``: 2.4e-6 in float32, 4.4e-15 in float64. It is applied in
     quadrature (``hypot(S, ε)``), not through ``smooth_clamp_min``, whose ``log(2)/β`` softplus
@@ -1781,21 +1781,21 @@ def test_hyperboloid_smoothened_arm_has_a_strictly_positive_floor(dtype):
     c = 1.0
     x_A = _hyperboloid_point(2.0, c, e1, dtype)
 
-    floor = float(manifold.dist(x_A, x_A, c, version_idx=1))
+    floor = float(manifold.dist(x_A, x_A, c, smoothed=True))
     expected_floor = 2.0 * np.arcsinh(10.0 * float(jnp.finfo(dtype).eps))
     assert floor > 0.0
     assert floor == pytest.approx(expected_floor, rel=1e-5)
 
     y_A = _hyperboloid_point(2.0, c, np.cos(0.4) * e1 + np.sin(0.4) * e2, dtype)
-    assert float(manifold.dist(x_A, y_A, c, version_idx=1)) == pytest.approx(
-        float(manifold.dist(x_A, y_A, c, version_idx=0)), rel=1e-6
+    assert float(manifold.dist(x_A, y_A, c, smoothed=True)) == pytest.approx(
+        float(manifold.dist(x_A, y_A, c)), rel=1e-6
     )
 
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64], ids=_HYP_DTYPE_IDS)
 @pytest.mark.parametrize("c", CURVATURES)
 def test_hyperboloid_dist_0_smoothened_arm_has_a_strictly_positive_floor(dtype, c: float):
-    """``dist_0(origin, version_idx=1)`` equals ``arcsinh(20·eps)/√c``, and slot 0 is exactly 0.
+    """``dist_0(origin, smoothed=True)`` equals ``arcsinh(20·eps)/√c``, and slot 0 is exactly 0.
 
     2.4e-6 (float32) / 4.4e-15 (float64) at ``c = 1`` — first-order the pairwise smoothened arm's
     ``2·arcsinh(10·eps)/√c``, so the two agree on what "never exactly zero" means. The old
@@ -1805,13 +1805,13 @@ def test_hyperboloid_dist_0_smoothened_arm_has_a_strictly_positive_floor(dtype, 
     manifold = Hyperboloid(dtype=dtype)
     origin_A = manifold.origin(c, dim=9)
 
-    floor = float(manifold.dist_0(origin_A, c, version_idx=1))
+    floor = float(manifold.dist_0(origin_A, c, smoothed=True))
     expected_floor = float(np.arcsinh(20.0 * float(jnp.finfo(dtype).eps)) / np.sqrt(c))
     assert floor > 0.0
     assert floor == pytest.approx(expected_floor, rel=1e-6)
 
     # The plain arm has a hard zero at the origin (safe_norm returns exactly 0 there).
-    assert float(manifold.dist_0(origin_A, c, version_idx=0)) == 0.0
+    assert float(manifold.dist_0(origin_A, c)) == 0.0
 
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64], ids=_HYP_DTYPE_IDS)

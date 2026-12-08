@@ -34,9 +34,9 @@ import pytest
 
 from hyperbolix.manifolds.euclidean import Euclidean
 from hyperbolix.manifolds.halfspace import HalfSpace
-from hyperbolix.manifolds.hyperboloid import VERSION_DEFAULT, Hyperboloid
+from hyperbolix.manifolds.hyperboloid import Hyperboloid
 from hyperbolix.manifolds.klein import Klein
-from hyperbolix.manifolds.poincare import VERSION_MOBIUS_DIRECT, Poincare
+from hyperbolix.manifolds.poincare import Poincare
 from hyperbolix.manifolds.proper_velocity import ProperVelocity
 from hyperbolix.manifolds.stereographic import Stereographic
 
@@ -98,7 +98,6 @@ class ManifoldCase(NamedTuple):
     name: str
     make: Callable[[jnp.dtype], object]
     c: float
-    version_idx: int | None
     x_raw: list[float]
     y_raw: list[float]
     x2_raw: list[float]
@@ -112,7 +111,6 @@ CASES = [
         name="Euclidean",
         make=lambda dtype: Euclidean(dtype=dtype),
         c=0.0,
-        version_idx=None,
         # d = √2 — the old Euclidean "no recompilation" test compared this to the equally
         # translation-invariant d([1,1],[2,2]) and so would have passed for any constant.
         x_raw=[0.0, 0.0],
@@ -126,7 +124,6 @@ CASES = [
         name="PoincareBall",
         make=lambda dtype: Poincare(dtype=dtype),
         c=1.0,
-        version_idx=VERSION_MOBIUS_DIRECT,
         x_raw=[0.1, 0.2],
         y_raw=[0.3, 0.4],
         x2_raw=[0.15, 0.25],
@@ -138,7 +135,6 @@ CASES = [
         name="Hyperboloid",
         make=lambda dtype: Hyperboloid(dtype=dtype),
         c=1.0,
-        version_idx=VERSION_DEFAULT,
         x_raw=[1.0, 0.1, 0.2],
         y_raw=[1.0, 0.3, 0.4],
         x2_raw=[1.0, 0.15, 0.25],
@@ -150,7 +146,6 @@ CASES = [
         name="ProperVelocity",
         make=lambda dtype: ProperVelocity(dtype=dtype),
         c=1.0,
-        version_idx=None,
         x_raw=[0.1, 0.2],
         y_raw=[0.3, 0.4],
         x2_raw=[0.15, 0.25],
@@ -162,7 +157,6 @@ CASES = [
         name="Klein",
         make=lambda dtype: Klein(dtype=dtype),
         c=1.0,
-        version_idx=None,
         x_raw=[0.1, 0.2],
         y_raw=[0.3, 0.4],
         x2_raw=[0.15, 0.25],
@@ -174,7 +168,6 @@ CASES = [
         name="HalfSpace",
         make=lambda dtype: HalfSpace(dtype=dtype),
         c=1.0,
-        version_idx=None,
         # Last coordinate is the height (> 0); o = (0, 1) at c = 1.
         x_raw=[0.1, 0.5],
         y_raw=[0.3, 0.9],
@@ -191,7 +184,7 @@ CASE_IDS = [case.name for case in CASES]
 # six manifolds, and for every vmap-vs-loop comparison below). XLA is free to fuse and reorder
 # float operations inside a jitted trace, and for the composite exp/log maps that costs a single
 # ULP, so those two use ULP_TOL. Both bounds are many orders of magnitude tighter than any
-# semantic difference (a dropped factor, a wrong ``version_idx`` branch) could hide in.
+# semantic difference (a dropped factor, a wrong branch) could hide in.
 ULP_TOL = {"rtol": 1e-13, "atol": 1e-15}
 
 # Tolerance for "the float64 kernel on float32-rounded inputs matches it on exact inputs" in
@@ -211,10 +204,9 @@ def _prepare(case: ManifoldCase, dtype: jnp.dtype):
 
 
 def _dist_fn(case: ManifoldCase, manifold):
-    """``dist`` with the case's (static) ``version_idx`` bound, leaving ``(x, y, c)``."""
-    if case.version_idx is None:
-        return manifold.dist
-    return functools.partial(manifold.dist, version_idx=case.version_idx)
+    """The case's ``dist``, taking ``(x, y, c)``."""
+    del case
+    return manifold.dist
 
 
 def _counted(fn: Callable) -> tuple[Callable, list[int]]:
@@ -531,7 +523,7 @@ def _dtype_test_arguments(manifold, name: str, point_dtype: jnp.dtype) -> dict[s
         known["v"] = raw[3]  # tangent at the origin
     args = {}
     for param in inspect.signature(getattr(manifold, name)).parameters:
-        if param in ("c", "min_enorm", "atol", "version_idx"):
+        if param in ("c", "min_enorm", "atol", "smoothed"):
             continue  # defaults (``c`` is set by the caller)
         value = known[param]  # KeyError: a new argument name needs a rule above
         if isinstance(value, jax.Array) and jnp.issubdtype(value.dtype, jnp.inexact):

@@ -20,7 +20,6 @@ from hyperbolix.distributions._common import gaussian_log_prob, sigma_to_cov
 from hyperbolix.distributions._wrapped_normal_base import _log_det_jacobian_from_r, _taylor_gate_threshold
 from hyperbolix.manifolds import Hyperboloid, Poincare
 from hyperbolix.manifolds import isometry_mappings as iso
-from hyperbolix.manifolds.hyperboloid import VERSION_DEFAULT
 
 # Most tests here pass the deprecated ``sigma`` on purpose: it keeps its meaning until 2.0, so its path stays
 # under test. The tests of the deprecation itself record the warning with ``pytest.warns``.
@@ -262,7 +261,7 @@ def test_sample_gradient_flow(dtype: jnp.dtype, tolerance: tuple[float, float]) 
         # Sample and compute some loss (e.g., distance from origin)
         z = wrapped_normal_hyperboloid.sample(key, mu_param, sigma, c)
         origin = _create_hyperboloid_origin(hyperboloid, c, dim=3, dtype=dtype)
-        dist = hyperboloid.dist(z, origin, c, version_idx=VERSION_DEFAULT)
+        dist = hyperboloid.dist(z, origin, c)
         return dist
 
     # Compute gradient
