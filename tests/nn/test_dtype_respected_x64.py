@@ -1125,7 +1125,7 @@ from hyperbolix.nn import (
     hyperboloid_midpoint,
     poincare_weighted_midpoint,
 )
-from hyperbolix.nn import focus_transform
+from hyperbolix.nn import PoincareVQEmbedding, focus_transform
 
 
 def on_sheet(space, c):
@@ -1260,6 +1260,12 @@ def build():
         # focus_transform with a Python-float temperature (`|t| + eps` ran in float64 under x64).
         x_ND = jnp.asarray(np.linspace(-0.7, 0.9, 18, dtype=np.float32).reshape(3, 6))
         out["focus_transform"] = focus_transform(x_ND, temperature=0.8, power=2.0)
+        # VQ dead-code revival: without a dtype the revival rows were drawn as int64 under x64, which picks other rows.
+        vq = PoincareVQEmbedding(num_codes=6, dim=5, rngs=r(), init_scale=0.3, dead_code_revival=True, ema_decay=0.3)
+        z_NC = jnp.asarray(np.linspace(-0.3, 0.35, 16 * 5, dtype=np.float32).reshape(16, 5))
+        vq_out = vq(z_NC, 0.9)
+        vq.ema_update(vq_out.z, vq_out.indices, 0.9, reset_key=jax.random.PRNGKey(3))
+        out["PoincareVQEmbedding-revival"] = vq.codebook[...]
     return out
 """
 
