@@ -1,6 +1,5 @@
 """Hyperbolic neural network layers for JAX/Flax NNX."""
 
-from . import hyperboloid_core as _hyperboloid_core
 from .busemann_core import busemann_fc_poincare_output
 from .busemann_linear import HypLinearHyperboloidBusemann, HypLinearPoincareBusemann
 from .busemann_regression import HypRegressionHyperboloidBusemann, HypRegressionPoincareBusemann
@@ -41,6 +40,7 @@ from .hyperboloid_core import (
     hyperboloid_hrc,
     hyperboloid_htc,
     hyperboloid_midpoint,
+    hyperboloid_residual,
     hyperboloid_scale,
     sinh_lift_to_hyperboloid,
     spatial_to_hyperboloid,
@@ -71,7 +71,7 @@ from .hyperboloid_regularization import (
     HyperboloidHRCLayerNorm,
     HyperboloidHRCRMSNorm,
 )
-from .hyperboloid_residual import LorentzResidual
+from .hyperboloid_residual_layer import HyperboloidResidual
 from .poincare_activations import poincare_leaky_relu, poincare_relu, poincare_tanh
 from .poincare_batchnorm import PoincareBatchNorm2D, frechet_variance, poincare_midpoint, poincare_weighted_midpoint
 from .poincare_conv import HypConv2DPoincare
@@ -81,11 +81,6 @@ from .poincare_vq import HypVQEmbeddingPoincare, HypVQMLRPoincare, PoincareVQOut
 from .pv_conv import HypConv2DPV
 from .pv_linear import HypLinearPV
 from .pv_regression import HypRegressionPV
-
-# The submodule `hyperboloid_residual` (the residual layer) has the name of the function
-# `hyperboloid_core.hyperboloid_residual`; importing it above rebinds the package attribute to the
-# module. The package exports the function.
-hyperboloid_residual = _hyperboloid_core.hyperboloid_residual
 
 __all__ = [
     "FGGConv2D",
@@ -127,12 +122,12 @@ __all__ = [
     "HyperboloidMLA",
     "HyperboloidMoE",
     "HyperboloidMoEGate",
+    "HyperboloidResidual",
     "HyperboloidSoftmaxAttention",
     "HyperboloidSwiGLU",
     "HypformerPositionalEncoding",
     "LorentzConv2D",
     "LorentzEmbedding",
-    "LorentzResidual",
     "MoERoutingStats",
     "PoincareBatchNorm2D",
     "PoincareGyroRMSNorm",

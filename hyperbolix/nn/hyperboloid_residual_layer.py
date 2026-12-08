@@ -41,7 +41,7 @@ from hyperbolix.utils.curvature import _inv_softplus
 from .hyperboloid_core import hyperboloid_residual, hyperboloid_scale
 
 
-class LorentzResidual(nnx.Module):
+class HyperboloidResidual(nnx.Module):
     """LResNet residual (skip) connection with a safely-constrained weight.
 
     Computes the weighted Lorentzian midpoint of a skip branch ``x`` and a
@@ -72,21 +72,21 @@ class LorentzResidual(nnx.Module):
     cannot make the combination spacelike (NaN). ::
 
         # after each attention / FFN block: learnable softplus w_y, fixed scale sqrt(dim)
-        block_res = LorentzResidual(scale=True, init_gamma=math.sqrt(dim))
-        x = block_res(x, attn_out, c=c)
+        block_res = HyperboloidResidual(scale=True, init_gamma=math.sqrt(dim))
+        x = block_res(x, attn_out, c)
 
         # MoE weighted sum of routed experts: per-token gate weight, fixed scale 2.0
-        weighted_sum = LorentzResidual(learnable_weight=False, scale=True, init_gamma=2.0)
-        y = weighted_sum(y, expert_out, c=c, weight=gate_N1)   # gate_N1: shape (N, 1) or (N,)
+        weighted_sum = HyperboloidResidual(learnable_weight=False, scale=True, init_gamma=2.0)
+        y = weighted_sum(y, expert_out, c, weight=gate_N1)   # gate_N1: shape (N, 1) or (N,)
 
         # shared + routed experts combine: learnable softplus w_y, learnable exp scale init 2.0
-        add_experts = LorentzResidual(
+        add_experts = HyperboloidResidual(
             scale=True,
             init_gamma=2.0,
             learnable_scale=True,
             scale_parameterization="exp",
         )
-        out = add_experts(shared_out, y, c=c)
+        out = add_experts(shared_out, y, c)
 
     The call-time ``weight=`` override is not constrained: a negative value that
     makes the combination spacelike gives NaN from
@@ -117,9 +117,6 @@ class LorentzResidual(nnx.Module):
         If ``True``, ``gamma`` is a softplus-constrained ``nnx.Param``; if
         ``False`` (default) it is a fixed Python float. Ignored when
         ``scale=False``.
-    param_dtype : DTypeLike, optional
-        Storage dtype of any learnable raw parameter (default: ``jnp.float32``),
-        pinned so it does not become float64 under global ``jax_enable_x64``.
     eps : float, optional
         Numerical stability floor passed to ``hyperboloid_residual`` / ``hyperboloid_scale``
         (default: 1e-7).
@@ -129,6 +126,12 @@ class LorentzResidual(nnx.Module):
         gives ``gamma = exp(raw)`` with ``raw`` initialized at
         ``log(init_gamma)`` (HELM's ``learn_scale=True``). Ignored unless
         ``scale`` and ``learnable_scale``.
+    dtype : DTypeLike or None, optional
+        Compute and output dtype; ``x`` and ``y`` are cast to it. ``None`` (the
+        default) is the dtype of ``x``.
+    param_dtype : DTypeLike, optional
+        Storage dtype of any learnable raw parameter (default: ``jnp.float32``),
+        pinned so it does not become float64 under global ``jax_enable_x64``.
 
     Attributes
     ----------
@@ -157,25 +160,27 @@ class LorentzResidual(nnx.Module):
         scale: bool = False,
         init_gamma: float = 2.0,
         learnable_scale: bool = False,
-        param_dtype: DTypeLike = jnp.float32,
         eps: float = 1e-7,
         scale_parameterization: Literal["softplus", "exp"] = "softplus",
+        dtype: DTypeLike | None = None,
+        param_dtype: DTypeLike = jnp.float32,
     ):
         if scale_parameterization not in ("softplus", "exp"):
             raise ValueError(
-                f"LorentzResidual: scale_parameterization must be 'softplus' or 'exp', got {scale_parameterization!r}"
+                f"HyperboloidResidual: scale_parameterization must be 'softplus' or 'exp', got {scale_parameterization!r}"
             )
         if init_w_y < 0:
-            raise ValueError(f"LorentzResidual requires init_w_y >= 0, got {init_w_y}")
+            raise ValueError(f"HyperboloidResidual requires init_w_y >= 0, got {init_w_y}")
         if learnable_weight and init_w_y == 0:
             raise ValueError(
-                "LorentzResidual with learnable_weight=True requires init_w_y > 0 (softplus cannot represent exactly 0)."
+                "HyperboloidResidual with learnable_weight=True requires init_w_y > 0 (softplus cannot represent exactly 0)."
             )
         if init_gamma <= 0:
-            raise ValueError(f"LorentzResidual requires init_gamma > 0, got {init_gamma}")
+            raise ValueError(f"HyperboloidResidual requires init_gamma > 0, got {init_gamma}")
 
         self.use_scale = scale
         self.eps = eps
+        self.dtype = dtype
         self.scale_parameterization = scale_parameterization
 
         # y-weight: learnable nnx.Param (softplus-constrained) when learnable, plain float otherwise.
@@ -199,7 +204,8 @@ class LorentzResidual(nnx.Module):
         self,
         x: Float[Array, "... dim_plus_1"],
         y: Float[Array, "... dim_plus_1"],
-        c: float = 1.0,
+        c: float,
+        *,
         weight: float | Float[Array, "..."] | None = None,
     ) -> Float[Array, "... dim_plus_1"]:
         """Apply the (optionally scaled) Lorentzian residual connection.
@@ -211,8 +217,8 @@ class LorentzResidual(nnx.Module):
         y : Array, shape (..., d+1)
             Residual branch on the hyperboloid with curvature ``c`` (weighted by
             ``w_y``).
-        c : float, optional
-            Curvature parameter (default: 1.0).
+        c : float
+            Curvature parameter.
         weight : float or Array, optional
             If given, used as ``w_y`` in place of the module's own weight (fixed
             or learnable), as HELM's ``LResNet.forward(x, y, weight=...)``. A
@@ -225,6 +231,8 @@ class LorentzResidual(nnx.Module):
         Array, shape (..., d+1)
             Points on the hyperboloid with curvature ``c``.
         """
+        if self.dtype is not None:
+            x, y = x.astype(self.dtype), y.astype(self.dtype)
 
         # Recover w_y from its raw param when learnable (softplus > 0);
         # cast to the input dtype so a float32-pinned param does not silently downcast a float64
