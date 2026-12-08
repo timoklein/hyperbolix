@@ -69,7 +69,7 @@ from .hyperboloid_residual import LorentzResidual
 from .poincare_activations import poincare_leaky_relu, poincare_relu, poincare_tanh
 from .poincare_batchnorm import PoincareBatchNorm2D, frechet_variance, poincare_midpoint, poincare_weighted_midpoint
 from .poincare_conv import HypConv2DPoincare
-from .poincare_linear import HypLinearPoincare, HypLinearPoincarePP
+from .poincare_linear import HypLinearPoincare, PoincarePPLinear
 from .poincare_regression import HypRegressionPoincare, HypRegressionPoincarePP
 from .poincare_vq import HypVQEmbeddingPoincare, HypVQMLRPoincare, PoincareVQOutput
 from .pv_conv import HypConv2DPV
@@ -103,7 +103,6 @@ __all__ = [
     "HypLinearPV",
     "HypLinearPoincare",
     "HypLinearPoincareBusemann",
-    "HypLinearPoincarePP",
     "HypRegressionHyperboloid",
     "HypRegressionHyperboloidBusemann",
     "HypRegressionPV",
@@ -130,6 +129,7 @@ __all__ = [
     "MoERoutingStats",
     "PoincareBatchNorm2D",
     "PoincareGyroRMSNorm",
+    "PoincarePPLinear",
     "PoincareVQOutput",
     "ProperVelocityGyroBatchNorm",
     "ProperVelocityGyroRMSNorm",

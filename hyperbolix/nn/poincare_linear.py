@@ -266,7 +266,7 @@ def _poincare_pp_forward(
 ) -> Float[Array, "batch out_dim"]:
     """Pure-function HNN++ forward pass.
 
-    Used by both HypLinearPoincarePP and HypConv2DPoincare. A tangent input is scored as
+    Used by both PoincarePPLinear and PoincarePPConv2D. A tangent input is scored as
     ``expmap_0`` would place it, without forming the ball point
     (:meth:`~hyperbolix.manifolds.poincare.Poincare._compute_mlr_pp_tangent`). The final lift
     ``y = w / (1 + sqrt(1 + c‖w‖²))`` with ``w = sinh(√c·v)/√c`` is evaluated on ``u = √c·v`` in a
@@ -294,7 +294,7 @@ def _poincare_pp_forward(
     return res_BO
 
 
-class HypLinearPoincarePP(nnx.Module):
+class PoincarePPLinear(nnx.Module):
     """
     Hyperbolic Neural Networks ++ fully connected layer (Poincaré ball model).
 
@@ -305,20 +305,25 @@ class HypLinearPoincarePP(nnx.Module):
 
     Parameters
     ----------
-    manifold_module : object
-        Class-based Poincare manifold instance
     in_dim : int
         Dimension of the input space
     out_dim : int
         Dimension of the output space
+    input_space : str
+        Type of the input tensor, either ``"tangent"`` or ``"manifold"``. Static: changing it after
+        initialization requires recompilation.
     rngs : nnx.Rngs
         Random number generators for parameter initialization
-    input_space : str
-        Type of the input tensor, either 'tangent' or 'manifold' (default: 'manifold').
-        Note: This is a static configuration - changing it after initialization requires recompilation.
+    init : str
+        Kernel init scheme (default: ``"fan_in"``). ``"fan_in"``: normal with standard deviation
+        ``1/sqrt(in_dim)``.
+    init_scale : float or None
+        Overrides the scheme's standard deviation (default: None, the scheme's own).
+    dtype : DTypeLike or None
+        Compute and output dtype (default: None, the input's dtype).
     param_dtype : DTypeLike
         Storage dtype of the trainable parameters (default: jnp.float32).
-        Compute precision of manifold operations is set by ``manifold.dtype``.
+
     Notes
     -----
     JIT Compatibility:
@@ -333,31 +338,34 @@ class HypLinearPoincarePP(nnx.Module):
 
     def __init__(
         self,
-        manifold_module: Poincare,
+        *,
         in_dim: int,
         out_dim: int,
-        *,
+        input_space: str,
         rngs: nnx.Rngs,
-        input_space: str = "manifold",
+        init: str = "fan_in",
+        init_scale: float | None = None,
+        dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
     ):
         if input_space not in ["tangent", "manifold"]:
             raise ValueError(f"input_space must be either 'tangent' or 'manifold', got '{input_space}'")
+        if init not in ("fan_in",):
+            raise ValueError(f"init must be 'fan_in', got {init!r}")
 
         # Static configuration (treated as compile-time constants for JIT)
-        validate_poincare_manifold(
-            manifold_module,
-            required_methods=("proj", "compute_mlr_pp", "_compute_mlr_pp_tangent"),
-        )
-        self.manifold = manifold_module
         self.in_dim = in_dim
         self.out_dim = out_dim
         self.input_space = input_space
+        self.dtype = dtype
 
         # Trainable parameters
         # Tangent space weight - initialized with std = 1/sqrt(fan_in)
         # to prevent outputs from saturating at the Poincaré ball boundary
-        std = (1.0 / jnp.sqrt(jnp.asarray(in_dim, dtype=init_dtype(param_dtype)))).astype(param_dtype)
+        if init_scale is None:
+            std = (1.0 / jnp.sqrt(jnp.asarray(in_dim, dtype=init_dtype(param_dtype)))).astype(param_dtype)
+        else:
+            std = init_scale
         self.kernel = nnx.Param(jax.random.normal(rngs.params(), (out_dim, in_dim), dtype=param_dtype) * std)
         # Scalar bias
         self.bias = nnx.Param(jnp.zeros((out_dim, 1), dtype=param_dtype))
@@ -365,7 +373,7 @@ class HypLinearPoincarePP(nnx.Module):
     def __call__(
         self,
         x: Float[Array, "batch in_dim"],
-        c: float = 1.0,
+        c: float,
     ) -> Float[Array, "batch out_dim"]:
         """
         Forward pass through the HNN++ hyperbolic linear layer.
@@ -375,18 +383,19 @@ class HypLinearPoincarePP(nnx.Module):
         x : Array of shape (batch, in_dim)
             Input tensor where the hyperbolic_axis is last
         c : float
-            Manifold curvature (default: 1.0)
+            Manifold curvature
 
         Returns
         -------
         res : Array of shape (batch, out_dim)
             Output on the Poincaré ball manifold
         """
+        manifold = Poincare(dtype=jnp.result_type(x) if self.dtype is None else self.dtype)
         return _poincare_pp_forward(
             x,
             self.kernel[...],
             self.bias[...],
-            self.manifold,
+            manifold,
             c,
             self.input_space,
         )

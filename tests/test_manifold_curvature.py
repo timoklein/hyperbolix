@@ -566,7 +566,7 @@ PARAMETERIZATIONS = ["softplus", "log"]
 class TestTrainingIntegration:
     @pytest.mark.parametrize("parameterization", PARAMETERIZATIONS)
     def test_poincare_curvature_trains(self, parameterization):
-        from hyperbolix.nn import HypLinearPoincarePP, HypRegressionPoincarePP
+        from hyperbolix.nn import HypRegressionPoincarePP, PoincarePPLinear
 
         manifold = Poincare()
 
@@ -574,7 +574,9 @@ class TestTrainingIntegration:
             def __init__(self, m, rngs: nnx.Rngs):
                 self.manifold = m
                 self.curvature = LearnableCurvature(init_c=1.0, parameterization=parameterization)
-                self.fc = HypLinearPoincarePP(m, 4, 3, rngs=rngs)
+                self.fc = PoincarePPLinear(
+                    in_dim=4, out_dim=3, rngs=rngs, input_space="manifold", init="fan_in", dtype=m.dtype
+                )
                 self.head = HypRegressionPoincarePP(m, 3, 2, rngs=rngs)
 
             def __call__(self, x):
@@ -705,7 +707,7 @@ class TestScanCompatibility:
         LearnableCurvature instance lives once on the model so there is no
         shared-reference aliasing.
         """
-        from hyperbolix.nn import HypLinearPoincarePP
+        from hyperbolix.nn import PoincarePPLinear
 
         manifold = Poincare()
 
@@ -713,8 +715,12 @@ class TestScanCompatibility:
             def __init__(self, rngs: nnx.Rngs):
                 self.manifold = manifold
                 self.curvature = LearnableCurvature(init_c=0.1, parameterization=parameterization)
-                self.l1 = HypLinearPoincarePP(manifold, 4, 4, rngs=nnx.Rngs(0))
-                self.l2 = HypLinearPoincarePP(manifold, 4, 4, rngs=nnx.Rngs(1))
+                self.l1 = PoincarePPLinear(
+                    in_dim=4, out_dim=4, rngs=nnx.Rngs(0), input_space="manifold", init="fan_in", dtype=manifold.dtype
+                )
+                self.l2 = PoincarePPLinear(
+                    in_dim=4, out_dim=4, rngs=nnx.Rngs(1), input_space="manifold", init="fan_in", dtype=manifold.dtype
+                )
 
             def __call__(self, x):
                 c = self.curvature()
