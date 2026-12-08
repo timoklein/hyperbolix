@@ -582,11 +582,12 @@ def _fgg(kind: str, activation=None, **kw):
 
 @pytest.mark.parametrize("kind", ["linear", "conv"])
 def test_fgg_automatic_gain(kind):
-    """``init_gain=None`` (the default) is 1 without an activation and √2 with ``jax.nn.relu``.
+    """``init_gain=None`` (the default) under ``"fan_out"`` is 1 without an activation and √2 with ``jax.nn.relu``.
 
     Compared bit for bit with the explicit gains; ``init_gain=1.0`` with a ReLU keeps the draw without a
-    gain. The gain has no effect on ``"eye"`` and under weight normalization, where the automatic value
-    is 1 for every activation (the stored direction is the draw without a gain).
+    gain. Every other scheme (``"eye"``, the reference's ``"lorentz_kaiming"``, ``"kaiming"``, which
+    already holds the ReLU factor, ``"xavier"``, ``"mlr"``) and weight normalization keep their own
+    draw: there the automatic value is 1 for every activation.
     """
     k = lambda layer: np.asarray(layer.kernel[...])  # noqa: E731
     np.testing.assert_array_equal(k(_fgg(kind)), k(_fgg(kind, init_gain=1.0)))
@@ -595,7 +596,8 @@ def test_fgg_automatic_gain(kind):
     np.testing.assert_allclose(relu_auto, math.sqrt(2.0) * relu_one, rtol=1e-6)
     assert not np.array_equal(relu_auto, relu_one)
     for act in (jax.nn.relu, jax.nn.gelu):
-        np.testing.assert_array_equal(k(_fgg(kind, act, init="eye")), k(_fgg(kind, init="eye", init_gain=1.0)))
+        for init in ("eye", "lorentz_kaiming", "kaiming", "xavier", "mlr"):
+            np.testing.assert_array_equal(k(_fgg(kind, act, init=init)), k(_fgg(kind, init=init, init_gain=1.0)))
         wn_auto = _fgg(kind, act, use_weight_norm=True)
         wn_one = _fgg(kind, act, use_weight_norm=True, init_gain=1.0)
         np.testing.assert_array_equal(np.asarray(wn_auto.kernel_dir[...]), np.asarray(wn_one.kernel_dir[...]))

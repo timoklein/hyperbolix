@@ -795,9 +795,12 @@ class HyperboloidFGGConv2D(nnx.Module):
     init_gain : float or None, optional
         Multiplier on the random init. With ``"fan_out"`` it sets the effective column std to
         ``init_gain / sqrt(out_spatial)``. No-op for ``"eye"``; renormalized away under
-        ``use_weight_norm=True``. None (default) picks it from ``activation``: 1 without an
-        activation, ``√2`` with ``jax.nn.relu``, and a ``ValueError`` for any other activation,
-        which needs an explicit value. ``init_gain=1.0`` draws without a gain for every activation.
+        ``use_weight_norm=True``. None (default) picks it from ``activation`` under ``"fan_out"``
+        without weight normalization: 1 without an activation, ``√2`` with ``jax.nn.relu``, and a
+        ``ValueError`` for any other activation, which needs an explicit value. For every other
+        scheme and under ``use_weight_norm=True``, None is 1 for every activation, so
+        ``init="lorentz_kaiming"`` draws the reference's weights with any activation.
+        ``init_gain=1.0`` draws without a gain for every activation.
     eps : float, optional
         Numerical stability floor (default: 1e-7).
     dtype : DTypeLike or None

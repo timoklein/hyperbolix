@@ -370,15 +370,17 @@ def _assert_v_max_safe(v_max: float) -> None:
 
 
 def _fgg_auto_gain(activation: Callable[[Array], Array] | None, init: str, use_weight_norm: bool) -> float:
-    """The gain ``init_gain=None`` stands for on the FGG layers: 1 without an activation, √2 with ``jax.nn.relu``.
+    """The gain ``init_gain=None`` stands for on the FGG layers: under ``"fan_out"``, 1 without an activation, √2 with ``jax.nn.relu``.
 
     With variance ``gain²/d_out`` per entry (``"fan_out"``), the space-linear layer keeps
     ``E[c‖y_s‖²] = alpha·gain²·c‖x_s‖²``, ``alpha = 1`` without and ``1/2`` with a ReLU, so these gains
-    preserve the radius in expectation. The gain has no effect on ``"eye"`` and is normalized away
-    under weight normalization; there it is 1 for every activation, which keeps the stored draw. For
-    any other activation the factor is unknown, and the caller must pass ``init_gain``.
+    keep ``E[sinh²(√c·r)]`` of the input radius ``r``. For ``"fan_out"`` with any other activation
+    the factor is unknown, and the caller must pass ``init_gain``. Every other scheme is fixed by its
+    own definition (``"kaiming"`` already holds the ReLU factor, ``"lorentz_kaiming"`` and ``"eye"`` are
+    the reference's draws), and under weight normalization the gain is normalized away; there the
+    automatic gain is 1 for every activation, which keeps the scheme's draw bit for bit.
     """
-    if init == "eye" or use_weight_norm or activation is None:
+    if init != "fan_out" or use_weight_norm or activation is None:
         return 1.0
     if activation is jax.nn.relu:
         return 2.0**0.5  # a Python float: the same weights with and without jax_enable_x64
@@ -1290,10 +1292,13 @@ class HyperboloidFGGLinear(nnx.Module):
     init_gain : float or None, optional
         Multiplier on the random init. With ``init="fan_out"`` it sets the effective column std
         to ``init_gain / sqrt(out_spatial)``. No-op for ``"eye"``; renormalized away under
-        ``use_weight_norm=True``. None (default) picks it from ``activation``: 1 without an
-        activation, ``√2`` with ``jax.nn.relu`` (with ``"fan_out"``, both keep the radius of the
-        input in expectation), and a ``ValueError`` for any other activation, which needs an
-        explicit value. ``init_gain=1.0`` draws without a gain for every activation.
+        ``use_weight_norm=True``. None (default) picks it from ``activation`` under ``"fan_out"``
+        without weight normalization: 1 without an activation, ``√2`` with ``jax.nn.relu`` (both
+        keep ``E[sinh²(√c·r)]`` of the input radius ``r``), and a ``ValueError`` for any other
+        activation, which needs an explicit value. For every other scheme and under
+        ``use_weight_norm=True``, None is 1 for every activation, so ``init="lorentz_kaiming"`` or
+        ``"eye"`` draw the reference's weights. ``init_gain=1.0`` draws without a gain for every
+        activation.
     eps : float, optional
         Numerical stability floor (default: 1e-7).
     dtype : DTypeLike or None
