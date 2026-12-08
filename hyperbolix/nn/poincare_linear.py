@@ -59,7 +59,9 @@ class PoincareGaneaLinear(nnx.Module):
         Compute and output dtype (default: None, the input's dtype).
     param_dtype : DTypeLike
         Storage dtype of the trainable parameters (default: jnp.float32). The bias's
-        ``ManifoldParam`` tag is a Poincaré ball of this dtype.
+        ``ManifoldParam`` tag is a Poincaré ball of this dtype, and of float32 when it is
+        narrower (bfloat16, float16), so that a Riemannian optimizer computes the bias update
+        in at least float32 and casts it back to the storage dtype.
 
     Notes
     -----
@@ -102,7 +104,7 @@ class PoincareGaneaLinear(nnx.Module):
         # Manifold bias (initialized to small random values to avoid gradient issues at origin)
         self.bias = ManifoldParam(
             jax.random.normal(rngs.params(), (out_dim,), dtype=param_dtype) * 0.01,
-            manifold=Poincare(dtype=jnp.dtype(param_dtype)),
+            manifold=Poincare(dtype=jnp.promote_types(param_dtype, jnp.float32)),
             c=c,
         )
 

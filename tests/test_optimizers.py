@@ -21,7 +21,7 @@ from flax import nnx
 from hyperbolix import LearnableCurvature
 from hyperbolix.manifolds.hyperboloid import Hyperboloid
 from hyperbolix.manifolds.poincare import Poincare
-from hyperbolix.nn import PoincareGaneaLinear
+from hyperbolix.nn import PoincareGaneaLinear, PoincareGaneaMLR
 from hyperbolix.optim import (
     ManifoldParam,
     get_manifold_info,
@@ -176,6 +176,42 @@ def test_layer_bias_has_metadata():
     # Check that weight does NOT have manifold metadata
     weight_info = get_manifold_info(layer.kernel)
     assert weight_info is None
+
+
+@pytest.mark.parametrize("layer_cls", [PoincareGaneaLinear, PoincareGaneaMLR])
+@pytest.mark.parametrize("param_dtype", [jnp.bfloat16, jnp.float16, jnp.float32, jnp.float64])
+def test_ganea_bias_tag_is_at_least_float32(layer_cls, param_dtype):
+    """The Ganea bias tag is a Poincaré ball of ``param_dtype``, and of float32 when that is
+    narrower: in 1.7 the tag was the user's (float32 by default) manifold, so a half-precision
+    bias was updated in float32 and cast back. A tag of the storage dtype silently moved the
+    Riemannian update to half precision. The steps must match a bias tagged float32 bit for bit."""
+    layer = layer_cls(in_dim=5, out_dim=3, input_space="manifold", c=1.0, rngs=nnx.Rngs(0), param_dtype=param_dtype)
+    expected = jnp.promote_types(param_dtype, jnp.float32)
+    tag, _ = get_manifold_info(layer.bias)
+    assert tag.dtype == expected
+    assert layer.bias[...].dtype == jnp.dtype(param_dtype)
+
+    # Same layer with the bias re-tagged by hand: the update must follow the tag's dtype
+    reference = nnx.clone(layer)
+    reference.bias = ManifoldParam(reference.bias[...], manifold=Poincare(dtype=expected), c=1.0)
+    # bias away from the origin, so that the Riemannian terms of the update matter
+    for m in (layer, reference):
+        m.bias[...] = (0.5 * jax.random.uniform(jax.random.key(2), m.bias[...].shape, minval=-1.0, maxval=1.0)).astype(
+            param_dtype
+        )
+    x = (0.3 * jax.random.normal(jax.random.key(1), (8, 5))).astype(param_dtype)
+
+    def loss_fn(model):
+        return jnp.sum(model(x, 1.0).astype(jnp.float32) ** 2)
+
+    optimizers = [nnx.Optimizer(m, riemannian_adam(learning_rate=0.05), wrt=nnx.Param) for m in (layer, reference)]
+    for _ in range(5):
+        for m, opt in zip((layer, reference), optimizers, strict=True):
+            opt.update(m, nnx.grad(loss_fn)(m))
+    np.testing.assert_array_equal(
+        np.asarray(layer.bias[...].astype(jnp.float32)), np.asarray(reference.bias[...].astype(jnp.float32))
+    )
+    assert layer.bias[...].dtype == jnp.dtype(param_dtype)
 
 
 @pytest.mark.parametrize("use_expmap", [True, False])
