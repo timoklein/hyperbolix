@@ -72,7 +72,7 @@ from .poincare_conv import PoincarePPConv2D
 from .poincare_linear import PoincareGaneaLinear, PoincarePPLinear
 from .poincare_regression import PoincareGaneaMLR, PoincarePPMLR
 from .poincare_vq import PoincareVQEmbedding, PoincareVQMLR, PoincareVQOutput
-from .pv_conv import HypConv2DPV
+from .pv_conv import PVConv2D
 from .pv_linear import PVLinear
 from .pv_regression import HypRegressionPV
 
@@ -94,7 +94,6 @@ __all__ = [
     "HypConv2DHyperboloid",
     "HypConv2DHyperboloidFHNN",
     "HypConv2DHyperboloidILNN",
-    "HypConv2DPV",
     "HypLinearHyperboloidFHCNN",
     "HypLinearHyperboloidFHNN",
     "HypLinearHyperboloidPLFC",
@@ -118,6 +117,7 @@ __all__ = [
     "LorentzResidual",
     "LorentzSwiGLU",
     "MoERoutingStats",
+    "PVConv2D",
     "PVGyroBatchNorm",
     "PVGyroRMSNorm",
     "PVLinear",
