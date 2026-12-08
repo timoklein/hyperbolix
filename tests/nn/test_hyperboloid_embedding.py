@@ -1,4 +1,4 @@
-"""Tests for LorentzEmbedding, the hyperboloid token embedding of HELM (He et al. 2025).
+"""Tests for HyperboloidEmbedding, the hyperboloid token embedding of HELM (He et al. 2025).
 
 Dimension key:
   V: vocabulary size   A: ambient dim (S + 1)   S: spatial dim
