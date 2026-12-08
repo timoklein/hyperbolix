@@ -70,65 +70,60 @@ from flax import nnx
 
 from hyperbolix.manifolds import Hyperboloid, Poincare, ProperVelocity
 from hyperbolix.nn import (
-    FGGConv2D,
-    FGGLinear,
-    FGGLorentzMLR,
-    FGGMeanOnlyBatchNorm,
-    HRCBatchNorm,
-    HRCDropout,
-    HRCLayerNorm,
-    HRCRMSNorm,
-    HTCLinear,
-    HypConv2DHyperboloid,
-    HypConv2DHyperboloidFHNN,
-    HypConv2DHyperboloidILNN,
-    HypConv2DPoincare,
-    HypConv2DPV,
-    HyperbolicFullAttention,
-    HyperbolicLinearAttention,
-    HyperbolicRoPE,
-    HyperbolicSoftmaxAttention,
+    PVMLR,
+    HyperboloidBusemannLinear,
+    HyperboloidBusemannMLR,
+    HyperboloidEmbedding,
+    HyperboloidFGGBatchNorm,
+    HyperboloidFGGConv2D,
+    HyperboloidFGGLinear,
+    HyperboloidFGGMLR,
+    HyperboloidFHCNNConv2D,
+    HyperboloidFHCNNLinear,
+    HyperboloidFHCNNMLR,
+    HyperboloidFHNNConv2D,
+    HyperboloidFHNNLinear,
+    HyperboloidFullAttention,
     HyperboloidGyroBatchNorm,
     HyperboloidGyroRMSNorm,
+    HyperboloidHRCBatchNorm,
+    HyperboloidHRCConv2D,
+    HyperboloidHRCDropout,
+    HyperboloidHRCLayerNorm,
+    HyperboloidHRCRMSNorm,
+    HyperboloidHTCLinear,
+    HyperboloidILNNConv2D,
+    HyperboloidLinearAttention,
+    HyperboloidMLA,
+    HyperboloidMoE,
+    HyperboloidMoEGate,
+    HyperboloidPLFCLinear,
+    HyperboloidPositionalEncoding,
+    HyperboloidResidual,
+    HyperboloidRoPE,
+    HyperboloidSoftmaxAttention,
+    HyperboloidSwiGLU,
     HyperPPFeatureScaling,
-    HypformerPositionalEncoding,
-    HypLinearHyperboloidBusemann,
-    HypLinearHyperboloidFHCNN,
-    HypLinearHyperboloidFHNN,
-    HypLinearHyperboloidPLFC,
-    HypLinearPoincare,
-    HypLinearPoincareBusemann,
-    HypLinearPoincarePP,
-    HypLinearPV,
-    HypRegressionHyperboloid,
-    HypRegressionHyperboloidBusemann,
-    HypRegressionPoincare,
-    HypRegressionPoincareBusemann,
-    HypRegressionPoincarePP,
-    HypRegressionPV,
-    HypVQEmbeddingPoincare,
-    HypVQMLRPoincare,
-    LorentzConv2D,
-    LorentzEmbedding,
-    LorentzMLA,
-    LorentzMoE,
-    LorentzMoEGate,
-    LorentzResidual,
-    LorentzSwiGLU,
     PoincareBatchNorm2D,
+    PoincareBusemannLinear,
+    PoincareBusemannMLR,
+    PoincareGaneaLinear,
+    PoincareGaneaMLR,
     PoincareGyroRMSNorm,
-    ProperVelocityGyroBatchNorm,
-    ProperVelocityGyroRMSNorm,
-    hrc_gelu,
-    hrc_leaky_relu,
-    hrc_relu,
-    hrc_swish,
-    hrc_tanh,
-    hyp_gelu,
-    hyp_leaky_relu,
-    hyp_relu,
-    hyp_swish,
-    hyp_tanh,
+    PoincarePPConv2D,
+    PoincarePPLinear,
+    PoincarePPMLR,
+    PoincareVQEmbedding,
+    PoincareVQMLR,
+    PVConv2D,
+    PVGyroBatchNorm,
+    PVGyroRMSNorm,
+    PVLinear,
+    hyperboloid_gelu,
+    hyperboloid_leaky_relu,
+    hyperboloid_relu,
+    hyperboloid_swish,
+    hyperboloid_tanh,
     poincare_leaky_relu,
     poincare_relu,
     poincare_tanh,
@@ -213,7 +208,7 @@ class LayerSpec:
 class _MoEOutput(nnx.Module):
     """``LorentzMoE`` returns ``(out, stats)``; the contract checks the ``out`` point."""
 
-    def __init__(self, moe: LorentzMoE):
+    def __init__(self, moe: HyperboloidMoE):
         self.moe = moe
 
     def __call__(self, x, c=1.0):
@@ -224,7 +219,7 @@ class _MoEOutput(nnx.Module):
 class _GateWeights(nnx.Module):
     """``LorentzMoEGate`` takes no curvature and returns ``(weights, indices, stats)``; check the weights."""
 
-    def __init__(self, gate: LorentzMoEGate):
+    def __init__(self, gate: HyperboloidMoEGate):
         self.gate = gate
 
     def __call__(self, x, c=1.0):
@@ -235,47 +230,57 @@ class _GateWeights(nnx.Module):
 class _SwiGLUAtDoubleCurvature(nnx.Module):
     """``LorentzSwiGLU`` needs an expert curvature; run it on a sheet of twice the model curvature."""
 
-    def __init__(self, expert: LorentzSwiGLU):
+    def __init__(self, expert: HyperboloidSwiGLU):
         self.expert = expert
 
     def __call__(self, x, c=1.0):
-        return self.expert(x, 2.0 * c, c)
+        return self.expert(x, c, c_expert=2.0 * c)
+
+
+class _CausalMLA(nnx.Module):
+    """``HyperboloidMLA`` takes ``causal`` at every call; the contract runs it causal (its 1.7 default)."""
+
+    def __init__(self, mla: HyperboloidMLA):
+        self.mla = mla
+
+    def __call__(self, x, c=1.0):
+        return self.mla(x, c, causal=True)
 
 
 class _EmbeddingAtCurvature(nnx.Module):
-    """``LorentzEmbedding`` names its output curvature ``c_out``; the table sits at c = 1."""
+    """``HyperboloidEmbedding``'s call takes the output curvature; the table sits at c = 1."""
 
-    def __init__(self, embedding: LorentzEmbedding):
+    def __init__(self, embedding: HyperboloidEmbedding):
         self.embedding = embedding
 
     def __call__(self, ids, c=1.0):
-        return self.embedding(ids, c_out=c)
+        return self.embedding(ids, c)
 
 
 class _AttentionAtOneCurvature(nnx.Module):
-    """The Hypformer attention layers take ``(x, c_in, c_attn, c_out)``; the contract uses one ``c`` for all three."""
+    """The Hypformer attention layers take ``(x, c, *, c_attn, c_out)``; the contract uses one ``c`` for all three."""
 
     def __init__(self, attention):
         self.attention = attention
 
     def __call__(self, x, c=1.0):
-        return self.attention(x, c, c, c)
+        return self.attention(x, c, c_attn=c, c_out=c, causal=False)
 
 
 class _ResidualWithRolledBatch(nnx.Module):
     """``LorentzResidual`` combines two points; the second is the input with its batch rolled by one."""
 
-    def __init__(self, residual: LorentzResidual):
+    def __init__(self, residual: HyperboloidResidual):
         self.residual = residual
 
     def __call__(self, x, c=1.0):
-        return self.residual(x, jnp.roll(x, 1, axis=0), c=c)
+        return self.residual(x, jnp.roll(x, 1, axis=0), c)
 
 
 class _RoPEAtTokenIndex(nnx.Module):
     """``HyperbolicRoPE`` takes the token positions; the contract uses ``0 .. S-1``."""
 
-    def __init__(self, rope: HyperbolicRoPE):
+    def __init__(self, rope: HyperboloidRoPE):
         self.rope = rope
 
     def __call__(self, x_BSA, c=1.0):
@@ -293,13 +298,13 @@ class _VQQuantized(nnx.Module):
 
 
 class _AtOneCurvature(nnx.Module):
-    """The HRC/HTC layers take ``(x, c_in, c_out)``; the contract uses one ``c`` for both."""
+    """The HRC/HTC layers take ``(x, c, *, c_out)``; the contract uses one ``c`` for both."""
 
     def __init__(self, layer):
         self.layer = layer
 
     def __call__(self, x, c=1.0):
-        return self.layer(x, c, c)
+        return self.layer(x, c, c_out=c)
 
 
 class _DropoutFreshMask(nnx.Module):
@@ -309,7 +314,7 @@ class _DropoutFreshMask(nnx.Module):
         self.rate = rate
 
     def __call__(self, x, c=1.0):
-        return HRCDropout(self.rate, rngs=nnx.Rngs(0))(x, c, c)
+        return HyperboloidHRCDropout(rate=self.rate, rngs=nnx.Rngs(0))(x, c, c_out=c)
 
 
 class _Activation(nnx.Module):
@@ -325,7 +330,7 @@ class _Activation(nnx.Module):
 def _vq_mlr_eval(dtype):
     # Eval mode: deterministic argmax instead of a Gumbel sample, so eager and jit select the same
     # codes without an rngs argument; the straight-through one-hot keeps the MLR differentiable.
-    vq = HypVQMLRPoincare(_poincare(dtype), 6, 5, rngs=nnx.Rngs(0), param_dtype=dtype)
+    vq = PoincareVQMLR(num_codes=6, dim=5, rngs=nnx.Rngs(0), param_dtype=dtype, dtype=jnp.float32)
     vq.eval()
     return _VQQuantized(vq)
 
@@ -360,10 +365,10 @@ def _module_spec(
 
 
 def _activation_specs():
-    """One row per activation: the hyperboloid ``hyp_*(x, c)`` and ``hrc_*(x, c_in, c_out)`` at
-    ``c_in = c_out``, and the Poincaré ones with a manifold of the test's dtype."""
+    """One row per activation: the hyperboloid ``hyperboloid_*(x, c)`` and ``hyperboloid_*(x, c, c_out=c)``,
+    and the Poincaré ones."""
     specs = []
-    for fn in (hyp_relu, hyp_leaky_relu, hyp_tanh, hyp_swish, hyp_gelu):
+    for fn in (hyperboloid_relu, hyperboloid_leaky_relu, hyperboloid_tanh, hyperboloid_swish, hyperboloid_gelu):
         specs.append(
             _module_spec(
                 f"act_{fn.__name__}",
@@ -373,11 +378,11 @@ def _activation_specs():
                 zero_time=True,
             )
         )
-    for fn in (hrc_relu, hrc_leaky_relu, hrc_tanh, hrc_swish, hrc_gelu):
+    for fn in (hyperboloid_relu, hyperboloid_leaky_relu, hyperboloid_tanh, hyperboloid_swish, hyperboloid_gelu):
         specs.append(
             _module_spec(
-                f"act_{fn.__name__}",
-                lambda dtype, fn=fn: _Activation(lambda x, c: fn(x, c, c)),
+                f"act_{fn.__name__}_c_out",
+                lambda dtype, fn=fn: _Activation(lambda x, c: fn(x, c, c_out=c)),
                 (8, 6),
                 manifold_fn=_hyperboloid,
                 zero_time=True,
@@ -387,7 +392,7 @@ def _activation_specs():
         specs.append(
             _module_spec(
                 f"act_{fn.__name__}",
-                lambda dtype, fn=fn: _Activation(partial(fn, manifold_module=_poincare(dtype))),
+                lambda dtype, fn=fn: _Activation(fn),
                 (8, 5),
                 manifold_fn=_poincare,
             )
@@ -409,12 +414,12 @@ def _linear_spec(
     batch=8,
     ctor_kwargs=None,
 ):
-    """Spec for a layer with the ``(manifold, in_dim, out_dim)`` positional signature."""
+    """Spec for a layer with the ``(in_dim=, out_dim=, input_space=)`` signature, computing in ``dtype``."""
     kwargs = dict(ctor_kwargs or {})
     return LayerSpec(
         id=id_,
         make_layer=lambda dtype, input_space: layer_cls(
-            manifold_fn(dtype), in_dim, out_dim, rngs=nnx.Rngs(0), input_space=input_space, **kwargs
+            in_dim=in_dim, out_dim=out_dim, rngs=nnx.Rngs(0), input_space=input_space, dtype=dtype, **kwargs
         ),
         make_tangent=lambda dtype: _tangent((batch, in_dim), dtype, zero_time=zero_time, scale=0.2),
         out_shape=(batch, out_dim),
@@ -435,17 +440,19 @@ def _conv_spec(
     grad_paths=("kernel", "bias"),
     zero_time=False,
     has_input_space=True,
+    ctor_kwargs=None,
 ):
-    """Spec for a conv layer with the keyword ``(manifold_module, in_channels, ...)`` signature.
+    """Spec for a conv layer with the keyword ``(in_channels=, out_channels=, kernel_size=, ...)`` signature.
 
-    ``has_input_space=False`` for the convs without an ``input_space`` option (``LorentzConv2D``,
-    ``FGGConv2D``): they take manifold points only.
+    ``has_input_space=False`` for the convs without an ``input_space`` option (``HyperboloidHRCConv2D``,
+    ``HyperboloidFGGConv2D``): they take manifold points only. ``ctor_kwargs`` pins the 1.7 defaults
+    that 2.0 changed.
     """
 
     def make_conv(dtype, kernel_size, padding, stride, input_space="manifold"):
         space_kwargs = {"input_space": input_space} if has_input_space else {}
+        dtype_kwargs = {"dtype": dtype} if has_input_space else {}  # HRC and FGG convs compute in the input's dtype
         return layer_cls(
-            manifold_module=manifold_fn(dtype),
             in_channels=in_channels,
             out_channels=out_channels,
             kernel_size=kernel_size,
@@ -453,6 +460,8 @@ def _conv_spec(
             padding=padding,
             rngs=nnx.Rngs(0),
             **space_kwargs,
+            **dtype_kwargs,
+            **dict(ctor_kwargs or {}),
         )
 
     return LayerSpec(
@@ -477,14 +486,14 @@ def _lorentz_conv2d_pairs(*, kernel_size, stride, **kwargs):
     convolution over the width axis (``test_lorentz_conv2d_int_kernel_size_convolves_both_axes``);
     the pair spelling is the 2-D convolution the row checks.
     """
-    return LorentzConv2D(kernel_size=(kernel_size, kernel_size), stride=(stride, stride), **kwargs)
+    return HyperboloidHRCConv2D(kernel_size=(kernel_size, kernel_size), stride=(stride, stride), **kwargs)
 
 
 SPECS: tuple[LayerSpec, ...] = (
     # --- Proper Velocity (unconstrained model: is_in_manifold reduces to isfinite,
     #     so the on-manifold check here is structural, not a numeric oracle) ---
     _linear_spec(
-        HypLinearPV,
+        PVLinear,
         id_="pv_linear",
         manifold_fn=_proper_velocity,
         in_dim=5,
@@ -492,25 +501,26 @@ SPECS: tuple[LayerSpec, ...] = (
         output_is_manifold_point=True,
     ),
     _linear_spec(
-        HypRegressionPV,
+        PVMLR,
         id_="pv_regression",
         manifold_fn=_proper_velocity,
         in_dim=5,
         out_dim=3,
         output_is_manifold_point=False,
     ),
-    _conv_spec(HypConv2DPV, id_="pv_conv", manifold_fn=_proper_velocity),
+    _conv_spec(PVConv2D, id_="pv_conv", manifold_fn=_proper_velocity),
     # --- Poincare regression heads (Euclidean logits) ---
     _linear_spec(
-        HypRegressionPoincare,
+        PoincareGaneaMLR,
         id_="regression_poincare",
+        ctor_kwargs={"c": 1.0},
         manifold_fn=_poincare,
         in_dim=5,
         out_dim=3,
         output_is_manifold_point=False,
     ),
     _linear_spec(
-        HypRegressionPoincarePP,
+        PoincarePPMLR,
         id_="regression_poincare_pp",
         manifold_fn=_poincare,
         in_dim=5,
@@ -518,7 +528,7 @@ SPECS: tuple[LayerSpec, ...] = (
         output_is_manifold_point=False,
     ),
     _linear_spec(
-        HypRegressionHyperboloid,
+        HyperboloidFHCNNMLR,
         id_="regression_hyperboloid",
         manifold_fn=_hyperboloid,
         in_dim=5,
@@ -528,16 +538,18 @@ SPECS: tuple[LayerSpec, ...] = (
     ),
     # --- Poincare linear layers (manifold points) ---
     _linear_spec(
-        HypLinearPoincare,
+        PoincareGaneaLinear,
         id_="linear_poincare",
+        ctor_kwargs={"c": 1.0},
         manifold_fn=_poincare,
         in_dim=5,
         out_dim=3,
         output_is_manifold_point=True,
     ),
     _linear_spec(
-        HypLinearPoincarePP,
+        PoincarePPLinear,
         id_="linear_poincare_pp",
+        ctor_kwargs={"init": "fan_in"},
         manifold_fn=_poincare,
         in_dim=5,
         out_dim=3,
@@ -545,7 +557,7 @@ SPECS: tuple[LayerSpec, ...] = (
     ),
     # --- Busemann heads (logits) and BFC layers (manifold points) ---
     _linear_spec(
-        HypRegressionHyperboloidBusemann,
+        HyperboloidBusemannMLR,
         id_="bmlr_hyperboloid",
         manifold_fn=_hyperboloid,
         in_dim=9,
@@ -556,7 +568,7 @@ SPECS: tuple[LayerSpec, ...] = (
         c=C_BUSEMANN,
     ),
     _linear_spec(
-        HypRegressionPoincareBusemann,
+        PoincareBusemannMLR,
         id_="bmlr_poincare",
         manifold_fn=_poincare,
         in_dim=8,
@@ -566,7 +578,7 @@ SPECS: tuple[LayerSpec, ...] = (
         c=C_BUSEMANN,
     ),
     _linear_spec(
-        HypLinearHyperboloidBusemann,
+        HyperboloidBusemannLinear,
         id_="bfc_hyperboloid",
         manifold_fn=_hyperboloid,
         in_dim=9,
@@ -578,7 +590,7 @@ SPECS: tuple[LayerSpec, ...] = (
         ctor_kwargs={"use_gyro_bias": True},
     ),
     _linear_spec(
-        HypLinearPoincareBusemann,
+        PoincareBusemannLinear,
         id_="bfc_poincare",
         manifold_fn=_poincare,
         in_dim=8,
@@ -590,8 +602,9 @@ SPECS: tuple[LayerSpec, ...] = (
     ),
     # --- Hyperboloid linear layers ---
     _linear_spec(
-        HypLinearHyperboloidFHNN,
+        HyperboloidFHNNLinear,
         id_="linear_fhnn",
+        ctor_kwargs={"deterministic": True},
         manifold_fn=_hyperboloid,
         in_dim=6,
         out_dim=10,
@@ -600,8 +613,9 @@ SPECS: tuple[LayerSpec, ...] = (
         zero_time=True,
     ),
     _linear_spec(
-        HypLinearHyperboloidPLFC,
+        HyperboloidPLFCLinear,
         id_="linear_plfc",
+        ctor_kwargs={"init": "reference", "init_scale": 0.02},
         manifold_fn=_hyperboloid,
         in_dim=6,
         out_dim=10,
@@ -610,14 +624,21 @@ SPECS: tuple[LayerSpec, ...] = (
     ),
     # --- Hyperboloid conv layers ---
     _conv_spec(
-        HypConv2DHyperboloidFHNN,
+        HyperboloidFHNNConv2D,
         id_="conv_fhnn",
         manifold_fn=_hyperboloid,
+        ctor_kwargs={"pad_mode": "edge", "deterministic": True},
         grad_paths=("kernel", "bias", "scale"),
         zero_time=True,
     ),
-    _conv_spec(HypConv2DHyperboloidILNN, id_="conv_ilnn", manifold_fn=_hyperboloid, zero_time=True),
-    _conv_spec(HypConv2DHyperboloid, id_="conv_hyperboloid", manifold_fn=_hyperboloid, zero_time=True),
+    _conv_spec(HyperboloidILNNConv2D, id_="conv_ilnn", manifold_fn=_hyperboloid, zero_time=True),
+    _conv_spec(
+        HyperboloidFHCNNConv2D,
+        id_="conv_hyperboloid",
+        manifold_fn=_hyperboloid,
+        zero_time=True,
+        ctor_kwargs={"pad_mode": "edge"},
+    ),
     _conv_spec(
         _lorentz_conv2d_pairs,
         id_="conv_lorentz",
@@ -626,10 +647,18 @@ SPECS: tuple[LayerSpec, ...] = (
         zero_time=True,
         has_input_space=False,
     ),
-    _conv_spec(FGGConv2D, id_="conv_fgg", manifold_fn=_hyperboloid, zero_time=True, has_input_space=False),
+    _conv_spec(
+        HyperboloidFGGConv2D,
+        id_="conv_fgg",
+        manifold_fn=_hyperboloid,
+        zero_time=True,
+        has_input_space=False,
+        ctor_kwargs={"init_gain": 1.0},
+    ),
     _linear_spec(
-        HypLinearHyperboloidFHCNN,
+        HyperboloidFHCNNLinear,
         id_="linear_fhcnn",
+        ctor_kwargs={"init": "reference"},
         manifold_fn=_hyperboloid,
         in_dim=6,
         out_dim=10,
@@ -640,7 +669,7 @@ SPECS: tuple[LayerSpec, ...] = (
     #     out_features), the HRC norms and dropout on the spatial part (num_features = ambient - 1) ---
     _module_spec(
         "fgg_linear",
-        lambda dtype: FGGLinear(6, 8, rngs=nnx.Rngs(0), param_dtype=dtype),
+        lambda dtype: HyperboloidFGGLinear(in_dim=6, out_dim=8, rngs=nnx.Rngs(0), param_dtype=dtype, init_gain=1.0),
         (8, 6),
         manifold_fn=_hyperboloid,
         grad_paths=("kernel", "bias"),
@@ -649,7 +678,7 @@ SPECS: tuple[LayerSpec, ...] = (
     ),
     _module_spec(
         "fgg_lorentz_mlr",
-        lambda dtype: FGGLorentzMLR(6, 3, rngs=nnx.Rngs(0), param_dtype=dtype),
+        lambda dtype: HyperboloidFGGMLR(in_dim=6, out_dim=3, rngs=nnx.Rngs(0), param_dtype=dtype),
         (8, 6),
         manifold_fn=_hyperboloid,
         grad_paths=("kernel", "bias"),
@@ -659,7 +688,7 @@ SPECS: tuple[LayerSpec, ...] = (
     ),
     _module_spec(
         "htc_linear",
-        lambda dtype: _AtOneCurvature(HTCLinear(6, 7, rngs=nnx.Rngs(0), param_dtype=dtype)),
+        lambda dtype: _AtOneCurvature(HyperboloidHTCLinear(in_dim=6, out_dim=8, rngs=nnx.Rngs(0), param_dtype=dtype)),
         (8, 6),
         manifold_fn=_hyperboloid,
         grad_paths=("layer.kernel", "layer.bias"),
@@ -669,7 +698,7 @@ SPECS: tuple[LayerSpec, ...] = (
     # Train mode for the two batch norms (their default), so the batch statistics are in the forward.
     _module_spec(
         "fgg_mean_only_batchnorm",
-        lambda dtype: _AtOneCurvature(FGGMeanOnlyBatchNorm(5, param_dtype=dtype)),
+        lambda dtype: _AtOneCurvature(HyperboloidFGGBatchNorm(dim=6, param_dtype=dtype)),
         (8, 6),
         manifold_fn=_hyperboloid,
         grad_paths=("layer.bias",),
@@ -677,7 +706,7 @@ SPECS: tuple[LayerSpec, ...] = (
     ),
     _module_spec(
         "hrc_batchnorm",
-        lambda dtype: _AtOneCurvature(HRCBatchNorm(5, rngs=nnx.Rngs(0), param_dtype=dtype)),
+        lambda dtype: _AtOneCurvature(HyperboloidHRCBatchNorm(dim=6, rngs=nnx.Rngs(0), param_dtype=dtype)),
         (8, 6),
         manifold_fn=_hyperboloid,
         grad_paths=("layer.bn.scale", "layer.bn.bias"),
@@ -685,7 +714,7 @@ SPECS: tuple[LayerSpec, ...] = (
     ),
     _module_spec(
         "hrc_layernorm",
-        lambda dtype: _AtOneCurvature(HRCLayerNorm(5, rngs=nnx.Rngs(0), param_dtype=dtype)),
+        lambda dtype: _AtOneCurvature(HyperboloidHRCLayerNorm(dim=6, rngs=nnx.Rngs(0), param_dtype=dtype)),
         (8, 6),
         manifold_fn=_hyperboloid,
         grad_paths=("layer.ln.scale", "layer.ln.bias"),
@@ -693,7 +722,7 @@ SPECS: tuple[LayerSpec, ...] = (
     ),
     _module_spec(
         "hrc_rmsnorm",
-        lambda dtype: _AtOneCurvature(HRCRMSNorm(5, rngs=nnx.Rngs(0), param_dtype=dtype)),
+        lambda dtype: _AtOneCurvature(HyperboloidHRCRMSNorm(dim=6, rngs=nnx.Rngs(0), param_dtype=dtype)),
         (8, 6),
         manifold_fn=_hyperboloid,
         grad_paths=("layer.rms.scale",),
@@ -721,19 +750,30 @@ SPECS: tuple[LayerSpec, ...] = (
     #     signature is not ``layer(x, c=c)`` (see the module docstring) ---
     LayerSpec(
         id="helm_mla",
-        make_layer=lambda dtype, input_space: LorentzMLA(
-            9, 2, 4, 3, 5, 4, rngs=nnx.Rngs(0), param_dtype=dtype
+        make_layer=lambda dtype, input_space: _CausalMLA(
+            HyperboloidMLA(
+                dim=9,
+                num_heads=2,
+                kv_lora_rank=4,
+                qk_nope_head_dim=3,
+                qk_rope_head_dim=5,
+                v_head_dim=4,
+                rngs=nnx.Rngs(0),
+                param_dtype=dtype,
+            )
         ),  # dim, heads, kv_rank, nope, rope (ambient), v_head (ambient)
         make_tangent=lambda dtype: _tangent((2, 5, 9), dtype, zero_time=True, scale=0.2),
         out_shape=(2, 5, 9),
-        grad_paths=("wq.kernel", "wkv_a.kernel", "wkv_b.kernel", "wo.kernel", "log_tau"),
+        grad_paths=("mla.wq.kernel", "mla.wkv_a.kernel", "mla.wkv_b.kernel", "mla.wo.kernel", "mla.log_tau"),
         manifold_fn=_hyperboloid,
         output_is_manifold_point=True,
         has_input_space=False,
     ),
     LayerSpec(
         id="helm_moe",
-        make_layer=lambda dtype, input_space: _MoEOutput(LorentzMoE(9, 6, 4, 1, 2, rngs=nnx.Rngs(0), param_dtype=dtype)),
+        make_layer=lambda dtype, input_space: _MoEOutput(
+            HyperboloidMoE(dim=9, inter_dim=6, num_routed=4, num_shared=1, top_k=2, rngs=nnx.Rngs(0), param_dtype=dtype)
+        ),
         make_tangent=lambda dtype: _tangent((2, 5, 9), dtype, zero_time=True, scale=0.2),
         out_shape=(2, 5, 9),
         grad_paths=("moe.experts.w1.kernel", "moe.experts.w2.kernel", "moe.shared_experts.w3.kernel", "moe.gate.kernel"),
@@ -744,7 +784,7 @@ SPECS: tuple[LayerSpec, ...] = (
     LayerSpec(
         id="helm_swiglu",
         make_layer=lambda dtype, input_space: _SwiGLUAtDoubleCurvature(
-            LorentzSwiGLU(9, 6, rngs=nnx.Rngs(0), param_dtype=dtype)
+            HyperboloidSwiGLU(dim=9, inter_dim=6, rngs=nnx.Rngs(0), param_dtype=dtype)
         ),
         make_tangent=lambda dtype: _tangent((8, 9), dtype, zero_time=True, scale=0.2),
         out_shape=(8, 9),
@@ -756,7 +796,9 @@ SPECS: tuple[LayerSpec, ...] = (
     # The gate returns Euclidean routing weights, not a point.
     LayerSpec(
         id="helm_moe_gate",
-        make_layer=lambda dtype, input_space: _GateWeights(LorentzMoEGate(9, 6, 2, rngs=nnx.Rngs(0), param_dtype=dtype)),
+        make_layer=lambda dtype, input_space: _GateWeights(
+            HyperboloidMoEGate(dim=9, num_experts=6, top_k=2, rngs=nnx.Rngs(0), param_dtype=dtype)
+        ),
         make_tangent=lambda dtype: _tangent((8, 9), dtype, zero_time=True, scale=0.2),
         out_shape=(8, 2),
         grad_paths=("gate.kernel",),
@@ -768,7 +810,7 @@ SPECS: tuple[LayerSpec, ...] = (
     LayerSpec(
         id="helm_embedding",
         make_layer=lambda dtype, input_space: _EmbeddingAtCurvature(
-            LorentzEmbedding(16, 9, rngs=nnx.Rngs(0), param_dtype=dtype)
+            HyperboloidEmbedding(num_embeddings=16, dim=9, rngs=nnx.Rngs(0), param_dtype=dtype, c=1.0)
         ),
         make_tangent=lambda dtype: jnp.zeros((2, 5), dtype=jnp.int32),  # unused: make_input replaces it
         out_shape=(2, 5, 9),
@@ -782,7 +824,7 @@ SPECS: tuple[LayerSpec, ...] = (
     _module_spec(
         "hypformer_full_attention",
         lambda dtype: _AttentionAtOneCurvature(
-            HyperbolicFullAttention(9, 8, num_heads=2, rngs=nnx.Rngs(0), param_dtype=dtype)
+            HyperboloidFullAttention(in_dim=9, out_dim=9, num_heads=2, rngs=nnx.Rngs(0), param_dtype=dtype)
         ),
         (2, 5, 9),
         manifold_fn=_hyperboloid,
@@ -797,7 +839,9 @@ SPECS: tuple[LayerSpec, ...] = (
     _module_spec(
         "hypformer_full_attention_variance",
         lambda dtype: _AttentionAtOneCurvature(
-            HyperbolicFullAttention(9, 8, num_heads=2, rngs=nnx.Rngs(0), param_dtype=dtype, centroid_form="variance")
+            HyperboloidFullAttention(
+                in_dim=9, out_dim=9, num_heads=2, rngs=nnx.Rngs(0), param_dtype=dtype, centroid_form="variance"
+            )
         ),
         (2, 5, 9),
         manifold_fn=_hyperboloid,
@@ -812,7 +856,7 @@ SPECS: tuple[LayerSpec, ...] = (
     _module_spec(
         "hypformer_linear_attention",
         lambda dtype: _AttentionAtOneCurvature(
-            HyperbolicLinearAttention(9, 8, num_heads=2, rngs=nnx.Rngs(0), param_dtype=dtype)
+            HyperboloidLinearAttention(in_dim=9, out_dim=9, num_heads=2, rngs=nnx.Rngs(0), param_dtype=dtype)
         ),
         (2, 5, 9),
         manifold_fn=_hyperboloid,
@@ -827,7 +871,7 @@ SPECS: tuple[LayerSpec, ...] = (
     _module_spec(
         "hypformer_softmax_attention",
         lambda dtype: _AttentionAtOneCurvature(
-            HyperbolicSoftmaxAttention(9, 8, num_heads=2, rngs=nnx.Rngs(0), param_dtype=dtype)
+            HyperboloidSoftmaxAttention(in_dim=9, out_dim=9, num_heads=2, rngs=nnx.Rngs(0), param_dtype=dtype)
         ),
         (2, 5, 9),
         manifold_fn=_hyperboloid,
@@ -843,7 +887,7 @@ SPECS: tuple[LayerSpec, ...] = (
     _module_spec(
         "lorentz_residual",
         lambda dtype: _ResidualWithRolledBatch(
-            LorentzResidual(scale=True, init_gamma=3.0, learnable_scale=True, param_dtype=dtype)
+            HyperboloidResidual(scale=True, init_gamma=3.0, learnable_scale=True, param_dtype=dtype)
         ),
         (8, 6),
         manifold_fn=_hyperboloid,
@@ -852,7 +896,7 @@ SPECS: tuple[LayerSpec, ...] = (
     ),
     _module_spec(
         "hypformer_positional_encoding",
-        lambda dtype: HypformerPositionalEncoding(9, 8, rngs=nnx.Rngs(0), param_dtype=dtype),
+        lambda dtype: HyperboloidPositionalEncoding(dim=9, rngs=nnx.Rngs(0), param_dtype=dtype),
         (2, 5, 9),
         manifold_fn=_hyperboloid,
         grad_paths=("htc_linear.kernel", "htc_linear.bias"),
@@ -860,17 +904,17 @@ SPECS: tuple[LayerSpec, ...] = (
     ),
     _module_spec(
         "hyperbolic_rope",
-        lambda dtype: _RoPEAtTokenIndex(HyperbolicRoPE(8)),
+        lambda dtype: _RoPEAtTokenIndex(HyperboloidRoPE(dim=9)),
         (2, 5, 9),
         manifold_fn=_hyperboloid,
         zero_time=True,
     ),
     # --- Poincaré conv (default id_init) ---
-    _conv_spec(HypConv2DPoincare, id_="conv_poincare", manifold_fn=_poincare),
+    _conv_spec(PoincarePPConv2D, id_="conv_poincare", manifold_fn=_poincare),
     # --- Gyro normalizations (train mode for the batch norms), on manifold points ---
     _module_spec(
         "gyro_bn_hyperboloid",
-        lambda dtype: HyperboloidGyroBatchNorm(_hyperboloid(dtype), 5, param_dtype=dtype),
+        lambda dtype: HyperboloidGyroBatchNorm(dim=6, param_dtype=dtype, dtype=_hyperboloid(dtype).dtype),
         (8, 6),
         manifold_fn=_hyperboloid,
         grad_paths=("gamma", "bias"),
@@ -878,14 +922,14 @@ SPECS: tuple[LayerSpec, ...] = (
     ),
     _module_spec(
         "gyro_bn_pv",
-        lambda dtype: ProperVelocityGyroBatchNorm(_proper_velocity(dtype), 5, param_dtype=dtype),
+        lambda dtype: PVGyroBatchNorm(dim=5, param_dtype=dtype, dtype=_proper_velocity(dtype).dtype),
         (8, 5),
         manifold_fn=_proper_velocity,
         grad_paths=("gamma", "bias"),
     ),
     _module_spec(
         "gyro_rms_hyperboloid",
-        lambda dtype: HyperboloidGyroRMSNorm(_hyperboloid(dtype), 5, use_bias=True, param_dtype=dtype),
+        lambda dtype: HyperboloidGyroRMSNorm(dim=6, use_bias=True, param_dtype=dtype, dtype=_hyperboloid(dtype).dtype),
         (8, 6),
         manifold_fn=_hyperboloid,
         grad_paths=("gamma", "bias"),
@@ -893,14 +937,14 @@ SPECS: tuple[LayerSpec, ...] = (
     ),
     _module_spec(
         "gyro_rms_pv",
-        lambda dtype: ProperVelocityGyroRMSNorm(_proper_velocity(dtype), 5, use_bias=True, param_dtype=dtype),
+        lambda dtype: PVGyroRMSNorm(dim=5, use_bias=True, param_dtype=dtype, dtype=_proper_velocity(dtype).dtype),
         (8, 5),
         manifold_fn=_proper_velocity,
         grad_paths=("gamma", "bias"),
     ),
     _module_spec(
         "gyro_rms_poincare",
-        lambda dtype: PoincareGyroRMSNorm(_poincare(dtype), 5, use_bias=True, param_dtype=dtype),
+        lambda dtype: PoincareGyroRMSNorm(dim=5, use_bias=True, param_dtype=dtype, dtype=_poincare(dtype).dtype),
         (8, 5),
         manifold_fn=_poincare,
         grad_paths=("gamma", "bias"),
@@ -908,7 +952,7 @@ SPECS: tuple[LayerSpec, ...] = (
     # --- Tangent in, tangent out: the input is the tangent draw itself, not its lift ---
     _module_spec(
         "poincare_batchnorm2d",
-        lambda dtype: PoincareBatchNorm2D(_poincare(dtype), 3, param_dtype=dtype),
+        lambda dtype: PoincareBatchNorm2D(dim=3, param_dtype=dtype, dtype=_poincare(dtype).dtype),
         (CONV_B, CONV_HW, CONV_HW, 3),
         manifold_fn=_poincare,
         grad_paths=("mean", "var"),
@@ -919,7 +963,7 @@ SPECS: tuple[LayerSpec, ...] = (
     _module_spec(
         "vq_embedding_poincare",
         lambda dtype: _VQQuantized(
-            HypVQEmbeddingPoincare(_poincare(dtype), 6, 5, rngs=nnx.Rngs(0), init_scale=0.3, param_dtype=dtype)
+            PoincareVQEmbedding(num_codes=6, dim=5, rngs=nnx.Rngs(0), init_scale=0.3, param_dtype=dtype, dtype=jnp.float32)
         ),
         (16, 5),
         manifold_fn=_poincare,
@@ -1001,7 +1045,7 @@ def test_forward_contract(spec):
     layer = spec.make_layer(dtype, "manifold")
     x = _make_input(spec, dtype, spec.c)
 
-    y = layer(x, c=spec.c)
+    y = layer(x, spec.c)
 
     assert y.shape == spec.out_shape
     assert y.dtype == dtype
@@ -1073,7 +1117,7 @@ def test_gradient_contract(spec, dtype):
     x = _make_input(spec, dtype, spec.c)
 
     def loss_fn(model):
-        return jnp.sum(model(x, c=spec.c) ** 2)
+        return jnp.sum(model(x, spec.c) ** 2)
 
     loss, grads_eager = nnx.value_and_grad(loss_fn)(layer)
 
@@ -1125,8 +1169,8 @@ def test_tangent_input_contract(spec):
     layer_tangent = spec.make_layer(dtype, "tangent")
     layer_manifold = spec.make_layer(dtype, "manifold")
 
-    y_tangent = layer_tangent(v, c=spec.c)
-    y_manifold = layer_manifold(x, c=spec.c)
+    y_tangent = layer_tangent(v, spec.c)
+    y_manifold = layer_manifold(x, spec.c)
 
     assert y_tangent.shape == spec.out_shape
     assert jnp.allclose(y_tangent, y_manifold, atol=1e-9), (
@@ -1180,10 +1224,10 @@ def test_lorentz_conv2d_int_kernel_size_convolves_both_axes():
     convolution over the width axis with kernel ``(3, C_in - 1, C_out - 1)``.
     """
     dtype = jnp.float32
-    layer = LorentzConv2D(_hyperboloid(dtype), 3, 3, 3, rngs=nnx.Rngs(0), padding="VALID")
+    layer = HyperboloidHRCConv2D(in_channels=3, out_channels=3, kernel_size=3, rngs=nnx.Rngs(0), padding="VALID")
     v = _tangent((CONV_B, 8, 8, 3), dtype, zero_time=True, scale=0.2)
-    y = layer(_lift(v, _hyperboloid(dtype), 1.0), c=1.0)
+    y = layer(_lift(v, _hyperboloid(dtype), 1.0), 1.0)
     assert y.shape == (CONV_B, 6, 6, 3)
     assert layer.conv.kernel[...].shape == (3, 3, 2, 2)
-    strided = LorentzConv2D(_hyperboloid(dtype), 3, 3, 3, rngs=nnx.Rngs(0), stride=2, padding="VALID")
-    assert strided(_lift(v, _hyperboloid(dtype), 1.0), c=1.0).shape == (CONV_B, 3, 3, 3)
+    strided = HyperboloidHRCConv2D(in_channels=3, out_channels=3, kernel_size=3, rngs=nnx.Rngs(0), stride=2, padding="VALID")
+    assert strided(_lift(v, _hyperboloid(dtype), 1.0), 1.0).shape == (CONV_B, 3, 3, 3)
