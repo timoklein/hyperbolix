@@ -48,7 +48,7 @@ Note: Keep curvature parameter 'c' dynamic to support learnable curvature.
 """
 
 import math
-from typing import NamedTuple
+from typing import NamedTuple, cast
 
 import jax
 import jax.lax as lax
@@ -796,8 +796,8 @@ def _polar_frame(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c
     y_dir_D = y_s_D / r_y_dir
     w_far_D = x_dir_D - y_dir_D  # far pair: x̂ - ŷ, a difference of two quotients
 
-    def zero_if_far(v):
-        return jnp.where(near_sel, v, zero)
+    def zero_if_far(v) -> Array:
+        return cast(Array, jnp.where(near_sel, v, zero))
 
     def half_sinh_sq(lo_v, sq_v, time_v):
         # h = sinh²(a/2) = c·r²/(2·(1 + √c·x₀)), with r² = (sq·lo)·lo; 0 in a far pair
