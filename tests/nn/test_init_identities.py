@@ -18,9 +18,10 @@ and ``s(x) = sinh²(√c·r_x) = c‖x_s‖²``. A layer with weight rows ``w_k`
 - The fully connected layer of Shimizu et al. on the Poincaré ball, ``HypLinearPoincarePP`` with
   kernel rows ``z_k``, is the hyperplane layer with rows ``w_k = 2 z_k`` (``lem:init-ball``).
 
-The theory's weights are written into each layer's ``kernel`` and ``bias`` after construction; no
-default is used or changed. Everything runs in float64. These are identity tests of the theory against
-the code, not regression tests.
+Up to the section "Default inits", the theory's weights are written into each layer's ``kernel`` and
+``bias`` after construction, and no default is used. The last section checks the default inits as the
+constructors draw them: the stored row norms, the gains, and the identities above on the drawn kernels.
+Everything runs in float64 unless a test names another parameter dtype.
 
 Dimension key: N weight draws  B input points  D input space dim  O output space dim
                A ambient dim (D + 1)  V length of the vector W multiplies (D or A)  P pairs of points
@@ -443,8 +444,8 @@ def test_poincare_pp_is_the_hyperplane_layer_with_rows_2z(widths):
 
     For an input ``x`` with ball image ``p = x_s/(1 + √c·x_t)``, the PP output ``q`` equals the ball
     image of the output of ``HypLinearHyperboloidPLFC`` with kernel ``2Z``. Random rows of norm 0.05 to
-    1.25 (the default init has ``E‖z_k‖² = 1``), c ∈ {1, 0.3, 2.5}, radii 1e-3 to 4/√c, clip inactive
-    (asserted). Deterministic. Tolerance: 1e-11 relative to ``1/√c``, the ball's radius.
+    1.25 (``init="fan_in"`` has ``E‖z_k‖² = 1``, the default ``‖z_k‖ = 1/2``), c ∈ {1, 0.3, 2.5},
+    radii 1e-3 to 4/√c, clip inactive (asserted). Deterministic. Tolerance: 1e-11 relative to ``1/√c``, the ball's radius.
     """
     d_in, d_out = widths
     rng = np.random.default_rng([808, d_in, d_out])
@@ -607,3 +608,70 @@ def test_fgg_automatic_gain_refuses_other_activations(kind, activation):
     with pytest.raises(ValueError, match="init_gain"):
         _fgg(kind, activation)
     assert _fgg(kind, activation, init_gain=1.0).kernel[...].shape == _fgg(kind, init_gain=1.0).kernel[...].shape
+
+
+def _default_draws(build):
+    """``f(seed, x, c)``: the outputs ``(N, B, ...)`` of N layers that ``build(rngs)`` draws from independent keys.
+
+    Each layer keeps the kernel and bias its constructor drew (nothing is written into it); one
+    compilation per layer configuration, ``c`` traced.
+    """
+
+    @jax.jit
+    def run(keys_N, x, c):
+        return jax.vmap(lambda key: build(nnx.Rngs(params=key))(x, c))(keys_N)
+
+    def f(seed: int, x: np.ndarray, c: float) -> np.ndarray:
+        keys_N = jax.random.split(jax.random.key(seed), N_DRAWS)
+        return np.asarray(run(keys_N, jnp.asarray(x, dtype=F64), jnp.asarray(c, dtype=F64)))
+
+    return f
+
+
+@pytest.mark.parametrize("name", ["FGGLinear", "FGGLinear-ReLU"])
+def test_fgg_default_init_preserves_the_radius_in_expectation(name):
+    """``HyperboloidFGGLinear``'s default init keeps ``E[s(y)] = s(x)``, with and without a ReLU (``prop:init-linear``).
+
+    Default ``init="fan_out"`` (variance ``init_gain²/d_out``), ``init_bias=0`` and ``init_gain=None``:
+    1 without an activation, √2 with ``jax.nn.relu``, so ``g = alpha·d_out·sigma² = 1`` in both. N = 20,000
+    layers from independent keys, c ∈ {1, 0.3}, (d_in, d_out) ∈ {(5, 7), (9, 3)}, radii 0.5, 2 and 5.
+    Tolerance: per point, the mean of s(y) within 4.5 standard errors of s(x) (up to 4.1 % relative
+    with the ReLU). The previous draw (gain 1 with the ReLU) halves the radius term: off by 50 %.
+    """
+    activation = jax.nn.relu if name.endswith("ReLU") else None
+    rng = np.random.default_rng([1001, activation is not None])
+    for d_in, d_out in GAIN_WIDTHS:
+        draws = _default_draws(
+            lambda rngs, d_in=d_in, d_out=d_out: HyperboloidFGGLinear(
+                in_dim=d_in + 1, out_dim=d_out + 1, rngs=rngs, activation=activation, param_dtype=F64
+            )
+        )
+        for c in GAIN_CURVATURES:
+            x_BA = _hyperboloid_points(rng, d_in, GAIN_RADII, c)
+            s_y_NB = _s(draws(int(rng.integers(2**31)), x_BA, c), c)
+            for b, s_x in enumerate(_s(x_BA, c)):
+                _assert_mean(s_y_NB[:, b], s_x, f"{name}, c={c}, d=({d_in},{d_out}), s(x)={s_x:.4g}")
+
+
+@pytest.mark.parametrize("widths", GAIN_WIDTHS)
+def test_poincare_pp_default_init_is_the_unit_row_hyperplane_layer(widths):
+    """``PoincarePPLinear``'s default rows of norm 1/2 give ``E[s(y)] = (d_out/d_in)·s(x)`` (``lem:init-ball``).
+
+    Rows ``z_k`` of norm 1/2 are hyperplane rows ``w_k = 2 z_k`` of norm one, so
+    ``prop:init-hyperplane`` (ii) holds with equality on the hyperboloid images: for the ball image
+    ``p`` of ``x`` and the output ``q``, ``s(y) = c‖2q/(1 - c‖q‖²)‖²``. The radius is kept in
+    expectation when ``d_in = d_out``. N = 20,000 layers from independent keys, c ∈ {1, 0.3}, radii 0.5
+    and 3. Tolerance: per point, within 4.5 standard errors. The previous default, ``N(0, 1/d_in)``,
+    has ``E‖2 z_k‖² = 4``: its mean is several times too large (4.8 times at s(x) = 0.27).
+    """
+    d_in, d_out = widths
+    rng = np.random.default_rng([1002, d_in, d_out])
+    draws = _default_draws(
+        lambda rngs: PoincarePPLinear(in_dim=d_in, out_dim=d_out, rngs=rngs, input_space="manifold", param_dtype=F64)
+    )
+    for c in GAIN_CURVATURES:
+        x_BA = _hyperboloid_points(rng, d_in, (0.5, 3.0), c)
+        q_NBO = draws(int(rng.integers(2**31)), _to_ball(x_BA, c), c)
+        s_y_NB = c * np.sum((2.0 * q_NBO / (1.0 - c * np.sum(q_NBO**2, axis=-1, keepdims=True))) ** 2, axis=-1)
+        for b, s_x in enumerate(_s(x_BA, c)):
+            _assert_mean(s_y_NB[:, b], d_out / d_in * s_x, f"c={c}, d=({d_in},{d_out}), s(x)={s_x:.4g}")
