@@ -133,7 +133,7 @@ class HypLinearHyperboloidBusemann(nnx.Module):
         u_BO = _busemann_score(self.manifold, x, self.kernel[...], self.log_scale[...], self.bias[...], c, self.input_space)
         if self.activation is not None:
             u_BO = self.activation(u_BO)
-        y_BAo = sinh_lift_to_hyperboloid(u_BO, c, self.v_max)
+        y_BAo = sinh_lift_to_hyperboloid(u_BO, c, v_max=self.v_max)
 
         if self.gyro_bias is not None:
             # Paper notation F(x) ⊕ b (Sec. 4.2), matching HypLinearHyperboloidPLFC's gyro-bias.
@@ -237,7 +237,7 @@ class HypLinearPoincareBusemann(nnx.Module):
         u_BO = _busemann_score(self.manifold, x, self.kernel[...], self.log_scale[...], self.bias[...], c, self.input_space)
         if self.activation is not None:
             u_BO = self.activation(u_BO)
-        y_BO = busemann_fc_poincare_output(u_BO, c, self.v_max)
+        y_BO = busemann_fc_poincare_output(u_BO, c, v_max=self.v_max)
         # The closed form lands strictly inside the ball in exact arithmetic, but a saturated float32
         # row can round onto or just past the boundary (√c·‖y‖ ≥ 1); proj pulls it back inside.
         y_BO = jax.vmap(self.manifold.proj, in_axes=(0, None))(y_BO, c)

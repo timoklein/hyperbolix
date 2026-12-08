@@ -23,7 +23,7 @@ from hyperbolix.utils.math_utils import MIN_NORM, floor_at
 from hyperbolix.utils.precision import MATMUL_PRECISION
 
 from ._helpers import _cast_params_to_input_dtype, as_pair, init_dtype, validate_hyperboloid_manifold
-from .hyperboloid_core import extract_patches, hcat_ambient_dim, hrc
+from .hyperboloid_core import extract_patches, hcat_ambient_dim, hyperboloid_hrc
 from .hyperboloid_linear import (
     _assert_v_max_safe,
     _fgg_point_from_product,
@@ -104,7 +104,7 @@ class LorentzConv2D(nnx.Module):
 
     See Also
     --------
-    hyperbolix.nn.hyperboloid_core.hrc : Core HRC function this layer is based on
+    hyperbolix.nn.hyperboloid_core.hyperboloid_hrc : Core HRC function this layer is based on
     HypConv2DHyperboloid : Full hyperbolic convolution using HCat concatenation
 
     References
@@ -179,7 +179,7 @@ class LorentzConv2D(nnx.Module):
 
         Notes
         -----
-        This implementation uses the ``hrc`` function from
+        This implementation uses the ``hyperboloid_hrc`` function from
         :mod:`hyperbolix.nn.hyperboloid_core`, demonstrating that LorentzConv2D
         (from LResNet) and HRC (from Hypformer) are mathematically equivalent approaches
         to adapting Euclidean operations for hyperbolic geometry.
@@ -190,7 +190,7 @@ class LorentzConv2D(nnx.Module):
             return self.conv(x_space)
 
         # Apply HRC with curvature-preserving transformation (c_in = c_out = c)
-        return hrc(x, conv_fn, c_in=c, c_out=c, eps=1e-8)
+        return hyperboloid_hrc(x, conv_fn, c, c_out=c, eps=1e-8)
 
 
 # --------------------------------------------------------------------------- #
@@ -445,7 +445,7 @@ class HypConv2DHyperboloid(nnx.Module):
         self.stride = as_pair(stride)
 
         # HCat output ambient dim for the linear layer
-        hcat_out_ambient_dim = hcat_ambient_dim(in_channels, self.kernel_size)
+        hcat_out_ambient_dim = hcat_ambient_dim(in_channels=in_channels, kernel_size=self.kernel_size)
 
         # Trainable parameters — owned directly for flat parameter paths
         if reset_params in ("uniform", "default"):  # "default": its name up to 1.5.0, kept as an alias
@@ -625,7 +625,7 @@ class HypConv2DHyperboloidFHNN(nnx.Module):
         self.stride = as_pair(stride)
 
         # HCat output ambient dim
-        hcat_out_ambient_dim = hcat_ambient_dim(in_channels, self.kernel_size)
+        hcat_out_ambient_dim = hcat_ambient_dim(in_channels=in_channels, kernel_size=self.kernel_size)
 
         # FHNN weight init: U(-0.02, 0.02) with time column zeroed (tangent vectors at origin)
         bound = 0.02
@@ -719,7 +719,9 @@ class HypConv2DHyperboloidFHNN(nnx.Module):
     ) -> Float[Array, "batch out_height out_width out_channels"]:
         """Explicit patches, one ``hcat`` per patch, then activation, dropout and the FHNN linear map."""
         # Extract patches: (B, H, W, kh, kw, C)
-        patches_BHWkhkwC = extract_patches(x, self.kernel_size, self.stride, self.padding, self.pad_mode, c)
+        patches_BHWkhkwC = extract_patches(
+            x, c, kernel_size=self.kernel_size, stride=self.stride, padding=self.padding, pad_mode=self.pad_mode
+        )
         batch, out_h, out_w, kh, kw, in_c = patches_BHWkhkwC.shape
 
         # Flatten batch+spatial for parallel processing: (B*H*W, K, C)
@@ -866,7 +868,7 @@ class FGGConv2D(nnx.Module):
         self.stride = as_pair(stride)
 
         # HCat output ambient dim
-        hcat_out_ambient = hcat_ambient_dim(in_channels, self.kernel_size)
+        hcat_out_ambient = hcat_ambient_dim(in_channels=in_channels, kernel_size=self.kernel_size)
 
         # Trainable parameters — owned directly for flat parameter paths
         in_spatial = hcat_out_ambient - 1  # I
@@ -1233,7 +1235,7 @@ class HypConv2DHyperboloidILNN(nnx.Module):
         self.stride = as_pair(stride)
 
         # LogCat output ambient dim (same as HCat)
-        logcat_out_ambient_dim = hcat_ambient_dim(in_channels, self.kernel_size)
+        logcat_out_ambient_dim = hcat_ambient_dim(in_channels=in_channels, kernel_size=self.kernel_size)
 
         # Trainable parameters — fan-out normal init: the PLFC chain linearizes to
         # y_spatial ~= W @ u_spatial near the origin and the fixed LogCat hands over the

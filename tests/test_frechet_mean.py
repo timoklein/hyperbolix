@@ -20,7 +20,7 @@ from hyperbolix.decomposition import frechet_mean
 from hyperbolix.distributions import wrapped_normal_hyperboloid as wn
 from hyperbolix.manifolds import Euclidean, HalfSpace, Hyperboloid, Klein, Poincare, ProductManifold, ProperVelocity
 from hyperbolix.manifolds import isometry_mappings as iso
-from hyperbolix.nn.hyperboloid_core import lorentz_midpoint
+from hyperbolix.nn.hyperboloid_core import hyperboloid_midpoint
 
 # One seed is enough for the fixed-point properties below: each item already averages over
 # 20-24 wrapped-normal points, and the assertions (Karcher stationarity, the two-point
@@ -86,7 +86,7 @@ def test_frechet_mean_two_points_is_geodesic_midpoint(dtype, c, seed):
 
     # Independent oracle: the closed-form uniform Lorentz midpoint.
     weights = jnp.full((1, 2), 0.5, dtype=dtype)
-    midpoint = lorentz_midpoint(x, weights, c)[0]
+    midpoint = hyperboloid_midpoint(x, weights, c)[0]
     assert jnp.allclose(mean, midpoint, atol=atol)
 
 
@@ -362,7 +362,7 @@ def test_frechet_mean_radial_cloud_at_radius_9_matches_float64(seed):
     # case. The two functionals coincide *exactly* only for two points, so this is a band and not
     # an identity: the float64 mean is itself 6.8e-5 … 2.8e-3 from the float64 midpoint here.
     weights_1M = jnp.full((1, m), 1.0 / m, dtype=jnp.float64)
-    midpoint64_A = lorentz_midpoint(x64_MA, weights_1M, c)[0]
+    midpoint64_A = hyperboloid_midpoint(x64_MA, weights_1M, c)[0]
     gap = float(H64.dist(mean32_A.astype(jnp.float64), midpoint64_A, c))
     assert gap < 1e-2, f"seed {seed}: float32 Fréchet mean {gap:.2e} geodesic from the float64 Lorentz midpoint"
 

@@ -14,8 +14,8 @@ from hyperbolix.nn import (
     HyperbolicSoftmaxAttention,
     HypRegressionHyperboloid,
     focus_transform,
-    lorentz_midpoint,
-    lorentz_residual,
+    hyperboloid_midpoint,
+    hyperboloid_residual,
     spatial_to_hyperboloid,
 )
 
@@ -47,7 +47,7 @@ def test_spatial_to_hyperboloid_manifold_constraint():
     """Output satisfies <x,x>_L = -1/c_out."""
     c_out = 2.0
     spatial = jax.random.normal(jax.random.PRNGKey(0), (8, 5))
-    out = spatial_to_hyperboloid(spatial, c_in=1.0, c_out=c_out)
+    out = spatial_to_hyperboloid(spatial, 1.0, c_out=c_out)
     for i in range(8):
         assert hyperboloid.is_in_manifold(out[i], c_out, atol=1e-5)
 
@@ -62,7 +62,7 @@ def test_spatial_to_hyperboloid_zero_spatial():
     """Zero spatial → origin [1/sqrt(c_out), 0, …, 0]."""
     c_out = 2.0
     spatial = jnp.zeros(5)
-    out = spatial_to_hyperboloid(spatial, c_in=1.0, c_out=c_out)
+    out = spatial_to_hyperboloid(spatial, 1.0, c_out=c_out)
     expected = jnp.concatenate([jnp.array([1.0 / jnp.sqrt(c_out)]), jnp.zeros(5)])
     assert jnp.allclose(out, expected, atol=1e-6)
 
@@ -71,7 +71,7 @@ def test_spatial_to_hyperboloid_gradients_finite():
     spatial = jax.random.normal(jax.random.PRNGKey(1), (4, 5))
 
     def loss_fn(s):
-        return jnp.sum(spatial_to_hyperboloid(s, 1.0, 2.0) ** 2)
+        return jnp.sum(spatial_to_hyperboloid(s, 1.0, c_out=2.0) ** 2)
 
     grads = jax.grad(loss_fn)(spatial)
     assert jnp.all(jnp.isfinite(grads))
@@ -92,7 +92,7 @@ def test_lorentz_midpoint_on_manifold():
 
     # uniform weights: (1, M)
     weights = jnp.ones((1, M)) / M
-    mid = lorentz_midpoint(points, weights, c)  # (1, A)
+    mid = hyperboloid_midpoint(points, weights, c)  # (1, A)
     assert hyperboloid.is_in_manifold(mid[0], c, atol=1e-5)
 
 
@@ -102,7 +102,7 @@ def test_lorentz_midpoint_identical_points():
     point = hyperboloid.proj(jnp.array([1.5, 0.3, -0.1, 0.2]), c)
     points = jnp.tile(point[None, :], (5, 1))  # (5, A)
     weights = jnp.ones((1, 5)) / 5
-    mid = lorentz_midpoint(points, weights, c)  # (1, A)
+    mid = hyperboloid_midpoint(points, weights, c)  # (1, A)
     assert jnp.allclose(mid[0], point, atol=1e-5)
 
 
@@ -114,12 +114,12 @@ def test_lorentz_midpoint_matches_lorentz_residual():
     y = hyperboloid.proj(jax.random.normal(key2, (4,)) * 0.3, c)
 
     # lorentz_residual: ave = x + w_y * y, normalised
-    ref = lorentz_residual(x, y, w_y=1.0, c=c)
+    ref = hyperboloid_residual(x, y, c, w_y=1.0)
 
     # lorentz_midpoint with weights [1, 1]
     points = jnp.stack([x, y], axis=0)  # (2, A)
     weights = jnp.array([[1.0, 1.0]])  # (1, 2)
-    mid = lorentz_midpoint(points, weights, c)  # (1, A)
+    mid = hyperboloid_midpoint(points, weights, c)  # (1, A)
 
     assert jnp.allclose(mid[0], ref, atol=1e-5)
 
@@ -132,7 +132,7 @@ def test_lorentz_midpoint_gradients_finite():
     weights = jnp.ones((2, 4)) / 4
 
     def loss_fn(pts):
-        return jnp.sum(lorentz_midpoint(pts, weights, c) ** 2)
+        return jnp.sum(hyperboloid_midpoint(pts, weights, c) ** 2)
 
     grads = jax.grad(loss_fn)(points)
     assert jnp.all(jnp.isfinite(grads))
@@ -146,7 +146,7 @@ def test_lorentz_midpoint_gradients_finite():
 def test_focus_all_non_negative():
     """All outputs non-negative (ReLU ensures this)."""
     x = jax.random.normal(jax.random.PRNGKey(5), (8, 16))
-    out = focus_transform(x, jnp.array(1.0), power=2.0)
+    out = focus_transform(x, temperature=jnp.array(1.0), power=2.0)
     assert jnp.all(out >= 0)
 
 
@@ -155,7 +155,7 @@ def test_focus_norm_preserved():
     x = jax.random.normal(jax.random.PRNGKey(6), (8, 16))
     t = jnp.array(1.0)
     eps = 1e-7
-    out = focus_transform(x, t, power=2.0, eps=eps)
+    out = focus_transform(x, temperature=t, power=2.0, eps=eps)
 
     e_tilde = (jax.nn.relu(x) + eps) / (jnp.abs(t) + eps)
     expected_norm = jnp.sqrt(jnp.sum(e_tilde**2, axis=-1) + eps)
@@ -163,7 +163,7 @@ def test_focus_norm_preserved():
 
     assert jnp.allclose(actual_norm, expected_norm, atol=1e-5)
 
-    out_jit = jax.jit(lambda a, b: focus_transform(a, b, power=2.0, eps=eps))(x, t)
+    out_jit = jax.jit(lambda a, b: focus_transform(a, temperature=b, power=2.0, eps=eps))(x, t)
     assert jnp.allclose(out_jit, out, atol=1e-12)
 
 
@@ -171,8 +171,8 @@ def test_focus_higher_power_concentrates():
     """Higher p concentrates mass (entropy decreases)."""
     x = jax.random.normal(jax.random.PRNGKey(7), (16,))
     t = jnp.array(1.0)
-    out_low = focus_transform(x, t, power=1.5)
-    out_high = focus_transform(x, t, power=4.0)
+    out_low = focus_transform(x, temperature=t, power=1.5)
+    out_high = focus_transform(x, temperature=t, power=4.0)
 
     # Normalise to distributions
     def entropy(v):
@@ -189,7 +189,7 @@ def test_focus_temperature_gradient_finite():
     t = jnp.array(1.0)
 
     def fn(x_in, temp):
-        return jnp.sum(focus_transform(x_in, temp, power=2.0) ** 2)
+        return jnp.sum(focus_transform(x_in, temperature=temp, power=2.0) ** 2)
 
     assert jnp.isfinite(fn(x, t))
     assert jnp.isfinite(jax.grad(fn, argnums=1)(x, t))
@@ -444,8 +444,8 @@ def _ref_linear_attend(model, q, k, v, c_attn, c_out, temperature=1.0, den_eps=0
     temp = jnp.asarray(temperature, jnp.float64)
     # focus_transform is a separately-tested public primitive; the roles (applied to
     # query and key, never to value) are what this oracle pins.
-    fq = np.asarray(focus_transform(jnp.asarray(q[..., 1:]), temp, model.power, eps), np.float64)
-    fk = np.asarray(focus_transform(jnp.asarray(k[..., 1:]), temp, model.power, eps), np.float64)
+    fq = np.asarray(focus_transform(jnp.asarray(q[..., 1:]), temperature=temp, power=model.power, eps=eps), np.float64)
+    fk = np.asarray(focus_transform(jnp.asarray(k[..., 1:]), temperature=temp, power=model.power, eps=eps), np.float64)
     vs = v[..., 1:]
 
     kv = np.einsum("bnhd,bnhe->bhde", fk, vs)
@@ -475,8 +475,8 @@ def _ref_causal_linear_attend(model, q, k, v, c_attn, c_out, temperature=1.0, de
     q, k, v = (np.asarray(a, np.float64) for a in (q, k, v))
     eps = model.eps
     temp = jnp.asarray(temperature, jnp.float64)
-    fq = np.asarray(focus_transform(jnp.asarray(q[..., 1:]), temp, model.power, eps), np.float64)
-    fk = np.asarray(focus_transform(jnp.asarray(k[..., 1:]), temp, model.power, eps), np.float64)
+    fq = np.asarray(focus_transform(jnp.asarray(q[..., 1:]), temperature=temp, power=model.power, eps=eps), np.float64)
+    fk = np.asarray(focus_transform(jnp.asarray(k[..., 1:]), temperature=temp, power=model.power, eps=eps), np.float64)
     vs = v[..., 1:]
 
     seq_len = fq.shape[1]
@@ -567,7 +567,7 @@ class _AttentionClassifier(nnx.Module):
         attended_BNA = self.attn(x_BNA, c_in=c, c_attn=c, c_out=c, causal=self.causal)  # (B, N, A)
         # Pool: mean spatial across sequence, reconstruct time
         pooled_spatial_BD = attended_BNA[..., 1:].mean(axis=1)  # (B, D)
-        pooled_BA = spatial_to_hyperboloid(pooled_spatial_BD, c, c)  # (B, A)
+        pooled_BA = spatial_to_hyperboloid(pooled_spatial_BD, c, c_out=c)  # (B, A)
         return self.head(pooled_BA, c)  # (B, num_classes)
 
 
@@ -694,7 +694,7 @@ def test_causal_linear_attention_bfloat16_error_does_not_grow_with_the_sequence(
     """
     model = HyperbolicLinearAttention(17, 16, num_heads=2, rngs=nnx.Rngs(0))
     raw_BND = 0.5 * jax.random.normal(jax.random.PRNGKey(10), (1, 2048, 16), dtype=jnp.float32)
-    x_bf16_BNA = spatial_to_hyperboloid(raw_BND, 1.0, 1.0).astype(jnp.bfloat16)
+    x_bf16_BNA = spatial_to_hyperboloid(raw_BND, 1.0, c_out=1.0).astype(jnp.bfloat16)
     forward = jax.jit(lambda x: model(x, 1.0, causal=True))
     y_bf16_BNA = forward(x_bf16_BNA)
     y_f32_BNA = forward(x_bf16_BNA.astype(jnp.float32))
@@ -801,8 +801,8 @@ def test_linear_attention_output_unchanged_where_denominator_is_large(causal):
 
     q, k, v = _ref_project_qkv(model, x, c, c)
     one = jnp.asarray(1.0, jnp.float64)
-    fq_BNHD = np.asarray(focus_transform(jnp.asarray(q[..., 1:]), one, model.power, model.eps))
-    fk_BNHD = np.asarray(focus_transform(jnp.asarray(k[..., 1:]), one, model.power, model.eps))
+    fq_BNHD = np.asarray(focus_transform(jnp.asarray(q[..., 1:]), temperature=one, power=model.power, eps=model.eps))
+    fk_BNHD = np.asarray(focus_transform(jnp.asarray(k[..., 1:]), temperature=one, power=model.power, eps=model.eps))
     seq_len = fq_BNHD.shape[1]
     mask_NM = np.tril(np.ones((seq_len, seq_len))) if causal else np.ones((seq_len, seq_len))
     den_BNH = (np.einsum("bnhd,bmhd->bnhm", fq_BNHD, fk_BNHD) * mask_NM[None, :, None, :]).sum(-1)
@@ -1018,7 +1018,7 @@ def test_full_attention_score_dtype_float64_island():
     # The float64 run of the same stored values: the float32 spatial parts, with the time coordinate
     # on the sheet in float64 (the island rebuilds it so; the stored float32 time is off the sheet by
     # its own rounding, which the cancelling score would carry).
-    q64_BNHA, k64_BNHA = (spatial_to_hyperboloid(p[..., 1:].astype(jnp.float64), c, c) for p in (q32_BNHA, k32_BNHA))
+    q64_BNHA, k64_BNHA = (spatial_to_hyperboloid(p[..., 1:].astype(jnp.float64), c, c_out=c) for p in (q32_BNHA, k32_BNHA))
 
     # tau = 1, the temperature the error above is quoted for.
     plain = HyperbolicFullAttention(D_out + 1, D_out, num_heads=H, init_tau=1.0, rngs=nnx.Rngs(0))
@@ -1088,7 +1088,7 @@ def test_full_attention_score_dtype_float64_rebuilds_time_coordinate():
     q_s_ND, k_s_ND = qk_s_MD[:N], qk_s_MD[N:]
 
     def points(s_ND, dtype):
-        return spatial_to_hyperboloid(jnp.asarray(s_ND, dtype), c, c)[None, :, None, :]  # (1, N, 1, A)
+        return spatial_to_hyperboloid(jnp.asarray(s_ND, dtype), c, c_out=c)[None, :, None, :]  # (1, N, 1, A)
 
     w_island_BNHM = island._attention_weights(points(q_s_ND, jnp.float32), points(k_s_ND, jnp.float32), c)
     w_ref_BNHM = reference._attention_weights(points(q_s_ND, jnp.float64), points(k_s_ND, jnp.float64), c)
@@ -1101,14 +1101,14 @@ def test_full_attention_score_dtype_float64_rebuilds_time_coordinate():
     r_ND = jnp.asarray(np.random.default_rng(1).standard_normal((N, D)))
 
     def forward(layer, s_ND):
-        return layer(spatial_to_hyperboloid(s_ND, c, c)[None], c, c, c)[0]  # (N, A)
+        return layer(spatial_to_hyperboloid(s_ND, c, c_out=c)[None], c, c, c)[0]  # (N, A)
 
     def loss(layer, s_ND):
         return jnp.sum(forward(layer, s_ND)[..., 1:] * r_ND.astype(s_ND.dtype))
 
     out_island_NA = forward(island, jnp.asarray(x_s_ND))
     out_ref_NA = forward(reference, jnp.asarray(x_s_ND, jnp.float64))
-    rebuilt_NA = spatial_to_hyperboloid(out_island_NA[..., 1:].astype(jnp.float64), c, c)
+    rebuilt_NA = spatial_to_hyperboloid(out_island_NA[..., 1:].astype(jnp.float64), c, c_out=c)
     dist_N = jax.vmap(hyperboloid_f64.dist, in_axes=(0, 0, None))(rebuilt_NA, out_ref_NA, c)
     assert float(jnp.max(dist_N)) <= 1e-3, f"output lies {float(jnp.max(dist_N)):.3e} from the float64 layer's"
 
@@ -1139,7 +1139,7 @@ def test_full_attention_score_dtype_float64_tracks_the_unrounded_float64_layer(s
     qk_s_MD = _far_cloud_spatial(np.random.default_rng(seed), radius, 2 * N, D, dtype=np.float64)  # (2N, D), unrounded
 
     def points(s_ND, dtype):
-        return spatial_to_hyperboloid(jnp.asarray(s_ND, dtype), c, c)[None, :, None, :]  # (1, N, 1, A)
+        return spatial_to_hyperboloid(jnp.asarray(s_ND, dtype), c, c_out=c)[None, :, None, :]  # (1, N, 1, A)
 
     q32_BNHA, k32_BNHA = points(qk_s_MD[:N], jnp.float32), points(qk_s_MD[N:], jnp.float32)
     w_true_BNHM = default._attention_weights(points(qk_s_MD[:N], jnp.float64), points(qk_s_MD[N:], jnp.float64), c)
@@ -1171,7 +1171,7 @@ def test_full_attention_score_dtype_float64_with_mixed_curvatures(centroid_form)
     s_ND = np.random.default_rng(0).standard_normal((N, D)).astype(np.float32)
 
     def forward(layer, dtype, causal):
-        x_BNA = spatial_to_hyperboloid(jnp.asarray(s_ND, dtype), c_in, c_in)[None]  # (1, N, A)
+        x_BNA = spatial_to_hyperboloid(jnp.asarray(s_ND, dtype), c_in, c_out=c_in)[None]  # (1, N, A)
         return layer(x_BNA, c_in, c_attn, c_out, causal=causal)[0]  # (N, A)
 
     for causal in (False, True):

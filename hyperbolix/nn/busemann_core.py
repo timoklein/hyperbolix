@@ -158,8 +158,9 @@ def _busemann_score(
 
 
 def busemann_fc_poincare_output(
-    u_BO: Float[Array, "*batch out_spatial"],
+    u: Float[Array, "*batch out_spatial"],
     c: float,
+    *,
     v_max: float,
 ) -> Float[Array, "*batch out_spatial"]:
     """Poincaré BFC output map (Chen et al. 2026, Thm. 4.1).
@@ -184,7 +185,7 @@ def busemann_fc_poincare_output(
 
     Parameters
     ----------
-    u_BO : Array, shape (..., O)
+    u : Array, shape (..., O)
         Activated Busemann logits, with any leading shape (``(B, O)`` in the layers).
         ``O = out_spatial = out_dim`` (Poincaré has no time coord).
     c : float
@@ -196,8 +197,9 @@ def busemann_fc_poincare_output(
     -------
     Array, shape (..., O)
         Points in the Poincaré ball with curvature ``c``, before the caller's ``proj``; one per
-        row of ``u_BO``, with its leading shape.
+        row of ``u``, with its leading shape.
     """
+    u_BO = u
     sqrt_c = jnp.sqrt(jnp.asarray(c, dtype=u_BO.dtype))
     arg_BO = sqrt_c * u_BO  # (B, O)
     # `+ 0·arg` makes the clip loud: 0·(±inf) is NaN, so an overflowed logit (e.g. alpha = exp(log_scale)

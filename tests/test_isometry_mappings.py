@@ -25,7 +25,7 @@ import pytest
 
 from hyperbolix.manifolds import HalfSpace, Hyperboloid, Klein, Poincare, ProperVelocity
 from hyperbolix.manifolds import isometry_mappings as iso
-from hyperbolix.nn.hyperboloid_core import lorentz_midpoint
+from hyperbolix.nn.hyperboloid_core import hyperboloid_midpoint
 
 DIM = 3  # spatial dimension (hyperboloid ambient dimension is DIM + 1)
 N_POINTS = 20
@@ -856,10 +856,10 @@ def test_klein_einstein_midpoint_is_the_lorentz_midpoint_through_the_maps(
     dtype: jnp.dtype,
     tolerance: tuple[float, float],
 ):
-    """``Klein.einstein_midpoint == H->K(lorentz_midpoint(K->H(points)))``, weighted and uniform.
+    """``Klein.einstein_midpoint == H->K(hyperboloid_midpoint(K->H(points)))``, weighted and uniform.
 
     The Einstein midpoint ``Σ wᵢGᵢxᵢ/Σ wᵢGᵢ`` (``Gᵢ`` the Lorentz factors) is the Klein coordinate of the weighted Lorentz
-    centroid ``Σ wᵢXᵢ`` (normalized onto the sheet), and ``hyperboloid_core.lorentz_midpoint``
+    centroid ``Σ wᵢXᵢ`` (normalized onto the sheet), and ``hyperboloid_core.hyperboloid_midpoint``
     computes that centroid with its own cancellation-free normalization. Checked on the full
     20-point cloud and on a 3-point subset, whose midpoint sits far from the origin.
     """
@@ -870,11 +870,11 @@ def test_klein_einstein_midpoint_is_the_lorentz_midpoint_through_the_maps(
 
     for pts_ND, w_N in ((klein_points, weights_N), (klein_points[:3], weights_N[:3])):
         lifted_NA = _batch(iso.klein_to_hyperboloid)(pts_ND, c)
-        mid_h = iso.hyperboloid_to_klein(lorentz_midpoint(lifted_NA, w_N[None, :], c)[0], c)
+        mid_h = iso.hyperboloid_to_klein(hyperboloid_midpoint(lifted_NA, w_N[None, :], c)[0], c)
         assert jnp.allclose(klein.einstein_midpoint(pts_ND, w_N, c), mid_h, atol=atol, rtol=rtol), "weighted"
 
         uniform_N = jnp.full((pts_ND.shape[0],), 1.0 / pts_ND.shape[0], dtype=dtype)
-        mid_h_uniform = iso.hyperboloid_to_klein(lorentz_midpoint(lifted_NA, uniform_N[None, :], c)[0], c)
+        mid_h_uniform = iso.hyperboloid_to_klein(hyperboloid_midpoint(lifted_NA, uniform_N[None, :], c)[0], c)
         assert jnp.allclose(klein.einstein_midpoint(pts_ND, None, c), mid_h_uniform, atol=atol, rtol=rtol), "uniform"
 
 

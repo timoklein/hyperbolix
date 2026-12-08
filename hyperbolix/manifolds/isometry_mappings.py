@@ -532,7 +532,7 @@ def hyperboloid_to_klein(
         k = x_s / (√c·x₀)
         where x = [x₀, x_s] on the hyperboloid (x₀ ≥ 1/√c)
 
-    ``hyperboloid_core.lorentz_scale`` writes the same map as ``φ_K(x) = x_s/x₀``:
+    ``hyperboloid_core.hyperboloid_scale`` writes the same map as ``φ_K(x) = x_s/x₀``:
     that is the unit-ball Klein coordinate ``√c·k``. Since ``√c·||k|| =
     ||x_s||/x₀ = tanh(a)`` at scaled radius ``a = √c·d(0, x)``, points beyond
     ``a ≈ 6.3`` (float32) / ``13.9`` (float64) at c = 1 land past the ``Klein.proj``

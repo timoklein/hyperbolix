@@ -8,11 +8,11 @@ network layers with curvature-change support.
 
 Key Components
 --------------
-- **hrc**: Wraps Euclidean operations on spatial components only
-- **htc**: Wraps Euclidean operations on full hyperboloid points
+- **hyperboloid_hrc**: Wraps Euclidean operations on spatial components only
+- **hyperboloid_htc**: Wraps Euclidean operations on full hyperboloid points
 - **build_spacelike_V**: Constructs spacelike weight vectors for FGG layers
 
-Both HRC/HTC functions enable curvature transformations (c_in → c_out) and avoid
+Both HRC/HTC functions enable curvature transformations (c → c_out) and avoid
 expensive exp/log maps by using constraint-based time reconstruction.
 
 References
@@ -23,16 +23,15 @@ Klis et al. "Fast and Geometrically Grounded Lorentz Neural Networks" (2026)
 """
 
 from collections.abc import Callable
-from typing import Literal, cast
+from typing import Literal
 
 import jax
 import jax.numpy as jnp
 from jaxtyping import Array, Float
 
-from hyperbolix.manifolds import Manifold
 from hyperbolix.manifolds.hyperboloid import Hyperboloid
 from hyperbolix.manifolds.protocol import ScalarCurvature
-from hyperbolix.nn._helpers import quotient_in_input_dtype, validate_hyperboloid_manifold
+from hyperbolix.nn._helpers import quotient_in_input_dtype
 from hyperbolix.utils.math_utils import (
     MIN_NORM,
     clamp_to,
@@ -52,9 +51,10 @@ from hyperbolix.utils.precision import MATMUL_PRECISION
 
 
 def build_spacelike_V(
-    U_IO: Float[Array, "I O"],
-    b_O: Float[Array, "O"],
+    U: Float[Array, "I O"],
+    b: Float[Array, "O"],
     c: ScalarCurvature,
+    *,
     eps: float = 1e-7,
 ) -> Float[Array, "Ai O"]:
     """Build spacelike V matrix with Minkowski metric absorbed.
@@ -66,9 +66,9 @@ def build_spacelike_V(
 
     Parameters
     ----------
-    U_IO : Array, shape (I, O)
+    U : Array, shape (I, O)
         Euclidean weight matrix. I = in_spatial, O = out_spatial.
-    b_O : Array, shape (O,)
+    b : Array, shape (O,)
         Bias per output neuron.
     c : float
         Curvature parameter (positive).
@@ -86,6 +86,7 @@ def build_spacelike_V(
     Klis et al. "Fast and Geometrically Grounded Lorentz Neural Networks" (2026), Eq. 12.
     """
     # Dimension key: I=in_spatial, O=out_spatial, Ai=in_ambient (I+1)
+    U_IO, b_O = U, b
 
     # The weight's dtype decides: a float64 `c` must not promote a float32 V under x64.
     c = jnp.asarray(c, dtype=U_IO.dtype)
@@ -119,11 +120,12 @@ def build_spacelike_V(
 
 def extract_patches(
     x: Float[Array, "batch height width in_channels"],
+    c: float | None,
+    *,
     kernel_size: tuple[int, int],
     stride: tuple[int, int],
     padding: str,
     pad_mode: str = "edge",
-    c: float | None = None,
 ) -> Float[Array, "batch out_height out_width kernel_h kernel_w in_channels"]:
     """Extract receptive-field patches for hyperboloid convolutions.
 
@@ -148,6 +150,9 @@ def extract_patches(
     ----------
     x : Array, shape (B, H, W, in_channels)
         Input feature map of hyperboloid points (ambient channels, time first).
+    c : float or None
+        Curvature of the points. Read only for ``pad_mode="origin"``, where ``None`` raises;
+        ``pad_mode="edge"`` and ``"VALID"`` padding accept ``None``.
     kernel_size : tuple[int, int]
         ``(kernel_h, kernel_w)``.
     stride : tuple[int, int]
@@ -156,8 +161,6 @@ def extract_patches(
         ``"SAME"`` or ``"VALID"``. Only ``"SAME"`` triggers manual padding.
     pad_mode : str, optional
         ``"edge"`` or ``"origin"`` (default: ``"edge"``).
-    c : float or None, optional
-        Curvature, required only for ``pad_mode="origin"`` (default: None).
 
     Returns
     -------
@@ -236,7 +239,7 @@ def extract_patches(
     return patches_BHWkhkwC
 
 
-def hcat_ambient_dim(in_channels: int, kernel_size: tuple[int, int]) -> int:
+def hcat_ambient_dim(*, in_channels: int, kernel_size: tuple[int, int]) -> int:
     """Output ambient dimension of HCat/LogCat over a ``kh*kw`` receptive field.
 
     Concatenating ``N = kh*kw`` hyperboloid points (each with ``in_channels - 1``
@@ -249,23 +252,24 @@ def hcat_ambient_dim(in_channels: int, kernel_size: tuple[int, int]) -> int:
 
 def spatial_to_hyperboloid(
     spatial: Float[Array, "... D"],
-    c_in: ScalarCurvature,
-    c_out: ScalarCurvature,
+    c: ScalarCurvature,
+    *,
+    c_out: ScalarCurvature | None = None,
     eps: float = 1e-7,
 ) -> Float[Array, "... D_plus_1"]:
     """Scale spatial components and reconstruct time to produce a hyperboloid point.
 
-    Extracts the common tail of ``hrc``/``htc``: curvature scaling + time
-    reconstruction via the hyperboloid constraint.
+    Extracts the common tail of ``hyperboloid_hrc``/``hyperboloid_htc``: curvature scaling
+    ``sqrt(c/c_out)`` + time reconstruction via the hyperboloid constraint.
 
     Parameters
     ----------
     spatial : Array, shape (..., D)
         Spatial components (no time coordinate).
-    c_in : float
+    c : float
         Source curvature (positive).
-    c_out : float
-        Target curvature (positive).
+    c_out : float or None, optional
+        Target curvature (positive); ``None`` (default) keeps ``c``, so the spatial part is not scaled.
     eps : float, optional
         Numerical stability floor (default: 1e-7).
 
@@ -274,11 +278,13 @@ def spatial_to_hyperboloid(
     Array, shape (..., D+1)
         Points on the hyperboloid with curvature ``c_out``.
     """
+    if c_out is None:
+        c_out = c
     # The input's dtype decides: a float64 curvature must not promote a float32 point under x64.
     # The ratio runs in the wider of the curvatures' and the input's dtypes and is cast once, so a
     # float32 curvature does not cost a float64 input its digits and Python-float curvatures give
     # the same scale as before, bit for bit (`c_out` is cast below).
-    scale = jnp.sqrt(quotient_in_input_dtype(c_in, c_out, spatial.dtype))
+    scale = jnp.sqrt(quotient_in_input_dtype(c, c_out, spatial.dtype))
     scaled_D = scale * spatial  # (..., D)
 
     # x0 = sqrt(sum(s**2) + 1/c_out) in ONE reduction over the spatial part. This is the hot path:
@@ -301,8 +307,9 @@ def spatial_to_hyperboloid(
 
 
 def sinh_lift_to_hyperboloid(
-    spatial_BO: Float[Array, "... O"],
+    spatial: Float[Array, "... O"],
     c: ScalarCurvature,
+    *,
     v_max: float,
     eps: float = 1e-7,
 ) -> Float[Array, "... O_plus_1"]:
@@ -334,7 +341,7 @@ def sinh_lift_to_hyperboloid(
 
     Parameters
     ----------
-    spatial_BO : Array, shape (..., O)
+    spatial : Array, shape (..., O)
         Per-output scores (the sinh argument, pre-scaling). ``O = out_dim - 1``.
     c : float
         Curvature parameter (positive).
@@ -348,6 +355,7 @@ def sinh_lift_to_hyperboloid(
     Array, shape (..., O+1)
         Points on the hyperboloid with curvature ``c`` (time coordinate first).
     """
+    spatial_BO = spatial
     c = jnp.asarray(c, dtype=spatial_BO.dtype)  # the input's dtype decides, not a float64 `c`
     sqrt_c = jnp.sqrt(c)
     arg_BO = sqrt_c * spatial_BO
@@ -364,7 +372,7 @@ def sinh_lift_to_hyperboloid(
     # not just a clamp, so it is still worth routing through.
     res_rem_BO = jnp.where(finite_BO, safe_sinh(clamp_to(safe_arg_BO, -v_max, v_max)) / sqrt_c, arg_BO)
     # Time reconstruction via the hyperboloid constraint (scale = 1 since c_in == c_out).
-    return spatial_to_hyperboloid(res_rem_BO, c_in=c, c_out=c, eps=eps)
+    return spatial_to_hyperboloid(res_rem_BO, c, eps=eps)
 
 
 def _lorentz_sqdist_polar(x_A: Float[Array, "... A"], p_A: Float[Array, "... A"], c: ScalarCurvature) -> Float[Array, "..."]:
@@ -376,7 +384,7 @@ def _lorentz_sqdist_polar(x_A: Float[Array, "... A"], p_A: Float[Array, "... A"]
     ``manifolds.hyperboloid._polar_frame`` builds for a single pair — same algebra, same
     operation orderings, but only the two quantities this module needs (no ``csum``, no
     ``cosh(θ/2)``, no ``_PolarFrame``), and it broadcasts over leading axes, so
-    :func:`lorentz_residual` gets the whole batch of ``<x - y, x - y>_L`` it needs from one call —
+    :func:`hyperboloid_residual` gets the whole batch of ``<x - y, x - y>_L`` it needs from one call —
     and an ``(M, M)`` pair table, ``x_A`` shaped ``(..., M, 1, A)`` against ``p_A`` shaped
     ``(..., 1, M, A)``, would come from one call too — without a ``vmap``. With ``r = ||x_s||``,
     ``x̂ = x_s/r``, ``u = x₀ + r`` and ``θ = √c·d(x, p)``::
@@ -402,7 +410,7 @@ def _lorentz_sqdist_polar(x_A: Float[Array, "... A"], p_A: Float[Array, "... A"]
     extra ``4q²/c = MIN_NORM·r_p`` (5e-16 at ``r_p = 0.5``), far below the rounding of ``P²``
     unless both radii are tiny.
 
-    On the diagonal (``x_A`` and ``p_A`` the same point — :func:`lorentz_residual` with ``x == y``,
+    On the diagonal (``x_A`` and ``p_A`` the same point — :func:`hyperboloid_residual` with ``x == y``,
     and every ``m`` of such a pair table) the result is exactly ``0`` with an exactly zero
     gradient: the two radii and unit directions come
     out of identical inputs, so ``u_gap`` and ``chord`` are exact zeros, and
@@ -449,16 +457,17 @@ def _lorentz_sqdist_polar(x_A: Float[Array, "... A"], p_A: Float[Array, "... A"]
     return 4.0 * safe_hypot(sinh_half_gap, q_angular) ** 2 / c
 
 
-def lorentz_midpoint(
+def hyperboloid_midpoint(
     points: Float[Array, "... M A"],
     weights: Float[Array, "... N M"],
     c: ScalarCurvature,
+    *,
     eps: float = 1e-7,
-    form: Literal["variance", "gemm"] = "variance",
+    centroid_form: Literal["variance", "gemm"] = "variance",
 ) -> Float[Array, "... N A"]:
     """Weighted Lorentzian midpoint over M points.
 
-    Generalises :func:`lorentz_residual` (which handles two points) to an
+    Generalises :func:`hyperboloid_residual` (which handles two points) to an
     arbitrary weighted combination used by full attention aggregation and
     multi-head averaging.
 
@@ -491,7 +500,7 @@ def lorentz_midpoint(
     this is linear in the number of points. All contractions use HIGHEST
     precision. Output time is reconstructed from the normalized spatial part.
 
-    ``form="gemm"`` instead evaluates ``-c<h,h>_L = c*(h_0² - ||h_s||²)`` on ``h`` itself,
+    ``centroid_form="gemm"`` instead evaluates ``-c<h,h>_L = c*(h_0² - ||h_s||²)`` on ``h`` itself,
     the literal HELM centroid ``h / sqrt(c*|<h,h>_L|)`` (floored at ``eps``), with the same
     time rebuild. Its cost is one GEMM plus ``O(N*A)`` work, against the variance form's
     elementwise ``(..., N, M, D)`` intermediate, which in attention (``N = S`` queries,
@@ -506,7 +515,7 @@ def lorentz_midpoint(
     ``-c<h,h>_L`` grows with the spread. The default, ``"variance"``, is unchanged bit for
     bit.
 
-    Since 1.7.0 the gemm value is floored at its exact lower bound: by the identity above,
+    The gemm value is floored at its exact lower bound: by the identity above,
     ``-c<h,h>_L >= T * sum_m w_m / t_m`` for non-negative weights, with equality for coincident
     points, and the bound has no cancellation (one more contraction, ``weights @ (1/t)``). Where
     rounding takes the GEMM value below the bound, the bound replaces it; that removes the
@@ -576,7 +585,7 @@ def lorentz_midpoint(
         Curvature parameter (positive).
     eps : float, optional
         Numerical stability floor (default: 1e-7).
-    form : {"variance", "gemm"}, optional
+    centroid_form : {"variance", "gemm"}, optional
         How ``-c<h,h>_L`` is evaluated; a static Python choice (default: ``"variance"``, the
         cancellation-free direct variance; ``"gemm"`` is the single-GEMM literal form, see
         above).
@@ -589,7 +598,7 @@ def lorentz_midpoint(
     Raises
     ------
     ValueError
-        If ``form`` is not ``"variance"`` or ``"gemm"``.
+        If ``centroid_form`` is not ``"variance"`` or ``"gemm"``.
 
     Notes
     -----
@@ -607,15 +616,15 @@ def lorentz_midpoint(
     flows through the spatial components (as in every HRC/HTC layer) rather than through the input
     time coordinates directly.
     """
-    if form not in ("variance", "gemm"):
-        raise ValueError(f"form must be 'variance' or 'gemm', got {form!r}")
+    if centroid_form not in ("variance", "gemm"):
+        raise ValueError(f"centroid_form must be 'variance' or 'gemm', got {centroid_form!r}")
     c = jnp.asarray(c, dtype=points.dtype)  # the input's dtype decides, not a float64 `c`
     # h = sum_m w_{n,m} * points_m  →  (..., N, A)
     # Pinned HIGHEST: the cancellation-free identity below only holds to O(eps) if its inputs
     # are float32-accurate; at the TF32 default the f32-vs-f64 relative error of this function
     # is 4.6e-5 … 2.6e-4 instead of 2.6e-8 … 1.6e-7 (see hyperbolix.utils.precision).
     h_NA = jnp.einsum("...nm,...ma->...na", weights, points, precision=MATMUL_PRECISION)
-    if form == "gemm":
+    if centroid_form == "gemm":
         # Literal -c<h,h>_L from h alone: O(N*A) elementwise work, no (..., N, M, D) intermediate.
         # Cancels as eps*cosh²(a) at large radius (docstring); elementwise, so no TF32 either.
         neg_mink_N1 = h_NA[..., :1] ** 2 - jnp.sum(h_NA[..., 1:] ** 2, axis=-1, keepdims=True)  # (..., N, 1)
@@ -634,7 +643,7 @@ def lorentz_midpoint(
     denom_N1 = jnp.sqrt(floor_at(jnp.abs(neg_c_mink_N1), eps))  # (..., N, 1)
     z_NA = h_NA / denom_N1  # (..., N, A)
     spatial_ND = z_NA[..., 1:]  # (..., N, D)
-    if form == "gemm":
+    if centroid_form == "gemm":
         # An inf time coordinate with a finite spatial part makes h_0 and the denominator inf, so h_s/denom is
         # exactly 0: the origin, a finite, plausible point. z_0 = inf/inf is NaN there and 0*z_0 = 0 otherwise, so
         # adding it carries the NaN into the output and changes no finite value. (The variance form gives NaN.)
@@ -645,7 +654,7 @@ def lorentz_midpoint(
     # h/sqrt(-c<h,h>_L) was self-normalizing. Reconstructing the time coordinate from the (correctly
     # scaled) spatial part restores that invariant — cancellation-free, and the same convention as
     # hrc/htc.
-    return spatial_to_hyperboloid(spatial_ND, c_in=c, c_out=c, eps=eps)  # (..., N, A)
+    return spatial_to_hyperboloid(spatial_ND, c, eps=eps)  # (..., N, A)
 
 
 def _floor_gemm_normalizer(
@@ -673,7 +682,7 @@ def _floor_gemm_normalizer(
     ``(bound - gemm)/c``: 4.5 at scaled radius 10 against v1.6.0's 0.3, in units of ``|G| |s| / c``;
     ``review_floor1_cderiv*.out``). Where the floor does not bind the correction is exactly zero, so
     values and gradients equal the unfloored form's bit for bit. Where it binds in float32, the
-    second derivative in the weights is worse than the unfloored form's (``lorentz_midpoint``'s
+    second derivative in the weights is worse than the unfloored form's (``hyperboloid_midpoint``'s
     docstring has the numbers): the GEMM derivatives carry the stored points' sheet residual, which
     the corrected value no longer matches.
     """
@@ -691,11 +700,12 @@ def _floor_gemm_normalizer(
     return neg_mink_N1 + jax.lax.stop_gradient(jnp.where(binds_N1, bound_N1 / c - neg_mink_N1, 0.0))
 
 
-def lorentz_residual(
+def hyperboloid_residual(
     x: Float[Array, "... dim_plus_1"],
     y: Float[Array, "... dim_plus_1"],
-    w_y: float | Float[Array, "..."],
     c: ScalarCurvature,
+    *,
+    w_y: float | Float[Array, "..."],
     eps: float = 1e-7,
 ) -> Float[Array, "... dim_plus_1"]:
     """Lorentzian residual connection (LResNet, He et al. 2025).
@@ -733,14 +743,14 @@ def lorentz_residual(
         Points on hyperboloid with curvature c.
     y : Array, shape (..., d+1)
         Points on hyperboloid with curvature c (to be added with weight w_y).
+    c : float
+        Curvature parameter (positive, c > 0).
     w_y : float or Array, shape () or (...) or (..., 1)
         Weight for the y contribution. Must be >= 0 (see warning above). A scalar applies one
         weight to every point; an array of shape ``x.shape[:-1]`` or ``x.shape[:-1] + (1,)``
         gives one weight per point (e.g. per-token gate weights in a mixture of experts). A
         weight array of shape ``x.shape[:-1]`` gets a trailing axis added internally; any
         other non-scalar shape raises ``ValueError``.
-    c : float
-        Curvature parameter (positive, c > 0).
     eps : float, optional
         Floor under the squared time coordinate when it is rebuilt from the spatial part
         (:func:`spatial_to_hyperboloid`; default: 1e-7). The normalizer itself has no floor.
@@ -823,7 +833,7 @@ def lorentz_residual(
             w_y = jnp.expand_dims(jnp.asarray(w_y), -1)  # (..., 1)
         elif w_shape != (*x.shape[:-1], 1):
             raise ValueError(
-                f"lorentz_residual: w_y must be a scalar or have shape x.shape[:-1] or x.shape[:-1] + (1,); "
+                f"hyperboloid_residual: w_y must be a scalar or have shape x.shape[:-1] or x.shape[:-1] + (1,); "
                 f"got w_y.shape={w_shape} for x.shape={tuple(x.shape)}"
             )
     ave_A = x + w_y * y  # (..., A) where A = d+1
@@ -853,13 +863,14 @@ def lorentz_residual(
     # h/sqrt(-c<h,h>_L) was self-normalizing. Reconstructing the time coordinate from the (correctly
     # scaled) spatial part restores that invariant — cancellation-free, and the same convention as
     # hrc/htc.
-    return spatial_to_hyperboloid(z_A[..., 1:], c_in=c, c_out=c, eps=eps)  # (..., A)
+    return spatial_to_hyperboloid(z_A[..., 1:], c, eps=eps)  # (..., A)
 
 
-def lorentz_scale(
+def hyperboloid_scale(
     m: Float[Array, "... dim_plus_1"],
-    gamma: float | Float[Array, ""],
     c: float,
+    *,
+    gamma: float | Float[Array, ""],
     eps: float = 1e-7,
 ) -> Float[Array, "... dim_plus_1"]:
     """Klein-geodesic output rescaling of a hyperboloid point (LResNet, Eq. 10).
@@ -874,10 +885,10 @@ def lorentz_scale(
     are Euclidean lines through the origin, so this simply slides ``m`` along the
     geodesic ray from the origin -- changing the Euclidean / geodesic norm of the
     output while keeping it on the manifold. It restores expressiveness the bare
-    Lorentzian residual lacks: :func:`lorentz_residual`'s output is bounded by the
+    Lorentzian residual lacks: :func:`hyperboloid_residual`'s output is bounded by the
     larger of its two inputs, whereas ``gamma > 1`` can push the norm beyond both.
 
-    Unlike ``lorentz_residual``'s ``w_y``, *any* real ``gamma`` yields a valid
+    Unlike ``hyperboloid_residual``'s ``w_y``, *any* real ``gamma`` yields a valid
     hyperboloid point (``m_t' > 0`` always), so a learnable ``gamma`` is safe.
     ``gamma = 1`` is the identity (for an on-manifold ``m``, recomputing the time
     coordinate returns it unchanged); the LResNet reference uses a fixed
@@ -887,11 +898,11 @@ def lorentz_scale(
     ----------
     m : Array, shape (..., d+1)
         Points on the hyperboloid with curvature ``c``.
+    c : float
+        Curvature parameter (positive, c > 0).
     gamma : float or scalar Array
         Scaling constant. Positive values slide toward (``< 1``) or away from
         (``> 1``) the origin along the geodesic ray.
-    c : float
-        Curvature parameter (positive, c > 0).
     eps : float, optional
         Numerical stability floor (default: 1e-7).
 
@@ -904,7 +915,7 @@ def lorentz_scale(
     ----------
     He, Neil, Menglin Yang, and Rex Ying. "Lorentzian residual neural networks."
     Proceedings of the 31st ACM SIGKDD Conference on Knowledge Discovery and Data Mining V. 1. 2025.
-    Eq. (10) (optional output scaling). See :func:`lorentz_residual` for the residual
+    Eq. (10) (optional output scaling). See :func:`hyperboloid_residual` for the residual
     this complements.
     """
     spatial = m[..., 1:]  # (..., d)
@@ -913,19 +924,20 @@ def lorentz_scale(
     gamma = jnp.asarray(gamma, dtype=m.dtype)
     # Reuse the scale + time-reconstruction tail; c_in == c_out makes the curvature
     # factor sqrt(c/c) = 1, leaving a pure spatial gamma-scale.
-    return spatial_to_hyperboloid(gamma * spatial, c_in=c, c_out=c, eps=eps)
+    return spatial_to_hyperboloid(gamma * spatial, c, eps=eps)
 
 
-def hyp_avg_pool2d(
+def hyperboloid_avg_pool2d(
     x: Float[Array, "... H W dim_plus_1"],
     c: float,
+    *,
     eps: float = 1e-7,
 ) -> Float[Array, "... dim_plus_1"]:
     """Global average pooling over 2D spatial dimensions on the hyperboloid.
 
     Averages the spatial components over the height and width dimensions,
     then reconstructs the time component via the hyperboloid constraint.
-    This is the HRC pattern with ``f_r = mean_over_spatial``:
+    This is the HRC pattern with ``f = mean_over_spatial``:
 
     .. math::
 
@@ -965,15 +977,15 @@ def hyp_avg_pool2d(
     See Also
     --------
     spatial_to_hyperboloid : Low-level curvature scaling + time reconstruction.
-    hrc : General HRC wrapper for arbitrary Euclidean functions.
-    lorentz_midpoint : Weighted Lorentzian midpoint (geometrically exact aggregation).
+    hyperboloid_hrc : General HRC wrapper for arbitrary Euclidean functions.
+    hyperboloid_midpoint : Weighted Lorentzian midpoint (geometrically exact aggregation).
 
     Examples
     --------
     >>> import jax
     >>> import jax.numpy as jnp
     >>> from hyperbolix.manifolds import Hyperboloid
-    >>> from hyperbolix.nn.hyperboloid_core import hyp_avg_pool2d
+    >>> from hyperbolix.nn.hyperboloid_core import hyperboloid_avg_pool2d
     >>>
     >>> hyperboloid = Hyperboloid(dtype=jnp.float32)
     >>> key = jax.random.PRNGKey(0)
@@ -984,7 +996,7 @@ def hyp_avg_pool2d(
     ... ), in_axes=(0, None)), in_axes=(0, None))(v, 1.0)
     >>> x.shape
     (4, 7, 7, 64)
-    >>> y = hyp_avg_pool2d(x, c=1.0)
+    >>> y = hyperboloid_avg_pool2d(x, 1.0)
     >>> y.shape
     (4, 64)
     """
@@ -992,12 +1004,11 @@ def hyp_avg_pool2d(
 
     x_space_HWD = x[..., 1:]  # (..., H, W, D) — drop time coordinate
     x_pooled_D = jnp.mean(x_space_HWD, axis=(-3, -2))  # (..., D)
-    return spatial_to_hyperboloid(x_pooled_D, c_in=c, c_out=c, eps=eps)  # (..., D+1)
+    return spatial_to_hyperboloid(x_pooled_D, c, eps=eps)  # (..., D+1)
 
 
-def hyp_flatten2d(
+def hyperboloid_flatten2d(
     x: Float[Array, "... H W dim_plus_1"],
-    manifold_module: Manifold,
     c: float,
 ) -> Float[Array, "... flat_dim_plus_1"]:
     """LogCat-flatten a hyperboloid feature map into one point per sample (conv → FC boundary).
@@ -1026,17 +1037,15 @@ def hyp_flatten2d(
     ``H·W`` blocks of ``D = A - 1`` spatial dims each become one point with ``H·W·D``
     spatial dims plus a single time coordinate, i.e. ``A' = H·W·(A - 1) + 1``. Note this
     grows the width — pair it with a dimensionality-reducing head, or pool with
-    :func:`hyp_avg_pool2d` instead when a fixed-width global summary is what you want.
+    :func:`hyperboloid_avg_pool2d` instead when a fixed-width global summary is what you want.
 
     Parameters
     ----------
     x : Array, shape (..., H, W, A)
         Hyperboloid feature map with curvature ``c`` in **NHWC** layout. The last axis is
         the ambient per-pixel dimension ``A = D + 1`` (time + spatial); the two axes
-        before it are height ``H`` and width ``W``. Leading axes are treated as batch.
-    manifold_module : Manifold
-        Hyperboloid manifold instance (e.g. ``hyperbolix.manifolds.Hyperboloid()``);
-        must provide ``log_radius_concat``.
+        before it are height ``H`` and width ``W``. Leading axes are treated as batch. The
+        concatenation computes in ``x``'s dtype.
     c : float
         Curvature parameter (positive, c > 0).
 
@@ -1049,14 +1058,12 @@ def hyp_flatten2d(
     ------
     ValueError
         If ``x`` has fewer than 3 axes (no ``(H, W, A)`` tail to flatten).
-    TypeError
-        If ``manifold_module`` is not a Hyperboloid-like manifold.
 
     See Also
     --------
     hyperbolix.manifolds.hyperboloid.Hyperboloid.log_radius_concat : The LogCat operation.
     hyperbolix.manifolds.hyperboloid.Hyperboloid.hcat : Unscaled concatenation (inflates the radius).
-    hyp_avg_pool2d : Dimension-preserving global pool — the alternative conv → FC bridge.
+    hyperboloid_avg_pool2d : Dimension-preserving global pool — the alternative conv → FC bridge.
 
     References
     ----------
@@ -1067,7 +1074,7 @@ def hyp_flatten2d(
     >>> import jax
     >>> import jax.numpy as jnp
     >>> from hyperbolix.manifolds import Hyperboloid
-    >>> from hyperbolix.nn.hyperboloid_core import hyp_flatten2d
+    >>> from hyperbolix.nn.hyperboloid_core import hyperboloid_flatten2d
     >>>
     >>> hyperboloid = Hyperboloid(dtype=jnp.float32)
     >>> key = jax.random.PRNGKey(0)
@@ -1078,17 +1085,16 @@ def hyp_flatten2d(
     ... ), in_axes=(0, None)), in_axes=(0, None))(v, 1.0)
     >>> x.shape
     (4, 4, 4, 17)
-    >>> y = hyp_flatten2d(x, hyperboloid, c=1.0)
+    >>> y = hyperboloid_flatten2d(x, 1.0)
     >>> y.shape  # 4*4 blocks of 16 spatial dims + 1 time coordinate
     (4, 257)
     """
     # Dimension key: H=height, W=width, N=H*W (blocks), D=per-pixel spatial dim,
     #                A=per-pixel ambient dim (D+1), B=flattened batch, Af=H*W*D+1
 
-    validate_hyperboloid_manifold(manifold_module, ("log_radius_concat",))
     if x.ndim < 3:
         raise ValueError(
-            f"hyp_flatten2d expects an NHWC-style array with at least 3 axes (H, W, ambient), got shape {x.shape}."
+            f"hyperboloid_flatten2d expects an NHWC-style array with at least 3 axes (H, W, ambient), got shape {x.shape}."
         )
 
     *lead_shape, height, width, ambient = x.shape
@@ -1096,69 +1102,69 @@ def hyp_flatten2d(
     # Collapse leading (batch) axes and the H/W grid: one (N, A) point sequence per sample.
     points_BNA = x.reshape(-1, height * width, ambient)  # (B, N, A)
 
-    # LogCat per sample: (N, A) -> (N*D+1,). vmap because manifold ops are single-point.
-    # `log_radius_concat` is Hyperboloid-only and therefore not on the `Manifold` protocol;
-    # the `validate_hyperboloid_manifold` call above is what guarantees it is present.
-    log_radius_concat = cast(Hyperboloid, manifold_module).log_radius_concat
+    # LogCat per sample: (N, A) -> (N*D+1,). vmap because manifold ops are single-point. The input's
+    # dtype decides, as for every hyperboloid function.
+    log_radius_concat = Hyperboloid(dtype=x.dtype).log_radius_concat
     flat_BAf = jax.vmap(log_radius_concat, in_axes=(0, None))(points_BNA, c)  # (B, Af)
 
     return flat_BAf.reshape(*lead_shape, flat_BAf.shape[-1])  # (..., Af)
 
 
-def hrc(
+def hyperboloid_hrc(
     x: Float[Array, "... dim_plus_1"],
-    f_r: Callable[[Float[Array, "..."]], Float[Array, "..."]],
-    c_in: float,
-    c_out: float,
+    f: Callable[[Float[Array, "..."]], Float[Array, "..."]],
+    c: float,
+    *,
+    c_out: float | None = None,
     eps: float = 1e-7,
 ) -> Float[Array, "... out_dim_plus_1"]:
     """Hyperbolic Regularization Component.
 
-    Applies a Euclidean regularization/activation function f_r to the spatial
+    Applies a Euclidean regularization/activation function ``f`` to the spatial
     components of hyperboloid points, then maps the result to the hyperboloid
-    with curvature c_out.
+    with curvature ``c_out``.
 
     Mathematical formula:
-        space = sqrt(c_in/c_out) * f_r(x[..., 1:])
+        space = sqrt(c/c_out) * f(x[..., 1:])
         time  = sqrt(||space||^2 + 1/c_out)
         output = [time, space]
 
-    When c_in = c_out = c, this reduces to:
-        output = [sqrt(||f_r(x_s)||^2 + 1/c), f_r(x_s)]
-    which is the pattern used by curvature-preserving hyperboloid activations.
+    When ``c_out = c`` (the default), this reduces to:
+        output = [sqrt(||f(x_s)||^2 + 1/c), f(x_s)]
+    which is the pattern used by the hyperboloid activations.
 
     Parameters
     ----------
     x : Array of shape (..., dim+1)
-        Input point(s) on the hyperboloid manifold with curvature c_in.
+        Input point(s) on the hyperboloid manifold with curvature ``c``.
         The first element is the time-like component, remaining are spatial.
-    f_r : Callable
+    f : Callable
         Euclidean function to apply to spatial components. Can be any activation,
         normalization, dropout, etc. Takes spatial components and returns
         transformed spatial components (may change dimension).
-    c_in : float
-        Input curvature parameter (must be positive, c > 0).
-    c_out : float
-        Output curvature parameter (must be positive, c > 0).
+    c : float
+        Curvature of the input (positive).
+    c_out : float or None, optional
+        Curvature of the output (positive); ``None`` (default) keeps ``c``.
     eps : float, optional
         Small value for numerical stability (default: 1e-7).
 
     Returns
     -------
     y : Array of shape (..., out_dim+1)
-        Output point(s) on the hyperboloid manifold with curvature c_out.
+        Output point(s) on the hyperboloid manifold with curvature ``c_out``.
 
     Notes
     -----
-    - f_r operates only on spatial components x[..., 1:], not the time component
+    - ``f`` operates only on spatial components x[..., 1:], not the time component
     - The time component is reconstructed using the hyperboloid constraint:
       -x₀² + ||x_rest||² = -1/c_out
     - This avoids expensive exp/log maps while maintaining mathematical correctness
-    - The spatial scaling factor sqrt(c_in/c_out) ensures proper curvature transformation
+    - The spatial scaling factor sqrt(c/c_out) ensures proper curvature transformation
 
     See Also
     --------
-    htc : Hyperbolic Transformation Component for full-point operations.
+    hyperboloid_htc : Hyperbolic Transformation Component for full-point operations.
 
     References
     ----------
@@ -1168,7 +1174,7 @@ def hrc(
     Examples
     --------
     >>> import jax.numpy as jnp
-    >>> from hyperbolix.nn.hyperboloid_core import hrc
+    >>> from hyperbolix.nn.hyperboloid_core import hyperboloid_hrc
     >>> from hyperbolix.manifolds import Hyperboloid
     >>>
     >>> # Create a point on the hyperboloid
@@ -1177,82 +1183,84 @@ def hrc(
     >>> x = manifold.proj(x, c=1.0)
     >>>
     >>> # Apply HRC with ReLU (curvature-preserving)
-    >>> y = hrc(x, jax.nn.relu, c_in=1.0, c_out=1.0)
+    >>> y = hyperboloid_hrc(x, jax.nn.relu, 1.0)
     >>>
     >>> # Apply HRC with curvature change
-    >>> y = hrc(x, jax.nn.relu, c_in=1.0, c_out=2.0)
+    >>> y = hyperboloid_hrc(x, jax.nn.relu, 1.0, c_out=2.0)
     >>>
     >>> # Custom activation
     >>> def custom_act(z):
     ...     return jax.nn.gelu(z) * 0.5
-    >>> y = hrc(x, custom_act, c_in=1.0, c_out=0.5)
+    >>> y = hyperboloid_hrc(x, custom_act, 1.0, c_out=0.5)
     """
+    if c_out is None:
+        c_out = c
     x_space_D = x[..., 1:]  # (..., D) spatial components
 
-    out_space_D = f_r(x_space_D)  # (..., D') — may change dim
+    out_space_D = f(x_space_D)  # (..., D') — may change dim
 
-    # Curvature scaling sqrt(c_in/c_out) + time reconstruction (shared hrc/htc tail).
-    return spatial_to_hyperboloid(out_space_D, c_in, c_out, eps)  # (..., D'+1)
+    # Curvature scaling sqrt(c/c_out) + time reconstruction (shared hrc/htc tail).
+    return spatial_to_hyperboloid(out_space_D, c, c_out=c_out, eps=eps)  # (..., D'+1)
 
 
-def htc(
+def hyperboloid_htc(
     x: Float[Array, "... in_dim_plus_1"],
-    f_t: Callable[[Float[Array, "..."]], Float[Array, "..."]],
-    c_in: float,
-    c_out: float,
-    eps: float = 1e-7,
+    f: Callable[[Float[Array, "..."]], Float[Array, "..."]],
+    c: float,
     *,
+    c_out: float | None = None,
+    eps: float = 1e-7,
     return_space: bool = False,
 ) -> Float[Array, "... out_dim_plus_1"] | Float[Array, "... out_dim"]:
     """Hyperbolic Transformation Component.
 
-    Applies a Euclidean linear transformation f_t to the full hyperboloid point
+    Applies a Euclidean linear transformation ``f`` to the full hyperboloid point
     (including time component), then maps the result to the hyperboloid with
-    curvature c_out.
+    curvature ``c_out``.
 
     Mathematical formula:
-        space = sqrt(c_in/c_out) * f_t(x)
+        space = sqrt(c/c_out) * f(x)
         time  = sqrt(||space||^2 + 1/c_out)
         output = [time, space]
 
-    where f_t takes the full (dim+1)-dimensional input and produces the output
+    where ``f`` takes the full (dim+1)-dimensional input and produces the output
     spatial components.
 
     Parameters
     ----------
     x : Array of shape (..., in_dim+1)
-        Input point(s) on the hyperboloid manifold with curvature c_in.
-        All components (time and spatial) are passed to f_t.
-    f_t : Callable
+        Input point(s) on the hyperboloid manifold with curvature ``c``.
+        All components (time and spatial) are passed to ``f``.
+    f : Callable
         Euclidean linear transformation applied to the full input. Takes
         (in_dim+1)-dimensional input and produces out_dim-dimensional output
         (which becomes the spatial components of the output).
-    c_in : float
-        Input curvature parameter (must be positive, c > 0).
-    c_out : float
-        Output curvature parameter (must be positive, c > 0).
+    c : float
+        Curvature of the input (positive).
+    c_out : float or None, optional
+        Curvature of the output (positive); ``None`` (default) keeps ``c``.
     eps : float, optional
         Small value for numerical stability (default: 1e-7).
     return_space : bool, optional
-        If True, return only the spatial part ``sqrt(c_in/c_out) * f_t(x)``, shape ``(..., out_dim)``,
-        without computing the time coordinate: the same values as ``htc(...)[..., 1:]``, bit for bit
-        (default: False).
+        If True, return only the spatial part ``sqrt(c/c_out) * f(x)``, shape ``(..., out_dim)``,
+        without computing the time coordinate: the same values as ``hyperboloid_htc(...)[..., 1:]``,
+        bit for bit (default: False).
 
     Returns
     -------
     y : Array of shape (..., out_dim+1), or (..., out_dim) if return_space
-        Output point(s) on the hyperboloid manifold with curvature c_out, or their spatial part.
+        Output point(s) on the hyperboloid manifold with curvature ``c_out``, or their spatial part.
 
     Notes
     -----
-    - Unlike HRC, f_t operates on the full point including the time component
-    - f_t's output dimension determines the output spatial dimension
+    - Unlike HRC, ``f`` operates on the full point including the time component
+    - ``f``'s output dimension determines the output spatial dimension
     - This is typically used for learnable linear transformations
-    - The spatial scaling factor sqrt(c_in/c_out) ensures proper curvature transformation
+    - The spatial scaling factor sqrt(c/c_out) ensures proper curvature transformation
 
     See Also
     --------
-    hrc : Hyperbolic Regularization Component for spatial-only operations.
+    hyperboloid_hrc : Hyperbolic Regularization Component for spatial-only operations.
     HTCLinear : Module wrapper for htc with learnable linear transformation.
 
     References
@@ -1264,7 +1272,7 @@ def htc(
     --------
     >>> import jax
     >>> import jax.numpy as jnp
-    >>> from hyperbolix.nn.hyperboloid_core import htc
+    >>> from hyperbolix.nn.hyperboloid_core import hyperboloid_htc
     >>> from hyperbolix.manifolds import Hyperboloid
     >>>
     >>> # Create a point on the hyperboloid
@@ -1278,17 +1286,19 @@ def htc(
     ...     return z @ W.T
     >>>
     >>> # Apply HTC
-    >>> y = htc(x, linear, c_in=1.0, c_out=2.0)
+    >>> y = hyperboloid_htc(x, linear, 1.0, c_out=2.0)
     >>> y.shape
     (4,)  # (3 spatial + 1 time)
     """
-    # f_t: (..., A_in) → (..., D_out) where A_in = in_dim+1
-    out_D = f_t(x)
+    if c_out is None:
+        c_out = c
+    # f: (..., A_in) → (..., D_out) where A_in = in_dim+1
+    out_D = f(x)
 
     if return_space:
         # The scaled spatial part alone, as spatial_to_hyperboloid scales it. Slicing the full output instead
         # leaves the time coordinate's cotangent chain (zeros times its derivative) in the backward, which XLA
         # does not remove: a float `0 * x` is not 0 for a non-finite x.
-        return jnp.sqrt(quotient_in_input_dtype(c_in, c_out, out_D.dtype)) * out_D  # (..., D_out)
-    # Curvature scaling sqrt(c_in/c_out) + time reconstruction (shared hrc/htc tail).
-    return spatial_to_hyperboloid(out_D, c_in, c_out, eps)  # (..., D_out+1)
+        return jnp.sqrt(quotient_in_input_dtype(c, c_out, out_D.dtype)) * out_D  # (..., D_out)
+    # Curvature scaling sqrt(c/c_out) + time reconstruction (shared hrc/htc tail).
+    return spatial_to_hyperboloid(out_D, c, c_out=c_out, eps=eps)  # (..., D_out+1)

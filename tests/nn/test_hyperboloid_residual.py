@@ -9,8 +9,8 @@ import pytest
 from flax import nnx
 
 from hyperbolix.manifolds.hyperboloid import Hyperboloid
-from hyperbolix.nn import LorentzResidual, lorentz_scale
-from hyperbolix.nn.hyperboloid_core import _lorentz_sqdist_polar, lorentz_residual, spatial_to_hyperboloid
+from hyperbolix.nn import LorentzResidual, hyperboloid_scale
+from hyperbolix.nn.hyperboloid_core import _lorentz_sqdist_polar, hyperboloid_residual, spatial_to_hyperboloid
 from hyperbolix.utils.math_utils import floor_at
 
 
@@ -49,7 +49,7 @@ def test_lorentz_scale_on_manifold(dtype, c, gamma):
     atol = 4e-3 if dtype == jnp.float32 else 1e-7
     m = _make_points(jax.random.PRNGKey(0), 16, 8, dtype, c)
 
-    out = lorentz_scale(m, gamma, c)
+    out = hyperboloid_scale(m, c, gamma=gamma)
 
     assert out.shape == m.shape
     assert jnp.isfinite(out).all()
@@ -63,7 +63,7 @@ def test_lorentz_scale_identity_at_one(dtype, c):
     atol = 4e-3 if dtype == jnp.float32 else 1e-7
     m = _make_points(jax.random.PRNGKey(1), 16, 8, dtype, c)
 
-    out = lorentz_scale(m, 1.0, c)
+    out = hyperboloid_scale(m, c, gamma=1.0)
 
     assert jnp.allclose(out, m, atol=atol)
 
@@ -75,7 +75,7 @@ def test_lorentz_scale_direction_preserved(dtype):
     c = 1.0
     m = _make_points(jax.random.PRNGKey(2), 16, 8, dtype, c)
 
-    out = lorentz_scale(m, 2.0, c)
+    out = hyperboloid_scale(m, c, gamma=2.0)
 
     m_s = m[..., 1:]
     out_s = out[..., 1:]
@@ -94,8 +94,8 @@ def test_lorentz_scale_norm_monotonic(dtype):
     c = 1.0
     m = _make_points(jax.random.PRNGKey(3), 16, 8, dtype, c)
 
-    farther = lorentz_scale(m, 2.0, c)
-    closer = lorentz_scale(m, 0.5, c)
+    farther = hyperboloid_scale(m, c, gamma=2.0)
+    closer = hyperboloid_scale(m, c, gamma=0.5)
 
     assert (farther[..., 0] >= m[..., 0]).all()
     assert (closer[..., 0] <= m[..., 0]).all()
@@ -319,7 +319,7 @@ def test_lorentz_residual_radial_pair_at_radius_9_matches_float64(seed):
     x64_A, y64_A = _polar_point(a, u_D, c), _polar_point(a + gap, u_D, c)
     x32_A, y32_A = x64_A.astype(jnp.float32), y64_A.astype(jnp.float32)
 
-    err = _geodesic(lorentz_residual(x32_A, y32_A, 1.0, c), lorentz_residual(x64_A, y64_A, 1.0, c), c)
+    err = _geodesic(hyperboloid_residual(x32_A, y32_A, c, w_y=1.0), hyperboloid_residual(x64_A, y64_A, c, w_y=1.0), c)
     assert err < 1e-3, f"float32 residual {err:.2e} geodesic from the float64 one"
 
     module = LorentzResidual(learnable_weight=False, init_w_y=1.0)
@@ -348,7 +348,7 @@ def test_lorentz_residual_matches_literal_definition_float64(c, w_y):
     u_2D = u_2D / jnp.linalg.norm(u_2D, axis=-1, keepdims=True)
     x_A, y_A = _polar_point(a_2[0], u_2D[0], c), _polar_point(a_2[1], u_2D[1], c)
 
-    got_A = lorentz_residual(x_A, y_A, w_y, c)
+    got_A = hyperboloid_residual(x_A, y_A, c, w_y=w_y)
 
     ave_A = np.asarray(x_A, np.float64) + w_y * np.asarray(y_A, np.float64)
     mink = -(ave_A[0] ** 2) + np.sum(ave_A[1:] ** 2)
@@ -377,12 +377,12 @@ def test_lorentz_residual_per_point_weight_matches_scalar_loop(dtype, trailing_a
     w_BL = jax.random.uniform(jax.random.PRNGKey(42), (3, 4), minval=0.1, maxval=3.0, dtype=dtype)
     w_arg = w_BL[..., None] if trailing_axis else w_BL
 
-    out_BLA = lorentz_residual(x_BLA, y_BLA, w_arg, c)
+    out_BLA = hyperboloid_residual(x_BLA, y_BLA, c, w_y=w_arg)
 
     assert out_BLA.shape == x_BLA.shape
     for b in range(3):
         for i in range(4):
-            ref_A = lorentz_residual(x_BLA[b, i], y_BLA[b, i], w_BL[b, i], c)
+            ref_A = hyperboloid_residual(x_BLA[b, i], y_BLA[b, i], c, w_y=w_BL[b, i])
             assert jnp.allclose(out_BLA[b, i], ref_A, atol=atol), f"point ({b}, {i})"
 
 
@@ -404,12 +404,12 @@ def test_lorentz_residual_float64_weight_keeps_float32_output(make_weight):
     """
     c = 0.7
     spatial = jax.random.normal(jax.random.PRNGKey(0), (2, 4, 5), dtype=jnp.float32)
-    x, y = spatial_to_hyperboloid(spatial[0], c, c), spatial_to_hyperboloid(spatial[1], c, c)
-    out = lorentz_residual(x, y, make_weight(), c)
+    x, y = spatial_to_hyperboloid(spatial[0], c, c_out=c), spatial_to_hyperboloid(spatial[1], c, c_out=c)
+    out = hyperboloid_residual(x, y, c, w_y=make_weight())
     assert out.dtype == jnp.float32
     # Same value as the float32 weight; the weakly typed Python number agrees to rounding.
-    assert jnp.array_equal(out, lorentz_residual(x, y, jnp.asarray(0.7, dtype=jnp.float32), c))
-    np.testing.assert_allclose(np.asarray(out), np.asarray(lorentz_residual(x, y, 0.7, c)), rtol=2e-6)
+    assert jnp.array_equal(out, hyperboloid_residual(x, y, c, w_y=jnp.asarray(0.7, dtype=jnp.float32)))
+    np.testing.assert_allclose(np.asarray(out), np.asarray(hyperboloid_residual(x, y, c, w_y=0.7)), rtol=2e-6)
 
 
 def test_lorentz_residual_weakly_typed_weight_is_left_alone():
@@ -420,12 +420,12 @@ def test_lorentz_residual_weakly_typed_weight_is_left_alone():
     """
     c = 0.7
     spatial = jax.random.normal(jax.random.PRNGKey(0), (2, 4, 5), dtype=jnp.float32)
-    x, y = spatial_to_hyperboloid(spatial[0], c, c), spatial_to_hyperboloid(spatial[1], c, c)
+    x, y = spatial_to_hyperboloid(spatial[0], c, c_out=c), spatial_to_hyperboloid(spatial[1], c, c_out=c)
     weak = jnp.asarray(0.7)
     assert weak.weak_type
-    assert jnp.array_equal(lorentz_residual(x, y, weak, c), lorentz_residual(x, y, 0.7, c))
+    assert jnp.array_equal(hyperboloid_residual(x, y, c, w_y=weak), hyperboloid_residual(x, y, c, w_y=0.7))
     # As a jit argument the Python number is traced weakly typed: same bits as the weak array under jit.
-    jitted = jax.jit(lambda w: lorentz_residual(x, y, w, c))
+    jitted = jax.jit(lambda w: hyperboloid_residual(x, y, c, w_y=w))
     assert jitted(0.7).dtype == jnp.float32
     assert jnp.array_equal(jitted(0.7), jitted(weak))
 
@@ -435,15 +435,15 @@ def test_lorentz_residual_weight_shape_validation():
     c = 1.0
     x_BLA = _make_points(jax.random.PRNGKey(43), 12, 6, jnp.float32, c).reshape(3, 4, 6)
     with pytest.raises(ValueError):
-        lorentz_residual(x_BLA, x_BLA, jnp.ones((4,), dtype=jnp.float32), c)
+        hyperboloid_residual(x_BLA, x_BLA, c, w_y=jnp.ones((4,), dtype=jnp.float32))
     # (S, 1) on (B, S, A) with B == S: a trailing-axis-only check would turn it into (S, 1, 1) and
     # silently align it with the batch axis.
     x_SSA = _make_points(jax.random.PRNGKey(56), 16, 6, jnp.float32, c).reshape(4, 4, 6)
     with pytest.raises(ValueError):
-        lorentz_residual(x_SSA, x_SSA, jnp.ones((4, 1), dtype=jnp.float32), c)
+        hyperboloid_residual(x_SSA, x_SSA, c, w_y=jnp.ones((4, 1), dtype=jnp.float32))
     # A single point takes a scalar weight (0-d array or Python float) unchanged.
     x_A = x_BLA[0, 0]
-    assert jnp.allclose(lorentz_residual(x_A, x_A, jnp.asarray(0.5), c), lorentz_residual(x_A, x_A, 0.5, c))
+    assert jnp.allclose(hyperboloid_residual(x_A, x_A, c, w_y=jnp.asarray(0.5)), hyperboloid_residual(x_A, x_A, c, w_y=0.5))
 
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
@@ -596,7 +596,7 @@ def _abs_floor_lorentz_residual(x_NA, y_NA, w_N1, c, eps=1e-7):
     dd_N1 = _lorentz_sqdist_polar(x_NA, y_NA, c)[..., None]
     mink_N1 = -((1.0 + w_N1) ** 2) / c - w_N1 * dd_N1
     denom_N1 = jnp.sqrt(floor_at(c * jnp.abs(mink_N1), eps))
-    return spatial_to_hyperboloid((ave_NA / denom_N1)[..., 1:], c_in=c, c_out=c, eps=eps)
+    return spatial_to_hyperboloid((ave_NA / denom_N1)[..., 1:], c, c_out=c, eps=eps)
 
 
 def _radius_pairs(c, dtype, d=6):
@@ -618,13 +618,13 @@ def test_lorentz_residual_bit_identical_to_abs_floor_form(dtype, w_y, c):
     """
     x_NA, y_NA = _radius_pairs(c, dtype)
     w_N = jnp.asarray([w_y, 0.3 * w_y, 5.0 * w_y, 1e-3 * w_y, w_y], dtype=dtype)
-    residual_jit = jax.jit(lorentz_residual, static_argnums=(3,))
+    residual_jit = jax.jit(hyperboloid_residual, static_argnums=(2,))
     old_jit = jax.jit(_abs_floor_lorentz_residual, static_argnums=(3,))
     cases = [
-        (lorentz_residual(x_NA, y_NA, w_y, c), _abs_floor_lorentz_residual(x_NA, y_NA, w_y, c)),
-        (lorentz_residual(x_NA, y_NA, w_N, c), _abs_floor_lorentz_residual(x_NA, y_NA, w_N[:, None], c)),
-        (residual_jit(x_NA, y_NA, jnp.asarray(w_y, dtype), c), old_jit(x_NA, y_NA, jnp.asarray(w_y, dtype), c)),
-        (residual_jit(x_NA, y_NA, w_N, c), old_jit(x_NA, y_NA, w_N[:, None], c)),
+        (hyperboloid_residual(x_NA, y_NA, c, w_y=w_y), _abs_floor_lorentz_residual(x_NA, y_NA, w_y, c)),
+        (hyperboloid_residual(x_NA, y_NA, c, w_y=w_N), _abs_floor_lorentz_residual(x_NA, y_NA, w_N[:, None], c)),
+        (residual_jit(x_NA, y_NA, c, w_y=jnp.asarray(w_y, dtype)), old_jit(x_NA, y_NA, jnp.asarray(w_y, dtype), c)),
+        (residual_jit(x_NA, y_NA, c, w_y=w_N), old_jit(x_NA, y_NA, w_N[:, None], c)),
     ]
     for i, (new_NA, old_NA) in enumerate(cases):
         assert np.asarray(new_NA).tobytes() == np.asarray(old_NA).tobytes(), f"case {i}: {new_NA} != {old_NA}"
@@ -646,8 +646,8 @@ def test_lorentz_residual_spacelike_combination_is_nan(dtype, w_y, a_y):
     ave_A = np.asarray(x_A, np.float64) + w_y * np.asarray(y_A, np.float64)
     assert np.sum(ave_A[1:] ** 2) - ave_A[0] ** 2 > 0.1  # the combination is clearly spacelike
 
-    assert jnp.isnan(lorentz_residual(x_A, y_A, w_y, c)).all()
-    assert jnp.isnan(jax.jit(lorentz_residual, static_argnums=(2, 3))(x_A, y_A, w_y, c)).all()
+    assert jnp.isnan(hyperboloid_residual(x_A, y_A, c, w_y=w_y)).all()
+    assert jnp.isnan(jax.jit(hyperboloid_residual, static_argnums=(2,), static_argnames="w_y")(x_A, y_A, c, w_y=w_y)).all()
 
     module = LorentzResidual(param_dtype=dtype)
     assert jnp.isnan(module(x_A, y_A, c=c, weight=w_y)).all()
@@ -672,7 +672,7 @@ def test_lorentz_residual_gradients_match_abs_floor_form(dtype, w_y, c):
     rtol = 1e-5 if dtype == jnp.float32 else 1e-13
 
     def new_loss(x, y, w):
-        return jnp.sum(cot_NA * lorentz_residual(x, y, w, c))
+        return jnp.sum(cot_NA * hyperboloid_residual(x, y, c, w_y=w))
 
     def old_loss(x, y, w):
         return jnp.sum(cot_NA * _abs_floor_lorentz_residual(x, y, w[..., None] if jnp.ndim(w) else w, c))

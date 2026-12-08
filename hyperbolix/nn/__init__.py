@@ -1,5 +1,6 @@
 """Hyperbolic neural network layers for JAX/Flax NNX."""
 
+from . import hyperboloid_core as _hyperboloid_core
 from .busemann_core import busemann_fc_poincare_output
 from .busemann_linear import HypLinearHyperboloidBusemann, HypLinearPoincareBusemann
 from .busemann_regression import HypRegressionHyperboloidBusemann, HypRegressionPoincareBusemann
@@ -12,16 +13,11 @@ from .gyro_normalization import (
 )
 from .hybrid_regularization import HyperPPFeatureScaling
 from .hyperboloid_activations import (
-    hrc_gelu,
-    hrc_leaky_relu,
-    hrc_relu,
-    hrc_swish,
-    hrc_tanh,
-    hyp_gelu,
-    hyp_leaky_relu,
-    hyp_relu,
-    hyp_swish,
-    hyp_tanh,
+    hyperboloid_gelu,
+    hyperboloid_leaky_relu,
+    hyperboloid_relu,
+    hyperboloid_swish,
+    hyperboloid_tanh,
 )
 from .hyperboloid_attention import (
     HyperbolicFullAttention,
@@ -40,17 +36,16 @@ from .hyperboloid_core import (
     build_spacelike_V,
     extract_patches,
     hcat_ambient_dim,
-    hrc,
-    htc,
-    hyp_avg_pool2d,
-    hyp_flatten2d,
-    lorentz_midpoint,
-    lorentz_residual,
-    lorentz_scale,
+    hyperboloid_avg_pool2d,
+    hyperboloid_flatten2d,
+    hyperboloid_hrc,
+    hyperboloid_htc,
+    hyperboloid_midpoint,
+    hyperboloid_scale,
     sinh_lift_to_hyperboloid,
     spatial_to_hyperboloid,
 )
-from .hyperboloid_embedding import LorentzEmbedding, lorentz_embedding_init
+from .hyperboloid_embedding import LorentzEmbedding, hyperboloid_embedding_init
 from .hyperboloid_linear import (
     FGGLinear,
     HTCLinear,
@@ -80,6 +75,11 @@ from .poincare_vq import HypVQEmbeddingPoincare, HypVQMLRPoincare, PoincareVQOut
 from .pv_conv import HypConv2DPV
 from .pv_linear import HypLinearPV
 from .pv_regression import HypRegressionPV
+
+# The submodule `hyperboloid_residual` (the residual layer) has the name of the function
+# `hyperboloid_core.hyperboloid_residual`; importing it above rebinds the package attribute to the
+# module. The package exports the function.
+hyperboloid_residual = _hyperboloid_core.hyperboloid_residual
 
 __all__ = [
     "FGGConv2D",
@@ -142,24 +142,19 @@ __all__ = [
     "hcat_ambient_dim",
     "hope",
     "hope_rotate_space",
-    "hrc",
-    "hrc_gelu",
-    "hrc_leaky_relu",
-    "hrc_relu",
-    "hrc_swish",
-    "hrc_tanh",
-    "htc",
-    "hyp_avg_pool2d",
-    "hyp_flatten2d",
-    "hyp_gelu",
-    "hyp_leaky_relu",
-    "hyp_relu",
-    "hyp_swish",
-    "hyp_tanh",
-    "lorentz_embedding_init",
-    "lorentz_midpoint",
-    "lorentz_residual",
-    "lorentz_scale",
+    "hyperboloid_avg_pool2d",
+    "hyperboloid_embedding_init",
+    "hyperboloid_flatten2d",
+    "hyperboloid_gelu",
+    "hyperboloid_hrc",
+    "hyperboloid_htc",
+    "hyperboloid_leaky_relu",
+    "hyperboloid_midpoint",
+    "hyperboloid_relu",
+    "hyperboloid_residual",
+    "hyperboloid_scale",
+    "hyperboloid_swish",
+    "hyperboloid_tanh",
     "moe_sequence_balance_loss",
     "poincare_leaky_relu",
     "poincare_midpoint",

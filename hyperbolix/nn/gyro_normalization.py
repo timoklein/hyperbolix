@@ -101,7 +101,7 @@ from hyperbolix.utils.math_utils import (
 )
 
 from ._helpers import validate_hyperboloid_manifold, validate_poincare_manifold, validate_pv_manifold
-from .hyperboloid_core import lorentz_midpoint
+from .hyperboloid_core import hyperboloid_midpoint
 
 # Manifold methods every gyro-normalization layer relies on.
 _GYRO_BN_METHODS = ("addition", "scalar_mul", "expmap_0", "logmap_0", "dist", "proj", "embed_spatial_0")
@@ -353,7 +353,7 @@ class HyperboloidGyroBatchNorm(_GyroBatchNormBase):
 
     Inputs are ambient ``(..., D+1)`` hyperboloid points; ``num_features`` is the
     spatial dimension ``D``. The batch mean is the closed-form Lorentz centroid
-    (HELM, He et al. 2025) via :func:`lorentz_midpoint` — exact and JIT-friendly,
+    (HELM, He et al. 2025) via :func:`hyperboloid_midpoint` — exact and JIT-friendly,
     matching the estimator the ILNN GyroBN reference uses in practice.
 
     Centering uses :meth:`Hyperboloid.gyro_difference`. The general spelling
@@ -382,7 +382,7 @@ class HyperboloidGyroBatchNorm(_GyroBatchNormBase):
         c_arr = cast("Hyperboloid", self.manifold)._cast_c(c)
         n = x_NF.shape[0]
         weights_1N = jnp.full((1, n), 1.0 / n, dtype=x_NF.dtype)  # uniform centroid
-        return lorentz_midpoint(x_NF, weights_1N, c_arr)[0]
+        return hyperboloid_midpoint(x_NF, weights_1N, c_arr)[0]
 
     def _lift_points(self, x_NF: Float[Array, "N F"], c: Float[Array, ""]) -> Float[Array, "N A"]:
         return x_NF
@@ -433,7 +433,7 @@ class ProperVelocityGyroBatchNorm(_GyroBatchNormBase):
         z_NA = jax.vmap(pv_to_hyperboloid, in_axes=(0, None))(x_NF, c_arr)  # exact lift, A = D + 1
         n = x_NF.shape[0]
         weights_1N = jnp.full((1, n), 1.0 / n, dtype=x_NF.dtype)  # uniform centroid
-        return hyperboloid_to_pv(lorentz_midpoint(z_NA, weights_1N, c_arr)[0], c_arr)
+        return hyperboloid_to_pv(hyperboloid_midpoint(z_NA, weights_1N, c_arr)[0], c_arr)
 
     def _lift_points(self, x_NF: Float[Array, "N F"], c: Float[Array, ""]) -> Float[Array, "N A"]:
         return jax.vmap(pv_to_hyperboloid, in_axes=(0, None))(x_NF, c)

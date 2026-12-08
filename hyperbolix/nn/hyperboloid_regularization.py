@@ -29,7 +29,7 @@ from jax.typing import DTypeLike
 from jaxtyping import Array, Float
 
 from ._helpers import _cast_batchnorm_args_to_input_dtype, _cast_params_to_input_dtype
-from .hyperboloid_core import hrc, spatial_to_hyperboloid
+from .hyperboloid_core import hyperboloid_hrc, spatial_to_hyperboloid
 
 # Flax NNX Modules
 
@@ -105,7 +105,7 @@ class HRCDropout(nnx.Module):
         def drop_fn(z):
             return self.dropout(z, deterministic=deterministic)
 
-        return hrc(x, drop_fn, c_in, c_out, self.eps)
+        return hyperboloid_hrc(x, drop_fn, c_in, c_out=c_out, eps=self.eps)
 
 
 class HRCLayerNorm(nnx.Module):
@@ -186,7 +186,7 @@ class HRCLayerNorm(nnx.Module):
         """
         if c_out is None:  # plain Python branch, static under jit: stay on the input's sheet
             c_out = c_in
-        return hrc(x, self.ln, c_in, c_out, self.eps)
+        return hyperboloid_hrc(x, self.ln, c_in, c_out=c_out, eps=self.eps)
 
 
 class HRCRMSNorm(nnx.Module):
@@ -285,8 +285,8 @@ class HRCRMSNorm(nnx.Module):
             c_out = c_in
         if space_only:
             # hrc's tail on an input that is already spatial: the time coordinate is never read.
-            return spatial_to_hyperboloid(self.rms(x), c_in, c_out, self.eps)  # (..., D+1)
-        return hrc(x, self.rms, c_in, c_out, self.eps)
+            return spatial_to_hyperboloid(self.rms(x), c_in, c_out=c_out, eps=self.eps)  # (..., D+1)
+        return hyperboloid_hrc(x, self.rms, c_in, c_out=c_out, eps=self.eps)
 
 
 class HRCBatchNorm(nnx.Module):
@@ -407,7 +407,7 @@ class HRCBatchNorm(nnx.Module):
         def bn_fn(z):
             return self.bn(z, use_running_average=use_running_average)
 
-        return hrc(x, bn_fn, c_in, c_out, self.eps)
+        return hyperboloid_hrc(x, bn_fn, c_in, c_out=c_out, eps=self.eps)
 
 
 class FGGMeanOnlyBatchNorm(nnx.Module):
@@ -549,7 +549,7 @@ class FGGMeanOnlyBatchNorm(nnx.Module):
 
             return z - mean + bias
 
-        return hrc(x, mean_only_bn, c_in, c_out, self.eps)
+        return hyperboloid_hrc(x, mean_only_bn, c_in, c_out=c_out, eps=self.eps)
 
     def set_view(self, use_running_average: bool | None = None):
         """Set the eval/train mode for ``nnx.view``, as ``nnx.BatchNorm.set_view``.

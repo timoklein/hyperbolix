@@ -13,10 +13,10 @@ from hyperbolix.nn import (
     HRCLayerNorm,
     HRCRMSNorm,
     HTCLinear,
-    hrc,
-    hrc_gelu,
-    hrc_relu,
-    htc,
+    hyperboloid_gelu,
+    hyperboloid_hrc,
+    hyperboloid_htc,
+    hyperboloid_relu,
 )
 
 hyperboloid = Hyperboloid()
@@ -30,7 +30,7 @@ def test_hrc_manifold_constraint_same_curvature():
     x = jnp.array([1.05, 0.1, -0.2, 0.15])
     x = hyperboloid.proj(x, c)
 
-    y = hrc_relu(x, c_in=c, c_out=c)
+    y = hyperboloid_relu(x, c, c_out=c)
 
     assert hyperboloid.is_in_manifold(y, c, atol=1e-5)
 
@@ -42,11 +42,11 @@ def test_hrc_manifold_constraint_different_curvature():
     x = jnp.array([1.05, 0.1, -0.2, 0.15])
     x = hyperboloid.proj(x, c_in)
 
-    y = hrc_relu(x, c_in=c_in, c_out=c_out)
+    y = hyperboloid_relu(x, c_in, c_out=c_out)
 
     assert hyperboloid.is_in_manifold(y, c_out, atol=1e-5)
 
-    y_jit = jax.jit(lambda z, a, b: hrc_relu(z, a, b))(x, c_in, c_out)
+    y_jit = jax.jit(lambda z, a, b: hyperboloid_relu(z, a, c_out=b))(x, c_in, c_out)
     assert jnp.allclose(y_jit, y, atol=1e-10)
 
 
@@ -60,7 +60,7 @@ def test_hrc_manifold_constraint_batch():
     x = jax.random.normal(jax.random.PRNGKey(0), (batch_size, dim))
     x = jax.vmap(hyperboloid.proj, in_axes=(0, None))(x, c_in)
 
-    y = hrc_relu(x, c_in=c_in, c_out=c_out)
+    y = hyperboloid_relu(x, c_in, c_out=c_out)
 
     # Check each point in batch
     for i in range(batch_size):
@@ -79,7 +79,7 @@ def test_htc_manifold_constraint_same_curvature():
     def linear(z):
         return z @ W.T
 
-    y = htc(x, linear, c_in=c, c_out=c)
+    y = hyperboloid_htc(x, linear, c, c_out=c)
 
     assert hyperboloid.is_in_manifold(y, c, atol=1e-5)
 
@@ -96,11 +96,11 @@ def test_htc_manifold_constraint_different_curvature():
     def linear(z):
         return z @ W.T
 
-    y = htc(x, linear, c_in=c_in, c_out=c_out)
+    y = hyperboloid_htc(x, linear, c_in, c_out=c_out)
 
     assert hyperboloid.is_in_manifold(y, c_out, atol=1e-5)
 
-    y_jit = jax.jit(lambda z, a, b: htc(z, linear, a, b))(x, c_in, c_out)
+    y_jit = jax.jit(lambda z, a, b: hyperboloid_htc(z, linear, a, c_out=b))(x, c_in, c_out)
     assert jnp.allclose(y_jit, y, atol=1e-10)
 
 
@@ -119,7 +119,7 @@ def test_hrc_shape_single():
     x = jnp.array([1.05, 0.1, -0.2, 0.15])
     x = hyperboloid.proj(x, c)
 
-    y = hrc_relu(x, c_in=c, c_out=c)
+    y = hyperboloid_relu(x, c, c_out=c)
 
     assert y.shape == x.shape
 
@@ -133,7 +133,7 @@ def test_hrc_shape_batch():
     x = jax.random.normal(jax.random.PRNGKey(0), (batch_size, dim))
     x = jax.vmap(hyperboloid.proj, in_axes=(0, None))(x, c)
 
-    y = hrc_relu(x, c_in=c, c_out=2.0)
+    y = hyperboloid_relu(x, c, c_out=2.0)
 
     assert y.shape == x.shape
 
@@ -147,7 +147,7 @@ def test_hrc_shape_multi_dim():
         in_axes=(0, None),
     )(x, c)
 
-    y = hrc_relu(x, c_in=c, c_out=c)
+    y = hyperboloid_relu(x, c, c_out=c)
 
     assert y.shape == x.shape
 
@@ -164,7 +164,7 @@ def test_htc_shape_change():
     def linear(z):
         return z @ W.T
 
-    y = htc(x, linear, c_in=c, c_out=c)
+    y = hyperboloid_htc(x, linear, c, c_out=c)
 
     assert y.shape == (4,)  # 3 spatial + 1 time
 
@@ -180,7 +180,7 @@ def test_hrc_gradients_finite():
     x = hyperboloid.proj(x, c_in)
 
     def loss_fn(x_input):
-        y = hrc_relu(x_input, c_in=c_in, c_out=c_out)
+        y = hyperboloid_relu(x_input, c_in, c_out=c_out)
         return jnp.sum(y**2)
 
     grad_fn = jax.grad(loss_fn)
@@ -199,7 +199,7 @@ def test_htc_gradients_finite():
     W = jax.random.normal(jax.random.PRNGKey(0), (3, 4))
 
     def loss_fn(x_input):
-        y = htc(x_input, lambda z: z @ W.T, c_in=c_in, c_out=c_out)
+        y = hyperboloid_htc(x_input, lambda z: z @ W.T, c_in, c_out=c_out)
         return jnp.sum(y**2)
 
     grad_fn = jax.grad(loss_fn)
@@ -214,7 +214,7 @@ def test_gradients_wrt_curvature():
     x = hyperboloid.proj(x, 1.0)
 
     def loss_fn(c_out_val):
-        y = hrc_relu(x, c_in=1.0, c_out=c_out_val)
+        y = hyperboloid_relu(x, 1.0, c_out=c_out_val)
         return jnp.sum(y**2)
 
     grad_fn = jax.grad(loss_fn)
@@ -262,7 +262,7 @@ def test_hrc_zero_spatial_components():
     # Create point with negative spatial components that ReLU will zero out
     x = jnp.array([1.0 / jnp.sqrt(c_in), -0.1, -0.2, -0.15])
 
-    y = hrc_relu(x, c_in=c_in, c_out=c_out)
+    y = hyperboloid_relu(x, c_in, c_out=c_out)
 
     # Should be close to origin on output manifold
     expected_origin = jnp.array([1.0 / jnp.sqrt(c_out), 0.0, 0.0, 0.0])
@@ -280,7 +280,7 @@ def test_htc_zero_output():
     def zero_transform(z):
         return jnp.zeros(3)
 
-    y = htc(x, zero_transform, c_in=c_in, c_out=c_out)
+    y = hyperboloid_htc(x, zero_transform, c_in, c_out=c_out)
 
     # Should be close to origin on output manifold
     expected_origin = jnp.array([1.0 / jnp.sqrt(c_out), 0.0, 0.0, 0.0])
@@ -293,12 +293,12 @@ def test_curvature_ratio_extreme_values():
     x = hyperboloid.proj(x, 1.0)
 
     # Very small to very large curvature
-    y = hrc_relu(x, c_in=0.1, c_out=10.0)
+    y = hyperboloid_relu(x, 0.1, c_out=10.0)
     assert hyperboloid.is_in_manifold(y, 10.0, atol=1e-4)
 
     # Very large to very small curvature
     x = hyperboloid.proj(x, 10.0)
-    y = hrc_relu(x, c_in=10.0, c_out=0.1)
+    y = hyperboloid_relu(x, 10.0, c_out=0.1)
     assert hyperboloid.is_in_manifold(y, 0.1, atol=1e-4)
 
 
@@ -445,7 +445,7 @@ def test_hrc_gelu():
     x = jnp.array([1.05, 0.1, -0.2, 0.15])
     x = hyperboloid.proj(x, c_in)
 
-    y = hrc_gelu(x, c_in=c_in, c_out=c_out)
+    y = hyperboloid_gelu(x, c_in, c_out=c_out)
 
     assert hyperboloid.is_in_manifold(y, c_out, atol=1e-5)
 
@@ -459,7 +459,7 @@ def test_hrc_with_custom_function():
     def custom_activation(z):
         return jax.nn.gelu(z) * 0.5
 
-    y = hrc(x, custom_activation, c_in=c, c_out=c)
+    y = hyperboloid_hrc(x, custom_activation, c, c_out=c)
 
     assert hyperboloid.is_in_manifold(y, c, atol=1e-5)
 
@@ -478,11 +478,11 @@ def test_hrc_batch_consistency():
     x_batch = jax.vmap(hyperboloid.proj, in_axes=(0, None))(x_batch, c_in)
 
     # Apply HRC to batch
-    y_batch = hrc_relu(x_batch, c_in=c_in, c_out=c_out)
+    y_batch = hyperboloid_relu(x_batch, c_in, c_out=c_out)
 
     # Apply HRC to individual points
     for i in range(batch_size):
-        y_single = hrc_relu(x_batch[i], c_in=c_in, c_out=c_out)
+        y_single = hyperboloid_relu(x_batch[i], c_in, c_out=c_out)
         assert jnp.allclose(y_batch[i], y_single, atol=1e-6)
 
 

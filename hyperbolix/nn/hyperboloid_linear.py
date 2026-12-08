@@ -33,7 +33,7 @@ from hyperbolix.utils.curvature import _inv_softplus
 from hyperbolix.utils.math_utils import MIN_NORM, floor_at, safe_hypot, safe_norm, safe_sqrt
 
 from ._helpers import init_dtype, quotient_in_input_dtype, validate_hyperboloid_manifold
-from .hyperboloid_core import MATMUL_PRECISION, build_spacelike_V, htc, sinh_lift_to_hyperboloid
+from .hyperboloid_core import MATMUL_PRECISION, build_spacelike_V, hyperboloid_htc, sinh_lift_to_hyperboloid
 
 
 def _fhcnn_forward(
@@ -294,7 +294,7 @@ def _hyperboloid_plfc_lift(
     # sinh_lift_to_hyperboloid hard-clips sqrt(c)*v to ±v_max before the sinh (NOT expmap_0, which
     # applies sinh to the norm). The constructor's
     # _assert_v_max_safe keeps the bare jnp.sinh inside the helper safe from float32 overflow.
-    res_BAo = sinh_lift_to_hyperboloid(v_BO, c, v_max)  # (B, Ao)
+    res_BAo = sinh_lift_to_hyperboloid(v_BO, c, v_max=v_max)  # (B, Ao)
 
     # Intrinsic gyro-bias: y ← y ⊕ exp_0([0, b]) (Shi et al. 2026, Sec. 4.1)
     if gyro_bias_O is not None:
@@ -495,7 +495,7 @@ def _fgg_spacelike_V(
     # float32 parameters (the usual mixed precision) would run the sinh/cosh in bfloat16. For equal
     # dtypes the casts are no-ops and V is the same bit for bit.
     v_dtype = jnp.promote_types(U_IO.dtype, x_dtype)
-    V_AiO = build_spacelike_V(U_IO.astype(v_dtype), bias_O.astype(v_dtype), c, eps)  # (Ai, O)
+    V_AiO = build_spacelike_V(U_IO.astype(v_dtype), bias_O.astype(v_dtype), c, eps=eps)  # (Ai, O)
     return V_AiO.astype(x_dtype)
 
 
@@ -582,9 +582,9 @@ class HypLinearHyperboloidFHCNN(nnx.Module):
 
     See Also
     --------
-    htc : Hyperbolic Transformation Component with curvature change support.
+    hyperboloid_htc : Hyperbolic Transformation Component with curvature change support.
         Similar time reconstruction pattern when normalize=False.
-    HTCLinear : Module wrapper for htc with learnable linear transformation.
+    HTCLinear : Module wrapper for hyperboloid_htc with learnable linear transformation.
 
     References
     ----------
@@ -1038,7 +1038,7 @@ class HTCLinear(nnx.Module):
 
     See Also
     --------
-    hyperbolix.nn.hyperboloid_core.htc : Core HTC function for functional transformations.
+    hyperbolix.nn.hyperboloid_core.hyperboloid_htc : Core HTC function for functional transformations.
     HypLinearHyperboloidFHCNN : Alternative hyperbolic linear layer with sigmoid scaling.
 
     References
@@ -1141,7 +1141,7 @@ class HTCLinear(nnx.Module):
 
         # return_space: the scaled spatial part without the time coordinate, bit for bit y[..., 1:] of the full
         # output. Under jit the forward already dropped the dead time reduction; the backward did not.
-        return htc(x, linear_fn, c_in, c_out, self.eps, return_space=return_space)  # (..., out_features[+1])
+        return hyperboloid_htc(x, linear_fn, c_in, c_out=c_out, eps=self.eps, return_space=return_space)  # (..., out[+1])
 
 
 class FGGLinear(nnx.Module):

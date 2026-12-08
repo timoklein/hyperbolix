@@ -499,7 +499,9 @@ def test_pixel_with_infinite_time_coordinate_stays_non_finite():
 
 
 def _patch_path(layer, x_BHWC, c, kernel_OI, bias_O1, gyro_O):
-    patches_BHWkhkwC = extract_patches(x_BHWC, layer.kernel_size, layer.stride, layer.padding, layer.pad_mode, c)
+    patches_BHWkhkwC = extract_patches(
+        x_BHWC, c, kernel_size=layer.kernel_size, stride=layer.stride, padding=layer.padding, pad_mode=layer.pad_mode
+    )
     batch, out_h, out_w, kh, kw, in_c = patches_BHWkhkwC.shape
     logcat_NA = jax.vmap(layer.manifold.log_radius_concat, in_axes=(0, None))(patches_BHWkhkwC.reshape(-1, kh * kw, in_c), c)
     out_NC = _hyperboloid_plfc_forward(logcat_NA, kernel_OI, bias_O1, gyro_O, layer.manifold, c, "manifold", layer.v_max)

@@ -103,7 +103,7 @@ def test_build_spacelike_V_shape():
     """V matrix has shape (Ai, O) = (I+1, O)."""
     U = jnp.eye(4, 3, dtype=jnp.float64)
     b = jnp.zeros(3, dtype=jnp.float64)
-    V = build_spacelike_V(U, b, c=1.0)
+    V = build_spacelike_V(U, b, 1.0)
     assert V.shape == (5, 3)  # (4+1, 3)
 
 
@@ -112,7 +112,7 @@ def test_build_spacelike_V_spacelike():
     key = jax.random.PRNGKey(0)
     U = jax.random.normal(key, (8, 5), dtype=jnp.float64)
     b = jax.random.normal(jax.random.PRNGKey(1), (5,), dtype=jnp.float64)
-    V = build_spacelike_V(U, b, c=1.0)  # (9, 5)
+    V = build_spacelike_V(U, b, 1.0)  # (9, 5)
 
     # V has metric absorbed: time row is negated. Undo for norm check.
     # v_time_mink = -v_time, so v_time = -V[0, :]
@@ -129,7 +129,7 @@ def test_build_spacelike_V_lorentz_norm_equals_euclidean_norm():
     key = jax.random.PRNGKey(42)
     U = jax.random.normal(key, (6, 4), dtype=jnp.float64)
     b = jax.random.normal(jax.random.PRNGKey(1), (4,), dtype=jnp.float64)
-    V = build_spacelike_V(U, b, c=1.0)
+    V = build_spacelike_V(U, b, 1.0)
 
     # Undo metric absorption for time
     v_time = -V[0, :]
@@ -146,7 +146,7 @@ def test_build_spacelike_V_zero_bias():
     """With b=0, V should be (0, w) — sinh(0)=0, cosh(0)=1."""
     U = jax.random.normal(jax.random.PRNGKey(0), (5, 3), dtype=jnp.float64)
     b = jnp.zeros(3, dtype=jnp.float64)
-    V = build_spacelike_V(U, b, c=1.0)
+    V = build_spacelike_V(U, b, 1.0)
 
     # Time row (with metric negation): should be ≈ 0 since sinh(0) = 0
     assert jnp.allclose(V[0, :], 0.0, atol=1e-12)
@@ -160,7 +160,7 @@ def test_build_spacelike_V_matches_eq12(c):
     U = jax.random.normal(jax.random.PRNGKey(0), (4, 3), dtype=jnp.float64)
     b = jnp.array([0.5, -0.8, 1.3], dtype=jnp.float64)
 
-    V = build_spacelike_V(U, b, c=c, eps=1e-14)
+    V = build_spacelike_V(U, b, c, eps=1e-14)
 
     assert V.shape == (5, 3)
     assert jnp.allclose(V, _ref_spacelike_V(U, b, c), atol=1e-10)
@@ -177,16 +177,16 @@ def test_build_spacelike_V_bias_transport_depends_on_curvature():
     U = jax.random.normal(jax.random.PRNGKey(0), (4, 3), dtype=jnp.float64)
     b = jnp.array([0.5, -0.8, 1.3], dtype=jnp.float64)
 
-    V_low = build_spacelike_V(U, b, c=0.5, eps=1e-14)
-    V_high = build_spacelike_V(U, b, c=2.0, eps=1e-14)
+    V_low = build_spacelike_V(U, b, 0.5, eps=1e-14)
+    V_high = build_spacelike_V(U, b, 2.0, eps=1e-14)
 
     assert not jnp.allclose(V_low, V_high, atol=1e-6), "V is curvature-independent (sqrt(c) bias transport lost)"
 
     # The dependence is exactly the sqrt(c) rescaling of arg: arg(4c) == 2 * arg(c),
     # so the ratio of transport arguments recovered from the time row must be 2.
     norm_O = jnp.sqrt(jnp.sum(U**2, axis=0))
-    arg_c1 = jnp.arcsinh(-build_spacelike_V(U, b, c=1.0, eps=1e-14)[0, :] / norm_O)
-    arg_c4 = jnp.arcsinh(-build_spacelike_V(U, b, c=4.0, eps=1e-14)[0, :] / norm_O)
+    arg_c1 = jnp.arcsinh(-build_spacelike_V(U, b, 1.0, eps=1e-14)[0, :] / norm_O)
+    arg_c4 = jnp.arcsinh(-build_spacelike_V(U, b, 4.0, eps=1e-14)[0, :] / norm_O)
     assert jnp.allclose(arg_c4, 2.0 * arg_c1, atol=1e-10)
 
 
@@ -195,7 +195,7 @@ def test_build_spacelike_V_zero_bias_is_curvature_free():
     U = jax.random.normal(jax.random.PRNGKey(0), (4, 3), dtype=jnp.float64)
     b = jnp.zeros(3, dtype=jnp.float64)
 
-    assert jnp.allclose(build_spacelike_V(U, b, c=0.5), build_spacelike_V(U, b, c=2.0), atol=1e-12)
+    assert jnp.allclose(build_spacelike_V(U, b, 0.5), build_spacelike_V(U, b, 2.0), atol=1e-12)
 
 
 # ===========================================================================
@@ -515,7 +515,9 @@ def test_fgg_conv2d_forward_matches_reference(c):
 
     got = conv(x, c=c)
 
-    patches = extract_patches(x, conv.kernel_size, conv.stride, conv.padding, conv.pad_mode, c)
+    patches = extract_patches(
+        x, c, kernel_size=conv.kernel_size, stride=conv.stride, padding=conv.padding, pad_mode=conv.pad_mode
+    )
     batch, out_h, out_w, kh, kw, in_c = patches.shape
     hcat_NA = jax.vmap(hyperboloid.hcat, in_axes=(0, None))(patches.reshape(-1, kh * kw, in_c), c)
     expected = _ref_fgg_forward(hcat_NA, conv.kernel[...], conv.bias[...], c).reshape(batch, out_h, out_w, conv.out_channels)
@@ -568,7 +570,7 @@ def test_cancellation_equivalence(c):
 
     # Full chain path: arcsinh -> identity -> sinh -> reconstruct
     U_IO = layer._get_kernel()
-    V_AiO = build_spacelike_V(U_IO, layer.bias[...], c, layer.eps)
+    V_AiO = build_spacelike_V(U_IO, layer.bias[...], c, eps=layer.eps)
     z_BO = x @ V_AiO  # Minkowski inner products
 
     sqrt_c = jnp.sqrt(c)
@@ -1103,7 +1105,9 @@ def test_fgg_conv2d_origin_padding_preserves_float32():
     time = jnp.sqrt(jnp.sum(spatial**2, axis=-1, keepdims=True) + 1.0)
     x = jnp.concatenate([time, spatial], axis=-1)  # (2, 8, 8, 5) float32
 
-    patches = extract_patches(x, conv.kernel_size, conv.stride, conv.padding, conv.pad_mode, c=1.0)
+    patches = extract_patches(
+        x, 1.0, kernel_size=conv.kernel_size, stride=conv.stride, padding=conv.padding, pad_mode=conv.pad_mode
+    )
     assert patches.dtype == jnp.float32
 
 
@@ -1151,7 +1155,9 @@ def _fgg_conv_patch_path(conv, x, c):
     """FGGConv2D as computed up to 1.6: patch tensor, one `hcat` per patch, `_fgg_linear_forward`."""
     from hyperbolix.nn.hyperboloid_linear import _fgg_linear_forward, _get_effective_kernel
 
-    patches = extract_patches(x, conv.kernel_size, conv.stride, conv.padding, conv.pad_mode, c)
+    patches = extract_patches(
+        x, c, kernel_size=conv.kernel_size, stride=conv.stride, padding=conv.padding, pad_mode=conv.pad_mode
+    )
     batch, out_h, out_w, kh, kw, in_c = patches.shape
     hcat_NA = jax.vmap(conv.manifold.hcat, in_axes=(0, None))(patches.reshape(-1, kh * kw, in_c), c)
     U_IO = _get_effective_kernel(

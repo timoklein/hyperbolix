@@ -1,13 +1,13 @@
 """Lorentzian residual (skip) connection module for hyperboloid manifolds.
 
 Wraps the functional
-:func:`~hyperbolix.nn.hyperboloid_core.lorentz_residual` (the LResNet
+:func:`~hyperbolix.nn.hyperboloid_core.hyperboloid_residual` (the LResNet
 weighted Lorentzian midpoint) in an ``nnx.Module`` that owns its ``y``-weight
 ``w_y`` as a *safely-constrained* parameter, plus the optional Klein-geodesic
 output scaling of
-:func:`~hyperbolix.nn.hyperboloid_core.lorentz_scale` (LResNet Eq. 10).
+:func:`~hyperbolix.nn.hyperboloid_core.hyperboloid_scale` (LResNet Eq. 10).
 
-The constraint is the point of the module: ``lorentz_residual`` warns that
+The constraint is the point of the module: ``hyperboloid_residual`` warns that
 ``w_y`` must stay non-negative -- a ``w_y < 0`` that makes the combination
 spacelike gives NaN, and a ``w_y < -1`` that makes it past-directed gives a
 valid-looking but wrong point with no error. Exposing ``w_y`` as a raw
@@ -38,7 +38,7 @@ from jaxtyping import Array, Float
 
 from hyperbolix.utils.curvature import _inv_softplus
 
-from .hyperboloid_core import lorentz_residual, lorentz_scale
+from .hyperboloid_core import hyperboloid_residual, hyperboloid_scale
 
 
 class LorentzResidual(nnx.Module):
@@ -48,14 +48,14 @@ class LorentzResidual(nnx.Module):
     residual branch ``y`` (the latter weighted by ``w_y``), optionally rescaling
     the result along the geodesic ray from the origin (LResNet Eq. 10)::
 
-        out = lorentz_residual(x, y, w_y, c)            # weighted Lorentzian midpoint
+        out = hyperboloid_residual(x, y, c, w_y=w_y)        # weighted Lorentzian midpoint
         if scale:
-            out = lorentz_scale(out, gamma, c)          # optional Eq. 10 norm control
+            out = hyperboloid_scale(out, c, gamma=gamma)    # optional Eq. 10 norm control
 
     Both ``x`` and ``y`` are points on the hyperboloid with curvature ``c``; the
     caller produces ``y`` (e.g. via a conv / linear layer). This mirrors how
     :class:`~hyperbolix.nn.HypformerPositionalEncoding` composes a
-    transform with ``lorentz_residual`` -- except that layer keeps its weight
+    transform with ``hyperboloid_residual`` -- except that layer keeps its weight
     *fixed* (a trainable position weight is unsafe there), whereas this module
     makes a *trainable* ``w_y`` safe via the softplus reparameterization.
 
@@ -90,7 +90,7 @@ class LorentzResidual(nnx.Module):
 
     The call-time ``weight=`` override is not constrained: a negative value that
     makes the combination spacelike gives NaN from
-    :func:`~hyperbolix.nn.hyperboloid_core.lorentz_residual`, and a
+    :func:`~hyperbolix.nn.hyperboloid_core.hyperboloid_residual`, and a
     past-directed combination (``w_y < -1``) gives a valid-looking but wrong point
     with no error (see its Notes). A negative ``w_y`` is outside the domain of
     LResNet's Lemma 4.1, which bounds the normalizer only for
@@ -121,7 +121,7 @@ class LorentzResidual(nnx.Module):
         Storage dtype of any learnable raw parameter (default: ``jnp.float32``),
         pinned so it does not become float64 under global ``jax_enable_x64``.
     eps : float, optional
-        Numerical stability floor passed to ``lorentz_residual`` / ``lorentz_scale``
+        Numerical stability floor passed to ``hyperboloid_residual`` / ``hyperboloid_scale``
         (default: 1e-7).
     scale_parameterization : {"softplus", "exp"}, optional
         How a learnable ``gamma`` is recovered from its raw parameter:
@@ -145,8 +145,8 @@ class LorentzResidual(nnx.Module):
     ----------
     He, Neil, Menglin Yang, and Rex Ying. "Lorentzian residual neural networks."
     Proceedings of the 31st ACM SIGKDD Conference on Knowledge Discovery and Data Mining V. 1. 2025.
-    Residual: :func:`~hyperbolix.nn.hyperboloid_core.lorentz_residual`;
-    Eq. 10 scaling: :func:`~hyperbolix.nn.hyperboloid_core.lorentz_scale`.
+    Residual: :func:`~hyperbolix.nn.hyperboloid_core.hyperboloid_residual`;
+    Eq. 10 scaling: :func:`~hyperbolix.nn.hyperboloid_core.hyperboloid_scale`.
     """
 
     def __init__(
@@ -241,7 +241,7 @@ class LorentzResidual(nnx.Module):
             w_y = self._w_y
         else:
             w_y = jax.nn.softplus(widened(self.w_y_raw[...]))
-        out = lorentz_residual(x, y, w_y=jnp.asarray(w_y, dtype=x.dtype), c=c, eps=self.eps)
+        out = hyperboloid_residual(x, y, c, w_y=jnp.asarray(w_y, dtype=x.dtype), eps=self.eps)
 
         if self.use_scale:
             if self.gamma_raw is None:
@@ -250,6 +250,6 @@ class LorentzResidual(nnx.Module):
                 gamma = jax.nn.softplus(widened(self.gamma_raw[...]))
             else:
                 gamma = jnp.exp(widened(self.gamma_raw[...]))
-            out = lorentz_scale(out, gamma=jnp.asarray(gamma, dtype=x.dtype), c=c, eps=self.eps)
+            out = hyperboloid_scale(out, c, gamma=jnp.asarray(gamma, dtype=x.dtype), eps=self.eps)
 
         return out

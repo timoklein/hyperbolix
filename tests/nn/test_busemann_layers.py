@@ -666,7 +666,7 @@ def test_busemann_fc_poincare_output_accepts_any_leading_shape(shape):
     from hyperbolix.nn import busemann_fc_poincare_output
 
     u = 3.0 * jax.random.normal(jax.random.PRNGKey(0), shape, dtype=jnp.float64)
-    got = busemann_fc_poincare_output(u, C, 10.0)
-    flat = busemann_fc_poincare_output(u.reshape(-1, shape[-1]), C, 10.0)
+    got = busemann_fc_poincare_output(u, C, v_max=10.0)
+    flat = busemann_fc_poincare_output(u.reshape(-1, shape[-1]), C, v_max=10.0)
     assert got.shape == shape
     assert jnp.array_equal(got.reshape(-1, shape[-1]), flat)

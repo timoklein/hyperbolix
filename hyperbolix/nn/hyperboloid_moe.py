@@ -56,7 +56,7 @@ from hyperbolix.utils.curvature import AUTO, Auto, LearnableCurvature, Parameter
 from hyperbolix.utils.math_utils import floor_at
 
 from ._helpers import init_dtype
-from .hyperboloid_core import lorentz_midpoint, spatial_to_hyperboloid
+from .hyperboloid_core import hyperboloid_midpoint, spatial_to_hyperboloid
 from .hyperboloid_linear import HTCLinear
 
 ScoreFunc = Literal["softmax", "sigmoid"]
@@ -248,7 +248,7 @@ class LorentzSwiGLU(nnx.Module):
        (:func:`spatial_to_hyperboloid`), which equals the scaled ambient vector for on-sheet ``x``.
     2. ``h = silu(w1(x_e)_s) * w3(x_e)_s``, the spatial outputs of two HTC linear maps at ``c_e``.
     3. ``h`` gets its time coordinate at ``c_e``.
-    4. ``w2`` maps the hidden point to ``A - 1`` spatial coordinates and :func:`htc` scales them by
+    4. ``w2`` maps the hidden point to ``A - 1`` spatial coordinates and :func:`hyperboloid_htc` scales them by
        ``sqrt(c_e / c)`` and rebuilds the time at ``c``, which is the paper's map back
        ``sqrt(K_e / K) HFFN_e(x_e)`` (the ambient point on the ``c_e`` sheet, scaled).
 
@@ -336,10 +336,10 @@ class LorentzSwiGLU(nnx.Module):
         """
         # HTCLinear annotates its curvatures as float; it takes traced scalars (learnable curvature) at runtime.
         c_e, c_m = cast(float, c_expert), cast(float, c)
-        x_expert_NA = spatial_to_hyperboloid(x_NA[..., 1:], c_m, c_e, self.eps)  # (N, A) on the c_e sheet
+        x_expert_NA = spatial_to_hyperboloid(x_NA[..., 1:], c_m, c_out=c_e, eps=self.eps)  # (N, A) on the c_e sheet
         gate_NI = self.w1(x_expert_NA, c_e, c_e, return_space=True)  # (N, I)
         up_NI = self.w3(x_expert_NA, c_e, c_e, return_space=True)  # (N, I)
-        hidden_NH = spatial_to_hyperboloid(jax.nn.silu(gate_NI) * up_NI, c_e, c_e, self.eps)  # (N, H)
+        hidden_NH = spatial_to_hyperboloid(jax.nn.silu(gate_NI) * up_NI, c_e, eps=self.eps)  # (N, H)
         return self.w2(hidden_NH, c_e, c_m)  # (N, A), mapped back onto the c sheet
 
 
@@ -398,7 +398,7 @@ class LorentzMoE(nnx.Module):
 
            MiCE(x) = (sum_i g_i y_i + sum_j z_j) / (sqrt(c) ||sum_i g_i y_i + sum_j z_j||_L)
 
-       computed by :func:`lorentz_midpoint` (its cancellation-free default form) over the
+       computed by :func:`hyperboloid_midpoint` (its cancellation-free default form) over the
        ``E + R`` outputs with weights ``[g, 1, ..., 1]``.
 
     The block's Lorentzian residual ``x ⊕_L MiCE(x)`` is not part of this module; HELM applies it
@@ -457,7 +457,7 @@ class LorentzMoE(nnx.Module):
       depends on expert order and carries two extra scales. The two LResNets are also built under
       crossed conditions (``add_experts`` under ``n_activated_experts == 2``, used under
       ``n_shared_experts == 1``). Here the output is the paper's single centroid
-      (:func:`lorentz_midpoint`) of the ``E + R`` outputs, with no extra scale. Its curvature is
+      (:func:`hyperboloid_midpoint`) of the ``E + R`` outputs, with no extra scale. Its curvature is
       the model curvature ``c`` passed at call time, and the routed experts' curvatures enter
       only through their own maps onto and back from their sheets.
     - **Curvature init.** The code builds every expert at ``Lorentz(c=1.0, learnable=args.train_curv)``;
@@ -485,7 +485,7 @@ class LorentzMoE(nnx.Module):
       the curvature parameter ``k`` of its geoopt-based ``Lorentz`` manifold directly
       (``Lorentz(c=1.0, learnable=args.train_curv)``).
     - **Library forms** replace the code's ``clamp_min(1e-8)`` time rebuilds and centroid
-      normalizer: :func:`spatial_to_hyperboloid` and :func:`lorentz_midpoint`.
+      normalizer: :func:`spatial_to_hyperboloid` and :func:`hyperboloid_midpoint`.
     - **Shared-expert curvature.** The paper's equations give each shared expert its own curvature
       ``K_{s,j}`` (``z_j = sqrt(K_{s,j}/K) HFFN_j(sqrt(K/K_{s,j}) x)``) but state no init for it;
       here, as in the code, the shared experts run at the model curvature ``c``.
@@ -677,7 +677,7 @@ class LorentzMoE(nnx.Module):
             weights_NM = jnp.concatenate([weights_NM, jnp.ones((x_NA.shape[0], self.num_shared), dtype=work_dtype)], axis=-1)
 
         points_NMA = jnp.transpose(outputs_ENA, (1, 0, 2))  # (N, M, A)
-        centroid_N1A = lorentz_midpoint(points_NMA, weights_NM[:, None, :], c_work, eps=self.eps)  # (N, 1, A)
+        centroid_N1A = hyperboloid_midpoint(points_NMA, weights_NM[:, None, :], c_work, eps=self.eps)  # (N, 1, A)
         out_LA = centroid_N1A[:, 0, :].reshape(*lead_shape, self.dim)  # (L..., A)
         routing_stats = MoERoutingStats(
             affinity=gate_stats.affinity.reshape(*lead_shape, self.num_routed),  # (L..., E)
