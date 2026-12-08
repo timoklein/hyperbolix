@@ -114,6 +114,8 @@ jobs:
           # Derivative oracles at the origin, at coincidence and at c = 0 (both levels)
           - "test_origin_map_derivatives.py test_signed_origin_derivatives.py nn/test_midpoint_origin_derivatives.py nn/test_origin_derivative_consumers.py"
           - "test_origin_second_derivatives.py test_second_derivative_windows.py"
+          # Second derivatives of the hyperboloid two-point operations (2.0 polar frame); its own entry for runtime
+          - "test_hyperboloid_second_derivatives.py"
           # The two-point maps of 1.7.0 (Poincaré and Stereographic expmap/logmap): values and derivatives
           - "test_polar_two_point_maps.py"
           # bfloat16, a supported dtype since 1.6.0: math_utils and manifolds; stateful and normalizing layers
