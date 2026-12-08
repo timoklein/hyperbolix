@@ -35,26 +35,23 @@ import jax
 import jax.numpy as jnp
 from flax import nnx
 from hyperbolix.manifolds import Poincare
-from hyperbolix.nn import HypLinearPoincare
+from hyperbolix.nn import PoincareGaneaLinear
 
-# Plain Python manifold class (optionally float64; pass `c=` for fixed curvature)
+# Plain Python manifold class (optionally float64); the curvature is passed at every call
 poincare = Poincare()  # dtype=jnp.float64 also needs jax.config.update("jax_enable_x64", True)
 
 # Manifold operations (single-point; use jax.vmap for batches)
 x = jnp.array([0.1, 0.2])
 y = jnp.array([0.3, -0.1])
-distance = poincare.dist(x, y, c=1.0)
+distance = poincare.dist(x, y, 1.0)
 
 # Neural network layer
-layer = HypLinearPoincare(
-    manifold_module=poincare,
-    in_dim=128,
-    out_dim=64,
-    rngs=nnx.Rngs(0),
+layer = PoincareGaneaLinear(
+    in_dim=128, out_dim=64, rngs=nnx.Rngs(0), input_space="manifold", c=1.0, dtype=poincare.dtype
 )
 v_batch = 0.1 * jax.random.normal(jax.random.PRNGKey(0), (8, 128))
 x_batch = jax.vmap(poincare.expmap_0, (0, None))(v_batch, 1.0)  # (8, 128) ball points
-output = layer(x_batch, c=1.0)  # (8, 64)
+output = layer(x_batch, 1.0)  # (8, 64)
 ```
 
 ### Mixed-Curvature Product Spaces
@@ -64,13 +61,13 @@ from hyperbolix.manifolds import ProductManifold, Hyperboloid, Poincare, Euclide
 
 # H^5 × P^3 × E^4 — points live in R^12, each factor keeps its own curvature
 product = ProductManifold(
-    (Hyperboloid(c=1.0), 5),
-    (Poincare(c=0.1), 3),
+    (Hyperboloid(), 5),
+    (Poincare(), 3),
     (Euclidean(), 4),
 )
-cs = product.curvatures        # (1.0, 0.1, 0.0) — pass per-factor at call time
-x = y = product.origin(cs)     # (12,) points
-d = product.dist(x, y, cs)     # sqrt(sum d_i^2) over factors
+cs = (1.0, 0.1, 0.0)  # per-factor curvatures, passed at call time
+x = y = product.origin(cs, dim=product.total_dim)  # (12,) points
+d = product.dist(x, y, cs)  # sqrt(sum d_i^2) over factors
 ```
 
 To make any factor's curvature trainable, store one `LearnableCurvature`
@@ -112,8 +109,9 @@ Build docs locally: `uv run python scripts/vendor_mathjax.py` (once per checkout
 
 ```python
 from hyperbolix.manifolds import Poincare
+
 poincare = Poincare()  # dtype=jnp.float64 also needs jax_enable_x64
-dist = poincare.dist(x, y, c=1.0)  # (dim,) → scalar
+dist = poincare.dist(x, y, 1.0)  # (dim,) → scalar
 ```
 
 **vmap-native API:** Methods operate on single points; use `jax.vmap` for batching.
@@ -131,17 +129,27 @@ import optax
 from flax import nnx
 from hyperbolix import LearnableCurvature
 from hyperbolix.manifolds import Hyperboloid
-from hyperbolix.nn import HypLinearHyperboloidPLFC
+from hyperbolix.nn import HyperboloidPLFCLinear
+
 
 class Model(nnx.Module):
     def __init__(self, rngs):
-        self.manifold = Hyperboloid(c=1.0)               # static, shared
+        self.manifold = Hyperboloid()  # static, shared
         self.curvature = LearnableCurvature(init_c=1.0)  # one per distinct c
-        self.fc = HypLinearHyperboloidPLFC(self.manifold, 33, 65, rngs=rngs)
+        self.fc = HyperboloidPLFCLinear(
+            in_dim=33,
+            out_dim=65,
+            rngs=rngs,
+            input_space="manifold",
+            init="reference",
+            init_scale=0.02,
+            dtype=self.manifold.dtype,
+        )
 
     def __call__(self, x):
-        c = self.curvature()                              # positive, clamped
-        return self.fc(x, c=c)
+        c = self.curvature()  # positive, clamped
+        return self.fc(x, c)
+
 
 model = Model(nnx.Rngs(0))
 
