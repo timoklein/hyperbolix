@@ -33,7 +33,7 @@ from hyperbolix.utils.curvature import _inv_softplus
 from hyperbolix.utils.math_utils import MIN_NORM, floor_at, safe_hypot, safe_norm, safe_sqrt
 from hyperbolix.utils.precision import MATMUL_PRECISION
 
-from ._helpers import init_dtype, quotient_in_input_dtype
+from ._helpers import init_dtype, normal_rows_of_norm, quotient_in_input_dtype
 from .hyperboloid_core import build_spacelike_V, hyperboloid_htc, sinh_lift_to_hyperboloid
 
 _INPUT_SPACES = ("tangent", "manifold")
@@ -934,12 +934,17 @@ class HyperboloidPLFCLinear(nnx.Module):
         ``y ← y ⊕ exp_0([0, b])`` with ``b`` initialized to zero — the gyrogroup
         identity, so the bias is a no-op at initialization (default: False).
     init : str
-        Kernel initialization scheme (default: ``"reference"``, the Shi et al. 2026 PLFC
-        init: a normal draw with standard deviation 0.02). The bias starts at zero.
+        Kernel initialization scheme (default: ``"row_norm"``). ``"row_norm"``: rows ``w_k`` of
+        norm exactly 1 with uniformly distributed directions (normal rows rescaled); a layer with
+        such rows keeps ``E[c‖y_s‖²] = (d_out/d_in)·c‖x_s‖²`` while the ``v_max`` clip is inactive,
+        so it keeps the radius in expectation when the widths are equal. It is :class:`PoincarePPLinear`'s default, rows of
+        norm 1/2 on the ball, in hyperboloid coordinates. ``"reference"``: the Shi et al. 2026 PLFC
+        init, a normal draw with standard deviation 0.02, which shrinks the radius at every layer.
+        The bias starts at zero.
     init_scale : float or None
-        Standard deviation of the normal kernel draw; None (default) uses the scheme's,
-        0.02. Use 1.0 to recover the HNN++-style init (Shimizu et al. 2020); note that
-        large kernels push the pre-guard scores toward the ``v_max`` saturation regime.
+        Overrides the scheme's scale: the row norm of ``"row_norm"`` (1.0), the standard deviation
+        of ``"reference"`` (0.02). None (default) uses the scheme's. Large kernels push the
+        pre-guard scores toward the ``v_max`` saturation regime.
     dtype : DTypeLike or None
         Compute and output dtype; None (default) uses the input's dtype.
     param_dtype : DTypeLike
@@ -968,14 +973,14 @@ class HyperboloidPLFCLinear(nnx.Module):
         rngs: nnx.Rngs,
         v_max: float = 10.0,
         use_gyro_bias: bool = False,
-        init: str = "reference",
+        init: str = "row_norm",
         init_scale: float | None = None,
         dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
     ):
         _check_input_space(input_space)
-        if init != "reference":
-            raise ValueError(f"init must be 'reference', got '{init}'")
+        if init not in ("row_norm", "reference"):
+            raise ValueError(f"init must be 'row_norm' or 'reference', got '{init}'")
 
         # Static configuration (treated as compile-time constants for JIT)
         self.in_dim = in_dim
@@ -985,11 +990,16 @@ class HyperboloidPLFCLinear(nnx.Module):
         self.v_max = v_max
         self.dtype = dtype
 
-        # Trainable parameters — small normal init (Shi et al. 2026 PLFC reference)
+        # Trainable parameters: kernel rows w_k (O, I) spatial
         in_spatial = in_dim - 1
         out_spatial = out_dim - 1
-        kernel_std = 0.02 if init_scale is None else init_scale
-        kernel_init = kernel_std * jax.random.normal(rngs.params(), (out_spatial, in_spatial), dtype=param_dtype)
+        if init == "row_norm":
+            norm = 1.0 if init_scale is None else float(init_scale)  # a Python float: never promotes the kernel
+            kernel_init = normal_rows_of_norm(rngs.params(), (out_spatial, in_spatial), norm, param_dtype)
+        else:
+            # "reference": small normal init (Shi et al. 2026 PLFC)
+            kernel_std = 0.02 if init_scale is None else float(init_scale)
+            kernel_init = kernel_std * jax.random.normal(rngs.params(), (out_spatial, in_spatial), dtype=param_dtype)
         self.kernel = nnx.Param(kernel_init)
         self.bias = nnx.Param(jnp.zeros((out_spatial, 1), dtype=param_dtype))
 

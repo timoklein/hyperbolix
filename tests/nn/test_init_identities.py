@@ -675,3 +675,50 @@ def test_poincare_pp_default_init_is_the_unit_row_hyperplane_layer(widths):
         s_y_NB = c * np.sum((2.0 * q_NBO / (1.0 - c * np.sum(q_NBO**2, axis=-1, keepdims=True))) ** 2, axis=-1)
         for b, s_x in enumerate(_s(x_BA, c)):
             _assert_mean(s_y_NB[:, b], d_out / d_in * s_x, f"c={c}, d=({d_in},{d_out}), s(x)={s_x:.4g}")
+
+
+@pytest.mark.parametrize("param_dtype", [jnp.float64, jnp.float32, jnp.bfloat16])
+@pytest.mark.parametrize("widths", [(5, 7), (64, 64), (1, 3)])
+def test_plfc_default_rows_have_norm_one(widths, param_dtype):
+    """``HyperboloidPLFCLinear``'s default init (``"row_norm"``) stores rows ``w_k`` of norm 1.
+
+    Kernel ``(d_out, d_in)`` spatial, for float64, float32 and bfloat16 parameters; ``init_scale`` sets
+    the norm. ``init="reference"`` is ``N(0, 0.02²)`` from the layer's key (the previous default).
+    Tolerance: ``_ROW_NORM_RTOL`` relative.
+    """
+    d_in, d_out = widths
+    kw = dict(in_dim=d_in + 1, out_dim=d_out + 1, input_space="manifold", param_dtype=param_dtype)
+    for seed in range(3):
+        kernel = HyperboloidPLFCLinear(rngs=nnx.Rngs(seed), **kw).kernel[...]
+        assert kernel.dtype == param_dtype and kernel.shape == (d_out, d_in)
+        np.testing.assert_allclose(_row_norms(kernel), 1.0, rtol=_ROW_NORM_RTOL[param_dtype], atol=0)
+    scaled = HyperboloidPLFCLinear(rngs=nnx.Rngs(0), init_scale=0.5, **kw).kernel[...]
+    np.testing.assert_allclose(_row_norms(scaled), 0.5, rtol=_ROW_NORM_RTOL[param_dtype], atol=0)
+    reference = HyperboloidPLFCLinear(rngs=nnx.Rngs(4), init="reference", **kw).kernel[...]
+    expected = 0.02 * jax.random.normal(nnx.Rngs(4).params(), (d_out, d_in), dtype=param_dtype)
+    np.testing.assert_array_equal(np.asarray(reference, np.float64), np.asarray(expected, np.float64))
+    with pytest.raises(ValueError, match="init"):
+        HyperboloidPLFCLinear(rngs=nnx.Rngs(0), init="fan_in", **kw)
+
+
+@pytest.mark.parametrize("widths", (*GAIN_WIDTHS, (6, 6)))
+def test_plfc_default_init_is_the_unit_row_hyperplane_layer(widths):
+    """``HyperboloidPLFCLinear``'s default rows of norm 1 give ``E[s(y)] = (d_out/d_in)·s(x)`` (``prop:init-hyperplane`` (ii)).
+
+    On the kernels the constructor draws, with zero bias: N = 20,000 layers from independent keys,
+    c ∈ {1, 0.3}, radii 0.5 and 3 (clip inactive: ``|asinh t_k| ≤ √c·r_x ≤ 3 < v_max``). Equal widths keep
+    the radius in expectation. Tolerance: per point, within 4.5 standard errors. The previous default
+    (``N(0, 0.02²)``, ``E‖w_k‖² = 0.0004·d_in``) shrinks s(y) by orders of magnitude.
+    """
+    d_in, d_out = widths
+    rng = np.random.default_rng([1003, d_in, d_out])
+    draws = _default_draws(
+        lambda rngs: HyperboloidPLFCLinear(
+            in_dim=d_in + 1, out_dim=d_out + 1, rngs=rngs, input_space="manifold", param_dtype=F64
+        )
+    )
+    for c in GAIN_CURVATURES:
+        x_BA = _hyperboloid_points(rng, d_in, (0.5, 3.0), c)
+        s_y_NB = _s(draws(int(rng.integers(2**31)), x_BA, c), c)
+        for b, s_x in enumerate(_s(x_BA, c)):
+            _assert_mean(s_y_NB[:, b], d_out / d_in * s_x, f"c={c}, d=({d_in},{d_out}), s(x)={s_x:.4g}")

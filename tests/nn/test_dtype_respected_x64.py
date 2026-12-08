@@ -1111,6 +1111,7 @@ from hyperbolix.nn import (
     HyperboloidILNNConv2D,
     PoincarePPConv2D,
     HyperboloidFHNNLinear,
+    HyperboloidPLFCLinear,
     PoincareGaneaLinear,
     PoincarePPLinear,
     HyperboloidFHCNNMLR,
@@ -1193,6 +1194,9 @@ def build():
     ).kernel[...]
     out["PoincarePPConv2D-row_norm"] = PoincarePPConv2D(
         in_channels=2, out_channels=3, kernel_size=3, rngs=r(), init="row_norm", input_space="tangent", dtype=poi.dtype
+    ).kernel[...]
+    out["HyperboloidPLFCLinear-row_norm"] = HyperboloidPLFCLinear(
+        in_dim=8, out_dim=6, rngs=r(), input_space="manifold", dtype=hyp.dtype
     ).kernel[...]
     # FHNN origin fallback: a zero kernel sends every row to the origin, whose time coordinate is 1/sqrt(c).
     fhnn = HyperboloidFHNNLinear(in_dim=4, out_dim=3, rngs=r(), input_space="manifold", deterministic=True, dtype=hyp.dtype)

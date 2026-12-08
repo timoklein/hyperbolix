@@ -126,17 +126,22 @@ def test_plfc_forward_is_input_dependent():
 
 
 def test_default_init_scale():
-    """Default kernel init follows the Shi et al. 2026 PLFC reference (std=0.02).
+    """The default kernel init has rows of norm 1; ``init="reference"`` is the Shi et al. 2026 PLFC init (std=0.02).
 
-    The layer is built with its defaults (no ``init``, no ``init_scale``), so the ``init_scale=None``
-    fallback is what is checked; its kernel equals the one drawn with ``init_scale=0.02`` bit for bit.
+    Both are built without ``init_scale``, so the ``init_scale=None`` fallback of each scheme is what is
+    checked; the reference kernel equals the one drawn with ``init_scale=0.02`` bit for bit.
     """
     layer = HyperboloidPLFCLinear(in_dim=65, out_dim=65, rngs=nnx.Rngs(42), input_space="manifold")
-
-    kernel = layer.kernel[...]
-    assert jnp.std(kernel) == pytest.approx(0.02, rel=0.2)
+    assert jnp.allclose(jnp.linalg.norm(layer.kernel[...], axis=-1), 1.0, rtol=1e-6, atol=0)
     assert jnp.all(layer.bias[...] == 0.0)
-    pinned = HyperboloidPLFCLinear(in_dim=65, out_dim=65, rngs=nnx.Rngs(42), input_space="manifold", init_scale=0.02)
+
+    reference = HyperboloidPLFCLinear(in_dim=65, out_dim=65, rngs=nnx.Rngs(42), input_space="manifold", init="reference")
+    kernel = reference.kernel[...]
+    assert jnp.std(kernel) == pytest.approx(0.02, rel=0.2)
+    assert jnp.all(reference.bias[...] == 0.0)
+    pinned = HyperboloidPLFCLinear(
+        in_dim=65, out_dim=65, rngs=nnx.Rngs(42), input_space="manifold", init="reference", init_scale=0.02
+    )
     assert jnp.array_equal(kernel, pinned.kernel[...])
 
 
