@@ -362,22 +362,17 @@ class HyperboloidFHCNNConv2D(nnx.Module):
     padding : str
         Padding mode, either 'SAME' or 'VALID' (default: 'SAME')
     init : str
-        Kernel initialization scheme; the bias starts at zero in every scheme
-        (default: ``"fan_in"``).
-
-        - ``"fan_in"``: normal, ``std = sqrt(1 / hcat_out_ambient_dim)``, where
-          ``hcat_out_ambient_dim = (in_channels - 1) * kh * kw + 1`` is the width of
-          the HCat-ed receptive field. This fan-in init keeps the spread of the spatial
-          coordinates: the output's stays within about 1.0x to 1.1x of the input's
-          per layer (16 channels, 3x3 kernel, ``c = 1``), so a deep stack neither
-          freezes nor blows up. It is the analogue of the FGG layers' ``"lorentz_kaiming"``
-          scheme.
-        - ``"uniform"``: ``U(-0.02, 0.02)``, the init of the library's FHCNN linear
-          layer (:class:`HyperboloidFHCNNLinear`). It is width-independent and contractive:
-          in the same setting it shrinks that spread about 0.13x per layer (about 3e-4 after
-          four layers), so a stack built with it stops passing input variation through,
-          without any NaN. ``"default"`` is accepted as an alias for ``"uniform"``
-          and gives the same kernel bit for bit.
+        Kernel initialization scheme; the bias starts at zero (default and only scheme:
+        ``"fan_in"``). ``"fan_in"`` draws a normal kernel with
+        ``std = sqrt(1 / hcat_out_ambient_dim)``, where
+        ``hcat_out_ambient_dim = (in_channels - 1) * kh * kw + 1`` is the width of the
+        HCat-ed receptive field. This fan-in init keeps the spread of the spatial
+        coordinates: the output's stays within about 1.0x to 1.1x of the input's per layer
+        (16 channels, 3x3 kernel, ``c = 1``), so a deep stack neither freezes nor blows up.
+        It is the analogue of the FGG layers' ``"lorentz_kaiming"`` scheme. The
+        width-independent ``U(-0.02, 0.02)`` of the FHCNN linear layer is not offered: in
+        the same setting it shrinks that spread about 0.13x per layer, so a stack built
+        with it stops passing input variation through, without any NaN.
 
         Neither is the reference init: the conv layer of Bdeir et al. 2023
         (``LorentzConv2d.reset_parameters`` in HyperbolicCV) draws kernel *and*
@@ -425,8 +420,8 @@ class HyperboloidFHCNNConv2D(nnx.Module):
         if pad_mode not in ("edge", "origin"):
             raise ValueError(f"pad_mode must be 'edge' or 'origin', got '{pad_mode}'")
         _check_input_space(input_space)
-        if init not in ("fan_in", "uniform", "default"):
-            raise ValueError(f"init must be 'fan_in', 'uniform' or 'default' (alias of 'uniform'), got '{init}'")
+        if init != "fan_in":
+            raise ValueError(f"init must be 'fan_in', got '{init}'")
 
         # Static configuration
         self.in_channels = in_channels
@@ -442,15 +437,9 @@ class HyperboloidFHCNNConv2D(nnx.Module):
         # HCat output ambient dim for the linear layer
         hcat_out_ambient_dim = hcat_ambient_dim(in_channels=in_channels, kernel_size=self.kernel_size)
 
-        # Trainable parameters — owned directly for flat parameter paths
-        if init in ("uniform", "default"):  # "default": its name up to 1.5.0, kept as an alias
-            bound = 0.02
-            kernel_init = jax.random.uniform(
-                rngs.params(), (out_channels, hcat_out_ambient_dim), dtype=param_dtype, minval=-bound, maxval=bound
-            )
-        else:  # "fan_in"
-            std = jnp.sqrt(jnp.asarray(1.0 / hcat_out_ambient_dim, dtype=init_dtype(param_dtype))).astype(param_dtype)
-            kernel_init = jax.random.normal(rngs.params(), (out_channels, hcat_out_ambient_dim), dtype=param_dtype) * std
+        # Trainable parameters — owned directly for flat parameter paths; the "fan_in" kernel
+        std = jnp.sqrt(jnp.asarray(1.0 / hcat_out_ambient_dim, dtype=init_dtype(param_dtype))).astype(param_dtype)
+        kernel_init = jax.random.normal(rngs.params(), (out_channels, hcat_out_ambient_dim), dtype=param_dtype) * std
         self.kernel = nnx.Param(kernel_init)
         self.bias = nnx.Param(jnp.zeros((1, out_channels), dtype=param_dtype))
         self.scale = 2.3  # not learnable (matches FHCNN default)

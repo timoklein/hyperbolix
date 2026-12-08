@@ -311,20 +311,10 @@ def test_log_radius_concat_time_formula(N, n, c, dtype):
 
 
 def test_hypconv_hyperboloid_kernel_init():
-    """init='uniform' is U(-0.02, 0.02); 'fan_in' gives std=sqrt(1/hcat_out_ambient_dim)
-    and is the default."""
+    """'fan_in' gives std=sqrt(1/hcat_out_ambient_dim) and is the default."""
     manifold = Hyperboloid(dtype=jnp.float32)
     in_channels, out_channels, kernel_size = 9, 17, 3
 
-    layer_uniform = HyperboloidFHCNNConv2D(
-        in_channels=in_channels,
-        out_channels=out_channels,
-        kernel_size=kernel_size,
-        input_space="manifold",
-        rngs=nnx.Rngs(42),
-        init="uniform",
-        dtype=manifold.dtype,
-    )
     layer_fan_in = HyperboloidFHCNNConv2D(
         in_channels=in_channels,
         out_channels=out_channels,
@@ -345,49 +335,28 @@ def test_hypconv_hyperboloid_kernel_init():
         dtype=manifold.dtype,
     )
 
-    bound = 0.02
-    expected_uniform_std = bound / jnp.sqrt(3.0)  # std of U(-bound, bound)
-    assert abs(float(jnp.std(layer_uniform.kernel[...])) - float(expected_uniform_std)) < 0.2 * float(expected_uniform_std)
-
     hcat_out_ambient_dim = hcat_ambient_dim(in_channels=in_channels, kernel_size=(kernel_size, kernel_size))
     expected_fan_in_std = float(jnp.sqrt(1.0 / hcat_out_ambient_dim))
     assert abs(float(jnp.std(layer_fan_in.kernel[...])) - expected_fan_in_std) < 0.2 * expected_fan_in_std
     assert jnp.array_equal(layer_default.kernel[...], layer_fan_in.kernel[...])
 
 
-def test_hypconv_hyperboloid_uniform_and_default_alias_keep_old_kernel():
-    """'uniform' and its alias 'default' reproduce the default kernel of 1.5.0 and earlier bit for bit."""
-    manifold = Hyperboloid(dtype=jnp.float32)
-    in_channels, out_channels, kernel_size = 9, 17, 3
-    # The old default's draw, spelled out: U(-0.02, 0.02) from the first params key of the seed.
-    old_kernel = jax.random.uniform(
-        nnx.Rngs(42).params(),
-        (out_channels, hcat_ambient_dim(in_channels=in_channels, kernel_size=(kernel_size, kernel_size))),
-        dtype=jnp.float32,
-        minval=-0.02,
-        maxval=0.02,
-    )
-    for name in ("uniform", "default"):
-        layer = HyperboloidFHCNNConv2D(
-            in_channels=in_channels,
-            out_channels=out_channels,
-            kernel_size=kernel_size,
-            input_space="manifold",
-            rngs=nnx.Rngs(42),
-            init=name,
-            dtype=manifold.dtype,
+@pytest.mark.parametrize("init", ["uniform", "default"])
+def test_hypconv_hyperboloid_uniform_init_is_removed(init):
+    """The contractive ``U(-0.02, 0.02)`` scheme and its alias ``"default"`` are gone (spec section 5, row 5)."""
+    with pytest.raises(ValueError, match="init must be 'fan_in'"):
+        HyperboloidFHCNNConv2D(
+            in_channels=9, out_channels=17, kernel_size=3, input_space="manifold", rngs=nnx.Rngs(42), init=init
         )
-        assert jnp.array_equal(layer.kernel[...], old_kernel), name
-        assert jnp.array_equal(layer.bias[...], jnp.zeros((1, out_channels), jnp.float32)), name
 
 
 def test_hypconv_hyperboloid_default_stack_preserves_spread():
     """A depth-4 stack at the default init keeps the spread of its features.
 
-    The old default ``U(-0.02, 0.02)`` (now ``init="uniform"``) is width-independent and
+    The old default ``U(-0.02, 0.02)`` (removed; set by hand below) is width-independent and
     shrinks the spread of the output spatial coordinates about 0.13x per layer at 16 channels and a
     3x3 kernel, so four layers leave ~3e-4 of it: a silently frozen stack. The fan-in default holds
-    each layer within 0.99x to 1.09x. Deterministic: float64, fixed seeds. The ``"uniform"`` stack
+    each layer within 0.99x to 1.09x. Deterministic: float64, fixed seeds. The uniform-kernel stack
     is the witness that the band discriminates.
     """
     dtype = jnp.float64
@@ -402,7 +371,7 @@ def test_hypconv_hyperboloid_default_stack_preserves_spread():
     def spread(x_BHWC):
         return float(jnp.mean(jnp.std(x_BHWC[..., 1:], axis=(0, 1, 2))))
 
-    def stack_spreads(**kwargs):
+    def stack_spreads(uniform_kernel=False):
         x_BHWC, spreads = x0_BHWC, [spread(x0_BHWC)]
         for i in range(depth):
             layer = HyperboloidFHCNNConv2D(
@@ -413,8 +382,10 @@ def test_hypconv_hyperboloid_default_stack_preserves_spread():
                 rngs=nnx.Rngs(i),
                 param_dtype=dtype,
                 dtype=manifold.dtype,
-                **kwargs,
             )
+            if uniform_kernel:  # the removed U(-0.02, 0.02) init
+                shape = layer.kernel[...].shape
+                layer.kernel[...] = jax.random.uniform(jax.random.PRNGKey(i), shape, dtype=dtype, minval=-0.02, maxval=0.02)
             x_BHWC = layer(x_BHWC, c)
             spreads.append(spread(x_BHWC))
         return spreads
@@ -423,7 +394,7 @@ def test_hypconv_hyperboloid_default_stack_preserves_spread():
     for i, (prev, cur) in enumerate(itertools.pairwise(spreads), start=1):
         assert 0.5 * prev < cur < 2.0 * prev, f"layer {i} spread gain {cur / prev:.3g} out of band: {spreads}"
 
-    uniform = stack_spreads(init="uniform")
+    uniform = stack_spreads(uniform_kernel=True)
     assert uniform[-1] < 1e-2 * uniform[0], f"the 'uniform' witness no longer collapses: {uniform}"
 
 
@@ -720,8 +691,8 @@ def test_hypconv_hyperboloid_native_matches_patch_path(geometry, dtype):
     assert _max_rel_diff(got, expected) <= (1e-12 if dtype == jnp.float64 else 2e-6)
 
 
-def test_hypconv_hyperboloid_native_matches_patch_path_uniform_init_and_tangent_input():
-    """The same with the "uniform" init and tangent input (expmap_0 before the convolution)."""
+def test_hypconv_hyperboloid_native_matches_patch_path_uniform_kernel_and_tangent_input():
+    """The same with a ``U(-0.02, 0.02)`` kernel and tangent input (expmap_0 before the convolution)."""
     c, dtype = 0.4, jnp.float64
     geometry = NATIVE_CONV_GEOMETRIES[2]
     conv = HyperboloidFHCNNConv2D(
@@ -731,8 +702,11 @@ def test_hypconv_hyperboloid_native_matches_patch_path_uniform_init_and_tangent_
         input_space="tangent",
         rngs=nnx.Rngs(3),
         stride=2,
-        init="uniform",
         dtype=dtype,
+    )
+    kernel_shape = conv.kernel[...].shape
+    conv.kernel[...] = jax.random.uniform(
+        jax.random.PRNGKey(3), kernel_shape, dtype=conv.kernel[...].dtype, minval=-0.02, maxval=0.02
     )
     x = jnp.asarray(np.random.default_rng(2).standard_normal((2, *geometry[4], 4)) * 0.5, dtype=dtype).at[..., 0].set(0.0)
     assert _max_rel_diff(conv(x, c), _hypconv_patch_path(conv, x, c)) <= 1e-12
