@@ -651,7 +651,7 @@ class TestTrainingIntegration:
 
     @pytest.mark.parametrize("parameterization", PARAMETERIZATIONS)
     def test_pv_curvature_trains(self, parameterization):
-        from hyperbolix.nn import HypRegressionPV, PVLinear
+        from hyperbolix.nn import PVMLR, PVLinear
 
         manifold = ProperVelocity()
 
@@ -660,7 +660,7 @@ class TestTrainingIntegration:
                 self.manifold = m
                 self.curvature = LearnableCurvature(init_c=1.0, parameterization=parameterization)
                 self.fc = PVLinear(in_dim=4, out_dim=3, rngs=rngs, input_space="manifold", dtype=m.dtype)
-                self.head = HypRegressionPV(m, 3, 2, rngs=rngs)
+                self.head = PVMLR(in_dim=3, out_dim=2, rngs=rngs, input_space="manifold", dtype=m.dtype)
 
             def __call__(self, x):
                 c = self.curvature()

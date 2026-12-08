@@ -557,10 +557,10 @@ def test_bn_pv_float32_tracks_float64_on_a_tight_cluster_at_scaled_radius_9():
 
     PV gyroaddition *is* the spatial part of the Lorentz boost (see
     ``ProperVelocity._addition``), so a clustered far batch puts
-    ``ProperVelocityGyroBatchNorm``'s centering in exactly the regime the hyperboloid one is in:
+    ``PVGyroBatchNorm``'s centering in exactly the regime the hyperboloid one is in:
     the batch mean lands *among* the points, both operands sit at ``a = 9`` and the
     result is ``O(1)``, where the boost's three ``O(e^{2a})`` terms cancel identically.
-    ``ProperVelocityGyroBatchNorm`` therefore centres with
+    ``PVGyroBatchNorm`` therefore centres with
     :meth:`ProperVelocity.gyro_difference`.
 
     Accuracy, not finiteness -- the ambient spelling returns a perfectly plausible batch here.
@@ -1433,8 +1433,8 @@ def test_end_to_end_poincare(dtype):
 
 @pytest.mark.parametrize("dtype", DTYPES)
 def test_end_to_end_pv(dtype):
-    """HypLinearPV -> GyroBatchNorm -> GyroRMSNorm -> HypRegressionPV: finite loss/grads."""
-    from hyperbolix.nn import HypRegressionPV, PVLinear
+    """PVLinear -> PVGyroBatchNorm -> PVGyroRMSNorm -> PVMLR: finite loss/grads."""
+    from hyperbolix.nn import PVMLR, PVLinear
 
     manifold = ProperVelocity(dtype=dtype)
     c = 1.0
@@ -1442,7 +1442,7 @@ def test_end_to_end_pv(dtype):
     fc = PVLinear(in_dim=6, out_dim=6, rngs=rngs, input_space="manifold", dtype=manifold.dtype)
     bn = PVGyroBatchNorm(dim=6, dtype=manifold.dtype)
     rms = PVGyroRMSNorm(dim=6, dtype=manifold.dtype)
-    head = HypRegressionPV(manifold, 6, 3, rngs=rngs)
+    head = PVMLR(in_dim=6, out_dim=3, rngs=rngs, input_space="manifold", dtype=manifold.dtype)
     x = _pv_points(jax.random.PRNGKey(1), (8, 6), c, dtype)
 
     def loss_fn(fc, bn, rms, head):

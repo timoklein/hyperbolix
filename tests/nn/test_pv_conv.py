@@ -1,8 +1,8 @@
-"""Tests for HypConv2DPV (Proper Velocity conv, Chen et al. 2026, Sec 5.3).
+"""Tests for PVConv2D (Proper Velocity conv, Chen et al. 2026, Sec 5.3).
 
 The shared forward / on-manifold / JIT / gradient / tangent-input contract for
 every layer in the library lives in ``test_layer_contract.py``; only
-HypConv2DPV-specific tests stay here.
+PVConv2D-specific tests stay here.
 """
 
 from functools import partial

@@ -16,10 +16,8 @@ from jaxtyping import Array, Float
 
 from hyperbolix.manifolds.proper_velocity import ProperVelocity
 
-from ._helpers import validate_pv_manifold
 
-
-class HypRegressionPV(nnx.Module):
+class PVMLR(nnx.Module):
     """
     Hyperbolic multinomial logistic regression layer (Proper Velocity model).
 
@@ -34,8 +32,6 @@ class HypRegressionPV(nnx.Module):
 
     Parameters
     ----------
-    manifold_module : ProperVelocity
-        Class-based Proper Velocity manifold instance.
     in_dim : int
         Dimension of the input space.
     out_dim : int
@@ -43,12 +39,13 @@ class HypRegressionPV(nnx.Module):
     rngs : nnx.Rngs
         Random number generators for parameter initialization.
     input_space : str
-        Type of the input tensor, either 'tangent' or 'manifold' (default: 'manifold').
+        Type of the input tensor, either 'tangent' or 'manifold'.
         Note: This is a static configuration — changing it after initialization
         requires recompilation.
+    dtype : DTypeLike or None
+        Compute and output dtype (default: None, the input's dtype).
     param_dtype : DTypeLike
         Storage dtype of the trainable parameters (default: jnp.float32).
-        Compute precision of manifold operations is set by ``manifold.dtype``.
 
     Notes
     -----
@@ -63,25 +60,21 @@ class HypRegressionPV(nnx.Module):
 
     def __init__(
         self,
-        manifold_module: ProperVelocity,
+        *,
         in_dim: int,
         out_dim: int,
-        *,
+        input_space: str,
         rngs: nnx.Rngs,
-        input_space: str = "manifold",
+        dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
     ):
         if input_space not in ["tangent", "manifold"]:
             raise ValueError(f"input_space must be either 'tangent' or 'manifold', got '{input_space}'")
 
-        validate_pv_manifold(
-            manifold_module,
-            required_methods=("expmap_0", "compute_mlr"),
-        )
-        self.manifold = manifold_module
         self.in_dim = in_dim
         self.out_dim = out_dim
         self.input_space = input_space
+        self.dtype = dtype
 
         # Kernel init: small normal with std = 1e-2 (matches paper reference
         # PVManifoldMLR.reset_parameters in the Chen et al. repo).
@@ -92,7 +85,7 @@ class HypRegressionPV(nnx.Module):
     def __call__(
         self,
         x: Float[Array, "batch in_dim"],
-        c: float = 1.0,
+        c: float,
     ) -> Float[Array, "batch out_dim"]:
         """
         Forward pass through the PV regression layer.
@@ -102,17 +95,18 @@ class HypRegressionPV(nnx.Module):
         x : Array of shape (batch, in_dim)
             Input tensor — PV manifold points or tangent-space vectors.
         c : float
-            Manifold curvature (default: 1.0).
+            Manifold curvature.
 
         Returns
         -------
         res : Array of shape (batch, out_dim)
             MLR logits (Euclidean, suitable for cross-entropy).
         """
+        manifold = ProperVelocity(dtype=jnp.result_type(x) if self.dtype is None else self.dtype)
         if self.input_space == "tangent":
-            x = jax.vmap(self.manifold.expmap_0, in_axes=(0, None), out_axes=0)(x, c)
+            x = jax.vmap(manifold.expmap_0, in_axes=(0, None), out_axes=0)(x, c)
 
-        return self.manifold.compute_mlr(
+        return manifold.compute_mlr(
             x,
             self.kernel[...],
             self.bias[...],

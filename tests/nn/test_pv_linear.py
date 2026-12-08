@@ -1,8 +1,8 @@
-"""Tests for HypLinearPV (Proper Velocity FC layer, Chen et al. 2026 Thm 5.3).
+"""Tests for PVLinear (Proper Velocity FC layer, Chen et al. 2026 Thm 5.3).
 
 The shared forward / on-manifold / JIT / gradient / tangent-input contract for
 every layer in the library lives in ``test_layer_contract.py``; only
-HypLinearPV-specific tests stay here.
+PVLinear-specific tests stay here.
 """
 
 import jax
@@ -136,18 +136,18 @@ def test_pv_linear_different_curvatures():
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 def test_pv_linear_chained_with_regression(dtype):
-    """HypLinearPV output is a valid PV point usable as input to HypRegressionPV."""
-    from hyperbolix.nn import HypRegressionPV
+    """PVLinear output is a valid PV point usable as input to PVMLR."""
+    from hyperbolix.nn import PVMLR
 
     batch_size, in_dim, hidden_dim, out_dim = 4, 5, 8, 3
     x = _manifold_points(dtype, (batch_size, in_dim))
     manifold = _manifold(dtype)
 
     linear = PVLinear(in_dim=in_dim, out_dim=hidden_dim, rngs=nnx.Rngs(42), input_space="manifold", dtype=manifold.dtype)
-    regression = HypRegressionPV(manifold, hidden_dim, out_dim, rngs=nnx.Rngs(43))
+    regression = PVMLR(in_dim=hidden_dim, out_dim=out_dim, rngs=nnx.Rngs(43), input_space="manifold", dtype=manifold.dtype)
 
     h = linear(x, 1.0)
-    y = regression(h, c=1.0)
+    y = regression(h, 1.0)
 
     assert y.shape == (batch_size, out_dim)
     assert jnp.isfinite(h).all()
@@ -220,7 +220,7 @@ def test_pv_linear_requires_its_arguments():
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 def test_pv_fc_forward_helper_matches_layer(dtype):
-    """The exported _pv_fc_forward helper and HypLinearPV must agree bit-for-bit."""
+    """The exported _pv_fc_forward helper and PVLinear must agree bit-for-bit."""
     batch_size, in_dim, out_dim = 4, 5, 3
     x = _manifold_points(dtype, (batch_size, in_dim))
     manifold = _manifold(dtype)
@@ -294,14 +294,14 @@ def test_pv_linear_identity_at_zero_bias_and_zero_input(dtype):
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 def test_pv_linear_trains_with_euclidean_adam(dtype):
-    """Euclidean Adam drives an MSE regression loss down on HypLinearPV + HypRegressionPV.
+    """Euclidean Adam drives an MSE regression loss down on PVLinear + PVMLR.
 
     PV layers expose plain ``nnx.Param`` (not ``ManifoldParam``) because the PV
     retraction is exact Euclidean addition (paper Sec 4). A vanilla
     ``optax.adam`` optimizer must therefore be sufficient to train them — no
     Riemannian wrapper needed. This guards that contract.
     """
-    from hyperbolix.nn import HypRegressionPV
+    from hyperbolix.nn import PVMLR
 
     batch_size, in_dim, hidden_dim, out_dim = 32, 6, 8, 3
     manifold = _manifold(dtype)
@@ -315,7 +315,7 @@ def test_pv_linear_trains_with_euclidean_adam(dtype):
     class TinyPVModel(nnx.Module):
         def __init__(self, rngs: nnx.Rngs):
             self.linear = PVLinear(in_dim=in_dim, out_dim=hidden_dim, rngs=rngs, input_space="manifold", dtype=manifold.dtype)
-            self.head = HypRegressionPV(manifold, hidden_dim, out_dim, rngs=rngs)
+            self.head = PVMLR(in_dim=hidden_dim, out_dim=out_dim, rngs=rngs, input_space="manifold", dtype=manifold.dtype)
 
         def __call__(self, inputs, curvature):
             h = self.linear(inputs, c=curvature)
