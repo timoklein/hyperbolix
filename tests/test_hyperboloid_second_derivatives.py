@@ -334,3 +334,172 @@ def test_overflowed_time_coordinate_of_a_near_point_stays_non_finite(dtype) -> N
         if x0 == np.inf:
             assert float(manifold.dist(bad_A, y_A, c)) == np.inf
             assert float(manifold.dist(y_A, bad_A, c)) == np.inf
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# The near form's spelling, its float32 accuracy, the seam, and a far partner (H3)
+# ---------------------------------------------------------------------------------------------------------------
+
+_SQUARED_AND_DIST = {
+    "dist": lambda x, y, c: hyp_impl._dist_stable(x, y, c),
+    "sqdist": lambda x, y, c: hyp_impl._dist_squared(x, y, c),
+    "lorentzian_sqdist": lambda x, y, c: hyp_impl._sqdist(x, y, c),
+}
+
+
+def _sheet_pairs(dtype, c: float, radii_x, radii_y, dim: int, seed: int):
+    """(N, A) points at the given scaled radii (``√c·‖x_s‖ = sinh a``), random directions, built in float64 and
+    stored in ``dtype`` (a float32 time coordinate computed from a float32 spatial part overflows past ``a ≈ 44``)."""
+    gen = np.random.default_rng(seed)
+
+    def at(radii):
+        u = gen.normal(size=(len(radii), dim))
+        s = (np.sinh(np.asarray(radii)) / np.sqrt(c))[:, None] * u / np.linalg.norm(u, axis=1, keepdims=True)
+        x0 = np.sqrt(1.0 / c + np.sum(s * s, axis=1, keepdims=True))
+        return jnp.asarray(np.concatenate([x0, s], axis=1), dtype)
+
+    return at(radii_x), at(radii_y)
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+@pytest.mark.parametrize("name", list(_SQUARED_AND_DIST))
+def test_coincident_pair_is_exactly_zero_and_near_pairs_are_symmetric(dtype, name: str) -> None:
+    """At a coincident pair (near the origin, at the near test, far, at the origin) the value and the gradient in
+    ``(x, y, c)`` are exactly 0, eager and under ``jit(vmap)``; on near pairs ``f(x, y) == f(y, x)`` bitwise. Fails
+    with the near vector grouped as ``((x_s - y_s) + (x_s·h_y - y_s·h_x))/K``, which XLA:CPU contracts into a fused
+    multiply-add (``dist(x, x) = 7e-13``, gradient 0.5, about 30 % of the pairs asymmetric)."""
+    fn = _SQUARED_AND_DIST[name]
+    c = jnp.asarray(0.7, dtype)
+    radii = [1e-3, 0.03, 0.0999, 0.1, 0.1001, 1.0, 5.0]
+    x_NA, _ = _sheet_pairs(dtype, 0.7, radii, radii, 16, 1)
+    x_NA = jnp.concatenate([x_NA, hyp_impl._create_origin(c, 16, dtype=dtype)[None]])
+    value_and_grad = jax.value_and_grad(fn, argnums=(0, 1, 2))
+    batched = jax.jit(jax.vmap(value_and_grad, in_axes=(0, 0, None)))(x_NA, x_NA, c)
+    assert all(np.all(np.asarray(leaf) == 0.0) for leaf in jax.tree.leaves(batched)), batched
+    for x_A in x_NA:
+        eager = value_and_grad(x_A, x_A, c)
+        assert all(np.all(np.asarray(leaf) == 0.0) for leaf in jax.tree.leaves(eager)), (x_A, eager)
+
+    near = np.random.default_rng(2).uniform(0.0, 0.1, 64)
+    mixed = np.random.default_rng(3).uniform(0.0, 3.0, 64)
+    for radii_y in (near, mixed):
+        x_NA, y_NA = _sheet_pairs(dtype, 0.7, near, radii_y, 16, 4)
+        pair = jax.jit(jax.vmap(fn, in_axes=(0, 0, None)))
+        forward, backward = np.asarray(pair(x_NA, y_NA, c)), np.asarray(pair(y_NA, x_NA, c))
+        assert forward.tobytes() == backward.tobytes(), np.flatnonzero(forward != backward)
+
+
+# n1g's largest float32 relative error of `dist` per cell (gemini-check/t1_close_pairs.txt, 4000 pairs per cell,
+# worst over c = 1 and 0.1): {(direction, scaled radius a): (sep 1e-4, 1e-3, 1e-2, 1e-1)}, sep = |d|/r.
+_CLOSE_PAIR_MAX = {
+    ("random", 0.01): (2.2e-7, 2.6e-7, 2.6e-7, 2.8e-7),
+    ("random", 0.05): (1.4e-6, 3.2e-7, 3.8e-7, 3.5e-7),
+    ("random", 0.1): (6.8e-6, 5.6e-7, 3.1e-7, 2.9e-7),
+    ("radial", 0.01): (2.3e-7, 2.7e-7, 2.1e-7, 2.8e-7),
+    ("radial", 0.05): (3.4e-6, 5.1e-7, 3.6e-7, 2.6e-7),
+    ("radial", 0.1): (1.1e-5, 1.3e-6, 3.6e-7, 2.3e-7),
+}
+_CLOSE_SEPS = (1e-4, 1e-3, 1e-2, 1e-1)
+
+
+def _close_pairs(c: float, kind: str, a_N: np.ndarray, sep: float, seed: int):
+    """float64 spatial parts: x at scaled radius a, y = x + d with |d| = sep·|x|, d random or along ±x."""
+    gen = np.random.default_rng(seed)
+    n, dim = len(a_N), 16
+    e = gen.normal(size=(n, dim))
+    e /= np.linalg.norm(e, axis=1, keepdims=True)
+    x_s = (a_N / np.sqrt(c))[:, None] * e
+    r = np.linalg.norm(x_s, axis=1, keepdims=True)
+    if kind == "random":
+        u = gen.normal(size=(n, dim))
+        d = sep * r * u / np.linalg.norm(u, axis=1, keepdims=True)
+    else:
+        d = sep * x_s * gen.choice([-1.0, 1.0], size=(n, 1))
+    return x_s, x_s + d
+
+
+def _float32_dist_error(c: float, x_s: np.ndarray, y_s: np.ndarray) -> np.ndarray:
+    """Relative error of float32 `dist` on the float32-stored pair (time slot computed in float32, as every layer
+    output stores it) against float64 `dist` of the same stored spatial parts on the sheet."""
+    inv_c32 = jnp.float32(1.0) / jnp.float32(c)
+
+    def store(s, dtype, inv_c):
+        s = jnp.asarray(s, dtype)
+        return jnp.concatenate([jax.vmap(lambda v: hyp_impl._time_slot(v, inv_c))(s)[:, None], s], axis=1)
+
+    xs32, ys32 = x_s.astype(np.float32), y_s.astype(np.float32)
+    dist = jax.jit(jax.vmap(hyp_impl._dist_stable, in_axes=(0, 0, None)))
+    got = np.asarray(dist(store(xs32, jnp.float32, inv_c32), store(ys32, jnp.float32, inv_c32), jnp.float32(c)))
+    c64 = float(np.float32(c))
+    inv_c64 = jnp.float64(1.0) / jnp.float64(c64)
+    want = np.asarray(
+        dist(
+            store(xs32.astype(np.float64), jnp.float64, inv_c64),
+            store(ys32.astype(np.float64), jnp.float64, inv_c64),
+            jnp.float64(c64),
+        )
+    )
+    return np.abs(got.astype(np.float64) - want) / want
+
+
+@pytest.mark.parametrize("kind", ["random", "radial"])
+@pytest.mark.parametrize("c", [1.0, 0.1])
+def test_float32_close_pairs_near_the_origin(c: float, kind: str) -> None:
+    """Float32 relative error of ``dist`` for close pairs at scaled radius 0.01 to 0.1, relative separation 1e-4 to
+    1e-1, within 5 times n1g's largest error per cell (``_CLOSE_PAIR_MAX``). 1.7 was up to 1.5e-3 there and the previous
+    near form (N1) up to 1.7e-3; at a radius just inside the near test and separation 1e-6, both had pairs above
+    1e-2, where this form stays below 1.1e-3."""
+    gen = np.random.default_rng(int(10 * c) + (kind == "radial"))
+    for (k, a), maxima in _CLOSE_PAIR_MAX.items():
+        if k != kind:
+            continue
+        a_eff = a * (1 - 1e-5) if a == 0.1 else a
+        for sep, worst in zip(_CLOSE_SEPS, maxima, strict=True):
+            x_s, y_s = _close_pairs(c, kind, np.full(1000, a_eff), sep, int(gen.integers(1 << 30)))
+            err = _float32_dist_error(c, x_s, y_s)
+            assert float(np.max(err)) <= 5 * worst, (a, sep, float(np.max(err)), worst)
+    # the edge of the near region: scaled radius in [0.095, 0.1), separation 1e-6
+    a_N = gen.uniform(0.095, 0.1 * (1 - 1e-5), 5000)
+    x_s, y_s = _close_pairs(c, kind, a_N, 1e-6, int(gen.integers(1 << 30)))
+    err = _float32_dist_error(c, x_s, y_s)
+    assert float(np.max(err)) <= 1e-2, (float(np.max(err)), int(np.sum(err > 1e-2)))
+
+
+@pytest.mark.parametrize("c", [1.0, 0.1])
+@pytest.mark.parametrize("name", list(_SQUARED_AND_DIST))
+def test_riemannian_gradient_is_continuous_across_the_near_test(name: str, c: float) -> None:
+    """At ``√c·‖x_s‖ = 0.1·(1 ∓ 1e-6)`` (either side of the near test) with ``y`` at scaled radius 1, the Riemannian
+    gradient in ``x`` changes by no more than the step itself moves it (float64). The raw ambient gradient jumps by
+    a vector normal to the sheet, the accepted limit of ``_polar_frame``: at most 0.3 of its norm here (measured
+    0.227 for the built form, Riemannian change 2.7e-7; the previous near form N1 jumped by about 0.67 and fails, 1.7
+    has no jump)."""
+    fn = _SQUARED_AND_DIST[name]
+    c_arr = jnp.asarray(c, jnp.float64)
+    gen = np.random.default_rng(5)
+    for _ in range(5):
+        e, f = gen.normal(size=6), gen.normal(size=6)
+        e, f = e / np.linalg.norm(e), f / np.linalg.norm(f)
+        y_A = _lift(jnp.asarray(np.sinh(1.0) / np.sqrt(c) * f), c_arr)
+        grads, rgrads = [], []
+        for s in (0.1 * (1 - 1e-6), 0.1 * (1 + 1e-6)):
+            x_A = _lift(jnp.asarray(s / np.sqrt(c) * e), c_arr)
+            g_A = jax.grad(fn)(x_A, y_A, c_arr)
+            grads.append(np.asarray(g_A))
+            rgrads.append(np.asarray(hyp_impl._egrad2rgrad(g_A, x_A, c_arr)))
+        scale = np.linalg.norm(grads[0])
+        assert np.linalg.norm(rgrads[1] - rgrads[0]) <= 1e-5 * np.linalg.norm(rgrads[0]), rgrads
+        assert np.linalg.norm(grads[1] - grads[0]) <= 0.3 * scale, grads
+
+
+@pytest.mark.parametrize("c", [1.0, 0.1])
+def test_float32_lorentzian_sqdist_gradient_is_finite_for_a_far_partner(c: float) -> None:
+    """A near point (scaled radius 0.05) against partners at scaled radius 20 to 80 in 64 directions: the float32
+    gradient of ``lorentzian_sqdist`` in both points is finite. The previous near form (N1) overflowed in the time
+    slot from radius 60 (``hessian-spec/gemini-check/t4_small_c.txt``)."""
+    c32 = jnp.float32(c)
+    grad = jax.jit(jax.vmap(jax.grad(hyp_impl._sqdist, argnums=(0, 1)), in_axes=(0, 0, None)))
+    for b in (20.0, 40.0, 60.0, 70.0, 80.0):
+        x_NA, y_NA = _sheet_pairs(jnp.float32, c, [0.05] * 64, [b] * 64, 8, int(b))
+        assert np.all(np.isfinite(np.asarray(y_NA))), b
+        for g in grad(x_NA, y_NA, c32):
+            assert np.all(np.isfinite(np.asarray(g))), (b, np.argwhere(~np.isfinite(np.asarray(g))))
