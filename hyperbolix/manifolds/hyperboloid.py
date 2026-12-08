@@ -960,16 +960,19 @@ def _sqdist(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c: Sca
 
 
 def _dist_squared(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c: ScalarCurvature) -> Float[Array, ""]:
-    """Squared geodesic distance ``d(x, y)² = (4/c)·S²·asinhc(S)²``, ``S = sinh(θ/2)`` of :func:`_polar_frame`.
+    """Squared geodesic distance ``d(x, y)² = (4/c)·arcsinh(S)²``, ``S = sinh(θ/2)`` of :func:`_polar_frame`.
 
     ``d²`` is smooth at a coincident pair (its Hessian there is twice the metric) although ``d`` is not, and
     no autodiff of ``dist(x, y)**2`` can return that Hessian: it is ``2·d·H(d) + 2·∇d ∇dᵀ`` with ``d = 0`` and
-    the zero gradient :func:`_dist_stable` returns there. Here ``S²`` is the frame's polynomial and
-    ``asinhc(S) = arcsinh(S)/S`` a function of ``S²`` (:func:`~hyperbolix.utils.math_utils._arsinhc`), so the
-    value is exactly 0 at ``x == y`` and every derivative is right on every pair, at the origin and on every ray.
-
-    ``S²·asinhc(S)² = arcsinh(S)²`` is formed before the factor ``4/c``: ``(4/c)·S²`` alone overflows float32
-    for opposite points with ``a + b > 88.7`` at ``c = 1``, where ``d²`` is still about 7,900.
+    the zero gradient :func:`_dist_stable` returns there. Below the series seam (``S² < 1/16``) it is therefore
+    ``S²·asinhc(S)²`` with ``S²`` the frame's polynomial and ``asinhc(S) = arcsinh(S)/S`` the Maclaurin series in
+    ``S²`` (:func:`~hyperbolix.utils.math_utils._arsinhc`), so the value is exactly 0 at ``x == y`` and every
+    derivative is right on every pair, at the origin and on every ray. Above the seam it is ``arcsinh(S)²``, whose
+    derivatives are those of :func:`_dist_stable`: ``S²`` and ``1/S²`` leave the float32 range there before ``d²``
+    does (``S² > 8.5e37`` once ``θ > 88.7``), and through them the ``c`` partial was silently wrong (``+178``
+    instead of ``-7743`` for opposite points at ``a = b = 44.5``, ``c = 1``) and the gradient NaN at ``c = 0.1``
+    from ``a = b = 43.25``. The two arms are selected by a double ``where``, so the unselected one gets a safe
+    argument. The factor ``4/c`` comes last: ``(4/c)·S²`` alone overflows float32 where ``d²`` is about 7,600.
 
     Args:
         x: Hyperboloid point, shape (dim+1,)
@@ -981,7 +984,13 @@ def _dist_squared(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], 
     """
     frame = _polar_frame(x, y, c)
     s_sq = frame.sinh_half_sq
-    return (4.0 / jnp.asarray(c, dtype=x.dtype)) * (s_sq * _arsinhc(s_sq, frame.sinh_half) ** 2)
+    series = _origin_series_mask(s_sq)  # False on NaN: a NaN pair takes the closed form and stays NaN
+    zero = jnp.zeros_like(s_sq)
+    s_sq_near = jnp.where(series, s_sq, zero)
+    ratio = _arsinhc(s_sq_near)  # the series: its argument is below the seam
+    near = (s_sq_near * ratio) * ratio
+    far = asinh(jnp.where(series, jnp.ones_like(s_sq), frame.sinh_half)) ** 2
+    return (4.0 / jnp.asarray(c, dtype=x.dtype)) * jnp.where(series, near, far)
 
 
 # Distance from origin implementations for lax.switch

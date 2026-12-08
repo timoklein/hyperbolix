@@ -505,3 +505,27 @@ def test_float32_lorentzian_sqdist_gradient_is_finite_for_a_far_partner(c: float
         assert np.all(np.isfinite(np.asarray(y_NA))), b
         for g in grad(x_NA, y_NA, c32):
             assert np.all(np.isfinite(np.asarray(g))), (b, np.argwhere(~np.isfinite(np.asarray(g))))
+
+
+@pytest.mark.parametrize("c", CURVATURES)
+def test_float32_sqdist_derivatives_are_finite_for_far_pairs(c: float) -> None:
+    """Opposite and generic-angle pairs at scaled radius 40 to 44.5: the float32 gradient of ``Hyperboloid.sqdist``
+    in ``(x, y, c)`` and its Hessian in ``(x, y)`` are finite, and the ``c`` entry equals ``2·d·∂d/∂c``. Grouped
+    ``S²·asinhc(S)²``, the reverse pass formed the cotangent ``(4/c)·S²`` of ``asinhc²``, which overflowed at
+    ``c = 0.1`` from radius 43.25 (every gradient entry NaN) and made the Hessian non-finite at radius 44 for ``c = 1``,
+    while ``dist``'s derivatives stayed finite."""
+    c32 = jnp.float32(c)
+    radii = [40.0, 43.25, 43.5, 44.0, 44.5]
+    x_NA, y_NA = _sheet_pairs(jnp.float32, c, radii * 2, radii * 2, 4, 9)
+    y_NA = y_NA.at[: len(radii), 1:].set(-x_NA[: len(radii), 1:])  # opposite points
+    y_NA = y_NA.at[: len(radii), 0].set(x_NA[: len(radii), 0])
+    argnums = (0, 1, 2)
+    grad_sq = jax.jit(jax.vmap(jax.grad(hyp_impl._dist_squared, argnums=argnums), in_axes=(0, 0, None)))
+    hess_sq = jax.jit(jax.vmap(jax.hessian(hyp_impl._dist_squared, argnums=(0, 1)), in_axes=(0, 0, None)))
+    dist_and_grad = jax.jit(jax.vmap(jax.value_and_grad(hyp_impl._dist_stable, argnums=2), in_axes=(0, 0, None)))
+    got = grad_sq(x_NA, y_NA, c32)
+    for leaf in jax.tree.leaves((got, hess_sq(x_NA, y_NA, c32))):
+        assert np.all(np.isfinite(np.asarray(leaf))), np.argwhere(~np.isfinite(np.asarray(leaf)))
+    d_N, dc_N = (np.asarray(v, np.float64) for v in dist_and_grad(x_NA, y_NA, c32))
+    want_N = 2.0 * d_N * dc_N
+    assert np.max(np.abs(np.asarray(got[2], np.float64) - want_N) / np.abs(want_N)) <= 1e-5, (got[2], want_N)
