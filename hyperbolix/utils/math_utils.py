@@ -36,7 +36,7 @@ def _jit[**P, R](fun: Callable[P, R], **jit_kwargs) -> Callable[P, R]:
 
 
 # Canonical gradient-safety floor for norms and denominators, shared library-wide
-# (`manifolds/`, `nn_layers/`, `distributions/`, `decomposition/` all import this name).
+# (`manifolds/`, `nn/`, `distributions/`, `decomposition/` all import this name).
 # Two uses, both about derivatives rather than values:
 #   * `sqrt(sum(x**2) + MIN_NORM**2)` has a finite VJP at x = 0, unlike `linalg.norm`, whose
 #     VJP there is 0/0 = NaN.
@@ -453,7 +453,7 @@ def safe_hypot_norm(v: Float[Array, "... n"], q: Float[Array, "..."]) -> Float[A
     the rounding cancels and the residual is one rounding of ``x₀``; when it is built from a
     re-squared ``‖x_s‖`` the two no longer cancel. At ``x₀ ≈ 34`` in float32 one ulp of ``x₀²`` is
     1.2e-4, which is larger than the 1e-4 tolerance the manifold checks use
-    (``tests/nn_layers/test_hypformer.py::test_hrc_*_extreme_curvatures``).
+    (``tests/nn/test_hypformer.py::test_hrc_*_extreme_curvatures``).
 
     Overflow-free in the same way as :func:`safe_norm`: nothing is squared before the exact
     power-of-two rescale, so a spatial part at float32 radius 1e20 still returns a finite ``x₀``.

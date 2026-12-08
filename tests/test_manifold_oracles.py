@@ -43,7 +43,7 @@ from hyperbolix.manifolds import hyperboloid as hyp_impl
 from hyperbolix.manifolds import isometry_mappings as iso
 from hyperbolix.manifolds._gyrovector_core import _conformal_factor, _conformal_factor_batch, _proj
 from hyperbolix.manifolds.hyperboloid import _compute_mlr, _compute_mlr_from_products, _polar_frame
-from hyperbolix.nn_layers.hyperboloid_core import sinh_lift_to_hyperboloid, spatial_to_hyperboloid
+from hyperbolix.nn.hyperboloid_core import sinh_lift_to_hyperboloid, spatial_to_hyperboloid
 from hyperbolix.utils.math_utils import MIN_NORM, clamp_to, floor_at
 from hyperbolix.utils.math_utils import sinh as safe_sinh
 from hyperbolix.utils.precision import MATMUL_PRECISION
@@ -3098,7 +3098,7 @@ def test_poincare_dist_0_matches_the_analytic_form_at_a_tiny_radius(dtype, c: fl
 
 # Above spatial radius sqrt(1/(2*c*eps)) -- 3.7e3 at c = 0.3 in float32, 6.7e7 in float64 --
 # NO float of that dtype satisfies -x0² + ‖x_s‖² = -1/c: consecutive floats near x0 are 2·x0²·eps
-# apart in the squared domain, and 1/c is smaller than that gap. (`nn_layers/hyperboloid_core.py`
+# apart in the squared domain, and 1/c is smaller than that gap. (`nn/hyperboloid_core.py`
 # documents the same limit.) So the enormous-radius band is checked against the *time slot*,
 # x0 = sqrt(1/c + ‖x_s‖²), and the constraint itself at a radius the dtype can represent.
 _OVERFLOW_RADII = [5e19, 1e20]  # far past float32's 1.8e19; representable in float64

@@ -111,7 +111,7 @@ def test_concat_keeps_a_non_finite_time_coordinate_loud(dtype, op: str, bad: flo
 
     The time coordinate is rebuilt from the space part, which would turn a diverged block (its time
     overflowed, its space part finite) into a finite, plausible point. CLAUDE.md asks for the
-    opposite: an already non-finite input stays loud (``nn_layers/test_hyperboloid_conv_ilnn.py``
+    opposite: an already non-finite input stays loud (``nn/test_hyperboloid_conv_ilnn.py``
     pins the same through the ILNN conv). Finite inputs stay finite.
     """
     c = 0.7

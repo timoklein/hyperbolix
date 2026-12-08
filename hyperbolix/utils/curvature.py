@@ -10,7 +10,7 @@ Example::
 
     from flax import nnx
     from hyperbolix import LearnableCurvature
-    from hyperbolix.nn_layers import FGGLinear
+    from hyperbolix.nn import FGGLinear
 
     class Model(nnx.Module):
         def __init__(self, rngs):
@@ -52,7 +52,7 @@ class Auto:
 
     ``AUTO`` means "resolve this clamp bound from the parameterization" (see
     :class:`LearnableCurvature`), as opposed to ``None``, which disables the bound. Layers that
-    build ``LearnableCurvature`` instances, such as :class:`~hyperbolix.nn_layers.LorentzMoE`,
+    build ``LearnableCurvature`` instances, such as :class:`~hyperbolix.nn.LorentzMoE`,
     take ``AUTO`` as their default too and forward it. Test for it with
     ``isinstance(bound, Auto)``.
     """

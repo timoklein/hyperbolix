@@ -28,7 +28,7 @@ import numpy as np
 import pytest
 
 import hyperbolix as hj
-from hyperbolix.nn_layers import hyp_relu
+from hyperbolix.nn import hyp_relu
 
 _DIR_D = np.array([0.48, -0.6, 0.64])  # unit direction of the small-radius points
 _W_D = np.array([0.3, -0.7, 0.5])  # weights of the scalar loss <w, f(p)>

@@ -32,7 +32,7 @@ from flax import nnx
 
 from hyperbolix.manifolds.hyperboloid import Hyperboloid
 from hyperbolix.manifolds.poincare import Poincare
-from hyperbolix.nn_layers import (
+from hyperbolix.nn import (
     HypConv2DHyperboloidILNN,
     HypLinearHyperboloidBusemann,
     HypLinearHyperboloidPLFC,

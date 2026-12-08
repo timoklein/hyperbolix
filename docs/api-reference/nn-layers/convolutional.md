@@ -31,23 +31,23 @@ et al. 2026): LogCat (log-radius-preserving concatenation) + PLFC, with origin
 padding. `LorentzConv2D` is the HRC-based variant (Euclidean conv on the spatial part; faster,
 lower accuracy — legacy/benchmarking).
 
-::: hyperbolix.nn_layers.HypConv2DHyperboloid
+::: hyperbolix.nn.HypConv2DHyperboloid
     options:
       heading_level: 3
 
-::: hyperbolix.nn_layers.HypConv2DHyperboloidFHNN
+::: hyperbolix.nn.HypConv2DHyperboloidFHNN
     options:
       heading_level: 3
 
-::: hyperbolix.nn_layers.HypConv2DHyperboloidILNN
+::: hyperbolix.nn.HypConv2DHyperboloidILNN
     options:
       heading_level: 3
 
-::: hyperbolix.nn_layers.FGGConv2D
+::: hyperbolix.nn.FGGConv2D
     options:
       heading_level: 3
 
-::: hyperbolix.nn_layers.LorentzConv2D
+::: hyperbolix.nn.LorentzConv2D
     options:
       heading_level: 3
 
@@ -58,7 +58,7 @@ et al. 2020) over the receptive field, then a `HypLinearPoincarePP` layer. The
 concatenated `K²·C_in` patch is mapped to `C_out`. Input is tangent by default
 (`input_space="manifold"` accepts ball points); output is always tangent vectors.
 
-::: hyperbolix.nn_layers.HypConv2DPoincare
+::: hyperbolix.nn.HypConv2DPoincare
     options:
       heading_level: 3
 
@@ -69,7 +69,7 @@ $\mathbb{R}^n$, patch concatenation coincides with Euclidean concatenation — *
 beta-scaling step**; the output width is `out_channels`. Outputs live on the PV manifold, so
 Euclidean activations apply directly between conv layers.
 
-::: hyperbolix.nn_layers.HypConv2DPV
+::: hyperbolix.nn.HypConv2DPV
     options:
       heading_level: 3
 
@@ -88,11 +88,11 @@ LogCat-concatenating them, so the width grows to `H'·W'·(C−1) + 1`.
     map instead of one 3×3 receptive field. Use `hyp_flatten2d`; see the
     [numerical-stability guide](../../user-guide/numerical-stability.md#logcat-flatten).
 
-::: hyperbolix.nn_layers.hyp_avg_pool2d
+::: hyperbolix.nn.hyp_avg_pool2d
     options:
       heading_level: 3
 
-::: hyperbolix.nn_layers.hyp_flatten2d
+::: hyperbolix.nn.hyp_flatten2d
     options:
       heading_level: 3
 
@@ -101,7 +101,7 @@ LogCat-concatenating them, so the width grows to `H'·W'·(C−1) + 1`.
 ```python
 import jax, jax.numpy as jnp
 from flax import nnx
-from hyperbolix.nn_layers import HypConv2DHyperboloid
+from hyperbolix.nn import HypConv2DHyperboloid
 from hyperbolix.manifolds import Hyperboloid
 
 conv = HypConv2DHyperboloid(

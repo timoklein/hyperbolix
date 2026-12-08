@@ -200,10 +200,10 @@ float32 bit-equality checks that run only on CPU). A few tests cannot hold their
 CPU every test checks what it checked before. Each GPU bound on an error covers the value measured on an A100
 by a factor of about 1.5 to 2, and the test states both:
 
-- a weight product that runs in TF32: `tests/nn_layers/test_hyperboloid_linear_fhnn.py::test_fhcnn_normalize_float32_matches_float64` compares under `jax.default_matmul_precision("highest")` (the FHCNN weight GEMM follows the JAX default on purpose; in TF32 it was off by 2.1e-3 and 1.4e-2 against a bound of 2e-6), as the native-vs-patch convolution tests do; on CPU the compared arrays are bit-identical with and without it;
-- float32 bounds that GPU rounding misses by a small factor (1.6.0 gives the same values where the test exists there): `tests/nn_layers/test_poincare_vq.py::test_weighted_midpoint_far_identical_points_f32` (4e-3 for 2.513e-3; CPU 2e-3) and `::test_weighted_midpoint_is_the_lorentz_centroid_f64`, float32 part (1e-3 for 6.146e-4; CPU 5e-4); the space part of `log_radius_concat` in `tests/test_hyperboloid_concat.py::test_concat_time_near_origin_matches_float64` (6 eps for up to 4.14e-7, 3.5 eps; CPU 2 eps); `_tanc` and `_cosh_sqrt` in `tests/test_math_utils.py::test_even_ratios_match_a_longdouble_reference` (6 eps for 4.008e-7 and 3.580e-7; CPU 3 eps); the float32 logits of `tests/test_manifold_oracles.py::test_hyperboloid_mlr_values_pinned` (2e-6 relative for 1.097e-6; CPU 1e-6); the sphere's near-antipode pair in `tests/test_polar_two_point_maps.py::test_stereographic_logmap_derivatives_match_finite_differences` (7e-5 for 4.4e-5 in the blocks in `c`; CPU 3e-5);
-- bit equality between separately compiled programs or separate processes: the float32 HNN++ tangent scores at `c = 1` in `tests/nn_layers/test_regression_layers.py::test_hyp_regression_poincare_pp_tangent_scores_unchanged_below_the_seam` and `::test_hyp_regression_poincare_pp_tangent_scores_match_v160_on_both_sides_of_the_seam`, and the draws of `tests/test_wrapped_normal.py::test_sigma_is_deprecated_and_keeps_its_meaning` (float64), are held to 2 eps times the array's largest entry (measured 0.69 and 1.13, and 0.68 and 1.28, of that unit; the second HNN++ test differed only in some launches, because the autotuner picks fusion emitters per launch, and its far rows at `c = 0.3` are held to 5 eps relative instead of 2 for 2.77 eps in one launch); `tests/nn_layers/test_dtype_respected_x64.py::test_seeded_init_and_logcat_scale_same_with_and_without_x64` computes its 1.7.0 forward entries on the CPU device in both processes, because two GPU launches of one program differ by up to 735 ulp (the `lorentz_midpoint` gemm form) with x64 off in both, and a tolerance that wide would miss the 1-ulp differences the test is for; the inits stay on the default device and bit-equal;
-- a count of a rounding event: `tests/nn_layers/test_poincare_vq.py::test_weighted_midpoint_gemm_floor_is_exact_on_coincident_points_far_out_f32` requires the gemm floor to bind in at least 3 of 8 rows on CPU (4 or 5 measured), and in at least 1 on a GPU, so that its accuracy assertions on the floored rows still run. Which rows' GEMM value rounds below the floor varies between processes on an A100 (2 to 6 of 8; 2 for `[8.0-coincident]` and `[8.0-one-hot]` in some processes), while every accuracy assertion on the floored rows held.
+- a weight product that runs in TF32: `tests/nn/test_hyperboloid_linear_fhnn.py::test_fhcnn_normalize_float32_matches_float64` compares under `jax.default_matmul_precision("highest")` (the FHCNN weight GEMM follows the JAX default on purpose; in TF32 it was off by 2.1e-3 and 1.4e-2 against a bound of 2e-6), as the native-vs-patch convolution tests do; on CPU the compared arrays are bit-identical with and without it;
+- float32 bounds that GPU rounding misses by a small factor (1.6.0 gives the same values where the test exists there): `tests/nn/test_poincare_vq.py::test_weighted_midpoint_far_identical_points_f32` (4e-3 for 2.513e-3; CPU 2e-3) and `::test_weighted_midpoint_is_the_lorentz_centroid_f64`, float32 part (1e-3 for 6.146e-4; CPU 5e-4); the space part of `log_radius_concat` in `tests/test_hyperboloid_concat.py::test_concat_time_near_origin_matches_float64` (6 eps for up to 4.14e-7, 3.5 eps; CPU 2 eps); `_tanc` and `_cosh_sqrt` in `tests/test_math_utils.py::test_even_ratios_match_a_longdouble_reference` (6 eps for 4.008e-7 and 3.580e-7; CPU 3 eps); the float32 logits of `tests/test_manifold_oracles.py::test_hyperboloid_mlr_values_pinned` (2e-6 relative for 1.097e-6; CPU 1e-6); the sphere's near-antipode pair in `tests/test_polar_two_point_maps.py::test_stereographic_logmap_derivatives_match_finite_differences` (7e-5 for 4.4e-5 in the blocks in `c`; CPU 3e-5);
+- bit equality between separately compiled programs or separate processes: the float32 HNN++ tangent scores at `c = 1` in `tests/nn/test_regression_layers.py::test_hyp_regression_poincare_pp_tangent_scores_unchanged_below_the_seam` and `::test_hyp_regression_poincare_pp_tangent_scores_match_v160_on_both_sides_of_the_seam`, and the draws of `tests/test_wrapped_normal.py::test_sigma_is_deprecated_and_keeps_its_meaning` (float64), are held to 2 eps times the array's largest entry (measured 0.69 and 1.13, and 0.68 and 1.28, of that unit; the second HNN++ test differed only in some launches, because the autotuner picks fusion emitters per launch, and its far rows at `c = 0.3` are held to 5 eps relative instead of 2 for 2.77 eps in one launch); `tests/nn/test_dtype_respected_x64.py::test_seeded_init_and_logcat_scale_same_with_and_without_x64` computes its 1.7.0 forward entries on the CPU device in both processes, because two GPU launches of one program differ by up to 735 ulp (the `lorentz_midpoint` gemm form) with x64 off in both, and a tolerance that wide would miss the 1-ulp differences the test is for; the inits stay on the default device and bit-equal;
+- a count of a rounding event: `tests/nn/test_poincare_vq.py::test_weighted_midpoint_gemm_floor_is_exact_on_coincident_points_far_out_f32` requires the gemm floor to bind in at least 3 of 8 rows on CPU (4 or 5 measured), and in at least 1 on a GPU, so that its accuracy assertions on the floored rows still run. Which rows' GEMM value rounds below the floor varies between processes on an A100 (2 to 6 of 8; 2 for `[8.0-coincident]` and `[8.0-one-hot]` in some processes), while every accuracy assertion on the floored rows held.
 
 On an A100 the two gyro batch norms in training mode give float32 outputs 92 and 56 ulp apart with and without
 x64, in every launch; on CPU they are bit-equal. The cause was not traced, and the x64 test no longer sees it,
@@ -666,7 +666,7 @@ parameter/optimizer-state memory:
 import jax.numpy as jnp
 from flax import nnx
 from hyperbolix.manifolds import Poincare
-from hyperbolix.nn_layers import HypLinearPoincarePP
+from hyperbolix.nn import HypLinearPoincarePP
 
 # Requires global x64 (JAX_ENABLE_X64=1) for the float64 compute path.
 manifold = Poincare(dtype=jnp.float64)            # compute: float64
@@ -1186,7 +1186,7 @@ import jax.numpy as jnp
 from flax import nnx
 
 from hyperbolix.manifolds import Hyperboloid
-from hyperbolix.nn_layers import HypConv2DHyperboloidILNN, HypRegressionHyperboloid, hyp_flatten2d
+from hyperbolix.nn import HypConv2DHyperboloidILNN, HypRegressionHyperboloid, hyp_flatten2d
 
 hyperboloid, c = Hyperboloid(), 1.0
 conv = HypConv2DHyperboloidILNN(
@@ -1531,7 +1531,7 @@ The direction $v$ must be a unit vector: normalize learned directions before the
 origin the spatial gradient is exactly $-v$ in exact arithmetic. Near the origin the value is
 accurate to an absolute $\varepsilon$, not a relative one: for a point at radius 1e-8 along $v$,
 float32 returns 0 where the exact value is $-10^{-8}$, while the gradient stays right. The batched score
-`nn_layers.busemann_core._busemann_score`, used by the Busemann MLR/FC layers, applies the same
+`nn.busemann_core._busemann_score`, used by the Busemann MLR/FC layers, applies the same
 formula.
 
 For a model that needs float64 only in the score, use a float64 island: cast $\hat x$ and the class
@@ -1758,7 +1758,7 @@ error 8e-7 along a coordinate axis, about the storage floor of the input pair (1
 random direction, whose floor is 1.4e-5), and the unit radial tangent's
 $\lvert\langle v,v\rangle - 1\rvert$ has median 5.2e-5 at $a = 12$. `dist(x, x)` and `logmap(x, x)` are
 exactly 0, with a finite gradient. Code built on PV `dist` inherits this, e.g.
-`utils.helpers.compute_pairwise_distances` and `nn_layers.poincare_batchnorm.frechet_variance`.
+`utils.helpers.compute_pairwise_distances` and `nn.poincare_batchnorm.frechet_variance`.
 `ProperVelocityGyroBatchNorm` no longer calls it since 1.7.0: it reads the batch variance from the norm
 of the centred points.
 
@@ -1892,7 +1892,7 @@ Each manifold provides `is_in_manifold` for validation:
 
 ```python
 from hyperbolix.manifolds import Poincare, Hyperboloid
-from hyperbolix.nn_layers import spatial_to_hyperboloid
+from hyperbolix.nn import spatial_to_hyperboloid
 import jax.numpy as jnp
 
 poincare = Poincare()

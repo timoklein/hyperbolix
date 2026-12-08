@@ -21,7 +21,7 @@ from flax import nnx
 from hyperbolix import LearnableCurvature
 from hyperbolix.manifolds.hyperboloid import Hyperboloid
 from hyperbolix.manifolds.poincare import Poincare
-from hyperbolix.nn_layers import HypLinearPoincare
+from hyperbolix.nn import HypLinearPoincare
 from hyperbolix.optim import (
     ManifoldParam,
     get_manifold_info,

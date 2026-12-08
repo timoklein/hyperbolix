@@ -9,7 +9,7 @@ uv sync --locked --dev
 uv run pre-commit install
 ```
 
-Source is in `hyperbolix/` (`manifolds/`, `nn_layers/`, `optim/`,
+Source is in `hyperbolix/` (`manifolds/`, `nn/`, `optim/`,
 `decomposition/`, `distributions/`, `utils/`), tests in `tests/`, docs in `docs/`.
 Update dependencies with `uv lock --upgrade` (or `--upgrade-package jax`), then
 `uv sync --locked --dev`.
@@ -43,8 +43,8 @@ Pyright is configured in `pyproject.toml` (`[tool.pyright]`, `typeCheckingMode =
 uv run pytest -n auto
 
 # A directory, a file, one test
-uv run pytest tests/nn_layers/
-uv run pytest tests/nn_layers/test_hyperboloid_fgg.py
+uv run pytest tests/nn/
+uv run pytest tests/nn/test_hyperboloid_fgg.py
 uv run pytest tests/test_manifolds.py::test_dist_properties -v
 
 # Fast slice: dimension 2, float32 only (ids spell the dimension as a bare
@@ -158,11 +158,11 @@ instance (an `nnx.Module`) on the *caller's* model and passing its output as
     - Accept `rngs: nnx.Rngs` keyword-only
     - Name trainable params `kernel` and `bias`
     - Accept `c` (or `c_in` / `c_out`) at **call time**, not in `__init__`
-4. **Add tests** under `tests/nn_layers/test_<your_layer>.py`, parametrized
+4. **Add tests** under `tests/nn/test_<your_layer>.py`, parametrized
    over the standard fixtures (`seed_jax`, `dtype`, `manifold_and_c`).
    Include at minimum: forward shape, JIT compatibility, gradient finite-ness,
    and an init-distribution sanity check.
-5. **Export** from `hyperbolix/nn_layers/__init__.py` and add to its `__all__`.
+5. **Export** from `hyperbolix/nn/__init__.py` and add to its `__all__`.
 6. **Document it**:
     - API reference: add a `:::` autoreference to the relevant page under
       `docs/api-reference/nn-layers/` (e.g. `linear.md`, `convolutional.md`,

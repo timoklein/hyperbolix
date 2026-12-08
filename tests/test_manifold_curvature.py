@@ -578,7 +578,7 @@ PARAMETERIZATIONS = ["softplus", "log"]
 class TestTrainingIntegration:
     @pytest.mark.parametrize("parameterization", PARAMETERIZATIONS)
     def test_poincare_curvature_trains(self, parameterization):
-        from hyperbolix.nn_layers import HypLinearPoincarePP, HypRegressionPoincarePP
+        from hyperbolix.nn import HypLinearPoincarePP, HypRegressionPoincarePP
 
         manifold = Poincare(c=1.0)
 
@@ -617,7 +617,7 @@ class TestTrainingIntegration:
 
     @pytest.mark.parametrize("parameterization", PARAMETERIZATIONS)
     def test_hyperboloid_curvature_trains(self, parameterization):
-        from hyperbolix.nn_layers import FGGLinear, FGGLorentzMLR
+        from hyperbolix.nn import FGGLinear, FGGLorentzMLR
 
         manifold = Hyperboloid(c=1.0)
 
@@ -661,7 +661,7 @@ class TestTrainingIntegration:
 
     @pytest.mark.parametrize("parameterization", PARAMETERIZATIONS)
     def test_pv_curvature_trains(self, parameterization):
-        from hyperbolix.nn_layers import HypLinearPV, HypRegressionPV
+        from hyperbolix.nn import HypLinearPV, HypRegressionPV
 
         manifold = ProperVelocity(c=1.0)
 
@@ -717,7 +717,7 @@ class TestScanCompatibility:
         LearnableCurvature instance lives once on the model so there is no
         shared-reference aliasing.
         """
-        from hyperbolix.nn_layers import HypLinearPoincarePP
+        from hyperbolix.nn import HypLinearPoincarePP
 
         manifold = Poincare(c=0.1)
 

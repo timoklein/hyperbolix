@@ -27,7 +27,7 @@ from hyperbolix.manifolds import HalfSpace, Hyperboloid, Klein, Poincare, Proper
 from hyperbolix.manifolds import isometry_mappings as iso
 from hyperbolix.manifolds.hyperboloid import VERSION_DEFAULT
 from hyperbolix.manifolds.poincare import VERSION_MOBIUS_DIRECT
-from hyperbolix.nn_layers.hyperboloid_core import lorentz_midpoint
+from hyperbolix.nn.hyperboloid_core import lorentz_midpoint
 
 DIM = 3  # spatial dimension (hyperboloid ambient dimension is DIM + 1)
 N_POINTS = 20

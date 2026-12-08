@@ -1069,7 +1069,7 @@ def test_dtype_consistency():
 # That matters because callers recompute the same sum of squares. The hyperboloid time slot
 # ``x0 = sqrt(||x_s||**2 + 1/c)`` is checked against ``-x0**2 + ||x_s||**2 = -1/c``, and at
 # ``x0 ~ 34`` one float32 ulp of ``x0**2`` is 1.2e-4 -- larger than the 1e-4 tolerance the HRC
-# norm layers are asserted at (``tests/nn_layers/test_hypformer.py``). The same argument forbids
+# norm layers are asserted at (``tests/nn/test_hypformer.py``). The same argument forbids
 # the two-leg spelling ``safe_hypot(safe_norm(v), q)``: it rounds ``||v||`` and squares it again,
 # which is up to one ulp *of* ``sum(v**2)`` and cannot cancel. ``safe_hypot_norm`` is the
 # one-reduction form.

@@ -24,7 +24,7 @@ uv run mkdocs build --strict
 
 ## Verification
 
-- Run the test files that cover the change (manifolds → `test_manifolds.py`, optimizers → `test_optimizers.py`, FGG layers → `nn_layers/test_hyperboloid_fgg.py`). More than one or two files get `-n auto`; never run the full suite single-process.
+- Run the test files that cover the change (manifolds → `test_manifolds.py`, optimizers → `test_optimizers.py`, FGG layers → `nn/test_hyperboloid_fgg.py`). More than one or two files get `-n auto`; never run the full suite single-process.
 - When someone else's job holds the GPU, set `JAX_PLATFORMS=cpu`. Nothing else is needed on a GPU box: `tests/conftest.py` already stops the xdist workers from preallocating.
 - The suite is expected to pass on an A100 too. The few tests that need a GPU bound or reference take it from the `on_gpu` fixture (`tests/conftest.py`); which ones and why: `docs/user-guide/numerical-stability.md#gpu-test-suite`.
 
@@ -35,12 +35,12 @@ Pure JAX on Flax NNX.
 - **Manifold ops take single points**, `(dim,) -> scalar` or `(dim,) -> (dim,)`; batch with an explicit `jax.vmap`. NN layers batch internally in `__call__`.
 - **Manifolds are plain Python classes** (not `nnx.Module`), instantiated with a dtype (`Poincare(dtype=jnp.float64)`). All manifolds satisfy the `Manifold` protocol in `manifolds/protocol.py`, which types `c` as a scalar. `ProductManifold` takes a per-factor `cs` sequence instead and has no `c` attribute.
 - **A manifold's dtype decides.** Every manifold operation computes in, and returns, the dtype the manifold was instantiated with, whatever JAX's type promotion would do with the arguments (a float64 `c` with float32 points, for example). Cast every floating argument at the method boundary (`_cast` for points, `_cast_c` for `c`); an operation whose dtype depends on an argument's dtype is a bug.
-- **A seed gives the same weights with and without `jax_enable_x64`.** An init draws with an explicit `dtype`, and its scale is a Python float (`(2.0 / fan_in) ** 0.5`) or is computed on an array of `init_dtype(param_dtype)` (`nn_layers/_helpers.py`), never a JAX op on Python numbers (`jnp.sqrt(2.0 / fan_in)` is float64 under x64 and rounds differently). The same holds for constants in forward code: compute them on an array of `init_dtype(x.dtype)`, then cast the result to the input's dtype; computing a transcendental constant directly in bfloat16/float16 changes half-precision values. `tests/nn_layers/test_dtype_respected_x64.py` checks new sites against a process without x64.
+- **A seed gives the same weights with and without `jax_enable_x64`.** An init draws with an explicit `dtype`, and its scale is a Python float (`(2.0 / fan_in) ** 0.5`) or is computed on an array of `init_dtype(param_dtype)` (`nn/_helpers.py`), never a JAX op on Python numbers (`jnp.sqrt(2.0 / fan_in)` is float64 under x64 and rounds differently). The same holds for constants in forward code: compute them on an array of `init_dtype(x.dtype)`, then cast the result to the input's dtype; computing a transcendental constant directly in bfloat16/float16 changes half-precision values. `tests/nn/test_dtype_respected_x64.py` checks new sites against a process without x64.
 - **Curvature `c` is passed at call time**, never stored on a layer. Trainable curvature is `LearnableCurvature` (`utils/curvature.py`): it lives on the user's `nnx.Module` and returns the (optionally clamped) `c`. (The one exception is the `curvature=` tag on a `ManifoldParam`, which the Riemannian optimizers read; it must match the call-time `c`.)
 - **`version_idx`** selects an op variant. Keep it static under JIT (`functools.partial` or `static_argnums`): a traced index compiles every variant into one `lax.switch`.
 - **Layers take `manifold_module`** (a manifold instance), never raw functions, and name their parameters `kernel`/`bias`.
 - **`ManifoldParam`** (an `nnx.Param` subclass) tags manifold-valued parameters. The Riemannian optimizers in `optim/` detect it and give every other parameter a Euclidean update.
-- New hyperboloid layers reuse the shared ops in `nn_layers/hyperboloid_core.py` (`hrc`, `htc`, `lorentz_midpoint`, …).
+- New hyperboloid layers reuse the shared ops in `nn/hyperboloid_core.py` (`hrc`, `htc`, `lorentz_midpoint`, …).
 
 ### Weight initialization
 

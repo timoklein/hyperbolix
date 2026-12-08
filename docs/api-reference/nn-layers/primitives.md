@@ -16,11 +16,11 @@ The Hyperbolic Transformation Component (HTC) applies a Euclidean function to th
 `htc(...)[..., 1:]`, without computing the time coordinate; `HTCLinear(return_space=True)` uses it,
 which saves the backward pass the time coordinate's zero cotangent.
 
-::: hyperbolix.nn_layers.htc
+::: hyperbolix.nn.htc
     options:
       heading_level: 3
 
-::: hyperbolix.nn_layers.hrc
+::: hyperbolix.nn.hrc
     options:
       heading_level: 3
 
@@ -33,47 +33,47 @@ ball instead of the hyperboloid. `hcat_ambient_dim` gives the ambient width that
 LogCat produce over a receptive field, which is what you need to size the layer that
 consumes a concatenating conv.
 
-::: hyperbolix.nn_layers.spatial_to_hyperboloid
+::: hyperbolix.nn.spatial_to_hyperboloid
     options:
       heading_level: 3
 
-::: hyperbolix.nn_layers.sinh_lift_to_hyperboloid
+::: hyperbolix.nn.sinh_lift_to_hyperboloid
     options:
       heading_level: 3
 
-::: hyperbolix.nn_layers.busemann_fc_poincare_output
+::: hyperbolix.nn.busemann_fc_poincare_output
     options:
       heading_level: 3
 
-::: hyperbolix.nn_layers.build_spacelike_V
+::: hyperbolix.nn.build_spacelike_V
     options:
       heading_level: 3
 
-::: hyperbolix.nn_layers.hcat_ambient_dim
+::: hyperbolix.nn.hcat_ambient_dim
     options:
       heading_level: 3
 
-::: hyperbolix.nn_layers.extract_patches
+::: hyperbolix.nn.extract_patches
     options:
       heading_level: 3
 
 ## Midpoints & residuals
 
-::: hyperbolix.nn_layers.lorentz_midpoint
+::: hyperbolix.nn.lorentz_midpoint
     options:
       heading_level: 3
 
-::: hyperbolix.nn_layers.lorentz_residual
+::: hyperbolix.nn.lorentz_residual
     options:
       heading_level: 3
 
-::: hyperbolix.nn_layers.lorentz_scale
+::: hyperbolix.nn.lorentz_scale
     options:
       heading_level: 3
 
 ## Attention focus transform
 
-::: hyperbolix.nn_layers.focus_transform
+::: hyperbolix.nn.focus_transform
     options:
       heading_level: 3
 
@@ -87,15 +87,15 @@ is the GGBall weighted gyromidpoint (the Poincaré analog of `lorentz_midpoint`)
 scaled radius about 8 its float32 tail error and its second derivatives in the points are worse
 (see [the batch mean](../../user-guide/numerical-stability.md#poincare-batchnorm-mean)).
 
-::: hyperbolix.nn_layers.poincare_midpoint
+::: hyperbolix.nn.poincare_midpoint
     options:
       heading_level: 3
 
-::: hyperbolix.nn_layers.poincare_weighted_midpoint
+::: hyperbolix.nn.poincare_weighted_midpoint
     options:
       heading_level: 3
 
-::: hyperbolix.nn_layers.frechet_variance
+::: hyperbolix.nn.frechet_variance
     options:
       heading_level: 3
 
@@ -103,7 +103,7 @@ scaled radius about 8 its float32 tail error and its second derivatives in the p
 
 ```python
 import jax, jax.numpy as jnp
-from hyperbolix.nn_layers import lorentz_residual
+from hyperbolix.nn import lorentz_residual
 from hyperbolix.manifolds import Hyperboloid
 
 hyperboloid, c, d = Hyperboloid(), 1.0, 6

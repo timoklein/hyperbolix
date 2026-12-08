@@ -29,7 +29,7 @@ from jaxtyping import Array, Float
 
 from ..manifolds import Hyperboloid, Manifold, Poincare, ProductManifold
 from ..manifolds.protocol import ScalarCurvature
-from ..nn_layers.hyperboloid_core import lorentz_midpoint
+from ..nn.hyperboloid_core import lorentz_midpoint
 from ..utils.math_utils import tanh
 
 # Below this scaled distance a·coth(a) is evaluated as 1 + a²/3 (dropped term a⁴/45 ≈ 2e-14).

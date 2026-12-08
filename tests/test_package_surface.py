@@ -25,7 +25,7 @@ import sys
 import hyperbolix
 
 # Every subpackage under ``hyperbolix/`` that ships an ``__init__.py``.
-SUBPACKAGES = ("decomposition", "distributions", "manifolds", "nn_layers", "optim", "utils")
+SUBPACKAGES = ("decomposition", "distributions", "manifolds", "nn", "optim", "utils")
 
 # The one non-subpackage name the root deliberately re-exports.
 ROOT_SYMBOLS = ("LearnableCurvature",)
@@ -54,8 +54,8 @@ def test_root_all_lists_exactly_the_six_subpackages_and_no_layers() -> None:
     for name in hyperbolix.__all__:
         assert hasattr(hyperbolix, name), name
 
-    # No layer leaked in via a bare ``from .nn_layers import X``.
-    layer_names = set(hyperbolix.nn_layers.__all__)
+    # No layer leaked in via a bare ``from .nn import X``.
+    layer_names = set(hyperbolix.nn.__all__)
     assert not (set(hyperbolix.__all__) & layer_names)
     assert not hasattr(hyperbolix, "PoincareBatchNorm2D")
 

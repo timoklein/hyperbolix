@@ -15,7 +15,7 @@ Key Features:
 Example:
     >>> from flax import nnx
     >>> from hyperbolix.optim import riemannian_sgd
-    >>> from hyperbolix.nn_layers import HypLinearPoincare
+    >>> from hyperbolix.nn import HypLinearPoincare
     >>> from hyperbolix.manifolds.poincare import Poincare
     >>>
     >>> # Create model with manifold parameters

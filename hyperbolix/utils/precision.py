@@ -37,7 +37,7 @@ Pinned to ``HIGHEST``
   (``HypConv2DHyperboloidILNN``'s product is one pinned convolution of the spatial coordinates
   with the kernel);
 - the FGG product ``x @ V``, the one weight product of ``FGGLinear`` and ``FGGConv2D``:
-  in ``FGGLinear`` the matmul in ``nn_layers/hyperboloid_linear._fgg_linear_forward``, in
+  in ``FGGLinear`` the matmul in ``nn/hyperboloid_linear._fgg_linear_forward``, in
   ``FGGConv2D`` one pinned convolution of the spatial coordinates with ``V``'s spatial rows,
   plus the time term added elementwise. ``V`` absorbs the Minkowski metric, so the
   ``-x0*V0 + <x_s, V_s>`` cancellation happens *inside* a single accumulation — the same
@@ -180,9 +180,9 @@ in kind, the weight GEMM of every FGG layer, and is pinned on the measurement in
 above. Its cost on one H100: 2 % on the forward pass and 9 % on forward plus backward for an
 IMPALA-ResNet of FGG layers at batch 1,024, and 5 to 16 % on forward plus backward for a single layer.
 
-This module lives in ``utils/`` — a neutral home both ``manifolds/`` and ``nn_layers/`` can
-import from, since ``manifolds/`` must not depend on ``nn_layers/``. ``MATMUL_PRECISION`` was
-originally defined in ``hyperbolix.nn_layers.hyperboloid_core``, which re-exports it, so
+This module lives in ``utils/`` — a neutral home both ``manifolds/`` and ``nn/`` can
+import from, since ``manifolds/`` must not depend on ``nn/``. ``MATMUL_PRECISION`` was
+originally defined in ``hyperbolix.nn.hyperboloid_core``, which re-exports it, so
 ``hyperboloid_core.MATMUL_PRECISION`` keeps working.
 
 ``HIGHEST`` is a no-op on CPU (no TF32 path) and for float64 anywhere, so the pinning costs

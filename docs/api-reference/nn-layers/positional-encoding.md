@@ -13,21 +13,21 @@ NNX module wrapper is here.
 
 ## HOPE (Hyperbolic Rotary Positional Encoding)
 
-::: hyperbolix.nn_layers.hope
+::: hyperbolix.nn.hope
     options:
       heading_level: 3
 
-::: hyperbolix.nn_layers.hope_rotate_space
+::: hyperbolix.nn.hope_rotate_space
     options:
       heading_level: 3
 
-::: hyperbolix.nn_layers.HyperbolicRoPE
+::: hyperbolix.nn.HyperbolicRoPE
     options:
       heading_level: 3
 
 ## Hypformer Positional Encoding
 
-::: hyperbolix.nn_layers.HypformerPositionalEncoding
+::: hyperbolix.nn.HypformerPositionalEncoding
     options:
       heading_level: 3
 
@@ -40,7 +40,7 @@ NNX module wrapper is here.
 
 ## Lorentzian residual connection
 
-::: hyperbolix.nn_layers.LorentzResidual
+::: hyperbolix.nn.LorentzResidual
     options:
       heading_level: 3
 
@@ -49,7 +49,7 @@ NNX module wrapper is here.
 ```python
 import jax, jax.numpy as jnp
 from flax import nnx
-from hyperbolix.nn_layers import hope, HyperbolicRoPE
+from hyperbolix.nn import hope, HyperbolicRoPE
 from hyperbolix.manifolds import Hyperboloid
 
 batch, seq_len, d = 4, 16, 8

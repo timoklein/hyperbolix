@@ -74,7 +74,7 @@ from flax import nnx
 
 from hyperbolix import LearnableCurvature
 from hyperbolix.manifolds import Hyperboloid, Poincare
-from hyperbolix.nn_layers import FGGLinear
+from hyperbolix.nn import FGGLinear
 
 # Fixed curvature (default) — manifold.c is a Python float
 manifold = Hyperboloid(c=1.0)
@@ -148,7 +148,7 @@ from flax import nnx
 
 from hyperbolix import LearnableCurvature
 from hyperbolix.manifolds import Poincare
-from hyperbolix.nn_layers import HypConv2DPoincare
+from hyperbolix.nn import HypConv2DPoincare
 
 class HypResNetBlock(nnx.Module):
     def __init__(self, rngs: nnx.Rngs):
@@ -253,7 +253,7 @@ from flax import nnx
 
 from hyperbolix import LearnableCurvature
 from hyperbolix.manifolds import Poincare
-from hyperbolix.nn_layers import HypLinearPoincarePP
+from hyperbolix.nn import HypLinearPoincarePP
 
 manifold = Poincare(c=0.1)  # shared across layers — safe (plain class)
 

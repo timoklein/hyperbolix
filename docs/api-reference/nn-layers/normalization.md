@@ -16,7 +16,7 @@ variance, parallel transport, variance rescaling). Use between Poincaré conv la
 following the ResNet pattern `conv → bn → relu → conv → bn → skip`. The midpoint /
 variance helpers it builds on live in [Primitives](primitives.md).
 
-::: hyperbolix.nn_layers.PoincareBatchNorm2D
+::: hyperbolix.nn.PoincareBatchNorm2D
     options:
       heading_level: 3
 
@@ -47,23 +47,23 @@ above); the per-sample radial RMSNorm covers all three.
   direction. Möbius `scalar_mul` (Poincaré) and Lorentz/PV `scalar_mul` scale geodesic
   radius identically, so the same layer body serves all three models.
 
-::: hyperbolix.nn_layers.HyperboloidGyroBatchNorm
+::: hyperbolix.nn.HyperboloidGyroBatchNorm
     options:
       heading_level: 3
 
-::: hyperbolix.nn_layers.ProperVelocityGyroBatchNorm
+::: hyperbolix.nn.ProperVelocityGyroBatchNorm
     options:
       heading_level: 3
 
-::: hyperbolix.nn_layers.HyperboloidGyroRMSNorm
+::: hyperbolix.nn.HyperboloidGyroRMSNorm
     options:
       heading_level: 3
 
-::: hyperbolix.nn_layers.ProperVelocityGyroRMSNorm
+::: hyperbolix.nn.ProperVelocityGyroRMSNorm
     options:
       heading_level: 3
 
-::: hyperbolix.nn_layers.PoincareGyroRMSNorm
+::: hyperbolix.nn.PoincareGyroRMSNorm
     options:
       heading_level: 3
 
@@ -78,23 +78,23 @@ curvature-change support. `FGGMeanOnlyBatchNorm` pairs with
 mean without writing the running mean, for a call inside a JAX transform that does not
 carry the module as state.
 
-::: hyperbolix.nn_layers.HRCBatchNorm
+::: hyperbolix.nn.HRCBatchNorm
     options:
       heading_level: 3
 
-::: hyperbolix.nn_layers.HRCLayerNorm
+::: hyperbolix.nn.HRCLayerNorm
     options:
       heading_level: 3
 
-::: hyperbolix.nn_layers.HRCRMSNorm
+::: hyperbolix.nn.HRCRMSNorm
     options:
       heading_level: 3
 
-::: hyperbolix.nn_layers.HRCDropout
+::: hyperbolix.nn.HRCDropout
     options:
       heading_level: 3
 
-::: hyperbolix.nn_layers.FGGMeanOnlyBatchNorm
+::: hyperbolix.nn.FGGMeanOnlyBatchNorm
     options:
       heading_level: 3
 
@@ -107,7 +107,7 @@ scaling + optional learned rescaling), bounding the output norm via
 `rho_max = atanh(alpha) / sqrt(c)`. See the
 [boundary-pattern recipe](../../user-guide/nn-layers.md#the-euclidean-hyperbolic-boundary).
 
-::: hyperbolix.nn_layers.HyperPPFeatureScaling
+::: hyperbolix.nn.HyperPPFeatureScaling
     options:
       heading_level: 3
 
@@ -116,7 +116,7 @@ scaling + optional learned rescaling), bounding the output norm via
 ```python
 import jax
 from hyperbolix.manifolds import Hyperboloid, ProperVelocity
-from hyperbolix.nn_layers import HyperboloidGyroBatchNorm, HyperboloidGyroRMSNorm, ProperVelocityGyroRMSNorm
+from hyperbolix.nn import HyperboloidGyroBatchNorm, HyperboloidGyroRMSNorm, ProperVelocityGyroRMSNorm
 
 c = 1.0
 hyp = Hyperboloid()

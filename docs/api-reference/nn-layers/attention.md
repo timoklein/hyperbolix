@@ -22,15 +22,15 @@ values pass scaled radius about 6. Pass `centroid_form="variance"` for far value
 `score_dtype`, or to reproduce 1.6.0's outputs bit for bit (see "Centroid form" in the class
 docstring and [the attention score floor](../../user-guide/numerical-stability.md#attention-score-floor)).
 
-::: hyperbolix.nn_layers.HyperbolicLinearAttention
+::: hyperbolix.nn.HyperbolicLinearAttention
     options:
       heading_level: 3
 
-::: hyperbolix.nn_layers.HyperbolicSoftmaxAttention
+::: hyperbolix.nn.HyperbolicSoftmaxAttention
     options:
       heading_level: 3
 
-::: hyperbolix.nn_layers.HyperbolicFullAttention
+::: hyperbolix.nn.HyperbolicFullAttention
     options:
       heading_level: 3
 
@@ -47,7 +47,7 @@ bfloat16 training, `score_dtype=jnp.float32` forms the attention scores in float
 mixture-of-curvature feed-forward block that pairs with it is on the
 [Mixture of Curvature Experts](moe.md) page.
 
-::: hyperbolix.nn_layers.LorentzMLA
+::: hyperbolix.nn.LorentzMLA
     options:
       heading_level: 3
 
@@ -72,7 +72,7 @@ All three variants support `causal=True`: position `n` attends only to positions
 import jax, jax.numpy as jnp
 from flax import nnx
 from hyperbolix.manifolds import Hyperboloid
-from hyperbolix.nn_layers import HyperbolicLinearAttention
+from hyperbolix.nn import HyperbolicLinearAttention
 
 hyperboloid = Hyperboloid()
 B, N, A_in, D_out = 4, 8, 9, 8  # 8-dim spatial + 1 time

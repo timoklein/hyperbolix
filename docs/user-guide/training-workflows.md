@@ -17,7 +17,7 @@ import jax.numpy as jnp
 import optax
 from flax import nnx
 from hyperbolix.manifolds import Hyperboloid
-from hyperbolix.nn_layers import HTCLinear, HRCLayerNorm, HypRegressionHyperboloid
+from hyperbolix.nn import HTCLinear, HRCLayerNorm, HypRegressionHyperboloid
 
 
 class HTCClassifier(nnx.Module):

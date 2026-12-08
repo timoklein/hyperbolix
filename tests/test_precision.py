@@ -28,8 +28,8 @@ from hyperbolix.manifolds import proper_velocity as proper_velocity_module
 from hyperbolix.manifolds.hyperboloid import Hyperboloid
 from hyperbolix.manifolds.poincare import Poincare
 from hyperbolix.manifolds.proper_velocity import ProperVelocity
-from hyperbolix.nn_layers.hyperboloid_conv import FGGConv2D
-from hyperbolix.nn_layers.hyperboloid_linear import FGGLinear, HTCLinear
+from hyperbolix.nn.hyperboloid_conv import FGGConv2D
+from hyperbolix.nn.hyperboloid_linear import FGGLinear, HTCLinear
 from hyperbolix.utils.precision import MATMUL_PRECISION
 
 

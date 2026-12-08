@@ -18,31 +18,31 @@ update is DeepSeek-V3's sign rule, the one the HELM paper cites. The routing bia
 
 ## Mixture layer
 
-::: hyperbolix.nn_layers.LorentzMoE
+::: hyperbolix.nn.LorentzMoE
     options:
       heading_level: 3
 
 ## Components
 
-::: hyperbolix.nn_layers.LorentzMoEGate
+::: hyperbolix.nn.LorentzMoEGate
     options:
       heading_level: 3
 
-::: hyperbolix.nn_layers.LorentzSwiGLU
+::: hyperbolix.nn.LorentzSwiGLU
     options:
       heading_level: 3
 
 ## Load balancing
 
-::: hyperbolix.nn_layers.moe_sequence_balance_loss
+::: hyperbolix.nn.moe_sequence_balance_loss
     options:
       heading_level: 3
 
-::: hyperbolix.nn_layers.MoERoutingStats
+::: hyperbolix.nn.MoERoutingStats
     options:
       heading_level: 3
 
-::: hyperbolix.nn_layers.RoutingBias
+::: hyperbolix.nn.RoutingBias
     options:
       heading_level: 3
 
@@ -52,7 +52,7 @@ update is DeepSeek-V3's sign rule, the one the HELM paper cites. The routing bia
 import jax, jax.numpy as jnp
 from flax import nnx
 from hyperbolix.manifolds import Hyperboloid
-from hyperbolix.nn_layers import LorentzMoE, moe_sequence_balance_loss
+from hyperbolix.nn import LorentzMoE, moe_sequence_balance_loss
 
 dim, c = 9, 1.0  # 8 spatial dims + 1 time
 hyperboloid = Hyperboloid()

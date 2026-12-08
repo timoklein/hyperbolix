@@ -12,15 +12,15 @@ trade-offs) see the [NN Layers guide](../../user-guide/nn-layers.md#linear-fully
 
 ## Poincaré
 
-::: hyperbolix.nn_layers.HypLinearPoincare
+::: hyperbolix.nn.HypLinearPoincare
     options:
       heading_level: 3
 
-::: hyperbolix.nn_layers.HypLinearPoincarePP
+::: hyperbolix.nn.HypLinearPoincarePP
     options:
       heading_level: 3
 
-::: hyperbolix.nn_layers.HypLinearPoincareBusemann
+::: hyperbolix.nn.HypLinearPoincareBusemann
     options:
       heading_level: 3
 
@@ -31,23 +31,23 @@ the Lorentz analog of the HNN++ formulation; the Busemann FC decides with
 point-to-*horosphere* distances. `HTCLinear` (the robust default) is documented here;
 the foundational `htc()` function lives in [Primitives](primitives.md).
 
-::: hyperbolix.nn_layers.HTCLinear
+::: hyperbolix.nn.HTCLinear
     options:
       heading_level: 3
 
-::: hyperbolix.nn_layers.HypLinearHyperboloidFHCNN
+::: hyperbolix.nn.HypLinearHyperboloidFHCNN
     options:
       heading_level: 3
 
-::: hyperbolix.nn_layers.HypLinearHyperboloidFHNN
+::: hyperbolix.nn.HypLinearHyperboloidFHNN
     options:
       heading_level: 3
 
-::: hyperbolix.nn_layers.HypLinearHyperboloidPLFC
+::: hyperbolix.nn.HypLinearHyperboloidPLFC
     options:
       heading_level: 3
 
-::: hyperbolix.nn_layers.HypLinearHyperboloidBusemann
+::: hyperbolix.nn.HypLinearHyperboloidBusemann
     options:
       heading_level: 3
 
@@ -58,7 +58,7 @@ sinh/arcsinh cancellation in the Lorentzian activation chain. It defaults to a
 norm-preserving `fan_out` init suited to unnormalized stacks — see the
 [init-scales note](../../user-guide/nn-layers.md#initialization-scales).
 
-::: hyperbolix.nn_layers.FGGLinear
+::: hyperbolix.nn.FGGLinear
     options:
       heading_level: 3
 
@@ -70,7 +70,7 @@ $v_k(x)$ is the PV multinomial-logistic-regression signed margin. PV is an
 unconstrained $\mathbb{R}^n$ model, so inputs and outputs are Euclidean with no
 projection step.
 
-::: hyperbolix.nn_layers.HypLinearPV
+::: hyperbolix.nn.HypLinearPV
     options:
       heading_level: 3
 
@@ -79,7 +79,7 @@ projection step.
 ```python
 import jax
 from flax import nnx
-from hyperbolix.nn_layers import HypLinearPoincare
+from hyperbolix.nn import HypLinearPoincare
 from hyperbolix.manifolds import Poincare
 
 poincare = Poincare()

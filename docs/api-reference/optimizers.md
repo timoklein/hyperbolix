@@ -28,7 +28,7 @@ layers keep all their weights Euclidean and need neither; see the
 import jax.numpy as jnp
 from flax import nnx
 from hyperbolix.optim import riemannian_sgd
-from hyperbolix.nn_layers import HypLinearPoincare
+from hyperbolix.nn import HypLinearPoincare
 from hyperbolix.manifolds import Poincare
 
 poincare = Poincare()

@@ -101,7 +101,7 @@ from flax import nnx
 import optax
 from hyperbolix import LearnableCurvature
 from hyperbolix.manifolds import Hyperboloid
-from hyperbolix.nn_layers import HypLinearHyperboloidPLFC
+from hyperbolix.nn import HypLinearHyperboloidPLFC
 
 
 class Model(nnx.Module):

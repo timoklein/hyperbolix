@@ -16,7 +16,7 @@ from flax import nnx
 
 from hyperbolix import LearnableCurvature
 from hyperbolix.manifolds import Hyperboloid, Poincare
-from hyperbolix.nn_layers import (
+from hyperbolix.nn import (
     FGGLinear,
     HRCLayerNorm,
     HTCLinear,
@@ -216,7 +216,7 @@ For the hybrid case on Hyperboloid, `HyperPPFeatureScaling` is the canonical
 recipe to prepare Euclidean features before `expmap_0`:
 
 ```python
-from hyperbolix.nn_layers import HyperPPFeatureScaling
+from hyperbolix.nn import HyperPPFeatureScaling
 
 hyperboloid, c, feature_dim = Hyperboloid(), 1.0, 16
 x_euclidean = jax.random.normal(jax.random.PRNGKey(0), (4, feature_dim))  # backbone output
@@ -348,7 +348,7 @@ Lorentzian residual after each. `hidden` is ambient, `x_BSA` has shape `(B, S, h
 
 ```python
 import math
-from hyperbolix.nn_layers import HRCRMSNorm, LorentzMLA, LorentzMoE, LorentzResidual
+from hyperbolix.nn import HRCRMSNorm, LorentzMLA, LorentzMoE, LorentzResidual
 
 class HELMBlock(nnx.Module):
     def __init__(self, hidden: int, *, rngs: nnx.Rngs):

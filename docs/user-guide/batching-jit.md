@@ -95,7 +95,7 @@ batch axes; they are for hyperboloid points only, not Poincaré ball points.
 ```python
 from flax import nnx
 from hyperbolix.manifolds import Hyperboloid
-from hyperbolix.nn_layers import HypLinearPoincare, hyp_relu
+from hyperbolix.nn import HypLinearPoincare, hyp_relu
 
 layer = HypLinearPoincare(manifold_module=poincare, in_dim=128, out_dim=64, rngs=nnx.Rngs(0))
 x_in = jax.vmap(poincare.expmap_0, in_axes=(0, None))(
@@ -114,7 +114,7 @@ in-place parameter and optimizer updates, so the model never trains.
 
 ```python
 import optax
-from hyperbolix.nn_layers import HypLinearPoincarePP
+from hyperbolix.nn import HypLinearPoincarePP
 
 model = HypLinearPoincarePP(manifold_module=poincare, in_dim=16, out_dim=4, rngs=nnx.Rngs(0))
 optimizer = nnx.Optimizer(model, optax.adam(1e-2), wrt=nnx.Param)

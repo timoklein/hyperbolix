@@ -127,7 +127,7 @@ Here's a simple 2-layer hyperbolic network:
 import jax
 import jax.numpy as jnp
 from flax import nnx
-from hyperbolix.nn_layers import HypLinearPoincare
+from hyperbolix.nn import HypLinearPoincare
 from hyperbolix.manifolds import Poincare
 
 poincare = Poincare()

@@ -82,7 +82,7 @@ def riemannian_sgd(
     >>> import jax.numpy as jnp
     >>> from flax import nnx
     >>> from hyperbolix.optim import riemannian_sgd
-    >>> from hyperbolix.nn_layers import HypLinearPoincare
+    >>> from hyperbolix.nn import HypLinearPoincare
     >>> from hyperbolix.manifolds import Poincare
     >>>
     >>> # Create model with manifold parameters

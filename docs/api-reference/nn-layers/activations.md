@@ -13,59 +13,59 @@ wrappers, and **curvature-changing** `hrc_*` (`c_in → c_out`).
 
 ## Curvature-preserving (Hyperboloid)
 
-::: hyperbolix.nn_layers.hyp_relu
+::: hyperbolix.nn.hyp_relu
     options:
       heading_level: 3
 
-::: hyperbolix.nn_layers.hyp_leaky_relu
+::: hyperbolix.nn.hyp_leaky_relu
     options:
       heading_level: 3
 
-::: hyperbolix.nn_layers.hyp_tanh
+::: hyperbolix.nn.hyp_tanh
     options:
       heading_level: 3
 
-::: hyperbolix.nn_layers.hyp_swish
+::: hyperbolix.nn.hyp_swish
     options:
       heading_level: 3
 
-::: hyperbolix.nn_layers.hyp_gelu
+::: hyperbolix.nn.hyp_gelu
     options:
       heading_level: 3
 
 ## Poincaré (tangent-space wrappers)
 
-::: hyperbolix.nn_layers.poincare_relu
+::: hyperbolix.nn.poincare_relu
     options:
       heading_level: 3
 
-::: hyperbolix.nn_layers.poincare_leaky_relu
+::: hyperbolix.nn.poincare_leaky_relu
     options:
       heading_level: 3
 
-::: hyperbolix.nn_layers.poincare_tanh
+::: hyperbolix.nn.poincare_tanh
     options:
       heading_level: 3
 
 ## Curvature-changing (HRC-based)
 
-::: hyperbolix.nn_layers.hrc_relu
+::: hyperbolix.nn.hrc_relu
     options:
       heading_level: 3
 
-::: hyperbolix.nn_layers.hrc_leaky_relu
+::: hyperbolix.nn.hrc_leaky_relu
     options:
       heading_level: 3
 
-::: hyperbolix.nn_layers.hrc_tanh
+::: hyperbolix.nn.hrc_tanh
     options:
       heading_level: 3
 
-::: hyperbolix.nn_layers.hrc_swish
+::: hyperbolix.nn.hrc_swish
     options:
       heading_level: 3
 
-::: hyperbolix.nn_layers.hrc_gelu
+::: hyperbolix.nn.hrc_gelu
     options:
       heading_level: 3
 
@@ -73,7 +73,7 @@ wrappers, and **curvature-changing** `hrc_*` (`c_in → c_out`).
 
 ```python
 import jax, jax.numpy as jnp
-from hyperbolix.nn_layers import hyp_relu, hrc_relu
+from hyperbolix.nn import hyp_relu, hrc_relu
 
 x = jax.random.normal(jax.random.PRNGKey(0), (10, 5))
 x_amb = jnp.concatenate([jnp.sqrt(jnp.sum(x**2, -1, keepdims=True) + 1.0), x], -1)  # (10, 6)

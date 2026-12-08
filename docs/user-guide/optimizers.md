@@ -90,7 +90,7 @@ them is just:
 
 ```python
 from hyperbolix.optim import riemannian_adam
-from hyperbolix.nn_layers import HypLinearPoincare
+from hyperbolix.nn import HypLinearPoincare
 
 model = HypLinearPoincare(manifold_module=poincare, in_dim=32, out_dim=16, rngs=rngs)
 optimizer = nnx.Optimizer(model, riemannian_adam(1e-3), wrt=nnx.Param)

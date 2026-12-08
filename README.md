@@ -35,7 +35,7 @@ import jax
 import jax.numpy as jnp
 from flax import nnx
 from hyperbolix.manifolds import Poincare
-from hyperbolix.nn_layers import HypLinearPoincare
+from hyperbolix.nn import HypLinearPoincare
 
 # Plain Python manifold class (optionally float64; pass `c=` for fixed curvature)
 poincare = Poincare()  # dtype=jnp.float64 also needs jax.config.update("jax_enable_x64", True)
@@ -131,7 +131,7 @@ import optax
 from flax import nnx
 from hyperbolix import LearnableCurvature
 from hyperbolix.manifolds import Hyperboloid
-from hyperbolix.nn_layers import HypLinearHyperboloidPLFC
+from hyperbolix.nn import HypLinearHyperboloidPLFC
 
 class Model(nnx.Module):
     def __init__(self, rngs):

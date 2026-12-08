@@ -20,7 +20,7 @@ from hyperbolix.decomposition import frechet_mean
 from hyperbolix.distributions import wrapped_normal_hyperboloid as wn
 from hyperbolix.manifolds import Euclidean, HalfSpace, Hyperboloid, Klein, Poincare, ProductManifold, ProperVelocity
 from hyperbolix.manifolds import isometry_mappings as iso
-from hyperbolix.nn_layers.hyperboloid_core import lorentz_midpoint
+from hyperbolix.nn.hyperboloid_core import lorentz_midpoint
 
 # One seed is enough for the fixed-point properties below: each item already averages over
 # 20-24 wrapped-normal points, and the assertions (Karcher stationarity, the two-point

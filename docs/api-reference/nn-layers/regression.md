@@ -12,15 +12,15 @@ $u_k(x) = -\alpha_k B^{v_k}(x) + b_k$ from the closed-form Busemann function
 
 ## Poincaré
 
-::: hyperbolix.nn_layers.HypRegressionPoincare
+::: hyperbolix.nn.HypRegressionPoincare
     options:
       heading_level: 3
 
-::: hyperbolix.nn_layers.HypRegressionPoincarePP
+::: hyperbolix.nn.HypRegressionPoincarePP
     options:
       heading_level: 3
 
-::: hyperbolix.nn_layers.HypRegressionPoincareBusemann
+::: hyperbolix.nn.HypRegressionPoincareBusemann
     options:
       heading_level: 3
 
@@ -29,15 +29,15 @@ $u_k(x) = -\alpha_k B^{v_k}(x) + b_k$ from the closed-form Busemann function
 `FGGLorentzMLR` is the FGG-family head (Klis et al. 2026); pair it with an FGG linear
 stack.
 
-::: hyperbolix.nn_layers.HypRegressionHyperboloid
+::: hyperbolix.nn.HypRegressionHyperboloid
     options:
       heading_level: 3
 
-::: hyperbolix.nn_layers.HypRegressionHyperboloidBusemann
+::: hyperbolix.nn.HypRegressionHyperboloidBusemann
     options:
       heading_level: 3
 
-::: hyperbolix.nn_layers.FGGLorentzMLR
+::: hyperbolix.nn.FGGLorentzMLR
     options:
       heading_level: 3
 
@@ -46,7 +46,7 @@ stack.
 `HypRegressionPV` (Chen et al. 2026, Thm 5.2 / Eq. 19) returns the Euclidean signed
 margin to each PV hyperplane — feed to a standard softmax cross-entropy loss.
 
-::: hyperbolix.nn_layers.HypRegressionPV
+::: hyperbolix.nn.HypRegressionPV
     options:
       heading_level: 3
 
@@ -55,7 +55,7 @@ margin to each PV hyperplane — feed to a standard softmax cross-entropy loss.
 ```python
 import jax
 from flax import nnx
-from hyperbolix.nn_layers import HypRegressionPoincare
+from hyperbolix.nn import HypRegressionPoincare
 from hyperbolix.manifolds import Poincare
 
 poincare = Poincare()

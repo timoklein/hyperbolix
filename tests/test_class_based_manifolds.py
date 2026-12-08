@@ -378,7 +378,7 @@ def test_dtype_policy_casts_inputs_to_manifold_dtype(case: ManifoldCase) -> None
 #
 # The documented contract is single-point + explicit ``jax.vmap``, but a number of call sites hand
 # these ops a ``(B, dim)`` array directly and rely on the last-axis reductions broadcasting --
-# ``tests/nn_layers/test_regression_layers.py::test_linear_then_regression_poincare`` is one, via
+# ``tests/nn/test_regression_layers.py::test_linear_then_regression_poincare`` is one, via
 # ``Poincare.proj``. Nothing pinned that, so the ``safe_norm`` sweep could turn a whole-array
 # reduction (a scalar, which broadcasts against anything) into a last-axis one (shape ``(B,)``,
 # which does not) and the breakage surfaced only in an unrelated layer test.
