@@ -101,22 +101,31 @@ from flax import nnx
 import optax
 from hyperbolix import LearnableCurvature
 from hyperbolix.manifolds import Hyperboloid
-from hyperbolix.nn import HypLinearHyperboloidPLFC
+from hyperbolix.nn import HyperboloidPLFCLinear
 
 
 class Model(nnx.Module):
     def __init__(self, rngs: nnx.Rngs):
-        self.manifold = Hyperboloid(c=1.0)               # static, shared
-        self.curvature = LearnableCurvature(             # one per distinct c
+        self.manifold = Hyperboloid()  # static, shared
+        self.curvature = LearnableCurvature(  # one per distinct c
             init_c=1.0,
-            parameterization="log",                      # default; or "softplus"
-            c_min=0.1, c_max=10.0,                       # the default: init_c / 10, init_c * 10
+            parameterization="log",  # default; or "softplus"
+            c_min=0.1,
+            c_max=10.0,  # the default: init_c / 10, init_c * 10
         )
-        self.fc = HypLinearHyperboloidPLFC(self.manifold, 33, 65, rngs=rngs)
+        self.fc = HyperboloidPLFCLinear(
+            in_dim=33,
+            out_dim=65,
+            rngs=rngs,
+            input_space="manifold",
+            init="reference",
+            init_scale=0.02,
+            dtype=self.manifold.dtype,
+        )
 
     def __call__(self, x):
-        c = self.curvature()                              # positive, clamped
-        return self.fc(x, c=c)
+        c = self.curvature()  # positive, clamped
+        return self.fc(x, c)
 
 
 # Updated by any standard Euclidean optimizer — no Riemannian optimizer needed.
@@ -152,20 +161,10 @@ from hyperbolix.manifolds import Poincare
 poincare = Poincare()
 
 # Set of points on Poincaré ball
-points = jnp.array([
-    [0.1, 0.2],
-    [0.3, -0.1],
-    [-0.2, 0.4],
-    [0.0, 0.0]
-])
+points = jnp.array([[0.1, 0.2], [0.3, -0.1], [-0.2, 0.4], [0.0, 0.0]])
 
 # Compute all pairwise distances
-dist_matrix = compute_pairwise_distances(
-    points,
-    manifold_module=poincare,
-    c=1.0,
-    version_idx=0
-)
+dist_matrix = compute_pairwise_distances(points, poincare, 1.0)
 
 # Result: (4, 4) matrix of distances
 print(dist_matrix.shape)  # (4, 4)
@@ -193,8 +192,8 @@ points_proj = jax.vmap(poincare.proj, in_axes=(0, None))(points, 1.0)
 # Compute delta-hyperbolicity
 delta, diameter, rel_delta = get_delta(
     points_proj,
-    manifold_module=poincare,
-    c=1.0,
+    poincare,
+    1.0,
     sample_size=500,  # at most this many points are used (default 1500)
     key=jax.random.PRNGKey(42),  # Only used when len(points) > sample_size
 )
@@ -222,14 +221,10 @@ The Gromov delta quantifies tree-likeness:
 
     poincare = Poincare()
 
+
     @jax.jit
     def compute_all_distances(points, c):
-        return compute_pairwise_distances(
-            points,
-            manifold_module=poincare,
-            c=c,
-            version_idx=0
-        )
+        return compute_pairwise_distances(points, poincare, c)
     ```
 
 !!! note "Subsampling"
@@ -238,8 +233,8 @@ The Gromov delta quantifies tree-likeness:
     ```python
     delta, diameter, rel_delta = get_delta(
         points,
-        manifold_module=poincare,
-        c=1.0,
+        poincare,
+        1.0,
         sample_size=100,  # default sample_size is 1500
         key=jax.random.PRNGKey(42),
     )

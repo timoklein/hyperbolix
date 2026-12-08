@@ -17,33 +17,35 @@ import jax.numpy as jnp
 import optax
 from flax import nnx
 from hyperbolix.manifolds import Hyperboloid
-from hyperbolix.nn import HTCLinear, HRCLayerNorm, HypRegressionHyperboloid
+from hyperbolix.nn import HyperboloidHTCLinear, HyperboloidHRCLayerNorm, HyperboloidFHCNNMLR
 
 
 class HTCClassifier(nnx.Module):
     def __init__(self, ambient: int, num_classes: int, *, rngs: nnx.Rngs):
-        spatial = ambient - 1                                 # HTC out_features is spatial
-        self.manifold = Hyperboloid(c=1.0)
-        self.fc1 = HTCLinear(in_features=ambient, out_features=spatial, rngs=rngs)
-        self.norm = HRCLayerNorm(num_features=spatial, rngs=rngs)
-        self.fc2 = HTCLinear(in_features=ambient, out_features=spatial, rngs=rngs)
-        self.head = HypRegressionHyperboloid(
-            manifold_module=self.manifold,
-            in_dim=ambient, out_dim=num_classes, rngs=rngs,
+        self.manifold = Hyperboloid()
+        self.fc1 = HyperboloidHTCLinear(in_dim=ambient, out_dim=ambient, rngs=rngs)
+        self.norm = HyperboloidHRCLayerNorm(dim=ambient, rngs=rngs)
+        self.fc2 = HyperboloidHTCLinear(in_dim=ambient, out_dim=ambient, rngs=rngs)
+        self.head = HyperboloidFHCNNMLR(
+            in_dim=ambient,
+            out_dim=num_classes,
+            rngs=rngs,
+            input_space="manifold",
+            dtype=self.manifold.dtype,
         )
 
     def __call__(self, x):
-        h = self.fc1(x, c_in=1.0, c_out=1.0)
-        h = self.norm(h, c_in=1.0, c_out=1.0)
-        h = self.fc2(h, c_in=1.0, c_out=1.0)
-        return self.head(h, c=1.0)
+        h = self.fc1(x, 1.0, c_out=1.0)
+        h = self.norm(h, 1.0, c_out=1.0)
+        h = self.fc2(h, 1.0, c_out=1.0)
+        return self.head(h, 1.0)
 
 
 def make_synthetic(key, n, spatial, num_classes, c=1.0):
     k1, k2 = jax.random.split(key)
-    feats = jax.random.normal(k1, (n, spatial)) * 0.3        # small-norm Euclidean features
+    feats = jax.random.normal(k1, (n, spatial)) * 0.3  # small-norm Euclidean features
     time = jnp.sqrt(jnp.sum(feats**2, axis=-1, keepdims=True) + 1.0 / c)
-    x = jnp.concatenate([time, feats], axis=-1)              # constraint projection -> ambient
+    x = jnp.concatenate([time, feats], axis=-1)  # constraint projection -> ambient
     w = jax.random.normal(k2, (spatial, num_classes))
     y = jnp.argmax(feats @ w, axis=-1)
     return x, y

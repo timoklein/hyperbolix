@@ -64,12 +64,12 @@ from hyperbolix.manifolds import Poincare
 poincare_f32 = Poincare()
 x = jnp.array([0.1, 0.2])
 y = jnp.array([0.8, 0.5])
-dist = poincare_f32.dist(x, y, c=1.0)
+dist = poincare_f32.dist(x, y, 1.0)
 
 # Float64 (high precision) — inputs are automatically cast
 jax.config.update("jax_enable_x64", True)  # required for float64
 poincare_f64 = Poincare(dtype=jnp.float64)
-dist = poincare_f64.dist(x, y, c=1.0)  # returns float64
+dist = poincare_f64.dist(x, y, 1.0)  # returns float64
 ```
 
 ### Precision Requirements by Distance
@@ -666,14 +666,29 @@ parameter/optimizer-state memory:
 import jax.numpy as jnp
 from flax import nnx
 from hyperbolix.manifolds import Poincare
-from hyperbolix.nn import HypLinearPoincarePP
+from hyperbolix.nn import PoincarePPLinear
 
 # Requires global x64 (JAX_ENABLE_X64=1) for the float64 compute path.
-manifold = Poincare(dtype=jnp.float64)            # compute: float64
-layer = HypLinearPoincarePP(manifold, 64, 32, rngs=nnx.Rngs(0))  # storage: float32 (default)
+manifold = Poincare(dtype=jnp.float64)  # compute: float64
+layer = PoincarePPLinear(
+    in_dim=64,
+    out_dim=32,
+    rngs=nnx.Rngs(0),
+    input_space="manifold",
+    init="fan_in",
+    dtype=manifold.dtype,
+)  # storage: float32 (default)
 
 # Fully-float64 networks are an explicit opt-in:
-layer_f64 = HypLinearPoincarePP(manifold, 64, 32, rngs=nnx.Rngs(0), param_dtype=jnp.float64)
+layer_f64 = PoincarePPLinear(
+    in_dim=64,
+    out_dim=32,
+    rngs=nnx.Rngs(0),
+    param_dtype=jnp.float64,
+    input_space="manifold",
+    init="fan_in",
+    dtype=manifold.dtype,
+)
 ```
 
 !!! note "Parameter dtype rarely matters"
@@ -1186,25 +1201,35 @@ import jax.numpy as jnp
 from flax import nnx
 
 from hyperbolix.manifolds import Hyperboloid
-from hyperbolix.nn import HypConv2DHyperboloidILNN, HypRegressionHyperboloid, hyp_flatten2d
+from hyperbolix.nn import HyperboloidILNNConv2D, HyperboloidFHCNNMLR, hyperboloid_flatten2d
 
 hyperboloid, c = Hyperboloid(), 1.0
-conv = HypConv2DHyperboloidILNN(
-    manifold_module=hyperboloid, in_channels=17, out_channels=9,
-    kernel_size=3, stride=2, rngs=nnx.Rngs(0),
+conv = HyperboloidILNNConv2D(
+    in_channels=17,
+    out_channels=9,
+    kernel_size=3,
+    stride=2,
+    rngs=nnx.Rngs(0),
+    input_space="manifold",
+    dtype=hyperboloid.dtype,
 )
-head = HypRegressionHyperboloid(
-    manifold_module=hyperboloid, in_dim=4 * 4 * 8 + 1, out_dim=10, rngs=nnx.Rngs(1),
+head = HyperboloidFHCNNMLR(
+    in_dim=4 * 4 * 8 + 1,
+    out_dim=10,
+    rngs=nnx.Rngs(1),
+    input_space="manifold",
+    dtype=hyperboloid.dtype,
 )
 
 v = 0.1 * jax.random.normal(jax.random.PRNGKey(2), (8, 8, 8, 17))
-x = jax.vmap(jax.vmap(jax.vmap(hyperboloid.expmap_0, in_axes=(0, None)), in_axes=(0, None)), in_axes=(0, None))(
-    v.at[..., 0].set(0.0), c
-)                                          # (8, 8, 8, 17) on-manifold feature map
+x = jax.vmap(
+    jax.vmap(jax.vmap(hyperboloid.expmap_0, in_axes=(0, None)), in_axes=(0, None)),
+    in_axes=(0, None),
+)(v.at[..., 0].set(0.0), c)  # (8, 8, 8, 17) on-manifold feature map
 
-feat = conv(x, c)                          # (8, 4, 4, 9)  — 9 ambient = 8 spatial + time
-flat = hyp_flatten2d(feat, hyperboloid, c)  # (8, 129)     — 4*4*8 spatial + one time
-logits = head(flat, c)                     # (8, 10)
+feat = conv(x, c)  # (8, 4, 4, 9)  — 9 ambient = 8 spatial + time
+flat = hyperboloid_flatten2d(feat, c)  # (8, 129)     — 4*4*8 spatial + one time
+logits = head(flat, c)  # (8, 10)
 ```
 
 **Width bookkeeping.** `hyp_flatten2d` grows the ambient dimension from `A` per pixel
@@ -1778,19 +1803,9 @@ x = jnp.array([0.1, 0.2])
 y = jnp.array([0.3, 0.4])
 c = 1.0
 
-# Version 0: Direct Möbius distance (default)
-d0 = poincare.dist(x, y, c, version_idx=poincare.VERSION_MOBIUS_DIRECT)
-
-# Version 1: Möbius via addition
-d1 = poincare.dist(x, y, c, version_idx=poincare.VERSION_MOBIUS)
-
-# Version 2: metric-tensor form; `dist` runs version 0's body (identical values)
-d2 = poincare.dist(x, y, c, version_idx=poincare.VERSION_METRIC_TENSOR)
-
-print(f"Version 0: {d0:.6f}")
-print(f"Version 1: {d1:.6f}")
-print(f"Version 2: {d2:.6f}")
-# 0 and 2 are identical; 1 agrees here but saturates on far pairs
+# One formula: the cancellation-free arcsinh form
+d = poincare.dist(x, y, c)
+print(f"{d:.6f}")
 ```
 
 | slot | `dist` | `dist_0` |
@@ -1859,11 +1874,11 @@ x = hyperboloid.proj(jnp.array([1.0, 0.1, 0.2]), c=1.0)
 y = hyperboloid.proj(jnp.array([1.0, 0.3, 0.4]), c=1.0)
 c = 1.0
 
-# VERSION_DEFAULT (0): cancellation-free hyperbolic-haversine distance — the default.
-d0 = hyperboloid.dist(x, y, c, version_idx=hyperboloid.VERSION_DEFAULT)
+# Default: cancellation-free hyperbolic-haversine distance.
+d0 = hyperboloid.dist(x, y, c)
 
-# VERSION_SMOOTHENED (1): same evaluation, with a strictly-positive floor at coincidence.
-d1 = hyperboloid.dist(x, y, c, version_idx=hyperboloid.VERSION_SMOOTHENED)
+# smoothed=True: same evaluation, with a strictly-positive floor at coincidence.
+d1 = hyperboloid.dist(x, y, c, smoothed=True)
 ```
 
 Use `VERSION_DEFAULT` for new code. Use `VERSION_SMOOTHENED` when a downstream `1/dist` or
@@ -1905,7 +1920,7 @@ assert poincare.is_in_manifold(x, c=1.0)
 # Hyperboloid: -x₀² + Σxᵢ² = -1/c  (with x₀ > 0). Building the ambient point
 # from its spatial part is the only way to land on the sheet exactly:
 # x₀ = sqrt(||x_spatial||² + 1/c).
-x_ambient = spatial_to_hyperboloid(jnp.array([0.2, 0.3, 0.1]), 1.0, 1.0)  # (dim+1,)
+x_ambient = spatial_to_hyperboloid(jnp.array([0.2, 0.3, 0.1]), 1.0, c_out=1.0)  # (dim+1,)
 assert hyperboloid.is_in_manifold(x_ambient, c=1.0)
 ```
 

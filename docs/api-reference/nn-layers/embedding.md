@@ -7,11 +7,11 @@ available: a `ManifoldParam` table of ambient points trained with
 time coordinate is rebuilt in the forward pass and trained with any Euclidean optimizer.
 `lorentz_embedding_init` builds the manifold-parameterized table.
 
-::: hyperbolix.nn.LorentzEmbedding
+::: hyperbolix.nn.HyperboloidEmbedding
     options:
       heading_level: 3
 
-::: hyperbolix.nn.lorentz_embedding_init
+::: hyperbolix.nn.hyperboloid_embedding_init
     options:
       heading_level: 3
 
@@ -21,13 +21,13 @@ time coordinate is rebuilt in the forward pass and trained with any Euclidean op
 import jax.numpy as jnp
 import optax
 from flax import nnx
-from hyperbolix.nn import LorentzEmbedding
+from hyperbolix.nn import HyperboloidEmbedding
 from hyperbolix.optim import riemannian_adam
 
-emb = LorentzEmbedding(num_embeddings=100, features=9, rngs=nnx.Rngs(0), c=1.0)
+emb = HyperboloidEmbedding(num_embeddings=100, dim=9, rngs=nnx.Rngs(0), c=1.0)
 ids = jnp.array([[3, 7, 7], [1, 0, 42]])
-points = emb(ids)                       # (2, 3, 9) on the hyperboloid at c = 1
-points_c2 = emb(ids, c_out=2.0)         # the same rows mapped onto the c = 2 sheet
+points = emb(ids, 1.0)  # (2, 3, 9) on the hyperboloid at c = 1
+points_c2 = emb(ids, 2.0)  # the same rows mapped onto the c = 2 sheet
 
 # The manifold table takes a Riemannian step; other nnx.Params take a plain Adam step.
 optimizer = nnx.Optimizer(emb, riemannian_adam(1e-3), wrt=nnx.Param)

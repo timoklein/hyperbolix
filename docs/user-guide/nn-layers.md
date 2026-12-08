@@ -17,14 +17,14 @@ from flax import nnx
 from hyperbolix import LearnableCurvature
 from hyperbolix.manifolds import Hyperboloid, Poincare
 from hyperbolix.nn import (
-    FGGLinear,
-    HRCLayerNorm,
-    HTCLinear,
-    HyperbolicSoftmaxAttention,
+    HyperboloidFGGLinear,
+    HyperboloidHRCLayerNorm,
+    HyperboloidHTCLinear,
+    HyperboloidSoftmaxAttention,
     HyperPPFeatureScaling,
-    HypRegressionHyperboloid,
-    HypRegressionPoincarePP,
-    lorentz_residual,
+    HyperboloidFHCNNMLR,
+    PoincarePPMLR,
+    hyperboloid_residual,
 )
 
 rngs = nnx.Rngs(0)
@@ -154,10 +154,10 @@ count — ambient (d+1) vs. spatial (d). The full table lives in the
 Example: a hyperboloid network with 32 latent spatial dims:
 
 ```python
-manifold = Hyperboloid(c=1.0)
-fc1 = FGGLinear(in_features=33, out_features=33, rngs=rngs)   # ambient
-norm = HRCLayerNorm(num_features=32, rngs=rngs)               # spatial
-fc2 = FGGLinear(in_features=33, out_features=33, rngs=rngs)   # ambient
+manifold = Hyperboloid()
+fc1 = HyperboloidFGGLinear(in_dim=33, out_dim=33, rngs=rngs, init_gain=1.0)  # ambient
+norm = HyperboloidHRCLayerNorm(dim=33, rngs=rngs)  # ambient
+fc2 = HyperboloidFGGLinear(in_dim=33, out_dim=33, rngs=rngs, init_gain=1.0)  # ambient
 ```
 
 ## Initialization Scales
@@ -248,19 +248,20 @@ init, and converges across a wide range of configurations.
 ```python
 class HTCClassifier(nnx.Module):
     def __init__(self, in_dim: int, hidden: int, num_classes: int, *, rngs: nnx.Rngs):
-        # in_dim is AMBIENT (d+1); hidden is SPATIAL — HTCLinear.out_features
-        # is the one exception to "Hyperboloid layers take ambient" (see
-        # Channel Conventions above), so its output is ambient (hidden + 1)
-        self.manifold = Hyperboloid(c=1.0)
-        self.fc1 = HTCLinear(in_features=in_dim, out_features=hidden, rngs=rngs)
-        self.norm = HRCLayerNorm(num_features=hidden, rngs=rngs)  # SPATIAL
-        self.fc2 = HTCLinear(in_features=hidden + 1, out_features=hidden, rngs=rngs)
-        self.head = HypRegressionHyperboloid(
-            manifold_module=self.manifold,
-            in_dim=hidden + 1, out_dim=num_classes, rngs=rngs,
+        # every width is AMBIENT (d+1); hidden is the spatial latent size
+        self.manifold = Hyperboloid()
+        self.fc1 = HyperboloidHTCLinear(in_dim=in_dim, out_dim=hidden + 1, rngs=rngs)
+        self.norm = HyperboloidHRCLayerNorm(dim=hidden + 1, rngs=rngs)
+        self.fc2 = HyperboloidHTCLinear(in_dim=hidden + 1, out_dim=hidden + 1, rngs=rngs)
+        self.head = HyperboloidFHCNNMLR(
+            in_dim=hidden + 1,
+            out_dim=num_classes,
+            rngs=rngs,
+            input_space="manifold",
+            dtype=self.manifold.dtype,
         )
 
-    def __call__(self, x_BAi: jax.Array, c: float = 1.0) -> jax.Array:
+    def __call__(self, x_BAi: jax.Array, c: float) -> jax.Array:
         h = self.fc1(x_BAi, c)
         h = self.norm(h, c)
         h = self.fc2(h, c)
@@ -269,7 +270,7 @@ class HTCClassifier(nnx.Module):
 
 model = HTCClassifier(in_dim=33, hidden=32, num_classes=10, rngs=rngs)
 x_BAi = Hyperboloid().proj_batch(jnp.ones((4, 33)), 1.0)  # (4, 33) points
-logits = model(x_BAi)                                     # (4, 10)
+logits = model(x_BAi, 1.0)  # (4, 10)
 ```
 
 ### Pattern 2: Hybrid CNN backbone + Poincaré head
@@ -290,22 +291,24 @@ setting the flag.
 ```python
 from hyperbolix import LearnableCurvature
 
+
 class HybridCNN(nnx.Module):
     def __init__(self, num_classes: int, *, rngs: nnx.Rngs):
         self.stem = nnx.Conv(3, 64, kernel_size=(3, 3), rngs=rngs)  # Euclidean
-        self.pool = lambda x: jnp.mean(x, axis=(1, 2))               # GAP
-        self.poincare = Poincare(c=0.1)
-        self.curvature = LearnableCurvature(init_c=0.1)              # per van Spengler
-        self.head = HypRegressionPoincarePP(
-            manifold_module=self.poincare,
-            in_dim=64, out_dim=num_classes, rngs=rngs,
+        self.pool = lambda x: jnp.mean(x, axis=(1, 2))  # GAP
+        self.poincare = Poincare()
+        self.curvature = LearnableCurvature(init_c=0.1)  # per van Spengler
+        self.head = PoincarePPMLR(
+            in_dim=64,
+            out_dim=num_classes,
+            rngs=rngs,
             input_space="tangent",  # takes the Euclidean features, no expmap_0
         )
 
     def __call__(self, images: jax.Array) -> jax.Array:
         c = self.curvature()
         features = self.pool(jax.nn.relu(self.stem(images)))  # (B, 64) Euclidean
-        return self.head(features, c)                          # (B, num_classes) logits
+        return self.head(features, c)  # (B, num_classes) logits
 
 
 model = HybridCNN(num_classes=10, rngs=rngs)
@@ -318,27 +321,27 @@ logits = model(jnp.ones((2, 8, 8, 3)))  # (2, 10)
 class HypTransformerBlock(nnx.Module):
     def __init__(self, dim_ambient: int, n_heads: int, *, rngs: nnx.Rngs):
         d_spatial = dim_ambient - 1
-        self.attn_norm = HRCLayerNorm(num_features=d_spatial, rngs=rngs)
-        self.attn = HyperbolicSoftmaxAttention(
-            in_features=dim_ambient, out_features=d_spatial, num_heads=n_heads, rngs=rngs,
+        self.attn_norm = HyperboloidHRCLayerNorm(dim=d_spatial + 1, rngs=rngs)
+        self.attn = HyperboloidSoftmaxAttention(
+            in_dim=dim_ambient, out_dim=d_spatial + 1, num_heads=n_heads, rngs=rngs
         )
-        self.mlp_norm = HRCLayerNorm(num_features=d_spatial, rngs=rngs)
-        # HTCLinear.out_features is spatial: mlp_in returns 4 * d_spatial + 1 ambient
-        self.mlp_in = HTCLinear(in_features=dim_ambient,
-                                out_features=4 * d_spatial, rngs=rngs)
-        self.mlp_out = HTCLinear(in_features=4 * d_spatial + 1,
-                                 out_features=d_spatial, rngs=rngs)
+        self.mlp_norm = HyperboloidHRCLayerNorm(dim=d_spatial + 1, rngs=rngs)
+        # mlp_in returns 4 * d_spatial + 1 ambient
+        self.mlp_in = HyperboloidHTCLinear(in_dim=dim_ambient, out_dim=4 * d_spatial + 1, rngs=rngs)
+        self.mlp_out = HyperboloidHTCLinear(
+            in_dim=4 * d_spatial + 1, out_dim=d_spatial + 1, rngs=rngs
+        )
 
     def __call__(self, x_BLAi: jax.Array, c: float) -> jax.Array:
-        h = self.attn(self.attn_norm(x_BLAi, c), c)
-        x_BLAi = lorentz_residual(x_BLAi, h, w_y=1.0, c=c)  # weighted Lorentzian midpoint
+        h = self.attn(self.attn_norm(x_BLAi, c), c, causal=False)
+        x_BLAi = hyperboloid_residual(x_BLAi, h, c, w_y=1.0)  # weighted Lorentzian midpoint
         h = self.mlp_out(self.mlp_in(self.mlp_norm(x_BLAi, c), c), c)
-        return lorentz_residual(x_BLAi, h, w_y=1.0, c=c)
+        return hyperboloid_residual(x_BLAi, h, c, w_y=1.0)
 
 
 block = HypTransformerBlock(dim_ambient=9, n_heads=2, rngs=rngs)
 x_BLAi = Hyperboloid().proj_batch(jnp.ones((2, 5, 9)), 1.0)  # (B=2, L=5, A=9) points
-y_BLAi = block(x_BLAi, c=1.0)                                  # (2, 5, 9)
+y_BLAi = block(x_BLAi, 1.0)  # (2, 5, 9)
 ```
 
 ### Pattern 3b: HELM-style decoder block
@@ -348,26 +351,34 @@ Lorentzian residual after each. `hidden` is ambient, `x_BSA` has shape `(B, S, h
 
 ```python
 import math
-from hyperbolix.nn import HRCRMSNorm, LorentzMLA, LorentzMoE, LorentzResidual
+from hyperbolix.nn import HyperboloidHRCRMSNorm, HyperboloidMLA, HyperboloidMoE, HyperboloidResidual
+
 
 class HELMBlock(nnx.Module):
     def __init__(self, hidden: int, *, rngs: nnx.Rngs):
-        self.attn_norm = HRCRMSNorm(hidden - 1, rngs=rngs)              # SPATIAL
-        self.attn = LorentzMLA(
-            hidden, num_heads=8, kv_lora_rank=64, qk_nope_head_dim=32,
-            qk_rope_head_dim=17, v_head_dim=33, rngs=rngs,              # rope/v dims are AMBIENT
+        self.attn_norm = HyperboloidHRCRMSNorm(dim=hidden, rngs=rngs)
+        self.attn = HyperboloidMLA(
+            dim=hidden,
+            num_heads=8,
+            kv_lora_rank=64,
+            qk_nope_head_dim=32,
+            qk_rope_head_dim=17,
+            v_head_dim=33,
+            rngs=rngs,  # rope/v dims are AMBIENT
         )
-        self.moe_norm = HRCRMSNorm(hidden - 1, rngs=rngs)
-        self.moe = LorentzMoE(hidden, inter_dim=512, num_routed=8, num_shared=1, top_k=2, rngs=rngs)
+        self.moe_norm = HyperboloidHRCRMSNorm(dim=hidden, rngs=rngs)
+        self.moe = HyperboloidMoE(
+            dim=hidden, inter_dim=512, num_routed=8, num_shared=1, top_k=2, rngs=rngs
+        )
         # HELM-style residual: learnable softplus weight, fixed output scale sqrt(hidden)
-        self.attn_res = LorentzResidual(scale=True, init_gamma=math.sqrt(hidden))
-        self.moe_res = LorentzResidual(scale=True, init_gamma=math.sqrt(hidden))
+        self.attn_res = HyperboloidResidual(scale=True, init_gamma=math.sqrt(hidden))
+        self.moe_res = HyperboloidResidual(scale=True, init_gamma=math.sqrt(hidden))
 
     def __call__(self, x_BSA: jax.Array, c: float):
-        h = self.attn(self.attn_norm(x_BSA, c, c), c)                   # causal by default
-        x_BSA = self.attn_res(x_BSA, h, c=c)
-        h, stats = self.moe(self.moe_norm(x_BSA, c, c), c)
-        return self.moe_res(x_BSA, h, c=c), stats
+        h = self.attn(self.attn_norm(x_BSA, c, c_out=c), c, causal=True)
+        x_BSA = self.attn_res(x_BSA, h, c)
+        h, stats = self.moe(self.moe_norm(x_BSA, c, c_out=c), c)
+        return self.moe_res(x_BSA, h, c), stats
 ```
 
 Add `moe_sequence_balance_loss(stats, alpha=1e-4)` to the loss, and call

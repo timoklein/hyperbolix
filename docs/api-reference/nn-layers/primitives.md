@@ -16,11 +16,11 @@ The Hyperbolic Transformation Component (HTC) applies a Euclidean function to th
 `htc(...)[..., 1:]`, without computing the time coordinate; `HTCLinear(return_space=True)` uses it,
 which saves the backward pass the time coordinate's zero cotangent.
 
-::: hyperbolix.nn.htc
+::: hyperbolix.nn.hyperboloid_htc
     options:
       heading_level: 3
 
-::: hyperbolix.nn.hrc
+::: hyperbolix.nn.hyperboloid_hrc
     options:
       heading_level: 3
 
@@ -59,15 +59,15 @@ consumes a concatenating conv.
 
 ## Midpoints & residuals
 
-::: hyperbolix.nn.lorentz_midpoint
+::: hyperbolix.nn.hyperboloid_midpoint
     options:
       heading_level: 3
 
-::: hyperbolix.nn.lorentz_residual
+::: hyperbolix.nn.hyperboloid_residual
     options:
       heading_level: 3
 
-::: hyperbolix.nn.lorentz_scale
+::: hyperbolix.nn.hyperboloid_scale
     options:
       heading_level: 3
 
@@ -103,7 +103,7 @@ scaled radius about 8 its float32 tail error and its second derivatives in the p
 
 ```python
 import jax, jax.numpy as jnp
-from hyperbolix.nn import lorentz_residual
+from hyperbolix.nn import hyperboloid_residual
 from hyperbolix.manifolds import Hyperboloid
 
 hyperboloid, c, d = Hyperboloid(), 1.0, 6
@@ -111,6 +111,6 @@ x = jax.random.normal(jax.random.PRNGKey(0), (8, d + 1))
 y = jax.random.normal(jax.random.PRNGKey(1), (8, d + 1))
 x = jax.vmap(hyperboloid.proj, in_axes=(0, None))(x, c)
 y = jax.vmap(hyperboloid.proj, in_axes=(0, None))(y, c)
-result = lorentz_residual(x, y, w_y=0.3, c=c)  # weighted Lorentzian midpoint (skip connection)
+result = hyperboloid_residual(x, y, c, w_y=0.3)  # weighted Lorentzian midpoint (skip connection)
 print(result.shape)  # (8, 7)
 ```

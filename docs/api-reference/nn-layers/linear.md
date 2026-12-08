@@ -12,15 +12,15 @@ trade-offs) see the [NN Layers guide](../../user-guide/nn-layers.md#linear-fully
 
 ## Poincaré
 
-::: hyperbolix.nn.HypLinearPoincare
+::: hyperbolix.nn.PoincareGaneaLinear
     options:
       heading_level: 3
 
-::: hyperbolix.nn.HypLinearPoincarePP
+::: hyperbolix.nn.PoincarePPLinear
     options:
       heading_level: 3
 
-::: hyperbolix.nn.HypLinearPoincareBusemann
+::: hyperbolix.nn.PoincareBusemannLinear
     options:
       heading_level: 3
 
@@ -31,23 +31,23 @@ the Lorentz analog of the HNN++ formulation; the Busemann FC decides with
 point-to-*horosphere* distances. `HTCLinear` (the robust default) is documented here;
 the foundational `htc()` function lives in [Primitives](primitives.md).
 
-::: hyperbolix.nn.HTCLinear
+::: hyperbolix.nn.HyperboloidHTCLinear
     options:
       heading_level: 3
 
-::: hyperbolix.nn.HypLinearHyperboloidFHCNN
+::: hyperbolix.nn.HyperboloidFHCNNLinear
     options:
       heading_level: 3
 
-::: hyperbolix.nn.HypLinearHyperboloidFHNN
+::: hyperbolix.nn.HyperboloidFHNNLinear
     options:
       heading_level: 3
 
-::: hyperbolix.nn.HypLinearHyperboloidPLFC
+::: hyperbolix.nn.HyperboloidPLFCLinear
     options:
       heading_level: 3
 
-::: hyperbolix.nn.HypLinearHyperboloidBusemann
+::: hyperbolix.nn.HyperboloidBusemannLinear
     options:
       heading_level: 3
 
@@ -58,7 +58,7 @@ sinh/arcsinh cancellation in the Lorentzian activation chain. It defaults to a
 norm-preserving `fan_out` init suited to unnormalized stacks — see the
 [init-scales note](../../user-guide/nn-layers.md#initialization-scales).
 
-::: hyperbolix.nn.FGGLinear
+::: hyperbolix.nn.HyperboloidFGGLinear
     options:
       heading_level: 3
 
@@ -70,7 +70,7 @@ $v_k(x)$ is the PV multinomial-logistic-regression signed margin. PV is an
 unconstrained $\mathbb{R}^n$ model, so inputs and outputs are Euclidean with no
 projection step.
 
-::: hyperbolix.nn.HypLinearPV
+::: hyperbolix.nn.PVLinear
     options:
       heading_level: 3
 
@@ -79,15 +79,17 @@ projection step.
 ```python
 import jax
 from flax import nnx
-from hyperbolix.nn import HypLinearPoincare
+from hyperbolix.nn import PoincareGaneaLinear
 from hyperbolix.manifolds import Poincare
 
 poincare = Poincare()
-layer = HypLinearPoincare(manifold_module=poincare, in_dim=32, out_dim=16, rngs=nnx.Rngs(0))
+layer = PoincareGaneaLinear(
+    in_dim=32, out_dim=16, rngs=nnx.Rngs(0), input_space="manifold", c=1.0, dtype=poincare.dtype
+)
 
 x = jax.random.normal(jax.random.PRNGKey(1), (10, 32)) * 0.3
 x_proj = jax.vmap(poincare.proj, in_axes=(0, None))(x, 1.0)
-output = layer(x_proj, c=1.0)
+output = layer(x_proj, 1.0)
 print(output.shape)  # (10, 16)
 ```
 

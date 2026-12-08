@@ -28,25 +28,19 @@ layers keep all their weights Euclidean and need neither; see the
 import jax.numpy as jnp
 from flax import nnx
 from hyperbolix.optim import riemannian_sgd
-from hyperbolix.nn import HypLinearPoincare
+from hyperbolix.nn import PoincareGaneaLinear
 from hyperbolix.manifolds import Poincare
 
 poincare = Poincare()
 
 # Create model with hyperbolic parameters
-model = HypLinearPoincare(
-    manifold_module=poincare,
-    in_dim=32,
-    out_dim=16,
-    rngs=nnx.Rngs(0)
+model = PoincareGaneaLinear(
+    in_dim=32, out_dim=16, rngs=nnx.Rngs(0), input_space="manifold", c=1.0, dtype=poincare.dtype
 )
 
 # Create Riemannian SGD optimizer
-optimizer = nnx.Optimizer(
-    model,
-    riemannian_sgd(learning_rate=0.01, momentum=0.9),
-    wrt=nnx.Param
-)
+optimizer = nnx.Optimizer(model, riemannian_sgd(learning_rate=0.01, momentum=0.9), wrt=nnx.Param)
+
 
 # Training step (use nnx.jit, not jax.jit, if you compile it:
 # a jax.jit step drops the in-place parameter and optimizer updates)

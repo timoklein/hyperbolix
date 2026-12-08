@@ -13,23 +13,23 @@ wrappers, and **curvature-changing** `hrc_*` (`c_in → c_out`).
 
 ## Curvature-preserving (Hyperboloid)
 
-::: hyperbolix.nn.hyp_relu
+::: hyperbolix.nn.hyperboloid_relu
     options:
       heading_level: 3
 
-::: hyperbolix.nn.hyp_leaky_relu
+::: hyperbolix.nn.hyperboloid_leaky_relu
     options:
       heading_level: 3
 
-::: hyperbolix.nn.hyp_tanh
+::: hyperbolix.nn.hyperboloid_tanh
     options:
       heading_level: 3
 
-::: hyperbolix.nn.hyp_swish
+::: hyperbolix.nn.hyperboloid_swish
     options:
       heading_level: 3
 
-::: hyperbolix.nn.hyp_gelu
+::: hyperbolix.nn.hyperboloid_gelu
     options:
       heading_level: 3
 
@@ -47,38 +47,16 @@ wrappers, and **curvature-changing** `hrc_*` (`c_in → c_out`).
     options:
       heading_level: 3
 
-## Curvature-changing (HRC-based)
-
-::: hyperbolix.nn.hrc_relu
-    options:
-      heading_level: 3
-
-::: hyperbolix.nn.hrc_leaky_relu
-    options:
-      heading_level: 3
-
-::: hyperbolix.nn.hrc_tanh
-    options:
-      heading_level: 3
-
-::: hyperbolix.nn.hrc_swish
-    options:
-      heading_level: 3
-
-::: hyperbolix.nn.hrc_gelu
-    options:
-      heading_level: 3
-
 ## Example
 
 ```python
 import jax, jax.numpy as jnp
-from hyperbolix.nn import hyp_relu, hrc_relu
+from hyperbolix.nn import hyperboloid_relu
 
 x = jax.random.normal(jax.random.PRNGKey(0), (10, 5))
 x_amb = jnp.concatenate([jnp.sqrt(jnp.sum(x**2, -1, keepdims=True) + 1.0), x], -1)  # (10, 6)
 
-y = hyp_relu(x_amb, c=1.0)              # curvature-preserving
-y2 = hrc_relu(x_amb, c_in=1.0, c_out=2.0)  # 1.0 → 2.0
+y = hyperboloid_relu(x_amb, 1.0)  # curvature-preserving
+y2 = hyperboloid_relu(x_amb, 1.0, c_out=2.0)  # 1.0 → 2.0
 print(y.shape)  # (10, 6) — same shape, still on the hyperboloid
 ```
