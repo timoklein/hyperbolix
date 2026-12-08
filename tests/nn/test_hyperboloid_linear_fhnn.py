@@ -585,3 +585,31 @@ def test_signature_requires_arguments_and_curvature(name):
             cls(**{k: v for k, v in full.items() if k != arg})
     with pytest.raises(TypeError, match="positional"):
         cls(*kwargs.values(), rngs=nnx.Rngs(0))
+
+
+# --------------------------------------------------------------------------- #
+# dtype=None: the layer computes in, and returns, the input's dtype
+# --------------------------------------------------------------------------- #
+_DTYPE_CLASSES = {
+    "fhcnn_linear": (HyperboloidFHCNNLinear, {"in_dim": 5, "out_dim": 4}),
+    "fhnn_linear": (HyperboloidFHNNLinear, {"in_dim": 5, "out_dim": 4}),
+    "fhcnn_mlr": (HyperboloidFHCNNMLR, {"in_dim": 5, "out_dim": 3}),
+}
+
+
+@pytest.mark.parametrize("input_space", ["manifold", "tangent"])
+@pytest.mark.parametrize("x_dtype", [jnp.float32, jnp.float64, jnp.bfloat16], ids=["f32", "f64", "bf16"])
+@pytest.mark.parametrize("name", sorted(_DTYPE_CLASSES))
+def test_default_dtype_follows_the_input(name, x_dtype, input_space):
+    """A layer built without ``dtype`` returns the input's dtype, with the same bits as ``dtype=<input dtype>``."""
+    cls, kwargs = _DTYPE_CLASSES[name]
+    v = jax.random.normal(jax.random.PRNGKey(3), (4, 5), dtype=jnp.float32).at[:, 0].set(0.0) * 0.5
+    x = v if input_space == "tangent" else jax.vmap(get_hyperboloid(jnp.float32).expmap_0, in_axes=(0, None))(v, 1.0)
+    x = x.astype(x_dtype)
+
+    y_default = cls(**kwargs, input_space=input_space, rngs=nnx.Rngs(0))(x, 1.0)
+    y_pinned = cls(**kwargs, input_space=input_space, rngs=nnx.Rngs(0), dtype=x_dtype)(x, 1.0)
+
+    assert y_default.dtype == jnp.dtype(x_dtype)
+    assert y_pinned.dtype == jnp.dtype(x_dtype)
+    assert jnp.array_equal(y_default, y_pinned)
