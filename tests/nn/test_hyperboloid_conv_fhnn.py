@@ -5,6 +5,8 @@ every layer in the library lives in ``test_layer_contract.py``; only
 HyperboloidFHNNConv2D-specific tests stay here.
 """
 
+import functools
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -12,7 +14,7 @@ import pytest
 from flax import nnx
 
 from hyperbolix.manifolds import Hyperboloid
-from hyperbolix.nn import HyperboloidFHNNConv2D
+from hyperbolix.nn import HyperboloidFHNNConv2D, hyperboloid_relu, hyperboloid_tanh
 
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
@@ -292,6 +294,44 @@ def test_native_with_activation_matches_patch_path(geometry, dtype, activation):
         got, expected = conv(x, c), conv._patch_forward(x, c, None)
     assert got.dtype == expected.dtype == dtype and got.shape == expected.shape
     assert _max_rel_diff(got, expected) <= (1e-12 if dtype == jnp.float64 else 2e-6)
+
+
+@pytest.mark.parametrize(
+    "activation",
+    [
+        functools.partial(hyperboloid_relu, c=0.7),
+        functools.partial(hyperboloid_tanh, c=0.7),
+        jax.nn.softmax,
+        lambda z: z / jnp.linalg.norm(z, axis=-1, keepdims=True),
+        lambda z: z - jnp.mean(z, axis=0),
+    ],
+    ids=["hyperboloid_relu", "hyperboloid_tanh", "softmax", "normalize_last_axis", "center_first_axis"],
+)
+def test_non_elementwise_activation_raises(activation):
+    """An activation that is not elementwise raises at construction: the native path applies it to the padded
+    spatial map and to the time coordinate separately, so a function of the whole point (a hyperboloid
+    activation, a softmax, a normalization) would give a different layer, O(1) off, without an error, and
+    train and eval would compute different functions (active dropout keeps the patch path)."""
+    with pytest.raises(ValueError, match="elementwise"):
+        _fhnn_conv(FHNN_NATIVE_GEOMETRIES[0], jnp.float32, activation=activation)
+
+
+def test_elementwise_check_runs_under_tracing():
+    """The construction-time check also works when the layer is built abstractly or under jit."""
+    geometry = FHNN_NATIVE_GEOMETRIES[0]
+
+    def build(activation):
+        return HyperboloidFHNNConv2D(
+            in_channels=4, out_channels=6, kernel_size=3, input_space="manifold", rngs=nnx.Rngs(0), activation=activation
+        )
+
+    abstract = nnx.eval_shape(lambda: build(jax.nn.relu))
+    assert abstract.activation is jax.nn.relu
+    with pytest.raises(ValueError, match="elementwise"):
+        nnx.eval_shape(lambda: build(jax.nn.softmax))
+    x = _image((2, *geometry[4], 4), 0.7, jnp.float32)
+    out = jax.jit(lambda x: build(jax.nn.gelu)(x, 0.7))(x)
+    assert np.all(np.isfinite(np.asarray(out)))
 
 
 @pytest.mark.parametrize("activation", [jax.nn.relu, _shifted_tanh], ids=lambda f: f.__name__)
