@@ -586,6 +586,63 @@ def test_hrc_batchnorm_constructor_use_running_average():
     assert jnp.array_equal(flipped.bn.mean[...], mean_before)
 
 
+def test_hrc_batchnorm_update_running_stats():
+    """``update_running_stats=False`` normalizes with the batch statistics and leaves the running ones alone.
+
+    The default (``True``) moves them; ``False`` gives the same output, eagerly, under ``nnx.jit`` and in the
+    gradient; it is ignored with the running statistics; and a module closed over in ``nnx.fori_loop`` runs
+    with it, where the write of the default raises.
+    """
+    import flax
+
+    x = jax.random.normal(jax.random.PRNGKey(42), (32, 5)) + 0.5
+    x = jax.vmap(hyperboloid.proj, in_axes=(0, None))(x, 1.0)
+
+    updated = HyperboloidHRCBatchNorm(dim=5, rngs=nnx.Rngs(0))
+    frozen = HyperboloidHRCBatchNorm(dim=5, rngs=nnx.Rngs(0))
+    y_updated = updated(x, 1.0, c_out=0.5)
+    assert not jnp.all(updated.bn.mean[...] == 0.0) and not jnp.all(updated.bn.var[...] == 1.0)
+    assert jnp.array_equal(frozen(x, 1.0, c_out=0.5, update_running_stats=False), y_updated)
+    assert jnp.all(frozen.bn.mean[...] == 0.0) and jnp.all(frozen.bn.var[...] == 1.0)
+
+    @nnx.jit(static_argnums=2)
+    def forward(model, inputs, update):
+        return model(inputs, 1.0, c_out=0.5, update_running_stats=update)
+
+    # Under jit against jit (XLA may fuse the eager arithmetic differently).
+    y_updated_jit = forward(HyperboloidHRCBatchNorm(dim=5, rngs=nnx.Rngs(0)), x, True)
+    assert jnp.array_equal(forward(frozen, x, False), y_updated_jit)
+    assert jnp.all(frozen.bn.mean[...] == 0.0) and jnp.all(frozen.bn.var[...] == 1.0)
+
+    def loss(model, update):
+        return jnp.sum(model(x, 1.0, update_running_stats=update)[:, 1:] ** 2)
+
+    grads_frozen = nnx.grad(loss)(HyperboloidHRCBatchNorm(dim=5, rngs=nnx.Rngs(0)), False)
+    grads_updated = nnx.grad(loss)(HyperboloidHRCBatchNorm(dim=5, rngs=nnx.Rngs(0)), True)
+    for g_frozen, g_updated in zip(jax.tree.leaves(grads_frozen), jax.tree.leaves(grads_updated), strict=True):
+        assert jnp.array_equal(g_frozen, g_updated)
+    assert any(jnp.any(g != 0.0) for g in jax.tree.leaves(grads_frozen))
+
+    # With the running statistics the switch changes nothing.
+    assert jnp.array_equal(
+        updated(x, 1.0, use_running_average=True, update_running_stats=False), updated(x, 1.0, use_running_average=True)
+    )
+
+    def run(update):
+        bn = HyperboloidHRCBatchNorm(dim=5, rngs=nnx.Rngs(0))
+
+        def body(i, acc):
+            return acc + jnp.sum(bn(x, 1.0, update_running_stats=update))
+
+        return nnx.fori_loop(0, 2, body, jnp.zeros((), dtype=x.dtype)), bn
+
+    with pytest.raises(flax.errors.TraceContextError):
+        run(True)
+    out, bn = run(False)
+    assert jnp.isfinite(out)
+    assert jnp.all(bn.bn.mean[...] == 0.0) and jnp.all(bn.bn.var[...] == 1.0)
+
+
 def test_hrc_batchnorm_float64_keeps_float64_running_statistics():
     """``param_dtype=float64`` stores the running statistics in float64.
 

@@ -456,7 +456,7 @@ def test_hypconv_hyperboloid_invalid_init_errors():
 
 
 # --------------------------------------------------------------------------- #
-# pad_mode on HyperboloidFHCNNConv2D (default "edge", as before) and extract_patches validation
+# pad_mode on HyperboloidFHCNNConv2D (default "origin"; 1.7: "edge") and extract_patches validation
 # --------------------------------------------------------------------------- #
 def _feature_map(c, dtype=jnp.float64, shape=(2, 5, 6, 4), seed=0):
     space = np.random.default_rng(seed).standard_normal((*shape[:-1], shape[-1] - 1)) * 0.4
@@ -489,42 +489,40 @@ def test_hypconv_hyperboloid_pad_mode_matches_padding_by_hand(pad_mode, c):
     )
 
 
-def test_hypconv_hyperboloid_pad_mode_defaults_to_edge():
-    """The 1.6 default stays ``"edge"``: the default layer is the layer of earlier releases."""
-    manifold = Hyperboloid(dtype=jnp.float32)
+def test_hypconv_hyperboloid_pad_mode_defaults_to_origin():
+    """The 2.0 default is ``"origin"`` (1.7: ``"edge"``), and ``pad_mode="edge"`` still gives the 1.7 layer."""
     x = _feature_map(1.0, dtype=jnp.float32)
-    default = HyperboloidFHCNNConv2D(
-        in_channels=4,
-        out_channels=5,
-        kernel_size=3,
-        rngs=nnx.Rngs(0),
-        input_space="manifold",
-        dtype=manifold.dtype,
-    )
-    edge = HyperboloidFHCNNConv2D(
-        in_channels=4,
-        out_channels=5,
-        kernel_size=3,
-        rngs=nnx.Rngs(0),
-        pad_mode="edge",
-        input_space="manifold",
-        dtype=manifold.dtype,
-    )
-    origin = HyperboloidFHCNNConv2D(
-        in_channels=4,
-        out_channels=5,
-        kernel_size=3,
-        rngs=nnx.Rngs(0),
-        pad_mode="origin",
-        input_space="manifold",
-        dtype=manifold.dtype,
-    )
-    assert default.pad_mode == "edge"
-    assert jnp.array_equal(default(x, 1.0), edge(x, 1.0))
-    y_origin = origin(x, 1.0)
+    conv_kw = {"in_channels": 4, "out_channels": 5, "kernel_size": 3, "input_space": "manifold"}
+    default = HyperboloidFHCNNConv2D(**conv_kw, rngs=nnx.Rngs(0))
+    origin = HyperboloidFHCNNConv2D(**conv_kw, pad_mode="origin", rngs=nnx.Rngs(0))
+    edge = HyperboloidFHCNNConv2D(**conv_kw, pad_mode="edge", rngs=nnx.Rngs(0))
+    assert default.pad_mode == "origin"
+    y_default, y_edge = default(x, 1.0), edge(x, 1.0)
+    assert jnp.array_equal(y_default, origin(x, 1.0))
     # Only the border differs; the interior never reads a padded pixel.
-    assert jnp.array_equal(y_origin[:, 1:-1, 1:-1], edge(x, 1.0)[:, 1:-1, 1:-1])
-    assert not jnp.allclose(y_origin, edge(x, 1.0))
+    assert jnp.array_equal(y_default[:, 1:-1, 1:-1], y_edge[:, 1:-1, 1:-1])
+    assert not jnp.allclose(y_default, y_edge)
+    # The edge layer pads by replication, as in 1.7.
+    valid = HyperboloidFHCNNConv2D(**conv_kw, padding="VALID", rngs=nnx.Rngs(0))
+    np.testing.assert_allclose(np.asarray(y_edge), np.asarray(valid(_pad_by_hand(x, 1.0, "edge"), 1.0)), rtol=1e-6, atol=1e-6)
+
+
+def test_extract_patches_pad_mode_defaults_to_origin():
+    """``extract_patches`` pads with the origin by default (1.7: ``"edge"``), so SAME padding needs ``c``."""
+    from hyperbolix.nn import extract_patches
+
+    c = 0.5
+    x = _feature_map(c)
+    geometry = {"kernel_size": (3, 3), "stride": (1, 1), "padding": "SAME"}
+    default = extract_patches(x, c, **geometry)
+    assert jnp.array_equal(default, extract_patches(x, c, **geometry, pad_mode="origin"))
+    # The top-left patch reads the origin (1/sqrt(c), 0, ...) above and left of the map.
+    np.testing.assert_allclose(np.asarray(default[:, 0, 0, 0, 0]), np.tile([1.0 / np.sqrt(c), 0.0, 0.0, 0.0], (2, 1)))
+    edge = extract_patches(x, c, **geometry, pad_mode="edge")
+    assert jnp.array_equal(edge, extract_patches(_pad_by_hand(x, c, "edge"), None, **{**geometry, "padding": "VALID"}))
+    assert jnp.array_equal(edge, extract_patches(x, None, **geometry, pad_mode="edge"))  # edge reads no c
+    with pytest.raises(ValueError, match="curvature"):
+        extract_patches(x, None, **geometry)
 
 
 def test_hypconv_hyperboloid_rejects_invalid_pad_mode():

@@ -129,8 +129,10 @@ class HyperboloidMoEGate(nnx.Module):
     route_scale : float, optional
         Positive factor on the routing weights (default: 1.0, HELM's config).
     dtype : DTypeLike or None, optional
-        Dtype the input is cast to before routing; ``None`` (the default) keeps the input's dtype.
-        The scores and weights are computed in that dtype promoted to at least float32.
+        Output dtype of the routing weights; ``None`` (the default) leaves them in the score dtype.
+        The input is cast to ``dtype`` before routing, and the scores and weights are computed in
+        that dtype (the input's when ``dtype`` is None) promoted to at least float32. The routing
+        statistics stay in the score dtype.
     param_dtype : DTypeLike, optional
         Storage dtype of the kernel (default: jnp.float32). The routing bias is stored in the same
         dtype, and in float32 for half-precision parameters: its sign-rule steps of size ``speed``
@@ -191,8 +193,8 @@ class HyperboloidMoEGate(nnx.Module):
         Returns
         -------
         weights_NK : Array, shape (N, K)
-            Routing weights of the selected experts (at least float32), renormalised over the
-            selection and scaled by ``route_scale``.
+            Routing weights of the selected experts, renormalised over the selection and scaled by
+            ``route_scale``. In ``dtype``, or in the score dtype (at least float32) when it is None.
         indices_NK : int Array, shape (N, K)
             Selected experts, in descending order of biased score.
         stats : MoERoutingStats
@@ -218,6 +220,8 @@ class HyperboloidMoEGate(nnx.Module):
         mask_NE = jnp.sum(jax.nn.one_hot(indices_NK, self.num_experts, dtype=score_dtype), axis=-2)  # (N, E)
         # DeepSeek-V3's s'_{i,t}: affinities normalised per token (a no-op for softmax up to rounding).
         affinity_NE = scores_NE / floor_at(jnp.sum(scores_NE, axis=-1, keepdims=True), tiny)
+        if self.dtype is not None:  # the output dtype; the statistics feed the balancing in the score dtype
+            weights_NK = weights_NK.astype(self.dtype)
         return weights_NK, indices_NK, MoERoutingStats(affinity=affinity_NE, mask=mask_NE)
 
     def update_bias(self, mask: Float[Array, "... E"], speed: float) -> None:

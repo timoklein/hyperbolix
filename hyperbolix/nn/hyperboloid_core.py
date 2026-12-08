@@ -125,7 +125,7 @@ def extract_patches(
     kernel_size: tuple[int, int],
     stride: tuple[int, int],
     padding: str,
-    pad_mode: str = "edge",
+    pad_mode: str = "origin",
 ) -> Float[Array, "batch out_height out_width kernel_h kernel_w in_channels"]:
     """Extract receptive-field patches for hyperboloid convolutions.
 
@@ -141,10 +141,10 @@ def extract_patches(
     Padding is applied **manually** because the conv primitive zero-pads, and zero is
     not a point on the hyperboloid:
 
-    - ``pad_mode="edge"``   — replicate the border (default).
-    - ``pad_mode="origin"`` — fill with the manifold origin ``(sqrt(1/c), 0, ..., 0)``;
-      ``c`` is required in this mode (matching the Shi et al. 2026 / Klis et al. 2026
-      reference padding).
+    - ``pad_mode="origin"`` — fill with the manifold origin ``(sqrt(1/c), 0, ..., 0)``
+      (default; the Shi et al. 2026 / Klis et al. 2026 reference padding). ``c`` must be a
+      curvature in this mode.
+    - ``pad_mode="edge"``   — replicate the border.
 
     Parameters
     ----------
@@ -160,7 +160,7 @@ def extract_patches(
     padding : str
         ``"SAME"`` or ``"VALID"``. Only ``"SAME"`` triggers manual padding.
     pad_mode : str, optional
-        ``"edge"`` or ``"origin"`` (default: ``"edge"``).
+        ``"origin"`` or ``"edge"`` (default: ``"origin"``).
 
     Returns
     -------

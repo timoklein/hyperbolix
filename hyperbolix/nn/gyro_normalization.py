@@ -260,6 +260,7 @@ class _GyroBatchNormBase(nnx.Module):
         c: float,
         *,
         use_running_average: bool | None = None,
+        update_running_stats: bool = True,
     ) -> Float[Array, "... F"]:
         """Apply gyrogroup batch normalization to on-manifold points.
 
@@ -287,6 +288,12 @@ class _GyroBatchNormBase(nnx.Module):
             Curvature (positive).
         use_running_average : bool or None
             Override the constructor setting. None uses the constructor value.
+        update_running_stats : bool
+            If False, a training-mode call normalizes with the batch statistics but leaves the
+            running statistics untouched; ignored when the running statistics are used
+            (default: True). Use it to freeze the statistics while training, or where the module
+            is called inside a JAX transform that does not carry it as state (e.g. closed over in
+            ``nnx.fori_loop``), where the in-place write raises flax's ``TraceContextError``.
         """
         if use_running_average is None:
             use_running_average = self.use_running_average
@@ -319,12 +326,13 @@ class _GyroBatchNormBase(nnx.Module):
             dist_N1 = a_N1 / jnp.sqrt(c_arr)  # d(mu, x)
             var = floor_at(jnp.mean(dist_N1**2), self.min_var)
 
-            # EMA update (no gradient flow; cast back to the stat storage dtype).
-            rm_D = self._lower(manifold.logmap_0(mu_F, c_arr))
-            new_mean_D = self.momentum * self.running_mean[...] + (1.0 - self.momentum) * rm_D
-            self.running_mean[...] = jax.lax.stop_gradient(new_mean_D).astype(self.running_mean[...].dtype)
-            new_var = self.momentum * self.running_var[...] + (1.0 - self.momentum) * var
-            self.running_var[...] = jax.lax.stop_gradient(new_var).astype(self.running_var[...].dtype)
+            if update_running_stats:
+                # EMA update (no gradient flow; cast back to the stat storage dtype).
+                rm_D = self._lower(manifold.logmap_0(mu_F, c_arr))
+                new_mean_D = self.momentum * self.running_mean[...] + (1.0 - self.momentum) * rm_D
+                self.running_mean[...] = jax.lax.stop_gradient(new_mean_D).astype(self.running_mean[...].dtype)
+                new_var = self.momentum * self.running_var[...] + (1.0 - self.momentum) * var
+                self.running_var[...] = jax.lax.stop_gradient(new_var).astype(self.running_var[...].dtype)
 
         # Scale: (gamma / sqrt(var + norm_eps)) ⊗ x_centered, in the compute dtype (gamma is stored in
         # param_dtype, the running variance in at least float32).

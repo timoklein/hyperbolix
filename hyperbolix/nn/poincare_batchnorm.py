@@ -493,6 +493,7 @@ class PoincareBatchNorm2D(nnx.Module):
         c: float,
         *,
         use_running_average: bool | None = None,
+        update_running_stats: bool = True,
     ) -> Float[Array, "B H W C"]:
         """Apply Poincaré batch normalization.
 
@@ -504,6 +505,12 @@ class PoincareBatchNorm2D(nnx.Module):
             Curvature (positive).
         use_running_average : bool or None
             Override constructor setting. None uses constructor value.
+        update_running_stats : bool
+            If False, a training-mode call normalizes with the batch statistics but leaves the
+            running statistics untouched; ignored when the running statistics are used
+            (default: True). Use it to freeze the statistics while training, or where the module
+            is called inside a JAX transform that does not carry it as state (e.g. closed over in
+            ``nnx.fori_loop``), where the in-place write raises flax's ``TraceContextError``.
 
         Returns
         -------
@@ -536,13 +543,14 @@ class PoincareBatchNorm2D(nnx.Module):
             # Map midpoint back to tangent space for running stat storage
             batch_mean_tangent_C = manifold.logmap_0(batch_midpoint_C, c)  # (C,)
 
-            # Update running statistics (EMA, no gradient flow). The batch
-            # stats come from manifold ops (the compute dtype), so cast back to
-            # the stat storage dtype at store time.
-            new_running_mean_C = self.momentum * self.running_mean[...] + (1.0 - self.momentum) * batch_mean_tangent_C
-            self.running_mean[...] = jax.lax.stop_gradient(new_running_mean_C).astype(self.running_mean[...].dtype)
-            new_running_var = self.momentum * self.running_var[...] + (1.0 - self.momentum) * batch_var
-            self.running_var[...] = jax.lax.stop_gradient(new_running_var).astype(self.running_var[...].dtype)
+            if update_running_stats:
+                # Update running statistics (EMA, no gradient flow). The batch
+                # stats come from manifold ops (the compute dtype), so cast back to
+                # the stat storage dtype at store time.
+                new_running_mean_C = self.momentum * self.running_mean[...] + (1.0 - self.momentum) * batch_mean_tangent_C
+                self.running_mean[...] = jax.lax.stop_gradient(new_running_mean_C).astype(self.running_mean[...].dtype)
+                new_running_var = self.momentum * self.running_var[...] + (1.0 - self.momentum) * batch_var
+                self.running_var[...] = jax.lax.stop_gradient(new_running_var).astype(self.running_var[...].dtype)
 
         # Get the manifold-space mean to use for geometric operations
         # (either from batch or from running stats)

@@ -211,6 +211,41 @@ def test_bn_running_stats_update(cfg, dtype):
     assert jnp.array_equal(bn.running_var[...], frozen_var)
 
 
+def test_bn_update_running_stats(cfg):
+    """``update_running_stats=False`` normalizes with the batch statistics and leaves the running ones alone.
+
+    The default (``True``) moves them, ``False`` gives the same output, it is ignored with the running
+    statistics, and a module closed over in ``nnx.fori_loop`` runs with it, where the default's write raises.
+    """
+    import flax
+
+    manifold = cfg["make"](jnp.float32)
+    x = cfg["points"](jax.random.PRNGKey(2), (16, 6), 1.0, jnp.float32)
+    updated = cfg["bn"](dim=6 + cfg["time"], dtype=manifold.dtype)
+    frozen = cfg["bn"](dim=6 + cfg["time"], dtype=manifold.dtype)
+    y_updated = updated(x, 1.0)
+    assert not jnp.allclose(updated.running_mean[...], 0.0) and float(updated.running_var[...]) != 1.0
+    assert jnp.array_equal(frozen(x, 1.0, update_running_stats=False), y_updated)
+    assert jnp.all(frozen.running_mean[...] == 0.0) and float(frozen.running_var[...]) == 1.0
+    assert jnp.array_equal(
+        updated(x, 1.0, use_running_average=True, update_running_stats=False), updated(x, 1.0, use_running_average=True)
+    )
+
+    def run(update):
+        bn = cfg["bn"](dim=6 + cfg["time"], dtype=manifold.dtype)
+
+        def body(i, acc):
+            return acc + jnp.sum(bn(x, 1.0, update_running_stats=update))
+
+        return nnx.fori_loop(0, 2, body, jnp.zeros((), dtype=x.dtype)), bn
+
+    with pytest.raises(flax.errors.TraceContextError):
+        run(True)
+    out, bn = run(False)
+    assert jnp.isfinite(out)
+    assert jnp.all(bn.running_mean[...] == 0.0) and float(bn.running_var[...]) == 1.0
+
+
 def test_bn_bfloat16_running_stats_keep_moving(cfg):
     """``param_dtype=bfloat16``: the running statistics are stored in float32, so a momentum-0.999
     EMA keeps moving (bfloat16 storage froze it once the update fell under bfloat16's resolution);
