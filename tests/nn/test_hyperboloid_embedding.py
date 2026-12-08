@@ -12,7 +12,8 @@ import pytest
 from flax import nnx
 
 from hyperbolix.manifolds.hyperboloid import Hyperboloid
-from hyperbolix.nn.hyperboloid_embedding import LorentzEmbedding, hyperboloid_embedding_init
+from hyperbolix.nn.hyperboloid_core import spatial_to_hyperboloid
+from hyperbolix.nn.hyperboloid_embedding import HyperboloidEmbedding, hyperboloid_embedding_init
 from hyperbolix.optim import ManifoldParam, riemannian_adam
 
 V, A = 32, 9
@@ -59,7 +60,7 @@ def _helm_reference_init(u_VA, k):
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 @pytest.mark.parametrize("c", [0.5, 1.0, 2.0])
 def test_manifold_table_on_manifold_at_init(dtype, c):
-    emb = LorentzEmbedding(V, A, rngs=nnx.Rngs(0), c=c, param_dtype=dtype)
+    emb = HyperboloidEmbedding(num_embeddings=V, dim=A, rngs=nnx.Rngs(0), c=c, param_dtype=dtype)
 
     assert isinstance(emb.embedding, ManifoldParam)
     assert emb.embedding.c == c
@@ -82,7 +83,7 @@ def test_init_rows_at_intended_geodesic_radius(dtype, c, radius):
 
 
 def test_default_init_radius_is_one():
-    emb = LorentzEmbedding(V, A, rngs=nnx.Rngs(2), c=0.5, param_dtype=jnp.float64)
+    emb = HyperboloidEmbedding(num_embeddings=V, dim=A, rngs=nnx.Rngs(2), c=0.5, param_dtype=jnp.float64)
     np.testing.assert_allclose(np.asarray(_dist_0(emb.embedding[...], 0.5, jnp.float64)), 1.0, rtol=1e-12)
 
 
@@ -141,20 +142,20 @@ def test_reference_init_radius_agrees_within_its_u0_perturbation(c):
 
 @pytest.mark.parametrize("parameterization", ["manifold", "spatial"])
 def test_lookup_shape(parameterization):
-    emb = LorentzEmbedding(V, A, rngs=nnx.Rngs(0), parameterization=parameterization)
+    emb = HyperboloidEmbedding(num_embeddings=V, dim=A, rngs=nnx.Rngs(0), parameterization=parameterization, c=1.0)
     ids_BL = jax.random.randint(jax.random.key(5), (3, 7), 0, V)
 
-    assert emb(ids_BL).shape == (3, 7, A)
-    assert emb(ids_BL, c_out=0.5).shape == (3, 7, A)
-    assert emb(jnp.array(4)).shape == (A,)
+    assert emb(ids_BL, 1.0).shape == (3, 7, A)
+    assert emb(ids_BL, 0.5).shape == (3, 7, A)
+    assert emb(jnp.array(4), 1.0).shape == (A,)
 
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 def test_manifold_lookup_returns_table_rows(dtype):
-    emb = LorentzEmbedding(V, A, rngs=nnx.Rngs(0), c=0.5, param_dtype=dtype)
+    emb = HyperboloidEmbedding(num_embeddings=V, dim=A, rngs=nnx.Rngs(0), c=0.5, param_dtype=dtype)
     ids_BL = jax.random.randint(jax.random.key(6), (4, 5), 0, V)
 
-    out_BLA = emb(ids_BL)
+    out_BLA = emb(ids_BL, 0.5)
 
     assert out_BLA.dtype == dtype
     np.testing.assert_array_equal(np.asarray(out_BLA), np.asarray(emb.embedding[...])[np.asarray(ids_BL)])
@@ -163,11 +164,11 @@ def test_manifold_lookup_returns_table_rows(dtype):
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 @pytest.mark.parametrize(("c", "c_out"), [(1.0, 0.5), (0.5, 2.0), (2.0, 1.0)])
 def test_cross_curvature_scales_onto_the_c_out_sheet(dtype, c, c_out):
-    emb = LorentzEmbedding(V, A, rngs=nnx.Rngs(0), c=c, param_dtype=dtype)
+    emb = HyperboloidEmbedding(num_embeddings=V, dim=A, rngs=nnx.Rngs(0), c=c, param_dtype=dtype)
     ids_N = jnp.arange(V)
 
-    same_NA = emb(ids_N)
-    out_NA = emb(ids_N, c_out=c_out)
+    same_NA = emb(ids_N, c)
+    out_NA = emb(ids_N, c_out)
 
     rtol = 1e-6 if dtype == jnp.float32 else 1e-14
     np.testing.assert_allclose(np.asarray(out_NA), np.asarray(same_NA) * np.sqrt(c / c_out), rtol=rtol)
@@ -183,7 +184,7 @@ def test_cross_curvature_scales_onto_the_c_out_sheet(dtype, c, c_out):
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 @pytest.mark.parametrize(("c", "c_out"), [(1.0, None), (0.5, None), (1.0, 0.5), (0.5, 2.0)])
 def test_spatial_parameterization(dtype, c, c_out):
-    emb = LorentzEmbedding(V, A, rngs=nnx.Rngs(0), c=c, parameterization="spatial", param_dtype=dtype)
+    emb = HyperboloidEmbedding(num_embeddings=V, dim=A, rngs=nnx.Rngs(0), c=c, parameterization="spatial", param_dtype=dtype)
     ids_BL = jax.random.randint(jax.random.key(7), (4, 6), 0, V)
 
     assert type(emb.embedding) is nnx.Param
@@ -191,7 +192,7 @@ def test_spatial_parameterization(dtype, c, c_out):
     assert table_VS.shape == (V, A - 1)
     assert table_VS.dtype == dtype
 
-    out_BLA = emb(ids_BL, c_out=c_out)
+    out_BLA = emb(ids_BL, c if c_out is None else c_out)
     target_c = c if c_out is None else c_out
 
     assert out_BLA.dtype == dtype
@@ -207,7 +208,9 @@ def test_spatial_parameterization(dtype, c, c_out):
 
 def test_spatial_init_is_standard_normal():
     """HELM project_emb=1 uses torch.nn.Embedding's N(0, 1) init."""
-    emb = LorentzEmbedding(2048, A, rngs=nnx.Rngs(8), parameterization="spatial", param_dtype=jnp.float64)
+    emb = HyperboloidEmbedding(
+        num_embeddings=2048, dim=A, rngs=nnx.Rngs(8), parameterization="spatial", param_dtype=jnp.float64, c=1.0
+    )
     table_VS = np.asarray(emb.embedding[...])
     assert abs(table_VS.mean()) < 0.02
     assert abs(table_VS.std() - 1.0) < 0.02
@@ -215,19 +218,19 @@ def test_spatial_init_is_standard_normal():
 
 def test_out_of_range_ids_give_nan():
     """Loud over silent: an out-of-range id is not clamped onto a valid row."""
-    emb = LorentzEmbedding(V, A, rngs=nnx.Rngs(0))
-    assert bool(jnp.all(jnp.isnan(emb(jnp.array([V])))))
+    emb = HyperboloidEmbedding(num_embeddings=V, dim=A, rngs=nnx.Rngs(0), c=1.0)
+    assert bool(jnp.all(jnp.isnan(emb(jnp.array([V]), 1.0))))
 
 
 def test_invalid_arguments_raise():
     with pytest.raises(ValueError, match="parameterization"):
-        LorentzEmbedding(V, A, rngs=nnx.Rngs(0), parameterization="euclidean")  # type: ignore[arg-type]
-    with pytest.raises(ValueError, match="features"):
-        LorentzEmbedding(V, 1, rngs=nnx.Rngs(0))
+        HyperboloidEmbedding(num_embeddings=V, dim=A, rngs=nnx.Rngs(0), parameterization="euclidean", c=1.0)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="dim"):
+        HyperboloidEmbedding(num_embeddings=V, dim=1, rngs=nnx.Rngs(0), c=1.0)
     with pytest.raises(ValueError, match="c must be positive"):
-        LorentzEmbedding(V, A, rngs=nnx.Rngs(0), c=0.0)
+        HyperboloidEmbedding(num_embeddings=V, dim=A, rngs=nnx.Rngs(0), c=0.0)
     with pytest.raises(ValueError, match="integers"):
-        LorentzEmbedding(V, A, rngs=nnx.Rngs(0))(jnp.array([1.0]))
+        HyperboloidEmbedding(num_embeddings=V, dim=A, rngs=nnx.Rngs(0), c=1.0)(jnp.array([1.0]), 1.0)
 
 
 # --------------------------------------------------------------------------- #
@@ -237,13 +240,15 @@ def test_invalid_arguments_raise():
 
 @pytest.mark.parametrize("parameterization", ["manifold", "spatial"])
 def test_gradients_reach_only_looked_up_rows(parameterization):
-    emb = LorentzEmbedding(V, A, rngs=nnx.Rngs(0), c=0.5, parameterization=parameterization, param_dtype=jnp.float64)
+    emb = HyperboloidEmbedding(
+        num_embeddings=V, dim=A, rngs=nnx.Rngs(0), c=0.5, parameterization=parameterization, param_dtype=jnp.float64
+    )
     ids_BL = jnp.array([[1, 4, 4], [9, 1, 17]])
     looked_up = np.zeros(V, dtype=bool)
     looked_up[np.unique(np.asarray(ids_BL))] = True
 
     def loss_fn(model):
-        return jnp.sum(model(ids_BL, c_out=1.0)[..., 1:] ** 2)
+        return jnp.sum(model(ids_BL, 1.0)[..., 1:] ** 2)
 
     # (V, A) for the manifold table, (V, S) for the spatial one.
     grad_table = np.asarray(nnx.grad(loss_fn)(emb).embedding[...])
@@ -256,11 +261,11 @@ class _EmbedAndHead(nnx.Module):
     """A ManifoldParam table next to a Euclidean head, as in HELM's mixed optimizer setup."""
 
     def __init__(self, c, dtype, rngs):
-        self.embed = LorentzEmbedding(V, A, rngs=rngs, c=c, param_dtype=dtype)
+        self.embed = HyperboloidEmbedding(num_embeddings=V, dim=A, rngs=rngs, c=c, param_dtype=dtype)
         self.head = nnx.Linear(A, 3, rngs=rngs, param_dtype=dtype, dtype=dtype)
 
     def __call__(self, ids):
-        return self.head(self.embed(ids))
+        return self.head(self.embed(ids, self.embed.c))
 
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
@@ -306,13 +311,62 @@ def test_riemannian_adam_step_keeps_table_on_manifold(dtype, c):
 
 @pytest.mark.parametrize("parameterization", ["manifold", "spatial"])
 def test_jit_parity(parameterization):
-    emb = LorentzEmbedding(V, A, rngs=nnx.Rngs(0), c=0.5, parameterization=parameterization)
+    emb = HyperboloidEmbedding(num_embeddings=V, dim=A, rngs=nnx.Rngs(0), c=0.5, parameterization=parameterization)
     ids_BL = jax.random.randint(jax.random.key(10), (3, 4), 0, V)
 
     @nnx.jit
     def forward(model, ids, c_out):
-        return model(ids, c_out=c_out)
+        return model(ids, c_out)
 
     c_out = jnp.asarray(2.0, dtype=jnp.float32)
-    np.testing.assert_allclose(np.asarray(forward(emb, ids_BL, c_out)), np.asarray(emb(ids_BL, c_out=2.0)), rtol=1e-6)
-    np.testing.assert_allclose(np.asarray(nnx.jit(lambda m, ids: m(ids))(emb, ids_BL)), np.asarray(emb(ids_BL)), rtol=1e-6)
+    np.testing.assert_allclose(np.asarray(forward(emb, ids_BL, c_out)), np.asarray(emb(ids_BL, 2.0)), rtol=1e-6)
+    np.testing.assert_allclose(
+        np.asarray(nnx.jit(lambda m, ids: m(ids, 0.5))(emb, ids_BL)), np.asarray(emb(ids_BL, 0.5)), rtol=1e-6
+    )
+
+
+# --------------------------------------------------------------------------- #
+# 2.0 signature: keyword-only constructor, required arguments, curvature required at call time
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("parameterization", ["manifold", "spatial"])
+def test_signature_requires_arguments_and_curvature(parameterization):
+    """A constructor without one of its required arguments, a positional constructor and a call without ``c``
+    raise ``TypeError`` instead of running with a silent default."""
+    full = {"num_embeddings": V, "dim": A, "c": 0.5, "rngs": nnx.Rngs(0), "parameterization": parameterization}
+    emb = HyperboloidEmbedding(**full)
+    ids_BL = jnp.array([[1, 4], [9, 2]])
+    assert emb(ids_BL, 0.5).shape == (2, 2, A)
+    with pytest.raises(TypeError, match="'c'"):
+        emb(ids_BL)
+    for arg in ("num_embeddings", "dim", "c", "rngs"):
+        with pytest.raises(TypeError, match=f"'{arg}'"):
+            HyperboloidEmbedding(**{k: v for k, v in full.items() if k != arg})
+    with pytest.raises(TypeError, match="positional"):
+        HyperboloidEmbedding(V, A, 0.5, rngs=nnx.Rngs(0))
+
+
+@pytest.mark.parametrize("parameterization", ["manifold", "spatial"])
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_call_at_the_table_curvature_returns_the_old_rows_bit_for_bit(parameterization, dtype):
+    """The call's ``c`` equal to the table's reproduces the 1.7 call without an output curvature."""
+    c = 0.3  # c/c and its square root are exact, so the sheet scale is exactly 1.0
+    emb = HyperboloidEmbedding(
+        num_embeddings=V, dim=A, c=c, rngs=nnx.Rngs(0), parameterization=parameterization, param_dtype=dtype
+    )
+    ids_BL = jax.random.randint(jax.random.key(11), (3, 5), 0, V)
+    rows = jnp.take(emb.embedding[...], ids_BL, axis=0)
+    if parameterization == "spatial":  # 1.7: spatial_to_hyperboloid at the table's c, with c_out = c
+        c_arr = jnp.asarray(c, dtype=dtype)
+        rows = spatial_to_hyperboloid(rows, c_arr, c_out=c_arr)
+    np.testing.assert_array_equal(np.asarray(emb(ids_BL, c)), np.asarray(rows))
+
+
+def test_dtype_sets_compute_and_output_dtype():
+    """``dtype`` casts the table rows; None keeps the table's dtype."""
+    emb = HyperboloidEmbedding(num_embeddings=V, dim=A, c=1.0, rngs=nnx.Rngs(0), dtype=jnp.float64, param_dtype=jnp.float32)
+    ids_N = jnp.array([1, 2])
+    out_NA = emb(ids_N, 1.0)
+    assert out_NA.dtype == jnp.float64
+    np.testing.assert_array_equal(np.asarray(out_NA), np.asarray(emb.embedding[...][ids_N], dtype=np.float64))

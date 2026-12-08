@@ -45,7 +45,7 @@ from .hyperboloid_core import (
     sinh_lift_to_hyperboloid,
     spatial_to_hyperboloid,
 )
-from .hyperboloid_embedding import LorentzEmbedding, hyperboloid_embedding_init
+from .hyperboloid_embedding import HyperboloidEmbedding, hyperboloid_embedding_init
 from .hyperboloid_linear import (
     HTCLinear,
     HyperboloidFGGLinear,
@@ -107,6 +107,7 @@ __all__ = [
     "HyperbolicLinearAttention",
     "HyperbolicRoPE",
     "HyperbolicSoftmaxAttention",
+    "HyperboloidEmbedding",
     "HyperboloidFGGConv2D",
     "HyperboloidFGGLinear",
     "HyperboloidFGGMLR",
@@ -121,7 +122,6 @@ __all__ = [
     "HyperboloidILNNConv2D",
     "HyperboloidPLFCLinear",
     "HypformerPositionalEncoding",
-    "LorentzEmbedding",
     "LorentzMLA",
     "LorentzMoE",
     "LorentzMoEGate",
