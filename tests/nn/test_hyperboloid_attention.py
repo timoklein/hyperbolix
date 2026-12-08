@@ -1593,3 +1593,29 @@ def test_attention_low_precision_output_keeps_input_dtype(layer_cls, centroid_fo
     out_BNA = layer(x_BNA, 1.0, causal=causal)
     assert out_BNA.dtype == low_dtype
     assert bool(jnp.all(jnp.isfinite(out_BNA.astype(jnp.float32))))
+
+
+# ---------------------------------------------------------------------------
+# 2.0 signatures: required arguments
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("missing", ["in_dim", "out_dim", "num_heads", "rngs"])
+@pytest.mark.parametrize("cls", [HyperboloidLinearAttention, HyperboloidSoftmaxAttention, HyperboloidFullAttention])
+def test_attention_constructor_without_required_argument_raises_type_error(cls, missing):
+    kwargs = {"in_dim": 5, "out_dim": 5, "num_heads": 1, "rngs": nnx.Rngs(0)}
+    del kwargs[missing]
+    with pytest.raises(TypeError, match=missing):
+        cls(**kwargs)
+
+
+@pytest.mark.parametrize("cls", [HyperboloidLinearAttention, HyperboloidSoftmaxAttention, HyperboloidFullAttention])
+def test_attention_call_needs_c_and_causal(cls):
+    layer = cls(in_dim=5, out_dim=5, num_heads=1, rngs=nnx.Rngs(0))
+    x_BNA = jnp.ones((1, 3, 5))
+    with pytest.raises(TypeError, match="'c'"):
+        layer(x_BNA, causal=False)
+    with pytest.raises(TypeError, match="causal"):
+        layer(x_BNA, 1.0)
+    with pytest.raises(TypeError):
+        cls(5, 5, 1, rngs=nnx.Rngs(0))  # keyword-only

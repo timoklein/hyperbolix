@@ -901,3 +901,37 @@ def test_c_out_defaults_to_c_in(name):
 
     y1_BA = layer(x_BA, c, c_out=1.0)
     assert bool(jnp.all(jax.vmap(lambda p: hyperboloid.is_in_manifold(p, 1.0, atol=1e-4))(y1_BA)))
+
+
+# ---------------------------------------------------------------------------
+# 2.0 signatures: required arguments
+# ---------------------------------------------------------------------------
+
+_HTC_HRC_REQUIRED = {
+    "HyperboloidHTCLinear": (HyperboloidHTCLinear, {"in_dim": 5, "out_dim": 4, "rngs": nnx.Rngs(0)}),
+    "HyperboloidHRCDropout": (HyperboloidHRCDropout, {"rate": 0.1, "rngs": nnx.Rngs(0)}),
+    "HyperboloidHRCLayerNorm": (HyperboloidHRCLayerNorm, {"dim": 5, "rngs": nnx.Rngs(0)}),
+    "HyperboloidHRCRMSNorm": (HyperboloidHRCRMSNorm, {"dim": 5, "rngs": nnx.Rngs(0)}),
+    "HyperboloidHRCBatchNorm": (HyperboloidHRCBatchNorm, {"dim": 5, "rngs": nnx.Rngs(0)}),
+    "HyperboloidFGGBatchNorm": (HyperboloidFGGBatchNorm, {"dim": 5}),
+}
+
+
+@pytest.mark.parametrize(
+    ("name", "missing"),
+    [(name, key) for name, (_, kwargs) in _HTC_HRC_REQUIRED.items() for key in kwargs],
+)
+def test_htc_hrc_constructor_without_required_argument_raises_type_error(name, missing):
+    cls, kwargs = _HTC_HRC_REQUIRED[name]
+    with pytest.raises(TypeError, match=missing):
+        cls(**{k: v for k, v in kwargs.items() if k != missing})
+
+
+@pytest.mark.parametrize("name", list(_HTC_HRC_REQUIRED))
+def test_htc_hrc_constructors_are_keyword_only_and_calls_need_c(name):
+    cls, kwargs = _HTC_HRC_REQUIRED[name]
+    with pytest.raises(TypeError):
+        cls(*kwargs.values())
+    layer = cls(**kwargs)
+    with pytest.raises(TypeError, match="'c'"):
+        layer(jnp.ones((2, 5)))

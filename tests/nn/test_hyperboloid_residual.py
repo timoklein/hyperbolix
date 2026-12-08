@@ -711,3 +711,19 @@ def test_residual_w_y_gradient_nonzero_at_zero_matches_finite_differences():
     grad_fd = float((loss(h) - loss(-h)) / (2 * h))
     assert abs(grad_fd) > 1e-2
     assert np.isclose(grad_ad, grad_fd, rtol=1e-7)
+
+
+# ---------------------------------------------------------------------------
+# 2.0 signatures: required arguments
+# ---------------------------------------------------------------------------
+
+
+def test_residual_call_needs_c_and_weight_is_keyword_only():
+    module = HyperboloidResidual()
+    x = spatial_to_hyperboloid(jnp.zeros((2, 4)), 1.0, c_out=1.0)
+    with pytest.raises(TypeError, match="'c'"):
+        module(x, x)
+    with pytest.raises(TypeError):
+        module(x, x, 1.0, 0.5)  # weight is keyword-only
+    with pytest.raises(TypeError):
+        HyperboloidResidual(1.0)  # keyword-only constructor

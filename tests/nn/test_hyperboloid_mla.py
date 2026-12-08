@@ -822,3 +822,36 @@ def test_score_dtype_narrower_than_the_input_raises(score_dtype, input_dtype):
     layer = _make_layer(score_dtype=score_dtype)
     with pytest.raises(ValueError, match="score_dtype"):
         layer(x, c, causal=True)
+
+
+# ---------------------------------------------------------------------------
+# 2.0 signatures: required arguments
+# ---------------------------------------------------------------------------
+
+_MLA_REQUIRED = {
+    "dim": DIM,
+    "num_heads": HEADS,
+    "kv_lora_rank": KV_RANK,
+    "qk_nope_head_dim": QK_NOPE,
+    "qk_rope_head_dim": QK_ROPE,
+    "v_head_dim": V_HEAD,
+}
+
+
+@pytest.mark.parametrize("missing", [*_MLA_REQUIRED, "rngs"])
+def test_mla_constructor_without_required_argument_raises_type_error(missing):
+    kwargs = {**_MLA_REQUIRED, "rngs": nnx.Rngs(0)}
+    del kwargs[missing]
+    with pytest.raises(TypeError, match=missing):
+        HyperboloidMLA(**kwargs)
+
+
+def test_mla_call_needs_c_and_causal():
+    layer = _make_layer()
+    x = _make_points(jax.random.PRNGKey(0), 1.0)
+    with pytest.raises(TypeError, match="'c'"):
+        layer(x, causal=True)
+    with pytest.raises(TypeError, match="causal"):
+        layer(x, 1.0)
+    with pytest.raises(TypeError):
+        HyperboloidMLA(*_MLA_REQUIRED.values(), rngs=nnx.Rngs(0))  # keyword-only

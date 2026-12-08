@@ -618,3 +618,46 @@ def test_moe_routes_through_the_gate_call():
     moe.gate = RecordingGate(dim=DIM, num_experts=NUM_ROUTED, top_k=TOP_K, rngs=nnx.Rngs(0))
     moe(_make_points(jax.random.PRNGKey(0), 1.0), 1.0)
     assert len(calls) == 1
+
+
+# ---------------------------------------------------------------------------
+# 2.0 signatures: required arguments
+# ---------------------------------------------------------------------------
+
+_MOE_REQUIRED = {
+    "HyperboloidMoE": (
+        HyperboloidMoE,
+        {"dim": DIM, "inter_dim": INTER, "num_routed": NUM_ROUTED, "num_shared": NUM_SHARED, "top_k": TOP_K},
+    ),
+    "HyperboloidMoEGate": (HyperboloidMoEGate, {"dim": DIM, "num_experts": NUM_ROUTED, "top_k": TOP_K}),
+    "HyperboloidSwiGLU": (HyperboloidSwiGLU, {"dim": DIM, "inter_dim": INTER}),
+}
+
+
+@pytest.mark.parametrize(
+    ("name", "missing"),
+    [(name, key) for name, (_, kwargs) in _MOE_REQUIRED.items() for key in [*kwargs, "rngs"]],
+)
+def test_moe_constructor_without_required_argument_raises_type_error(name, missing):
+    cls, kwargs = _MOE_REQUIRED[name]
+    kwargs = {**kwargs, "rngs": nnx.Rngs(0)}
+    del kwargs[missing]
+    with pytest.raises(TypeError, match=missing):
+        cls(**kwargs)
+
+
+def test_moe_calls_need_c_and_c_expert():
+    x = _make_points(jax.random.PRNGKey(0), 1.0, shape=(4,))
+    moe = _make_moe()
+    with pytest.raises(TypeError, match="'c'"):
+        moe(x)
+    expert = HyperboloidSwiGLU(dim=DIM, inter_dim=INTER, rngs=nnx.Rngs(0))
+    with pytest.raises(TypeError, match="'c'"):
+        expert(x, c_expert=1.0)
+    with pytest.raises(TypeError, match="c_expert"):
+        expert(x, 1.0)
+    with pytest.raises(TypeError):
+        expert(x, 1.0, 1.0)  # c_expert is keyword-only
+    for cls, kwargs in _MOE_REQUIRED.values():
+        with pytest.raises(TypeError):
+            cls(*kwargs.values(), rngs=nnx.Rngs(0))  # keyword-only

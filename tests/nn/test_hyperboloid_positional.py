@@ -554,3 +554,30 @@ def test_hypformer_pe_jit_compatibility(dtype):
     out_eager = pe(x, 1.0)
 
     assert jnp.allclose(out_jit, out_eager, atol=1e-6)
+
+
+# ---------------------------------------------------------------------------
+# 2.0 signatures: required arguments
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("missing", ["dim", "rngs"])
+def test_positional_encoding_constructor_without_required_argument_raises_type_error(missing):
+    kwargs = {"dim": 5, "rngs": nnx.Rngs(0)}
+    del kwargs[missing]
+    with pytest.raises(TypeError, match=missing):
+        HyperboloidPositionalEncoding(**kwargs)
+
+
+def test_positional_layers_need_c_and_keyword_dim():
+    x = _make_hyperboloid_seq(jax.random.PRNGKey(0), 2, 4, 4)
+    with pytest.raises(TypeError, match="'c'"):
+        HyperboloidPositionalEncoding(dim=5, rngs=nnx.Rngs(0))(x)
+    with pytest.raises(TypeError, match="'c'"):
+        HyperboloidRoPE(dim=5)(x, jnp.arange(4))
+    with pytest.raises(TypeError, match="dim"):
+        HyperboloidRoPE()
+    with pytest.raises(TypeError):
+        HyperboloidRoPE(5)  # keyword-only
+    with pytest.raises(TypeError):
+        HyperboloidPositionalEncoding(5, rngs=nnx.Rngs(0))  # keyword-only
