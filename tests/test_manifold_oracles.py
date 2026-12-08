@@ -4591,8 +4591,8 @@ def _gyro_difference_1_6(x_A, y_A, c, close_pairs: bool = False):
 
 
 def _gyro_difference_1_6_gaps(dtype, close_pairs: bool) -> dict[str, float]:
-    """Hyperboloid ``gyro_difference`` against :func:`_gyro_difference_1_6`: asserts bit-identity without jit, returns
-    the ``jit(vmap)`` gaps in eps of each pair's largest entry (value, and ``jacfwd`` in ``x, y``)."""
+    """Hyperboloid ``gyro_difference`` against :func:`_gyro_difference_1_6`: the gaps in eps of each pair's largest
+    entry, without jit (value) and under ``jit(vmap)`` (value, and ``jacfwd`` in ``x, y``)."""
     c, dim = 0.7, 6
     c_typed = jnp.asarray(c, dtype)
     gen = np.random.default_rng(12)
@@ -4619,11 +4619,12 @@ def _gyro_difference_1_6_gaps(dtype, close_pairs: bool) -> dict[str, float]:
     def old(x_A, y_A):
         return _gyro_difference_1_6(x_A, y_A, c_typed, close_pairs)
 
+    eps = float(jnp.finfo(dtype).eps)
+    gaps = {"eager": 0.0}
     with jax.disable_jit():
         for x_A, y_A in zip(xs, ys, strict=True):
-            assert np.asarray(new(x_A, y_A)).tobytes() == np.asarray(old(x_A, y_A)).tobytes()
-    eps = float(jnp.finfo(dtype).eps)
-    gaps = {}
+            g, w = np.asarray(new(x_A, y_A), np.float64), np.asarray(old(x_A, y_A), np.float64)
+            gaps["eager"] = max(gaps["eager"], float(np.max(np.abs(g - w)) / max(np.max(np.abs(w)), 1e-30)) / eps)
     for name, fn in (("value", lambda f: f), ("jacobian", lambda f: jax.jacfwd(f, argnums=(0, 1)))):
         got = jax.jit(jax.vmap(fn(new)))(x_NA, y_NA)
         want = jax.jit(jax.vmap(fn(old)))(x_NA, y_NA)
@@ -4639,10 +4640,13 @@ def _gyro_difference_1_6_gaps(dtype, close_pairs: bool) -> dict[str, float]:
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 def test_hyperboloid_gyro_difference_matches_the_1_6_spelling(dtype, close_pairs: bool) -> None:
     """The hyperboloid ``gyro_difference``, rebuilt in 1.7.0 on ``_gyro_difference_spatial`` (shared with PV), against
-    the 1.6.0 spelling above: bit-identical without jit, and under ``jit(vmap)`` within 5 eps of each pair's largest
-    entry in value and 10 eps in the ``jacfwd`` Jacobian in ``x, y`` (XLA fuses the two programs differently; measured
-    at most 1.5 / 2.0 eps, both dtypes; 1.6 itself gives 0). Pairs on both sides of the 1e-1 Cartesian threshold, close
-    pairs and coincident points."""
+    the 1.6.0 spelling above: without jit within 1 eps of each pair's largest entry, and under ``jit(vmap)`` within 5 eps
+    in value and 10 eps in the ``jacfwd`` Jacobian in ``x, y`` (XLA fuses the two programs differently). Measured
+    (2.0.0, second-derivative frame): without jit bit-identical except one float64 close-pairs pair, 2 ulp of the entry
+    = 0.57 eps of the pair's largest (the frame's ``S²`` is now its polynomial, 1.6 squared ``S``); under jit at most
+    0.57 eps in value and 5.3 eps in the Jacobian, both dtypes. Pairs on both sides of the 1e-1 Cartesian threshold,
+    close pairs and coincident points."""
     gaps = _gyro_difference_1_6_gaps(dtype, close_pairs)
+    assert gaps["eager"] <= 1.0, gaps
     assert gaps["value"] <= 5.0, gaps
     assert gaps["jacobian"] <= 10.0, gaps
