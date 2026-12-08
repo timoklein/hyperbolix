@@ -12,7 +12,7 @@ itself, and ``TestVmapJitCompat``, a byte-identical clone (same literal points) 
 
 Dimension key:
   B: batch size    D: point dimension    P: hyperplanes
-  Ai: in_ambient (in_features)    H, W: feature-map height/width    C: ambient channels
+  Ai: in_ambient (in_dim)    H, W: feature-map height/width    C: ambient channels
 """
 
 import re
@@ -27,8 +27,8 @@ from hyperbolix.manifolds import poincare as poincare_module
 from hyperbolix.manifolds.hyperboloid import Hyperboloid
 from hyperbolix.manifolds.poincare import Poincare
 from hyperbolix.manifolds.proper_velocity import ProperVelocity
-from hyperbolix.nn.hyperboloid_conv import FGGConv2D
-from hyperbolix.nn.hyperboloid_linear import FGGLinear, HTCLinear
+from hyperbolix.nn.hyperboloid_conv import HyperboloidFGGConv2D
+from hyperbolix.nn.hyperboloid_linear import HTCLinear, HyperboloidFGGLinear
 from hyperbolix.utils.precision import MATMUL_PRECISION
 
 
@@ -294,29 +294,37 @@ def test_jax_default_matmul_precision_context_reaches_the_layer_gemm():
 
 
 def _lower_fgg_forward(layer_name):
-    """Lower a jitted float32 `FGGLinear` or `FGGConv2D` forward and return the StableHLO text.
+    """Lower a jitted float32 `HyperboloidFGGLinear` or `HyperboloidFGGConv2D` forward and return the StableHLO text.
 
     As in `_lower_htc_linear_forward`, the layer is built here so that the caller's
     `jax.default_matmul_precision` context is the one the trace sees.
     """
-    if layer_name == "FGGLinear":
-        linear = FGGLinear(9, 5, rngs=nnx.Rngs(0), param_dtype=jnp.float32)
+    if layer_name == "HyperboloidFGGLinear":
+        linear = HyperboloidFGGLinear(in_dim=9, out_dim=5, rngs=nnx.Rngs(0), param_dtype=jnp.float32, init_gain=1.0)
         x_BAi = jnp.zeros((4, 9), dtype=jnp.float32).at[:, 0].set(1.0)  # origin, curvature 1
         return jax.jit(lambda a: linear(a, 1.0)).lower(x_BAi).as_text()
-    conv = FGGConv2D(Hyperboloid(dtype=jnp.float32), 5, 7, kernel_size=3, rngs=nnx.Rngs(0), param_dtype=jnp.float32)
+    conv = HyperboloidFGGConv2D(
+        in_channels=5,
+        out_channels=7,
+        kernel_size=3,
+        rngs=nnx.Rngs(0),
+        param_dtype=jnp.float32,
+        init_gain=1.0,
+        dtype=jnp.float32,
+    )
     x_BHWC = jnp.zeros((2, 6, 6, 5), dtype=jnp.float32).at[..., 0].set(1.0)  # origin map, curvature 1
     return jax.jit(lambda a: conv(a, 1.0)).lower(x_BHWC).as_text()
 
 
-@pytest.mark.parametrize("layer_name", ["FGGLinear", "FGGConv2D"])
+@pytest.mark.parametrize("layer_name", ["HyperboloidFGGLinear", "HyperboloidFGGConv2D"])
 def test_fgg_minkowski_product_lowers_at_highest_with_the_jax_default_unset(layer_name):
-    """`FGGLinear` and `FGGConv2D` pin their `x @ V` at HIGHEST instead of following the JAX default.
+    """`HyperboloidFGGLinear` and `HyperboloidFGGConv2D` pin their `x @ V` at HIGHEST instead of following the JAX default.
 
     The Minkowski metric is absorbed into `V`, so the Lorentz cancellation happens inside this one
     product; the float64 replay of a trained network that led to the pin is described in
     `hyperbolix.utils.precision`. TF32 does not exist on CPU, so no numeric test can tell the two
-    precisions apart here, and the check is on the graph. `FGGLinear`'s product is its only
-    `dot_general`. `FGGConv2D` computes the product of the HCat-ed patches with `V` as one
+    precisions apart here, and the check is on the graph. `HyperboloidFGGLinear`'s product is its only
+    `dot_general`. `HyperboloidFGGConv2D` computes the product of the HCat-ed patches with `V` as one
     convolution of the spatial map (since 1.7; the patch tensor is gone): that convolution is the
     layer's only product, and it is pinned, so no product on points runs at the default precision.
     """
@@ -329,7 +337,7 @@ def test_fgg_minkowski_product_lowers_at_highest_with_the_jax_default_unset(laye
     )
     assert len(dot_precisions) == text.count("stablehlo.dot_general")  # no dot_general went unread
     assert len(conv_precisions) == text.count("stablehlo.convolution")  # no convolution went unread
-    if layer_name == "FGGLinear":
+    if layer_name == "HyperboloidFGGLinear":
         assert dot_precisions == ["HIGHEST, HIGHEST"]
         assert conv_precisions == []
     else:
@@ -341,7 +349,7 @@ def test_fgg_minkowski_product_lowers_at_highest_with_the_jax_default_unset(laye
 def test_fgg_conv2d_backward_and_grouped_convolutions_lower_at_highest(transform):
     """The pin reaches the convolutions that autodiff and a vmap over parameter sets derive.
 
-    `FGGConv2D`'s product is one pinned convolution; its transposes (the gradients in the input and
+    `HyperboloidFGGConv2D`'s product is one pinned convolution; its transposes (the gradients in the input and
     in `V`) and the grouped convolution of a vmap over stacked parameters are new convolutions that
     must inherit the pin, or the backward pass or a population of agents would run `x @ V` at the
     JAX default (TF32 on Ampere/Hopper). Every convolution in the lowered graph is HIGHEST and no
@@ -351,7 +359,15 @@ def test_fgg_conv2d_backward_and_grouped_convolutions_lower_at_highest(transform
     x_BHWC = jnp.zeros((2, 6, 6, 5), dtype=jnp.float32).at[..., 0].set(1.0)  # origin map, curvature 1
     with jax.default_matmul_precision(None):  # unset, whatever JAX_DEFAULT_MATMUL_PRECISION says
         if transform == "value_and_grad":
-            conv = FGGConv2D(manifold, 5, 7, kernel_size=3, rngs=nnx.Rngs(0), param_dtype=jnp.float32)
+            conv = HyperboloidFGGConv2D(
+                in_channels=5,
+                out_channels=7,
+                kernel_size=3,
+                rngs=nnx.Rngs(0),
+                param_dtype=jnp.float32,
+                init_gain=1.0,
+                dtype=manifold.dtype,
+            )
             graphdef, params = nnx.split(conv)
 
             def loss(params, x):
@@ -360,7 +376,18 @@ def test_fgg_conv2d_backward_and_grouped_convolutions_lower_at_highest(transform
             text = jax.jit(jax.value_and_grad(loss, argnums=(0, 1))).lower(params, x_BHWC).as_text()
             expected_count = 3  # forward, gradient in the input, gradient in V
         else:
-            convs = [FGGConv2D(manifold, 5, 7, kernel_size=3, rngs=nnx.Rngs(s), param_dtype=jnp.float32) for s in range(3)]
+            convs = [
+                HyperboloidFGGConv2D(
+                    in_channels=5,
+                    out_channels=7,
+                    kernel_size=3,
+                    rngs=nnx.Rngs(s),
+                    param_dtype=jnp.float32,
+                    init_gain=1.0,
+                    dtype=manifold.dtype,
+                )
+                for s in range(3)
+            ]
             graphdef = nnx.split(convs[0])[0]
             stacked = jax.tree.map(lambda *a: jnp.stack(a), *[nnx.split(m)[1] for m in convs])
             apply = jax.vmap(lambda p, x: nnx.merge(graphdef, p)(x, 1.0), in_axes=(0, None))

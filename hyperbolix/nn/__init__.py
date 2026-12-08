@@ -26,7 +26,7 @@ from .hyperboloid_attention import (
     focus_transform,
 )
 from .hyperboloid_conv import (
-    FGGConv2D,
+    HyperboloidFGGConv2D,
     HyperboloidFHCNNConv2D,
     HyperboloidFHNNConv2D,
     HyperboloidILNNConv2D,
@@ -47,8 +47,8 @@ from .hyperboloid_core import (
 )
 from .hyperboloid_embedding import LorentzEmbedding, hyperboloid_embedding_init
 from .hyperboloid_linear import (
-    FGGLinear,
     HTCLinear,
+    HyperboloidFGGLinear,
     HyperboloidFHCNNLinear,
     HyperboloidFHNNLinear,
     HyperboloidPLFCLinear,
@@ -63,7 +63,7 @@ from .hyperboloid_moe import (
     moe_sequence_balance_loss,
 )
 from .hyperboloid_positional import HyperbolicRoPE, HypformerPositionalEncoding, hope, hope_rotate_space
-from .hyperboloid_regression import FGGLorentzMLR, HyperboloidFHCNNMLR
+from .hyperboloid_regression import HyperboloidFGGMLR, HyperboloidFHCNNMLR
 from .hyperboloid_regularization import FGGMeanOnlyBatchNorm, HRCBatchNorm, HRCDropout, HRCLayerNorm, HRCRMSNorm
 from .hyperboloid_residual import LorentzResidual
 from .poincare_activations import poincare_leaky_relu, poincare_relu, poincare_tanh
@@ -82,9 +82,6 @@ from .pv_regression import HypRegressionPV
 hyperboloid_residual = _hyperboloid_core.hyperboloid_residual
 
 __all__ = [
-    "FGGConv2D",
-    "FGGLinear",
-    "FGGLorentzMLR",
     "FGGMeanOnlyBatchNorm",
     "HRCBatchNorm",
     "HRCDropout",
@@ -110,6 +107,9 @@ __all__ = [
     "HyperbolicLinearAttention",
     "HyperbolicRoPE",
     "HyperbolicSoftmaxAttention",
+    "HyperboloidFGGConv2D",
+    "HyperboloidFGGLinear",
+    "HyperboloidFGGMLR",
     "HyperboloidFHCNNConv2D",
     "HyperboloidFHCNNLinear",
     "HyperboloidFHCNNMLR",

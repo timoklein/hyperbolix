@@ -2,9 +2,9 @@
 
 Tests cover:
 - build_spacelike_V: shape, spacelike property, ||v||_L = ||w||_E identity, zero-bias
-- FGGLinear: manifold constraint, shape, activations, weight norm, gradients, JIT
-- FGGLorentzMLR: output shape, finite gradients, JIT
-- FGGConv2D: output shape, manifold constraint, gradients, JIT
+- HyperboloidFGGLinear: manifold constraint, shape, activations, weight norm, gradients, JIT
+- HyperboloidFGGMLR: output shape, finite gradients, JIT
+- HyperboloidFGGConv2D: output shape, manifold constraint, gradients, JIT
 - Cancellation verification: simplified vs full chain numerical equivalence
 
 Dimension key: B=batch, I=in_spatial, O=out_spatial, Ai=in_ambient, Ao=out_ambient, K=classes
@@ -24,10 +24,10 @@ from flax import nnx
 
 from hyperbolix.manifolds import Hyperboloid
 from hyperbolix.nn import (
-    FGGConv2D,
-    FGGLinear,
-    FGGLorentzMLR,
     FGGMeanOnlyBatchNorm,
+    HyperboloidFGGConv2D,
+    HyperboloidFGGLinear,
+    HyperboloidFGGMLR,
     build_spacelike_V,
     extract_patches,
 )
@@ -199,15 +199,15 @@ def test_build_spacelike_V_zero_bias_is_curvature_free():
 
 
 # ===========================================================================
-# FGGLinear tests
+# HyperboloidFGGLinear tests
 # ===========================================================================
 
 
 def test_fgg_linear_on_manifold():
-    """FGGLinear output satisfies the hyperboloid constraint, eagerly and jitted."""
-    layer = FGGLinear(17, 33, rngs=nnx.Rngs(0))
+    """HyperboloidFGGLinear output satisfies the hyperboloid constraint, eagerly and jitted."""
+    layer = HyperboloidFGGLinear(in_dim=17, out_dim=33, rngs=nnx.Rngs(0), init_gain=1.0)
     x = _make_hyperboloid_points(jax.random.PRNGKey(1), 16, 17)
-    y = layer(x, c=1.0)
+    y = layer(x, 1.0)
     assert y.shape == (16, 33)
     assert _check_on_hyperboloid(y, c=1.0, atol=1e-8)
 
@@ -220,59 +220,59 @@ def test_fgg_linear_on_manifold():
 
 @pytest.mark.parametrize("c", [0.5, 1.0, 2.0])
 def test_fgg_linear_curvatures(c):
-    """FGGLinear output is on hyperboloid for various curvatures."""
-    layer = FGGLinear(9, 17, rngs=nnx.Rngs(0))
+    """HyperboloidFGGLinear output is on hyperboloid for various curvatures."""
+    layer = HyperboloidFGGLinear(in_dim=9, out_dim=17, rngs=nnx.Rngs(0), init_gain=1.0)
     x = _make_hyperboloid_points(jax.random.PRNGKey(1), 8, 9, c=c)
-    y = layer(x, c=c)
+    y = layer(x, c)
     assert _check_on_hyperboloid(y, c=c, atol=1e-7)
 
 
 def test_fgg_linear_with_activation():
-    """FGGLinear with ReLU activation still produces valid output."""
-    layer = FGGLinear(17, 33, rngs=nnx.Rngs(0), activation=jax.nn.relu)
+    """HyperboloidFGGLinear with ReLU activation still produces valid output."""
+    layer = HyperboloidFGGLinear(in_dim=17, out_dim=33, rngs=nnx.Rngs(0), activation=jax.nn.relu, init_gain=1.0)
     x = _make_hyperboloid_points(jax.random.PRNGKey(1), 8, 17)
-    y = layer(x, c=1.0)
+    y = layer(x, 1.0)
     assert y.shape == (8, 33)
     assert _check_on_hyperboloid(y, c=1.0, atol=1e-8)
 
 
 def test_fgg_linear_weight_norm():
-    """FGGLinear with weight normalization produces valid output."""
-    layer = FGGLinear(17, 33, rngs=nnx.Rngs(0), use_weight_norm=True)
+    """HyperboloidFGGLinear with weight normalization produces valid output."""
+    layer = HyperboloidFGGLinear(in_dim=17, out_dim=33, rngs=nnx.Rngs(0), use_weight_norm=True, init_gain=1.0)
     x = _make_hyperboloid_points(jax.random.PRNGKey(1), 8, 17)
-    y = layer(x, c=1.0)
+    y = layer(x, 1.0)
     assert y.shape == (8, 33)
     assert _check_on_hyperboloid(y, c=1.0, atol=1e-8)
 
 
-@pytest.mark.parametrize("reset_params", ["eye", "xavier", "kaiming", "lorentz_kaiming", "fan_out", "mlr"])
-def test_fgg_linear_init_schemes(reset_params):
+@pytest.mark.parametrize("init", ["eye", "xavier", "kaiming", "lorentz_kaiming", "fan_out", "mlr"])
+def test_fgg_linear_init_schemes(init):
     """All initialization schemes produce valid outputs."""
-    layer = FGGLinear(17, 33, rngs=nnx.Rngs(0), reset_params=reset_params)
+    layer = HyperboloidFGGLinear(in_dim=17, out_dim=33, rngs=nnx.Rngs(0), init=init, init_gain=1.0)
     x = _make_hyperboloid_points(jax.random.PRNGKey(1), 4, 17)
-    y = layer(x, c=1.0)
+    y = layer(x, 1.0)
     assert y.shape == (4, 33)
     assert jnp.all(jnp.isfinite(y))
 
 
 def test_fgg_linear_dimension_change():
-    """FGGLinear handles in_features != out_features."""
+    """HyperboloidFGGLinear handles in_features != out_features."""
     # Upsample
-    layer_up = FGGLinear(5, 33, rngs=nnx.Rngs(0))
+    layer_up = HyperboloidFGGLinear(in_dim=5, out_dim=33, rngs=nnx.Rngs(0), init_gain=1.0)
     x = _make_hyperboloid_points(jax.random.PRNGKey(1), 4, 5)
-    y = layer_up(x, c=1.0)
+    y = layer_up(x, 1.0)
     assert y.shape == (4, 33)
 
     # Downsample
-    layer_down = FGGLinear(33, 5, rngs=nnx.Rngs(0))
+    layer_down = HyperboloidFGGLinear(in_dim=33, out_dim=5, rngs=nnx.Rngs(0), init_gain=1.0)
     x = _make_hyperboloid_points(jax.random.PRNGKey(1), 4, 33)
-    y = layer_down(x, c=1.0)
+    y = layer_down(x, 1.0)
     assert y.shape == (4, 5)
 
 
 def test_fgg_linear_gradients():
-    """FGGLinear has finite gradients."""
-    layer = FGGLinear(17, 33, rngs=nnx.Rngs(0))
+    """HyperboloidFGGLinear has finite gradients."""
+    layer = HyperboloidFGGLinear(in_dim=17, out_dim=33, rngs=nnx.Rngs(0), init_gain=1.0)
     x = _make_hyperboloid_points(jax.random.PRNGKey(1), 4, 17)
 
     def loss_fn(model):
@@ -294,16 +294,18 @@ def test_fgg_linear_gradients():
 
 @pytest.mark.parametrize("c", [0.5, 1.0, 2.0])
 def test_fgg_linear_forward_matches_reference(c):
-    """FGGLinear reproduces the independent NumPy transcription of the forward pass.
+    """HyperboloidFGGLinear reproduces the independent NumPy transcription of the forward pass.
 
     Regression guard: collapsing the spatial output to the origin (``z * 0``) leaves
     a perfectly valid hyperboloid point at every pixel, so the manifold-constraint,
     shape, gradient and JIT tests all still pass while the layer computes nothing.
     """
-    layer = FGGLinear(7, 5, rngs=nnx.Rngs(0), init_bias=0.4, eps=1e-14, param_dtype=jnp.float64)
+    layer = HyperboloidFGGLinear(
+        in_dim=7, out_dim=5, rngs=nnx.Rngs(0), init_bias=0.4, eps=1e-14, param_dtype=jnp.float64, init_gain=1.0
+    )
     x = _make_hyperboloid_points(jax.random.PRNGKey(1), 4, 7, c=c)
 
-    got = layer(x, c=c)
+    got = layer(x, c)
     expected = _ref_fgg_forward(x, layer.kernel[...], layer.bias[...], c)
 
     assert jnp.allclose(got, expected, atol=1e-10)
@@ -313,10 +315,19 @@ def test_fgg_linear_forward_matches_reference(c):
 
 def test_fgg_linear_forward_matches_reference_with_activation():
     """The Euclidean activation is applied to the Minkowski scores, not to the time coordinate."""
-    layer = FGGLinear(7, 5, rngs=nnx.Rngs(0), init_bias=0.4, activation=jax.nn.relu, eps=1e-14, param_dtype=jnp.float64)
+    layer = HyperboloidFGGLinear(
+        in_dim=7,
+        out_dim=5,
+        rngs=nnx.Rngs(0),
+        init_bias=0.4,
+        activation=jax.nn.relu,
+        eps=1e-14,
+        param_dtype=jnp.float64,
+        init_gain=1.0,
+    )
     x = _make_hyperboloid_points(jax.random.PRNGKey(1), 4, 7)
 
-    got = layer(x, c=1.0)
+    got = layer(x, 1.0)
     expected = _ref_fgg_forward(x, layer.kernel[...], layer.bias[...], 1.0, activation=lambda z: np.maximum(z, 0.0))
 
     assert jnp.allclose(got, expected, atol=1e-10)
@@ -325,27 +336,27 @@ def test_fgg_linear_forward_matches_reference_with_activation():
 def test_fgg_linear_is_not_constant():
     """Distinct inputs give distinct outputs, and the origin is not a fixed output."""
     c = 1.0
-    layer = FGGLinear(7, 5, rngs=nnx.Rngs(0), init_bias=0.4)
+    layer = HyperboloidFGGLinear(in_dim=7, out_dim=5, rngs=nnx.Rngs(0), init_bias=0.4, init_gain=1.0)
     x_a = _make_hyperboloid_points(jax.random.PRNGKey(1), 4, 7, c=c)
     x_b = _make_hyperboloid_points(jax.random.PRNGKey(2), 4, 7, c=c)
 
-    y_a = layer(x_a, c=c)
+    y_a = layer(x_a, c)
     origin = jnp.concatenate([jnp.full((4, 1), 1.0 / jnp.sqrt(c)), jnp.zeros((4, 4))], axis=-1)
 
-    assert not jnp.allclose(y_a, layer(x_b, c=c), atol=1e-6)
+    assert not jnp.allclose(y_a, layer(x_b, c), atol=1e-6)
     assert not jnp.allclose(y_a, origin, atol=1e-6)
 
 
 # ===========================================================================
-# FGGLorentzMLR tests
+# HyperboloidFGGMLR tests
 # ===========================================================================
 
 
 def test_fgg_mlr_finite_output():
-    """FGGLorentzMLR produces finite logits of the right shape, eagerly and jitted."""
-    mlr = FGGLorentzMLR(33, 5, rngs=nnx.Rngs(0))
+    """HyperboloidFGGMLR produces finite logits of the right shape, eagerly and jitted."""
+    mlr = HyperboloidFGGMLR(in_dim=33, out_dim=5, rngs=nnx.Rngs(0))
     x = _make_hyperboloid_points(jax.random.PRNGKey(1), 16, 33)
-    logits = mlr(x, c=1.0)
+    logits = mlr(x, 1.0)
     assert logits.shape == (16, 5)
     assert jnp.all(jnp.isfinite(logits))
 
@@ -357,8 +368,8 @@ def test_fgg_mlr_finite_output():
 
 
 def test_fgg_mlr_gradients():
-    """FGGLorentzMLR has finite gradients."""
-    mlr = FGGLorentzMLR(17, 5, rngs=nnx.Rngs(0))
+    """HyperboloidFGGMLR has finite gradients."""
+    mlr = HyperboloidFGGMLR(in_dim=17, out_dim=5, rngs=nnx.Rngs(0))
     x = _make_hyperboloid_points(jax.random.PRNGKey(1), 4, 17)
 
     def loss_fn(model):
@@ -374,27 +385,22 @@ def test_fgg_mlr_gradients():
 
 @pytest.mark.parametrize("c", [0.5, 1.0, 2.0])
 def test_fgg_mlr_curvatures(c):
-    """FGGLorentzMLR works for various curvatures."""
-    mlr = FGGLorentzMLR(17, 5, rngs=nnx.Rngs(0))
+    """HyperboloidFGGMLR works for various curvatures."""
+    mlr = HyperboloidFGGMLR(in_dim=17, out_dim=5, rngs=nnx.Rngs(0))
     x = _make_hyperboloid_points(jax.random.PRNGKey(1), 4, 17, c=c)
-    logits = mlr(x, c=c)
+    logits = mlr(x, c)
     assert jnp.all(jnp.isfinite(logits))
 
 
 # ===========================================================================
-# FGGConv2D tests
+# HyperboloidFGGConv2D tests
 # ===========================================================================
 
 
 def test_fgg_conv2d_output_shape():
-    """FGGConv2D produces correct output shape."""
-    conv = FGGConv2D(
-        hyperboloid,
-        in_channels=5,
-        out_channels=9,
-        kernel_size=3,
-        rngs=nnx.Rngs(0),
-        padding="SAME",
+    """HyperboloidFGGConv2D produces correct output shape."""
+    conv = HyperboloidFGGConv2D(
+        in_channels=5, out_channels=9, kernel_size=3, rngs=nnx.Rngs(0), padding="SAME", init_gain=1.0, dtype=hyperboloid.dtype
     )
     # Create image-like hyperboloid input: (B, H, W, C)
     key = jax.random.PRNGKey(1)
@@ -402,22 +408,18 @@ def test_fgg_conv2d_output_shape():
     time = jnp.sqrt(jnp.sum(spatial**2, axis=-1, keepdims=True) + 1.0)
     x = jnp.concatenate([time, spatial], axis=-1)  # (2, 8, 8, 5)
 
-    y = conv(x, c=1.0)
+    y = conv(x, 1.0)
     assert y.shape == (2, 8, 8, 9)
 
 
 def test_fgg_conv2d_on_manifold():
-    """FGGConv2D output satisfies the hyperboloid constraint at each pixel, eagerly and jitted."""
-    conv = FGGConv2D(
-        hyperboloid,
-        in_channels=5,
-        out_channels=9,
-        kernel_size=3,
-        rngs=nnx.Rngs(0),
+    """HyperboloidFGGConv2D output satisfies the hyperboloid constraint at each pixel, eagerly and jitted."""
+    conv = HyperboloidFGGConv2D(
+        in_channels=5, out_channels=9, kernel_size=3, rngs=nnx.Rngs(0), init_gain=1.0, dtype=hyperboloid.dtype
     )
     x = _make_image(jax.random.PRNGKey(1), 2, 6, 5, c=1.0)
 
-    y = conv(x, c=1.0)
+    y = conv(x, 1.0)
     # Flatten to (N, C) and check each point
     y_flat = y.reshape(-1, 9)
     assert y.shape == (2, 6, 6, 9)
@@ -431,50 +433,42 @@ def test_fgg_conv2d_on_manifold():
 
 
 def test_fgg_conv2d_stride():
-    """FGGConv2D with stride reduces spatial dimensions."""
-    conv = FGGConv2D(
-        hyperboloid,
+    """HyperboloidFGGConv2D with stride reduces spatial dimensions."""
+    conv = HyperboloidFGGConv2D(
         in_channels=5,
         out_channels=9,
         kernel_size=3,
         rngs=nnx.Rngs(0),
         stride=2,
         padding="SAME",
+        init_gain=1.0,
+        dtype=hyperboloid.dtype,
     )
     spatial = jax.random.normal(jax.random.PRNGKey(1), (2, 8, 8, 4), dtype=jnp.float64) * 0.3
     time = jnp.sqrt(jnp.sum(spatial**2, axis=-1, keepdims=True) + 1.0)
     x = jnp.concatenate([time, spatial], axis=-1)
 
-    y = conv(x, c=1.0)
+    y = conv(x, 1.0)
     assert y.shape == (2, 4, 4, 9)
 
 
 def test_fgg_conv2d_valid_padding():
-    """FGGConv2D with VALID padding reduces spatial dimensions."""
-    conv = FGGConv2D(
-        hyperboloid,
-        in_channels=5,
-        out_channels=9,
-        kernel_size=3,
-        rngs=nnx.Rngs(0),
-        padding="VALID",
+    """HyperboloidFGGConv2D with VALID padding reduces spatial dimensions."""
+    conv = HyperboloidFGGConv2D(
+        in_channels=5, out_channels=9, kernel_size=3, rngs=nnx.Rngs(0), padding="VALID", init_gain=1.0, dtype=hyperboloid.dtype
     )
     spatial = jax.random.normal(jax.random.PRNGKey(1), (2, 8, 8, 4), dtype=jnp.float64) * 0.3
     time = jnp.sqrt(jnp.sum(spatial**2, axis=-1, keepdims=True) + 1.0)
     x = jnp.concatenate([time, spatial], axis=-1)
 
-    y = conv(x, c=1.0)
+    y = conv(x, 1.0)
     assert y.shape == (2, 6, 6, 9)  # 8 - 3 + 1 = 6
 
 
 def test_fgg_conv2d_gradients():
-    """FGGConv2D has finite gradients."""
-    conv = FGGConv2D(
-        hyperboloid,
-        in_channels=3,
-        out_channels=5,
-        kernel_size=3,
-        rngs=nnx.Rngs(0),
+    """HyperboloidFGGConv2D has finite gradients."""
+    conv = HyperboloidFGGConv2D(
+        in_channels=3, out_channels=5, kernel_size=3, rngs=nnx.Rngs(0), init_gain=1.0, dtype=hyperboloid.dtype
     )
     spatial = jax.random.normal(jax.random.PRNGKey(1), (2, 4, 4, 2), dtype=jnp.float64) * 0.3
     time = jnp.sqrt(jnp.sum(spatial**2, axis=-1, keepdims=True) + 1.0)
@@ -493,15 +487,14 @@ def test_fgg_conv2d_gradients():
 
 @pytest.mark.parametrize("c", [0.5, 2.0])
 def test_fgg_conv2d_forward_matches_reference(c):
-    """FGGConv2D equals HCat-of-patches followed by the reference FGG linear forward.
+    """HyperboloidFGGConv2D equals HCat-of-patches followed by the reference FGG linear forward.
 
     Independent legs: ``extract_patches`` + ``manifold.hcat`` (both separately
     oracle-tested in test_hyperboloid_conv.py) feed the NumPy Eq. 12 transcription.
     Catches an origin-collapsed conv forward, which the on-manifold/shape/JIT tests
     accept because the origin is itself a valid hyperboloid point.
     """
-    conv = FGGConv2D(
-        hyperboloid,
+    conv = HyperboloidFGGConv2D(
         in_channels=4,
         out_channels=6,
         kernel_size=2,
@@ -510,10 +503,12 @@ def test_fgg_conv2d_forward_matches_reference(c):
         init_bias=0.3,
         eps=1e-14,
         param_dtype=jnp.float64,
+        init_gain=1.0,
+        dtype=hyperboloid.dtype,
     )
     x = _make_image(jax.random.PRNGKey(2), 1, 3, 4, c=c)
 
-    got = conv(x, c=c)
+    got = conv(x, c)
 
     patches = extract_patches(
         x, c, kernel_size=conv.kernel_size, stride=conv.stride, padding=conv.padding, pad_mode=conv.pad_mode
@@ -530,11 +525,13 @@ def test_fgg_conv2d_forward_matches_reference(c):
 def test_fgg_conv2d_is_not_constant():
     """The conv responds to its input: an all-origin map and a random map differ."""
     c = 1.0
-    conv = FGGConv2D(hyperboloid, in_channels=4, out_channels=6, kernel_size=3, rngs=nnx.Rngs(0))
+    conv = HyperboloidFGGConv2D(
+        in_channels=4, out_channels=6, kernel_size=3, rngs=nnx.Rngs(0), init_gain=1.0, dtype=hyperboloid.dtype
+    )
     origin = jnp.zeros((1, 4, 4, 4), dtype=jnp.float64).at[..., 0].set(1.0 / jnp.sqrt(c))
     x = _make_image(jax.random.PRNGKey(3), 1, 4, 4, c=c)
 
-    assert not jnp.allclose(conv(origin, c=c), conv(x, c=c), atol=1e-6)
+    assert not jnp.allclose(conv(origin, c), conv(x, c), atol=1e-6)
 
 
 # ===========================================================================
@@ -562,11 +559,11 @@ def test_cancellation_equivalence(c):
     batch = 4
 
     # Create layer with no activation (identity)
-    layer = FGGLinear(in_features, out_features, rngs=nnx.Rngs(0))
+    layer = HyperboloidFGGLinear(in_dim=in_features, out_dim=out_features, rngs=nnx.Rngs(0), init_gain=1.0)
     x = _make_hyperboloid_points(key, batch, in_features, c=c)
 
-    # Simplified path (what FGGLinear computes)
-    y_simplified = layer(x, c=c)
+    # Simplified path (what HyperboloidFGGLinear computes)
+    y_simplified = layer(x, c)
 
     # Full chain path: arcsinh -> identity -> sinh -> reconstruct
     U_IO = layer._get_kernel()
@@ -594,7 +591,9 @@ def test_cancellation_equivalence(c):
 def test_fgg_linear_weight_norm_init_magnitude():
     """Weight norm g is initialized to fixed sqrt(1/(I+O)), not column norms of U."""
     in_features, out_features = 33, 65
-    layer = FGGLinear(in_features, out_features, rngs=nnx.Rngs(0), use_weight_norm=True)
+    layer = HyperboloidFGGLinear(
+        in_dim=in_features, out_dim=out_features, rngs=nnx.Rngs(0), use_weight_norm=True, init_gain=1.0
+    )
 
     g_expected = jnp.sqrt(1.0 / (in_features + out_features))
     assert jnp.allclose(layer.kernel_scale[...], g_expected), (
@@ -605,7 +604,7 @@ def test_fgg_linear_weight_norm_init_magnitude():
 def test_fgg_linear_weight_norm_softplus_positive():
     """Weight norm effective magnitude (softplus(g)) is always positive."""
     # Use kaiming init so all columns are non-zero (eye has zero cols when O > I)
-    layer = FGGLinear(17, 33, rngs=nnx.Rngs(0), use_weight_norm=True, reset_params="kaiming")
+    layer = HyperboloidFGGLinear(in_dim=17, out_dim=33, rngs=nnx.Rngs(0), use_weight_norm=True, init="kaiming", init_gain=1.0)
     U_IO = layer._get_kernel()
     col_norms = jnp.sqrt(jnp.sum(U_IO**2, axis=0))
     assert jnp.all(col_norms > 0), "All effective column magnitudes must be positive"
@@ -613,32 +612,45 @@ def test_fgg_linear_weight_norm_softplus_positive():
 
 @pytest.mark.parametrize("scale", [0.1, 1.0, 3.0])
 def test_fgg_weight_norm_init_kernel_scale_sets_column_norm(scale):
-    """``init_kernel_scale=s`` gives every effective column of U norm ``s``, for FGGLinear and FGGConv2D."""
-    layer = FGGLinear(17, 33, rngs=nnx.Rngs(0), use_weight_norm=True, init_kernel_scale=scale)
+    """``init_kernel_scale=s`` gives every effective column of U norm ``s``, for the FGG linear and conv layers."""
+    layer = HyperboloidFGGLinear(
+        in_dim=17, out_dim=33, rngs=nnx.Rngs(0), use_weight_norm=True, init_kernel_scale=scale, init_gain=1.0
+    )
     col_norms_O = jnp.linalg.norm(layer._get_kernel(), axis=0)  # (O,)
     np.testing.assert_allclose(col_norms_O, scale, rtol=1e-6)
 
-    conv = FGGConv2D(
-        hyperboloid,
+    conv = HyperboloidFGGConv2D(
         in_channels=5,
         out_channels=9,
         kernel_size=3,
         rngs=nnx.Rngs(0),
         use_weight_norm=True,
         init_kernel_scale=scale,
+        init_gain=1.0,
+        dtype=hyperboloid.dtype,
     )
     np.testing.assert_allclose(jax.nn.softplus(conv.kernel_scale[...]), scale, rtol=1e-6)
 
 
 def test_fgg_weight_norm_init_kernel_scale_default_and_misuse():
     """``None`` keeps the reference ``kernel_scale``; without weight norm the argument is rejected."""
-    default = FGGLinear(33, 65, rngs=nnx.Rngs(0), use_weight_norm=True)
-    explicit = FGGLinear(33, 65, rngs=nnx.Rngs(0), use_weight_norm=True, init_kernel_scale=None)
+    default = HyperboloidFGGLinear(in_dim=33, out_dim=65, rngs=nnx.Rngs(0), use_weight_norm=True, init_gain=1.0)
+    explicit = HyperboloidFGGLinear(
+        in_dim=33, out_dim=65, rngs=nnx.Rngs(0), use_weight_norm=True, init_kernel_scale=None, init_gain=1.0
+    )
     assert jnp.array_equal(explicit.kernel_scale[...], default.kernel_scale[...])
     with pytest.raises(ValueError, match="use_weight_norm"):
-        FGGLinear(33, 65, rngs=nnx.Rngs(0), init_kernel_scale=1.0)
+        HyperboloidFGGLinear(in_dim=33, out_dim=65, rngs=nnx.Rngs(0), init_kernel_scale=1.0, init_gain=1.0)
     with pytest.raises(ValueError, match="use_weight_norm"):
-        FGGConv2D(hyperboloid, in_channels=5, out_channels=9, kernel_size=3, rngs=nnx.Rngs(0), init_kernel_scale=1.0)
+        HyperboloidFGGConv2D(
+            in_channels=5,
+            out_channels=9,
+            kernel_size=3,
+            rngs=nnx.Rngs(0),
+            init_kernel_scale=1.0,
+            init_gain=1.0,
+            dtype=hyperboloid.dtype,
+        )
 
 
 # ===========================================================================
@@ -647,11 +659,11 @@ def test_fgg_weight_norm_init_kernel_scale_default_and_misuse():
 
 
 def test_fgg_linear_default_is_fan_out_zero_bias():
-    """FGGLinear now defaults to the norm-preserving fan_out init with zero bias."""
-    layer = FGGLinear(33, 257, rngs=nnx.Rngs(0))  # out_spatial = 256
+    """HyperboloidFGGLinear now defaults to the norm-preserving fan_out init with zero bias."""
+    layer = HyperboloidFGGLinear(in_dim=33, out_dim=257, rngs=nnx.Rngs(0), init_gain=1.0)  # out_spatial = 256
     # bias defaults to 0.0 (was 0.5 in the pre-deviation reference init)
     assert jnp.allclose(layer.bias[...], 0.0)
-    # kernel std ~ sqrt(1/out_spatial) (gain=1.0 default)
+    # kernel std ~ sqrt(1/out_spatial) (init_gain=1.0 default)
     expected_std = jnp.sqrt(1.0 / 256)
     kernel_std = jnp.std(layer.kernel[...])
     assert jnp.abs(kernel_std - expected_std) < 0.1 * expected_std, (
@@ -663,7 +675,7 @@ def test_fgg_linear_default_is_fan_out_zero_bias():
 def test_fgg_linear_fan_out_std(gain):
     """fan_out effective column std is gain / sqrt(out_spatial)."""
     out_features = 257  # out_spatial = 256, large for a tight empirical std
-    layer = FGGLinear(33, out_features, rngs=nnx.Rngs(0), reset_params="fan_out", gain=gain)
+    layer = HyperboloidFGGLinear(in_dim=33, out_dim=out_features, rngs=nnx.Rngs(0), init="fan_out", init_gain=gain)
     kernel_std = jnp.std(layer.kernel[...])
     expected_std = gain * jnp.sqrt(1.0 / (out_features - 1))
     assert jnp.abs(kernel_std - expected_std) < 0.1 * expected_std, (
@@ -687,16 +699,20 @@ def test_fgg_fan_out_norm_preservation():
     # fan_out (new default): norm-preserving, identity activation
     h = x
     for i in range(n_layers):
-        layer = FGGLinear(width + 1, width + 1, rngs=nnx.Rngs(i), reset_params="fan_out", gain=1.0, init_bias=0.0)
-        h = layer(h, c=c)
+        layer = HyperboloidFGGLinear(
+            in_dim=width + 1, out_dim=width + 1, rngs=nnx.Rngs(i), init="fan_out", init_gain=1.0, init_bias=0.0
+        )
+        h = layer(h, c)
         assert _check_on_hyperboloid(h, c=c, atol=1e-7)
     n_out_fan_out = jnp.mean(jnp.linalg.norm(h[:, 1:], axis=-1))
 
     # Old fan-in reference style: norm grows with width/depth + the 0.5 bias term
     h = x
     for i in range(n_layers):
-        layer = FGGLinear(width + 1, width + 1, rngs=nnx.Rngs(i), reset_params="lorentz_kaiming", init_bias=0.5)
-        h = layer(h, c=c)
+        layer = HyperboloidFGGLinear(
+            in_dim=width + 1, out_dim=width + 1, rngs=nnx.Rngs(i), init="lorentz_kaiming", init_bias=0.5, init_gain=1.0
+        )
+        h = layer(h, c)
     n_out_fan_in = jnp.mean(jnp.linalg.norm(h[:, 1:], axis=-1))
 
     # fan_out stays within a constant band of the input norm...
@@ -711,11 +727,11 @@ def test_fgg_fan_out_gain_scales_norm(gain):
     c = 1.0
     x = _make_hyperboloid_points(jax.random.PRNGKey(0), batch=64, ambient_dim=65, c=c)
 
-    layer_1 = FGGLinear(65, 65, rngs=nnx.Rngs(0), reset_params="fan_out", gain=1.0, init_bias=0.0)
-    layer_g = FGGLinear(65, 65, rngs=nnx.Rngs(0), reset_params="fan_out", gain=gain, init_bias=0.0)
+    layer_1 = HyperboloidFGGLinear(in_dim=65, out_dim=65, rngs=nnx.Rngs(0), init="fan_out", init_gain=1.0, init_bias=0.0)
+    layer_g = HyperboloidFGGLinear(in_dim=65, out_dim=65, rngs=nnx.Rngs(0), init="fan_out", init_gain=gain, init_bias=0.0)
 
-    n_1 = jnp.mean(jnp.linalg.norm(layer_1(x, c=c)[:, 1:], axis=-1))
-    n_g = jnp.mean(jnp.linalg.norm(layer_g(x, c=c)[:, 1:], axis=-1))
+    n_1 = jnp.mean(jnp.linalg.norm(layer_1(x, c)[:, 1:], axis=-1))
+    n_g = jnp.mean(jnp.linalg.norm(layer_g(x, c)[:, 1:], axis=-1))
 
     # z = x_spatial @ U scales exactly with gain (same seed -> same direction).
     assert jnp.abs(n_g - gain * n_1) < 0.2 * gain * n_1, f"gain={gain}: norm {n_g:.4f} should be ~{gain} x {n_1:.4f}"
@@ -723,35 +739,42 @@ def test_fgg_fan_out_gain_scales_norm(gain):
 
 def test_fgg_fan_out_weight_norm_gain_noop():
     """Under use_weight_norm, gain (and the fan_out scale) are renormalized away."""
-    layer_g1 = FGGLinear(17, 33, rngs=nnx.Rngs(0), reset_params="fan_out", gain=1.0, use_weight_norm=True)
-    layer_g8 = FGGLinear(17, 33, rngs=nnx.Rngs(0), reset_params="fan_out", gain=8.0, use_weight_norm=True)
+    layer_g1 = HyperboloidFGGLinear(
+        in_dim=17, out_dim=33, rngs=nnx.Rngs(0), init="fan_out", init_gain=1.0, use_weight_norm=True
+    )
+    layer_g8 = HyperboloidFGGLinear(
+        in_dim=17, out_dim=33, rngs=nnx.Rngs(0), init="fan_out", init_gain=8.0, use_weight_norm=True
+    )
     # softplus(kernel_scale) * dir / ||dir|| is invariant to a global scale on dir.
     assert jnp.allclose(layer_g1._get_kernel(), layer_g8._get_kernel(), atol=1e-10)
 
 
 def test_fgg_conv2d_default_is_fan_out():
-    """FGGConv2D defaults to fan_out + zero bias and stays on-manifold."""
-    conv = FGGConv2D(hyperboloid, in_channels=5, out_channels=65, kernel_size=3, rngs=nnx.Rngs(0))
+    """HyperboloidFGGConv2D defaults to fan_out + zero bias and stays on-manifold."""
+    conv = HyperboloidFGGConv2D(
+        in_channels=5, out_channels=65, kernel_size=3, rngs=nnx.Rngs(0), init_gain=1.0, dtype=hyperboloid.dtype
+    )
     assert jnp.allclose(conv.bias[...], 0.0)
     spatial = jax.random.normal(jax.random.PRNGKey(1), (2, 6, 6, 4), dtype=jnp.float64) * 0.3
     time = jnp.sqrt(jnp.sum(spatial**2, axis=-1, keepdims=True) + 1.0)
     x = jnp.concatenate([time, spatial], axis=-1)
-    y = conv(x, c=1.0)
+    y = conv(x, 1.0)
     assert y.shape == (2, 6, 6, 65)
     assert _check_on_hyperboloid(y.reshape(-1, 65), c=1.0, atol=1e-6)
 
     # The previous reference-style init is still reachable and valid.
-    conv_ref = FGGConv2D(
-        hyperboloid,
+    conv_ref = HyperboloidFGGConv2D(
         in_channels=5,
         out_channels=9,
         kernel_size=3,
         rngs=nnx.Rngs(0),
-        reset_params="lorentz_kaiming",
+        init="lorentz_kaiming",
         init_bias=0.5,
+        init_gain=1.0,
+        dtype=hyperboloid.dtype,
     )
     assert jnp.allclose(conv_ref.bias[...], 0.5)
-    y_ref = conv_ref(x, c=1.0)
+    y_ref = conv_ref(x, 1.0)
     assert _check_on_hyperboloid(y_ref.reshape(-1, 9), c=1.0, atol=1e-6)
 
 
@@ -761,12 +784,16 @@ import jax.numpy as jnp
 import numpy as np
 from flax import nnx
 from hyperbolix.manifolds import Hyperboloid
-from hyperbolix.nn import FGGConv2D, FGGLinear
+from hyperbolix.nn import HyperboloidFGGConv2D, HyperboloidFGGLinear
 
 kernels = {
-    "linear": FGGLinear(6, 8, rngs=nnx.Rngs(0)).kernel[...],
-    "linear_wn": FGGLinear(6, 8, rngs=nnx.Rngs(0), use_weight_norm=True).kernel_dir[...],
-    "conv": FGGConv2D(Hyperboloid(dtype=jnp.float32), 4, 5, 3, rngs=nnx.Rngs(0)).kernel[...],
+    "linear": HyperboloidFGGLinear(in_dim=6, out_dim=8, rngs=nnx.Rngs(0), init_gain=1.0).kernel[...],
+    "linear_wn": HyperboloidFGGLinear(in_dim=6, out_dim=8, rngs=nnx.Rngs(0), use_weight_norm=True, init_gain=1.0).kernel_dir[
+        ...
+    ],
+    "conv": HyperboloidFGGConv2D(
+        in_channels=4, out_channels=5, kernel_size=3, rngs=nnx.Rngs(0), init_gain=1.0, dtype=jnp.float32
+    ).kernel[...],
 }
 print(json.dumps({k: [str(v.dtype), [float(x).hex() for x in np.asarray(v).ravel()]] for k, v in kernels.items()}))
 """
@@ -777,10 +804,10 @@ def test_fgg_init_same_weights_with_and_without_x64():
 
     Up to 1.5.0 ``_fgg_weight_init`` drew in the default float dtype and cast afterwards, so
     under x64 (which this file enables) it drew from the float64 stream: the same seed gave
-    weights up to 1.34 (``FGGLinear``) and 2.19 (``FGGConv2D``) away from a float32 user's.
+    weights up to 1.34 (``HyperboloidFGGLinear``) and 2.19 (``HyperboloidFGGConv2D``) away from a float32 user's.
 
     The reference is computed by a fresh interpreter WITHOUT x64 on the installed JAX, and
-    every kernel entry must match bit for bit (Rngs(0), default ``reset_params="fan_out"``,
+    every kernel entry must match bit for bit (Rngs(0), default ``init="fan_out"``,
     float32 params). The constants below, the first three entries without x64 under jax 0.9.1,
     guard the seed stream itself, at ``rtol=1e-6``: jax 0.12 changed its float32 normal sampler,
     which moves some entries by 1-2 ulps (1.6e-7 relative) with and without x64 alike
@@ -798,9 +825,13 @@ def test_fgg_init_same_weights_with_and_without_x64():
     reference = json.loads(proc.stdout.strip().splitlines()[-1])
 
     kernels = {
-        "linear": FGGLinear(6, 8, rngs=nnx.Rngs(0)).kernel[...],
-        "linear_wn": FGGLinear(6, 8, rngs=nnx.Rngs(0), use_weight_norm=True).kernel_dir[...],
-        "conv": FGGConv2D(Hyperboloid(dtype=jnp.float32), 4, 5, 3, rngs=nnx.Rngs(0)).kernel[...],
+        "linear": HyperboloidFGGLinear(in_dim=6, out_dim=8, rngs=nnx.Rngs(0), init_gain=1.0).kernel[...],
+        "linear_wn": HyperboloidFGGLinear(
+            in_dim=6, out_dim=8, rngs=nnx.Rngs(0), use_weight_norm=True, init_gain=1.0
+        ).kernel_dir[...],
+        "conv": HyperboloidFGGConv2D(
+            in_channels=4, out_channels=5, kernel_size=3, rngs=nnx.Rngs(0), init_gain=1.0, dtype=jnp.float32
+        ).kernel[...],
     }
     for name, kernel in kernels.items():
         ref_dtype, ref_hex = reference[name]
@@ -816,15 +847,15 @@ def test_fgg_init_same_weights_with_and_without_x64():
 
 
 @pytest.mark.parametrize("param_dtype", [jnp.bfloat16, jnp.float16])
-@pytest.mark.parametrize("reset_params", ["fan_out", "xavier", "lorentz_kaiming"])
-def test_fgg_init_half_precision_params_round_the_float32_draw(param_dtype, reset_params):
+@pytest.mark.parametrize("init", ["fan_out", "xavier", "lorentz_kaiming"])
+def test_fgg_init_half_precision_params_round_the_float32_draw(param_dtype, init):
     """Half-precision FGG weights are the float32 draw of the same seed, rounded.
 
     That is what 1.5.0 gave without x64 (draw in float32, cast afterwards). Drawing directly in
     bfloat16/float16 would be a different random stream and change every seeded init.
     """
-    half = FGGLinear(6, 8, rngs=nnx.Rngs(0), reset_params=reset_params, param_dtype=param_dtype)
-    single = FGGLinear(6, 8, rngs=nnx.Rngs(0), reset_params=reset_params, param_dtype=jnp.float32)
+    half = HyperboloidFGGLinear(in_dim=6, out_dim=8, rngs=nnx.Rngs(0), init=init, param_dtype=param_dtype, init_gain=1.0)
+    single = HyperboloidFGGLinear(in_dim=6, out_dim=8, rngs=nnx.Rngs(0), init=init, param_dtype=jnp.float32, init_gain=1.0)
 
     assert half.kernel[...].dtype == param_dtype
     np.testing.assert_array_equal(
@@ -833,20 +864,20 @@ def test_fgg_init_half_precision_params_round_the_float32_draw(param_dtype, rese
     )
 
 
-def test_fgg_invalid_reset_params_errors():
-    """Unknown reset_params raises ValueError listing the valid schemes incl. fan_out."""
+def test_fgg_invalid_init_errors():
+    """Unknown init raises ValueError listing the valid schemes incl. fan_out."""
     with pytest.raises(ValueError, match="fan_out"):
-        FGGLinear(17, 33, rngs=nnx.Rngs(0), reset_params="bogus")
+        HyperboloidFGGLinear(in_dim=17, out_dim=33, rngs=nnx.Rngs(0), init="bogus", init_gain=1.0)
 
 
 # ===========================================================================
-# FGGLorentzMLR init tests
+# HyperboloidFGGMLR init tests
 # ===========================================================================
 
 
 def test_fgg_mlr_mlr_init():
-    """FGGLorentzMLR with mlr init uses normal distribution with correct std."""
-    mlr = FGGLorentzMLR(65, 10, rngs=nnx.Rngs(0), reset_params="mlr")
+    """HyperboloidFGGMLR with mlr init uses normal distribution with correct std."""
+    mlr = HyperboloidFGGMLR(in_dim=65, out_dim=10, rngs=nnx.Rngs(0), init="mlr")
     # z should be N(0, sqrt(5/64)), check std is in a reasonable range
     kernel_std = jnp.std(mlr.kernel[...])
     expected_std = jnp.sqrt(5.0 / 64)
@@ -858,56 +889,58 @@ def test_fgg_mlr_mlr_init():
 
 
 def test_fgg_mlr_default_init():
-    """FGGLorentzMLR with default init uses uniform distribution."""
-    mlr = FGGLorentzMLR(65, 10, rngs=nnx.Rngs(0), reset_params="default")
+    """HyperboloidFGGMLR with default init uses uniform distribution."""
+    mlr = HyperboloidFGGMLR(in_dim=65, out_dim=10, rngs=nnx.Rngs(0), init="default")
     x = _make_hyperboloid_points(jax.random.PRNGKey(1), 8, 65)
-    logits = mlr(x, c=1.0)
+    logits = mlr(x, 1.0)
     assert logits.shape == (8, 10)
     assert jnp.all(jnp.isfinite(logits))
 
 
 # ===========================================================================
-# FGGConv2D origin padding tests
+# HyperboloidFGGConv2D origin padding tests
 # ===========================================================================
 
 
 def test_fgg_conv2d_origin_padding():
-    """FGGConv2D with origin padding fills borders with manifold origin."""
-    conv = FGGConv2D(
-        hyperboloid,
+    """HyperboloidFGGConv2D with origin padding fills borders with manifold origin."""
+    conv = HyperboloidFGGConv2D(
         in_channels=5,
         out_channels=9,
         kernel_size=3,
         rngs=nnx.Rngs(0),
         padding="SAME",
         pad_mode="origin",
+        init_gain=1.0,
+        dtype=hyperboloid.dtype,
     )
     spatial = jax.random.normal(jax.random.PRNGKey(1), (2, 8, 8, 4), dtype=jnp.float64) * 0.3
     time = jnp.sqrt(jnp.sum(spatial**2, axis=-1, keepdims=True) + 1.0)
     x = jnp.concatenate([time, spatial], axis=-1)
 
-    y = conv(x, c=1.0)
+    y = conv(x, 1.0)
     assert y.shape == (2, 8, 8, 9)
     y_flat = y.reshape(-1, 9)
     assert _check_on_hyperboloid(y_flat, c=1.0, atol=1e-6)
 
 
 def test_fgg_conv2d_edge_padding():
-    """FGGConv2D with edge padding still produces valid output."""
-    conv = FGGConv2D(
-        hyperboloid,
+    """HyperboloidFGGConv2D with edge padding still produces valid output."""
+    conv = HyperboloidFGGConv2D(
         in_channels=5,
         out_channels=9,
         kernel_size=3,
         rngs=nnx.Rngs(0),
         padding="SAME",
         pad_mode="edge",
+        init_gain=1.0,
+        dtype=hyperboloid.dtype,
     )
     spatial = jax.random.normal(jax.random.PRNGKey(1), (2, 8, 8, 4), dtype=jnp.float64) * 0.3
     time = jnp.sqrt(jnp.sum(spatial**2, axis=-1, keepdims=True) + 1.0)
     x = jnp.concatenate([time, spatial], axis=-1)
 
-    y = conv(x, c=1.0)
+    y = conv(x, 1.0)
     assert y.shape == (2, 8, 8, 9)
     y_flat = y.reshape(-1, 9)
     assert _check_on_hyperboloid(y_flat, c=1.0, atol=1e-6)
@@ -1091,14 +1124,15 @@ def test_fgg_conv2d_origin_padding_preserves_float32():
     which under x64 is float64 and silently promoted a float32 input (and the
     entire downstream convolution) to float64.
     """
-    conv = FGGConv2D(
-        hyperboloid,
+    conv = HyperboloidFGGConv2D(
         in_channels=5,
         out_channels=9,
         kernel_size=3,
         rngs=nnx.Rngs(0),
         padding="SAME",
         pad_mode="origin",
+        init_gain=1.0,
+        dtype=hyperboloid.dtype,
     )
     key = jax.random.PRNGKey(1)
     spatial = jax.random.normal(key, (2, 8, 8, 4), dtype=jnp.float32) * 0.3
@@ -1149,17 +1183,17 @@ def test_fgg_mean_only_bn_eval_after_train_gradient_treats_running_mean_as_const
 
 
 # ===========================================================================
-# FGGConv2D native convolution (1.7) against the 1.6 patch path
+# HyperboloidFGGConv2D native convolution (1.7) against the 1.6 patch path
 # ===========================================================================
 def _fgg_conv_patch_path(conv, x, c):
-    """FGGConv2D as computed up to 1.6: patch tensor, one `hcat` per patch, `_fgg_linear_forward`."""
-    from hyperbolix.nn.hyperboloid_linear import _fgg_linear_forward, _get_effective_kernel
+    """HyperboloidFGGConv2D as computed up to 1.6: patch tensor, one `hcat` per patch, `_fgg_linear_forward`."""
+    from hyperbolix.nn.hyperboloid_linear import _fgg_linear_forward, _get_effective_kernel, _layer_hyperboloid
 
     patches = extract_patches(
         x, c, kernel_size=conv.kernel_size, stride=conv.stride, padding=conv.padding, pad_mode=conv.pad_mode
     )
     batch, out_h, out_w, kh, kw, in_c = patches.shape
-    hcat_NA = jax.vmap(conv.manifold.hcat, in_axes=(0, None))(patches.reshape(-1, kh * kw, in_c), c)
+    hcat_NA = jax.vmap(_layer_hyperboloid(conv.dtype, x).hcat, in_axes=(0, None))(patches.reshape(-1, kh * kw, in_c), c)
     U_IO = _get_effective_kernel(
         conv.kernel[...] if not conv.use_weight_norm else None,
         conv.kernel_dir[...] if conv.use_weight_norm else None,
@@ -1187,12 +1221,12 @@ def _max_rel_diff(a, b):
 FGG_NATIVE_CASES = [
     (3, 1, "SAME", "origin", (6, 6), {}),
     (3, 2, "SAME", "edge", (7, 5), {"activation": jax.nn.relu}),
-    (2, 1, "SAME", "origin", (5, 4), {"reset_params": "lorentz_kaiming"}),
+    (2, 1, "SAME", "origin", (5, 4), {"init": "lorentz_kaiming"}),
     ((2, 3), (2, 1), "VALID", "origin", (6, 7), {"use_weight_norm": True}),
-    (3, 1, "SAME", "edge", (4, 6), {"reset_params": "eye"}),
-    (1, 1, "SAME", "origin", (3, 4), {"reset_params": "xavier"}),
-    (3, 1, "SAME", "origin", (5, 5), {"reset_params": "kaiming", "use_weight_norm": True, "init_kernel_scale": 0.5}),
-    (3, 1, "SAME", "origin", (5, 5), {"reset_params": "mlr"}),
+    (3, 1, "SAME", "edge", (4, 6), {"init": "eye"}),
+    (1, 1, "SAME", "origin", (3, 4), {"init": "xavier"}),
+    (3, 1, "SAME", "origin", (5, 5), {"init": "kaiming", "use_weight_norm": True, "init_kernel_scale": 0.5}),
+    (3, 1, "SAME", "origin", (5, 5), {"init": "mlr"}),
 ]
 
 
@@ -1203,16 +1237,17 @@ def _case_id(case):
 
 def _fgg_native_conv(case, dtype, seed=0):
     kernel, stride, padding, pad_mode, _, kwargs = case
-    return FGGConv2D(
-        Hyperboloid(dtype=dtype),
-        4,
-        6,
-        kernel,
+    return HyperboloidFGGConv2D(
+        in_channels=4,
+        out_channels=6,
+        kernel_size=kernel,
         rngs=nnx.Rngs(seed),
         stride=stride,
         padding=padding,
         pad_mode=pad_mode,
         init_bias=0.3,  # a nonzero bias gives V a nonzero time row, so the patch-time term is exercised
+        init_gain=1.0,
+        dtype=dtype,
         param_dtype=dtype,
         **kwargs,
     )
@@ -1282,7 +1317,16 @@ def test_fgg_conv2d_non_finite_time_coordinate_stays_non_finite(bad, pad_mode):
     the input time coordinates must do the same, or a diverged pixel would come out as a finite point.
     """
     c, dtype = 1.0, jnp.float32
-    conv = FGGConv2D(Hyperboloid(dtype=dtype), 4, 6, 3, rngs=nnx.Rngs(0), pad_mode=pad_mode, param_dtype=dtype)
+    conv = HyperboloidFGGConv2D(
+        in_channels=4,
+        out_channels=6,
+        kernel_size=3,
+        rngs=nnx.Rngs(0),
+        pad_mode=pad_mode,
+        param_dtype=dtype,
+        init_gain=1.0,
+        dtype=dtype,
+    )
     x = _image((1, 5, 5, 4), c, dtype).at[0, 2, 2, 0].set(bad)
     got, expected = np.asarray(conv(x, c)), np.asarray(_fgg_conv_patch_path(conv, x, c))
     reads_bad = np.zeros((5, 5), dtype=bool)
@@ -1306,9 +1350,52 @@ def test_fgg_conv2d_native_rounds_like_patch_path_in_bfloat16():
     outputs bitwise equal to the patch path rose from 0.60 to 0.73.
     """
     c, dtype = 0.7, jnp.bfloat16
-    conv = FGGConv2D(Hyperboloid(dtype=dtype), 9, 12, 3, rngs=nnx.Rngs(0), init_bias=0.3, param_dtype=dtype)
+    conv = HyperboloidFGGConv2D(
+        in_channels=9,
+        out_channels=12,
+        kernel_size=3,
+        rngs=nnx.Rngs(0),
+        init_bias=0.3,
+        param_dtype=dtype,
+        init_gain=1.0,
+        dtype=dtype,
+    )
     x = _image((4, 8, 8, 9), c, dtype, scale=1.0)
     got, expected = conv(x, c), _fgg_conv_patch_path(conv, x, c)
     assert got.dtype == expected.dtype == dtype
     assert _bf16_bit_equal_fraction(got, expected) >= 0.68
     assert _max_rel_diff(got, expected) <= 2.0**-7
+
+
+# --------------------------------------------------------------------------- #
+# 2.0 signatures: keyword-only constructors, required arguments, curvature required at call time
+# --------------------------------------------------------------------------- #
+# (class, constructor keywords without rngs, input shape, required constructor arguments)
+_SIGNATURE_CASES = {
+    "fgg_linear": (HyperboloidFGGLinear, {"in_dim": 5, "out_dim": 4}, (3, 5), ("in_dim", "out_dim", "rngs")),
+    "fgg_conv": (
+        HyperboloidFGGConv2D,
+        {"in_channels": 4, "out_channels": 5, "kernel_size": 3},
+        (2, 4, 4, 4),
+        ("in_channels", "out_channels", "kernel_size", "rngs"),
+    ),
+    "fgg_mlr": (HyperboloidFGGMLR, {"in_dim": 5, "out_dim": 3}, (3, 5), ("in_dim", "out_dim", "rngs")),
+}
+
+
+@pytest.mark.parametrize("name", sorted(_SIGNATURE_CASES))
+def test_signature_requires_arguments_and_curvature(name):
+    """A constructor without one of its required arguments, a positional constructor and a call without ``c``
+    raise ``TypeError`` instead of running with a silent default."""
+    cls, kwargs, x_shape, required = _SIGNATURE_CASES[name]
+    full = {**kwargs, "rngs": nnx.Rngs(0)}
+    layer = cls(**full)
+    x = jnp.zeros(x_shape, dtype=jnp.float32).at[..., 0].set(1.0)  # the origin at c = 1
+    assert layer(x, 1.0).shape[:-1] == x_shape[:-1]
+    with pytest.raises(TypeError, match="'c'"):
+        layer(x)
+    for arg in required:
+        with pytest.raises(TypeError, match=f"'{arg}'"):
+            cls(**{k: v for k, v in full.items() if k != arg})
+    with pytest.raises(TypeError, match="positional"):
+        cls(*kwargs.values(), rngs=nnx.Rngs(0))

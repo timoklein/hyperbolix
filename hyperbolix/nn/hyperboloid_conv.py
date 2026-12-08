@@ -737,27 +737,25 @@ class HyperboloidFHNNConv2D(nnx.Module):
         return linear_out_NC.reshape(batch, out_h, out_w, self.out_channels)
 
 
-class FGGConv2D(nnx.Module):
+class HyperboloidFGGConv2D(nnx.Module):
     """Fast and Geometrically Grounded Lorentz 2D convolutional layer.
 
     Uses HCat (Lorentz direct concatenation) to combine receptive field points,
-    then applies FGGLinear for the channel mixing. This matches the reference
+    then applies the FGG linear map for the channel mixing. This matches the reference
     implementation pattern from Klis et al. 2026.
 
     Computation steps (the math):
         1) Extract receptive field patches, pad with manifold origin if needed
         2) Apply HCat (Lorentz direct concatenation) to combine patch points
-        3) Pass through FGGLinear for channel transformation
+        3) Pass through the FGG linear map (:class:`HyperboloidFGGLinear`) for channel transformation
 
-    Since 1.7 the layer computes this without building the patches: the product of the HCat
-    point with FGG's ``V`` is a convolution of the spatial coordinates with ``V``'s spatial rows
-    (pinned ``HIGHEST``, as the matmul it replaces) plus the patch's HCat time coordinate, a
-    window sum, times ``V``'s time row. The value is that of steps 1-3 up to rounding.
+    The layer computes this without building the patches: the product of the HCat point with
+    FGG's ``V`` is a convolution of the spatial coordinates with ``V``'s spatial rows (pinned
+    ``HIGHEST``, as the matmul it replaces) plus the patch's HCat time coordinate, a window sum,
+    times ``V``'s time row. The value is that of steps 1-3 up to rounding.
 
     Parameters
     ----------
-    manifold_module : Hyperboloid
-        Class-based Hyperboloid manifold instance.
     in_channels : int
         Input ambient channels (D_in + 1), including time component.
     out_channels : int
@@ -775,17 +773,17 @@ class FGGConv2D(nnx.Module):
         origin ``(sqrt(1/c), 0, ..., 0)`` (matching reference), ``"edge"``
         replicates border values (default: ``"origin"``).
     activation : Callable or None, optional
-        Euclidean activation for the FGGLinear (default: None).
-    reset_params : str, optional
-        Weight init for FGGLinear: ``"eye"``, ``"xavier"``, ``"kaiming"``,
+        Euclidean activation of the FGG linear map (default: None).
+    init : str, optional
+        Weight init of the FGG linear map: ``"eye"``, ``"xavier"``, ``"kaiming"``,
         ``"lorentz_kaiming"``, ``"fan_out"``, or ``"mlr"`` (default: ``"fan_out"``).
         The ``"fan_out"`` default (std ``sqrt(1/out_spatial)``) is norm-preserving, a
         deliberate deviation from the Klis et al. 2026 classification reference for
         unnormalized stacks (e.g. an RL backbone feeding a bounded projection). Pass
-        ``reset_params="lorentz_kaiming", init_bias=0.5`` to recover the previous init.
+        ``init="lorentz_kaiming", init_bias=0.5`` to recover the reference init.
     use_weight_norm : bool, optional
-        Weight normalization in FGGLinear (default: False). Note ``gain`` and the
-        ``"fan_out"`` scale are renormalized away in this mode; each column's norm is
+        Weight normalization of the FGG linear map (default: False). Note ``init_gain`` and
+        the ``"fan_out"`` scale are renormalized away in this mode; each column's norm is
         ``softplus(kernel_scale)``.
     init_kernel_scale : float or None, optional
         Column norm of U at init under ``use_weight_norm=True`` (default: None).
@@ -793,18 +791,19 @@ class FGGConv2D(nnx.Module):
         where ``hcat_in`` is the HCat ambient dimension, a column norm of about 0.7.
         A float ``s > 0`` stores ``kernel_scale = softplus^-1(s)``.
     init_bias : float, optional
-        Initial bias for FGGLinear (default: 0.0). A zero bias removes the
+        Initial bias of the FGG linear map (default: 0.0). A zero bias removes the
         ``~sqrt(out) * init_bias`` time-row term; pair with ``"fan_out"`` for norm
         preservation.
-    gain : float, optional
+    init_gain : float, optional
         Multiplier on the random init (default: 1.0). With ``"fan_out"`` it sets the
-        effective column std to ``gain / sqrt(out_spatial)``. No-op for ``"eye"``;
+        effective column std to ``init_gain / sqrt(out_spatial)``. No-op for ``"eye"``;
         renormalized away under ``use_weight_norm=True``.
     eps : float, optional
         Numerical stability floor (default: 1e-7).
+    dtype : DTypeLike or None
+        Compute and output dtype; None (default) uses the input's dtype.
     param_dtype : DTypeLike
         Storage dtype of the trainable parameters (default: jnp.float32).
-        Compute precision of manifold operations is set by ``manifold.dtype``.
 
     References
     ----------
@@ -813,22 +812,22 @@ class FGGConv2D(nnx.Module):
 
     def __init__(
         self,
-        manifold_module: Hyperboloid,
+        *,
         in_channels: int,
         out_channels: int,
         kernel_size: int | tuple[int, int],
-        *,
         rngs: nnx.Rngs,
         stride: int | tuple[int, int] = 1,
         padding: str = "SAME",
         pad_mode: str = "origin",
         activation: Callable | None = None,
-        reset_params: str = "fan_out",
+        init: str = "fan_out",
         use_weight_norm: bool = False,
         init_kernel_scale: float | None = None,
         init_bias: float = 0.0,
-        gain: float = 1.0,
+        init_gain: float = 1.0,
         eps: float = 1e-7,
+        dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
     ):
         if init_kernel_scale is not None and not use_weight_norm:
@@ -838,13 +837,12 @@ class FGGConv2D(nnx.Module):
         if pad_mode not in ("origin", "edge"):
             raise ValueError(f"pad_mode must be 'origin' or 'edge', got '{pad_mode}'")
 
-        validate_hyperboloid_manifold(manifold_module, required_methods=("hcat",))
-        self.manifold = manifold_module
         self.in_channels = in_channels
         self.out_channels = out_channels
         self.padding = padding
         self.pad_mode = pad_mode
         self.eps = eps
+        self.dtype = dtype
 
         self.kernel_size = as_pair(kernel_size)
         self.stride = as_pair(stride)
@@ -860,9 +858,9 @@ class FGGConv2D(nnx.Module):
         self.use_weight_norm = use_weight_norm
 
         # Euclidean weight U (I, O). Default "fan_out" std sqrt(1/out_spatial) is
-        # norm-preserving; gain scales the random init (no-op for "eye").
+        # norm-preserving; init_gain scales the random init (no-op for "eye").
         U_init = _fgg_weight_init(
-            rngs.params(), in_spatial, out_spatial, hcat_out_ambient, out_channels, reset_params, param_dtype, gain=gain
+            rngs.params(), in_spatial, out_spatial, hcat_out_ambient, out_channels, init, param_dtype, init_gain=init_gain
         )
 
         # Weight normalization: decompose kernel = softplus(kernel_scale) * kernel_dir / ||kernel_dir||
@@ -881,7 +879,7 @@ class FGGConv2D(nnx.Module):
     def __call__(
         self,
         x: Float[Array, "batch height width in_channels"],
-        c: float = 1.0,
+        c: float | Array,
     ) -> Float[Array, "batch out_height out_width out_channels"]:
         """Forward pass through the FGG convolutional layer.
 
@@ -889,23 +887,22 @@ class FGGConv2D(nnx.Module):
         ----------
         x : Array, shape (B, H, W, in_channels)
             Input feature map on the hyperboloid.
-        c : float, optional
-            Curvature parameter (default: 1.0).
+        c : float or Array
+            Curvature of the input and output hyperboloid (positive).
 
         Returns
         -------
         out : Array, shape (B, H', W', out_channels)
             Output feature map on the hyperboloid.
         """
-        # Native HCat convolution (1.7): the HCat of each patch followed by `x @ V` is computed as
+        # Native HCat convolution: the HCat of each patch followed by `x @ V` is computed as
         # conv(spatial map, V's spatial rows) + (patch time) * (V's time row), without building the
         # (B, H', W', kh*kw, C) patch tensor. Same value as `extract_patches` + `hcat` +
         # `_fgg_linear_forward` up to rounding (see `_hcat_conv_operands`).
-        xs_BPQD, time_BHW1 = _hcat_conv_operands(
-            x, self.manifold, self.kernel_size, self.stride, self.padding, self.pad_mode, c
-        )
+        manifold = _layer_hyperboloid(self.dtype, x)
+        xs_BPQD, time_BHW1 = _hcat_conv_operands(x, manifold, self.kernel_size, self.stride, self.padding, self.pad_mode, c)
 
-        # Unwrap the nnx.Param to a raw array before the helper (matching FGGLinear):
+        # Unwrap the nnx.Param to a raw array before the helper (matching HyperboloidFGGLinear):
         # _get_effective_kernel is annotated Array | None and only worked here because
         # nnx.Param proxies array ops.
         # Computed in the wider of the parameter and input dtypes, as V in `_fgg_linear_forward`.
