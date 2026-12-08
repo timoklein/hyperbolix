@@ -15,6 +15,7 @@ from flax import nnx
 
 from hyperbolix.manifolds import Poincare
 from hyperbolix.manifolds.poincare import beta_concat_scale
+from hyperbolix.nn import PoincarePPLinear
 from hyperbolix.nn.poincare_conv import PoincarePPConv2D
 
 # ============================================================================
@@ -722,3 +723,25 @@ def test_poincare_pp_conv_init_schemes():
     assert jnp.array_equal(half, 0.5 * unit)
     with pytest.raises(ValueError, match="init"):
         PoincarePPConv2D(**kw, init="uniform")
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        lambda **kw: PoincarePPConv2D(in_channels=2, out_channels=3, kernel_size=2, input_space="tangent", **kw),
+        lambda **kw: PoincarePPConv2D(
+            in_channels=2, out_channels=3, kernel_size=2, input_space="tangent", init="fan_in", **kw
+        ),
+        lambda **kw: PoincarePPLinear(in_dim=4, out_dim=3, input_space="tangent", **kw),
+    ],
+    ids=["conv-identity", "conv-fan_in", "linear"],
+)
+@pytest.mark.parametrize("param_dtype", [jnp.float32, jnp.bfloat16])
+@pytest.mark.parametrize("as_scalar", [np.float64, partial(jnp.asarray, dtype=jnp.float64)], ids=["np", "jnp"])
+def test_poincare_pp_init_scale_never_promotes_the_kernel(make, param_dtype, as_scalar):
+    """A strongly typed float64 ``init_scale`` (here under x64) gives the kernel of the Python float:
+    same dtype (``param_dtype``) and same bits."""
+    reference = make(rngs=nnx.Rngs(0), param_dtype=param_dtype, init_scale=0.3).kernel[...]
+    kernel = make(rngs=nnx.Rngs(0), param_dtype=param_dtype, init_scale=as_scalar(0.3)).kernel[...]
+    assert reference.dtype == kernel.dtype == jnp.dtype(param_dtype)
+    assert jnp.array_equal(kernel, reference)

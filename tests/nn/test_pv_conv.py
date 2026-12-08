@@ -14,7 +14,7 @@ import pytest
 from flax import nnx
 
 from hyperbolix.manifolds import ProperVelocity
-from hyperbolix.nn import PVConv2D
+from hyperbolix.nn import PVConv2D, PVLinear
 
 
 def _manifold(dtype: jnp.dtype) -> ProperVelocity:
@@ -310,3 +310,22 @@ def test_pv_conv_computes_in_its_dtype(input_space):
     out = layer(x64, 1.0)
     assert out.dtype == jnp.float32
     assert jnp.array_equal(out, layer(x64.astype(jnp.float32), 1.0))
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        lambda **kw: PVConv2D(in_channels=2, out_channels=3, kernel_size=2, input_space="tangent", **kw),
+        lambda **kw: PVLinear(in_dim=4, out_dim=3, input_space="tangent", **kw),
+    ],
+    ids=["conv", "linear"],
+)
+@pytest.mark.parametrize("param_dtype", [jnp.float32, jnp.bfloat16])
+@pytest.mark.parametrize("as_scalar", [np.float64, partial(jnp.asarray, dtype=jnp.float64)], ids=["np", "jnp"])
+def test_pv_init_scale_never_promotes_the_kernel(make, param_dtype, as_scalar):
+    """A strongly typed float64 ``init_scale`` (here under x64) gives the kernel of the Python float:
+    same dtype (``param_dtype``) and same bits."""
+    reference = make(rngs=nnx.Rngs(0), param_dtype=param_dtype, init_scale=0.3).kernel[...]
+    kernel = make(rngs=nnx.Rngs(0), param_dtype=param_dtype, init_scale=as_scalar(0.3)).kernel[...]
+    assert reference.dtype == kernel.dtype == jnp.dtype(param_dtype)
+    assert jnp.array_equal(kernel, reference)

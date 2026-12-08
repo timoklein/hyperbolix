@@ -140,7 +140,8 @@ class PVLinear(nnx.Module):
         # under ReLU. Override via ``init_scale`` when using as a final
         # classification layer — see the ``init_scale`` docstring above.
         # Bias init is uniform U(-1e-3, 1e-3), matching the paper reference.
-        std = (2.0 / in_dim) ** 0.5 if init_scale is None else init_scale
+        # A Python float either way: weakly typed, never promotes the kernel
+        std = (2.0 / in_dim) ** 0.5 if init_scale is None else float(init_scale)
         self.kernel = nnx.Param(jax.random.normal(rngs.params(), (out_dim, in_dim), dtype=param_dtype) * std)
         self.bias = nnx.Param(jax.random.uniform(rngs.params(), (out_dim, 1), dtype=param_dtype, minval=-1e-3, maxval=1e-3))
 

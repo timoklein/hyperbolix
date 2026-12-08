@@ -136,7 +136,8 @@ class PVConv2D(nnx.Module):
         # Kernel init: He(fan_in) by default so deep conv stacks preserve
         # variance under ReLU. Bias init is uniform U(-1e-3, 1e-3), matching
         # the paper reference.
-        std = (2.0 / concat_dim) ** 0.5 if init_scale is None else init_scale
+        # A Python float either way: weakly typed, never promotes the kernel
+        std = (2.0 / concat_dim) ** 0.5 if init_scale is None else float(init_scale)
         self.kernel = nnx.Param(jax.random.normal(rngs.params(), (out_channels, concat_dim), dtype=param_dtype) * std)
         self.bias = nnx.Param(
             jax.random.uniform(rngs.params(), (out_channels, 1), dtype=param_dtype, minval=-1e-3, maxval=1e-3)

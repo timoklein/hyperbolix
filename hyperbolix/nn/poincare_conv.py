@@ -164,13 +164,14 @@ class PoincarePPConv2D(nnx.Module):
             # patch vector is channel-major, so output j reads input channel j // K^2 at kernel
             # offset j % K^2 (for C_out <= K^2, input channel 0 only).
             # The 1/2 factor compensates for the factor of 2 in the HNN++ distance formula.
-            diagonal = 0.5 if init_scale is None else init_scale
+            # A Python float either way: weakly typed, never promotes the kernel
+            diagonal = 0.5 if init_scale is None else float(init_scale)
             kernel_init = diagonal * jnp.eye(out_channels, concat_dim, dtype=param_dtype)
         else:
             if init_scale is None:
                 std = (1.0 / jnp.sqrt(jnp.asarray(concat_dim, dtype=init_dtype(param_dtype)))).astype(param_dtype)
             else:
-                std = init_scale
+                std = float(init_scale)  # a Python float: weakly typed, never promotes the kernel
             kernel_init = jax.random.normal(rngs.params(), (out_channels, concat_dim), dtype=param_dtype) * std
         self.kernel = nnx.Param(kernel_init)
         self.bias = nnx.Param(jnp.zeros((out_channels, 1), dtype=param_dtype))

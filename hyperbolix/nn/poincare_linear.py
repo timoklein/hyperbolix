@@ -365,7 +365,7 @@ class PoincarePPLinear(nnx.Module):
         if init_scale is None:
             std = (1.0 / jnp.sqrt(jnp.asarray(in_dim, dtype=init_dtype(param_dtype)))).astype(param_dtype)
         else:
-            std = init_scale
+            std = float(init_scale)  # a Python float: weakly typed, never promotes the kernel
         self.kernel = nnx.Param(jax.random.normal(rngs.params(), (out_dim, in_dim), dtype=param_dtype) * std)
         # Scalar bias
         self.bias = nnx.Param(jnp.zeros((out_dim, 1), dtype=param_dtype))
