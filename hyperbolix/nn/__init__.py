@@ -8,8 +8,8 @@ from .gyro_normalization import (
     HyperboloidGyroBatchNorm,
     HyperboloidGyroRMSNorm,
     PoincareGyroRMSNorm,
-    ProperVelocityGyroBatchNorm,
-    ProperVelocityGyroRMSNorm,
+    PVGyroBatchNorm,
+    PVGyroRMSNorm,
 )
 from .hybrid_regularization import HyperPPFeatureScaling
 from .hyperboloid_activations import (
@@ -121,6 +121,8 @@ __all__ = [
     "LorentzResidual",
     "LorentzSwiGLU",
     "MoERoutingStats",
+    "PVGyroBatchNorm",
+    "PVGyroRMSNorm",
     "PoincareBatchNorm2D",
     "PoincareBusemannLinear",
     "PoincareBusemannMLR",
@@ -131,8 +133,6 @@ __all__ = [
     "PoincarePPLinear",
     "PoincarePPMLR",
     "PoincareVQOutput",
-    "ProperVelocityGyroBatchNorm",
-    "ProperVelocityGyroRMSNorm",
     "RoutingBias",
     "build_spacelike_V",
     "busemann_fc_poincare_output",

@@ -28,8 +28,8 @@ from hyperbolix.nn import (
     HyperboloidGyroBatchNorm,
     HyperboloidGyroRMSNorm,
     PoincareGyroRMSNorm,
-    ProperVelocityGyroBatchNorm,
-    ProperVelocityGyroRMSNorm,
+    PVGyroBatchNorm,
+    PVGyroRMSNorm,
     frechet_variance,
 )
 from hyperbolix.utils.math_utils import floor_at
@@ -93,11 +93,11 @@ def _log_euclidean_mean_ref(manifold, x_NF, c):
     return manifold.expmap_0(jnp.mean(v_NF, axis=0), c)
 
 
-class _LogEuclideanPVGyroBatchNorm(ProperVelocityGyroBatchNorm):
-    """``ProperVelocityGyroBatchNorm`` with the previous log-Euclidean batch mean (negative control)."""
+class _LogEuclideanPVGyroBatchNorm(PVGyroBatchNorm):
+    """``PVGyroBatchNorm`` with the previous log-Euclidean batch mean (negative control)."""
 
-    def _batch_mean(self, x_NF, c):
-        return _log_euclidean_mean_ref(self.manifold, x_NF, c)
+    def _batch_mean(self, manifold, x_NF, c):
+        return _log_euclidean_mean_ref(manifold, x_NF, c)
 
 
 CONFIGS = {
@@ -112,8 +112,8 @@ CONFIGS = {
     ),
     "pv": dict(
         make=lambda dt: ProperVelocity(dtype=dt),
-        bn=ProperVelocityGyroBatchNorm,
-        rms=ProperVelocityGyroRMSNorm,
+        bn=PVGyroBatchNorm,
+        rms=PVGyroRMSNorm,
         points=_pv_points,
         origin=lambda m, dim, dt: m.origin(1.0, dim=dim),
         batch_mean=_pv_lorentz_centroid_ref,
@@ -165,7 +165,7 @@ def _tol(dtype):
 def test_bn_shape_and_on_manifold(cfg, dim, dtype):
     """Output preserves shape and stays on the manifold."""
     manifold = cfg["make"](dtype)
-    bn = cfg["bn"](manifold, num_features=dim)
+    bn = cfg["bn"](dim=dim + cfg["time"], dtype=manifold.dtype)
     x = cfg["points"](jax.random.PRNGKey(0), (16, dim), 1.0, dtype)
 
     out = bn(x, c=1.0)
@@ -181,7 +181,7 @@ def test_bn_flexible_leading_dims(cfg, shape, dtype):
     """Works for (B,F), (B,L,F) and (B,H,W,F) inputs; shape preserved, on-manifold."""
     manifold = cfg["make"](dtype)
     D = shape[-1]
-    bn = cfg["bn"](manifold, num_features=D)
+    bn = cfg["bn"](dim=D + cfg["time"], dtype=manifold.dtype)
     x = cfg["points"](jax.random.PRNGKey(1), shape, 1.0, dtype)
 
     out = bn(x, c=1.0)
@@ -194,7 +194,7 @@ def test_bn_flexible_leading_dims(cfg, shape, dtype):
 def test_bn_running_stats_update(cfg, dtype):
     """Running stats change in train mode, are frozen in eval mode."""
     manifold = cfg["make"](dtype)
-    bn = cfg["bn"](manifold, num_features=6)
+    bn = cfg["bn"](dim=6 + cfg["time"], dtype=manifold.dtype)
     x = cfg["points"](jax.random.PRNGKey(2), (16, 6), 1.0, dtype)
 
     init_mean = bn.running_mean[...].copy()
@@ -216,7 +216,7 @@ def test_bn_bfloat16_running_stats_keep_moving(cfg):
     EMA keeps moving (bfloat16 storage froze it once the update fell under bfloat16's resolution);
     float32 parameters keep float32 statistics."""
     manifold = cfg["make"](jnp.float32)
-    bn = cfg["bn"](manifold, num_features=6, momentum=0.999, param_dtype=jnp.bfloat16)
+    bn = cfg["bn"](dim=6 + cfg["time"], dtype=manifold.dtype, momentum=0.999, param_dtype=jnp.bfloat16)
     assert bn.running_mean[...].dtype == jnp.float32 and bn.running_var[...].dtype == jnp.float32
     assert bn.gamma[...].dtype == jnp.bfloat16
     x = cfg["points"](jax.random.PRNGKey(2), (16, 6), 1.0, jnp.float32) * 5.0
@@ -225,7 +225,7 @@ def test_bn_bfloat16_running_stats_keep_moving(cfg):
         bn(x, c=1.0, use_running_average=False)
     assert float(jnp.max(jnp.abs(bn.running_mean[...]))) > 0.0
     assert float(bn.running_var[...]) != 1.0
-    f32 = cfg["bn"](manifold, num_features=6)
+    f32 = cfg["bn"](dim=6 + cfg["time"], dtype=manifold.dtype)
     assert f32.running_mean[...].dtype == jnp.float32
 
 
@@ -235,8 +235,8 @@ def test_bn_computes_in_the_manifold_dtype(cfg):
     eval-mode scale used to run in the input/parameter dtype."""
     manifold = cfg["make"](jnp.float32)
     x32 = cfg["points"](jax.random.PRNGKey(3), (16, 6), 1.0, jnp.float32)
-    bn64 = cfg["bn"](manifold, num_features=6, param_dtype=jnp.float64)
-    bn32 = cfg["bn"](manifold, num_features=6, param_dtype=jnp.float32)
+    bn64 = cfg["bn"](dim=6 + cfg["time"], dtype=manifold.dtype, param_dtype=jnp.float64)
+    bn32 = cfg["bn"](dim=6 + cfg["time"], dtype=manifold.dtype, param_dtype=jnp.float32)
     for bn in (bn64, bn32):
         bn.gamma[...] = jnp.asarray(0.8, bn.gamma[...].dtype)
     out64 = bn64(x32.astype(jnp.float64), c=1.0, use_running_average=False)
@@ -256,7 +256,7 @@ def test_bn_computes_in_the_manifold_dtype(cfg):
 def test_bn_train_vs_eval(cfg, dtype):
     """Train and eval outputs differ after running stats diverge from the batch."""
     manifold = cfg["make"](dtype)
-    bn = cfg["bn"](manifold, num_features=6)
+    bn = cfg["bn"](dim=6 + cfg["time"], dtype=manifold.dtype)
     for i in range(3):
         x_i = cfg["points"](jax.random.PRNGKey(10 + i), (16, 6), 1.0, dtype)
         _ = bn(x_i, c=1.0, use_running_average=False)
@@ -270,7 +270,7 @@ def test_bn_train_vs_eval(cfg, dtype):
 def test_bn_nnx_view_sets_eval_mode(cfg):
     """``nnx.view(..., use_running_average=True)`` reaches the layer through ``set_view``."""
     manifold = cfg["make"](jnp.float64)
-    bn = cfg["bn"](manifold, num_features=6)
+    bn = cfg["bn"](dim=6 + cfg["time"], dtype=manifold.dtype)
     x = cfg["points"](jax.random.PRNGKey(2), (16, 6), 1.0, jnp.float64)
     _ = bn(x, c=1.0)
     bn_view = nnx.view(bn, use_running_average=True)
@@ -288,7 +288,7 @@ def test_bn_gradients_and_jit_matches_eager(cfg, dtype):
     call cannot make the comparison trivially unequal.
     """
     manifold = cfg["make"](dtype)
-    bn = cfg["bn"](manifold, num_features=6)
+    bn = cfg["bn"](dim=6 + cfg["time"], dtype=manifold.dtype)
     x = cfg["points"](jax.random.PRNGKey(3), (16, 6), 1.0, dtype)
 
     def loss_fn(bn):
@@ -299,8 +299,8 @@ def test_bn_gradients_and_jit_matches_eager(cfg, dtype):
     assert jnp.all(jnp.isfinite(grads.bias[...]))
     assert jnp.isfinite(grads.gamma[...])
 
-    bn_eager = cfg["bn"](manifold, num_features=6)
-    bn_jit = cfg["bn"](manifold, num_features=6)
+    bn_eager = cfg["bn"](dim=6 + cfg["time"], dtype=manifold.dtype)
+    bn_jit = cfg["bn"](dim=6 + cfg["time"], dtype=manifold.dtype)
 
     @nnx.jit
     def forward(bn, x):
@@ -338,7 +338,7 @@ def test_bn_centers_scales_and_biases(cfg, dtype):
     c = 1.0
     D = 6
     manifold = cfg["make"](dtype)
-    bn = cfg["bn"](manifold, num_features=D, param_dtype=dtype)
+    bn = cfg["bn"](dim=D + cfg["time"], dtype=manifold.dtype, param_dtype=dtype)
     bn.bias[...] = jnp.array([0.2, -0.1, 0.05, 0.3, -0.25, 0.15], dtype=dtype)
     bn.gamma[...] = jnp.asarray(1.5, dtype=dtype)
 
@@ -354,7 +354,7 @@ def test_bn_centers_scales_and_biases(cfg, dtype):
     assert float(manifold.dist_0(mu_F, c)) > 0.5  # centering is not a no-op here
     d_in_N = jax.vmap(manifold.dist, in_axes=(0, None, None))(x_NF, mu_F, c)
     var = jnp.maximum(jnp.mean(d_in_N**2), bn.min_var)
-    factor = bn.gamma[...] / jnp.sqrt(var + bn.eps)
+    factor = bn.gamma[...] / jnp.sqrt(var + bn.norm_eps)
 
     bias_pt_F = manifold.expmap_0(manifold.embed_spatial_0(bn.bias[...]), c)
     d_out_N = jax.vmap(manifold.dist, in_axes=(0, None, None))(out_NF, bias_pt_F, c)
@@ -363,7 +363,7 @@ def test_bn_centers_scales_and_biases(cfg, dtype):
     assert jnp.allclose(d_out_N, factor * d_in_N, atol=atol)
     # Fréchet std about the bias point is gamma (up to the eps in the denominator).
     frechet_std = jnp.sqrt(jnp.mean(d_out_N**2))
-    assert jnp.allclose(frechet_std, bn.gamma[...] * jnp.sqrt(var / (var + bn.eps)), atol=atol)
+    assert jnp.allclose(frechet_std, bn.gamma[...] * jnp.sqrt(var / (var + bn.norm_eps)), atol=atol)
 
 
 @pytest.mark.parametrize("dtype", DTYPES)
@@ -380,7 +380,7 @@ def test_bn_degenerate_identical_batch(cfg, dtype):
     """
     manifold = cfg["make"](dtype)
     D = 5
-    bn = cfg["bn"](manifold, num_features=D)
+    bn = cfg["bn"](dim=D + cfg["time"], dtype=manifold.dtype)
     bn.bias[...] = jnp.full((D,), 0.1, dtype=bn.bias[...].dtype)
 
     single = cfg["points"](jax.random.PRNGKey(5), (D,), 1.0, dtype)
@@ -401,7 +401,7 @@ def test_bn_degenerate_batch_variance_floor(cfg, dtype):
     manifold = cfg["make"](dtype)
     D = 5
     min_var = 1e-2
-    bn = cfg["bn"](manifold, num_features=D, min_var=min_var)
+    bn = cfg["bn"](dim=D + cfg["time"], dtype=manifold.dtype, min_var=min_var)
 
     single = cfg["points"](jax.random.PRNGKey(5), (D,), 1.0, dtype)
     x = jnp.broadcast_to(single, (12, single.shape[-1]))
@@ -456,7 +456,7 @@ def test_bn_hyperboloid_float32_tracks_float64_at_scaled_radius_9():
     bias_D = radius * bias_D / jnp.linalg.norm(bias_D)  # target mean point also at a = 9
 
     def build(dtype):
-        bn = HyperboloidGyroBatchNorm(Hyperboloid(dtype=dtype), num_features=D, param_dtype=dtype)
+        bn = HyperboloidGyroBatchNorm(dim=D + 1, param_dtype=dtype, dtype=dtype)
         bn.bias[...] = bias_D.astype(dtype)
         bn.gamma[...] = jnp.asarray(1.3, dtype=dtype)
         return bn
@@ -531,7 +531,7 @@ def test_bn_hyperboloid_float32_tracks_float64_on_a_tight_cluster_at_scaled_radi
     bias_D = 0.2 * jax.random.normal(jax.random.PRNGKey(61), (D,), dtype=jnp.float64)
 
     def build(dtype):
-        bn = HyperboloidGyroBatchNorm(Hyperboloid(dtype=dtype), num_features=D, param_dtype=dtype)
+        bn = HyperboloidGyroBatchNorm(dim=D + 1, param_dtype=dtype, dtype=dtype)
         bn.bias[...] = bias_D.astype(dtype)
         bn.gamma[...] = jnp.asarray(1.3, dtype=dtype)
         return bn
@@ -603,7 +603,7 @@ def test_bn_pv_float32_tracks_float64_on_a_tight_cluster_at_scaled_radius_9():
     bias_D = 0.2 * jax.random.normal(jax.random.PRNGKey(61), (D,), dtype=jnp.float64)
 
     def build(dtype):
-        bn = ProperVelocityGyroBatchNorm(ProperVelocity(dtype=dtype), num_features=D, param_dtype=dtype)
+        bn = PVGyroBatchNorm(dim=D, param_dtype=dtype, dtype=dtype)
         bn.bias[...] = bias_D.astype(dtype)
         bn.gamma[...] = jnp.asarray(1.3, dtype=dtype)
         return bn
@@ -651,7 +651,7 @@ def test_bn_pv_output_frechet_mean_sits_at_the_bias():
     bias_pt_D = pv.expmap_0(bias_D, c)
 
     def drift_and_spread(bn_cls):
-        bn = bn_cls(pv, num_features=D, param_dtype=jnp.float64)
+        bn = bn_cls(dim=D, dtype=pv.dtype, param_dtype=jnp.float64)
         bn.bias[...] = bias_D
         y_ND = bn(x_ND, c=c, use_running_average=False)
         m_D = frechet_mean(y_ND, pv, c, step_size=0.5, max_iters=500, tol=1e-12)
@@ -660,7 +660,7 @@ def test_bn_pv_output_frechet_mean_sits_at_the_bias():
         d_N = jax.vmap(pv.dist, in_axes=(0, None, None))(y_ND, m_D, c)
         return float(pv.dist(m_D, bias_pt_D, c)), float(jnp.sqrt(jnp.mean(d_N**2)))
 
-    drift, spread = drift_and_spread(ProperVelocityGyroBatchNorm)
+    drift, spread = drift_and_spread(PVGyroBatchNorm)
     assert drift < 2e-2, f"output Fréchet mean is {drift:.3e} from the bias point"
     assert abs(spread - 1.0) < 1e-3, f"output spread is {spread:.6f}, gamma is 1"
 
@@ -675,25 +675,30 @@ def test_bn_pv_output_frechet_mean_sits_at_the_bias():
 BN_MODELS = ["hyperboloid", "pv"]
 
 
+def _layer_manifold(layer, x):
+    """The manifold a layer computes on for the input ``x`` (the layers build it at call time)."""
+    return layer._manifold_cls(dtype=jnp.result_type(x) if layer.dtype is None else layer.dtype)
+
+
 def _bn_composition(bn, x_NF, c, use_running_average, gamma=None, bias=None):
     """The 1.6 ``_GyroBatchNormBase.__call__``: ``frechet_variance``, ``gyro_difference``, ``scalar_mul``,
     ``addition``, ``proj``. Returns the output and the running statistics it would store."""
-    m = bn.manifold
+    m = _layer_manifold(bn, x_NF)
     gamma = bn.gamma[...] if gamma is None else gamma
     bias = bn.bias[...] if bias is None else bias
     if use_running_average:
-        mu_F = m.expmap_0(bn._lift(bn.running_mean[...]), c)
+        mu_F = m.expmap_0(m.embed_spatial_0(bn.running_mean[...]), c)
         var = floor_at(bn.running_var[...], bn.min_var)
         new_mean_D, new_var = bn.running_mean[...], bn.running_var[...]
     else:
-        mu_F = bn._batch_mean(x_NF, c)
+        mu_F = bn._batch_mean(m, x_NF, c)
         var = floor_at(frechet_variance(x_NF, mu_F, m, c), bn.min_var)
         new_mean_D = bn.momentum * bn.running_mean[...] + (1.0 - bn.momentum) * bn._lower(m.logmap_0(mu_F, c))
         new_var = bn.momentum * bn.running_var[...] + (1.0 - bn.momentum) * var
     x_cent_NF = jax.vmap(m.gyro_difference, in_axes=(None, 0, None))(mu_F, x_NF, c)
-    factor = m._cast(gamma) / jnp.sqrt(m._cast(var) + bn.eps)
+    factor = m._cast(gamma) / jnp.sqrt(m._cast(var) + bn.norm_eps)
     x_scaled_NF = jax.vmap(m.scalar_mul, in_axes=(None, 0, None))(factor, x_cent_NF, c)
-    bias_pt_F = m.expmap_0(bn._lift(bias), c)
+    bias_pt_F = m.expmap_0(m.embed_spatial_0(bias), c)
     x_out_NF = jax.vmap(m.addition, in_axes=(None, 0, None))(bias_pt_F, x_scaled_NF, c)
     return jax.vmap(m.proj, in_axes=(0, None))(x_out_NF, c), new_mean_D, new_var
 
@@ -736,7 +741,7 @@ def test_bn_one_frame_matches_the_composition(model, dtype, use_running_average)
             x_NF = _bn_cluster(model, a, spread, 12, 5, c, dtype, seed=int(10 * a) + int(10 * c))
             layers = []
             for dt in (dtype, jnp.float64):
-                bn = cfg["bn"](cfg["make"](dt), num_features=5)
+                bn = cfg["bn"](dim=5 + cfg["time"], dtype=dt)
                 bn.gamma[...] = jnp.asarray(1.3, dtype=bn.gamma[...].dtype)
                 bn.bias[...] = jnp.asarray(np.linspace(-0.2, 0.3, 5), dtype=bn.bias[...].dtype)
                 bn.running_mean[...] = jnp.asarray(np.linspace(0.3, -0.1, 5), dtype=bn.running_mean[...].dtype)
@@ -785,7 +790,7 @@ def _bn_loss_fn(model, dtype, one_frame, use_running_average):
             x_NF = jnp.concatenate([jnp.sqrt(1 / c + jnp.sum(s_ND**2, axis=-1, keepdims=True)), s_ND], axis=-1)
         else:
             x_NF = s_ND
-        bn = cfg["bn"](manifold, num_features=bias.shape[0], param_dtype=dtype)  # built at this trace level
+        bn = cfg["bn"](dim=bias.shape[0] + cfg["time"], dtype=manifold.dtype, param_dtype=dtype)  # built at this trace level
         bn.running_mean[...] = jnp.linspace(0.3, -0.1, bias.shape[0], dtype=dtype)
         bn.running_var[...] = jnp.asarray(0.7, dtype=dtype)
         if one_frame:
@@ -935,7 +940,7 @@ def test_rms_radius_normalization(cfg_rms, dim, gamma, dtype):
     scalar operation, so extra feature widths only duplicate items.
     """
     manifold = cfg_rms["make"](dtype)
-    rms = cfg_rms["rms"](manifold, num_features=dim)
+    rms = cfg_rms["rms"](dim=dim + cfg_rms["time"], dtype=manifold.dtype)
     rms.gamma[...] = jnp.asarray(gamma, dtype=rms.gamma[...].dtype)
     x = cfg_rms["points"](jax.random.PRNGKey(7), (16, dim), 1.0, dtype)
 
@@ -945,7 +950,7 @@ def test_rms_radius_normalization(cfg_rms, dim, gamma, dtype):
 
     r_in = jax.vmap(manifold.dist_0, in_axes=(0, None))(x, 1.0)
     radii = jax.vmap(manifold.dist_0, in_axes=(0, None))(out, 1.0)
-    expected = gamma * r_in / (r_in + rms.eps)
+    expected = gamma * r_in / (r_in + rms.norm_eps)
     atol, _ = _tol(dtype)
     assert jnp.allclose(radii, expected, atol=atol)
 
@@ -966,7 +971,7 @@ def test_rms_radius_normalization_from_a_tiny_input_radius_float32(gamma, input_
     """
     dtype = jnp.float32
     manifold = Hyperboloid(dtype=dtype)
-    rms = HyperboloidGyroRMSNorm(manifold, num_features=8, eps=1e-9)
+    rms = HyperboloidGyroRMSNorm(dim=9, norm_eps=1e-9, dtype=manifold.dtype)
     rms.gamma[...] = jnp.asarray(gamma, dtype=rms.gamma[...].dtype)
 
     # Points at an exact geodesic radius: expmap_0 of a tangent vector of that spatial norm.
@@ -975,7 +980,7 @@ def test_rms_radius_normalization_from_a_tiny_input_radius_float32(gamma, input_
     v_NA = manifold.embed_spatial_0(input_radius * directions_ND)
     x_NA = jax.vmap(manifold.expmap_0, in_axes=(0, None))(v_NA, 1.0)
 
-    out_NA = rms(x_NA, c=1.0)
+    out_NA = rms(x_NA, 1.0)
     assert jnp.all(jax.vmap(manifold.is_in_manifold, in_axes=(0, None))(out_NA, 1.0))
 
     r_in_N = jax.vmap(manifold.dist_0, in_axes=(0, None))(x_NA, 1.0)
@@ -983,14 +988,14 @@ def test_rms_radius_normalization_from_a_tiny_input_radius_float32(gamma, input_
 
     assert jnp.allclose(r_in_N, input_radius, rtol=1e-4), "input radius is not what the test intends"
     assert jnp.allclose(radii_N, gamma, rtol=1e-4)
-    assert jnp.allclose(radii_N, gamma * r_in_N / (r_in_N + rms.eps), rtol=1e-4)
+    assert jnp.allclose(radii_N, gamma * r_in_N / (r_in_N + rms.norm_eps), rtol=1e-4)
 
 
 @pytest.mark.parametrize("dtype", DTYPES)
 def test_rms_batch_independence(cfg_rms, dtype):
     """A point's output is identical whether normalized alone or inside a batch."""
     manifold = cfg_rms["make"](dtype)
-    rms = cfg_rms["rms"](manifold, num_features=6)
+    rms = cfg_rms["rms"](dim=6 + cfg_rms["time"], dtype=manifold.dtype)
     batch = cfg_rms["points"](jax.random.PRNGKey(8), (10, 6), 1.0, dtype)
 
     out_batch = rms(batch, c=1.0)
@@ -1003,7 +1008,7 @@ def test_rms_batch_independence(cfg_rms, dtype):
 def test_rms_no_batch_state(cfg_rms, dtype):
     """RMSNorm holds no running statistics (no nnx.BatchStat leaves)."""
     manifold = cfg_rms["make"](dtype)
-    rms = cfg_rms["rms"](manifold, num_features=6)
+    rms = cfg_rms["rms"](dim=6 + cfg_rms["time"], dtype=manifold.dtype)
     batch_stats = nnx.state(rms, nnx.BatchStat)
     assert len(jax.tree.leaves(batch_stats)) == 0
 
@@ -1012,11 +1017,11 @@ def test_rms_no_batch_state(cfg_rms, dtype):
 def test_rms_use_bias(cfg_rms, dtype):
     """use_bias=True applies a learned gyro-bias and keeps gradients finite."""
     manifold = cfg_rms["make"](dtype)
-    rms = cfg_rms["rms"](manifold, num_features=6, use_bias=True)
+    rms = cfg_rms["rms"](dim=6 + cfg_rms["time"], dtype=manifold.dtype, use_bias=True)
     rms.bias[...] = jnp.full((6,), 0.1, dtype=rms.bias[...].dtype)
     x = cfg_rms["points"](jax.random.PRNGKey(9), (8, 6), 1.0, dtype)
 
-    rms_nobias = cfg_rms["rms"](manifold, num_features=6, use_bias=False)
+    rms_nobias = cfg_rms["rms"](dim=6 + cfg_rms["time"], dtype=manifold.dtype, use_bias=False)
     out_bias = rms(x, c=1.0)
     out_nobias = rms_nobias(x, c=1.0)
     assert out_bias.shape == x.shape
@@ -1038,7 +1043,7 @@ def test_rms_gradients_and_jit(cfg_rms, dtype):
     comparison rather than the old shape-and-finiteness check.
     """
     manifold = cfg_rms["make"](dtype)
-    rms = cfg_rms["rms"](manifold, num_features=6)
+    rms = cfg_rms["rms"](dim=6 + cfg_rms["time"], dtype=manifold.dtype)
     x = cfg_rms["points"](jax.random.PRNGKey(11), (8, 6), 1.0, dtype)
 
     def loss_fn(rms):
@@ -1059,15 +1064,15 @@ def test_rms_gradients_and_jit(cfg_rms, dtype):
 
 @pytest.mark.parametrize("use_bias", [False, True], ids=["no_bias", "bias"])
 def test_rms_rejects_wrong_feature_width(cfg_rms, use_bias):
-    """An input whose last axis does not match ``num_features`` raises, with or without a bias.
+    """An input whose last axis does not match ``dim`` raises, with or without a bias.
 
-    Regression: without a bias nothing read ``num_features``, so a Hyperboloid layer built for
+    Regression: without a bias nothing read the width, so a Hyperboloid layer built for
     D = 4 returned a (8, 4) spatial tensor as if it were 3-dim points with a time slot, and the PV
     and Poincaré layers built for D = 4 accepted width 5. Dtype is fixed: the check is on shapes.
     """
     dtype = jnp.float32
     manifold = cfg_rms["make"](dtype)
-    rms = cfg_rms["rms"](manifold, num_features=4, use_bias=use_bias)
+    rms = cfg_rms["rms"](dim=4 + cfg_rms["time"], dtype=manifold.dtype, use_bias=use_bias)
     good = cfg_rms["points"](jax.random.PRNGKey(12), (8, 4), 1.0, dtype)  # (8, 4 + time)
     assert rms(good, c=1.0).shape == good.shape
     # One coordinate short (Hyperboloid: the spatial part without its time slot) and one too many.
@@ -1080,7 +1085,7 @@ def test_rms_rejects_wrong_feature_width(cfg_rms, use_bias):
 def test_rms_origin_input_stays_finite(cfg_rms, dtype):
     """A point at the origin (radius 0) stays at the origin — no gamma/eps blow-up."""
     manifold = cfg_rms["make"](dtype)
-    rms = cfg_rms["rms"](manifold, num_features=6)
+    rms = cfg_rms["rms"](dim=6 + cfg_rms["time"], dtype=manifold.dtype)
     origin = cfg_rms["origin"](manifold, 6, dtype)
     x = jnp.broadcast_to(origin, (4, origin.shape[-1]))
 
@@ -1099,12 +1104,12 @@ RMS_MODELS = ["hyperboloid", "pv", "poincare"]
 
 def _rms_composition(layer, x_NF, c, gamma=None):
     """The 1.6 ``_GyroRMSNormBase.__call__``: ``dist_0``, ``scalar_mul`` by ``gamma/(r + eps)``, bias, ``proj``."""
-    m = layer.manifold
+    m = _layer_manifold(layer, x_NF)
     gamma = layer.gamma[...] if gamma is None else gamma
     r_N = jax.vmap(m.dist_0, in_axes=(0, None))(x_NF, c)
-    out_NF = jax.vmap(m.scalar_mul, in_axes=(0, 0, None))(gamma / (r_N + layer.eps), x_NF, c)
+    out_NF = jax.vmap(m.scalar_mul, in_axes=(0, 0, None))(gamma / (r_N + layer.norm_eps), x_NF, c)
     if layer.use_bias:
-        bias_pt_F = m.expmap_0(layer._lift(layer.bias[...]), c)
+        bias_pt_F = m.expmap_0(m.embed_spatial_0(layer.bias[...]), c)
         out_NF = jax.vmap(m.addition, in_axes=(None, 0, None))(bias_pt_F, out_NF, c)
     return jax.vmap(m.proj, in_axes=(0, None))(out_NF, c)
 
@@ -1122,9 +1127,9 @@ def _rms_composition_exact(layer, x_NF, c):
     """
     import decimal
 
-    m = layer.manifold
+    m = _layer_manifold(layer, x_NF)
     time = 1 if isinstance(m, Hyperboloid) else 0
-    gamma, eps, c_dec = decimal.Decimal(float(layer.gamma[...])), decimal.Decimal(layer.eps), decimal.Decimal(float(c))
+    gamma, eps, c_dec = decimal.Decimal(float(layer.gamma[...])), decimal.Decimal(layer.norm_eps), decimal.Decimal(float(c))
     model = "poincare" if isinstance(m, Poincare) else "sinh"
     rows = []
     with decimal.localcontext() as ctx:
@@ -1136,7 +1141,7 @@ def _rms_composition_exact(layer, x_NF, c):
             rows.append([float(o) for o in out_D])
     out_NF = jnp.asarray(rows, dtype=jnp.float64)
     if layer.use_bias:
-        bias_pt_F = m.expmap_0(layer._lift(layer.bias[...]), c)
+        bias_pt_F = m.expmap_0(m.embed_spatial_0(layer.bias[...]), c)
         out_NF = jax.vmap(m.addition, in_axes=(None, 0, None))(bias_pt_F, out_NF, c)
     return jax.vmap(m.proj, in_axes=(0, None))(out_NF, c)
 
@@ -1179,7 +1184,7 @@ def test_rms_one_pass_matches_the_composition(model, dtype, use_bias):
             for gamma in (0.5, 2.0):
                 layers = []
                 for m in (manifold, manifold64):
-                    rms = cfg["rms"](m, num_features=dim, use_bias=use_bias)
+                    rms = cfg["rms"](dim=dim + cfg["time"], dtype=m.dtype, use_bias=use_bias)
                     rms.gamma[...] = jnp.asarray(gamma, dtype=rms.gamma[...].dtype)
                     if use_bias:
                         rms.bias[...] = jnp.asarray(np.linspace(-0.3, 0.4, dim), dtype=rms.bias[...].dtype)
@@ -1275,7 +1280,7 @@ def _rms_ad_suite(model, dtype, one_pass):
 
     def loss(x_D, gamma, c):
         x_F = jnp.concatenate([jnp.sqrt(1 / c + jnp.sum(x_D**2))[None], x_D]) if time else x_D
-        rms = cfg["rms"](manifold, num_features=3, param_dtype=dtype)  # built at this trace level
+        rms = cfg["rms"](dim=3 + cfg["time"], dtype=manifold.dtype, param_dtype=dtype)  # built at this trace level
         rms.gamma[...] = gamma
         out_F = rms(x_F[None], c=c)[0] if one_pass else _rms_composition(rms, x_F[None], c, gamma=gamma)[0]
         return jnp.dot(w_F, out_F)
@@ -1342,7 +1347,7 @@ def test_rms_derivatives_at_and_near_the_origin(model):
 def test_rms_non_finite_input_stays_non_finite(model, dtype):
     """A row with a NaN or an infinite coordinate comes out non-finite; the finite rows are unaffected."""
     cfg = CONFIGS[model]
-    rms = cfg["rms"](cfg["make"](dtype), num_features=3, use_bias=True)
+    rms = cfg["rms"](dim=3 + cfg["time"], dtype=dtype, use_bias=True)
     rows_ND = np.array([[0.1, -0.2, 0.05], [0.1, np.nan, 0.05], [0.1, np.inf, 0.05], [0.1, -np.inf, 0.05]])
     if cfg["time"]:
         rows_ND = np.concatenate([np.sqrt(1 + np.sum(rows_ND**2, axis=-1, keepdims=True)), rows_ND], axis=-1)
@@ -1359,7 +1364,7 @@ def test_rms_non_finite_input_stays_non_finite(model, dtype):
 def test_rms_dtypes_follow_the_manifold_and_param_dtype(model, param_dtype):
     """Float32 points, a float64 ``c`` (x64 on): the output is float32, the gain and its gradient ``param_dtype``."""
     cfg = CONFIGS[model]
-    rms = cfg["rms"](cfg["make"](jnp.float32), num_features=3, use_bias=True, param_dtype=param_dtype)
+    rms = cfg["rms"](dim=3 + cfg["time"], dtype=jnp.float32, use_bias=True, param_dtype=param_dtype)
     x_NF = cfg["points"](jax.random.PRNGKey(3), (4, 3), 1.0, jnp.float32)
     c64 = jnp.asarray(1.0, dtype=jnp.float64)
     out_NF = rms(x_NF, c=c64)
@@ -1384,8 +1389,8 @@ def test_end_to_end_hyperboloid(dtype):
     c = 1.0
     rngs = nnx.Rngs(0)
     fc = HTCLinear(7, 6, rngs=rngs)  # in ambient 7 (D=6), out spatial 6 -> ambient 7
-    bn = HyperboloidGyroBatchNorm(manifold, num_features=6)
-    rms = HyperboloidGyroRMSNorm(manifold, num_features=6)
+    bn = HyperboloidGyroBatchNorm(dim=7, dtype=manifold.dtype)
+    rms = HyperboloidGyroRMSNorm(dim=7, dtype=manifold.dtype)
     head = HypRegressionHyperboloid(manifold, 7, 3, rngs=rngs)
     x = _hyp_points(jax.random.PRNGKey(1), (8, 6), c, dtype)  # ambient (8, 7)
 
@@ -1413,7 +1418,7 @@ def test_end_to_end_poincare(dtype):
     manifold = Poincare(dtype=dtype)
     c = 1.0
     rngs = nnx.Rngs(0)
-    rms = PoincareGyroRMSNorm(manifold, num_features=6)
+    rms = PoincareGyroRMSNorm(dim=6, dtype=manifold.dtype)
     head = PoincarePPMLR(in_dim=6, out_dim=3, rngs=rngs, input_space="manifold", dtype=manifold.dtype)
     x = _poincare_points(jax.random.PRNGKey(1), (8, 6), c, dtype)  # on-ball (8, 6)
 
@@ -1435,8 +1440,8 @@ def test_end_to_end_pv(dtype):
     c = 1.0
     rngs = nnx.Rngs(0)
     fc = HypLinearPV(manifold, 6, 6, rngs=rngs)
-    bn = ProperVelocityGyroBatchNorm(manifold, num_features=6)
-    rms = ProperVelocityGyroRMSNorm(manifold, num_features=6)
+    bn = PVGyroBatchNorm(dim=6, dtype=manifold.dtype)
+    rms = PVGyroRMSNorm(dim=6, dtype=manifold.dtype)
     head = HypRegressionPV(manifold, 6, 3, rngs=rngs)
     x = _pv_points(jax.random.PRNGKey(1), (8, 6), c, dtype)
 
@@ -1450,3 +1455,29 @@ def test_end_to_end_pv(dtype):
     assert jnp.isfinite(loss)
     assert jnp.all(jnp.isfinite(grads[1].gamma[...]))
     assert jnp.all(jnp.isfinite(grads[2].gamma[...]))
+
+
+@pytest.mark.parametrize(
+    "model, kind",
+    [("hyperboloid", "bn"), ("pv", "bn"), ("hyperboloid", "rms"), ("pv", "rms"), ("poincare", "rms")],
+)
+def test_gyro_norms_require_their_arguments(model, kind):
+    """``dim`` has no default, the constructor takes no positional argument and no manifold, and a call
+    without ``c`` raises ``TypeError``; the batch norms take ``use_running_average`` by keyword only."""
+    cfg = CONFIGS[model]
+    layer_cls = cfg[kind]
+    dim = 5 + cfg["time"]
+    with pytest.raises(TypeError):
+        layer_cls()
+    with pytest.raises(TypeError):
+        layer_cls(dim)
+    with pytest.raises(TypeError):
+        layer_cls(cfg["make"](jnp.float32), dim=dim)
+    layer = layer_cls(dim=dim)
+    x = cfg["points"](jax.random.PRNGKey(0), (4, 5), 1.0, jnp.float32)
+    with pytest.raises(TypeError):
+        layer(x)
+    if kind == "bn":
+        with pytest.raises(TypeError):
+            layer(x, 1.0, True)
+    assert layer(x, 1.0).shape == x.shape
