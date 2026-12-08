@@ -35,6 +35,33 @@ from hyperbolix.utils.math_utils import MIN_NORM, floor_at, safe_hypot, safe_nor
 from ._helpers import init_dtype, quotient_in_input_dtype, validate_hyperboloid_manifold
 from .hyperboloid_core import MATMUL_PRECISION, build_spacelike_V, hyperboloid_htc, sinh_lift_to_hyperboloid
 
+_INPUT_SPACES = ("tangent", "manifold")
+
+
+def _check_input_space(input_space: str) -> None:
+    """Reject an ``input_space`` other than ``"tangent"`` or ``"manifold"``."""
+    if input_space not in _INPUT_SPACES:
+        raise ValueError(f"input_space must be either 'tangent' or 'manifold', got '{input_space}'")
+
+
+def _compute_dtype(dtype: DTypeLike | None, x: Array) -> jnp.dtype:
+    """A layer's compute dtype: ``dtype``, or the input's floating dtype when ``dtype`` is None.
+
+    An input that is not floating (an integer array) computes in float32.
+    """
+    if dtype is not None:
+        return jnp.dtype(dtype)
+    x_dtype = jnp.result_type(x)
+    return x_dtype if jnp.issubdtype(x_dtype, jnp.inexact) else jnp.dtype(jnp.float32)
+
+
+def _layer_hyperboloid(dtype: DTypeLike | None, x: Array) -> Hyperboloid:
+    """The ``Hyperboloid`` a layer computes on: in ``dtype``, or in the input's dtype when None.
+
+    Manifolds hold no state, so building one per call adds no parameters and no traced operations.
+    """
+    return Hyperboloid(dtype=_compute_dtype(dtype, x))
+
 
 def _fhcnn_forward(
     x_BI: Float[Array, "batch in_dim"],
@@ -48,10 +75,7 @@ def _fhcnn_forward(
     scale_val: float | Array,
     eps: float,
 ) -> Float[Array, "batch out_dim"]:
-    """Pure-function FHCNN forward pass.
-
-    Used by both HypLinearHyperboloidFHCNN and HypConv2DHyperboloid.
-    """
+    """Pure-function FHCNN forward pass of ``HyperboloidFHCNNLinear``."""
     # The manifold's dtype decides: a manifold-space input is cast to it, as `expmap_0` casts a
     # tangent one (a no-op for an input already in that dtype).
     x_BI = manifold._cast(x_BI)
@@ -131,7 +155,7 @@ def _fhcnn_point_from_space(x_rem_BD: Float[Array, "batch out_spatial"], c: floa
     """The unnormalized FHCNN output point: the spatial part as given, time from the constraint.
 
     Shared by ``_fhcnn_forward(normalize=False)`` and the native convolution of
-    ``HypConv2DHyperboloid``, which forms ``x_rem`` without the discarded time logit.
+    ``HyperboloidFHCNNConv2D``, which forms ``x_rem`` without the discarded time logit.
     """
     # Reconstruct time from space in ONE reduction: x0 = sqrt(sum(x_rem**2) + 1/c). Same
     # spelling as Hyperboloid._proj, and for the same reason: keeping the sum of squares intact
@@ -200,7 +224,7 @@ def _fhnn_point_from_logits(
 ) -> Float[Array, "batch out_dim"]:
     """FHNN output point from the linear map's output ``z`` (time logit first, then spatial).
 
-    Shared by ``_fhnn_forward`` and the native convolution of ``HypConv2DHyperboloidFHNN``.
+    Shared by ``_fhnn_forward`` and the native convolution of ``HyperboloidFHNNConv2D``.
     ``scale_val`` must already be in ``z``'s dtype.
     """
     # Split into time logit and spatial components
@@ -525,7 +549,7 @@ def _fgg_point_from_product(
     return jnp.concatenate([y_0_B1, z_BO], axis=-1)  # (B, Ao)
 
 
-class HypLinearHyperboloidFHCNN(nnx.Module):
+class HyperboloidFHCNNLinear(nnx.Module):
     """
     Fully Hyperbolic Convolutional Neural Networks fully connected layer (Hyperboloid model).
 
@@ -539,19 +563,21 @@ class HypLinearHyperboloidFHCNN(nnx.Module):
 
     Parameters
     ----------
-    manifold_module : object
-        Class-based Hyperboloid manifold instance
     in_dim : int
-        Dimension of the input space
+        Ambient input dimension (spatial + 1, the time coordinate included).
     out_dim : int
-        Dimension of the output space
+        Ambient output dimension (spatial + 1, the time coordinate included).
+    input_space : str
+        Type of the input tensor: ``"tangent"`` (a tangent vector at the origin, mapped onto the
+        hyperboloid with ``expmap_0``) or ``"manifold"`` (a hyperboloid point).
+        Note: This is a static configuration - changing it after initialization requires recompilation.
     rngs : nnx.Rngs
         Random number generators for parameter initialization
-    input_space : str
-        Type of the input tensor, either 'tangent' or 'manifold' (default: 'manifold').
-        Note: This is a static configuration - changing it after initialization requires recompilation.
+    init : str
+        Kernel initialization scheme (default: ``"reference"``, the init of Bdeir et al. 2023,
+        ``U(-0.02, 0.02)``). The bias starts at zero.
     init_scale : float
-        Initial value for the sigmoid scale parameter (default: 2.3)
+        Initial value of the sigmoid scale parameter ``scale`` (default: 2.3).
     learnable_scale : bool
         Whether the scale parameter should be learnable (default: False)
     eps : float
@@ -564,9 +590,11 @@ class HypLinearHyperboloidFHCNN(nnx.Module):
     normalize : bool
         Whether to normalize the space coordinates before rescaling (default: False).
         Note: This is a static configuration - changing it after initialization requires recompilation.
+    dtype : DTypeLike or None
+        Compute and output dtype; None (default) uses the input's dtype.
     param_dtype : DTypeLike
         Storage dtype of the trainable parameters (default: jnp.float32).
-        Compute precision of manifold operations is set by ``manifold.dtype``.
+
     Notes
     -----
     JIT Compatibility:
@@ -575,16 +603,16 @@ class HypLinearHyperboloidFHCNN(nnx.Module):
 
     Relationship to HTC/HRC:
         When ``normalize=False`` and ``c_in = c_out``, this layer uses the same time reconstruction
-        pattern as ``htc``: ``time = sqrt(||space||^2 + 1/c)``. The key difference is that FHCNN
-        applies a linear transform to the full input and discards the computed time, while ``htc``
-        uses the linear output directly as spatial components. When ``normalize=True``, FHCNN uses
-        a learned sigmoid scaling which differs from both htc and hrc.
+        pattern as ``hyperboloid_htc``: ``time = sqrt(||space||^2 + 1/c)``. The key difference is
+        that FHCNN applies a linear transform to the full input and discards the computed time,
+        while ``hyperboloid_htc`` uses the linear output directly as spatial components. When
+        ``normalize=True``, FHCNN uses a learned sigmoid scaling which differs from both.
 
     See Also
     --------
     hyperboloid_htc : Hyperbolic Transformation Component with curvature change support.
         Similar time reconstruction pattern when normalize=False.
-    HTCLinear : Module wrapper for hyperboloid_htc with learnable linear transformation.
+    HyperboloidHTCLinear : Module wrapper for hyperboloid_htc with learnable linear transformation.
 
     References
     ----------
@@ -594,33 +622,34 @@ class HypLinearHyperboloidFHCNN(nnx.Module):
 
     def __init__(
         self,
-        manifold_module: Manifold,
+        *,
         in_dim: int,
         out_dim: int,
-        *,
+        input_space: str,
         rngs: nnx.Rngs,
-        input_space: str = "manifold",
+        init: str = "reference",
         init_scale: float = 2.3,
         learnable_scale: bool = False,
         eps: float = 1e-5,
         activation: Callable[[Array], Array] | None = None,
         normalize: bool = False,
+        dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
     ):
-        if input_space not in ["tangent", "manifold"]:
-            raise ValueError(f"input_space must be either 'tangent' or 'manifold', got '{input_space}'")
+        _check_input_space(input_space)
+        if init != "reference":
+            raise ValueError(f"init must be 'reference', got '{init}'")
 
         # Static configuration (treated as compile-time constants for JIT)
-        validate_hyperboloid_manifold(manifold_module, required_methods=("expmap_0",))
-        self.manifold = manifold_module
         self.in_dim = in_dim
         self.out_dim = out_dim
         self.input_space = input_space
         self.eps = eps
         self.activation = activation
         self.normalize = normalize
+        self.dtype = dtype
 
-        # Trainable parameters
+        # Trainable parameters: the "reference" kernel draw U(-0.02, 0.02)
         bound = 0.02
         weight_init = jax.random.uniform(rngs.params(), (out_dim, in_dim), dtype=param_dtype, minval=-bound, maxval=bound)
         self.kernel = nnx.Param(weight_init)
@@ -636,7 +665,7 @@ class HypLinearHyperboloidFHCNN(nnx.Module):
     def __call__(
         self,
         x: Float[Array, "batch in_dim"],
-        c: float = 1.0,
+        c: float | Array,
     ) -> Float[Array, "batch out_dim"]:
         """
         Forward pass through the FHCNN hyperbolic linear layer.
@@ -645,8 +674,8 @@ class HypLinearHyperboloidFHCNN(nnx.Module):
         ----------
         x : Array of shape (batch, in_dim)
             Input tensor where the hyperbolic_axis is last. x.shape[-1] must equal self.in_dim.
-        c : float
-            Manifold curvature (default: 1.0)
+        c : float or Array
+            Curvature of the input and output hyperboloid (positive).
 
         Returns
         -------
@@ -658,7 +687,7 @@ class HypLinearHyperboloidFHCNN(nnx.Module):
             x,
             self.kernel[...],
             self.bias[...],
-            self.manifold,
+            _layer_hyperboloid(self.dtype, x),
             c,
             self.input_space,
             self.activation,
@@ -668,7 +697,7 @@ class HypLinearHyperboloidFHCNN(nnx.Module):
         )
 
 
-class HypLinearHyperboloidFHNN(nnx.Module):
+class HyperboloidFHNNLinear(nnx.Module):
     """Fully Hyperbolic Neural Networks linear layer (Chen et al. 2021).
 
     Time-primary parameterization: the time coordinate is computed via scaled
@@ -686,19 +715,18 @@ class HypLinearHyperboloidFHNN(nnx.Module):
 
     Parameters
     ----------
-    manifold_module : object
-        Class-based Hyperboloid manifold instance
     in_dim : int
         Ambient input dimension (d+1, including time)
     out_dim : int
         Ambient output dimension (d+1, including time)
+    input_space : str
+        Type of the input tensor: ``"tangent"`` (a tangent vector at the origin, mapped onto the
+        hyperboloid with ``expmap_0``) or ``"manifold"`` (a hyperboloid point).
+        Note: This is a static configuration - changing it after initialization requires recompilation.
     rngs : nnx.Rngs
         Random number generators for parameter initialization
-    input_space : str
-        Type of the input tensor, either 'tangent' or 'manifold' (default: 'manifold').
-        Note: This is a static configuration - changing it after initialization requires recompilation.
     init_scale : float
-        Initial value for the learnable sigmoid scale (default: 2.3)
+        Initial value of the learnable sigmoid scale parameter ``scale`` (default: 2.3).
     eps : float
         Numerical stability epsilon (default: 1e-5)
     activation : callable or None
@@ -710,9 +738,10 @@ class HypLinearHyperboloidFHNN(nnx.Module):
         If True, dropout is disabled (default: True, so a layer built with a
         ``dropout_rate`` drops only after ``model.train()`` or an explicit
         ``deterministic=False``). Overridable at call time.
+    dtype : DTypeLike or None
+        Compute and output dtype; None (default) uses the input's dtype.
     param_dtype : DTypeLike
         Storage dtype of the trainable parameters (default: jnp.float32).
-        Compute precision of manifold operations is set by ``manifold.dtype``.
 
     Notes
     -----
@@ -735,8 +764,8 @@ class HypLinearHyperboloidFHNN(nnx.Module):
 
     See Also
     --------
-    HypLinearHyperboloidFHCNN : FHCNN layer with spatial-primary parameterization.
-    HypLinearHyperboloidPLFC : PLFC layer using MLR + sinh diffeomorphism.
+    HyperboloidFHCNNLinear : FHCNN layer with spatial-primary parameterization.
+    HyperboloidPLFCLinear : PLFC layer using MLR + sinh diffeomorphism.
 
     References
     ----------
@@ -746,30 +775,28 @@ class HypLinearHyperboloidFHNN(nnx.Module):
 
     def __init__(
         self,
-        manifold_module: Manifold,
+        *,
         in_dim: int,
         out_dim: int,
-        *,
+        input_space: str,
         rngs: nnx.Rngs,
-        input_space: str = "manifold",
         init_scale: float = 2.3,
         eps: float = 1e-5,
         activation: Callable[[Array], Array] | None = None,
         dropout_rate: float | None = None,
         deterministic: bool = True,
+        dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
     ):
-        if input_space not in ["tangent", "manifold"]:
-            raise ValueError(f"input_space must be either 'tangent' or 'manifold', got '{input_space}'")
+        _check_input_space(input_space)
 
         # Static configuration (treated as compile-time constants for JIT)
-        validate_hyperboloid_manifold(manifold_module, required_methods=("expmap_0",))
-        self.manifold = manifold_module
         self.in_dim = in_dim
         self.out_dim = out_dim
         self.input_space = input_space
         self.eps = eps
         self.activation = activation
+        self.dtype = dtype
 
         # FHNN weight init: U(-0.02, 0.02) with time column zeroed (tangent vectors at origin)
         bound = 0.02
@@ -790,7 +817,8 @@ class HypLinearHyperboloidFHNN(nnx.Module):
     def __call__(
         self,
         x: Float[Array, "batch in_dim"],
-        c: float = 1.0,
+        c: float | Array,
+        *,
         deterministic: bool | None = None,
     ) -> Float[Array, "batch out_dim"]:
         """Forward pass through the FHNN hyperbolic linear layer.
@@ -799,8 +827,8 @@ class HypLinearHyperboloidFHNN(nnx.Module):
         ----------
         x : Array of shape (batch, in_dim)
             Input tensor. x.shape[-1] must equal self.in_dim.
-        c : float
-            Manifold curvature (default: 1.0)
+        c : float or Array
+            Curvature of the input and output hyperboloid (positive).
         deterministic : bool or None
             If True, dropout is disabled. None uses the inner ``nnx.Dropout``'s
             setting, which the constructor sets and ``model.eval()`` /
@@ -822,7 +850,7 @@ class HypLinearHyperboloidFHNN(nnx.Module):
             x,
             self.kernel[...],
             self.bias[...],
-            self.manifold,
+            _layer_hyperboloid(self.dtype, x),
             c,
             self.input_space,
             self.activation,

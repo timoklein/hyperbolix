@@ -1,13 +1,13 @@
-"""Tests for HypLinearHyperboloidFHNN (Chen et al. 2021 hyperboloid linear layer).
+"""Tests for HyperboloidFHNNLinear (Chen et al. 2021 hyperboloid linear layer).
 
 Also home to the value oracle for the FHCNN pure function ``_fhcnn_forward``
 (Bdeir et al. 2023), whose ``normalize=True`` branch no conv layer reaches:
-``HypConv2DHyperboloid`` always calls it with ``normalize=False``, and
-``HypLinearHyperboloidFHCNN`` is the only public entry point into that branch.
+``HyperboloidFHCNNConv2D`` always calls it with ``normalize=False``, and
+``HyperboloidFHCNNLinear`` is the only public entry point into that branch.
 
 The shared forward / on-manifold / JIT / gradient / tangent-input contract for
 every layer in the library lives in ``test_layer_contract.py``; only
-HypLinearHyperboloid{FHNN,FHCNN}-specific tests stay here.
+HyperboloidFHNNLinear- and HyperboloidFHCNNLinear-specific tests stay here.
 """
 
 import jax
@@ -17,7 +17,7 @@ import pytest
 from flax import nnx
 
 from hyperbolix.manifolds.hyperboloid import Hyperboloid
-from hyperbolix.nn import HypLinearHyperboloidFHCNN, HypLinearHyperboloidFHNN
+from hyperbolix.nn import HyperboloidFHCNNLinear, HyperboloidFHCNNMLR, HyperboloidFHNNLinear
 
 
 def get_hyperboloid(dtype: jnp.dtype) -> Hyperboloid:
@@ -96,9 +96,16 @@ def test_time_floor(dtype, c):
     x = jax.vmap(get_hyperboloid(dtype).expmap_0, in_axes=(0, None), out_axes=0)(v, c)
 
     rngs = nnx.Rngs(42)
-    layer = HypLinearHyperboloidFHNN(get_hyperboloid(dtype), in_dim, out_dim, rngs=rngs)
+    layer = HyperboloidFHNNLinear(
+        in_dim=in_dim,
+        out_dim=out_dim,
+        rngs=rngs,
+        input_space="manifold",
+        deterministic=True,
+        dtype=get_hyperboloid(dtype).dtype,
+    )
 
-    y = layer(x, c=c)
+    y = layer(x, c)
 
     assert (y[:, 0] >= 1.0 / jnp.sqrt(c)).all()
 
@@ -114,12 +121,19 @@ def test_activation_and_dropout(dtype):
     x = jax.vmap(get_hyperboloid(dtype).expmap_0, in_axes=(0, None), out_axes=0)(v, 1.0)
 
     rngs = nnx.Rngs(params=42, dropout=43)
-    layer = HypLinearHyperboloidFHNN(
-        get_hyperboloid(dtype), in_dim, out_dim, rngs=rngs, activation=jax.nn.relu, dropout_rate=0.5
+    layer = HyperboloidFHNNLinear(
+        in_dim=in_dim,
+        out_dim=out_dim,
+        rngs=rngs,
+        activation=jax.nn.relu,
+        dropout_rate=0.5,
+        input_space="manifold",
+        deterministic=True,
+        dtype=get_hyperboloid(dtype).dtype,
     )
 
-    y_train = layer(x, c=1.0, deterministic=False)
-    y_eval = layer(x, c=1.0, deterministic=True)
+    y_train = layer(x, 1.0, deterministic=False)
+    y_eval = layer(x, 1.0, deterministic=True)
 
     assert jnp.isfinite(y_train).all()
     assert jnp.isfinite(y_eval).all()
@@ -134,21 +148,31 @@ def test_dropout_mode_follows_eval_train_and_view():
     manifold = get_hyperboloid(jnp.float64)
     v = jax.random.normal(jax.random.PRNGKey(42), (8, 6), dtype=jnp.float64) * 0.1
     x = jax.vmap(manifold.expmap_0, in_axes=(0, None))(v, 1.0)
-    layer = HypLinearHyperboloidFHNN(manifold, 6, 10, rngs=nnx.Rngs(params=42, dropout=43), dropout_rate=0.5)
-    y_eval = layer(x, c=1.0, deterministic=True)
+    layer = HyperboloidFHNNLinear(
+        in_dim=6,
+        out_dim=10,
+        rngs=nnx.Rngs(params=42, dropout=43),
+        dropout_rate=0.5,
+        input_space="manifold",
+        deterministic=True,
+        dtype=manifold.dtype,
+    )
+    y_eval = layer(x, 1.0, deterministic=True)
 
-    assert jnp.array_equal(layer(x, c=1.0), y_eval)  # the default is unchanged: no dropout
+    assert jnp.array_equal(layer(x, 1.0), y_eval)  # the default is unchanged: no dropout
     assert not jnp.allclose(nnx.view(layer, deterministic=False)(x, c=1.0), y_eval, atol=1e-4)
     layer.train()
-    assert not jnp.allclose(layer(x, c=1.0), y_eval, atol=1e-4)
+    assert not jnp.allclose(layer(x, 1.0), y_eval, atol=1e-4)
     layer.eval()
-    assert jnp.array_equal(layer(x, c=1.0), y_eval)
+    assert jnp.array_equal(layer(x, 1.0), y_eval)
 
 
 def test_init_time_column_zeroed():
     """Test that FHNN initializes kernel time column (column 0) to zero."""
     rngs = nnx.Rngs(42)
-    layer = HypLinearHyperboloidFHNN(get_hyperboloid(jnp.float32), 6, 10, rngs=rngs)
+    layer = HyperboloidFHNNLinear(
+        in_dim=6, out_dim=10, rngs=rngs, input_space="manifold", deterministic=True, dtype=get_hyperboloid(jnp.float32).dtype
+    )
 
     assert jnp.allclose(layer.kernel[...][:, 0], 0.0)
 
@@ -203,7 +227,15 @@ def _fhnn_layer_with_scale(c, scale, out_dim=4, in_dim=4, spatial_bias=(1.0, -2.
     hand-calling the private forward.
     """
     dtype = jnp.float32
-    layer = HypLinearHyperboloidFHNN(get_hyperboloid(dtype), in_dim, out_dim, rngs=nnx.Rngs(0), param_dtype=dtype)
+    layer = HyperboloidFHNNLinear(
+        in_dim=in_dim,
+        out_dim=out_dim,
+        rngs=nnx.Rngs(0),
+        param_dtype=dtype,
+        input_space="manifold",
+        deterministic=True,
+        dtype=get_hyperboloid(dtype).dtype,
+    )
     layer.kernel[...] = jnp.zeros((out_dim, in_dim), dtype=dtype)
     bias = jnp.asarray([0.0, *spatial_bias], dtype=dtype)[None, :]
     layer.bias[...] = bias
@@ -242,7 +274,7 @@ def test_fhnn_huge_time_coordinate_stays_finite(c):
     assert np.all(np.isfinite(np.asarray(grad["bias"][...])))
 
 
-@pytest.mark.parametrize("layer_cls", [HypLinearHyperboloidFHNN, HypLinearHyperboloidFHCNN], ids=["fhnn", "fhcnn"])
+@pytest.mark.parametrize("layer_cls", [HyperboloidFHNNLinear, HyperboloidFHCNNLinear], ids=["fhnn", "fhcnn"])
 def test_runaway_scale_is_non_finite_f32(layer_cls):
     """A scale past float32 ``exp`` overflow (~88.7) gives a non-finite output.
 
@@ -251,8 +283,8 @@ def test_runaway_scale_is_non_finite_f32(layer_cls):
     only in its ``normalize=True`` branch.
     """
     dtype = jnp.float32
-    kwargs = {"normalize": True, "learnable_scale": True} if layer_cls is HypLinearHyperboloidFHCNN else {}
-    layer = layer_cls(get_hyperboloid(dtype), 5, 5, rngs=nnx.Rngs(0), param_dtype=dtype, **kwargs)
+    kwargs = {"normalize": True, "learnable_scale": True} if layer_cls is HyperboloidFHCNNLinear else {}
+    layer = layer_cls(in_dim=5, out_dim=5, input_space="manifold", rngs=nnx.Rngs(0), dtype=dtype, param_dtype=dtype, **kwargs)
     layer.kernel[...] = jax.random.normal(jax.random.PRNGKey(1), (5, 5), dtype=dtype) * 0.4
     layer.scale[...] = jnp.asarray(100.0, dtype=dtype)
     x = _hyperboloid_points(jax.random.PRNGKey(0), 4, 5, 1.0, dtype)
@@ -301,11 +333,19 @@ def test_fhnn_spatial_norm_float32_tracks_float64_at_the_eps_floor(c):
 
     ys_norm = {}
     for dtype in (jnp.float32, jnp.float64):
-        layer = HypLinearHyperboloidFHNN(get_hyperboloid(dtype), in_dim, out_dim, rngs=nnx.Rngs(0), param_dtype=dtype)
+        layer = HyperboloidFHNNLinear(
+            in_dim=in_dim,
+            out_dim=out_dim,
+            rngs=nnx.Rngs(0),
+            param_dtype=dtype,
+            input_space="manifold",
+            deterministic=True,
+            dtype=get_hyperboloid(dtype).dtype,
+        )
         layer.kernel[...] = jnp.asarray(kernel_OI, dtype=dtype)
         layer.bias[...] = jnp.asarray(bias_1O, dtype=dtype)
         layer.scale[...] = jnp.asarray(np.float32(2.3), dtype=dtype)  # the same float32 number in both legs
-        y = layer(jnp.asarray(x_BI, dtype=dtype), c=c)
+        y = layer(jnp.asarray(x_BI, dtype=dtype), c)
         assert y.dtype == dtype
         ys_norm[dtype] = np.linalg.norm(np.asarray(y[:, 1:], dtype=np.float64), axis=-1)
 
@@ -332,12 +372,20 @@ def test_fhnn_forward_matches_numpy_transcription(c):
     batch_size, in_dim, out_dim = 5, 6, 7
 
     x = _hyperboloid_points(jax.random.PRNGKey(0), batch_size, in_dim, c, dtype)
-    layer = HypLinearHyperboloidFHNN(manifold, in_dim, out_dim, rngs=nnx.Rngs(0), param_dtype=dtype)
+    layer = HyperboloidFHNNLinear(
+        in_dim=in_dim,
+        out_dim=out_dim,
+        rngs=nnx.Rngs(0),
+        param_dtype=dtype,
+        input_space="manifold",
+        deterministic=True,
+        dtype=manifold.dtype,
+    )
     # Overwrite the (tiny, time-column-zeroed) default init with a generic dense kernel.
     layer.kernel[...] = jax.random.normal(jax.random.PRNGKey(1), (out_dim, in_dim), dtype=dtype) * 0.4
     layer.bias[...] = jax.random.normal(jax.random.PRNGKey(2), (1, out_dim), dtype=dtype) * 0.2
 
-    y = layer(x, c=c)
+    y = layer(x, c)
     expected = _fhnn_reference(x, layer.kernel[...], layer.bias[...], layer.scale[...], c, eps=layer.eps)
 
     assert np.allclose(np.asarray(y), expected, atol=1e-12)
@@ -354,7 +402,7 @@ def test_fhcnn_normalize_matches_numpy_transcription(c):
     """FHCNN (``normalize=True``) equals the Bdeir et al. 2023 formulas in NumPy.
 
     This is the only public entry point into the ``normalize=True`` branch of
-    ``_fhcnn_forward`` (``HypConv2DHyperboloid`` hard-codes ``normalize=False``),
+    ``_fhcnn_forward`` (``HyperboloidFHCNNConv2D`` hard-codes ``normalize=False``),
     so without this test a sign flip on ``scale * z_s / ||z_s||`` is invisible.
     """
     dtype = jnp.float64
@@ -363,20 +411,22 @@ def test_fhcnn_normalize_matches_numpy_transcription(c):
     init_scale, eps = 2.3, 1e-5
 
     x = _hyperboloid_points(jax.random.PRNGKey(3), batch_size, in_dim, c, dtype)
-    layer = HypLinearHyperboloidFHCNN(
-        manifold,
-        in_dim,
-        out_dim,
+    layer = HyperboloidFHCNNLinear(
+        in_dim=in_dim,
+        out_dim=out_dim,
         rngs=nnx.Rngs(0),
         normalize=True,
         init_scale=init_scale,
         eps=eps,
         param_dtype=dtype,
+        input_space="manifold",
+        init="reference",
+        dtype=manifold.dtype,
     )
     layer.kernel[...] = jax.random.normal(jax.random.PRNGKey(4), (out_dim, in_dim), dtype=dtype) * 0.4
     layer.bias[...] = jax.random.normal(jax.random.PRNGKey(5), (1, out_dim), dtype=dtype) * 0.2
 
-    y = layer(x, c=c)
+    y = layer(x, c)
     expected = _fhcnn_normalize_reference(x, layer.kernel[...], layer.bias[...], init_scale, c)
 
     # rtol too: np.allclose's default rtol=1e-5 hid the eps offset of the time coordinate (~1e-6).
@@ -390,8 +440,16 @@ def test_fhcnn_normalize_matches_numpy_transcription(c):
 # origin mask compared ||z_s|| with a hard-coded 1e-5 instead of eps.
 # --------------------------------------------------------------------------- #
 def _fhcnn_normalize_layer(dtype, c, eps=1e-5):
-    layer = HypLinearHyperboloidFHCNN(
-        get_hyperboloid(dtype), 6, 7, rngs=nnx.Rngs(0), normalize=True, eps=eps, param_dtype=dtype
+    layer = HyperboloidFHCNNLinear(
+        in_dim=6,
+        out_dim=7,
+        rngs=nnx.Rngs(0),
+        normalize=True,
+        eps=eps,
+        param_dtype=dtype,
+        input_space="manifold",
+        init="reference",
+        dtype=get_hyperboloid(dtype).dtype,
     )
     layer.kernel[...] = jax.random.normal(jax.random.PRNGKey(4), (7, 6), dtype=dtype) * 0.4
     layer.bias[...] = jax.random.normal(jax.random.PRNGKey(5), (1, 7), dtype=dtype) * 0.2
@@ -466,9 +524,61 @@ def test_fhcnn_inverse_curvature_in_float64(normalize):
     ``1/c`` ran in float32 before the cast to the input dtype (relative error ~1e-8).
     """
     c32 = np.float32(0.3)
-    layer = HypLinearHyperboloidFHCNN(get_hyperboloid(jnp.float64), 7, 5, rngs=nnx.Rngs(0), normalize=normalize)
+    layer = HyperboloidFHCNNLinear(
+        in_dim=7,
+        out_dim=5,
+        rngs=nnx.Rngs(0),
+        normalize=normalize,
+        input_space="manifold",
+        init="reference",
+        dtype=get_hyperboloid(jnp.float64).dtype,
+    )
     x = _hyperboloid_points(jax.random.PRNGKey(6), 6, 7, float(c32), jnp.float64)
     out = layer(x, jnp.asarray(c32))
     ref = layer(x, float(c32))
     assert out.dtype == jnp.float64
     np.testing.assert_allclose(np.asarray(out), np.asarray(ref), rtol=1e-15, atol=0)
+
+
+# --------------------------------------------------------------------------- #
+# 2.0 signatures: keyword-only constructors, required arguments, curvature required at call time
+# --------------------------------------------------------------------------- #
+# (class, constructor keywords without rngs, input shape, required constructor arguments)
+_SIGNATURE_CASES = {
+    "fhcnn_linear": (
+        HyperboloidFHCNNLinear,
+        {"in_dim": 5, "out_dim": 4, "input_space": "manifold"},
+        (3, 5),
+        ("in_dim", "out_dim", "input_space", "rngs"),
+    ),
+    "fhnn_linear": (
+        HyperboloidFHNNLinear,
+        {"in_dim": 5, "out_dim": 4, "input_space": "manifold"},
+        (3, 5),
+        ("in_dim", "out_dim", "input_space", "rngs"),
+    ),
+    "fhcnn_mlr": (
+        HyperboloidFHCNNMLR,
+        {"in_dim": 5, "out_dim": 3, "input_space": "manifold"},
+        (3, 5),
+        ("in_dim", "out_dim", "input_space", "rngs"),
+    ),
+}
+
+
+@pytest.mark.parametrize("name", sorted(_SIGNATURE_CASES))
+def test_signature_requires_arguments_and_curvature(name):
+    """A constructor without one of its required arguments, a positional constructor and a call without ``c``
+    raise ``TypeError`` instead of running with a silent default."""
+    cls, kwargs, x_shape, required = _SIGNATURE_CASES[name]
+    full = {**kwargs, "rngs": nnx.Rngs(0)}
+    layer = cls(**full)
+    x = jnp.zeros(x_shape, dtype=jnp.float32).at[..., 0].set(1.0)  # the origin at c = 1
+    assert layer(x, 1.0).shape[:-1] == x_shape[:-1]
+    with pytest.raises(TypeError, match="'c'"):
+        layer(x)
+    for arg in required:
+        with pytest.raises(TypeError, match=f"'{arg}'"):
+            cls(**{k: v for k, v in full.items() if k != arg})
+    with pytest.raises(TypeError, match="positional"):
+        cls(*kwargs.values(), rngs=nnx.Rngs(0))

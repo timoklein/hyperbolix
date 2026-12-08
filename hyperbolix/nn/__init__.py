@@ -27,9 +27,9 @@ from .hyperboloid_attention import (
 )
 from .hyperboloid_conv import (
     FGGConv2D,
-    HypConv2DHyperboloid,
-    HypConv2DHyperboloidFHNN,
     HypConv2DHyperboloidILNN,
+    HyperboloidFHCNNConv2D,
+    HyperboloidFHNNConv2D,
     LorentzConv2D,
 )
 from .hyperboloid_core import (
@@ -49,8 +49,8 @@ from .hyperboloid_embedding import LorentzEmbedding, hyperboloid_embedding_init
 from .hyperboloid_linear import (
     FGGLinear,
     HTCLinear,
-    HypLinearHyperboloidFHCNN,
-    HypLinearHyperboloidFHNN,
+    HyperboloidFHCNNLinear,
+    HyperboloidFHNNLinear,
     HypLinearHyperboloidPLFC,
 )
 from .hyperboloid_mla import LorentzMLA
@@ -63,7 +63,7 @@ from .hyperboloid_moe import (
     moe_sequence_balance_loss,
 )
 from .hyperboloid_positional import HyperbolicRoPE, HypformerPositionalEncoding, hope, hope_rotate_space
-from .hyperboloid_regression import FGGLorentzMLR, HypRegressionHyperboloid
+from .hyperboloid_regression import FGGLorentzMLR, HyperboloidFHCNNMLR
 from .hyperboloid_regularization import FGGMeanOnlyBatchNorm, HRCBatchNorm, HRCDropout, HRCLayerNorm, HRCRMSNorm
 from .hyperboloid_residual import LorentzResidual
 from .poincare_activations import poincare_leaky_relu, poincare_relu, poincare_tanh
@@ -91,20 +91,15 @@ __all__ = [
     "HRCLayerNorm",
     "HRCRMSNorm",
     "HTCLinear",
-    "HypConv2DHyperboloid",
-    "HypConv2DHyperboloidFHNN",
     "HypConv2DHyperboloidILNN",
     "HypConv2DPV",
     "HypConv2DPoincare",
     "HypLinearHyperboloidBusemann",
-    "HypLinearHyperboloidFHCNN",
-    "HypLinearHyperboloidFHNN",
     "HypLinearHyperboloidPLFC",
     "HypLinearPV",
     "HypLinearPoincare",
     "HypLinearPoincareBusemann",
     "HypLinearPoincarePP",
-    "HypRegressionHyperboloid",
     "HypRegressionHyperboloidBusemann",
     "HypRegressionPV",
     "HypRegressionPoincare",
@@ -117,6 +112,11 @@ __all__ = [
     "HyperbolicLinearAttention",
     "HyperbolicRoPE",
     "HyperbolicSoftmaxAttention",
+    "HyperboloidFHCNNConv2D",
+    "HyperboloidFHCNNLinear",
+    "HyperboloidFHCNNMLR",
+    "HyperboloidFHNNConv2D",
+    "HyperboloidFHNNLinear",
     "HyperboloidGyroBatchNorm",
     "HyperboloidGyroRMSNorm",
     "HypformerPositionalEncoding",

@@ -12,16 +12,16 @@ from flax import nnx
 from jax.typing import DTypeLike
 from jaxtyping import Array, Float
 
-from hyperbolix.manifolds.hyperboloid import Hyperboloid
 from hyperbolix.manifolds.protocol import ScalarCurvature
 from hyperbolix.utils.math_utils import asinh
 
 from ..utils.precision import MATMUL_PRECISION
-from ._helpers import init_dtype, validate_hyperboloid_manifold
+from ._helpers import init_dtype
 from .hyperboloid_core import build_spacelike_V
+from .hyperboloid_linear import _check_input_space, _layer_hyperboloid
 
 
-class HypRegressionHyperboloid(nnx.Module):
+class HyperboloidFHCNNMLR(nnx.Module):
     """
     Fully Hyperbolic Convolutional Neural Networks multinomial linear regression layer (Hyperboloid model).
 
@@ -31,20 +31,21 @@ class HypRegressionHyperboloid(nnx.Module):
 
     Parameters
     ----------
-    manifold_module : object
-        Class-based Hyperboloid manifold instance
     in_dim : int
-        Dimension of the input space
+        Ambient input dimension (spatial + 1, the time coordinate included).
     out_dim : int
-        Dimension of the output space
+        Number of outputs (one score per hyperplane).
+    input_space : str
+        Type of the input tensor: ``"tangent"`` (a tangent vector at the origin, mapped onto the
+        hyperboloid with ``expmap_0``) or ``"manifold"`` (a hyperboloid point).
+        Note: This is a static configuration - changing it after initialization requires recompilation.
     rngs : nnx.Rngs
         Random number generators for parameter initialization
-    input_space : str
-        Type of the input tensor, either 'tangent' or 'manifold' (default: 'manifold').
-        Note: This is a static configuration - changing it after initialization requires recompilation.
+    dtype : DTypeLike or None
+        Compute and output dtype; None (default) uses the input's dtype.
     param_dtype : DTypeLike
         Storage dtype of the trainable parameters (default: jnp.float32).
-        Compute precision of manifold operations is set by ``manifold.dtype``.
+
     Notes
     -----
     JIT Compatibility:
@@ -59,23 +60,21 @@ class HypRegressionHyperboloid(nnx.Module):
 
     def __init__(
         self,
-        manifold_module: Hyperboloid,
+        *,
         in_dim: int,
         out_dim: int,
-        *,
+        input_space: str,
         rngs: nnx.Rngs,
-        input_space: str = "manifold",
+        dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
     ):
-        if input_space not in ["tangent", "manifold"]:
-            raise ValueError(f"input_space must be either 'tangent' or 'manifold', got '{input_space}'")
+        _check_input_space(input_space)
 
         # Static configuration (treated as compile-time constants for JIT)
-        validate_hyperboloid_manifold(manifold_module, required_methods=("expmap_0", "compute_mlr"))
-        self.manifold = manifold_module
         self.in_dim = in_dim
         self.out_dim = out_dim
         self.input_space = input_space
+        self.dtype = dtype
 
         # Trainable parameters
         # kernel lies in the tangent space of the Hyperboloid origin, so the time coordinate along axis is zero
@@ -91,7 +90,7 @@ class HypRegressionHyperboloid(nnx.Module):
     def __call__(
         self,
         x: Float[Array, "batch in_dim"],
-        c: float = 1.0,
+        c: float | Array,
     ) -> Float[Array, "batch out_dim"]:
         """
         Forward pass through the hyperbolic regression layer.
@@ -100,20 +99,21 @@ class HypRegressionHyperboloid(nnx.Module):
         ----------
         x : Array of shape (batch, in_dim)
             Input tensor where the hyperbolic_axis is last
-        c : float
-            Manifold curvature (default: 1.0)
+        c : float or Array
+            Curvature of the input hyperboloid (positive).
 
         Returns
         -------
         res : Array of shape (batch, out_dim)
             Multinomial linear regression scores
         """
+        manifold = _layer_hyperboloid(self.dtype, x)
         # Map to manifold if needed (static branch - JIT friendly)
         if self.input_space == "tangent":
-            x = jax.vmap(self.manifold.expmap_0, in_axes=(0, None), out_axes=0)(x, c)
+            x = jax.vmap(manifold.expmap_0, in_axes=(0, None), out_axes=0)(x, c)
 
         # Compute multinomial linear regression
-        res = self.manifold.compute_mlr(
+        res = manifold.compute_mlr(
             x,
             self.kernel[...],
             self.bias[...],

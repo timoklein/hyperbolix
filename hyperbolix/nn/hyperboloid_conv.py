@@ -26,6 +26,7 @@ from ._helpers import _cast_params_to_input_dtype, as_pair, init_dtype, validate
 from .hyperboloid_core import extract_patches, hcat_ambient_dim, hyperboloid_hrc
 from .hyperboloid_linear import (
     _assert_v_max_safe,
+    _check_input_space,
     _fgg_point_from_product,
     _fgg_spacelike_V,
     _fgg_weight_init,
@@ -34,6 +35,7 @@ from .hyperboloid_linear import (
     _fhnn_point_from_logits,
     _get_effective_kernel,
     _hyperboloid_plfc_lift,
+    _layer_hyperboloid,
 )
 
 
@@ -324,7 +326,7 @@ def _hcat_conv_product(
     return (spatial_BHWO.astype(acc_dtype) + time_BHW1.astype(acc_dtype) * kernel_AO[0].astype(acc_dtype)).astype(dtype)
 
 
-class HypConv2DHyperboloid(nnx.Module):
+class HyperboloidFHCNNConv2D(nnx.Module):
     """
     Hyperbolic 2D Convolutional Layer for Hyperboloid model.
 
@@ -336,32 +338,30 @@ class HypConv2DHyperboloid(nnx.Module):
         2) Apply HCat (Lorentz direct concatenation) to combine receptive field points
         3) Pass through hyperbolic linear layer (LFC)
 
-    Since 1.7 the layer computes this without building the patches: the linear map of the HCat
-    point is a convolution of the spatial coordinates with the kernel's spatial columns plus the
-    patch's HCat time coordinate, a window sum, times the kernel's time column. The value is that
-    of steps 1-3 up to rounding; parameter shapes are unchanged (kernel row 0, whose time logit
-    the layer discards, is kept and not read).
+    The layer computes this without building the patches: the linear map of the HCat point is a
+    convolution of the spatial coordinates with the kernel's spatial columns plus the patch's HCat
+    time coordinate, a window sum, times the kernel's time column. The value is that of steps 1-3
+    up to rounding (kernel row 0, whose time logit the layer discards, is kept and not read).
 
     Parameters
     ----------
-    manifold_module : object
-        Class-based Hyperboloid manifold instance
     in_channels : int
-        Number of input channels
+        Number of input channels (ambient dimension, including time component)
     out_channels : int
-        Number of output channels
+        Number of output channels (ambient dimension, including time component)
     kernel_size : int or tuple[int, int]
         Size of the convolutional kernel
+    input_space : str
+        Type of the input tensor: ``"tangent"`` (tangent vectors at the origin, mapped onto the
+        hyperboloid with ``expmap_0``) or ``"manifold"`` (hyperboloid points).
+        Note: This is a static configuration - changing it after initialization requires recompilation.
     rngs : nnx.Rngs
         Random number generators for parameter initialization
     stride : int or tuple[int, int]
         Stride of the convolution (default: 1)
     padding : str
         Padding mode, either 'SAME' or 'VALID' (default: 'SAME')
-    input_space : str
-        Type of the input tensor, either 'tangent' or 'manifold' (default: 'manifold').
-        Note: This is a static configuration - changing it after initialization requires recompilation.
-    reset_params : str
+    init : str
         Kernel initialization scheme; the bias starts at zero in every scheme
         (default: ``"fan_in"``).
 
@@ -370,13 +370,12 @@ class HypConv2DHyperboloid(nnx.Module):
           the HCat-ed receptive field. This fan-in init keeps the spread of the spatial
           coordinates: the output's stays within about 1.0x to 1.1x of the input's
           per layer (16 channels, 3x3 kernel, ``c = 1``), so a deep stack neither
-          freezes nor blows up. It is the analogue of ``_fgg_weight_init``'s
-          ``"lorentz_kaiming"`` branch.
+          freezes nor blows up. It is the analogue of the FGG layers' ``"lorentz_kaiming"``
+          scheme.
         - ``"uniform"``: ``U(-0.02, 0.02)``, the init of the library's FHCNN linear
-          layer (:class:`HypLinearHyperboloidFHCNN`) and this layer's default up to
-          1.5.0. It is width-independent and contractive: in the same setting it
-          shrinks that spread about 0.13x per layer (about 3e-4 after four
-          layers), so a stack built with it stops passing input variation through,
+          layer (:class:`HyperboloidFHCNNLinear`). It is width-independent and contractive:
+          in the same setting it shrinks that spread about 0.13x per layer (about 3e-4 after
+          four layers), so a stack built with it stops passing input variation through,
           without any NaN. ``"default"`` is accepted as an alias for ``"uniform"``
           and gives the same kernel bit for bit.
 
@@ -384,15 +383,15 @@ class HypConv2DHyperboloid(nnx.Module):
         (``LorentzConv2d.reset_parameters`` in HyperbolicCV) draws kernel *and*
         bias from ``U(-s, s)`` with ``s = sqrt(2 / ((in_channels - 1) * kh * kw))``,
         which shrinks the spread about 0.8x to 0.9x per layer in the same setting.
-    param_dtype : DTypeLike
-        Storage dtype of the trainable parameters (default: jnp.float32).
-        Compute precision of manifold operations is set by ``manifold.dtype``.
     pad_mode : str
         How ``"SAME"`` padding fills the border pixels: ``"edge"`` replicates the border
-        points (default, the behaviour of earlier releases), ``"origin"`` fills them with
-        the manifold origin ``(1/sqrt(c), 0, ..., 0)``, as :class:`FGGConv2D` and
-        :class:`HypConv2DHyperboloidILNN` do by default. Version 2.0 makes ``"origin"``
-        the default; pass ``pad_mode="edge"`` to keep the current behaviour then.
+        points (default), ``"origin"`` fills them with the manifold origin
+        ``(1/sqrt(c), 0, ..., 0)``, as :class:`HyperboloidFGGConv2D` and
+        :class:`HyperboloidILNNConv2D` do by default.
+    dtype : DTypeLike or None
+        Compute and output dtype; None (default) uses the input's dtype.
+    param_dtype : DTypeLike
+        Storage dtype of the trainable parameters (default: jnp.float32).
 
     Notes
     -----
@@ -408,38 +407,34 @@ class HypConv2DHyperboloid(nnx.Module):
 
     def __init__(
         self,
-        manifold_module: Hyperboloid,
+        *,
         in_channels: int,
         out_channels: int,
         kernel_size: int | tuple[int, int],
-        *,
+        input_space: str,
         rngs: nnx.Rngs,
         stride: int | tuple[int, int] = 1,
         padding: str = "SAME",
-        input_space: str = "manifold",
-        reset_params: str = "fan_in",
-        param_dtype: DTypeLike = jnp.float32,
+        init: str = "fan_in",
         pad_mode: str = "edge",
+        dtype: DTypeLike | None = None,
+        param_dtype: DTypeLike = jnp.float32,
     ):
         if padding not in ["SAME", "VALID"]:
             raise ValueError(f"padding must be either 'SAME' or 'VALID', got '{padding}'")
         if pad_mode not in ("edge", "origin"):
             raise ValueError(f"pad_mode must be 'edge' or 'origin', got '{pad_mode}'")
-        if input_space not in ["tangent", "manifold"]:
-            raise ValueError(f"input_space must be either 'tangent' or 'manifold', got '{input_space}'")
-        if reset_params not in ("fan_in", "uniform", "default"):
-            raise ValueError(
-                f"reset_params must be 'fan_in', 'uniform' or 'default' (alias of 'uniform'), got '{reset_params}'"
-            )
+        _check_input_space(input_space)
+        if init not in ("fan_in", "uniform", "default"):
+            raise ValueError(f"init must be 'fan_in', 'uniform' or 'default' (alias of 'uniform'), got '{init}'")
 
         # Static configuration
-        validate_hyperboloid_manifold(manifold_module, required_methods=("expmap_0", "hcat"))
-        self.manifold = manifold_module
         self.in_channels = in_channels
         self.out_channels = out_channels
         self.input_space = input_space
         self.padding = padding
         self.pad_mode = pad_mode
+        self.dtype = dtype
 
         self.kernel_size = as_pair(kernel_size)
         self.stride = as_pair(stride)
@@ -448,7 +443,7 @@ class HypConv2DHyperboloid(nnx.Module):
         hcat_out_ambient_dim = hcat_ambient_dim(in_channels=in_channels, kernel_size=self.kernel_size)
 
         # Trainable parameters — owned directly for flat parameter paths
-        if reset_params in ("uniform", "default"):  # "default": its name up to 1.5.0, kept as an alias
+        if init in ("uniform", "default"):  # "default": its name up to 1.5.0, kept as an alias
             bound = 0.02
             kernel_init = jax.random.uniform(
                 rngs.params(), (out_channels, hcat_out_ambient_dim), dtype=param_dtype, minval=-bound, maxval=bound
@@ -463,7 +458,7 @@ class HypConv2DHyperboloid(nnx.Module):
     def __call__(
         self,
         x: Float[Array, "batch height width in_channels"],
-        c: float = 1.0,
+        c: float | Array,
     ) -> Float[Array, "batch out_height out_width out_channels"]:
         """
         Forward pass through the hyperbolic convolutional layer.
@@ -472,26 +467,25 @@ class HypConv2DHyperboloid(nnx.Module):
         ----------
         x : Array of shape (batch, height, width, in_channels)
             Input feature map where each pixel is a point on the Hyperboloid manifold
-        c : float
-            Manifold curvature (default: 1.0)
+        c : float or Array
+            Curvature of the input and output hyperboloid (positive).
 
         Returns
         -------
         out : Array of shape (batch, out_height, out_width, out_channels)
             Output feature map on the Hyperboloid manifold
         """
+        manifold = _layer_hyperboloid(self.dtype, x)
         # Map to manifold if needed (static branch - JIT friendly)
-        x = _map_input_to_manifold(x, self.manifold, self.input_space, c)
+        x = _map_input_to_manifold(x, manifold, self.input_space, c)
 
-        # Native HCat convolution (1.7): HCat of each patch followed by the FHCNN linear map (no
+        # Native HCat convolution: HCat of each patch followed by the FHCNN linear map (no
         # normalization) is conv(spatial map, kernel's spatial columns) + (patch time) * (kernel's
         # time column) + bias, without building the (B, H', W', kh*kw, C) patch tensor. Same value
         # as `extract_patches` + `hcat` + `_fhcnn_forward(normalize=False)` up to rounding.
-        xs_BPQD, time_BHW1 = _hcat_conv_operands(
-            x, self.manifold, self.kernel_size, self.stride, self.padding, self.pad_mode, c
-        )
+        xs_BPQD, time_BHW1 = _hcat_conv_operands(x, manifold, self.kernel_size, self.stride, self.padding, self.pad_mode, c)
         # Kernel row 0 gives the time logit, which `normalize=False` discards: the views skip it.
-        # Parameters in the manifold's dtype, as in `_fhcnn_forward`.
+        # Parameters in the compute dtype, as in `_fhcnn_forward`.
         kernel_OA = self.kernel[...].astype(xs_BPQD.dtype)  # (O, A), A = hcat ambient
         bias_O = self.bias[...].astype(xs_BPQD.dtype)[0]  # (O,)
         # Layer weight GEMM, now a convolution: no `precision` kwarg, as on the einsum it replaces.
@@ -507,7 +501,7 @@ class HypConv2DHyperboloid(nnx.Module):
         return linear_out_NC.reshape(batch, out_h, out_w, self.out_channels)
 
 
-class HypConv2DHyperboloidFHNN(nnx.Module):
+class HyperboloidFHNNConv2D(nnx.Module):
     """Fully Hyperbolic Neural Networks 2D convolutional layer (Chen et al. 2021).
 
     Uses HCat (Lorentz direct concatenation) to combine receptive field points,
@@ -520,7 +514,7 @@ class HypConv2DHyperboloidFHNN(nnx.Module):
         3) Apply HCat (Lorentz direct concatenation) to combine receptive field points
         4) Pass through FHNN linear (sigmoid time + spatial rescaling)
 
-    Since 1.7, without an ``activation`` and while dropout is inactive (no ``dropout_rate``, or
+    Without an ``activation`` and while dropout is inactive (no ``dropout_rate``, or
     deterministic), the layer computes steps 2-4 without building the patches: the linear map of
     the HCat point is a convolution of the spatial coordinates with the kernel's spatial columns
     plus the patch's HCat time coordinate, a window sum, times the kernel's time column. The value
@@ -529,25 +523,24 @@ class HypConv2DHyperboloidFHNN(nnx.Module):
 
     Parameters
     ----------
-    manifold_module : Hyperboloid
-        Class-based Hyperboloid manifold instance
     in_channels : int
         Number of input channels (ambient dimension, including time component)
     out_channels : int
         Number of output channels (ambient dimension, including time component)
     kernel_size : int or tuple[int, int]
         Size of the convolutional kernel
+    input_space : str
+        Type of the input tensor: ``"tangent"`` (tangent vectors at the origin, mapped onto the
+        hyperboloid with ``expmap_0``) or ``"manifold"`` (hyperboloid points).
+        Note: This is a static configuration - changing it after initialization requires recompilation.
     rngs : nnx.Rngs
         Random number generators for parameter initialization
     stride : int or tuple[int, int]
         Stride of the convolution (default: 1)
     padding : str
         Padding mode, either 'SAME' or 'VALID' (default: 'SAME')
-    input_space : str
-        Type of the input tensor, either 'tangent' or 'manifold' (default: 'manifold').
-        Note: This is a static configuration - changing it after initialization requires recompilation.
     init_scale : float
-        Initial value for the learnable sigmoid scale (default: 2.3)
+        Initial value of the learnable sigmoid scale parameter ``scale`` (default: 2.3).
     eps : float
         Numerical stability epsilon (default: 1e-5)
     activation : callable or None
@@ -558,14 +551,14 @@ class HypConv2DHyperboloidFHNN(nnx.Module):
         If True, dropout is disabled (default: True, so a layer built with a
         ``dropout_rate`` drops only after ``model.train()`` or an explicit
         ``deterministic=False``). Overridable at call time.
-    param_dtype : DTypeLike
-        Storage dtype of the trainable parameters (default: jnp.float32).
-        Compute precision of manifold operations is set by ``manifold.dtype``.
     pad_mode : str
         How ``"SAME"`` padding fills the border pixels: ``"edge"`` replicates the border
-        points (default, the behaviour of earlier releases), ``"origin"`` fills them with
-        the manifold origin ``(1/sqrt(c), 0, ..., 0)``. Version 2.0 makes ``"origin"`` the
-        default; pass ``pad_mode="edge"`` to keep the current behaviour then.
+        points (default), ``"origin"`` fills them with the manifold origin
+        ``(1/sqrt(c), 0, ..., 0)``.
+    dtype : DTypeLike or None
+        Compute and output dtype; None (default) uses the input's dtype.
+    param_dtype : DTypeLike
+        Storage dtype of the trainable parameters (default: jnp.float32).
 
     Notes
     -----
@@ -575,8 +568,8 @@ class HypConv2DHyperboloidFHNN(nnx.Module):
 
     See Also
     --------
-    HypConv2DHyperboloid : Equivalent convolution using FHCNN linear instead of FHNN.
-    HypLinearHyperboloidFHNN : The underlying FHNN linear layer.
+    HyperboloidFHCNNConv2D : Equivalent convolution using FHCNN linear instead of FHNN.
+    HyperboloidFHNNLinear : The underlying FHNN linear layer.
 
     References
     ----------
@@ -586,33 +579,30 @@ class HypConv2DHyperboloidFHNN(nnx.Module):
 
     def __init__(
         self,
-        manifold_module: Hyperboloid,
+        *,
         in_channels: int,
         out_channels: int,
         kernel_size: int | tuple[int, int],
-        *,
+        input_space: str,
         rngs: nnx.Rngs,
         stride: int | tuple[int, int] = 1,
         padding: str = "SAME",
-        input_space: str = "manifold",
         init_scale: float = 2.3,
         eps: float = 1e-5,
         activation: Callable[[Array], Array] | None = None,
         dropout_rate: float | None = None,
         deterministic: bool = True,
-        param_dtype: DTypeLike = jnp.float32,
         pad_mode: str = "edge",
+        dtype: DTypeLike | None = None,
+        param_dtype: DTypeLike = jnp.float32,
     ):
         if padding not in ["SAME", "VALID"]:
             raise ValueError(f"padding must be either 'SAME' or 'VALID', got '{padding}'")
         if pad_mode not in ("edge", "origin"):
             raise ValueError(f"pad_mode must be 'edge' or 'origin', got '{pad_mode}'")
-        if input_space not in ["tangent", "manifold"]:
-            raise ValueError(f"input_space must be either 'tangent' or 'manifold', got '{input_space}'")
+        _check_input_space(input_space)
 
         # Static configuration
-        validate_hyperboloid_manifold(manifold_module, required_methods=("expmap_0", "hcat"))
-        self.manifold = manifold_module
         self.in_channels = in_channels
         self.out_channels = out_channels
         self.input_space = input_space
@@ -620,6 +610,7 @@ class HypConv2DHyperboloidFHNN(nnx.Module):
         self.pad_mode = pad_mode
         self.eps = eps
         self.activation = activation
+        self.dtype = dtype
 
         self.kernel_size = as_pair(kernel_size)
         self.stride = as_pair(stride)
@@ -648,7 +639,8 @@ class HypConv2DHyperboloidFHNN(nnx.Module):
     def __call__(
         self,
         x: Float[Array, "batch height width in_channels"],
-        c: float = 1.0,
+        c: float | Array,
+        *,
         deterministic: bool | None = None,
     ) -> Float[Array, "batch out_height out_width out_channels"]:
         """Forward pass through the FHNN hyperbolic convolutional layer.
@@ -657,8 +649,8 @@ class HypConv2DHyperboloidFHNN(nnx.Module):
         ----------
         x : Array of shape (batch, height, width, in_channels)
             Input feature map where each pixel is a point on the Hyperboloid manifold
-        c : float
-            Manifold curvature (default: 1.0)
+        c : float or Array
+            Curvature of the input and output hyperboloid (positive).
         deterministic : bool or None
             If True, dropout is disabled. None uses the inner ``nnx.Dropout``'s
             setting, which the constructor sets and ``model.eval()`` /
@@ -669,8 +661,9 @@ class HypConv2DHyperboloidFHNN(nnx.Module):
         out : Array of shape (batch, out_height, out_width, out_channels)
             Output feature map on the Hyperboloid manifold
         """
+        manifold = _layer_hyperboloid(self.dtype, x)
         # Map to manifold if needed (static branch - JIT friendly)
-        x = _map_input_to_manifold(x, self.manifold, self.input_space, c)
+        x = _map_input_to_manifold(x, manifold, self.input_space, c)
 
         # Static choice of the path (Python bools, baked in at trace time). Dropout and the
         # activation act on the HCat-ed point itself (the activation may be any function of it, such
@@ -696,10 +689,9 @@ class HypConv2DHyperboloidFHNN(nnx.Module):
         time) * (kernel's time column) + bias; the same value as :meth:`_patch_forward` up to
         rounding.
         """
-        xs_BPQD, time_BHW1 = _hcat_conv_operands(
-            x, self.manifold, self.kernel_size, self.stride, self.padding, self.pad_mode, c
-        )
-        # Parameters in the manifold's dtype, as in `_fhnn_forward`.
+        manifold = _layer_hyperboloid(self.dtype, x)
+        xs_BPQD, time_BHW1 = _hcat_conv_operands(x, manifold, self.kernel_size, self.stride, self.padding, self.pad_mode, c)
+        # Parameters in the compute dtype, as in `_fhnn_forward`.
         kernel_OA = self.kernel[...].astype(xs_BPQD.dtype)  # (O, A), A = hcat ambient
         bias_O = self.bias[...].astype(xs_BPQD.dtype)[0]  # (O,)
         scale_val = jnp.asarray(self.scale[...], dtype=xs_BPQD.dtype)
@@ -714,10 +706,11 @@ class HypConv2DHyperboloidFHNN(nnx.Module):
     def _patch_forward(
         self,
         x: Float[Array, "batch height width in_channels"],
-        c: float,
+        c: float | Array,
         deterministic: bool | None,
     ) -> Float[Array, "batch out_height out_width out_channels"]:
         """Explicit patches, one ``hcat`` per patch, then activation, dropout and the FHNN linear map."""
+        manifold = _layer_hyperboloid(self.dtype, x)
         # Extract patches: (B, H, W, kh, kw, C)
         patches_BHWkhkwC = extract_patches(
             x, c, kernel_size=self.kernel_size, stride=self.stride, padding=self.padding, pad_mode=self.pad_mode
@@ -728,7 +721,7 @@ class HypConv2DHyperboloidFHNN(nnx.Module):
         patches_flat_NKC = patches_BHWkhkwC.reshape(-1, kh * kw, in_c)
 
         # HCat: (K, C) -> (hcat_dim,) per patch
-        hcat_out_NA = jax.vmap(self.manifold.hcat, in_axes=(0, None))(patches_flat_NKC, c)  # (B*H*W, hcat_dim)
+        hcat_out_NA = jax.vmap(manifold.hcat, in_axes=(0, None))(patches_flat_NKC, c)  # (B*H*W, hcat_dim)
 
         # Build dropout closure for the pure function
         dropout_module = self.dropout
@@ -742,7 +735,7 @@ class HypConv2DHyperboloidFHNN(nnx.Module):
             hcat_out_NA,
             self.kernel[...],
             self.bias[...],
-            self.manifold,
+            manifold,
             c,
             "manifold",  # HCat output is already on manifold
             self.activation,
