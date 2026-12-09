@@ -17,7 +17,7 @@ epsilon of the dtype (1.2e-7 for float32, 2.2e-16 for float64).
 
 ## Which dtype to pick
 
-Float32 is the default. It is cheaper; float64 is more exact. Pick the dtype by the largest
+Float32 is the default; float64 is more exact at roughly 1.5–3× the compute cost. Pick the dtype by the largest
 scaled radius of your points:
 
 ```python
