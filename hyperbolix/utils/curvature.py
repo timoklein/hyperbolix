@@ -195,8 +195,8 @@ class LearnableCurvature(nnx.Module):
         init_c: float,
         *,
         parameterization: Parameterization = "log",
-        c_min: float | None | Auto = AUTO,
-        c_max: float | None | Auto = AUTO,
+        c_min: float | Auto | None = AUTO,
+        c_max: float | Auto | None = AUTO,
         param_dtype: DTypeLike = jnp.float32,
     ):
         if parameterization not in ("softplus", "log", "identity"):

@@ -44,6 +44,7 @@ References:
 from collections.abc import Sequence
 
 import jax.numpy as jnp
+from jax.typing import DTypeLike
 from jaxtyping import Array, Float
 
 from ..utils.math_utils import floor_at, safe_norm, safe_sqrt
@@ -92,7 +93,7 @@ class ProductManifold:
     def __init__(
         self,
         *factors: tuple[ManifoldBase, int],
-        dtype: jnp.dtype = jnp.float32,
+        dtype: DTypeLike = jnp.float32,
     ) -> None:
         if len(factors) < 1:
             raise ValueError("ProductManifold requires at least one factor")
@@ -531,7 +532,7 @@ class ProductManifold:
     def from_signature(
         cls,
         *specs: tuple,
-        dtype: jnp.dtype = jnp.float32,
+        dtype: DTypeLike = jnp.float32,
     ) -> "ProductManifold":
         """Create product manifold from a signature specification.
 

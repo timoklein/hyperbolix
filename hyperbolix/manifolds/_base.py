@@ -64,7 +64,7 @@ class ManifoldBase:
     # 2 on the hyperboloid, whose point carries the time coordinate in addition to the spatial ones.
     _MIN_POINT_DIM: int = 1
 
-    def __init__(self, dtype: jnp.dtype = jnp.float32) -> None:
+    def __init__(self, dtype: DTypeLike = jnp.float32) -> None:
         self.dtype = dtype
 
     def _cast(self, x: Array) -> Array:

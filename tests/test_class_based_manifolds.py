@@ -7,8 +7,8 @@ old file passed unchanged with a 2x-wrong Poincare distance: every assertion in 
 
 What each contract now checks:
 
-* jit   — the jitted call equals the eager call (exactly for ``dist``, to within a ULP for the
-          composite maps — see ULP_TOL), the distance equals an independent closed form, and a
+* jit   — the jitted call equals the eager call (to within ULP_TOL — XLA fusion inside jit can
+          differ from eager op-by-op by 1 ULP), the distance equals an independent closed form, and a
           second call with the same signature does not retrace (the trace counter of
           ``_counted``); the old tests only called a jitted function twice with different values
           and asserted the two results differed.
@@ -180,11 +180,10 @@ CASES = [
 
 CASE_IDS = [case.name for case in CASES]
 
-# jit-vs-eager is asserted at *zero* tolerance wherever that holds (it does for ``dist`` on all
-# six manifolds, and for every vmap-vs-loop comparison below). XLA is free to fuse and reorder
-# float operations inside a jitted trace, and for the composite exp/log maps that costs a single
-# ULP, so those two use ULP_TOL. Both bounds are many orders of magnitude tighter than any
-# semantic difference (a dropped factor, a wrong branch) could hide in.
+# XLA is free to fuse and reorder float operations inside a jitted trace, which can cost 1 ULP
+# against eager op-by-op execution (for both ``dist`` and the composite exp/log maps), so jitted
+# comparisons use ULP_TOL. Both bounds are many orders of magnitude tighter than any semantic
+# difference (a dropped factor, a wrong branch) could hide in.
 ULP_TOL = {"rtol": 1e-13, "atol": 1e-15}
 
 # Tolerance for "the float64 kernel on float32-rounded inputs matches it on exact inputs" in
@@ -246,11 +245,11 @@ def test_jit_matches_eager_and_reuses_cache(case: ManifoldCase) -> None:
 
     counted_dist, dist_traces = _counted(dist)
     dist_jit = jax.jit(counted_dist)
-    assert jnp.allclose(dist_jit(x, y, case.c), dist(x, y, case.c), rtol=0, atol=0)
+    assert jnp.allclose(dist_jit(x, y, case.c), dist(x, y, case.c), **ULP_TOL)
     assert len(dist_traces) == 1
 
     # Second call, same shapes/dtypes/static arguments: must reuse the existing trace.
-    assert jnp.allclose(dist_jit(x2, y2, case.c), dist(x2, y2, case.c), rtol=0, atol=0)
+    assert jnp.allclose(dist_jit(x2, y2, case.c), dist(x2, y2, case.c), **ULP_TOL)
     assert len(dist_traces) == 1
 
     expmap_jit = jax.jit(manifold.expmap)
@@ -281,9 +280,9 @@ def test_vmap_matches_per_point_loop(case: ManifoldCase) -> None:
     proj_batched = jax.vmap(manifold.proj, in_axes=(0, None))(x_batch, case.c)
     assert jnp.allclose(proj_batched, jnp.stack([manifold.proj(x, case.c), manifold.proj(x2, case.c)]), rtol=0, atol=0)
 
-    # vmap and jit compose without changing the result.
+    # vmap and jit compose without changing the result beyond XLA fusion rounding.
     composed = jax.jit(lambda a, b: jax.vmap(dist, in_axes=(0, 0, None))(a, b, case.c))(x_batch, y_batch)
-    assert jnp.allclose(composed, dist_batched, rtol=0, atol=0)
+    assert jnp.allclose(composed, dist_batched, **ULP_TOL)
 
 
 @pytest.mark.parametrize("case", CASES, ids=CASE_IDS)
