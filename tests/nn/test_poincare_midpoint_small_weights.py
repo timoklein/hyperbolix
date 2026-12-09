@@ -138,21 +138,6 @@ def test_float32_tiny_total_weight_derivatives_match_float64(total_weight, form)
 
 
 @pytest.mark.parametrize("form", FORMS)
-def test_positive_eps_still_sends_tiny_rows_near_the_origin(form):
-    """A positive ``eps`` treats ``|D_n| <= eps`` on the caller's weight scale, whatever the internal
-    rescale of tiny rows: a row of total weight 1e-20 with ``eps = 1e-6`` stays at ``A_n/(1 + S_n)``,
-    within about 1e-20 of the origin, and its float32 derivatives stay finite."""
-    points_MC = _points(jnp.float32)
-    w_NM = jnp.asarray(1e-20 * _unit_weights(), jnp.float32)
-    mid_NC = poincare_weighted_midpoint(points_MC, w_NM, C_CURV, eps=1e-6, centroid_form=form)
-    assert float(jnp.max(jnp.abs(mid_NC))) < 1e-18
-    g_points = jax.grad(lambda p: jnp.sum(poincare_weighted_midpoint(p, w_NM, C_CURV, eps=1e-6, centroid_form=form)))(
-        points_MC
-    )
-    assert jnp.all(jnp.isfinite(g_points))
-
-
-@pytest.mark.parametrize("form", FORMS)
 def test_tiny_row_beside_ordinary_rows_leaves_them_bit_identical(form):
     """The rescale touches only the tiny row: the ordinary rows' values and derivatives are the bits of
     the same rows computed alone."""

@@ -44,8 +44,6 @@ _MIDPOINT_DEVIATION_BUDGET = 1 << 24
 def poincare_midpoint(
     x: Float[Array, "N C"],
     c: float,
-    *,
-    eps: float = 0.0,
 ) -> Float[Array, "C"]:
     """Compute the (Einstein) gyromidpoint of Poincaré ball points.
 
@@ -64,9 +62,6 @@ def poincare_midpoint(
         Points on the Poincaré ball. The midpoint is computed in their dtype.
     c : float
         Curvature (positive).
-    eps : float
-        Rows whose denominator ``Σ (λ(x_n) - 1)`` is at most ``eps`` count as empty (default: 0.0). With
-        uniform weights the denominator is at least N, so it never binds.
 
     Returns
     -------
@@ -74,7 +69,7 @@ def poincare_midpoint(
         Gyromidpoint on the Poincaré ball.
     """
     weights_1N = jnp.ones((1, x.shape[0]), dtype=x.dtype)  # (1, N) uniform
-    return poincare_weighted_midpoint(x, weights_1N, c, eps=eps, centroid_form="variance")[0]
+    return poincare_weighted_midpoint(x, weights_1N, c, centroid_form="variance")[0]
 
 
 def poincare_weighted_midpoint(
@@ -82,7 +77,6 @@ def poincare_weighted_midpoint(
     weights: Float[Array, "N M"],
     c: float,
     *,
-    eps: float = 0.0,
     centroid_form: Literal["variance", "gemm"] = "variance",
 ) -> Float[Array, "N C"]:
     """Weighted Poincaré gyromidpoint over M points (GGBall Eq. 41).
@@ -192,10 +186,6 @@ def poincare_weighted_midpoint(
         to the origin.
     c : float
         Curvature (positive).
-    eps : float
-        Rows with ``|D_n| <= eps`` count as empty and map to the origin instead of 0/0 (default: 0.0, only
-        an all-zero row). A positive ``eps`` also sends every row of total weight below about ``eps``
-        near the origin.
     centroid_form : {"variance", "gemm"}
         How ``S_n²`` is evaluated; a static Python choice (default: ``"variance"``, exact; ``"gemm"``
         is the cheaper form from the contractions, see above). The weight sums of a row whose ``D_n`` is
@@ -219,7 +209,7 @@ def poincare_weighted_midpoint(
     points_MC = jnp.asarray(points)
     manifold = Poincare(dtype=points_MC.dtype)  # the points' dtype decides
     weights_NM, gamma_M, inv_gamma_M, klein_MC, numerator_NC, denom_safe_N, c_arr, scale_N = _weighted_moments(
-        points_MC, weights, manifold, c, eps
+        points_MC, weights, manifold, c
     )
     if centroid_form == "gemm":
         raw_N, floor_N = _gemm_spread_sq_terms(weights_NM, inv_gamma_M, numerator_NC, denom_safe_N, c_arr, scale_N)
@@ -247,7 +237,7 @@ def poincare_weighted_midpoint(
 
 
 def _weighted_moments(
-    points_MC: Array, weights_NM: Array, manifold: Poincare, c: float, eps: float
+    points_MC: Array, weights_NM: Array, manifold: Poincare, c: float
 ) -> tuple[Array, Array, Array, Array, Array, Array, Array, Array]:
     """Cast the inputs and form ``A_n``, ``D_n`` (empty rows set to 1) and the per-point lift.
 
@@ -270,10 +260,8 @@ def _weighted_moments(
     scale_N = _tiny_row_scale(denom_N)  # (N,), 1 except in rows of tiny weight
     numerator_NC = scale_N[:, None] * numerator_NC  # (N, C)
     denom_N = scale_N * denom_N  # (N,)
-    # The empty-row test and its replacement on the caller's weight scale: D_n/scale_n <= eps becomes
-    # D_n <= eps·scale_n (exact for eps = 0), and 1 becomes scale_n, so a row a positive eps sends near the
-    # origin keeps the result A_n/(1 + S_n) it has without the rescale.
-    denom_safe_N = _empty_rows_to_one(denom_N, eps * scale_N, one_N=scale_N)  # (N,)
+    # An empty row (D_n = 0) has 1 in place of D_n, on the rescaled weight scale: scale_n.
+    denom_safe_N = _empty_rows_to_one(denom_N, one_N=scale_N)  # (N,)
     return weights_NM, gamma_M, inv_gamma_M, klein_MC, numerator_NC, denom_safe_N, c_arr, scale_N
 
 
@@ -306,16 +294,16 @@ def _tiny_row_scale(denom_N: Array) -> Array:
     return jnp.where(tiny_N, 1.0 / power_N, jnp.ones_like(power_N))  # (N,), 4^k, or 1
 
 
-def _empty_rows_to_one(denom_N: Array, eps: float | Array, one_N: Array | None = None) -> Array:
-    """``D_n`` with the rows ``|D_n| <= eps`` set to 1, so that an empty row maps to the origin instead of 0/0.
+def _empty_rows_to_one(denom_N: Array, one_N: Array | None = None) -> Array:
+    """``D_n`` with the rows ``D_n = 0`` set to 1, so that an empty row maps to the origin instead of 0/0.
 
     An empty row has ``A_n = 0`` and spread 0, so it gives ``0/(1 + 0)``. Any row with positive mass has
     ``D_n >= Σ_m w_nm > 0`` (``gamma >= 1``) and a midpoint that does not depend on the row's common weight
-    scale, so the default ``eps = 0`` leaves every such row alone, down to the smallest positive total weight.
+    scale, so every such row is left alone, down to the smallest positive total weight.
     ``one_N`` replaces the 1 for rows whose weight sums were rescaled (``_tiny_row_scale``).
     """
     one_N = jnp.ones_like(denom_N) if one_N is None else one_N
-    return jnp.where(jnp.abs(denom_N) <= eps, one_N, denom_N)  # (N,)
+    return jnp.where(denom_N == 0, one_N, denom_N)  # (N,)
 
 
 def _gemm_spread_sq_terms(
@@ -398,7 +386,7 @@ def _poincare_segment_midpoint(
 
     numerator_KC = jax.ops.segment_sum(lambda_M[:, None] * points_MC, segment_ids_M, num_segments)  # (K, C)
     denom_K = jax.ops.segment_sum(gamma_M, segment_ids_M, num_segments)  # (K,)
-    denom_safe_K = _empty_rows_to_one(denom_K, 0.0)  # (K,), an empty segment -> origin
+    denom_safe_K = _empty_rows_to_one(denom_K)  # (K,), an empty segment -> origin
     klein_mean_KC = numerator_KC / denom_safe_K[:, None]  # (K, C)
 
     # Each point's deviation from its own segment's Klein mean, taken directly.
@@ -429,7 +417,7 @@ def _poincare_pair_midpoint(
 
     numerator_KC = w_x * lambda_x_K[:, None] * x_KC + w_y * lambda_y_K[:, None] * y_KC  # (K, C)
     denom_K = w_x * gamma_x_K + w_y * gamma_y_K  # (K,)
-    denom_safe_K = _empty_rows_to_one(denom_K, 0.0)  # (K,)
+    denom_safe_K = _empty_rows_to_one(denom_K)  # (K,)
     klein_mean_KC = numerator_KC / denom_safe_K[:, None]  # (K, C)
 
     sq_dev_x_K = jnp.sum((klein_x_KC - klein_mean_KC) ** 2, axis=-1)  # (K,)
@@ -593,7 +581,7 @@ class PoincareBatchNorm2D(nnx.Module):
             batch_var = self.running_var[...]  # scalar
         else:
             # Compute batch stats on manifold
-            batch_midpoint_C = poincare_midpoint(x_manifold_NC, c, eps=self.norm_eps)  # (C,)
+            batch_midpoint_C = poincare_midpoint(x_manifold_NC, c)  # (C,)
             batch_var = frechet_variance(x_manifold_NC, batch_midpoint_C, manifold, c)  # scalar
 
             # Map midpoint back to tangent space for running stat storage
