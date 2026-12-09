@@ -283,7 +283,10 @@ def _mobius_denominator(
     r_y = floor_at(safe_sqrt(jnp.where(use_factored, y_sqnorm, jnp.ones_like(y_sqnorm))), MIN_NORM)
     signed_t = c_arr * (r_x * r_y)
     negative_gap = 1.0 + signed_t
-    negative_w_D = x_D / r_x - sign * (y_D / r_y)
+    # Scalar reciprocals rather than `x_D / r_x`: JAX 0.12's division VJP saves the vector quotient,
+    # raising Stereographic.addition backward temp memory 1.3-2.0x; multiplying by `1.0 / r_x` saves
+    # only the scalar.
+    negative_w_D = x_D * (1.0 / r_x) - sign * (y_D * (1.0 / r_y))
     # One reduction serves both forms: `‖w‖²` where the factored form is used, `⟨x,y⟩` elsewhere. A
     # separate `⟨x,y⟩` reduction would cost one more pass, and it changed how XLA fused the other
     # reductions, moving c > 0 `dist` values by an ulp. The `where` picks between the two products, not
