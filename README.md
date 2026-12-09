@@ -21,12 +21,12 @@ Pure JAX implementation of hyperbolic deep learning with manifold operations, ne
 
 - 🌐 **8 Manifolds**: Euclidean, Poincaré Ball, Hyperboloid, Proper Velocity, κ-Stereographic (signed curvature — hyperbolic, flat, and spherical in one manifold), Klein (Beltrami–Klein ball — straight-chord geodesics, Einstein gyrovector operations), Half-Space (Poincaré upper half-space — height as the last coordinate, Möbius gyrovector operations through the Cayley transform), and Product Manifold (mixed-curvature composition)
 - 🎛️ **Learnable Curvature**: `LearnableCurvature` module bundles parameter + reparameterization (softplus, log/exp, or signed identity) + optional clamp. Works with any `nnx.Optimizer` — no Riemannian optimizer needed
-- 🧠 **40+ Neural Network Layers**: Linear, convolutional, regression, attention, normalization, positional encoding, PV
+- 🧠 **50+ Neural Network Layers & Ops** (`81` exports in `hyperbolix.nn`): Linear, convolutional, regression, attention, normalization, MoE, vector quantization, positional encoding, PV
 - ⚡ **5 Hyperbolic Activations**: ReLU, Leaky ReLU, Tanh, Swish, GELU
 - 📈 **Riemannian Optimizers**: RAdam and RSGD with automatic manifold detection
 - 📊 **Wrapped Normal Distributions** and **Dimensionality Reduction** (HoroPCA, CO-SNE, Fréchet mean)
 - 🚀 **Pure JAX/Flax NNX**: vmap-native API, JIT-compatible
-- ✅ **7,000+ tests passing** (over 1,400 test functions, parametrized across dtypes, dimensions, manifolds) checked against independently transcribed NumPy/SciPy oracles
+- ✅ **11,800+ tests passing** (1,800+ test functions, parametrized across dtypes, dimensions, manifolds) checked against independently transcribed NumPy/SciPy oracles
 
 ## Quick Start
 
@@ -47,7 +47,7 @@ distance = poincare.dist(x, y, 1.0)
 
 # Neural network layer
 layer = PoincareGaneaLinear(
-    in_dim=128, out_dim=64, rngs=nnx.Rngs(0), input_space="manifold", c=1.0, dtype=poincare.dtype
+    in_dim=128, out_dim=64, input_space="manifold", c=1.0, rngs=nnx.Rngs(0)
 )
 v_batch = 0.1 * jax.random.normal(jax.random.PRNGKey(0), (8, 128))
 x_batch = jax.vmap(poincare.expmap_0, (0, None))(v_batch, 1.0)  # (8, 128) ball points
@@ -59,7 +59,7 @@ output = layer(x_batch, 1.0)  # (8, 64)
 ```python
 from hyperbolix.manifolds import ProductManifold, Hyperboloid, Poincare, Euclidean
 
-# H^5 × P^3 × E^4 — points live in R^12, each factor keeps its own curvature
+# H^4 (ambient 5) × P^3 × E^4 — points live in R^12, each factor keeps its own curvature
 product = ProductManifold(
     (Hyperboloid(), 5),
     (Poincare(), 3),
@@ -98,6 +98,7 @@ uv sync  # or: pip install -e .
 
 - **[Getting Started](https://timoklein.github.io/hyperbolix/latest/getting-started/)** - Installation and first examples
 - **[User Guides](https://timoklein.github.io/hyperbolix/latest/user-guide/manifolds/)** - Manifolds, layers, optimizers, batching, numerical stability
+- **[Migration to 2.0](https://timoklein.github.io/hyperbolix/latest/migration-2.0/)** - Breaking changes and upgrade table from 1.7
 - **[API Reference](https://timoklein.github.io/hyperbolix/latest/api-reference/manifolds/)** - Complete API documentation
 - **[Developer Guide](https://timoklein.github.io/hyperbolix/latest/developer-guide/)** - Development setup and workflows
 
@@ -122,28 +123,23 @@ distances = jax.vmap(poincare.dist, in_axes=(0, 0, None))(
 )
 ```
 
-**Learnable curvature:** Use the `LearnableCurvature` module: one instance per distinct curvature in your model, called to obtain `c`. The manifold stays a plain Python class outside the NNX state, so one instance can be shared across layers and inside `nnx.scan` / `nnx.fori_loop`. The default `parameterization="log"` suits a `c` that may span orders of magnitude; `"softplus"` has a bounded gradient near zero; `"identity"` gives the signed curvature of `Stereographic`. `c` is clamped to `[init_c/10, init_c·10]` by default (`[0.1, 10]` at `init_c=1.0`; `[-10, 10]` for identity); pass `c_min=None, c_max=None` to disable.
+**Learnable curvature:** Use the `LearnableCurvature` module: one instance per distinct curvature in your model, called to obtain `c`. Manifolds are plain Python classes outside the NNX state, so one instance can be reused across calls and inside `nnx.scan` / `nnx.fori_loop`. The default `parameterization="log"` suits a `c` that may span orders of magnitude; `"softplus"` has a bounded gradient near zero; `"identity"` gives the signed curvature of `Stereographic`. `c` is clamped to `[init_c/10, init_c·10]` by default (`[0.1, 10]` at `init_c=1.0`; `[-10, 10]` for identity); pass `c_min=None, c_max=None` to disable.
 
 ```python
 import optax
 from flax import nnx
 from hyperbolix import LearnableCurvature
-from hyperbolix.manifolds import Hyperboloid
 from hyperbolix.nn import HyperboloidPLFCLinear
 
 
 class Model(nnx.Module):
     def __init__(self, rngs):
-        self.manifold = Hyperboloid()  # static, shared
         self.curvature = LearnableCurvature(init_c=1.0)  # one per distinct c
         self.fc = HyperboloidPLFCLinear(
             in_dim=33,
             out_dim=65,
-            rngs=rngs,
             input_space="manifold",
-            init="reference",
-            init_scale=0.02,
-            dtype=self.manifold.dtype,
+            rngs=rngs,
         )
 
     def __call__(self, x):

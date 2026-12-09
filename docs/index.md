@@ -7,19 +7,19 @@
 
 Hyperbolix is a pure JAX implementation of hyperbolic deep learning, providing manifold operations, neural network layers, and Riemannian optimizers for hyperbolic geometry. Built with Flax NNX and Optax for modern JAX workflows.
 
-**Status:** Stable, v1.7.0; see the [Changelog](changelog.md).
+**Status:** Stable, v2.0.0; see the [Changelog](changelog.md) and [Migration to 2.0](migration-2.0.md).
 
 ## Features
 
 - **8 Manifolds**: Euclidean, Poincaré Ball, Hyperboloid, Proper Velocity, κ-Stereographic (signed curvature — hyperbolic, flat, and spherical in one manifold), Klein (Beltrami–Klein ball), Half-Space (Poincaré upper half-space), and Product Manifold (mixed-curvature composition)
 - **Learnable Curvature**: `LearnableCurvature` module bundles parameter + reparameterization (softplus, log/exp, or signed identity) + optional clamp; works with any `nnx.Optimizer`
-- **Neural Network Layers**: 40+ hyperbolic layers including linear, convolutional, regression, attention, normalization, and PV layers
+- **Neural Network Layers**: 50+ hyperbolic layers and operations (81 exports in `hyperbolix.nn`), including linear, convolutional, regression, attention, normalization, MoE, vector quantization, and PV layers
 - **Activation Functions**: 5 hyperbolic activations (ReLU, Leaky ReLU, Tanh, Swish, GELU)
 - **Riemannian Optimizers**: RAdam and RSGD with automatic manifold parameter detection
 - **Wrapped Normal Distributions**: For probabilistic modeling on hyperbolic manifolds
 - **Dimensionality Reduction**: HoroPCA (Chami et al. 2021), CO-SNE (Guo et al. 2022, hyperbolic t-SNE), and the Fréchet-mean centering primitive
 - **Pure JAX/Flax NNX**: No PyTorch dependency; operations work on single points, batch with `jax.vmap`, and support JIT compilation
-- **Test Suite**: 7,000+ tests (parametrized across dtypes, dimensions, manifolds) checked against independently transcribed NumPy/SciPy oracles
+- **Test Suite**: 11,800+ tests (parametrized across dtypes, dimensions, manifolds) checked against independently transcribed NumPy/SciPy oracles
 
 ## Quick Example
 
