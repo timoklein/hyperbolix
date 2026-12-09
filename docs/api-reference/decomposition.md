@@ -18,11 +18,15 @@ HoroPCA builds on.
 ## HoroPCA
 
 A thin sklearn-style class over the functional core: `fit` the components at a chosen
-curvature, then `transform` points to their low-dimensional embedding. Poincaré input
-`(N, D)` maps to `(N, K)` ball coordinates; Hyperboloid input `(N, A)` maps to `(N, K+1)`
-hyperboloid points; `ProperVelocity`, `Klein` and `HalfSpace` input `(N, D)` maps to `(N, K)`
-points of the same model. Every model is carried onto the hyperboloid by its direct isometry
-(input is projected onto its model first; ProperVelocity needs no projection) and the result is carried back.
+curvature, then `transform` points to their low-dimensional embedding (Chami et al.
+2021). Poincaré input `(N, D)` maps to `(N, K)` ball coordinates; Hyperboloid input
+`(N, A)` maps to `(N, K+1)` hyperboloid points; `ProperVelocity`, `Klein`, and
+`HalfSpace` input `(N, D)` maps to `(N, K)` points of the same model. Every model is
+carried onto the hyperboloid by its direct isometry (input is projected onto its model
+first; ProperVelocity needs no projection) and the result is carried back.
+
+!!! note "Implementation details"
+    `HoroPCA` / `fit_horopca` optimizes ideal points with Adam (`lr=1e-3`, global-norm clip `1e5`, `max_steps=100` by default) and uses the closed form `expmap_0(-B_q(x)·[0, q])` when `n_components=1`. In float32, `fit_horopca` results can differ slightly with `jax_enable_x64` enabled because Optax's Adam bias correction is formed in float64 under x64.
 
 ::: hyperbolix.decomposition.horopca.HoroPCA
     options:
@@ -83,10 +87,8 @@ A thin sklearn-style class over the functional core; being non-parametric it has
 model (mapped onto the ball by the direct isometry; input is projected onto its model first,
 except ProperVelocity, which needs no projection).
 
-!!! warning "Calibrated learning rate"
-    The exact-autodiff gradients differ in scale from the reference's hand-derived gradients,
-    so the reference learning rates do not transfer. The `learning_rate` default (`0.5`) is
-    calibrated on a synthetic-cluster recovery test — see the class docstring.
+!!! note "Implementation details"
+    `CoSNE` / `fit_cosne` (Guo et al. 2022) computes exact `jax.grad` of the KL and magnitude losses (Riemannian scaling on the KL gradient only, Euclidean magnitude gradient), projects iterates with `_proj`, takes curvature `c` at fit time, and runs fixed-length `jax.lax.scan` stages (`exploration_n_iter=500`, then KL + magnitude up to `n_iter=1000`, with no early stopping or per-point gains). It uses `learning_rate=0.5`, `learning_rate_h=0.01`, a float64 probability floor even in float32, and defaults to `exact_cauchy=False` (`u = d / γ²`; pass `exact_cauchy=True` for paper Eq. 9's `u = d² / γ²`).
 
 ::: hyperbolix.decomposition.cosne.CoSNE
     options:

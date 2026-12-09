@@ -4,17 +4,28 @@ All hyperbolic normalization layers. For **which** normalizer to use
 between which layers, see the
 [NN Layers guide](../../user-guide/nn-layers.md#attention-normalization-positional-encoding).
 
-!!! note "Channel convention"
-    HRC and gyro norms take the **spatial** dimension `num_features = d` (not ambient).
-    `PoincareBatchNorm2D` also takes spatial `d` (Poincaré has no time component).
+!!! note "Dimension convention and batch-norm call keywords"
+    Every normalization layer takes `dim` equal to the input array's last axis:
+    **ambient** `d + 1` on the Hyperboloid (`HyperboloidGyro*`, `HyperboloidHRC*`,
+    `HyperboloidFGGBatchNorm`), and `d` on Poincaré and Proper Velocity.
+
+    All five batch-norm layers (`PoincareBatchNorm2D`, `HyperboloidGyroBatchNorm`,
+    `PVGyroBatchNorm`, `HyperboloidHRCBatchNorm`, `HyperboloidFGGBatchNorm`) accept
+    `use_running_average` in the constructor (toggled by `model.eval()` /
+    `model.train()` and overridable at call time) and call-time
+    `update_running_stats=True` (pass `False` to normalize with the batch statistics
+    without mutating running state).
 
 ## Poincaré Batch Normalization
 
-`PoincareBatchNorm2D` operates in tangent space (matching conv-layer I/O), mapping to
-the manifold internally for the geometric operations (Einstein midpoint, Fréchet
-variance, parallel transport, variance rescaling). Use between Poincaré conv layers
-following the ResNet pattern `conv → bn → relu → conv → bn → skip`. The midpoint /
-variance helpers it builds on live in [Primitives](primitives.md).
+`PoincareBatchNorm2D` operates in tangent space (matching `PoincarePPConv2D` I/O),
+mapping to the manifold internally for the geometric operations (Einstein midpoint,
+Fréchet variance, parallel transport, variance rescaling). Use between Poincaré conv
+layers following the ResNet pattern `conv → bn → relu → conv → bn → skip`. The
+midpoint and variance helpers live in [Primitives](primitives.md).
+
+!!! note "Differs from the reference"
+    Unlike HELM's copy of van Spengler's batch norm (which allocates running buffers without updating or reading them and operates on ball points directly), `PoincareBatchNorm2D` maintains running-mean/variance EMAs (`momentum=0.9`) with a `use_running_average` evaluation mode, uses tangent-space I/O (`expmap_0` in, `logmap_0` out), and wraps the learned variance ratio in `safe_sqrt` so its gradient is finite at `0`.
 
 ::: hyperbolix.nn.PoincareBatchNorm2D
     options:
@@ -28,24 +39,20 @@ part. Batch normalization is provided for the Lorentz/Hyperboloid and Proper Vel
 models (the Poincaré ball's batch normalizer is the tangent-space `PoincareBatchNorm2D`
 above); the per-sample radial RMSNorm covers all three.
 
-- **Gyrogroup Batch Normalization** (`HyperboloidGyroBatchNorm`,
-  `ProperVelocityGyroBatchNorm`) — a port of GyroBN (Chen et al., ICLR 2024 / 2025).
-  *Centers* by gyro-translating with the inverse batch mean, *scales* by the inverse
-  Fréchet standard deviation, *biases* with a learned manifold point, and keeps
-  running statistics for evaluation (`use_running_average`). Both use the closed-form
-  Lorentz centroid as the batch mean (the PV layer on the exact hyperboloid lift of
-  its points) and center with `gyro_difference`, so the output's Fréchet mean lies
-  close to the bias point. Since 1.7.0 each point is centred once, and the batch variance
-  and the radius the scaling acts on come from one norm of the centred point's spatial part. Use for faithful hyperbolic ResNets.
-- **Gyro radial RMSNorm** (`HyperboloidGyroRMSNorm`, `ProperVelocityGyroRMSNorm`,
-  `PoincareGyroRMSNorm`) — a *per-sample*, batch-independent normalizer (no running
-  statistics, identical in train and eval, valid at batch size 1 — the properties RL
-  workloads want). Each point's geodesic radius is rescaled to a learned target `gamma`
-  along its own ray, the effect of one gyro scalar-multiplication, computed since 1.7.0 in one
-  pass from a single read of the radius, with optional gyro-bias (`use_bias`). The
-  manifold analog of RMSNorm: normalizes magnitude (hierarchy *depth*) while preserving
-  direction. Möbius `scalar_mul` (Poincaré) and Lorentz/PV `scalar_mul` scale geodesic
-  radius identically, so the same layer body serves all three models.
+- **Gyrogroup Batch Normalization** (`HyperboloidGyroBatchNorm`, `PVGyroBatchNorm`) —
+  implements GyroBN (Chen et al., ICLR 2024 / 2025; Shi et al. 2026). Both compute the
+  batch mean with the closed-form Lorentz centroid (`hyperboloid_midpoint`, on the exact
+  hyperboloid lift for PV), center once with `gyro_difference`, read the batch variance
+  and scaling radius from one norm of the centered spatial part, floor the variance at
+  `min_var=1e-2` (pass `min_var=0.0` to disable) plus `norm_eps=1e-6`, and track
+  running statistics with `momentum=0.9`.
+- **Gyro radial RMSNorm** (`HyperboloidGyroRMSNorm`, `PVGyroRMSNorm`,
+  `PoincareGyroRMSNorm`) — library-original per-sample, batch-independent counterparts
+  (no running statistics, identical in train and eval, valid at batch size 1). Each
+  point's geodesic radius is rescaled toward a learned target `gamma` along its own ray
+  in one pass (`(gamma / (dist_0(x) + norm_eps)) ⊗ x`), with optional gyro-bias
+  (`use_bias`). On `HyperboloidGyroRMSNorm`, a non-finite time coordinate (`inf` or
+  NaN) produces an all-NaN output row rather than a finite point.
 
 ::: hyperbolix.nn.HyperboloidGyroBatchNorm
     options:
@@ -70,13 +77,14 @@ above); the per-sample radial RMSNorm covers all three.
 ## HRC Normalization & Dropout (Hyperboloid)
 
 HRC-wrapped normalizers and dropout for the Hyperboloid (Hypformer). They apply a
-Euclidean operation to the space components and reconstruct the time component, with
-curvature-change support. `FGGMeanOnlyBatchNorm` pairs with
-`FGGLinear(use_weight_norm=True)`. Like `nnx.BatchNorm`, it takes
-`use_running_average` in the constructor, so `model.eval()`, `model.train()` and
-`nnx.view` switch it. Its call-time `update_running_mean=False` centers with the batch
-mean without writing the running mean, for a call inside a JAX transform that does not
-carry the module as state.
+Euclidean operation to the spatial coordinates and reconstruct the time coordinate,
+with curvature-change support (`c_out`). `HyperboloidFGGBatchNorm` (Klis et al. 2026,
+Sec. 4.4) performs mean-only centering via `hyperboloid_hrc` (keeping the EMA running
+mean in at least float32 with `stop_gradient`) and pairs with
+`HyperboloidFGGLinear(use_weight_norm=True)`.
+
+!!! note "Differs from the reference"
+    `HyperboloidHRCRMSNorm` defaults to `norm_eps=1e-6` rather than HELM's `1e-8` (pass `norm_eps=1e-8` to match HELM, as `HyperboloidMLA` does) and rebuilds time with `eps=1e-7` rather than HELM's `1e-4`. `HyperboloidHRCBatchNorm` is a library HRC component wrapping `nnx.BatchNorm` (`momentum=0.99`, `norm_eps=1e-5`).
 
 ::: hyperbolix.nn.HyperboloidHRCBatchNorm
     options:
@@ -102,10 +110,13 @@ carry the module as state.
 
 `HyperPPFeatureScaling` is **not** an on-manifold normalizer — it runs entirely in
 Euclidean space, applied after the last Euclidean layer and *before* `expmap_0` to
-either manifold. It is RMSNorm-based (RMSNorm + Lipschitz activation + dimension
-scaling + optional learned rescaling), bounding the output norm via
-`rho_max = atanh(alpha) / sqrt(c)`. See the
+either manifold. It always applies `nnx.RMSNorm(dim, use_scale=False)` (`epsilon=1e-6`),
+followed by a Lipschitz activation, `1/sqrt(dim)` scaling, and optional learned
+rescaling that bounds the output norm by `rho_max = atanh(alpha) / sqrt(c)`. See the
 [boundary-pattern recipe](../../user-guide/nn-layers.md#the-euclidean-hyperbolic-boundary).
+
+!!! note "Differs from the reference"
+    Unlike Cetin et al.'s `FeatureScaling` (where RMSNorm is an opt-in encoder option outside the layer), `HyperPPFeatureScaling` always applies `nnx.RMSNorm(dim, use_scale=False)` (`epsilon=1e-6`) inside the layer. The optional learned-scale linear projection uses `nnx.Linear(dim, 1)` at Flax's default initialization (LeCun-normal kernel, zero bias) rather than PyTorch's `nn.Linear` default.
 
 ::: hyperbolix.nn.HyperPPFeatureScaling
     options:
@@ -115,13 +126,13 @@ scaling + optional learned rescaling), bounding the output norm via
 
 ```python
 import jax
-from hyperbolix.manifolds import Hyperboloid, ProperVelocity
+from hyperbolix.manifolds import Hyperboloid
 from hyperbolix.nn import HyperboloidGyroBatchNorm, HyperboloidGyroRMSNorm, PVGyroRMSNorm
 
 c = 1.0
 hyp = Hyperboloid()
-bn = HyperboloidGyroBatchNorm(dim=17, dtype=hyp.dtype)  # dim = ambient D + 1
-rms = HyperboloidGyroRMSNorm(dim=17, dtype=hyp.dtype)
+bn = HyperboloidGyroBatchNorm(dim=17)  # ambient D + 1
+rms = HyperboloidGyroRMSNorm(dim=17)
 spatial = jax.random.normal(jax.random.PRNGKey(0), (8, 16)) * 0.2
 x_amb = jax.vmap(hyp.expmap_0, in_axes=(0, None))(
     jax.vmap(hyp.embed_spatial_0)(spatial), c
@@ -130,6 +141,6 @@ h = bn(x_amb, c)  # training (running stats updated)
 h = bn(x_amb, c, use_running_average=True)  # evaluation (frozen stats)
 h = rms(x_amb, c)  # per-sample, batch-free
 
-pv_rms = PVGyroRMSNorm(dim=16, use_bias=True, dtype=jax.numpy.float32)
+pv_rms = PVGyroRMSNorm(dim=16, use_bias=True)
 h_pv = pv_rms(jax.random.normal(jax.random.PRNGKey(1), (8, 16)) * 0.2, c)  # (8, 16)
 ```

@@ -10,8 +10,9 @@ overflow-free derivatives.
 
 Most per-sample norms in the library use the max-scaled `safe_norm` / `safe_hypot_norm` /
 `safe_normalize`, which read the input twice and are safe over the full float32 range; use them in
-your own code. A few hot operations (`proj`, `Hyperboloid.dist_0`, `Poincare.expmap`, `HTCLinear`
-and the FHCNN/FGG linears) use a single reduction instead. See
+your own code. A few hot operations (`proj`, `Hyperboloid.dist_0`, `Poincare.expmap`,
+`HyperboloidHTCLinear`, `HyperboloidFHCNNLinear`, and `HyperboloidFGGLinear`) use a single
+reduction instead. See
 [Norms: one reduction, gradient-safe at zero](../user-guide/numerical-stability/derivatives-and-curvature.md#norms-in-your-own-code).
 
 ::: hyperbolix.utils.math_utils
@@ -48,13 +49,23 @@ y = acosh(x)  # argument clamped into the open domain near 1.0
 `smooth_clamp` is a differentiable clamp for user code (e.g. bounding a parameter); the library
 itself does not use it.
 
-`capped_exp` caps its argument at `0.99·log(finfo.max)`, so past ≈87.8 (float32) it returns a
-finite value with zero gradient; the library's layers no longer use it, so a runaway scale
-parameter shows up as a NaN loss.
+`capped_exp` caps its argument at `0.99·log(finfo.max)` (≈`87.8` in float32, `702.7`
+in float64), returning a finite value with zero gradient past the cap; it is provided
+for user code and is not used by the library's layers so a runaway scale parameter
+surfaces as a NaN loss.
 
 ## Matmul Precision
 
-`MATMUL_PRECISION` pins the geometry dots (manifold reductions, midpoints, attention scores, MLR heads, the point-to-hyperplane layers, and the `x @ V` product of `FGGLinear`/`FGGConv2D`) to `jax.lax.Precision.HIGHEST`, so XLA:GPU's default TF32 rounding does not hit the cancellations they rely on; it is not user-configurable, with one exception: `LorentzMLA(score_precision=...)` sets the precision of its two attention-score einsums only, and defaults to this pin. The other layer weight GEMMs (`HTCLinear`, the FHCNN/FHNN linears, `HypLinearPoincare`, `LorentzConv2D`) pass no `precision` and follow JAX's `jax_default_matmul_precision`, which means TF32 on Ampere/Hopper GPUs. To run those in full float32 too, at some cost in throughput, set:
+`MATMUL_PRECISION` pins the geometry dots (manifold reductions, midpoints, attention
+scores, MLR heads, the point-to-hyperplane layers, and the `x @ V` product of
+`HyperboloidFGGLinear` / `HyperboloidFGGConv2D`) to `jax.lax.Precision.HIGHEST`, so
+XLA:GPU's default TF32 rounding does not hit the cancellations they rely on; it is not
+user-configurable, with one exception: `HyperboloidMLA(score_precision=...)` sets the
+precision of its two attention-score einsums only, and defaults to this pin. The other
+layer weight GEMMs (`HyperboloidHTCLinear`, `HyperboloidFHCNNLinear`,
+`HyperboloidFHNNLinear`, `PoincareGaneaLinear`, `HyperboloidHRCConv2D`) pass no
+`precision` and follow JAX's `jax_default_matmul_precision`, which means TF32 on
+Ampere/Hopper GPUs. To run those in full float32 too, set:
 
 ```python
 import jax
@@ -76,7 +87,10 @@ The full list of pinned sites and the measured costs are in [TF32 on Ampere and 
 
 ## Learnable Curvature
 
-`LearnableCurvature` is an `nnx.Module` that bundles a Euclidean raw parameter, a curvature reparameterization (positive `softplus`/`log`, or the **signed** `identity` — `c = raw` — for the `Stereographic` manifold), and a `[c_min, c_max]` clamp (on by default: `[init_c/10, init_c·10]` for `softplus`/`log`, `[-10, 10]` for `identity`; pass `None` to disable) into one object. Assign one instance per distinct curvature on your model and call it in the forward pass to obtain the (optionally clamped) curvature. `eval_from_raw(raw)` maps a given raw value to its curvature without reading the module's own parameter; the Riemannian optimizers use it to evaluate the `c` of a `ManifoldParam` tagged with this module from the parameter tree they update (see the [optimizer guide](../user-guide/optimizers.md)).
+`LearnableCurvature` is an `nnx.Module` that bundles a Euclidean raw parameter, a curvature reparameterization (positive `log` by default, positive `softplus`, or the **signed** `identity` — `c = raw` — for `Stereographic`), and a `[c_min, c_max]` clamp (on by default: `[init_c/10, init_c·10]` for `log`/`softplus`, `[-10, 10]` for `identity`; pass `None` to disable) into one object. Start with an `init_c` between `0.1` and `1.0` (the best value is problem-dependent). Assign one instance per distinct curvature on your model and call it in the forward pass to obtain the (optionally clamped) curvature. `eval_from_raw(raw)` maps a given raw value to its curvature without reading the module's own parameter; the Riemannian optimizers use it to evaluate the `c` of a `ManifoldParam` tagged with this module from the parameter tree they update (see the [optimizer guide](../user-guide/optimizers.md)).
+
+!!! note "Differs from the reference"
+    Unlike geoopt (which uses unclamped `softplus` for positive curvature) and HGCN (which uses a raw unconstrained `nn.Parameter` initialized at `1.0`), `LearnableCurvature` defaults to `parameterization="log"` (`c = exp(raw)`) for scale-invariant gradients and clamps the recovered `c` to `[init_c / 10, init_c * 10]` (blocking only outward gradients so `c` is not pinned at a bound). Pass `parameterization="softplus"` (geoopt) or `"identity"` (HGCN, signed) and `c_min=None, c_max=None` to disable clamping.
 
 ::: hyperbolix.utils.curvature.LearnableCurvature
     options:
@@ -100,31 +114,24 @@ described above. `Auto` is its type.
 from flax import nnx
 import optax
 from hyperbolix import LearnableCurvature
-from hyperbolix.manifolds import Hyperboloid
 from hyperbolix.nn import HyperboloidPLFCLinear
 
 
 class Model(nnx.Module):
     def __init__(self, rngs: nnx.Rngs):
-        self.manifold = Hyperboloid()  # static, shared
         self.curvature = LearnableCurvature(  # one per distinct c
             init_c=1.0,
             parameterization="log",  # default; or "softplus"
-            c_min=0.1,
-            c_max=10.0,  # the default: init_c / 10, init_c * 10
         )
         self.fc = HyperboloidPLFCLinear(
             in_dim=33,
             out_dim=65,
             rngs=rngs,
             input_space="manifold",
-            init="reference",
-            init_scale=0.02,
-            dtype=self.manifold.dtype,
         )
 
     def __call__(self, x):
-        c = self.curvature()  # positive, clamped
+        c = self.curvature()  # positive, clamped to [init_c / 10, init_c * 10]
         return self.fc(x, c)
 
 

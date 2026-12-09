@@ -25,13 +25,17 @@ All manifolds share a common interface defined by the `Manifold` protocol and su
 ## Manifold Protocol
 
 !!! note "The `Curvature` type"
-    Manifold methods take the curvature as a positional `c: Curvature` argument
-    (`hyperbolix.manifolds.Curvature`). It is the union
-    `ScalarCurvature | Sequence[ScalarCurvature]`, where `ScalarCurvature = float |
-    jax.Array`: every single manifold (`Poincare`, `Hyperboloid`, `ProperVelocity`,
-    `Klein`, `HalfSpace`, `Stereographic`, `Euclidean`) takes a **scalar** `c`, while `ProductManifold` takes a **sequence**
-    of per-factor scalars. Passing a traced `jax.Array` (e.g. the value returned by a
-    `LearnableCurvature` call) makes the curvature differentiable.
+    Every manifold method takes curvature as a required positional `c: Curvature`
+    argument (`hyperbolix.manifolds.Curvature`), including `Euclidean` (which
+    accepts and ignores `c` for protocol uniformity). `Curvature` is the union
+    `ScalarCurvature | Sequence[ScalarCurvature]`, where
+    `ScalarCurvature = float | jax.Array`: every single manifold (`Poincare`,
+    `Hyperboloid`, `ProperVelocity`, `Klein`, `HalfSpace`, `Stereographic`,
+    `Euclidean`) takes a **scalar** `c`, while `ProductManifold` takes a
+    **sequence** of per-factor scalars. Passing a traced `jax.Array` (such as
+    the output of `LearnableCurvature`) makes the curvature differentiable.
+    When choosing a starting curvature, start between `0.1` and `1.0`; the
+    best value is problem-dependent.
 
 ::: hyperbolix.manifolds.protocol.Manifold
     options:
@@ -50,7 +54,7 @@ The two curvature types are exported from `hyperbolix.manifolds`:
 
 ## Euclidean
 
-Flat Euclidean space (identity operations).
+Flat Euclidean space (identity operations). Every method requires the positional `c` argument for `Manifold` protocol consistency and ignores its value.
 
 ::: hyperbolix.manifolds.euclidean.Euclidean
     options:
@@ -104,6 +108,9 @@ The Poincaré ball model with Möbius operations.
     $$\mathbb{P}^n:\ B^v(x) = \tfrac{1}{\sqrt c}\log\!\frac{\lVert v-\sqrt c\,x\rVert^2}{1-c\lVert x\rVert^2}
     \qquad\quad \mathbb{L}^n:\ B^v(x) = \tfrac{1}{\sqrt c}\log\!\big(\sqrt c\,(x_t-\langle x_s,v\rangle)\big)$$
 
+!!! note "Differs from the reference"
+    `Poincare.proj` (also used by `expmap`, `retraction`, and the Riemannian optimizers) clips norms to `(1 - eps**0.75) / sqrt(c)` (relative margin `6.4e-6` in float32, `1.8e-12` in float64) rather than the `4e-3` (float32) / `1e-5` (float64) margin of geoopt and HGCN, and `tanh`/`atanh` clamp at dtype-dependent bounds (`±0.5·log(2/eps)` and `±(1 - 10·eps)`) instead of geoopt's fixed `±15` and `±(1 - 1e-7)`. `compute_mlr_pp` uses the HNN++ conformal factor `2 / (1 - c‖x‖²)` (fixing the `2·(1 - c‖x‖²)` transcription error in HELM's copy of van Spengler's `PoincareMLR`), floors `‖z‖` at `1e-15` via `safe_norm`, and leaves the `asinh` argument unclamped. Neither the projection margin nor the conformal-factor fix has a switch to restore the reference.
+
 ::: hyperbolix.manifolds.poincare.Poincare
     options:
       show_source: true
@@ -136,6 +143,9 @@ A single constant-curvature manifold spanning **hyperbolic, Euclidean, and spher
 !!! note "Scope"
     Provides the complete core Riemannian manifold — the `Manifold` protocol plus `conformal_factor`, `gyration`, `geodesic`, `geodesic_unit`, and `antipode`. The $\kappa$-GCN neural-network layers and building blocks (`mobius_matvec`, weighted gyromidpoint, `dist2plane`, `sproj`/`inv_sproj`) are not yet included. Signed learnable curvature — spanning hyperbolic/Euclidean/spherical — is available via `LearnableCurvature(parameterization="identity")` (with a symmetric default clamp around zero); the `softplus`/`log` parameterizations remain positive-only. Double precision (`dtype=jnp.float64`) is strongly recommended, per Bachmann et al.
 
+!!! note "Differs from the reference"
+    `Stereographic` takes `c = -κ` (`c > 0` hyperbolic, `c < 0` spherical), opposite in sign to Bachmann et al. (2020) and geoopt, so `Stereographic` matches `Poincare` for `c > 0`; pass `-κ` as `c` to match the paper or geoopt. The `tan` pole argument is clamped to `±1e30` rather than geoopt's `1e38` so the clamped value stays well inside float32 range.
+
 ::: hyperbolix.manifolds.stereographic.Stereographic
     options:
       show_source: true
@@ -157,9 +167,14 @@ The hyperboloid (Lorentz) model with Minkowski geometry.
     - `VERSION_DEFAULT` (0): `arcsinh(√c·‖x_s‖)/√c`, read off the spatial part (default,
       with no domain clamp)
     - `VERSION_SMOOTHENED` (1): the same with `‖x_s‖` floored in quadrature, giving a floor of
-      `arcsinh(20·eps)/√c` (≈2.4e-6/√c float32, ≈4.4e-15/√c float64)
+      `arcsinh(20·eps)/√c`
 
     A `version_idx` outside {0, 1} raises `ValueError`.
+
+    For squared distances, `sqdist(x, y, c)` returns the squared geodesic distance
+    $d(x, y)^2$, whereas `lorentzian_sqdist(x, y, c)` returns the squared Lorentzian
+    distance $d_L^2(x, y) = -2/c - 2\langle x, y\rangle_L$ (Law et al. 2019), evaluated
+    in cancellation-free form as $(4/c)\sinh^2(\theta/2)$.
 
     Constants are available as `hyperboloid.VERSION_DEFAULT` etc., or from
     `hyperbolix.manifolds.hyperboloid`. See the [numerical-stability guide](
@@ -172,7 +187,10 @@ The hyperboloid (Lorentz) model with Minkowski geometry.
 
     - `lorentz_boost`: Lorentz boost transformation
     - `hcat`: Lorentz direct concatenation for convolutions
-    - `log_radius_concat`: log-radius–preserving concatenation (digamma-scaled `hcat`; Shi et al. 2026, Sec. 4.3)
+    - `log_radius_concat`: log-radius-preserving concatenation using the shrink factor $\exp(\tfrac{1}{2}(\psi(d/2) - \psi(Nd/2)))$ (Shi et al. 2026, Sec. 4.3)
+
+!!! note "Differs from the reference"
+    `sqdist`, `proj`, `expmap`, and `logmap` omit HGCN's `d² <= 50` cap, `1 + eps` / `min_norm` floors, and `max_norm = 1e6` clamp, using cancellation-free forms so small separations stay accurate and overflow stays visible. `compute_mlr` uses `‖z‖` (floored at `1e-15`) directly instead of HyperbolicCV's `sqrt(‖w_s‖² - w_t²)` to avoid cancellation. `hcat` rebuilds time from the concatenated spatial coordinates (`sqrt(1/c + Σ‖x_s‖²)`) rather than `sqrt(Σ t_i² - (N - 1)/c)` as in Bdeir et al. (2023), which eliminates near-origin cancellation but changes the fixed-input partial derivative in `c`.
 
 !!! note "Origin derivatives"
     `gyro_difference` and `ptransp` use Cartesian formulas when either endpoint's
@@ -203,17 +221,18 @@ The Proper Velocity (PV) model — an **unconstrained** $\mathbb{R}^n$ represent
     The metric $g_x(u,v) = \langle u, v\rangle - c\beta_x^2\langle x,u\rangle\langle x,v\rangle$ still gives sectional curvature $-c$; only the coordinates change.
 
 !!! info "Convention"
-    The paper uses curvature $K < 0$ with $\beta_x = 1/\sqrt{1 - K\|x\|^2}$. Hyperbolix keeps the $c > 0$ convention (sectional curvature $-c$), substituting $K = -c$, so $\beta_x = 1/\sqrt{1 + c\|x\|^2}$.
+    Hyperbolix uses positive curvature `c > 0` (sectional curvature `-c`), with $\beta_x = 1/\sqrt{1 + c\|x\|^2}$, matching every other hyperbolic manifold in the library (Chen et al. 2026).
 
 !!! note "Exact hyperboloid bridges"
     `dist`, `logmap`, `expmap`, gyro `addition`, `gyro_difference`, and `ptransp`
     evaluate through the direct isometry
-    $x\mapsto(\sqrt{1/c+\lVert x\rVert^2},x)$. For tangent operations,
+    $x\mapsto(\sqrt{1/c+\lVert x\rVert^2},x)$, while `ptransp_0` uses the closed PV
+    formula directly (Chen et al. 2026). For tangent operations,
     $v\in T_x$ lifts to $(\langle x,v\rangle/X_0,v)$. The PV result is the
     spatial part of the hyperboloid result; no Poincaré chart conversion is used.
     `gyro_difference`, `ptransp`, and `logmap` inherit the hyperboloid's exact-origin
     Cartesian branch and its origin derivatives.
-    `ProperVelocityGyroBatchNorm` centers with `gyro_difference`. See
+    `PVGyroBatchNorm` centers with `gyro_difference`. See
     [ProperVelocity operation bridges](
     ../user-guide/numerical-stability/limits-by-manifold.md#proper-velocity).
 
@@ -255,7 +274,7 @@ The gyrovector structure is Ungar's Einstein gyrovector space (Ungar 2009): `add
     - `einstein_midpoint(x_ND, weights_N, c)`: $\sum_i w_i \gamma_i x_i / \sum_i w_i \gamma_i$ (`weights_N=None` for uniform weights), equal to the normalized weighted Lorentz centroid mapped to the Klein ball
 
 !!! warning "Half the Poincaré ball's radius range"
-    `proj` uses the Poincaré ball's `eps**0.75` boundary margin, but a Klein point sits at $\tanh(a)$ rather than $\tanh(a/2)$ ($a = \sqrt{c}\,d_0$, the scaled radius), so the projection ceiling at every $c$ is $a = \operatorname{atanh}(1 - \varepsilon^{0.75})$ = **6.32** in float32 and **13.86** in float64, half of Poincaré's 12.65 / 27.7. The maps into Klein (`poincare_to_klein`, `hyperboloid_to_klein`, `pv_to_klein`) do not project; call `proj` after mapping far points in. See [the chart ceiling and floor](../user-guide/numerical-stability/limits-by-manifold.md#klein).
+    `proj` uses the Poincaré ball's `eps**0.75` boundary margin, but a Klein point sits at $\tanh(a)$ rather than $\tanh(a/2)$ ($a = \sqrt{c}\,d_0$, the scaled radius), so the projection ceiling at every $c$ is $a = \operatorname{atanh}(1 - \varepsilon^{0.75})$ = **6.32** in float32 and **13.86** in float64, half of Poincaré's 12.65 / 27.73. `expmap` includes the general curvature factor `c` in cancellation-free form (Mao et al. 2024; Zhang et al. 2026). The maps into Klein (`poincare_to_klein`, `hyperboloid_to_klein`, `pv_to_klein`) do not project; call `proj` after mapping far points in. See [the chart ceiling and floor](../user-guide/numerical-stability/limits-by-manifold.md#klein).
 
 ::: hyperbolix.manifolds.klein.Klein
     options:
@@ -268,7 +287,7 @@ The Poincaré upper half-space model stores a point as $x = (x_s, x_n)$ with the
 
 $$g_x(u, v) = \frac{\langle u, v\rangle}{c\,x_n^2}.$$
 
-The origin is $o = e_n/\sqrt{c}$, not 0, and every `_0` method is the general method evaluated at $o$. Geodesics are vertical lines and half-circles orthogonal to the boundary $x_n = 0$. In chart coordinates `expmap`, `logmap` and `ptransp` do not depend on $c$, because a constant factor on the metric leaves the Christoffel symbols unchanged; only the origin, distances, norms and inner products carry $c$. The convention follows HTorch (github.com/ydtydr/HTorch, `manifolds/halfspace.py`). `HalfSpace` conforms to the scalar-`c` `Manifold` protocol.
+The origin is $o = e_n/\sqrt{c}$, not 0, and every `_0` method is the general method evaluated at $o$. Geodesics are vertical lines and half-circles orthogonal to the boundary $x_n = 0$. In chart coordinates `expmap`, `logmap` and `ptransp` do not depend on $c$, because a constant factor on the metric leaves the Christoffel symbols unchanged; only the origin, distances, norms and inner products carry $c$. `HalfSpace` conforms to the scalar-`c` `Manifold` protocol.
 
 !!! info "Relation to the Poincaré ball and the hyperboloid"
     The Cayley transform `halfspace_to_poincare` maps $o$ to the ball origin with differential $\tfrac12 I$, the vertical axis through $o$ onto the $e_n$ diameter, $x_n \to \infty$ to the north pole $e_n/\sqrt{c}$, and $x_n \to 0$ to the boundary sphere. The isometries in `isometry_mappings`, with $g_k = 1 - c\lVert k\rVert^2$:
@@ -296,10 +315,10 @@ The origin is $o = e_n/\sqrt{c}$, not 0, and every `_0` method is the general me
     This is the same function as the textbook $\operatorname{arcosh}\!\big(1 + \lVert y - x\rVert^2/(2x_n y_n)\big)/\sqrt{c}$, without its `acosh` of a number close to 1 for close pairs. `logmap` builds $\theta/\sinh\theta$ from the same $r$. `expmap` evaluates its denominator in a second, non-cancelling form for near-vertical upward steps. `ptransp` is a rational formula with no transcendental functions. The derivations and measured errors are in the [numerical-stability guide](../user-guide/numerical-stability/limits-by-manifold.md#half-space).
 
 !!! warning "Storage floor and the float ceilings"
-    The error that remains is a stored point's own rounding, about $0.4\,(\varepsilon/2)\cosh(\sqrt{c}\,\delta)/\sqrt{c}$ as a distance, where $\delta$ is the distance to the vertical geodesic through $o$ and $\cosh(\sqrt{c}\,\delta) = \lVert x\rVert/x_n$. On that axis the floor does not grow with the height. Two cases return `inf`/NaN at a finite radius: the pairwise operations past a scaled distance $\sqrt{c}\,d = 88.72$ in float32 (709.78 in float64), where $\lVert r\rVert^2$ overflows, and `expmap` for an exactly vertical upward step longer than $\theta = 87.34$ in float32 (708.40 in float64), where $e^{-\theta}$ underflows. See [the half-space numerics](../user-guide/numerical-stability/limits-by-manifold.md#half-space).
+    The error that remains is a stored point's own rounding, about $0.2\,\varepsilon\cosh(\sqrt{c}\,\delta)/\sqrt{c}$ as a distance, where $\delta$ is the distance to the vertical geodesic through $o$ and $\cosh(\sqrt{c}\,\delta) = \lVert x\rVert/x_n$. On that axis the floor does not grow with the height. Two cases return `inf`/NaN at a finite radius: the pairwise operations past a scaled distance $\sqrt{c}\,d = 88.72$ in float32 (709.78 in float64), where $\lVert r\rVert^2$ overflows, and `expmap` for an exactly vertical upward step longer than $\theta = 87.34$ in float32 (708.40 in float64), where $e^{-\theta}$ underflows. See [the half-space numerics](../user-guide/numerical-stability/limits-by-manifold.md#half-space).
 
 !!! note "Projection, retraction and membership"
-    `proj` floors the height at the dtype's smallest normal number, `jnp.finfo(dtype).tiny`, so a valid point is returned unchanged. `retraction` is `proj((x_s + v_s, x_n·exp(v_n/x_n)))`: first order, exact for vertical steps, and never outside the half-space, where the plain `x + v` leaves it for large downward steps. `is_in_manifold` checks that `x` is finite with `x_n > 0`; `atol` is accepted and unused, as for `ProperVelocity`.
+    `proj` floors the height at the dtype's smallest normal number, `jnp.finfo(dtype).tiny`, so valid points are returned bit-identically. `retraction` is `proj((x_s + v_s, x_n·exp(v_n/x_n)))`: first order, exact for vertical steps, and never outside the half-space, where the plain `x + v` leaves it for large downward steps. `ptransp` computes the closed-form isometric conformal scale and rotation, and `addition` applies `exp_x(ptransp(logmap_0(y, c), o, x, c), x, c)`. `is_in_manifold` checks that `x` is finite with `x_n > 0`; `atol` is accepted and unused, as for `ProperVelocity`.
 
 ::: hyperbolix.manifolds.halfspace.HalfSpace
     options:
@@ -316,8 +335,8 @@ $$d_P(x, y) \;=\; \sqrt{\sum_{i=1}^{n} d_{M_i}(x_i, y_i)^2}$$
 
 where $x_i$, $y_i$ are the per-factor slices of the flat points.
 
-!!! note "Per-factor `c` argument"
-    Every geometry method takes a positional `c` that must be a sequence of length `n_factors`: pass `product.curvatures` for static curvatures, or a tuple of `LearnableCurvature` calls for trainable ones. `isinstance(product, Manifold)` is `True`, but `Manifold` is typed with a scalar `c`; annotate code that passes a per-factor sequence as `ProductManifold`. See the [Manifolds User Guide — Curvature in ProductManifold](../user-guide/manifolds.md#curvature-in-productmanifold) for the full pattern.
+!!! note "Per-factor `c` argument and factor dimensions"
+    Every geometry method takes a required positional `c` sequence of length `n_factors` (no default and no scalar broadcast): pass a tuple of floats for static curvatures, or a tuple of `LearnableCurvature` calls for trainable ones (Gu et al. 2019). Each `Hyperboloid` factor must have ambient dimension at least `2` (`dim < 2` raises `ValueError`); every other factor requires `dim >= 1`. `isinstance(product, Manifold)` is `True`, and `Manifold` types `c` as `Curvature` (`ScalarCurvature | Sequence[ScalarCurvature]`). See the [Manifolds User Guide — Curvature in ProductManifold](../user-guide/manifolds.md#curvature-in-productmanifold) for the full pattern.
 
 ::: hyperbolix.manifolds.product.ProductManifold
     options:
@@ -576,6 +595,6 @@ x_hyperboloid_recovered = isometry_mappings.poincare_to_hyperboloid(x_poincare, 
 ## Numerical Considerations
 
 !!! warning "Float32 Precision"
-    The Poincaré and Klein charts hold pairwise ops to a fixed scaled radius $\sqrt{c}\,d$ in float32 (Poincaré 12.65, Klein 6.32, at every $c$). The hyperboloid has no fixed radius: its float32 error grows as $\varepsilon\sinh(\sqrt{c}\,d)$ and loses its last digit between about 16.6 and 18. Past these, use float64 (`jax_enable_x64` plus `dtype=jnp.float64`).
+    The Poincaré and Klein charts hold pairwise ops to a fixed scaled radius $\sqrt{c}\,d$ in float32 (Poincaré `12.65`, Klein `6.32`, at every $c$). The hyperboloid has no fixed ceiling: its float32 storage rounding grows as $\varepsilon\sinh(\sqrt{c}\,d)/\sqrt{c}$ (a unit distance is off by `6e-2` at $a = 16.6$), and coordinates overflow at $a \approx 45$ in float32 (`356` in float64). Past these limits, use float64 (`jax_enable_x64` plus `dtype=jnp.float64`).
 
 See the [Numerical Stability](../user-guide/numerical-stability/index.md) guide for details.

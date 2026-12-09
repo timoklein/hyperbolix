@@ -59,7 +59,12 @@ print(jnp.allclose(log_p, log_p[0]))  # True — uniform
 
 The wrapped normal distribution extends the Gaussian distribution to hyperbolic manifolds by wrapping Euclidean Gaussians via the exponential map.
 
-`sample` and `log_prob` take the noise as one of two keywords. `scale=` takes standard deviations: a scalar, a vector `(n,)` of per-axis values, or `(B, n)` with one row per mean. `cov=` takes a full covariance, `(n, n)` or `(B, n, n)`. The older `sigma` argument still works until 2.0, with a `DeprecationWarning`, but it reads every 2-D array as a covariance, so a `(B, n)` batch of standard deviations passed as `sigma` is misread; use `scale=` for it.
+`sample` and `log_prob` take the noise as one of two keyword arguments: `scale=` takes
+standard deviations (a scalar, a vector `(n,)` of per-axis values, or `(B, n)` with one
+row per mean), and `cov=` takes a full covariance (`(n, n)` or `(B, n, n)`).
+
+!!! note "Differs from the reference"
+    `wrapped_normal_hyperboloid` implements Nagano et al. (2019) and `wrapped_normal_poincare` implements Mathieu et al. (2019). Unlike HyperbolicCV's `wrapped_normal.py` (which omits `√c` in the hyperboloid log-determinant and rescales covariances by `2.5/sqrt(dim)` when `dim > 6`), Hyperbolix uses the curvature-general log-determinant `(n - 1)·log(sinh(√c·r)/(√c·r))` (evaluated with a small-argument Taylor branch and a large-argument `log(-expm1(-2x))` branch, without clipping `sinh`) and uses `scale=` and `cov=` as given (pass a pre-multiplied `cov=` to match HyperbolicCV's heuristic). `wrapped_normal_poincare` uses the same stable log-determinant without a `1e-15` norm floor.
 
 ### Poincaré Wrapped Normal
 
@@ -227,8 +232,11 @@ where $n$ is the manifold dimension and $r$ the Riemannian norm of $v$.
 
 ## Numerical Considerations
 
-In float32, `log_prob` stays within ~1e-4 relative of float64 down to σ ≈ 1e-4; below that the
-float32 rounding of the stored sample is a noticeable fraction of σ, so use float64.
+At very small scales `scale` or far means in float32, storage rounding of the sampled
+points limits the accuracy of `log_prob` and its gradients with respect to the mean
+(for a sample `0.5` from a far mean on the hyperboloid, the float32 mean gradient is
+off by about `5e-3` at scaled radius `a = 12` and `0.3` at `a = 16`); use float64 when
+higher precision is needed.
 
 !!! note "Curvature"
     For a fixed σ, the geodesic distance of a sample from μ has the same distribution for every

@@ -4,16 +4,24 @@ Riemannian optimization algorithms for training neural networks with hyperbolic 
 
 ## Overview
 
-Hyperbolix provides two Riemannian optimizers for manifold-valued parameters:
+Hyperbolix provides two public Riemannian optimizer functions in `hyperbolix.optim`
+(their implementation submodules are private):
 
-- **Riemannian SGD (RSGD)**: Stochastic gradient descent with momentum
-- **Riemannian Adam**: Adaptive learning rates with moment transport
+- **`hyperbolix.optim.riemannian_sgd`**: Stochastic gradient descent with momentum
+- **`hyperbolix.optim.riemannian_adam`**: Adaptive learning rates with moment transport (float32 updates are independent of `jax_enable_x64`)
 
-Both are Optax `GradientTransformation`s that work with `nnx.Optimizer`. They
-detect manifold-valued parameters (tagged with `ManifoldParam`) and give every
-other parameter a Euclidean update, so one optimizer covers a mixed model. Most
-layers keep all their weights Euclidean and need neither; see the
+Both return Optax `GradientTransformation` objects that work with `nnx.Optimizer`. They
+detect manifold-valued parameters (tagged with `ManifoldParam`) and give every other
+parameter a Euclidean update, so one optimizer covers a mixed model. Most layers keep
+all their weights Euclidean and need neither; see the
 [Riemannian Optimizers guide](../user-guide/optimizers.md) for when you do.
+
+From optax 0.2.7, `optax.MultiSteps` accumulates gradients in float32 unless
+`accumulator_dtype=jnp.float64` is passed; float64 training with a Riemannian
+optimizer under `MultiSteps` needs that argument.
+
+!!! note "Differs from the reference"
+    Unlike geoopt's `RiemannianSGD` and `RiemannianAdam` (which default to first-order retraction, initialize the SGD momentum buffer to the first Euclidean gradient, offer `weight_decay`, `dampening`, `nesterov`, `amsgrad`, and `stabilize`, and store a per-coordinate second moment), Hyperbolix defaults to exact `expmap` (`use_expmap=False` restores retraction), initializes momentum buffers to zeros, omits those extra flags (every step already ends on the manifold via `expmap`/`retraction`), and stores one scalar second moment `tangent_inner(g, g)` per point (shape `(..., 1)`, mathematically identical).
 
 ## Riemannian SGD
 
@@ -29,13 +37,10 @@ import jax.numpy as jnp
 from flax import nnx
 from hyperbolix.optim import riemannian_sgd
 from hyperbolix.nn import PoincareGaneaLinear
-from hyperbolix.manifolds import Poincare
-
-poincare = Poincare()
 
 # Create model with hyperbolic parameters
 model = PoincareGaneaLinear(
-    in_dim=32, out_dim=16, rngs=nnx.Rngs(0), input_space="manifold", c=1.0, dtype=poincare.dtype
+    in_dim=32, out_dim=16, rngs=nnx.Rngs(0), input_space="manifold", c=1.0
 )
 
 # Create Riemannian SGD optimizer
@@ -115,12 +120,12 @@ opt = riemannian_adam(learning_rate=0.001, use_expmap=False)  # retraction
 
 ## Mixed Optimization
 
-On a model that mixes `nnx.Linear` layers with `HypLinearPoincare`,
+On a model that mixes `nnx.Linear` layers with `PoincareGaneaLinear`,
 `riemannian_adam` will:
 
 - Apply standard Adam updates to the `nnx.Linear` parameters
-- Apply Riemannian Adam updates to `HypLinearPoincare.bias` (a `ManifoldParam`)
-- Apply Euclidean Adam updates to `HypLinearPoincare.kernel` (a plain `nnx.Param`)
+- Apply Riemannian Adam updates to `PoincareGaneaLinear.bias` (a `ManifoldParam`)
+- Apply Euclidean Adam updates to `PoincareGaneaLinear.kernel` (a plain `nnx.Param`)
 
 The [user guide](../user-guide/optimizers.md#the-legacy-ganea-exception) covers these
 layers and tagging your own manifold-valued parameters.

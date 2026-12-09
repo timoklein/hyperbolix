@@ -1,17 +1,21 @@
 # Activation Functions
 
-Hyperbolic activations that preserve manifold constraints. Three families:
-**curvature-preserving** `hyp_*` (HRC pattern, fixed `c`), **Poincaré** tangent-space
-wrappers, and **curvature-changing** `hrc_*` (`c_in → c_out`).
+Hyperbolic activations that preserve manifold constraints. Two families:
+**Hyperboloid HRC** activations (`hyperboloid_*`, preserving curvature by default and
+supporting curvature change via `c_out`) and **Poincaré** tangent-space wrappers
+(`poincare_*`).
 
-!!! info "How the HRC-pattern activations work"
-    The `hyp_*` / `hrc_*` activations operate on the Hyperboloid: (1) extract space
-    components `x_s = x[..., 1:]`, (2) apply the activation `y_s = f(x_s)`, (3) scale
-    for curvature change `y_s = sqrt(c_in/c_out)·y_s`, (4) reconstruct time
-    `y_t = sqrt(‖y_s‖² + 1/c_out)`. This avoids exp/log maps while preserving
-    geometry. The Poincaré activations instead use `logmap_0 → activation → expmap_0`.
+!!! info "How the activations work"
+    Each `hyperboloid_*` activation follows the HRC pattern (Hypformer): (1) extract
+    space components `x_s = x[..., 1:]`, (2) apply the activation `y_s = f(x_s)`,
+    (3) when `c_out` is given, rescale `y_s = sqrt(c / c_out)·y_s`, and (4) reconstruct
+    time `y_t = sqrt(max(‖y_s‖² + 1/c_out, eps))` (`eps=1e-7`). Each `poincare_*`
+    activation applies `logmap_0 → activation → expmap_0` at curvature `c`.
 
-## Curvature-preserving (Hyperboloid)
+!!! note "Differs from the reference"
+    The `hyperboloid_*` activations floor the time radicand at `eps=1e-7` where Hypformer uses no floor (identical whenever `1/c_out >= eps`). Unlike HGCN's `HypAct` (which accepts separate `c_in`/`c_out` and calls `proj`), `poincare_*` operate at a single call-time curvature `c` with no extra `proj` call.
+
+## Hyperboloid (HRC pattern)
 
 ::: hyperbolix.nn.hyperboloid_relu
     options:
