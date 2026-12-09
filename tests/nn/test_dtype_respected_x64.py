@@ -1177,17 +1177,8 @@ def build():
     out["HypLinearPoincarePP"] = PoincarePPLinear(
         in_dim=6, out_dim=3, rngs=r(), input_space="manifold", init="fan_in", dtype=poi.dtype
     ).kernel[...]
-    out["PoincarePPLinear-row_norm"] = PoincarePPLinear(
-        in_dim=7, out_dim=5, rngs=r(), input_space="manifold", dtype=poi.dtype
-    ).kernel[...]
     out["HypConv2DPoincare-random"] = PoincarePPConv2D(
         in_channels=2, out_channels=3, kernel_size=3, rngs=r(), init="fan_in", input_space="tangent", dtype=poi.dtype
-    ).kernel[...]
-    out["PoincarePPConv2D-row_norm"] = PoincarePPConv2D(
-        in_channels=2, out_channels=3, kernel_size=3, rngs=r(), init="row_norm", input_space="tangent", dtype=poi.dtype
-    ).kernel[...]
-    out["HyperboloidPLFCLinear-row_norm"] = HyperboloidPLFCLinear(
-        in_dim=8, out_dim=6, rngs=r(), input_space="manifold", dtype=hyp.dtype
     ).kernel[...]
     # FHCNN fan-out bound sqrt(3/(out_dim - 1)) at out_dim = 7 and 24 (Python floats).
     for i, o in [(5, 7), (6, 24)]:
@@ -1216,10 +1207,20 @@ def build():
     w_NM = np.float32([[1, 1, 1, 1, 0, 0, 0], [0, 0, 0.5, 0, 1, 1, 0], [0.2, 0, 0, 0, 0, 0, 1]])
     for form in ("variance", "gemm"):
         out[f"poincare_weighted_midpoint-{form}"] = poincare_weighted_midpoint(pts_MC, w_NM, 0.9, centroid_form=form)
-    # 1.7.0 forward paths at c = 0.9, on NumPy-built float32 hyperboloid points. They run on the CPU device in
-    # both processes: on a GPU two launches of the same program may round differently (up to 735 ulp measured on
-    # an A100 between two x64-off processes), which says nothing about x64. A no-op where the CPU is the default.
+    # 1.7.0 forward paths at c = 0.9 and row_norm inits (which run a linalg.norm reduction). They run on the CPU
+    # device in both processes: on a GPU two launches of the same program may pick different reduction/fusion
+    # schedules (up to 735 ulp measured on an A100 between two x64-off processes), which says nothing about x64.
+    # A no-op where the CPU is the default.
     with jax.default_device(jax.devices("cpu")[0]):
+        out["PoincarePPLinear-row_norm"] = PoincarePPLinear(
+            in_dim=7, out_dim=5, rngs=r(), input_space="manifold", dtype=poi.dtype
+        ).kernel[...]
+        out["PoincarePPConv2D-row_norm"] = PoincarePPConv2D(
+            in_channels=2, out_channels=3, kernel_size=3, rngs=r(), init="row_norm", input_space="tangent", dtype=poi.dtype
+        ).kernel[...]
+        out["HyperboloidPLFCLinear-row_norm"] = HyperboloidPLFCLinear(
+            in_dim=8, out_dim=6, rngs=r(), input_space="manifold", dtype=hyp.dtype
+        ).kernel[...]
         x_BHWA = on_sheet(np.linspace(-0.6, 0.8, 2 * 5 * 5 * 3).reshape(2, 5, 5, 3), 0.9)
         for pad_mode in ("edge", "origin"):
             conv = HyperboloidFHCNNConv2D(
@@ -1301,11 +1302,12 @@ def test_seeded_init_and_logcat_scale_same_with_and_without_x64():
     parameters), which leaves every value without x64 as it was. The FHNN origin fallback and the
     Poincaré-ball rejection sampler took ``jnp.sqrt`` of a Python-float ``c`` the same way.
 
-    Every entry is compared bit for bit. The inits and the 1.6.0 entries (FHNN origin, sampler, LogCat, Poincaré
-    midpoints) run on the default device, a GPU included; the 1.7.0 forward paths run on the CPU device in both
-    processes, because on an A100 two launches of one program differ by up to
-    735 ulp (``lorentz_midpoint`` gemm form) with x64 off in both, and a tolerance that covers that would miss the
-    1-ulp differences this test exists for.
+    Every entry is compared bit for bit. The scalar-scaled inits and the 1.6.0 entries (FHNN origin, sampler,
+    LogCat, Poincaré midpoints) run on the default device, a GPU included; the ``row_norm`` inits (which run a
+    row-norm reduction) and the 1.7.0 forward paths run on the CPU device in both processes, because on an A100
+    two launches of one program can pick different reduction schedules (up to 735 ulp on ``lorentz_midpoint``
+    gemm form with x64 off in both), and a tolerance that covers that would miss the 1-ulp differences this test
+    exists for.
     """
     code = _SEEDED_X64_BUILD + (
         "\nimport json\n"

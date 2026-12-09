@@ -59,13 +59,22 @@ def test_tiny_total_weight_gives_the_midpoint(dtype, scale, form):
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64], ids=["f32", "f64"])
 def test_empty_row_still_maps_to_the_origin(dtype, form):
     """An all-zero row keeps its defined result (the origin) with finite derivatives; the other rows are
-    unaffected by it."""
+    unaffected by it.
+
+    Comparing against a same-shape 3-row batch with an ordinary 3rd row tests bit-exact row isolation under
+    the same compiled kernel on both CPU and GPU (on GPU, XLA compiles different float32 ``"variance"``
+    reduction trees for ``N = 3`` vs ``N = 2``, differing by up to 4 ulp even for all-ordinary rows).
+    """
     points_MC = _points(dtype)
-    w_NM = jnp.asarray(np.concatenate([_unit_weights(2), np.zeros((1, 6))]), dtype)
+    w_ord_NM = _unit_weights(3)
+    w_NM = jnp.asarray(np.concatenate([w_ord_NM[:2], np.zeros((1, 6))]), dtype)
     mid_NC = poincare_weighted_midpoint(points_MC, w_NM, C_CURV, centroid_form=form)
     assert jnp.all(mid_NC[2] == 0.0)
-    alone_NC = poincare_weighted_midpoint(points_MC, w_NM[:2], C_CURV, centroid_form=form)
-    np.testing.assert_array_equal(np.asarray(mid_NC[:2]), np.asarray(alone_NC))
+    ord_NC = poincare_weighted_midpoint(points_MC, jnp.asarray(w_ord_NM, dtype), C_CURV, centroid_form=form)
+    np.testing.assert_array_equal(np.asarray(mid_NC[:2]), np.asarray(ord_NC[:2]))
+    if jax.default_backend() == "cpu":
+        alone_NC = poincare_weighted_midpoint(points_MC, w_NM[:2], C_CURV, centroid_form=form)
+        np.testing.assert_array_equal(np.asarray(mid_NC[:2]), np.asarray(alone_NC))
 
     def f(p, w):
         return jnp.sum(poincare_weighted_midpoint(p, w, C_CURV, centroid_form=form)[2])
@@ -139,10 +148,11 @@ def test_float32_tiny_total_weight_derivatives_match_float64(total_weight, form)
 
 @pytest.mark.parametrize("form", FORMS)
 def test_tiny_row_beside_ordinary_rows_leaves_them_bit_identical(form):
-    """The rescale touches only the tiny row: the ordinary rows' values and derivatives are the bits of
-    the same rows computed alone."""
+    """The rescale touches only the tiny row: the ordinary rows' values and derivatives keep the exact bits of
+    the same rows with an ordinary 3rd row (and, on CPU, computed alone as a 2-row batch)."""
     points_MC = _points(jnp.float32)
     w_NM = _unit_weights()
+    ordinary_NM = jnp.asarray(w_NM, jnp.float32)
     mixed_NM = jnp.asarray(np.concatenate([w_NM[:2], 1e-25 * w_NM[2:]]), jnp.float32)
 
     def f(p, w):
@@ -150,11 +160,18 @@ def test_tiny_row_beside_ordinary_rows_leaves_them_bit_identical(form):
 
     np.testing.assert_array_equal(
         np.asarray(poincare_weighted_midpoint(points_MC, mixed_NM, C_CURV, centroid_form=form)[:2]),
-        np.asarray(poincare_weighted_midpoint(points_MC, mixed_NM[:2], C_CURV, centroid_form=form)),
+        np.asarray(poincare_weighted_midpoint(points_MC, ordinary_NM, C_CURV, centroid_form=form)[:2]),
     )
     g_mixed = jax.grad(f)(points_MC, mixed_NM)
-    g_alone = jax.grad(f)(points_MC, mixed_NM[:2])
-    np.testing.assert_array_equal(np.asarray(g_mixed), np.asarray(g_alone))
+    g_ordinary = jax.grad(f)(points_MC, ordinary_NM)
+    np.testing.assert_array_equal(np.asarray(g_mixed), np.asarray(g_ordinary))
+    if jax.default_backend() == "cpu":
+        np.testing.assert_array_equal(
+            np.asarray(poincare_weighted_midpoint(points_MC, mixed_NM, C_CURV, centroid_form=form)[:2]),
+            np.asarray(poincare_weighted_midpoint(points_MC, mixed_NM[:2], C_CURV, centroid_form=form)),
+        )
+        g_alone = jax.grad(f)(points_MC, mixed_NM[:2])
+        np.testing.assert_array_equal(np.asarray(g_mixed), np.asarray(g_alone))
 
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64], ids=["f32", "f64"])

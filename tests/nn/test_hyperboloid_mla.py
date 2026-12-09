@@ -307,14 +307,16 @@ def test_rejects_bad_call_shapes():
 def test_gemm_centroid_has_no_sequence_squared_times_width_intermediate():
     """The default ``"gemm"`` centroid holds no ``(B, H, S, T, v_head_dim - 1)`` array.
 
-    Compiled temp memory of one forward+backward at ``S = 256``, ``v_head_dim = 65``: the
-    variance form's intermediate alone is ``B*H*S*S*64*4`` bytes (32 MiB here). The default
-    layer's temp must stay below an eighth of it. On CPU, where XLA materializes that array in
-    the variance form's backward, the variance layer's temp must also reach it, so the check
-    can see the intermediate (XLA:GPU fuses it away; measured there: 2.3 vs 3.5 MiB at
-    ``v_head_dim = 33``). ``logs/2026-09-30_helm-centroid/memory_probe_*.out``.
+    Compiled temp memory of one forward+backward at ``S = 256``, ``v_head_dim = 129``: the
+    variance form's intermediate alone is ``B*H*S*S*128*4`` bytes (64 MiB here). The default
+    layer's temp must stay below an eighth of it (8 MiB, above XLA:GPU's ~4 MiB fixed cuBLAS
+    workspace on JAX 0.12; measured on A100: 6.16 MiB at ``v_head_dim = 65`` and 6.66 MiB at
+    ``v_head_dim = 129``, i.e. +0.50 MiB instead of +32 MiB). On CPU, where XLA materializes
+    that array in the variance form's backward, the variance layer's temp must also reach it,
+    so the check can see the intermediate (XLA:GPU fuses it away; measured there on JAX 0.9:
+    2.3 vs 3.5 MiB at ``v_head_dim = 33``). ``logs/2026-09-30_helm-centroid/memory_probe_*.out``.
     """
-    batch, heads, seq, v_head = 1, 2, 256, 65
+    batch, heads, seq, v_head = 1, 2, 256, 129
     intermediate_bytes = batch * heads * seq * seq * (v_head - 1) * 4
 
     def temp_bytes(**kwargs):
