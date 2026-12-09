@@ -97,7 +97,7 @@ Most defaults from Euclidean training transfer. The exceptions:
 | **Learning rate** | Adam `1e-3` works as a starting point for HTC / HCat / PP / PV. For deep Poincaré nets at `c=0.1`, try `5e-4`–`1e-3` |
 | **Gradient clipping** | Norm-clip at `1.0` is a safe default; not strictly required for most setups |
 | **Curvature init** | Hyperboloid: `c=1.0`. PV: `c=1.0`. Poincaré (deep nets): `c=0.1` with `LearnableCurvature(init_c=0.1)` per layer. The default clamp is a decade either side of `init_c` (`[0.01, 1]` here), and a `c` resting on a bound comes off it within a few steps of the loss pulling it back inside |
-| **Float precision** | `float32` is fine for Hyperboloid and PV at modest depths. Use `Poincare(dtype=jnp.float64)` for high curvature, deep nets, or boundary-near training. Parameters stay float32 regardless (`param_dtype` default) — float64 affects manifold compute only. See [Numerical Stability](numerical-stability.md#storage-vs-compute-dtype) |
+| **Float precision** | `float32` is fine for Hyperboloid and PV at modest depths. Use `Poincare(dtype=jnp.float64)` for high curvature, deep nets, or boundary-near training. Parameters stay float32 regardless (`param_dtype` default) — float64 affects manifold compute only. See [Numerical Stability](numerical-stability/precision-on-gpus.md#float64-and-the-x64-mode) |
 | **Layer init** | Keep each family's default (HTC uses a fan-in-aware uniform `U(-√(3/in), √(3/in))`, PP uses scaled normal, etc.). Standard He/Xavier is too large for most hyperbolic layers, and a fixed small bound can silently *freeze* deep stacks — see the [NN Layers guide](nn-layers.md#initialization-scales) |
 
 ## Common Training Failures
@@ -115,7 +115,7 @@ Most defaults from Euclidean training transfer. The exceptions:
 - **[NN Layers Guide](nn-layers.md)** — choosing layers, composition patterns, channel conventions.
 - **[Optimizers Guide](optimizers.md)** — when (rarely) you need Riemannian
   optimization.
-- **[Numerical Stability Guide](numerical-stability.md)** — float32 vs.
+- **[Numerical Stability Guide](numerical-stability/index.md)** — float32 vs.
   float64, clamping strategies.
 - **[Manifolds Guide](manifolds.md)** — manifold operations, curvature
   workflows, common pitfalls.

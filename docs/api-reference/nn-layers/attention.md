@@ -20,7 +20,7 @@ default is the single-GEMM centroid (`centroid_form="gemm"`), several times fast
 the cancellation-free `"variance"` form, the default before; in float32 it loses accuracy once the
 values pass scaled radius about 6. Pass `centroid_form="variance"` for far values, together with
 `score_dtype`, or to reproduce 1.6.0's outputs bit for bit (see "Centroid form" in the class
-docstring and [the attention score floor](../../user-guide/numerical-stability.md#attention-score-floor)).
+docstring and [the attention score floor](../../user-guide/numerical-stability/limits-by-layer.md#attention)).
 
 ::: hyperbolix.nn.HyperboloidLinearAttention
     options:
@@ -43,7 +43,7 @@ one low-rank latent point per token, queries and keys carry a decoupled
 the weighted Lorentzian centroid. It takes one model curvature `c` and supports
 causal, packed-sequence (`segment_ids`) and padding (`attention_mask`) masks. For
 bfloat16 training, `score_dtype=jnp.float32` forms the attention scores in float32 (see
-[the attention score floor](../../user-guide/numerical-stability.md#attention-score-floor)). The
+[the attention score floor](../../user-guide/numerical-stability/limits-by-layer.md#attention)). The
 mixture-of-curvature feed-forward block that pairs with it is on the
 [Mixture of Curvature Experts](moe.md) page.
 

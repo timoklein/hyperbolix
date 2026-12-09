@@ -155,4 +155,4 @@ For a complete loop, see [Training Workflows](training-workflows.md).
 - [Manifolds API](../api-reference/manifolds.md): Manifold function signatures
 - [NN Layers API](../api-reference/nn-layers/index.md): Layer implementations
 - [Training Workflows](training-workflows.md): Complete training examples
-- [Numerical Stability](numerical-stability.md): Float precision considerations
+- [Numerical Stability](numerical-stability/index.md): Float precision considerations

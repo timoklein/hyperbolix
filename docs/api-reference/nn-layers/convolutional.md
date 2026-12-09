@@ -86,7 +86,7 @@ LogCat-concatenating them, so the width grows to `H'·W'·(C−1) + 1`.
     dimension-widening bias `Hyperboloid.log_radius_concat` exists to correct inside
     `HypConv2DHyperboloidILNN`'s per-patch concat, but with `N` = the whole feature
     map instead of one 3×3 receptive field. Use `hyp_flatten2d`; see the
-    [numerical-stability guide](../../user-guide/numerical-stability.md#logcat-flatten).
+    [numerical-stability guide](../../user-guide/numerical-stability/limits-by-layer.md#convolutions-and-flattening).
 
 ::: hyperbolix.nn.hyperboloid_avg_pool2d
     options:

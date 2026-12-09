@@ -117,7 +117,7 @@ dist_c2 = poincare.dist(x, y, 2.0)
 
 ### Version Parameter
 
-The Poincaré and Hyperboloid `dist` accept a `version_idx` that selects a formulation; the default is the recommended one. See the [Numerical Stability guide](user-guide/numerical-stability.md).
+The Poincaré and Hyperboloid `dist` accept a `version_idx` that selects a formulation; the default is the recommended one. See the [Numerical Stability guide](user-guide/numerical-stability/index.md).
 
 ## Building a Neural Network
 
@@ -186,7 +186,7 @@ jax.config.update("jax_enable_x64", True)
 poincare = Poincare(dtype=jnp.float64)  # the manifold casts to its own dtype
 ```
 
-See [Numerical Stability](user-guide/numerical-stability.md) for details.
+See [Numerical Stability](user-guide/numerical-stability/index.md) for details.
 
 ### JIT Compilation Issues
 

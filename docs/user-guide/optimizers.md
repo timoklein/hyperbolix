@@ -193,7 +193,7 @@ You don't need separate optimizers for the Euclidean and manifold parts.
     float32 `ManifoldParam` paired with a `Poincare(dtype=jnp.float64)`
     manifold therefore gets float64-precision geometry while its weights and
     optimizer state stay float32. See
-    [Numerical Stability](numerical-stability.md#storage-vs-compute-dtype).
+    [Numerical Stability](numerical-stability/precision-on-gpus.md#float64-and-the-x64-mode).
 
 !!! tip "Prefer the `PP` migration"
     If you're picking the legacy Ganea layer for new work, almost always swap

@@ -98,9 +98,9 @@ Both are quantizer *bottlenecks*: feed them encoder tangent features, add `outpu
 | Use case | Layer |
 |---|---|
 | Long sequences, linear-complexity attention | `HyperbolicLinearAttention` (O(N)). Its causal scan sums in at least float32 when the layer runs in bfloat16/float16 |
-| Most geometrically faithful attention | `HyperbolicFullAttention` (O(N²)). Aggregates values with the single-GEMM centroid by default since 1.7.0 (`centroid_form="gemm"`); pass `"variance"` for values far from the origin (float32 median output error 2.1e-2 at scaled radius 8 with `"gemm"`), together with `score_dtype`, or for 1.6.0's outputs bit for bit ([numerical stability](numerical-stability.md#attention-score-floor)) |
+| Most geometrically faithful attention | `HyperbolicFullAttention` (O(N²)). Aggregates values with the single-GEMM centroid by default since 1.7.0 (`centroid_form="gemm"`); pass `"variance"` for values far from the origin (float32 median output error 2.1e-2 at scaled radius 8 with `"gemm"`), together with `score_dtype`, or for 1.6.0's outputs bit for bit ([numerical stability](numerical-stability/limits-by-layer.md#attention)) |
 | Softmax attention with hyperbolic queries/keys | `HyperbolicSoftmaxAttention` |
-| Language-model attention: low-rank latent keys/values, decoupled HOPE slice, causal/segment/padding masks (HELM) | `LorentzMLA`. Aggregates values with the single-GEMM centroid by default (`centroid_form="gemm"`, as HELM does); pass `"variance"` for short sequences or values far from the origin ([numerical stability](numerical-stability.md#attention-score-floor)) |
+| Language-model attention: low-rank latent keys/values, decoupled HOPE slice, causal/segment/padding masks (HELM) | `LorentzMLA`. Aggregates values with the single-GEMM centroid by default (`centroid_form="gemm"`, as HELM does); pass `"variance"` for short sequences or values far from the origin ([numerical stability](numerical-stability/limits-by-layer.md#attention)) |
 | Feed-forward block of a language model: top-k mixture of experts, one curvature per expert (HELM-MiCE) | `LorentzMoE` (with `LorentzMoEGate`, `LorentzSwiGLU`); balance with `moe_sequence_balance_loss` and `update_bias` |
 | Token embedding on the hyperboloid | `LorentzEmbedding` — a `ManifoldParam` table trained with `riemannian_adam` (`parameterization="manifold"`), or a Euclidean spatial table (`"spatial"`); `c_out` maps the output onto another sheet |
 | Normalization between hyperboloid layers | `HRCLayerNorm`, `HRCRMSNorm`, `HRCBatchNorm` |
@@ -195,7 +195,7 @@ hyperbolic-aware default — keep it unless you have a reason to change it.
     `gain^depth`, and pairwise output distances fall below the float32
     resolution of the distance computation: the stack becomes a constant map
     with ≈0 gradients from step 0, and training silently never starts. See
-    the [numerical stability guide](numerical-stability.md#init-scale-vs-depth)
+    the [numerical stability guide](numerical-stability/limits-by-layer.md#initialization-and-depth)
     for the mechanism.
 
 ## The Euclidean ↔ Hyperbolic Boundary
@@ -281,7 +281,7 @@ form, without storing that point. A lifted float32 point stops at the ball's cei
 feature vector is scored as if it sat on the ceiling, with a zero radial gradient. The tangent path
 stays accurate past it; at $\sqrt{c}\,\lVert v\rVert = 8$ the float32 error of the scores drops from
 2.0e-1 to 1.5e-6 (see
-[Tangent Inputs to the HNN++ and Busemann Layers](numerical-stability.md#poincare-tangent-input)).
+[Tangent Inputs to the HNN++ and Busemann Layers](numerical-stability/limits-by-layer.md#tangent-inputs-and-large-scores-on-the-poincare-ball)).
 `HypLinearPoincarePP`, `HypRegressionPoincareBusemann` and `HypLinearPoincareBusemann` take the same
 flag. Keep the default `input_space="manifold"` when the input is already a ball point, such as the
 output of an earlier Poincaré layer. `HypConv2DPoincare` already defaults to `input_space="tangent"`
@@ -430,5 +430,5 @@ x_BAi = jax.vmap(hyperboloid.proj, in_axes=(0, None))(x_BAi, c)
 
 - **[API Reference: NN Layers](../api-reference/nn-layers/index.md)** — full constructor and call signatures
 - **[Manifolds Guide](manifolds.md)** — convention cheat-sheet, Euclidean→manifold lifts, isometry mappings
-- **[Numerical Stability Guide](numerical-stability.md)** — when to use float64, where each model's chart stops, safe norms
+- **[Numerical Stability Guide](numerical-stability/index.md)** — when to use float64, where each model's chart stops, safe norms
 - **[Riemannian Optimizers Guide](optimizers.md)** — when (rarely) you need Riemannian optimization

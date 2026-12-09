@@ -76,7 +76,7 @@ The Poincaré ball model with Möbius operations.
 
     $$d(x, y) = \frac{2}{\sqrt{c}}\operatorname{arcsinh}\!\left(\frac{\sqrt{c}\,\lVert x-y\rVert}{\sqrt{(1-c\lVert x\rVert^2)(1-c\lVert y\rVert^2)}}\right)$$
 
-    Measured values: [Which Version to Use?](../user-guide/numerical-stability.md#which-version-to-use).
+    Measured values: [Which Version to Use?](../user-guide/numerical-stability/derivatives-and-curvature.md#a-distance-with-a-positive-floor).
 
 !!! note "Apollonian weak metric"
     `apollonian_dist(x, y, c)` is the **non-symmetric** Apollonian weak metric $\delta$
@@ -122,7 +122,7 @@ A single constant-curvature manifold spanning **hyperbolic, Euclidean, and spher
     | $= 0$ | $0$ | Euclidean (factor-2 limit; see below) |
     | $< 0$ | $> 0$ | spherical (stereographic projection of the sphere) |
 
-    Internally the paper's $\kappa = -c$. This is **sign-flipped from the paper/geoopt $\kappa$** (their $\kappa > 0$ = spherical), chosen so `c` matches every other hyperbolix manifold and so `Stereographic(c)` matches `Poincare(c)` for $c > 0$. Most ops return `Poincare`'s bits; `dist`, `logmap`, `expmap`, `expmap_0`, `logmap_0` and `scalar_mul` agree only to rounding (see [κ-Stereographic numerics](../user-guide/numerical-stability.md#stereographic-near-zero-curvature)).
+    Internally the paper's $\kappa = -c$. This is **sign-flipped from the paper/geoopt $\kappa$** (their $\kappa > 0$ = spherical), chosen so `c` matches every other hyperbolix manifold and so `Stereographic(c)` matches `Poincare(c)` for $c > 0$. Most ops return `Poincare`'s bits; `dist`, `logmap`, `expmap`, `expmap_0`, `logmap_0` and `scalar_mul` agree only to rounding (see [κ-Stereographic numerics](../user-guide/numerical-stability/derivatives-and-curvature.md#curvature-near-zero)).
 
 !!! warning "The Euclidean limit carries a factor of 2"
     The conformal factor is $\lambda^\kappa_x = 2/(1 - c\lVert x\rVert^2)$, so $\lambda^\kappa_0 = 2$ and the metric at $c = 0$ is $4\cdot I$, **not** $I$. As $c \to 0$: `addition`/`expmap`/`logmap` reduce to the *bare* Euclidean $x{+}y$ / $x{+}v$ / $y{-}x$, but `dist` $\to 2\lVert x-y\rVert$ and `tangent_norm` $\to 2\lVert v\rVert$ (paper Thm. 3). This matches Poincaré's own `dist_0` $\to 2\lVert x\rVert$, and therefore does **not** equal the separate `Euclidean` manifold's `dist` (bare metric $I$). Use `Euclidean` for un-scaled flat geometry; use `Stereographic` at $c=0$ only as the *continuous limit* of the curved family.
@@ -163,9 +163,9 @@ The hyperboloid (Lorentz) model with Minkowski geometry.
 
     Constants are available as `hyperboloid.VERSION_DEFAULT` etc., or from
     `hyperbolix.manifolds.hyperboloid`. See the [numerical-stability guide](
-    ../user-guide/numerical-stability.md#hyperboloid-distance-versions) for when to use each, the
+    ../user-guide/numerical-stability/derivatives-and-curvature.md#a-distance-with-a-positive-floor) for when to use each, the
     cancellation failure mode `VERSION_DEFAULT` fixes, and the [origin-chart rewrite](
-    ../user-guide/numerical-stability.md#hyperboloid-origin-chart) behind the `dist_0` arms.
+    ../user-guide/numerical-stability/limits-by-manifold.md#hyperboloid) behind the `dist_0` arms.
 
 !!! note "Lorentz Operations"
     The Hyperboloid class includes specialized operations for convolutional layers:
@@ -182,7 +182,7 @@ The hyperboloid (Lorentz) model with Minkowski geometry.
     an origin endpoint. `busemann` uses a projected-coordinate
     branch whose value and constrained first derivative agree at its branch surface.
     See [Origin derivatives and the Cartesian chart](
-    ../user-guide/numerical-stability.md#origin-derivatives).
+    ../user-guide/numerical-stability/derivatives-and-curvature.md#hyperboloid-and-proper-velocity).
 
 ::: hyperbolix.manifolds.hyperboloid.Hyperboloid
     options:
@@ -215,7 +215,7 @@ The Proper Velocity (PV) model — an **unconstrained** $\mathbb{R}^n$ represent
     Cartesian branch and its origin derivatives.
     `ProperVelocityGyroBatchNorm` centers with `gyro_difference`. See
     [ProperVelocity operation bridges](
-    ../user-guide/numerical-stability.md#pv-operation-lifts).
+    ../user-guide/numerical-stability/limits-by-manifold.md#proper-velocity).
 
 ::: hyperbolix.manifolds.proper_velocity.ProperVelocity
     options:
@@ -245,7 +245,7 @@ The gyrovector structure is Ungar's Einstein gyrovector space (Ungar 2009): `add
 
     $$d(x, y) = \frac{1}{\sqrt{c}}\,\operatorname{arsinh}\sqrt{\frac{c\,\big[g_x\lVert w\rVert^2 + c\,\langle x, w\rangle^2\big]}{g_x\, g_y}},$$
 
-    whose numerator is a sum of non-negative terms. It never forms $1 - c\langle x, y\rangle$ and needs no `acosh`/`atanh` near 1. `logmap` and `ptransp` are built from the same quantity. The derivation and measured errors are in the [numerical-stability guide](../user-guide/numerical-stability.md#klein-numerics).
+    whose numerator is a sum of non-negative terms. It never forms $1 - c\langle x, y\rangle$ and needs no `acosh`/`atanh` near 1. `logmap` and `ptransp` are built from the same quantity. The derivation and measured errors are in the [numerical-stability guide](../user-guide/numerical-stability/limits-by-manifold.md#klein).
 
 !!! note "Einstein extras"
     Beyond the protocol, `Klein` provides:
@@ -255,7 +255,7 @@ The gyrovector structure is Ungar's Einstein gyrovector space (Ungar 2009): `add
     - `einstein_midpoint(x_ND, weights_N, c)`: $\sum_i w_i \gamma_i x_i / \sum_i w_i \gamma_i$ (`weights_N=None` for uniform weights), equal to the normalized weighted Lorentz centroid mapped to the Klein ball
 
 !!! warning "Half the Poincaré ball's radius range"
-    `proj` uses the Poincaré ball's `eps**0.75` boundary margin, but a Klein point sits at $\tanh(a)$ rather than $\tanh(a/2)$ ($a = \sqrt{c}\,d_0$, the scaled radius), so the projection ceiling at every $c$ is $a = \operatorname{atanh}(1 - \varepsilon^{0.75})$ = **6.32** in float32 and **13.86** in float64, half of Poincaré's 12.65 / 27.7. The maps into Klein (`poincare_to_klein`, `hyperboloid_to_klein`, `pv_to_klein`) do not project; call `proj` after mapping far points in. See [the chart ceiling and floor](../user-guide/numerical-stability.md#klein-chart-ceiling).
+    `proj` uses the Poincaré ball's `eps**0.75` boundary margin, but a Klein point sits at $\tanh(a)$ rather than $\tanh(a/2)$ ($a = \sqrt{c}\,d_0$, the scaled radius), so the projection ceiling at every $c$ is $a = \operatorname{atanh}(1 - \varepsilon^{0.75})$ = **6.32** in float32 and **13.86** in float64, half of Poincaré's 12.65 / 27.7. The maps into Klein (`poincare_to_klein`, `hyperboloid_to_klein`, `pv_to_klein`) do not project; call `proj` after mapping far points in. See [the chart ceiling and floor](../user-guide/numerical-stability/limits-by-manifold.md#klein).
 
 ::: hyperbolix.manifolds.klein.Klein
     options:
@@ -293,10 +293,10 @@ The origin is $o = e_n/\sqrt{c}$, not 0, and every `_0` method is the general me
 
     $$d(x, y) = \frac{2}{\sqrt{c}}\,\operatorname{arsinh}\!\Big(\tfrac12\lVert r\rVert\Big).$$
 
-    This is the same function as the textbook $\operatorname{arcosh}\!\big(1 + \lVert y - x\rVert^2/(2x_n y_n)\big)/\sqrt{c}$, without its `acosh` of a number close to 1 for close pairs. `logmap` builds $\theta/\sinh\theta$ from the same $r$. `expmap` evaluates its denominator in a second, non-cancelling form for near-vertical upward steps. `ptransp` is a rational formula with no transcendental functions. The derivations and measured errors are in the [numerical-stability guide](../user-guide/numerical-stability.md#halfspace-numerics).
+    This is the same function as the textbook $\operatorname{arcosh}\!\big(1 + \lVert y - x\rVert^2/(2x_n y_n)\big)/\sqrt{c}$, without its `acosh` of a number close to 1 for close pairs. `logmap` builds $\theta/\sinh\theta$ from the same $r$. `expmap` evaluates its denominator in a second, non-cancelling form for near-vertical upward steps. `ptransp` is a rational formula with no transcendental functions. The derivations and measured errors are in the [numerical-stability guide](../user-guide/numerical-stability/limits-by-manifold.md#half-space).
 
 !!! warning "Storage floor and the float ceilings"
-    The error that remains is a stored point's own rounding, about $0.4\,(\varepsilon/2)\cosh(\sqrt{c}\,\delta)/\sqrt{c}$ as a distance, where $\delta$ is the distance to the vertical geodesic through $o$ and $\cosh(\sqrt{c}\,\delta) = \lVert x\rVert/x_n$. On that axis the floor does not grow with the height. Two cases return `inf`/NaN at a finite radius: the pairwise operations past a scaled distance $\sqrt{c}\,d = 88.72$ in float32 (709.78 in float64), where $\lVert r\rVert^2$ overflows, and `expmap` for an exactly vertical upward step longer than $\theta = 87.34$ in float32 (708.40 in float64), where $e^{-\theta}$ underflows. See [the half-space numerics](../user-guide/numerical-stability.md#halfspace-numerics).
+    The error that remains is a stored point's own rounding, about $0.4\,(\varepsilon/2)\cosh(\sqrt{c}\,\delta)/\sqrt{c}$ as a distance, where $\delta$ is the distance to the vertical geodesic through $o$ and $\cosh(\sqrt{c}\,\delta) = \lVert x\rVert/x_n$. On that axis the floor does not grow with the height. Two cases return `inf`/NaN at a finite radius: the pairwise operations past a scaled distance $\sqrt{c}\,d = 88.72$ in float32 (709.78 in float64), where $\lVert r\rVert^2$ overflows, and `expmap` for an exactly vertical upward step longer than $\theta = 87.34$ in float32 (708.40 in float64), where $e^{-\theta}$ underflows. See [the half-space numerics](../user-guide/numerical-stability/limits-by-manifold.md#half-space).
 
 !!! note "Projection, retraction and membership"
     `proj` floors the height at the dtype's smallest normal number, `jnp.finfo(dtype).tiny`, so a valid point is returned unchanged. `retraction` is `proj((x_s + v_s, x_n·exp(v_n/x_n)))`: first order, exact for vertical steps, and never outside the half-space, where the plain `x + v` leaves it for large downward steps. `is_in_manifold` checks that `x` is finite with `x_n > 0`; `atol` is accepted and unused, as for `ProperVelocity`.
@@ -347,7 +347,7 @@ point at infinity, which a `Poincare.proj`-projected point never reaches.
 `hyperboloid_to_halfspace` and `pv_to_halfspace` do not floor $x_n$. `klein_to_halfspace`
 is limited by the Klein chart's own rounding, relative error $\varepsilon\cosh^2(a)$ at
 scaled radius $a$, in every spelling (see
-[the Klein chart's floor](../user-guide/numerical-stability.md#klein-chart-ceiling)).
+[the Klein chart's floor](../user-guide/numerical-stability/limits-by-manifold.md#klein)).
 
 ::: hyperbolix.manifolds.isometry_mappings
     options:
@@ -578,4 +578,4 @@ x_hyperboloid_recovered = isometry_mappings.poincare_to_hyperboloid(x_poincare, 
 !!! warning "Float32 Precision"
     The Poincaré and Klein charts hold pairwise ops to a fixed scaled radius $\sqrt{c}\,d$ in float32 (Poincaré 12.65, Klein 6.32, at every $c$). The hyperboloid has no fixed radius: its float32 error grows as $\varepsilon\sinh(\sqrt{c}\,d)$ and loses its last digit between about 16.6 and 18. Past these, use float64 (`jax_enable_x64` plus `dtype=jnp.float64`).
 
-See the [Numerical Stability](../user-guide/numerical-stability.md) guide for details.
+See the [Numerical Stability](../user-guide/numerical-stability/index.md) guide for details.

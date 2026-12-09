@@ -85,7 +85,7 @@ is the GGBall weighted gyromidpoint (the Poincaré analog of `lorentz_midpoint`)
 `form="variance"` is accurate far out and builds an `(N, M, C)` deviation tensor; the opt-in
 `form="gemm"` (since 1.7.0) needs only matrix products and is meant for clouds at moderate radius: past
 scaled radius about 8 its float32 tail error and its second derivatives in the points are worse
-(see [the batch mean](../../user-guide/numerical-stability.md#poincare-batchnorm-mean)).
+(see [the batch mean](../../user-guide/numerical-stability/limits-by-layer.md#midpoints-residuals-and-batch-statistics)).
 
 ::: hyperbolix.nn.poincare_midpoint
     options:
