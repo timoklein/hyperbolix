@@ -130,7 +130,7 @@ class HyperboloidMLA(nnx.Module):
     Float32 score floor
     -------------------
     The score is formed from GEMMs of the ambient coordinates, so it inherits the floor of
-    :class:`HyperboloidFullAttention` (docs: ``numerical-stability.md#attention-score-floor``):
+    :class:`HyperboloidFullAttention` (docs: ``numerical-stability/limits-by-layer.md#attention``):
     ``<q, k>_L = -q_0 k_0 + <q_s, k_s>`` subtracts two terms of size
     ``cosh(a_q) cosh(a_k) / c`` (``a = sqrt(c) d`` the scaled radius) to reach an O(1)
     difference. A typical score is off by about ``eps cosh(a_q) cosh(a_k) / (c tau)``, the
@@ -218,7 +218,7 @@ class HyperboloidMLA(nnx.Module):
         nats and cut the layer's forward plus backward time to 0.74x at 4 x 2,048 tokens. So
         ``DEFAULT`` is a reasonable choice while queries and keys stay below about ``a = 4``;
         past that, keep the pin. Measurement and the growth with radius are in the docs:
-        ``numerical-stability.md#attention-score-floor``.
+        ``numerical-stability/limits-by-layer.md#attention``.
     score_dtype : DTypeLike or None, optional
         Dtype the attention scores are formed in (default: None, the working dtype). When set,
         the spatial parts of the queries and keys are cast to it, both time coordinates are

@@ -181,7 +181,8 @@ def on_gpu() -> bool:
 
     The few tests whose float32 bound or bit-equality check cannot hold on a GPU take a GPU bound or
     reference from this, each with the measured A100 value beside it; on CPU they check exactly what
-    they checked before. List and reasons: ``docs/user-guide/numerical-stability.md#gpu-test-suite``.
+    they checked before. List: ``grep -rn on_gpu tests/``; reasons:
+    ``DEVELOPER_GUIDE.md#running-the-test-suite-on-a-gpu``.
     """
     return jax.default_backend() == "gpu"
 

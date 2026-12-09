@@ -108,7 +108,13 @@ nav:
       - Neural Network Layers: user-guide/nn-layers.md
       - Riemannian Optimizers: user-guide/optimizers.md
       - Batching & JIT: user-guide/batching-jit.md
-      - Numerical Stability: user-guide/numerical-stability.md
+      - Numerical Stability:
+          - Overview: user-guide/numerical-stability/index.md
+          - Troubleshooting: user-guide/numerical-stability/troubleshooting.md
+          - Limits by Manifold: user-guide/numerical-stability/limits-by-manifold.md
+          - Limits by Layer: user-guide/numerical-stability/limits-by-layer.md
+          - Precision on GPUs: user-guide/numerical-stability/precision-on-gpus.md
+          - Derivatives and Curvature: user-guide/numerical-stability/derivatives-and-curvature.md
       - Training Workflows: user-guide/training-workflows.md
   - API Reference:
       - Manifolds: api-reference/manifolds.md

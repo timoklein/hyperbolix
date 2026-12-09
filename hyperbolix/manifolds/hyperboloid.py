@@ -2541,10 +2541,10 @@ class Hyperboloid(ManifoldBase):
         ``egrad2rgrad``, where no more accurate formula exists, and in the layers that form
         ``<x, y>_L`` through a matrix product (attention scores, the MLR heads, the FGG product
         ``x @ V``), which carry this error at large radius
-        (``docs/user-guide/numerical-stability.md#hyperboloid-known-limitations``). Do not
+        (``docs/user-guide/numerical-stability/limits-by-layer.md``). Do not
         use it to recover ``⟨x, x⟩_L = -1/c``, to check manifold membership, or to form distances —
         use ``dist``/``sqdist``/``tangent_inner``/``is_in_manifold``, which are cancellation-free
-        (see ``docs/user-guide/numerical-stability.md``).
+        (see ``docs/user-guide/numerical-stability/index.md``).
         """
         return _minkowski_inner(self._cast(x), self._cast(y))
 

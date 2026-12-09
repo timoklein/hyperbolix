@@ -17,8 +17,8 @@ For per-method signatures and full API surface, see the
 | Cross-curvature transformations (`c_in != c_out`) | `Hyperboloid` + `HTCLinear` | Native cross-curvature support in HTC layers |
 | No projection or constraint drift | `ProperVelocity` | Unconstrained $\mathbb{R}^n$; pairwise ops go through the hyperboloid, so the accuracy is the hyperboloid's |
 | Spherical / cyclic data, or learning the *sign* of curvature | `Stereographic` | One signed-`c` manifold spans hyperbolic (`c>0`), Euclidean (`c=0`), and spherical (`c<0`), differentiable across zero (Bachmann et al. 2020) |
-| Straight-line geodesics, Einstein midpoint aggregation, or porting Klein-model code (Mao et al. 2024; Zhang et al. 2026) | `Klein` | Geodesics are chords of the ball; `einstein_midpoint` is a closed-form weighted mean. Scaled radius $\sqrt{c}\,d_0$ is limited to 6.32 in float32 (13.86 in float64) at `c=1`, half the Poincaré ball's — see the [numerical-stability guide](numerical-stability.md#klein-numerics) |
-| Horosphere / vertical-geodesic structure (horospheres centred at infinity are the planes $x_n = \text{const}$), or porting half-space code (HTorch) | `HalfSpace` | Conformal metric $\lVert dx\rVert^2/(c\,x_n^2)$ with the height as the last coordinate and origin $e_n/\sqrt{c}$. Pairwise ops are cancellation-free, and points on the vertical axis through the origin are stored to full precision at every height in the dtype's normal range. Pairwise `dist`/`logmap` return `inf`/NaN past scaled distance $\sqrt{c}\,d = 88.7$ in float32 (709.8 in float64) — see the [numerical-stability guide](numerical-stability.md#halfspace-numerics) |
+| Straight-line geodesics, Einstein midpoint aggregation, or porting Klein-model code (Mao et al. 2024; Zhang et al. 2026) | `Klein` | Geodesics are chords of the ball; `einstein_midpoint` is a closed-form weighted mean. Scaled radius $\sqrt{c}\,d_0$ is limited to 6.32 in float32 (13.86 in float64) at `c=1`, half the Poincaré ball's — see the [numerical-stability guide](numerical-stability/limits-by-manifold.md#klein) |
+| Horosphere / vertical-geodesic structure (horospheres centred at infinity are the planes $x_n = \text{const}$), or porting half-space code (HTorch) | `HalfSpace` | Conformal metric $\lVert dx\rVert^2/(c\,x_n^2)$ with the height as the last coordinate and origin $e_n/\sqrt{c}$. Pairwise ops are cancellation-free, and points on the vertical axis through the origin are stored to full precision at every height in the dtype's normal range. Pairwise `dist`/`logmap` return `inf`/NaN past scaled distance $\sqrt{c}\,d = 88.7$ in float32 (709.8 in float64) — see the [numerical-stability guide](numerical-stability/limits-by-manifold.md#half-space) |
 | You don't know which to pick | `Hyperboloid` (or `ProperVelocity`) | Robust at `c=1.0`; PV adds no-projection convenience |
 
 !!! tip "Single best default"
@@ -389,7 +389,7 @@ the spatial part of `halfspace_to_hyperboloid`.
     Mapping into Klein halves the representable radius: a point past scaled radius 6.32
     (float32) / 13.86 (float64), at every $c$, lands outside `Klein.proj`'s margin, and the
     maps into Klein do not project. Call `Klein.proj` after mapping far points in. Details:
-    [Klein chart ceiling](numerical-stability.md#klein-chart-ceiling).
+    [Klein chart ceiling](numerical-stability/limits-by-manifold.md#klein).
 
 !!! note "The half-space model: height last, origin at $e_n/\sqrt{c}$"
     A `HalfSpace` point keeps its height $x_n > 0$ in the last coordinate, and its origin is
@@ -471,6 +471,6 @@ in the [API reference](../api-reference/nn-layers/index.md):
 ## See Also
 
 - **[API Reference: Manifolds](../api-reference/manifolds.md)** — full method signatures and docstrings.
-- **[Numerical Stability Guide](numerical-stability.md)** — when to use float64, the conformal factor, and where each model's chart stops.
+- **[Numerical Stability Guide](numerical-stability/index.md)** — when to use float64, the conformal factor, and where each model's chart stops.
 - **[Batching & JIT Guide](batching-jit.md)** — `jax.vmap` patterns, JIT static arguments, version_idx as a static vs. dynamic argument.
 - **[Training Workflows](training-workflows.md)** — end-to-end training examples.

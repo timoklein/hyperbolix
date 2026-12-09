@@ -90,7 +90,7 @@ they convert the gradient to a Riemannian one, move along the manifold and
 transport the momentum or moments; every plain `nnx.Param` gets the Euclidean
 update. Riemannian math runs in the manifold's dtype; updates and moments keep
 each parameter's storage dtype (see
-[Storage vs. Compute Dtype](../user-guide/numerical-stability.md#storage-vs-compute-dtype)).
+[Storage vs. Compute Dtype](../user-guide/numerical-stability/precision-on-gpus.md#float64-and-the-x64-mode)).
 
 ::: hyperbolix.optim.manifold_metadata
     options:

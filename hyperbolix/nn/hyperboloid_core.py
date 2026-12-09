@@ -494,7 +494,7 @@ def hyperboloid_midpoint(
     when queries and keys sit near the origin and the scores are accurate
     (``logs/2026-09-30_helm-decisions/far_values_gemm_probe.out``). So ``"gemm"`` does not
     break only where GEMM-formed attention scores already have
-    (``docs/user-guide/numerical-stability.md#attention-score-floor``). Pick it where the
+    (``docs/user-guide/numerical-stability/limits-by-layer.md#attention``). Pick it where the
     cost matters (long sequences) and the points stay well inside ``a ≈ 6`` in float32, or
     run in float64; otherwise use ``"variance"``.
 

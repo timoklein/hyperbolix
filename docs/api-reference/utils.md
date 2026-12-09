@@ -12,7 +12,7 @@ Most per-sample norms in the library use the max-scaled `safe_norm` / `safe_hypo
 `safe_normalize`, which read the input twice and are safe over the full float32 range; use them in
 your own code. A few hot operations (`proj`, `Hyperboloid.dist_0`, `Poincare.expmap`, `HTCLinear`
 and the FHCNN/FGG linears) use a single reduction instead. See
-[Norms: one reduction, gradient-safe at zero](../user-guide/numerical-stability.md#safe-norms).
+[Norms: one reduction, gradient-safe at zero](../user-guide/numerical-stability/derivatives-and-curvature.md#norms-in-your-own-code).
 
 ::: hyperbolix.utils.math_utils
     options:
@@ -67,7 +67,7 @@ with jax.default_matmul_precision("highest"):
     ...
 ```
 
-The full list of pinned sites and the measured costs are in [TF32 on Ampere and Hopper GPUs](../user-guide/numerical-stability.md#tf32-on-ampere-and-hopper-gpus).
+The full list of pinned sites and the measured costs are in [TF32 on Ampere and Hopper GPUs](../user-guide/numerical-stability/precision-on-gpus.md#tf32-in-float32-matrix-products).
 
 ::: hyperbolix.utils.precision
     options:
@@ -247,4 +247,4 @@ The Gromov delta quantifies tree-likeness:
 See also:
 
 - [Manifolds API](manifolds.md): Core geometric operations
-- [Numerical Stability Guide](../user-guide/numerical-stability.md): Best practices
+- [Numerical Stability Guide](../user-guide/numerical-stability/index.md): Best practices

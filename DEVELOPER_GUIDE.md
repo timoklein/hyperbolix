@@ -56,6 +56,25 @@ Out of memory: use fewer xdist workers (`-n 4`) or the `-k "2-float32"` slice.
 Passes locally but fails in CI: check `uv lock --check` and `.python-version`
 (the Python version CI uses).
 
+### Running the test suite on a GPU
+
+The float32 bounds in the tests are measured on CPU, which CI uses. The suite passes on an A100
+too. A few tests cannot hold their CPU bound on a GPU: they take a GPU bound or reference from
+the session fixture `on_gpu` (`tests/conftest.py`, true when JAX's default backend is a GPU),
+and on CPU every test checks what it checked before. Each GPU bound covers the value measured
+on an A100 by a factor of about 1.5 to 2, and the test states both. `grep -rn on_gpu tests/`
+lists these tests. Two GPU processes can compile the same program differently under load; the
+user guide's page "Precision on GPUs" gives the XLA flag that makes the program independent of
+the load.
+
+### The barriers in the Möbius `expmap`
+
+The Poincaré and stereographic `expmap` (`hyperbolix/manifolds/_gyrovector_core.py`) materialize
+both Gram-Schmidt passes with `jax.lax.optimization_barrier`, so that every consumer reads one
+copy. Without them an A100 recomputed a pass in each fusion, and tiny antiparallel steps from a
+base point at the cap left the ball by up to 16 %. Inside a larger jitted program the barriers
+change fusion, so results move at rounding level. Keep the barriers when editing `expmap`.
+
 ## CI
 
 CI (`.github/workflows/ci.yaml`) runs on pushes to `main` and on pull requests:
