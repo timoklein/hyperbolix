@@ -264,21 +264,14 @@ class _GyroBatchNormBase(nnx.Module):
     ) -> Float[Array, "... F"]:
         """Apply gyrogroup batch normalization to on-manifold points.
 
-        One polar frame per point centres it, ``(⊖mu) ⊕ x`` (on the hyperboloid, or on PV's exact lift), and
-        one norm of the centred spatial part gives both its distance from ``mu`` (the gyro-translation is an
-        isometry), from which the Fréchet variance is formed, and the radius the scaling acts on. The scaling
-        ``(gamma / sqrt(var + norm_eps)) ⊗ ·`` (:func:`_sinh_scale`) acts on spatial parts and the bias ``w ⊕ ·``
-        (:meth:`_add_bias`, the boost) on them, and the result is on the manifold by construction (no trailing
-        ``proj``). Equal to the composition ``frechet_variance``, ``gyro_difference``, ``scalar_mul``,
-        ``addition``, ``proj`` to rounding, first derivatives included; the variance's second derivative in an
-        input at the exact origin is finite and right, where ``dist``'s was not.
+        Centers each point with ``(⊖mu) ⊕ x`` (on the hyperboloid, or on PV's exact lift),
+        computes the Fréchet variance from the centered geodesic radii, applies gyro-scaling
+        ``(gamma / sqrt(var + norm_eps)) ⊗ ·``, and adds the learned gyro-bias ``w ⊕ ·``.
+        The output lies on the manifold by construction.
 
-        The variance reads only the spatial part of each centred point, as ``dist_0`` reads a radius, so it is the
-        same number the scaling divides by. For points off the sheet of the ``c`` they are called with (a time
-        coordinate built at another curvature, not float32 rounding) it therefore differs from 1.6's
-        ``frechet_variance``, which read the stored time coordinates through ``dist``: points on the ``c = 1``
-        sheet called at ``c = 0.8`` give a batch variance of 2.029 against 2.071 (dimension 8, batch 64). On the
-        sheet the two agree to rounding.
+        The variance reads only the spatial part of each centered point (matching ``dist_0``),
+        so for on-sheet inputs it equals ``frechet_variance`` while remaining twice
+        differentiable at the origin.
 
         Parameters
         ----------
@@ -364,19 +357,10 @@ class HyperboloidGyroBatchNorm(_GyroBatchNormBase):
     (HELM, He et al. 2025) via :func:`hyperboloid_midpoint` — exact and JIT-friendly,
     matching the estimator the ILNN GyroBN reference uses in practice.
 
-    Centering uses :meth:`Hyperboloid.gyro_difference`. The general spelling
-    ``addition(scalar_mul(-1, mu), x)`` is an ambient Lorentz boost whose large
-    terms cancel when a far-away mean lies close to its batch points. The dedicated
-    difference uses a Cartesian inverse boost when either endpoint's scaled spatial
-    radius is at most 1e-1 and the stable polar frame otherwise. The Cartesian branch
-    preserves the derivative with respect to an origin mean; the earlier value-only
-    origin fallback did not.
-
-    One norm of each centred point gives its distance from the mean (the Fréchet variance) and
-    the radius the gyro scaling acts on. The bias ``w ⊕ x`` keeps the general boost (the spatial
-    part of :meth:`Hyperboloid.addition`): its base point is the learned bias and its result is
-    generally far from the origin, where the boost is well conditioned. The time slot is formed
-    once, from the output's spatial part.
+    Centering uses :meth:`Hyperboloid.gyro_difference`, avoiding the large-radius
+    cancellation of an ambient inverse Lorentz boost while preserving derivatives
+    at the origin. The bias ``w ⊕ x`` uses the spatial part of :meth:`Hyperboloid.addition`,
+    rebuilding the time coordinate once from the output's spatial part.
     """
 
     _manifold_cls = Hyperboloid
@@ -411,25 +395,12 @@ class PVGyroBatchNorm(_GyroBatchNormBase):
     spatial part of a hyperboloid point, so the batch mean is the closed-form Lorentz
     centroid :class:`HyperboloidGyroBatchNorm` uses, taken on the exact lift
     :func:`~hyperbolix.manifolds.isometry_mappings.pv_to_hyperboloid` and mapped back.
-    The centroid commutes with the gyro-translation used for centering, so the output's
-    Fréchet mean lies close to the bias point with spread close to ``gamma``. The earlier
-    log-Euclidean mean ``expmap_0(mean_i logmap_0(x_i))`` does not commute with it: for
-    a batch of spread 2 centered at distance 2 to 5 from the origin (``c = 1``,
-    ``gamma = 1``), the output's Fréchet mean was 0.73-0.77 from the bias point and its
-    spread 0.59-0.63; the centroid gives 8.2e-3 and 1.000.
+    Because the centroid commutes with the centering gyro-translation, the normalized
+    output's Fréchet mean stays close to the learned bias with spread close to ``gamma``.
 
-    Centering uses :meth:`ProperVelocity.gyro_difference`. PV gyroaddition is the
-    spatial part of a Lorentz boost, so the general inverse-addition spelling can
-    lose the small difference between a far-away mean and a nearby batch point.
-    The dedicated PV operation lifts both points exactly to the hyperboloid. It
-    inherits the Cartesian inverse-boost branch when either endpoint's scaled
-    spatial radius is at most 1e-1 and the stable polar frame otherwise, including
-    the repaired derivative with respect to an origin mean.
-
-    One norm of each centred point gives its distance from the mean (the Fréchet variance) and
-    the radius the gyro scaling acts on. The bias ``w ⊕ x`` keeps the general boost
-    (:meth:`ProperVelocity.addition`): its result is as far from the origin as its base point,
-    which is the regime the boost is good at.
+    Centering uses :meth:`ProperVelocity.gyro_difference`, avoiding large-radius
+    cancellation while preserving derivatives at the origin. The bias ``w ⊕ x`` uses
+    :meth:`ProperVelocity.addition`.
     """
 
     _manifold_cls = ProperVelocity

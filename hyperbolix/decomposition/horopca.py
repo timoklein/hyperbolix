@@ -130,17 +130,10 @@ def horo_projection(
           -c·⟨mp, mp⟩_L = 1 + c·(‖x_s^⊥‖² + (K - 1)·n₀²)
           x_s^⊥ = x_s - Σ_k g_k·r·q_k,   n₀ = -[1/(c·(x₀ + r)) + r·(1 - Σ_k g_k)]/(K - 1)
 
-      with ``1/(c·(x₀ + r)) = x₀ - r`` on the sheet — the same cancellation-free spelling
-      :func:`~hyperbolix.manifolds.hyperboloid._busemann_arg` uses for its own radial term. Every
-      term is non-negative, so the result is ``≥ 1`` analytically and the ``MIN_NORM`` floor the
-      literal ``_minkowski_inner`` needed is gone (a non-finite input now stays loud).
-
-    Measured, ``c = 1``, ``D = 16``, a point 1e-3 rad off ``q_1`` — geodesic error of the float32
-    projection against the same call in float64, as-is → this form: 7.9e-3 → 1.0e-4 at ``a = 8``,
-    0.18 to 0.31 → 3.8e-4 at 9, 0.58 → 6.7e-4 at 10, 2.5 → 2.6e-3 at 12, 9.2 → 2.8e-2 at 14. The
-    Busemann coordinates the projection is supposed to preserve come back to ≤1.5e-4 (as-is 4e-2 to
-    0.17). Steps (2) and (3) are untouched: the unit tangent is built at origin scale and the
-    geodesic walk goes through ``_dist``/``_expmap``, both already cancellation-free.
+      with ``1/(c·(x₀ + r)) = x₀ - r`` on the sheet. Every term is non-negative, so the
+      result is ``≥ 1`` analytically without a floor and stays accurate at large radius.
+      Steps (2) and (3) build the unit tangent at origin scale and walk the geodesic via
+      ``_dist``/``_expmap``.
 
     Args:
         x_A: Hyperboloid point, shape (A,), A = D + 1.

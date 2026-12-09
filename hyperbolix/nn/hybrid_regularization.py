@@ -59,8 +59,11 @@ class HyperPPFeatureScaling(nnx.Module):
 
     Examples
     --------
+    >>> import jax.numpy as jnp
     >>> from flax import nnx
     >>> from hyperbolix.nn import HyperPPFeatureScaling
+    >>>
+    >>> x = jnp.ones((4, 64))
     >>>
     >>> # Parameter-free mode
     >>> layer = HyperPPFeatureScaling(dim=64, rngs=nnx.Rngs(0))

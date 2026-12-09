@@ -126,13 +126,13 @@ def extract_patches(
 ) -> Float[Array, "batch out_height out_width kernel_h kernel_w in_channels"]:
     """Extract receptive-field patches for hyperboloid convolutions.
 
-    The one layer that calls it is ``HyperboloidFHNNConv2D``, on its patch path (with an
-    activation or an active dropout). ``HyperboloidFHCNNConv2D``, ``HyperboloidFGGConv2D``,
-    ``HyperboloidILNNConv2D`` and the FHNN conv's other path form their products with a
-    native convolution and a window sum instead, and pad as this function does. The
-    patches are returned in **point-major** ``(kh, kw, C)`` order so that the
-    downstream per-point op (``hcat``) can consume them as
-    ``(K, C)`` after flattening; this is why the channel-major output of
+    The one layer that calls it is ``HyperboloidFHNNConv2D``, on its patch path (when
+    dropout is active). ``HyperboloidFHCNNConv2D``, ``HyperboloidFGGConv2D``,
+    ``HyperboloidILNNConv2D``, and ``HyperboloidFHNNConv2D`` without active dropout form
+    their products with a native convolution and a window sum instead, and pad as this
+    function does. The patches are returned in **point-major** ``(kh, kw, C)`` order so
+    that the downstream per-point op (``hcat``) can consume them as ``(K, C)`` after
+    flattening; this is why the channel-major output of
     ``jax.lax.conv_general_dilated_patches`` is transposed.
 
     Padding is applied **manually** because the conv primitive zero-pads, and zero is
@@ -446,75 +446,20 @@ def hyperboloid_midpoint(
     this is linear in the number of points. All contractions use HIGHEST
     precision. Output time is reconstructed from the normalized spatial part.
 
-    ``centroid_form="gemm"`` instead evaluates ``-c<h,h>_L = c*(h_0² - ||h_s||²)`` on ``h`` itself,
-    the literal HELM centroid ``h / sqrt(c*|<h,h>_L|)`` (floored at ``eps``), with the same
-    time rebuild. Its cost is one GEMM plus ``O(N*A)`` work, against the variance form's
-    elementwise ``(..., N, M, D)`` intermediate, which in attention (``N = S`` queries,
-    ``M = T`` keys) is ``S*T*D`` per head: ``O(S*T*D)`` work outside the GEMM, and as much
-    memory where XLA materializes it (measured: XLA:CPU does in the backward, XLA:GPU fused
-    it away; ``logs/2026-09-30_helm-centroid/``). The price is cancellation: the two
-    squares are ``O(cosh²(a))`` at scaled radius ``a = sqrt(c)*d``, so when ``-c<h,h>_L ≈ 1`` (a tight
-    cloud, or a peaked softmax row) it loses relative accuracy of about ``eps*cosh²(a)``
-    (float32: 9e-5 at ``a = 4``, 0.27 at ``a = 8``), and the midpoint's geodesic error is of
-    the same order (measured, float32, M = 16: 1.2e-4 at ``a = 4``, 0.35 at ``a = 8``;
-    ``logs/2026-09-30_helm-centroid/accuracy_probe.out``). Spread clouds lose less, as
-    ``-c<h,h>_L`` grows with the spread. The default, ``"variance"``, is unchanged bit for
-    bit.
+    ``centroid_form="gemm"`` instead evaluates ``-c<h,h>_L = c*(h_0² - ||h_s||²)`` on ``h``
+    itself — one GEMM plus ``O(N*A)`` work, avoiding the ``(..., N, M, D)`` variance
+    intermediate. The trade-off is cancellation in the normalizer: the two squares are
+    ``O(cosh²(a))`` at scaled radius ``a = sqrt(c)*d``, so for a tight cloud or peaked
+    softmax row the relative error grows as ``eps*cosh²(a)`` (depending on the radius of
+    ``points`` alone, not on how the weights were formed).
 
-    The gemm value is floored at its exact lower bound: by the identity above,
-    ``-c<h,h>_L >= T * sum_m w_m / t_m`` for non-negative weights, with equality for coincident
-    points, and the bound has no cancellation (one more contraction, ``weights @ (1/t)``). Where
-    rounding takes the GEMM value below the bound, the bound replaces it; that removes the
-    catastrophic rows (a value rounded to or below zero, normalized by ``sqrt(eps)``), and the bound
-    is nearly exact for coincident points and for spread along one ray (it misses only the angular
-    part of the spread). Float32, 64 clusters of 16 points, largest geodesic error over the rows: at
-    ``a = 8`` 8.1 before and 0.28 after for coincident points, at ``a = 10`` 8.1 before and 1.7 to
-    2.1 after; median of radial clusters at ``a = 10``: 1.5 before, 8.9e-4 after (``"variance"``:
-    6.8e-4; ``logs/2026-12-04_v1.7/L-mid/values_probe.out``). Rows whose GEMM value rounds *above*
-    the bound keep the ``eps*cosh²(a)`` error, so the advice below stands. Where the floor does not
-    bind, values and gradients are the unfloored form's bit for bit. Rows with a negative weight, and
-    ``c <= 0``, are never floored (the bound does not hold there). The floor corrects the value only:
-    derivatives are the GEMM form's, evaluated at the corrected value. Differentiating the bound
-    instead would drop the spread term's derivatives wherever the floor binds, which loses the whole
-    second derivative in the points even at coincident points in float64.
-
-    In float32 rows where the floor binds, the GEMM form's derivatives still carry the stored points'
-    rounding off the sheet, which the corrected value no longer matches. The first derivatives (points,
-    weights, ``c``) and the mixed weights-points second derivative come out better than v1.6.0's; the
-    second derivative in the weights comes out worse. Coincident clusters (M = 4, D = 8, ``c = 1``),
-    largest error against the float64 variance form, in units of the natural scale, 1.7.0 against
-    v1.6.0: at ``a = 8`` weights 0.33 against 0.87, ``c`` 4e-23 against 0.2, weights-weights 2.3
-    against 0.58; at ``a = 10`` points 8.0 against 3.2e3, weights 25 against 3.3e3, ``c`` 3e-8 against
-    0.31, weights-weights 1.8e3 against 1.1 (``logs/2026-12-04_v1.7/L-mid/review_floor2_deriv_w.out``).
-    For second-order methods on far points, use ``"variance"`` (errors below 1e-5 there).
-
-    The error depends on the radius of the ``points`` alone, not on how the weights
-    were formed: in attention, float32 ``"gemm"`` loses the centroid of values at ``a = 9``
-    (5.7 to 11 nats from the float64 run, against 5e-7 to 4.5e-4 for ``"variance"``) even
-    when queries and keys sit near the origin and the scores are accurate
-    (``logs/2026-09-30_helm-decisions/far_values_gemm_probe.out``). So ``"gemm"`` does not
-    break only where GEMM-formed attention scores already have
-    (``docs/user-guide/numerical-stability/limits-by-layer.md#attention``). Pick it where the
-    cost matters (long sequences) and the points stay well inside ``a ≈ 6`` in float32, or
-    run in float64; otherwise use ``"variance"``.
-
-    Historical measurements of the preceding radius/direction variance form
-    (probe C.i in ``logs/2026-09-08_hyperboloid_tangent_primitives``, M = 16,
-    D = 16, c = 0.5, uniform weights, four seeds) reported median geodesic
-    errors against a longdouble reference::
-
-                       a = 6      a = 8      a = 9      a = 12
-        radial         1.5e-5     1.0e-4     3.2e-4     5.0e-3
-        angular        3.6e-7     4.6e-7     3.6e-7     3.5e-7
-        mixed          3.2e-7     3.6e-7     3.6e-7     3.7e-7
-
-    Here ``a = sqrt(c)*d``; radial clouds have spread 0.3 in ``a``, angular
-    clouds have spread 0.3 radians at one radius, and mixed clouds have both.
-    These are historical value measurements, not derivative or timing guarantees
-    for this implementation. Rounding a direction by ``delta`` can cause a
-    geodesic error of order ``sinh(a)*delta``. A comparison with unrounded inputs
-    includes that storage error as well as arithmetic error; it cannot identify
-    either component by itself.
+    For ``c > 0`` and non-negative weights, the GEMM value is floored at its exact lower
+    bound ``T * sum_m w_m / t_m`` (value-only via ``stop_gradient`` on the correction, so
+    derivatives remain the GEMM form's). This prevents catastrophic rows where rounding
+    drives ``-c<h,h>_L`` to or below zero, while rows that round above the bound still carry
+    ``eps*cosh²(a)`` error. Pick ``"gemm"`` where memory or compute matters (long sequences)
+    and points stay well inside ``a ≈ 6`` in float32, or in float64; otherwise — and for
+    second-order methods on far points — use ``"variance"``.
 
     Parameters
     ----------
@@ -523,10 +468,8 @@ def hyperboloid_midpoint(
     weights : Array, shape (..., N, M)
         Combination weights (e.g. attention weights, uniform ``1/M``). Keep each row's sum near 1:
         the centroid itself does not depend on the weights' common scale, but the ``eps`` floor
-        does. Once a row sums to less than ``sqrt(eps)`` (about 3e-4) the floor can bind, and then
-        the midpoint moves toward the origin (for a tight cloud at scaled radius 1: off by about
-        0.03 at a sum of 3e-4 and by 0.6 at 1e-4, in both dtypes). An all-zero row returns the
-        origin.
+        does. Once a row sums to less than ``sqrt(eps)`` (about 3e-4), the floor can bind and
+        pull the midpoint toward the origin. An all-zero row returns the origin.
     c : float
         Curvature parameter (positive).
     eps : float, optional
@@ -548,19 +491,12 @@ def hyperboloid_midpoint(
 
     Notes
     -----
-    The identity assumes the ``points`` are *exactly* on-sheet — an assumption float storage cannot
-    honour at large radius, since ``x_0`` is only accurate to ``eps * x_0`` and the sheet constraint
-    needs ``eps * x_0^2 << 1/c`` (violated beyond ``||s|| ~ 3e3`` in float32, ``~1e8`` in float64,
-    e.g. a Poincare point lifted from the ball boundary). The old naive ``h / sqrt(-c <h,h>_L)`` was
-    self-normalizing — it put *whatever* timelike vector it got exactly onto the sheet — while the
-    identity form would return an off-sheet midpoint (which then diverges any downstream Karcher
-    iteration). To keep that invariant, only the *spatial* part of ``h / denom`` is taken and the
-    time coordinate is rebuilt as ``sqrt(||s||^2 + 1/c)`` (:func:`spatial_to_hyperboloid`, the same
-    convention as ``hyperboloid_hrc``/``hyperboloid_htc``). That reconstruction is itself cancellation-free — it adds, never
-    subtracts — so the identity's large-radius accuracy gain in the spatial scale is preserved.
-    Consequence: the output's time coordinate is a function of its spatial part, so its gradient
-    flows through the spatial components (as in every HRC/HTC layer) rather than through the input
-    time coordinates directly.
+    The identity assumes ``points`` are on-sheet, which float storage loses at large radius
+    (``eps * x_0^2`` comparable to ``1/c``). To guarantee an on-sheet output, only the spatial
+    part of ``h / denom`` is kept and the time coordinate is rebuilt as
+    ``sqrt(||s||^2 + 1/c)`` (:func:`spatial_to_hyperboloid`), which is itself
+    cancellation-free. Consequently, the output time coordinate's gradient flows through the
+    spatial components rather than through the input time coordinates directly.
     """
     if centroid_form not in ("variance", "gemm"):
         raise ValueError(f"centroid_form must be 'variance' or 'gemm', got {centroid_form!r}")
@@ -708,57 +644,27 @@ def hyperboloid_residual(
 
     Notes
     -----
-    The naive ``-ave_0^2 + ||ave_s||^2`` subtracts two ``O(||s||^2)`` squares to reach an
-    ``O(1/c)`` result, so its float32 relative error grows like ``eps * c * ||s||^2`` and the
-    computed value flips sign above ``||s|| ~ 1e4``. Both terms of the identity in the formula block are
-    non-positive for ``w_y >= 0``, so combining them adds magnitudes rather than cancelling, and the
-    accuracy of the normalizer is the accuracy of the single term ``<x - y, x - y>_L``. That term is
-    evaluated by :func:`_lorentz_sqdist_polar` as ``4(P^2 + q^2)/c`` — the hyperbolic haversine form,
-    a sum of non-negatives read off the spatial radii — and **not** as the literal
-    ``-d_0^2 + ||d_s||^2``, which is itself a difference of two ``O(e^{2a})`` squares (``a`` the
-    scaled geodesic radius) and returns noise for a radial pair once ``a`` exceeds ~8 in float32.
-    The one float32 limit that remains is the *direction* the two points share: past ``||s|| ~ 1e4``
-    the chord ``||x_hat - y_hat||`` is dominated by rounding before either form sees it, and float64
-    is required (the naive form is no better there).
+    For ``w_y >= 0``, both terms of ``<x + w_y y, x + w_y y>_L = -(1 + w_y)^2 / c - w_y * <x - y, x - y>_L``
+    are non-positive, so combining them adds magnitudes rather than cancelling. ``<x - y, x - y>_L``
+    is evaluated via :func:`_lorentz_sqdist_polar` (the hyperbolic haversine form) rather than the
+    literal ``-d_0^2 + ||d_s||^2``, avoiding catastrophic cancellation at large radius. Because
+    ``-c * <ave, ave>_L >= (1 + w_y)^2 >= 1`` for ``w_y >= 0``, the normalizer needs no ``abs()``
+    and no floor.
 
-    For ``w_y >= 0`` the normalizer needs no ``abs()`` and no floor: the difference of two
-    on-sheet points is spacelike (``<x - y, x - y>_L >= 0``, and the polar form is a sum of
-    non-negatives, so it is ``>= 0`` in floating point too), so
-    ``-c * <ave, ave>_L = (1 + w_y)^2 + c * w_y * <x - y, x - y>_L >= (1 + w_y)^2 >= 1``. The
-    output is bit-identical to the earlier ``sqrt(max(c |<ave, ave>_L|, eps))`` (so are eager
-    gradients; under ``jit`` XLA may compile the backward differently, a rounding-level change).
-    The bound holds
-    per point, so it covers per-point weight arrays as well.
+    Negative weights. ``w_y`` is not checked at runtime, so a negative weight is evaluated rather
+    than rejected. Where ``ave`` turns spacelike (``-c * <ave, ave>_L < 0``), the output is NaN,
+    signaling that the combination left the hyperboloid. This deliberately differs from the
+    HELM / LResNet reference, whose ``.abs()`` (with a ``1e-4`` clamp) turns a spacelike ``ave``
+    into a finite point that is not a midpoint of ``x`` and ``y``. For ``w_y < -1``, ``ave`` can
+    stay timelike but past-directed (``ave_0 < 0``), in which case rebuilding the time coordinate
+    returns a finite upper-sheet point without error. A learnable ``HyperboloidResidual`` weight
+    is softplus-constrained and stays in ``w_y > 0``.
 
-    Negative weights. The weight is not checked: an unconstrained ``w_y`` (HELM's raw
-    ``nn.Parameter``, a call-time ``HyperboloidResidual`` ``weight=`` override, or a direct call
-    of this function) can go negative, and ``w_y < 0`` is evaluated, not rejected. Such a weight leaves the domain of the
-    paper's guarantee: LResNet's Lemma 4.1 bounds the normalizer only for
-    ``(w_x, w_y) in R+ x R+ \\ {(0, 0)}``, where ``ave`` is future timelike, so the absolute value
-    in its Lorentzian norm is notation there, not a mechanism. Where ``ave`` turns spacelike (always
-    at ``w_y = -1``, where ``-c <ave, ave>_L = -c <x - y, x - y>_L <= 0``; for
-    ``-1 < w_y < 0`` once ``x`` and ``y`` are far enough apart), ``-c <ave, ave>_L < 0`` and the
-    output is NaN: the intended signal that the combination has left the hyperboloid. This
-    deliberately differs from the HELM / LResNet reference, whose ``.abs()`` (with a ``1e-4``
-    clamp) turns a spacelike ``ave`` into a valid-looking hyperboloid point that is not a
-    midpoint of ``x`` and ``y`` in any sense. One case stays silent: for ``w_y < -1``, ``ave``
-    can be timelike but past-directed (``ave_0 < 0``); the normalizer is then finite and the
-    time-coordinate rebuild below returns the upper-sheet point with spatial part
-    ``ave_s / sqrt(-c <ave, ave>_L)``, with no error. A learnable
-    ``HyperboloidResidual`` weight is softplus-constrained and stays in the domain.
-
-    The identity assumes ``x``, ``y`` are *exactly* on-sheet — an assumption float storage cannot
-    honour at large radius, since ``x_0`` is only accurate to ``eps * x_0`` and the sheet constraint
-    needs ``eps * x_0^2 << 1/c`` (violated beyond ``||s|| ~ 3e3`` in float32, ``~1e8`` in float64,
-    e.g. a Poincare point lifted from the ball boundary). The old naive ``ave / sqrt(-c <ave,ave>_L)``
-    was self-normalizing — it put *whatever* timelike vector it got exactly onto the sheet — while
-    the identity form would return an off-sheet point. To keep that invariant, only the *spatial*
-    part of ``ave / denom`` is taken and the time coordinate is rebuilt as
-    ``sqrt(||s||^2 + 1/c)`` (:func:`spatial_to_hyperboloid`, the same convention as ``hyperboloid_hrc``/``hyperboloid_htc``).
-    That reconstruction is itself cancellation-free — it adds, never subtracts — so the identity's
-    large-radius accuracy gain in the spatial scale is preserved. Consequence: the output's time
-    coordinate is a function of its spatial part, so its gradient flows through the spatial
-    components (as in every HRC/HTC layer) rather than through the input time coordinates directly.
+    To guarantee an on-sheet output at large radius (where float storage violates the sheet
+    constraint), only the spatial part of ``ave / denom`` is kept and the time coordinate is
+    rebuilt as ``sqrt(||s||^2 + 1/c)`` (:func:`spatial_to_hyperboloid`). Consequently, the output
+    time coordinate's gradient flows through the spatial components rather than through the input
+    time coordinates directly.
 
     References
     ----------
@@ -1234,7 +1140,7 @@ def hyperboloid_htc(
     >>> # Apply HTC
     >>> y = hyperboloid_htc(x, linear, 1.0, c_out=2.0)
     >>> y.shape
-    (4,)  # (3 spatial + 1 time)
+    (4,)
     """
     if c_out is None:
         c_out = c

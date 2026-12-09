@@ -10,8 +10,8 @@ Dimension key:
   A: ambient dimension (n+1, hyperboloid time+space)
 
 References:
-    Mathieu et al. "Continuous Hierarchical Representations with Poincaré Variational Auto-Encoders"
-    NeurIPS 2019. https://arxiv.org/abs/1901.06033
+    Nagano et al. "A Wrapped Normal Distribution on Hyperbolic Space for Gradient-Based Learning"
+    ICML 2019. https://arxiv.org/abs/1902.02992
 """
 
 import jax.numpy as jnp

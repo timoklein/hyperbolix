@@ -62,9 +62,13 @@ class HyperboloidHRCDropout(nnx.Module):
 
     Examples
     --------
+    >>> import jax
+    >>> import jax.numpy as jnp
     >>> from flax import nnx
+    >>> from hyperbolix.manifolds import Hyperboloid
     >>> from hyperbolix.nn import HyperboloidHRCDropout
     >>>
+    >>> x = jax.vmap(Hyperboloid().proj, in_axes=(0, None))(jnp.ones((4, 65)), 1.0)
     >>> dropout = HyperboloidHRCDropout(rate=0.1, rngs=nnx.Rngs(dropout=42))
     >>> y = dropout(x, 1.0, c_out=1.0, deterministic=False)
     """
@@ -154,9 +158,13 @@ class HyperboloidHRCLayerNorm(nnx.Module):
 
     Examples
     --------
+    >>> import jax
+    >>> import jax.numpy as jnp
     >>> from flax import nnx
+    >>> from hyperbolix.manifolds import Hyperboloid
     >>> from hyperbolix.nn import HyperboloidHRCLayerNorm
     >>>
+    >>> x = jax.vmap(Hyperboloid().proj, in_axes=(0, None))(jnp.ones((4, 65)), 1.0)
     >>> ln = HyperboloidHRCLayerNorm(dim=65, rngs=nnx.Rngs(0))
     >>> y = ln(x, 1.0, c_out=2.0)
     """
@@ -253,9 +261,13 @@ class HyperboloidHRCRMSNorm(nnx.Module):
 
     Examples
     --------
+    >>> import jax
+    >>> import jax.numpy as jnp
     >>> from flax import nnx
+    >>> from hyperbolix.manifolds import Hyperboloid
     >>> from hyperbolix.nn import HyperboloidHRCRMSNorm
     >>>
+    >>> x = jax.vmap(Hyperboloid().proj, in_axes=(0, None))(jnp.ones((4, 65)), 1.0)
     >>> rms = HyperboloidHRCRMSNorm(dim=65, rngs=nnx.Rngs(0))
     >>> y = rms(x, 1.0, c_out=2.0)
     """
@@ -366,8 +378,13 @@ class HyperboloidHRCBatchNorm(nnx.Module):
 
     Examples
     --------
+    >>> import jax
+    >>> import jax.numpy as jnp
     >>> from flax import nnx
+    >>> from hyperbolix.manifolds import Hyperboloid
     >>> from hyperbolix.nn import HyperboloidHRCBatchNorm
+    >>>
+    >>> x = jax.vmap(Hyperboloid().proj, in_axes=(0, None))(jnp.ones((4, 65)), 1.0)
     >>>
     >>> # Create batch norm layer
     >>> bn = HyperboloidHRCBatchNorm(dim=65, rngs=nnx.Rngs(0))

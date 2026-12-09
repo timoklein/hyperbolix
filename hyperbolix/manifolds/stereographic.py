@@ -21,11 +21,11 @@ across zero):
 Internally the paper's curvature ``κ = -c``. Every private function sets ``k = -c`` once and then
 follows the geoopt/Bachmann formulas verbatim. **This is sign-flipped from the paper/geoopt ``κ``**
 (their ``κ > 0`` = spherical ↔ our ``c < 0`` = spherical): the sign is chosen so ``c`` matches every
-other hyperbolix manifold and so ``Stereographic(c)`` matches ``Poincare(c)`` for ``c > 0``. ``addition``, ``gyration``,
-``proj``, the conformal factor, ``ptransp``, ``ptransp_0``, ``tangent_inner``, ``tangent_norm``, ``egrad2rgrad``,
-``retraction`` and ``dist_0`` return ``Poincare``'s bits; ``dist``, ``logmap``, ``expmap``, ``expmap_0``, ``logmap_0``
-and ``scalar_mul`` agree only to rounding (float32: ``logmap`` within 5.2e-7 relative up to scaled radius 12, the
-largest over 1.2 million random pairs at ``c`` from 0.01 to 10 in dimension 2 to 512; the others within 3.7e-7).
+other hyperbolix manifold and so ``Stereographic(c)`` matches ``Poincare(c)`` for ``c > 0``
+(``addition``, ``gyration``, ``proj``, ``conformal_factor``, ``ptransp``, ``ptransp_0``,
+``tangent_inner``, ``tangent_norm``, ``egrad2rgrad``, ``retraction``, and ``dist_0`` are
+identical to ``Poincare``; ``dist``, ``logmap``, ``expmap``, ``expmap_0``, ``logmap_0``, and
+``scalar_mul`` agree to rounding).
 
 Euclidean-limit factor of 2 (a classic gyrovector-space gotcha)
 ---------------------------------------------------------------
@@ -671,8 +671,8 @@ class Stereographic(ManifoldBase):
         >>> from hyperbolix.manifolds import Stereographic
         >>> m = Stereographic(dtype=jnp.float64)
         >>> x, y = jnp.array([0.1, 0.2]), jnp.array([0.3, 0.4])
-        >>> m.dist(x, y, c=1.0)      # hyperbolic
-        >>> m.dist(x, y, c=-1.0)     # spherical
+        >>> d_hyp = m.dist(x, y, c=1.0)      # hyperbolic
+        >>> d_sph = m.dist(x, y, c=-1.0)     # spherical
     """
 
     def origin(self, c: ScalarCurvature, *, dim: int) -> Float[Array, "dim"]:

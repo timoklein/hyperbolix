@@ -27,6 +27,8 @@ per-factor sequence explicitly: a tuple of floats, or the outputs of
     >>> parts = product.split(x)                 # (array(5,), array(3,))
     >>>
     >>> # Batch distance with vmap (broadcast c across the batch with None)
+    >>> x_batch = jnp.broadcast_to(x, (4, 8))
+    >>> y_batch = jnp.broadcast_to(x, (4, 8))
     >>> dist_batch = jax.vmap(product.dist, in_axes=(0, 0, None))
     >>> distances = dist_batch(x_batch, y_batch, c)
 
@@ -76,9 +78,11 @@ class ProductManifold:
             been built with this dtype; a mismatch raises ``ValueError``.
 
     Examples:
+        >>> from hyperbolix.manifolds import Hyperboloid, Poincare, ProductManifold
         >>> product = ProductManifold((Hyperboloid(), 5), (Poincare(), 3))
         >>> c = (1.0, 0.1)
         >>> x = product.origin(c, dim=product.total_dim)
+        >>> y = product.origin(c, dim=product.total_dim)
         >>> parts = product.split(x)
         >>> d = product.dist(x, y, c)
 
@@ -179,9 +183,8 @@ class ProductManifold:
     def combine(self, *parts: Array) -> Float[Array, "total_dim"]:
         """Combine per-factor components into a product point, in the product's dtype.
 
-        Each part is cast to the product's dtype, so float64 parts under x64 give a float32 product a
-        float32 point (they used to promote the result), and integer parts, such as a hand-written
-        origin ``[0, 0]``, give a floating point too (``_cast`` passes integers through). Lists and
+        Each part is cast to the product's dtype, so float64 or integer parts (such as a
+        hand-written origin ``[0, 0]``) are converted to the product's dtype. Lists and
         NumPy arrays are accepted as parts.
         """
         if len(parts) != len(self._factors):
@@ -547,9 +550,10 @@ class ProductManifold:
             ProductManifold instance.
 
         Raises:
-            ValueError: If a spec is not a 3-tuple (a 1.x 4-tuple with a curvature included).
+            ValueError: If any spec is not a 3-tuple ``(ManifoldClass, dim, count)``.
 
         Examples:
+            >>> from hyperbolix.manifolds import Euclidean, Hyperboloid, Poincare, ProductManifold
             >>> pm = ProductManifold.from_signature(
             ...     (Hyperboloid, 3, 8),
             ...     (Poincare, 2, 4),

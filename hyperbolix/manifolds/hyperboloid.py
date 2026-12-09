@@ -2628,9 +2628,8 @@ class Hyperboloid(ManifoldBase):
         Twice differentiable on every pair: at a coincident pair its Hessian is twice the metric, where
         ``dist(x, y)**2`` has Hessian 0. Use it for losses and second-order methods on squared distances.
         Evaluated as ``(4/c)·arcsinh(S)²`` off the :func:`_polar_frame` decomposition, ``S = sinh(√c·d/2)``
-        (:func:`_dist_squared`).
-
-        1.7's ``sqdist``, the squared Lorentzian distance, is :meth:`lorentzian_sqdist`.
+        (:func:`_dist_squared`). For the squared Lorentzian dissimilarity ``-2/c - 2⟨x, y⟩_L``,
+        see :meth:`lorentzian_sqdist`.
         """
         return _dist_squared(self._cast(x), self._cast(y), self._cast_c(c))
 
@@ -2647,7 +2646,7 @@ class Hyperboloid(ManifoldBase):
         A fast, ``acosh``-free dissimilarity that is monotone in the geodesic :meth:`dist`
         (``d_L² = (2/c)(cosh(√c·d) - 1)``) but is **not** the squared geodesic distance (that is
         :meth:`sqdist`) and **not** a true metric. Prefer it where a smooth monotone distance proxy
-        suffices (contrastive / commitment / attention scores). Called ``sqdist`` in 1.7.
+        suffices (contrastive / commitment / attention scores).
         """
         return _sqdist(self._cast(x), self._cast(y), self._cast_c(c))
 

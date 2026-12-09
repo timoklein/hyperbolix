@@ -59,17 +59,13 @@ class HyperboloidResidual(nnx.Module):
     *fixed* (a trainable position weight is unsafe there), whereas this module
     makes a *trainable* ``w_y`` safe via the softplus reparameterization.
 
-    HELM building blocks (He et al. 2025, ``helm/modules/helm_mice.py`` and
-    ``mice.py``; HELM's curvature ``k`` is ``1/c`` here). The forward pass matches
-    HELM's LResNet for ``w_y >= 0``. The ambient input gradients differ from HELM's
-    naive ``|<ave, ave>|`` normalizer only along the hyperboloid normal; the
-    tangential parts agree (measured in float64 by the HELM port: below 7e-16 after
-    projection onto the tangent space, Riemannian gradients equal to 1.3e-14).
-    There is no ``abs`` / ``1e-4`` clamp. The rescale is not skipped at a log-scale
-    of exactly 0, which in the released code is a torch tensor-truthiness quirk that
-    this building block does not copy. HELM learns ``w_y`` as a raw, unconstrained
-    ``nn.Parameter``; here a learnable ``w_y`` is always softplus-constrained, so it
-    cannot make the combination spacelike (NaN). ::
+    HELM building blocks (He et al. 2025; HELM's curvature ``k`` is ``1/c`` here).
+    The forward pass matches HELM's LResNet for ``w_y >= 0``. The ambient input
+    gradients differ from HELM's naive ``|<ave, ave>|`` normalizer only along the
+    hyperboloid normal, so tangential/Riemannian gradients agree. There is no ``abs``
+    or ``1e-4`` clamp, and the rescale is not skipped when log-scale is 0. HELM learns
+    ``w_y`` as an unconstrained parameter; here a learnable ``w_y`` is always
+    softplus-constrained so it cannot turn the combination spacelike (NaN). ::
 
         # after each attention / FFN block: learnable softplus w_y, fixed scale sqrt(dim)
         block_res = HyperboloidResidual(scale=True, init_gamma=math.sqrt(dim))

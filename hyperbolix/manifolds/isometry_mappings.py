@@ -874,15 +874,10 @@ def hyperboloid_to_halfspace(
 
         Δ = (1/c + ||X_mid||²) / (X₀ + X_n),
 
-    and for ``X_n < 0`` the literal ``X₀ - X_n`` is a sum of positive values. This is the spelling
-    of ``hyperboloid._busemann_arg`` with ``v = e_n``: the numerator is built from the spatial
-    part, and the stored ``X₀`` enters only the denominator (and the ``X_n < 0`` branch). The unused
-    denominator is ``X₀ + where(X_n ≥ 0, X_n, 0)``, positive in both branches, so neither branch
-    produces a NaN cotangent under reverse mode. ``Δ`` is positive on the sheet, so no floor is
-    needed. The result is not projected. Measured in float32 against a 60-digit oracle, c ∈ {0.3,
-    1, 4, 10}: median relative error 5e-8 far up the axis (``√c·x_n`` up to 1e6) and ≤ 7e-8 in
-    every other family. The literal ``X₀ - X_n`` gives 0.2 far up the axis, first returns ``inf``
-    at ``√c·x_n ≈ 6e3``, and returns it for almost every point past 1e4.
+    and for ``X_n < 0`` the literal ``X₀ - X_n`` is a sum of positive values. This avoids
+    cancellation far up the vertical axis or out along the horosphere through the origin,
+    keeps both branches' reverse-mode derivatives finite, and requires no floor because
+    ``Δ > 0`` on the sheet. The result is not projected.
 
     Args:
         x: Point on the hyperboloid, shape (dim+1,). Should satisfy ⟨x,x⟩_L = -1/c.
@@ -1113,15 +1108,10 @@ def pv_to_halfspace(
         Δ = (1/c + ||u_s||²)/(X₀ + u_n) = (1/c)/s + (u_s/s)·u_s,   s = X₀ + u_n,
 
     while for ``u_n ≤ 0`` the literal form is a sum and is used as is. Each factor
-    ``u_s/s`` is at most 1 in magnitude and every term is non-negative, so the
-    ``||u_s||²`` that would overflow float32 past ``||u_s|| = 1.8e19`` is never formed;
-    ``X₀`` comes from ``safe_hypot_norm`` for the same reason. The result is finite
-    wherever it is representable. Measured in float32 far up the axis
-    (``u = (0.3, 0, u_n)``, ``c = 1``, against a 150-digit reference): the literal
-    ``X₀ - u_n`` gives ``x_n`` with relative error 7.9e-3 at ``u_n = 1e3``, 0.26 at
-    ``3e3``, and ``inf`` from ``u_n ≈ 4.1e3`` (scaled radius ≈ 9) on; this form stays
-    below 7e-8 out to ``u_n = 1e30``, and at ``||u_s|| = 3e19`` (where the literal form
-    returns ``x = 0``) within 5e-8.
+    ``u_s/s`` is at most 1 in magnitude and every term is non-negative, avoiding both
+    cancellation far up the vertical axis and intermediate overflow of ``||u_s||²``
+    (``X₀`` uses ``safe_hypot_norm`` for the same reason). The result is finite
+    wherever it is representable.
 
     Args:
         u: Point in PV space (unconstrained R^n), shape (dim,).

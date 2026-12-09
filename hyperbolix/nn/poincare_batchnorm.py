@@ -52,10 +52,6 @@ def poincare_midpoint(
 
         mu = (1/2) ⊗_c [ Σ λ(x_n)·x_n / Σ (λ(x_n) - 1) ]
 
-    NOTE: an earlier version computed ``Σ(λ²·x) / Σ(λ²)``, which is *not* a
-    midpoint (it is not equidistant for two points and is biased toward points
-    near the ball boundary, where λ explodes).
-
     Parameters
     ----------
     x : Array, shape (N, C)
@@ -91,81 +87,28 @@ def poincare_weighted_midpoint(
     where ``λ(x) = 2 / (1 - c‖x‖²)`` is the conformal factor and ``⊗_c`` is
     Möbius scalar multiplication. For N copies of a single point it returns that point.
 
-    **Evaluation.** The bracket is the Einstein midpoint ``k̄`` in Beltrami-Klein
-    coordinates, and ``½ ⊗_c`` maps it back to the ball. In float32 that Klein point
-    cannot hold more than half the ball's radius (``√c·d ≈ 6.32``), and the ``proj``
-    the old evaluation needed there clamped every midpoint past it with a zero radial
-    gradient. Here the same midpoint is formed on the hyperboloid, as
-    ``hyperboloid_to_poincare(hyperboloid_midpoint(...))`` of the lifted points would, in
-    closed form on the ball: with ``gamma_m = λ_m - 1`` (the lifted time coordinate times
-    ``√c``), ``k_m = λ_m·x_m/gamma_m`` (Klein), ``A_n = Σ_m w_nm λ_m x_m``,
-    ``D_n = Σ_m w_nm gamma_m`` and ``k̄_n = A_n/D_n``::
+    **Evaluation.** Evaluated directly from the hyperboloid midpoint formula in closed
+    form on the ball, avoiding the Beltrami-Klein round-trip ceiling in float32. With
+    ``gamma_m = λ_m - 1``, ``k_m = λ_m·x_m/gamma_m`` (Klein), ``A_n = Σ_m w_nm λ_m x_m``,
+    ``D_n = Σ_m w_nm gamma_m``, and ``k̄_n = A_n/D_n``::
 
         mu_n = A_n / (D_n + S_n),   S_n² = D_n² - c‖A_n‖²
                                          = D_n · Σ_m w_nm (1/gamma_m + c·gamma_m·‖k_m - k̄_n‖²).
 
-    The second form of ``S_n²`` (the Klein variance identity of
-    :func:`~hyperbolix.nn.hyperboloid_midpoint`) has only non-negative terms for
-    non-negative weights, so nothing cancels; ``D_n + S_n`` adds two positive numbers.
-    Its cost is one ``(N, M, C)`` elementwise reduction on top of the two contractions,
-    as in ``hyperboloid_midpoint``'s default form. Past ``2^24`` elements (64 MiB in float32) it
-    is taken in blocks of rows, so many weight rows keep the forward's temporary memory of one
-    call near that cap plus ``O(N·C + M·C)`` (68 MiB at N = 512, M = 8192, C = 64 in float32,
-    where 1.5.2's Klein average needed 2.1 MiB; ``value_and_grad`` needs 2 to 2.7 times the cap).
-    The block size is set per call, so under ``vmap`` the memory grows with the mapped size:
-    8 heads of N = M = 1024, C = 64 need 566 MiB in the forward on XLA:CPU (1.5.2: 2.1 MiB).
+    The default ``centroid_form="variance"`` evaluates the second form, whose terms are
+    all non-negative for non-negative weights (cancellation-free). It requires an
+    ``(N, M, C)`` elementwise reduction, chunked in row blocks when ``N * M * C`` exceeds
+    ``2^24`` elements to cap temporary memory per call (under ``vmap``, memory scales with
+    the mapped batch size).
 
-    **``centroid_form="gemm"``** (opt-in) takes ``S_n²`` from the contractions instead: the GEMM value
-    ``D_n² - c‖A_n‖²`` and one more matrix-vector contraction ``Σ_m w_nm/gamma_m``, with no
-    ``(N, M, C)`` intermediate. On XLA:CPU in float32, at N = 512, M = 8192, C = 64 the forward needs
-    2.1 MiB of temporary memory and 10 ms (``"variance"``: 68 MiB, 340 ms) and ``value_and_grad``
-    2.3 MiB and 30 ms (151 MiB, 960 ms); under ``vmap`` over 8 heads of N = M = 1024 the forward
-    needs 2.2 MiB and 15 ms (566 MiB, 860 ms). The GEMM value cancels: its rounding is about ``eps·D_n²``,
-    so for weight on a tight group at scaled radius ``a`` (``D_n ≈ cosh(a)·Σ_m w_nm``,
-    ``S_n² ≈ (Σ_m w_nm)²``) its relative error in ``S_n²`` is about ``eps·e^(2a)/4`` (float32: 0.26 at
-    ``a = 8``, 14 at ``a = 10``). Rounded down, it puts the midpoint too far out.
-
-    The form therefore takes ``max(D_n² - c‖A_n‖², D_n·Σ_m w_nm/gamma_m)``. The second term is the
-    identity's first term alone: for ``c > 0`` and a row without negative weights every dropped term
-    ``c·D_n·w_nm·gamma_m·‖k_m - k̄_n‖²`` is non-negative, so it is a lower bound on ``S_n²``, exact
-    when the row's weight sits on coincident points (one point, in particular). The floor is taken only
-    in rows whose GEMM value cancels at least half of ``D_n²`` (``c‖A_n‖² ≥ D_n²/2``; a tight group
-    passes it from scaled radius ``a = atanh(1/√2) ≈ 0.88``): elsewhere the GEMM value is accurate,
-    and a spread term below its rounding (a small ``c``, a small cloud near the origin) would let
-    rounding pick the floor, whose derivative in ``c`` misses the spread term's, an O(1) share of
-    ``d mu/dc`` there (float32, ``c`` from 1e-8 to 2e-7 or a cloud of radius 1e-4 at ``c = 1``:
-    relative error up to 2.9 before this condition, 2e-6 with it). Rows with a negative weight, and
-    ``c ≤ 0`` (e.g. a ``Stereographic`` sphere), keep the GEMM value too.
-    In float32 (c = 1, C = 64, M = N = 64, against the float64 ``"variance"`` result of the same
-    inputs):
-
-    - no midpoint lies farther out than the exact one by more than the dropped spread term allows:
-      at most 1.6e-2 past it for coincident points, single points and groups of spread 0.1 at ``a``
-      up to 12 (about the float32 ``"variance"`` form's own error there), 0.31 for groups of spread
-      1, where the plain GEMM value lies up to 2.6 past it;
-    - rows whose GEMM value rounds below the floor (about half of the rows on coincident points past
-      ``a ≈ 4``) are exact, with the exact first derivative; the other rows keep the GEMM value and
-      its inward error. The floor thus fixes the median and the outward side, not the tail: for one
-      cluster of coincident points the error is 2.4e-4 / 0.15 / 0.26 (median / 90th percentile / max)
-      at ``a = 8`` and 1.5e-3 / 1.3 / 1.8 at ``a = 10`` (plain GEMM value: 5.8e-2 / 0.23 / 1.6 and
-      1.0 / 1.6 / 2.0; ``"variance"``: at most 2.9e-4 and 2.3e-3);
-    - for points spread around the origin out to ``a = 12`` nothing cancels and the form matches
-      ``"variance"``.
-
-    Rows that take the floor take its derivatives. On coincident points their first derivatives in
-    the points, the weights and ``c`` and their second derivatives in ``c`` are exact, but the second
-    derivative in the points misses the spread term's, whose value and first derivative vanish there:
-    an error the size of that second derivative, in float64 too. On tight clusters that are not
-    coincident the floor also drops the spread term's first derivatives, which no longer vanish. In
-    float64 (c = 1, spread 1e-4, rows where rounding takes the floor at ``a = 10`` and 12) the first
-    derivative in the points is about 7e-5 relative off (5.6e-5 against 0.77; plain GEMM value:
-    2.9e-8), the mixed second derivative in ``c`` and the points is off by O(1) (0.31 against 0.52 at
-    ``a = 10``, 1.1 against 3.3 at ``a = 12``) and the second derivative in the points by up to 85 %.
-    A value-only floor (``gemm + stop_gradient(floored - gemm)``) would keep these at 1e-4 to 1e-8 in
-    float64 but makes the float32 first derivatives worse than the plain maximum (on coincident points
-    2.4e-3 against 7.4e-6 at ``a = 6`` and 1.4 against 2.6e-2 at ``a = 10``), so the plain maximum is
-    used; second-order uses (a learnable ``c`` under a meta-gradient) want ``"variance"`` far out. A tie
-    keeps the GEMM value, so the all-origin cloud and ``c = 0`` use the GEMM value's derivatives.
+    ``centroid_form="gemm"`` evaluates ``S_n²`` from contractions alone (``D_n² - c‖A_n‖²``
+    and ``Σ_m w_nm / gamma_m``), avoiding the ``(N, M, C)`` intermediate and running faster
+    with much lower temporary memory. Because ``D_n² - c‖A_n‖²`` cancels at large radius
+    (relative error ``~ eps · e^(2a) / 4`` for tight groups at scaled radius ``a``), rows
+    with non-negative weights where ``c‖A_n‖² ≥ D_n² / 2`` floor ``S_n²`` at the exact
+    lower bound ``D_n · Σ_m w_nm / gamma_m``. This prevents outward overshoot, though rows
+    taking the floor drop the spread term's derivatives; use ``"variance"`` for
+    second-order optimization or tight clusters far from the origin.
 
     This is the codebook-centroid operator of the hyperbolic-EMA VQ update
     (GGBall, Bu et al. 2026): pass the assigned encoder points as ``points`` and
@@ -187,12 +130,10 @@ def poincare_weighted_midpoint(
     c : float
         Curvature (positive).
     centroid_form : {"variance", "gemm"}
-        How ``S_n²`` is evaluated; a static Python choice (default: ``"variance"``, exact; ``"gemm"``
-        is the cheaper form from the contractions, see above). The weight sums of a row whose ``D_n`` is
-        below ``tiny**(1/4)`` of the dtype (float32: 3.3e-10) are multiplied by an exact power of 4, so in
-        float32 both forms give the value and the first derivatives to float32 accuracy for rows of total
-        weight down to 1e-30 (1e-4 at 1e-35, where the products ``w_nm·λ_m·x_m`` reach the subnormal
-        range; weights that underflow to subnormals may be flushed to zero, which drops them from the row).
+        How ``S_n²`` is evaluated; a static Python choice (default: ``"variance"``,
+        cancellation-free; ``"gemm"`` is the cheaper contraction-only form, see above).
+        Rows with tiny positive ``D_n`` are rescaled by an exact power of 4 so both forms
+        remain accurate for tiny non-subnormal weights (down to ``1e-30`` in float32).
 
     Returns
     -------

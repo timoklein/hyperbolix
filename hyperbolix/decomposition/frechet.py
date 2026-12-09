@@ -58,10 +58,10 @@ def frechet_mean(
         δ   = ‖v‖_μ                                   # Riemannian tangent norm
 
     stopping when ``δ ≤ tol`` or ``max_iters`` is reached. The Hessian of ``½d(·, x_i)²`` has
-    eigenvalues between 1 (radial) and ``a_i·coth(a_i)``, so the fixed Karcher step ``η = 1``
-    overshoots once the batch spreads past ``√c·d ≈ 2`` (measured: no convergence in 100
-    iterations); dividing by the mean ``a_i·coth(a_i)`` avoids that and reduces to
-    ``η = step_size`` for a tight batch (or ``c = 0``). A negative ``c`` is treated as ``0`` in ``a_i``.
+    eigenvalues between 1 (radial) and ``a_i·coth(a_i)``, so a fixed Karcher step ``η = 1``
+    overshoots once the batch spreads past ``√c·d ≈ 2``; dividing by the mean
+    ``a_i·coth(a_i)`` avoids overshooting and reduces to ``η = step_size`` for a tight batch
+    (or ``c = 0``). A negative ``c`` is treated as ``0`` in ``a_i``.
     On a ProductManifold, ½d² is a sum over factors, so the mean is the tuple of the factor means: each
     factor runs its own iteration (initial estimate, ``c``, step and stopping test), and the results are
     concatenated. A single step for the whole product, scaled by its largest curvature, slowed the flat

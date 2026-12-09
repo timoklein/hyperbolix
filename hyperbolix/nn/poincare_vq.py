@@ -214,15 +214,11 @@ class PoincareVQEmbedding(nnx.Module):
         Euclidean features); ``c`` is supplied at call time (learnable-curvature
         friendly).
 
-        The nearest code is the exact geodesic argmin. Up to 2^28 query-code pair elements
-        ``N * K * C`` (1 GiB in float32; N = 8192, K = 512, C = 64 is exactly 2^28) it is one
-        dense computation, as in 1.6.0; past that it goes in row blocks of tokens so that each
-        ``(rows, K, C)`` block holds at most 2^28 elements, or one row of ``K * C`` elements when
-        ``K * C`` alone exceeds 2^28. The indices are those of the dense
-        search, ties included. On XLA:CPU at K = 512, C = 64 in float32 one call over 8192 tokens
-        needs 1056 MiB of temporary memory (as in 1.6.0) and one over 32768 tokens 1058 MiB
-        (1.6.0: 4224 MiB). The block size is set per call, so under ``vmap`` the memory grows
-        with the mapped size: a ``vmap`` over 4 sequences of 8192 tokens needs 4224 MiB.
+        The nearest code is the exact geodesic argmin. When ``N * K * C`` exceeds
+        ``2^28`` pair elements, the search runs in row blocks of tokens so each block
+        holds at most ``2^28`` elements (or one row if ``K * C > 2^28``), returning
+        the same indices and tie-breaking as a dense search. Under ``vmap``, temporary
+        memory scales with the mapped batch size.
         """
         # The compute dtype: the layer's `dtype`, else the input's. The input is cast once here, so the
         # straight-through sum below and every output are in it too.

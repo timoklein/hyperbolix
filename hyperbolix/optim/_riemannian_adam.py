@@ -129,15 +129,14 @@ def riemannian_adam(
     >>>
     >>> x = 0.1 * jax.random.normal(jax.random.key(1), (32, 10))  # points inside the unit ball
     >>> grads = nnx.grad(loss_fn)(layer, x)
-    >>> optimizer.update(layer, grads)  # Automatically handles manifold parameters
+    >>> _ = optimizer.update(layer, grads)  # Automatically handles manifold parameters
 
     Notes
     -----
     - Compatible with Optax combinators (optax.chain, schedules, etc.)
     - First moments are parallel transported for manifold parameters (matching PyTorch behaviour)
     - Second moments follow Geoopt/PyTorch: accumulated as tangent inner products without transport,
-      one scalar per manifold point (stored with shape ``(..., 1)``; through 1.5 it was broadcast
-      over the point's ``D`` coordinates)
+      one scalar per manifold point (stored with shape ``(..., 1)``)
     - A ``ManifoldParam`` whose curvature is a ``LearnableCurvature`` takes its step at the curvature
       before this update and is then carried onto the manifold of the updated curvature (see
       :class:`~hyperbolix.optim.ManifoldParam`); the curvature's raw parameter must be updated by
@@ -145,13 +144,9 @@ def riemannian_adam(
     - Works seamlessly with nnx.Optimizer wrapper
     - Parameters stay on manifold after updates (via expmap/retraction + projection)
     - There is no geoopt-style ``stabilize`` option because every step already ends on the manifold:
-      ``expmap``/``retraction`` end with ``proj`` (the ball clip on Poincaré), and the first moment is
-      moved with ``ptransp``, which returns a tangent vector by construction (on the Hyperboloid it
-      rebuilds the time slot from tangency; on Poincaré every vector is tangent). geoopt's ``stabilize=1``,
-      as HELM uses it, is therefore what this optimizer does at every step. Passing the already-tangent
-      moment back through ``tangent_proj`` would only lose float32 accuracy far from the origin: 30 steps
-      on the Hyperboloid at c = 0.5 from scaled radius 8 end 1.6e-4 from the float64 run without it and
-      7.1e-2 with it, and NaN from radius 10 (``logs/2026-09-30_optim-stabilize/probe_large_radius.py``).
+      ``expmap``/``retraction`` end with ``proj``, and the first moment is moved with ``ptransp``,
+      which returns a tangent vector by construction. Re-projecting an already-tangent moment with
+      ``tangent_proj`` is omitted because it loses float32 accuracy far from the origin.
     """
 
     def manifold_leaf_fn(rgrad, moments, param_value, manifold_module, c, lr, count):

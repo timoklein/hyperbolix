@@ -169,12 +169,10 @@ class LearnableCurvature(nnx.Module):
     (plus the optimizer's decaying momentum). Coming back takes only the few steps
     that walk that overshoot back, each sized like an interior step at the bound,
     so no damping is needed. A ``c`` that sits on a bound for many steps is held
-    there by the loss; widen the bound if that is unwanted. The clamp sees each
-    call's gradient separately, so call the instance once per forward and reuse
-    ``c``: in a toy fit where two calls of one instance pulled opposite ways at
-    the floor, ``c`` hovered up to 0.21 % above it under Adam at ``1e-2`` (a
-    level reached after about 10,000 steps and then held; 0.15 % under SGD),
-    while one reused call held it on the floor.
+    there by the loss; widen the bound if that is unwanted. Because the clamp
+    evaluates each call's gradient separately, call the instance once per forward
+    pass and reuse ``c`` so opposing gradients from separate calls do not nudge
+    ``c`` off a bound.
 
     Forward mode: the clamp's backward is a custom VJP, so ``jax.jvp`` and
     ``jax.jacfwd`` through a clamped instance raise a ``TypeError``

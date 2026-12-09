@@ -47,15 +47,10 @@ def hyperboloid_embedding_init(
     spatial coordinates). Every row therefore sits at geodesic distance ``radius`` from the origin,
     i.e. scaled radius ``sqrt(c)·radius``.
 
-    This is the clean form of HELM's init. HELM (``Lorentz.random_normal`` → geoopt ``expmap0`` +
-    ``project``) normalizes a standard-normal draw over all ``A`` coordinates, time included, and
-    passes that non-tangent vector to ``expmap0``, whose Minkowski norm ``n = sqrt(‖u_s‖² - u_0²)``
-    it clamps at ``1e-8`` before the projection rebuilds the time slot. With ``u_0² ~ 1/A`` the
-    resulting radius is ``1 - O(u_0²)`` at every ``k`` (measured deficit ``1 - d`` between
-    ``u_0²/2`` and ``u_0²``; all rows within 0.012 of 1 at ``A = 768``, down to 0.31 at ``A = 8``,
-    where 3 % of rows hit the clamp; ``logs/2026-09-30_helm-embedding/probe_reference_radius.out``).
-    The intended radius is 1 in geodesic distance, independent of the curvature, which is the
-    default here.
+    Unlike HELM's reference init (which normalizes over all ``A`` coordinates including the
+    time slot before calling ``expmap_0``, yielding a non-tangent vector with radius
+    ``1 - O(u_0²)``), drawing the direction over the ``A - 1`` spatial coordinates alone
+    places every row at exact geodesic distance ``radius`` regardless of curvature.
 
     Args:
         key: PRNG key for the direction draw.

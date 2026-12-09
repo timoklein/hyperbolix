@@ -1156,12 +1156,14 @@ class HyperboloidHTCLinear(nnx.Module):
     >>> layer = HyperboloidHTCLinear(in_dim=5, out_dim=9, rngs=nnx.Rngs(0))
     >>>
     >>> # Forward pass
+    >>> import jax
+    >>> import jax.numpy as jnp
     >>> manifold = Hyperboloid()
     >>> x = jnp.ones((32, 5))  # batch of 32 points
     >>> x = jax.vmap(manifold.proj, in_axes=(0, None))(x, 1.0)
     >>> y = layer(x, 1.0, c_out=2.0)
     >>> y.shape
-    (32, 9)  # 8 spatial + 1 time
+    (32, 9)
     """
 
     def __init__(
@@ -1256,8 +1258,8 @@ class HyperboloidFGGLinear(nnx.Module):
     Implements the FGG linear layer from Klis et al. 2026. The key insight is that
     the sinh/arcsinh cancellation in the Lorentzian activation chain simplifies the
     forward pass to: matmul with spacelike V matrix -> Euclidean activation ->
-    time reconstruction. This achieves linear growth of hyperbolic distance (vs
-    logarithmic for Chen et al. 2022) and ~3x faster training/inference.
+    time reconstruction, avoiding per-layer ``expmap``/``logmap`` calls and
+    achieving linear growth of hyperbolic distance (vs logarithmic for Chen et al. 2022).
 
     Forward pass:
         1. Build spacelike V matrix from (U, b) with Minkowski metric absorbed

@@ -1,9 +1,8 @@
 """Poincaré ball convolutional layers for JAX/Flax NNX.
 
-Implements Poincaré convolution following the reference Poincaré ResNet
-(van Spengler et al. 2023). The key design principle is to operate in
-tangent space between layers for numerical stability, matching the
-reference computation flow:
+Implements Poincaré convolution following the Poincaré ResNet architecture
+(van Spengler et al. 2023). By design, the layer operates in tangent space
+between layers for numerical stability:
 
     tangent input → beta-scale → unfold patches → expmap_0 → HNN++ FC → logmap_0 → tangent output
 
@@ -44,9 +43,9 @@ class PoincarePPConv2D(nnx.Module):
     to tangent space.
 
     The layer operates in tangent space internally and returns tangent-space
-    output, matching the reference implementation. This design avoids the
-    numerically unstable logmap_0 round-trips that cause NaN gradients
-    when points approach the Poincaré ball boundary.
+    output by design for numerical stability. This avoids the numerically
+    unstable logmap_0 round-trips that cause NaN gradients when points
+    approach the Poincaré ball boundary.
 
     Computation steps:
         1) Map to tangent space if input is on manifold
@@ -98,7 +97,7 @@ class PoincarePPConv2D(nnx.Module):
     Notes
     -----
     Output Space:
-        This layer always returns tangent-space output (matching the reference).
+        This layer always returns tangent-space output by design for stability.
         Between conv layers, use standard activations (e.g., jax.nn.relu) directly
         on the tangent-space features. Use expmap_0 to map back to the manifold
         only when needed (e.g., before the classification head).
@@ -189,8 +188,8 @@ class PoincarePPConv2D(nnx.Module):
         """
         Forward pass through the Poincaré convolutional layer.
 
-        Follows the reference computation flow: tangent-space beta-scaling,
-        patch extraction, expmap_0, HNN++ FC, logmap_0 — with expmap_0 and logmap_0
+        Follows the tangent-space computation flow: beta-scaling, patch
+        extraction, expmap_0, HNN++ FC, and logmap_0 — with expmap_0 and logmap_0
         evaluated on the tangent vectors, never forming the ball points.
 
         Parameters

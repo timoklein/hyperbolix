@@ -1,7 +1,8 @@
 """Hyperbolic attention layers for the hyperboloid manifold.
 
 Implements three attention variants from the Hypformer paper (Yang et al. 2025,
-Section 4.3), cross-referenced against the official PyTorch implementation:
+Section 4.3), with the full and linear variants cross-referenced against the
+official PyTorch implementation (which does not include the softmax variant):
 
 - **HyperboloidLinearAttention** — O(N) linear attention with focus function
 - **HyperboloidSoftmaxAttention** — O(N²) spatial softmax attention
@@ -295,28 +296,22 @@ class HyperboloidLinearAttention(_HyperboloidAttentionBase):
       function. :func:`focus_transform` is homogeneous of degree 1 in ``1/(|t| + eps)``,
       so ``φ(Q)`` and ``φ(K)`` both scale by it, and the output
       ``φ(Q)(φ(K)^T V) / φ(Q)(φ(K)^T 1)`` sees ``t`` only through the ``eps`` floors
-      inside :func:`focus_transform`, in the bidirectional and the causal form alike. Its
-      gradient measured 5 to 7 orders of magnitude below the other parameters', so it stays
-      near its init; the parameter is omitted and the layer uses ``t = 1``, the old init,
-      which leaves the output at init unchanged.
+      inside :func:`focus_transform`, in both the bidirectional and causal forms.
+      The parameter is omitted and the layer uses fixed ``t = 1``.
     - **No additive ``eps`` on the kernel-ratio denominator.** Hypformer divides by
       ``den + 1e-6``. ``φ`` is strictly positive, so ``den > 0``, but a query whose spatial
-      part is ``≤ 0`` on a head has ``φ(Q) ≈ eps^power`` and ``den ~ 1e-13`` at the default
-      ``power = 2``, where ``+ eps`` returns ``≈ 0`` for that head instead of its attention
-      average. The layer divides by ``den`` floored at the smallest normal number of the
-      working dtype promoted to at least float32, a floor that acts only on an underflowed
-      ``den``.
+      part is ``≤ 0`` on a head has ``φ(Q) ≈ eps^power`` and a tiny denominator, where an
+      additive ``eps`` zeroes that head instead of returning its attention average. The layer
+      divides by ``den`` floored at the smallest normal number of the working dtype promoted
+      to at least float32, which acts only on an underflowed denominator.
 
     Half precision
     --------------
-    With ``causal=True`` the running sums ``S_i = sum_{j<=i} phi(K_j) V_j^T`` and
-    ``z_i = sum_{j<=i} phi(K_j)`` are accumulated, and contracted with the queries, in the
-    working dtype promoted to at least float32; the output is cast back to the working dtype.
-    A bfloat16 sum would be rounded at every step, so its error would grow with the sequence:
-    bfloat16 against float32 on the same input (2 sequences, 4 heads of width 32, inputs at
-    scaled radius up to about 2), the median geodesic output error at ``N = 128 / 512 / 2048``
-    (worst of three seeds' medians) is 9.0e-3 / 9.1e-3 / 9.0e-3, where a bfloat16 sum (1.6.0)
-    gives 1.2e-2 / 1.8e-2 / 9.3e-2. In float32 and float64 nothing changes.
+    With ``causal=True``, the running sums ``S_i = sum_{j<=i} phi(K_j) V_j^T`` and
+    ``z_i = sum_{j<=i} phi(K_j)`` are accumulated and contracted with the queries in the
+    working dtype promoted to at least float32, then cast back to the working dtype.
+    This avoids compounding rounding error along the sequence in bfloat16/float16 while
+    leaving float32 and float64 unchanged.
 
     Parameters
     ----------
@@ -638,79 +633,38 @@ class HyperboloidFullAttention(_HyperboloidAttentionBase):
     The score contains ``<Q,K>_L = -Q_0 K_0 + <Q_s, K_s>``, a difference of two
     Minkowski terms each of size ``cosh(a_q) cosh(a_k) / c`` — writing
     ``a = sqrt(c) d`` for the geodesic radius of a point in nats — whose O(1)
-    difference is the only part the softmax sees. Unlike the other cancellations in
-    the library this one has **no GEMM-compatible cancellation-free spelling**: any
-    matrix product of the ambient coordinates returns the Gram matrix to absolute
-    ``eps``, so the angular term alone already carries an error of
-    ``eps sinh(a_q) sinh(a_k) / c``, the same order as the literal form. The absolute
-    error on one score is therefore of the size
+    difference is the only part the softmax sees. Any matrix product of ambient
+    coordinates returns the Gram matrix to absolute ``eps``, so the absolute error
+    on one score scales as::
 
         eps * cosh(a_q) * cosh(a_k) / (c * tau)
 
-    (a typical score is off by about this much, the worst ones by up to 6 times it), which
-    with float32's ``eps ≈ 1.19e-7`` (``c = 1``, ``tau = 1``) is about 4.8e-3 at
-    ``a = 6``, 0.26 at ``a = 8`` and 2.0 at ``a = 9``. The default
-    ``tau = sqrt(out_dim - 1)`` divides these numbers by ``tau``, but it divides the
-    score spread by the same factor, so the radius where the error overtakes the
-    spread does not move: from ``a ≈ 8`` the error exceeds the score spread the
-    softmax is meant to resolve, and the weights are wrong while staying perfectly
-    finite. Three remedies, cheapest first: keep the
-    radius down (a :class:`HyperboloidGyroRMSNorm` in front of the layer), use a
-    smaller ``c``, or pass ``score_dtype=jnp.float64`` to run the score computation as
-    a float64 island. The island casts only the spatial parts of the queries and keys
-    and rebuilds both time coordinates from them in float64, so its scores are those of
-    a float64 layer fed the same float32 spatial coordinates; what is left is the cost
-    of storing the spatial part in float32, far below the cancellation. Measured
-    against a float64 layer on the unrounded points (``c = 1``, ``tau = 1``, 16
-    spatial dimensions, 12 tokens, query and key clouds at scaled radius ``a`` whose
-    directions lie within about ``8/sinh(a)`` of each other, worst of three draws),
-    the largest score error at ``a = 4 / 8 / 12`` is 3.8e-4 / 1.1 / 4.2e3 by default
-    and 1.1e-5 / 4.9e-4 / 2.7e-2 with the island, and the largest attention-weight
-    error 7.5e-5 / 0.21 / 1.0 against 9.4e-7 / 3.4e-5 / 1.7e-3; other draws move
-    these maxima by up to a factor of 2. The value aggregation stays in the working
-    dtype and follows ``centroid_form``: in self-attention at ``a = 8`` and ``a = 12``, with
-    ``centroid_form="variance"``, the island's float32 output
-    lies 1.2e-4 and 7.7e-3 nats from the float64 output, against 6e-4 to 1e-2
-    (depending on the draw) and 4.2 without the island. The exact pairwise polar-frame
-    evaluation, which would remove the cancellation in float32, is O(N·M·D) in memory
-    and is not implemented here.
+    In float32, from ``a ≈ 8`` onward the error overtakes the score spread the
+    softmax resolves, so the weights become inaccurate while staying finite.
+    Three remedies, cheapest first: keep the radius down (for example with
+    :class:`HyperboloidGyroRMSNorm`), use a smaller ``c``, or pass
+    ``score_dtype=jnp.float64`` (with ``jax_enable_x64``) to run the score
+    computation in float64. That island casts only the spatial parts of the
+    queries and keys and rebuilds both time coordinates in float64; the value
+    aggregation stays in the working dtype and follows ``centroid_form``.
 
     Centroid form
     -------------
-    Each head aggregates its values with :func:`hyperboloid_midpoint` in
-    ``centroid_form=centroid_form``. ``"gemm"`` (the default since 1.7.0) normalizes
-    ``h = sum_m w_m v_m`` by ``c (h_0^2 - ||h_s||^2)``, floored at its exact lower bound: one
-    GEMM plus ``O(N)`` work per head. ``"variance"`` (the default before 1.7.0) is the
-    cancellation-free direct variance, accurate to the storage floor, at the cost of an
-    elementwise ``(B, H, N, M, D)`` intermediate: ``O(N M D)`` work outside the GEMMs, held in
-    memory where XLA does not fuse it away. Float32, batch 8, 8 heads of width 64, ``"gemm"`` on
-    the 1.7 tree against ``"variance"`` on the 1.6.0 tree. On the CPU, both rows from one
-    interleaved timing run, ``"gemm"`` takes 0.15x the forward time and 0.29x the
-    forward+backward time of ``"variance"`` at ``N = 128`` and 0.12x and 0.21x at ``N = 512``,
-    with compiled temporaries 312 -> 50 MiB and 4705 -> 473 MiB for forward+backward. On an
-    A100 the two rows come from one timing campaign but from different jobs: at ``N = 128`` two
-    jobs on the same node (3 pairs; the forward+backward pair ratios spread from 0.60 to 0.89),
-    at ``N = 1024`` two jobs on two different A100 nodes, so the difference between the cards is
-    not measured. There ``"gemm"`` takes about 0.63x forward and forward+backward at
-    ``N = 128``, and about 0.24x forward and 0.37x forward+backward at ``N = 1024`` (XLA's
-    compiled temporaries 1428 -> 882 MiB).
+    Each head aggregates its values with :func:`hyperboloid_midpoint` using
+    ``centroid_form``. ``"gemm"`` (the default) normalizes ``h = sum_m w_m v_m``
+    by ``c (h_0^2 - ||h_s||^2)`` floored at its exact lower bound: one GEMM plus
+    ``O(N)`` work per head. ``"variance"`` is the cancellation-free direct
+    variance, which stays accurate for far values at the cost of an elementwise
+    ``(B, H, N, M, D)`` intermediate (``O(N M D)`` work and memory).
 
-    The price of ``"gemm"`` is cancellation in the normalizer, relative error up to
-    ``eps cosh^2(a)`` at value radius ``a``; it depends on the values' radius alone, not on the
-    scores. Float32 output against a float64 run of the same layer on the same stored input
-    (batch 8, 128 tokens, 8 heads of width 64, inputs at scaled radius ``a`` with spread
-    directions, values at about ``a + 0.35``), median geodesic error, worst of three seeds:
-    ``"gemm"`` 4.2e-8 / 2.4e-5 / 5.1e-4 / 2.1e-2 / 0.18 at ``a = 2 / 4 / 6 / 8 / 10``, against
-    1.1e-6 or less for ``"variance"`` (inputs with spread directions; 3.2e-6 or less with
-    directions within 0.1 rad). Pass ``centroid_form="variance"`` when the values go past ``a ≈ 6`` in
-    float32, together with ``score_dtype`` (whose island covers the scores only), or for the
-    aggregation of 1.6 and earlier bit for bit (its far-value accuracy is pinned by
-    ``test_full_attention_aggregates_far_values_accurately`` and its per-head-ray sibling).
+    The trade-off of ``"gemm"`` is cancellation in the normalizer, with relative
+    error up to ``eps cosh^2(a)`` at value radius ``a``; this depends on the
+    values' radius alone, not on the scores. Pass ``centroid_form="variance"``
+    when values go past ``a ≈ 6`` in float32 (paired with ``score_dtype`` when
+    queries and keys are also far out).
 
-    The average over heads (a midpoint of the ``H`` head aggregates of each token) always
-    uses the variance form: its intermediate is ``(B, N, H, D)``, the size of the layer's
-    input, so the GEMM form would save next to nothing (measured: 0.7 s of compile, under
-    2 % of the step) and would cancel when the head aggregates lie close together.
+    The average over heads always uses the ``"variance"`` form because its
+    ``(B, N, H, D)`` intermediate is the same size as the layer's input.
 
     Parameters
     ----------
@@ -735,27 +689,20 @@ class HyperboloidFullAttention(_HyperboloidAttentionBase):
         time coordinates are rebuilt from them in this dtype at the attention curvature,
         and the Lorentzian similarity and the ``(2/c + 2<Q,K>_L) / tau`` score are
         computed in it; the scores are then cast to the softmax dtype (the working dtype,
-        promoted to at least float32) before the softmax. With ``jnp.float64`` this is an
-        opt-in float64 island against the floor above: the scores equal a float64
-        layer's on the same stored spatial coordinates, and at ``a = 8`` the largest
-        attention-weight error drops from 0.21 to 3.4e-5 (see "Float32 score floor").
-        The island covers the scores only, not the value aggregation: at large radius pair it
-        with ``centroid_form="variance"``, because the ``"gemm"`` centroid cancels there (median
-        output error 2.1e-2 at ``a = 8`` in float32; see "Centroid form").
-        ``jnp.float64`` needs ``jax.config.update("jax_enable_x64", True)``; without it
-        JAX computes in float32. ``None`` (the default) computes the similarity from the
-        stored points in the working dtype and the rest of the score in at least float32.
+        promoted to at least float32) before the softmax. With ``jnp.float64`` (requiring
+        ``jax.config.update("jax_enable_x64", True)``), this runs the scores in float64
+        to avoid the float32 score cancellation at large radius. The island covers the
+        scores only, not the value aggregation: at large radius pair it with
+        ``centroid_form="variance"``. ``None`` (the default) computes the similarity in
+        the working dtype and the rest of the score in at least float32.
     centroid_form : {"variance", "gemm"}
         ``centroid_form`` of the per-head :func:`hyperboloid_midpoint` that aggregates the values
-        (default: ``"gemm"`` since 1.7.0; ``"variance"`` gives the aggregation of earlier
-        releases, bit for bit, and stays accurate for far values); see "Centroid form".
+        (default: ``"gemm"``, cheaper in memory and compute; ``"variance"`` is cancellation-free
+        and stays accurate for far values); see "Centroid form".
     init_tau : float or None
         Initial score temperature ``tau`` (must be positive; stored as
-        ``log(init_tau)``). ``None`` (the default) is Hypformer's
-        ``sqrt(out_dim - 1)``. ``init_tau=1.0`` gives the attention of earlier releases
-        at init (their ``scale = 1``, ``attn_bias = 0``) up to the ``+ eps`` their
-        divisor carried; ``init_tau=1.0 + eps`` matches it to rounding (bit for bit at
-        ``c = 1``).
+        ``log(init_tau)``). ``None`` (the default) uses Hypformer's
+        ``sqrt(out_dim - 1)``.
     rngs : nnx.Rngs
         Random number generators.
 

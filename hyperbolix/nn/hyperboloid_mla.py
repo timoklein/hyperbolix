@@ -130,45 +130,30 @@ class HyperboloidMLA(nnx.Module):
     Float32 score floor
     -------------------
     The score is formed from GEMMs of the ambient coordinates, so it inherits the floor of
-    :class:`HyperboloidFullAttention` (docs: ``numerical-stability/limits-by-layer.md#attention``):
-    ``<q, k>_L = -q_0 k_0 + <q_s, k_s>`` subtracts two terms of size
-    ``cosh(a_q) cosh(a_k) / c`` (``a = sqrt(c) d`` the scaled radius) to reach an O(1)
-    difference. A typical score is off by about ``eps cosh(a_q) cosh(a_k) / (c tau)``, the
-    worst ones by up to 6 times that. In float32 (``c = 1``, ``tau = 1``) the error reaches
-    O(1) near ``a ~ 8``. A bfloat16 input runs these GEMMs in bfloat16, whose ``eps`` is
-    ``2^16`` times float32's; since the error grows as ``e^(2a)``, that moves the same error
-    down by ``ln(2^16) / 2 ~ 5.5`` nats of radius. The weights stay
-    finite either way, just wrong. Keep the radius down, form the scores in float32 with
-    ``score_dtype=jnp.float32`` (a bfloat16 forward), or run the layer in float32/float64.
-    The two score GEMMs are pinned to HIGHEST by default; a lower
-    ``score_precision`` (``DEFAULT``, which is TF32 on Ampere/Hopper) adds its own rounding on top
-    of the cancellation described here. The measured trade-off is under ``score_precision``.
+    :class:`HyperboloidFullAttention`: ``<q, k>_L = -q_0 k_0 + <q_s, k_s>`` subtracts two
+    terms of size ``cosh(a_q) cosh(a_k) / c`` (``a = sqrt(c) d`` the scaled radius) to reach
+    an O(1) difference. The absolute error scales as ``eps cosh(a_q) cosh(a_k) / (c tau)``,
+    reaching O(1) near ``a ~ 8`` in float32 (and ~5.5 nats earlier in bfloat16). The weights
+    stay finite either way, just inaccurate. Keep the radius down, form the scores in float32
+    with ``score_dtype=jnp.float32`` (for a bfloat16 forward), or run the scores in float64
+    with ``score_dtype=jnp.float64``. The two score GEMMs are pinned to HIGHEST by default;
+    lowering ``score_precision`` to ``DEFAULT`` (TF32 on float32 GPU tensor cores) adds TF32
+    rounding on top of this cancellation.
 
     Centroid form
     -------------
     ``centroid_form="gemm"`` (the default) normalizes ``h = sum_t w_t v_t`` by the literal
-    ``c (h_0^2 - ||h_s||^2)``: one GEMM and ``O(S T)`` memory per head, like the scores. This
-    is the HELM paper form of the centroid, the one HELM uses. It is the default because at LLM
-    context lengths the alternative is impractical on GPU: ``centroid_form="variance"``, the cancellation-free direct variance
-    of :func:`hyperboloid_midpoint`, forms an elementwise ``(B, H, S, T, v_head_dim - 1)``
-    intermediate, ``O(S T D)`` work outside the GEMMs and as much memory where XLA
-    materializes it (XLA:CPU does in the backward, about 100 GB in float32 at ``B = 8,
-    H = 12, S = T = 2048, v_head_dim = 64``). XLA:GPU fuses it away, but that fused kernel
-    took about 55 s to compile against 9 s for ``"gemm"`` at ``S = 512`` (forward plus
-    backward, A100, jax 0.9.1; a forward-only jit took about 9 min against 3 s), and ptxas had
-    not finished it after 10 min at ``S = 2048``.
+    ``c (h_0^2 - ||h_s||^2)`` (floored at its exact lower bound): one GEMM and ``O(S T)``
+    memory per head, matching HELM's centroid. ``centroid_form="variance"`` uses the
+    cancellation-free direct variance of :func:`hyperboloid_midpoint`, which requires an
+    elementwise ``(B, H, S, T, v_head_dim - 1)`` intermediate (``O(S T D)`` work and memory)
+    and is therefore impractical at long sequence lengths.
 
-    The price of ``"gemm"`` is cancellation in the normalizer, with relative error up to
-    ``eps cosh^2(a)`` at value radius ``a`` (float32: 9e-5 at ``a = 4``, 0.27 at ``a = 8``).
-    This depends on the values alone, not on the score floor above: in float32 ``"gemm"``
-    loses the centroid once the values lie beyond scaled radius ``a ≈ 6``, even when the
-    queries and keys sit near the origin and the scores are accurate (measured on this layer,
-    values at ``a ≈ 9``: 11.4 nats from the float64 centroid, against at most 6.4e-4 for
-    ``"variance"``; ``logs/2026-09-30_helm-decisions/mla_far_values_probe.out``, pinned by
-    ``test_variance_centroid_aggregates_far_values_accurately``). For short sequences, or
-    whenever the values can lie far out, use ``centroid_form="variance"``, which is accurate
-    to the storage floor. The centroid GEMM ``h = sum_t w_t v_t`` is always HIGHEST, whatever
-    ``score_precision`` says.
+    The trade-off of ``"gemm"`` is cancellation in the normalizer, with relative error up to
+    ``eps cosh^2(a)`` at value radius ``a``. This depends on the values alone, not on the
+    scores: in float32 ``"gemm"`` loses accuracy once values lie beyond scaled radius
+    ``a ≈ 6``. For short sequences or far-out values, use ``centroid_form="variance"``. The
+    centroid GEMM ``h = sum_t w_t v_t`` is always HIGHEST regardless of ``score_precision``.
 
     Parameters
     ----------
@@ -204,21 +189,16 @@ class HyperboloidMLA(nnx.Module):
     eps : float, optional
         Numerical floor for the time rebuilds and the centroid (default: 1e-7).
     centroid_form : {"gemm", "variance"}, optional
-        ``form`` of the per-head :func:`hyperboloid_midpoint` (default: ``"gemm"``, ``O(S T)``
-        memory, HELM's centroid); ``"variance"`` for short sequences or far-out values. See
-        "Centroid form".
+        ``centroid_form`` of the per-head :func:`hyperboloid_midpoint` (default: ``"gemm"``,
+        ``O(S T)`` memory, HELM's centroid); ``"variance"`` for short sequences or far-out
+        values. See "Centroid form".
     score_precision : jax.lax.PrecisionLike, optional
         Precision of the two attention-score einsums only (default: ``MATMUL_PRECISION``, i.e.
         ``jax.lax.Precision.HIGHEST``). The centroid GEMM inside :func:`hyperboloid_midpoint` stays
         HIGHEST. The Q/K/V projections (``wq``, ``wkv_a``, ``wkv_b``) and ``wo`` follow JAX's
-        default regardless. See "Float32 score floor" for why the default is pinned.
-
-        In the trained HELM-MiCE 120M model (queries and keys below scaled radius ``a = 3.9``),
-        ``DEFAULT`` (TF32 on an A100) raised the worst-token output error from 0.017 to 0.035
-        nats and cut the layer's forward plus backward time to 0.74x at 4 x 2,048 tokens. So
-        ``DEFAULT`` is a reasonable choice while queries and keys stay below about ``a = 4``;
-        past that, keep the pin. Measurement and the growth with radius are in the docs:
-        ``numerical-stability/limits-by-layer.md#attention``.
+        default regardless. ``jax.lax.Precision.DEFAULT`` (TF32 on float32 GPU tensor cores) is
+        faster when queries and keys stay below roughly scaled radius ``a = 4``; past that, keep
+        ``HIGHEST``. See "Float32 score floor".
     score_dtype : DTypeLike or None, optional
         Dtype the attention scores are formed in (default: None, the working dtype). When set,
         the spatial parts of the queries and keys are cast to it, both time coordinates are

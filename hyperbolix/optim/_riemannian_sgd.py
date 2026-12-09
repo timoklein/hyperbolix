@@ -99,7 +99,7 @@ def riemannian_sgd(
     >>>
     >>> x = 0.1 * jax.random.normal(jax.random.key(1), (32, 10))  # points inside the unit ball
     >>> grads = nnx.grad(loss_fn)(layer, x)
-    >>> optimizer.update(layer, grads)  # Automatically handles manifold parameters
+    >>> _ = optimizer.update(layer, grads)  # Automatically handles manifold parameters
 
     Notes
     -----

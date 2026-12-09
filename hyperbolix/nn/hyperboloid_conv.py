@@ -364,18 +364,11 @@ class HyperboloidFHCNNConv2D(nnx.Module):
         ``"fan_in"``). ``"fan_in"`` draws a normal kernel with
         ``std = sqrt(1 / hcat_out_ambient_dim)``, where
         ``hcat_out_ambient_dim = (in_channels - 1) * kh * kw + 1`` is the width of the
-        HCat-ed receptive field. This fan-in init keeps the spread of the spatial
-        coordinates: the output's stays within about 1.0x to 1.1x of the input's per layer
-        (16 channels, 3x3 kernel, ``c = 1``), so a deep stack neither freezes nor blows up.
-        It is the analogue of the FGG layers' ``"lorentz_kaiming"`` scheme. The
-        width-independent ``U(-0.02, 0.02)`` of the FHCNN linear layer is not offered: in
-        the same setting it shrinks that spread about 0.13x per layer, so a stack built
-        with it stops passing input variation through, without any NaN.
-
-        Neither is the reference init: the conv layer of Bdeir et al. 2023
-        (``LorentzConv2d.reset_parameters`` in HyperbolicCV) draws kernel *and*
-        bias from ``U(-s, s)`` with ``s = sqrt(2 / ((in_channels - 1) * kh * kw))``,
-        which shrinks the spread about 0.8x to 0.9x per layer in the same setting.
+        HCat-ed receptive field. This fan-in init keeps the spatial coordinate spread
+        roughly constant per layer so deep stacks neither collapse nor blow up. It
+        differs from Bdeir et al. 2023 (``LorentzConv2d.reset_parameters``), which draws
+        kernel and bias from ``U(-s, s)`` with ``s = sqrt(2 / ((in_channels - 1) * kh * kw))``
+        and gradually shrinks the spatial spread across layers.
     pad_mode : str
         How ``"SAME"`` padding fills the border pixels: ``"origin"`` fills them with the
         manifold origin ``(1/sqrt(c), 0, ..., 0)`` (default, as in every hyperboloid
@@ -1194,29 +1187,16 @@ class HyperboloidILNNConv2D(nnx.Module):
     Notes
     -----
     Weight Initialization:
-        The default ``std = sqrt(1 / out_spatial)`` is norm-preserving. Linearize the
-        layer around the manifold origin, where the PLFC chain is small-signal: with
-        the bias at its ``0`` init, ``compute_mlr`` reduces to
-        ``v = ||z||/sqrt(c) * asinh(sqrt(c) <u_s, z> / ||z||) ~= <u_s, z>`` and the
-        output map ``y_s = sinh(sqrt(c) v)/sqrt(c) ~= v``, so ``y_s ~= W u_s`` — a
-        plain matmul. For a Gaussian ``W`` of shape ``(O, I)`` with entry std
-        ``sigma`` this has RMS gain ``sigma * sqrt(O)``, and the LogCat input ``u_s``
-        carries the *per-pixel* spatial radius by construction (that is what the
-        digamma rescale buys), so ``sigma = 1/sqrt(O)`` gives an overall gain of 1.
-        Measured on a depth-3 stack (c=0.1, 3x3 kernel, 8x8 input, float64), the
-        per-layer mean spatial norm ratio is 0.82-0.95 across widths 8-64 — the
-        residual shortfall is the origin-padded border, whose interior-only ratios
-        are 0.92-0.98.
+        The default ``std = sqrt(1 / out_spatial)`` is norm-preserving: near the origin,
+        the PLFC chain linearizes to ``y_s ~= W u_s``, where the LogCat input ``u_s``
+        already preserves the per-pixel spatial radius, so entry std ``1 / sqrt(out_spatial)``
+        gives unit RMS gain across widths.
 
-        The reference value ``0.02`` was tuned against a LogCat with a sign error in
-        the digamma difference (shared with the Shi et al. 2026 reference), which
-        amplified the spatial radius by ~sqrt(N) per block instead of shrinking it.
-        The two errors cancelled at width ~64: gain ``0.02 * sqrt(64) * 9 ~= 1.4`` for
-        a 3x3 kernel. Under the corrected LogCat the same ``0.02`` is strongly
-        contractive — probe-measured per-layer ratios 0.05-0.15, i.e. a depth-3 stack
-        collapses onto the manifold origin at init — so ``init_scale=0.02`` restores
-        the Shi et al. 2026 regime, which implicitly assumed the amplifying LogCat,
-        rather than a safe default. Use it only to reproduce that reference.
+        The reference value ``0.02`` was tuned against a LogCat implementation with a
+        reversed digamma sign that amplified the spatial radius by ``~sqrt(N)`` per block.
+        Under the corrected LogCat, ``0.02`` is strongly contractive and collapses deep
+        stacks toward the origin; use ``init_scale=0.02`` only to reproduce the reference
+        regime.
 
     JIT Compatibility:
         This layer is designed to work with nnx.jit. Configuration parameters (padding, pad_mode,
