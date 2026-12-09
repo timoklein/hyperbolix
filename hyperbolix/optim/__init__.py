@@ -29,14 +29,14 @@ References:
         arXiv preprint arXiv:1810.00760 (2018).
 """
 
+from ._riemannian_adam import RAdamState, riemannian_adam
+from ._riemannian_sgd import RSGDState, riemannian_sgd
 from .manifold_metadata import (
     ManifoldParam,
     get_manifold_info,
     has_manifold_params,
     mark_manifold_param,
 )
-from .riemannian_adam import RAdamState, riemannian_adam
-from .riemannian_sgd import RSGDState, riemannian_sgd
 
 __all__ = [
     "ManifoldParam",

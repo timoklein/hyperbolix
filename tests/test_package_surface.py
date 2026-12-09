@@ -62,12 +62,13 @@ def test_root_all_lists_exactly_the_six_subpackages_and_no_layers() -> None:
 
 def test_optim_exports_the_optimizer_state_types() -> None:
     """The optimizer state types documented on the Optimizers API page are exported from ``optim``."""
-    from hyperbolix.optim.riemannian_adam import RAdamState
-    from hyperbolix.optim.riemannian_sgd import RSGDState
+    from hyperbolix.optim import RAdamState, RSGDState
 
     assert {"RAdamState", "RSGDState"} <= set(hyperbolix.optim.__all__)
     assert hyperbolix.optim.RAdamState is RAdamState
     assert hyperbolix.optim.RSGDState is RSGDState
+    # The submodules do not share their names with the optimizer functions the package exports.
+    assert callable(hyperbolix.optim.riemannian_adam) and callable(hyperbolix.optim.riemannian_sgd)
 
 
 def test_nn_all_lists_every_public_layer_and_function_once() -> None:

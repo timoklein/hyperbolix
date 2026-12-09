@@ -1419,6 +1419,13 @@ def test_old_package_path_is_gone():
         importlib.import_module("hyperbolix.nn_layers")
 
 
+@pytest.mark.parametrize("module", ["hyperbolix.optim.riemannian_adam", "hyperbolix.optim.riemannian_sgd"])
+def test_old_optimizer_module_path_is_gone(module):
+    """The submodules are private now (``_riemannian_adam``): their old paths shared a name with the exported functions."""
+    with pytest.raises(ModuleNotFoundError):
+        importlib.import_module(module)
+
+
 @pytest.mark.parametrize("key", sorted(OLD_EXPORTS))
 def test_old_export_is_gone_or_raises_or_keeps_its_meaning(key):
     status, call = _classify_export(key)

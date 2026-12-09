@@ -24,14 +24,14 @@ from hyperbolix.manifolds.poincare import Poincare
 from hyperbolix.nn import PoincareGaneaLinear, PoincareGaneaMLR
 from hyperbolix.optim import (
     ManifoldParam,
+    RAdamState,
+    RSGDState,
     get_manifold_info,
     has_manifold_params,
     mark_manifold_param,
     riemannian_adam,
     riemannian_sgd,
 )
-from hyperbolix.optim.riemannian_adam import RAdamState
-from hyperbolix.optim.riemannian_sgd import RSGDState
 
 poincare = Poincare(dtype=jnp.float64)
 hyperboloid = Hyperboloid(dtype=jnp.float64)
@@ -373,7 +373,7 @@ def test_rsgd_momentum_transport(momentum):
         param[...] = param[...] + updates  # type: ignore[operator]
 
     # Two-step reference. riemannian_sgd only transports the buffer when momentum > 0
-    # (riemannian_sgd.py:117), so at momentum = 0 the stored buffer is the raw second-step
+    # (_riemannian_sgd.py:117), so at momentum = 0 the stored buffer is the raw second-step
     # Riemannian gradient — an exact equality, not a "should be non-zero".
     def transport(m, x_from, x_to):
         return poincare.ptransp(m, x_from, x_to, c) if momentum > 0.0 else m
@@ -486,7 +486,7 @@ def test_radam_moment_transport():
         updates, opt_state = tx.update(grad, opt_state, param)
         param[...] = param[...] + updates  # type: ignore[operator]
 
-    # Two-step reference (Bécigneul & Ganea 2018 / riemannian_adam.py's documented recursion).
+    # Two-step reference (Bécigneul & Ganea 2018 / _riemannian_adam.py's documented recursion).
     x, m1, m2 = x0, jnp.zeros(2), jnp.zeros(2)
     for step in (1, 2):
         rgrad = _rgrad(jax.grad(loss_fn)(x), x, c)
