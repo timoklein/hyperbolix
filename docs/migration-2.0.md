@@ -128,6 +128,8 @@ The callables below changed positional argument order or moved previously positi
 | `sinh_lift_to_hyperboloid` | `(spatial_BO, c, v_max, eps=1e-7)` | `(spatial, c, *, v_max, eps=1e-7)` |
 | `spatial_to_hyperboloid` | `(spatial, c_in, c_out=None, eps=1e-7)` | `(spatial, c, *, c_out=None, eps=1e-7)` |
 | `hyperboloid_hrc` / `hyperboloid_htc` | `(x, f_r/f_t, c_in, c_out=None, eps=1e-7, ...)` | `(x, f, c, *, c_out=None, eps=1e-7, ...)` |
+| `hope` | `(z, positions, c, base=10000.0, eps=1e-7)` | `(z, positions, c, *, base=10000.0, eps=1e-7)` |
+| `hope_rotate_space` | `(x_space, positions, base=10000.0)` | `(x_space, positions, *, base=10000.0)` |
 | `hyperboloid_leaky_relu` / `poincare_leaky_relu` | `(x, c, negative_slope=0.01, ...)` | `(x, c, *, negative_slope=0.01, ...)` |
 | `Manifold.origin` | `create_origin(c, dim)` / `ProductManifold.origin(c)` | `origin(c, *, dim)` |
 | `uniform_poincare.sample` | `(key, n, c, R, sample_shape=(), center=None, manifold_module=None, dtype=None)` | `(key, c, *, dim, radius, sample_shape=(), center=None, dtype=None)` |
@@ -144,12 +146,12 @@ The callables below changed positional argument order or moved previously positi
 
 | 1.7 argument | 2.0 argument | Where |
 |---|---|---|
-| `manifold_module` | removed (pass `dtype=` on layers if needed) | All layers, `poincare_{relu,leaky_relu,tanh}`, `hyperboloid_flatten2d`, `uniform_poincare.{sample,log_prob}`, `wrapped_normal_*.{sample,log_prob}` |
+| `manifold_module` | removed (pass `dtype=` on layers if needed; layers no longer expose a `.manifold` attribute) | All layers, `poincare_{relu,leaky_relu,tanh}`, `hyperboloid_flatten2d`, `uniform_poincare.{sample,log_prob}`, `wrapped_normal_*.{sample,log_prob}` |
 | `manifold` | removed | `poincare_midpoint`, `poincare_weighted_midpoint` |
 | `manifold_module` | `manifold` | `compute_pairwise_distances`, `get_delta` |
 | `c` (on manifold constructor) | removed | `HalfSpace`, `Hyperboloid`, `Klein`, `Poincare`, `ProperVelocity`, `Stereographic` |
 | 4-tuple `(Cls, dim, count, c)` | 3-tuple `(Cls, dim, count)` | `ProductManifold.from_signature` |
-| `curvature` | `c` | `PoincareGaneaLinear`, `PoincareGaneaMLR`, `ManifoldParam`, `mark_manifold_param` |
+| `curvature` | `c` (init arg and `ManifoldParam.c` attribute) | `PoincareGaneaLinear`, `PoincareGaneaMLR`, `ManifoldParam`, `mark_manifold_param` |
 | `c_in` | `c` | `HyperboloidHTCLinear`, `HyperboloidHRC*`, `HyperboloidFGGBatchNorm`, `Hyperboloid{Full,Linear,Softmax}Attention`, `hyperboloid_hrc`, `hyperboloid_htc`, `hyperboloid_*` activations (from `hrc_*`), `spatial_to_hyperboloid` |
 | `c_out` (call arg) | `c` | `HyperboloidEmbedding.__call__` |
 | `in_features`, `out_features` | `in_dim`, `out_dim` | `HyperboloidHTCLinear`, `HyperboloidFGGLinear`, `Hyperboloid{Full,Linear,Softmax}Attention` |
