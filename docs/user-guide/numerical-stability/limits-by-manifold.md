@@ -13,7 +13,7 @@ epsilon of the dtype (1.2e-7 for float32, 2.2e-16 for float64).
 <!-- --8<-- [start:reach] -->
 | Model | float32 | float64 | What sets the limit |
 |---|---|---|---|
-| `Hyperboloid` | no fixed radius: the error grows with `a` (first row of the next table); coordinates overflow at `a ≈ 45` | overflow at `a ≈ 356` | the rounding of the stored point, `eps · sinh(a) / √c` |
+| `Hyperboloid` | no fixed radius: the error grows with `a` (first row of the [Hyperboloid](limits-by-manifold.md#hyperboloid) table); coordinates overflow at `a ≈ 45` | overflow at `a ≈ 356` | the rounding of the stored point, `eps · sinh(a) / √c` |
 | `ProperVelocity` | as `Hyperboloid` | as `Hyperboloid` | its operations run on the hyperboloid, and the conversion is exact |
 | `Poincare` | `a = 12.65` | `a = 27.73` | beyond it a point cannot be told from the boundary |
 | `Stereographic`, `c > 0` | as `Poincare` | as `Poincare` | the same coordinates |
