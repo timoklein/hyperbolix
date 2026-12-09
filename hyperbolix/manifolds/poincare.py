@@ -63,7 +63,6 @@ For numerical accuracy with large distances or near-boundary points:
 import math
 
 import jax
-import jax.lax as lax
 import jax.numpy as jnp
 from jaxtyping import Array, Float
 
@@ -159,7 +158,7 @@ def _embed_spatial_0(v_spatial: Float[Array, "... n"]) -> Float[Array, "... n"]:
     return v_spatial
 
 
-# Distance implementations for lax.switch
+# Distance implementations
 def _dist_mobius_direct(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
     """Geodesic distance in the ``arcsinh`` form ``2·arcsinh(√t)/√c``.
 
@@ -227,10 +226,7 @@ def _dist(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) ->
     References:
         Ganea et al. "Hyperbolic neural networks." NeurIPS 2018.
     """
-    # The two-arm switch with a constant index is the conditional that 1.x compiled around its distance slots.
-    # Under jit XLA folds it to the one arm. Called eagerly, the conditional runs the arm as one compiled program
-    # and a direct call runs it op by op, which differs in the last bit, so the switch keeps 1.x's eager values.
-    return lax.switch(0, [_dist_mobius_direct, _dist_mobius_direct], x, y, c)
+    return _dist_mobius_direct(x, y, c)
 
 
 def _dist_0_mobius(x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
@@ -260,8 +256,7 @@ def _dist_0(x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
     References:
         Ganea et al. "Hyperbolic neural networks." NeurIPS 2018.
     """
-    # Two-arm switch with a constant index: keeps 1.x's eager values (see `_dist`).
-    return lax.switch(0, [_dist_0_mobius, _dist_0_mobius], x, c)
+    return _dist_0_mobius(x, c)
 
 
 def _expmap(v: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:

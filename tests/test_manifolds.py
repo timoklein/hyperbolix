@@ -863,11 +863,11 @@ def test_hyperboloid_dist_stable_exact_along_radial_geodesic(dtype: jnp.dtype) -
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 def test_hyperboloid_smoothed_must_be_a_static_bool(dtype: jnp.dtype) -> None:
-    """``smoothed`` selects an arm only as a Python bool: an int or a traced value raises, never clamps.
+    """``smoothed`` selects an arm only as a Python bool: an int or a traced value raises.
 
-    ``lax.switch`` pins an out-of-range index into range instead of raising, so an integer that slipped
-    through (a 1.x ``version_idx`` habit, ``smoothed=2``) would quietly run the smoothened arm. It is also
-    keyword-only, so a stale positional ``version_idx`` raises ``TypeError``.
+    An integer that slipped through (a 1.x ``version_idx`` habit, ``smoothed=2``) must raise rather
+    than quietly selecting the smoothened arm. It is also keyword-only, so a stale positional
+    ``version_idx`` raises ``TypeError``.
     """
     c = 1.0
     manifold = hj.manifolds.Hyperboloid(dtype=dtype)

@@ -862,7 +862,7 @@ def _half_sq_where(frame: _PolarFrame, selected: Array) -> Float[Array, ""]:
     return jnp.where(selected, frame.sinh_half_sq, jnp.zeros_like(frame.sinh_half_sq))
 
 
-# Distance implementations for lax.switch
+# Distance implementations
 def _dist_stable(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c: ScalarCurvature) -> Float[Array, ""]:
     """Cancellation-free geodesic distance, ``d = 2·arcsinh(S)/√c`` with ``S = sinh(θ/2)`` of :func:`_polar_frame`.
 
@@ -900,11 +900,11 @@ def _dist_stable_smoothened(
     return 2.0 * asinh(sinh_half_floored) / frame.sqrt_c
 
 
-def _smoothed_index(smoothed: bool) -> int:
-    """The arm index of ``smoothed``, which must be a static Python bool (a traced value cannot select an arm)."""
+def _validate_smoothed(smoothed: bool) -> bool:
+    """Check that ``smoothed`` is a static Python bool (a traced value or int raises)."""
     if not isinstance(smoothed, bool):
         raise TypeError(f"smoothed must be a Python bool (static under jit), got {type(smoothed).__name__}")
-    return int(smoothed)
+    return smoothed
 
 
 def _dist(
@@ -928,9 +928,9 @@ def _dist(
     References:
         Nickel & Kiela. "Poincaré embeddings for learning hierarchical representations." NeurIPS 2017.
     """
-    # A switch on the static index, not a Python branch: called eagerly, the conditional runs the arm as one
-    # compiled program, which is what 1.x did, and a direct call would run it op by op (last-bit differences).
-    return lax.switch(_smoothed_index(smoothed), [_dist_stable, _dist_stable_smoothened], x, y, c)
+    if _validate_smoothed(smoothed):
+        return _dist_stable_smoothened(x, y, c)
+    return _dist_stable(x, y, c)
 
 
 def _sqdist(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c: ScalarCurvature) -> Float[Array, ""]:
@@ -1012,7 +1012,7 @@ def _dist_squared(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], 
     return (4.0 / jnp.asarray(c, dtype=x.dtype)) * jnp.where(series, near, far)
 
 
-# Distance from origin implementations for lax.switch
+# Distance from origin implementations
 def _dist_0_stable(x: Float[Array, "dim_plus_1"], c: ScalarCurvature) -> Float[Array, ""]:
     """Geodesic radius read off the *spatial* part: ``d₀ = arcsinh(√c·‖x_s‖)/√c``.
 
@@ -1085,7 +1085,9 @@ def _dist_0(x: Float[Array, "dim_plus_1"], c: ScalarCurvature, smoothed: bool = 
     References:
         Nickel & Kiela. "Poincaré embeddings for learning hierarchical representations." NeurIPS 2017.
     """
-    return lax.switch(_smoothed_index(smoothed), [_dist_0_stable, _dist_0_stable_smoothened], x, c)
+    if _validate_smoothed(smoothed):
+        return _dist_0_stable_smoothened(x, c)
+    return _dist_0_stable(x, c)
 
 
 def _expmap_spatial(v_s_D: Float[Array, "dim"], x_A: Float[Array, "dim_plus_1"], c: ScalarCurvature) -> Float[Array, "dim"]:
