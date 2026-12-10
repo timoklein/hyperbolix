@@ -17,6 +17,7 @@ arXiv:2505.24722 (2025). Reference code: ``helm/hypercore/nn/attention/lorentz_w
 (``LorentzEmbeddings``) and ``helm/modules/helm_mice.py`` (``project_emb``).
 """
 
+import math
 from typing import Literal
 
 import jax
@@ -116,7 +117,11 @@ class HyperboloidEmbedding(nnx.Module):
             scale); ignored for ``"spatial"``.
         dtype: Compute and output dtype; None (default) uses the table's dtype (``param_dtype``).
         param_dtype: Storage dtype of the table (default ``jnp.float32``, pinned so it does not
-            become float64 under ``jax_enable_x64``).
+            become float64 under ``jax_enable_x64``). Under ``parameterization="manifold"``, the
+            table's ``ManifoldParam`` tag uses ``Hyperboloid`` in ``param_dtype``, promoted to
+            ``jnp.float32`` for half-precision parameters (``float16``, ``bfloat16``), so a
+            Riemannian optimizer computes updates in at least float32 and casts back to
+            ``param_dtype``.
 
     Attributes:
         embedding: The table, a ``ManifoldParam`` ``(V, A)`` or an ``nnx.Param`` ``(V, A - 1)``.
@@ -142,10 +147,10 @@ class HyperboloidEmbedding(nnx.Module):
             raise ValueError(f"HyperboloidEmbedding: dim is the ambient dim (spatial + 1) and must be >= 2, got {dim}")
         if num_embeddings < 1:
             raise ValueError(f"HyperboloidEmbedding: num_embeddings must be >= 1, got {num_embeddings}")
-        if not c > 0:
-            raise ValueError(f"HyperboloidEmbedding: c must be positive, got {c}")
-        if init_radius < 0:
-            raise ValueError(f"HyperboloidEmbedding: init_radius must be >= 0, got {init_radius}")
+        if not (math.isfinite(c) and c > 0):
+            raise ValueError(f"HyperboloidEmbedding: c must be positive and finite, got {c}")
+        if not (math.isfinite(init_radius) and init_radius >= 0):
+            raise ValueError(f"HyperboloidEmbedding: init_radius must be >= 0 and finite, got {init_radius}")
 
         self.num_embeddings = num_embeddings
         self.dim = dim
@@ -158,7 +163,11 @@ class HyperboloidEmbedding(nnx.Module):
             table_VA = hyperboloid_embedding_init(
                 key, c, num_embeddings=num_embeddings, dim=dim, radius=init_radius, dtype=param_dtype
             )
-            self.embedding = ManifoldParam(table_VA, manifold=Hyperboloid(dtype=jnp.dtype(param_dtype)), c=c)
+            self.embedding = ManifoldParam(
+                table_VA,
+                manifold=Hyperboloid(dtype=jnp.promote_types(param_dtype, jnp.float32)),
+                c=c,
+            )
         else:
             self.embedding = nnx.Param(jax.random.normal(key, (num_embeddings, dim - 1), dtype=param_dtype))
 

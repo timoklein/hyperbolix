@@ -396,3 +396,38 @@ def test_dtype_sets_compute_and_output_dtype():
     out_NA = emb(ids_N, 1.0)
     assert out_NA.dtype == jnp.float64
     np.testing.assert_array_equal(np.asarray(out_NA), np.asarray(emb.embedding[...][ids_N], dtype=np.float64))
+
+
+@pytest.mark.parametrize("param_dtype", [jnp.float16, jnp.bfloat16], ids=["f16", "bf16"])
+def test_half_precision_manifold_param_promotes_optimizer_manifold_to_float32(param_dtype):
+    """Half-precision manifold tables tag a float32 Hyperboloid so Riemannian steps stay finite and on-sheet."""
+    c = 1.0
+    emb = HyperboloidEmbedding(num_embeddings=V, dim=A, c=c, rngs=nnx.Rngs(0), param_dtype=param_dtype)
+    assert emb.embedding[...].dtype == param_dtype
+    assert emb.embedding.manifold.dtype == jnp.float32
+
+    opt = nnx.Optimizer(emb, riemannian_adam(1e-2), wrt=nnx.Param)
+    ids_N = jnp.array([0, 3, 7, 11])
+
+    def loss(model):
+        return jnp.mean(model(ids_N, c).astype(jnp.float32) ** 2)
+
+    for _ in range(5):
+        grads = nnx.grad(loss)(emb)
+        opt.update(emb, grads)
+
+    table_VA = emb.embedding[...]
+    assert table_VA.dtype == param_dtype
+    assert bool(jnp.all(jnp.isfinite(table_VA)))
+    # On-sheet residual stays at storage rounding (not O(1e-2) drift or NaN)
+    x0_sq = table_VA[:, 0].astype(jnp.float32) ** 2
+    xs_sq = jnp.sum(table_VA[:, 1:].astype(jnp.float32) ** 2, axis=-1)
+    assert float(jnp.max(jnp.abs(x0_sq - xs_sq - 1.0 / c))) < 2e-2
+
+
+@pytest.mark.parametrize("bad_c", [float("inf"), float("-inf"), float("nan")])
+def test_nonfinite_curvature_and_init_radius_raise(bad_c):
+    with pytest.raises(ValueError, match="c"):
+        HyperboloidEmbedding(num_embeddings=V, dim=A, c=bad_c, rngs=nnx.Rngs(0))
+    with pytest.raises(ValueError, match="init_radius"):
+        HyperboloidEmbedding(num_embeddings=V, dim=A, c=1.0, init_radius=bad_c, rngs=nnx.Rngs(0))
