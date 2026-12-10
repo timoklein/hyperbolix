@@ -65,38 +65,13 @@ Flat Euclidean space (identity operations). Every method requires the positional
 
 The Poincaré ball model with Möbius operations.
 
-!!! note "Distance Versions"
-    The Poincaré `dist` method has a `version_idx` parameter selecting between 3 formulations:
-
-    - `VERSION_MOBIUS_DIRECT` (0): direct Möbius distance formula (default)
-    - `VERSION_MOBIUS` (1): Möbius via addition
-    - `VERSION_METRIC_TENSOR` (2): Direct metric tensor integration
-
-    Constants are available as `poincare.VERSION_MOBIUS_DIRECT` etc., or from
-    `hyperbolix.manifolds.poincare`.
-
-    Slots 0 and 2 compute the same `asinh` distance, accurate to the ball chart's ceiling; slot 1
-    saturates there:
+!!! note "Distance formulation"
+    `Poincare.dist(x, y, c)` computes the cancellation-free `asinh` distance, accurate up to the
+    ball chart's ceiling:
 
     $$d(x, y) = \frac{2}{\sqrt{c}}\operatorname{arcsinh}\!\left(\frac{\sqrt{c}\,\lVert x-y\rVert}{\sqrt{(1-c\lVert x\rVert^2)(1-c\lVert y\rVert^2)}}\right)$$
 
-    Measured values: [Which Version to Use?](../user-guide/numerical-stability/derivatives-and-curvature.md#a-distance-with-a-positive-floor).
-
-!!! note "Apollonian weak metric"
-    `apollonian_dist(x, y, c)` is the **non-symmetric** Apollonian weak metric $\delta$
-    (Papadopoulos & Troyanov, *Weak metrics on Euclidean domains*, Thm 2) — a *weak metric*,
-    not a geodesic distance:
-
-    $$\delta_c(x,y) = \log\!\left(\frac{\sqrt{c}\,\lVert x-y\rVert + \sqrt{c^2\lVert x\rVert^2\lVert y\rVert^2 - 2c\langle x,y\rangle + 1}}{1-c\lVert y\rVert^2}\right)$$
-
-    It satisfies $\delta(x,x)=0$, $\delta\ge 0$ and the triangle inequality, but
-    $\delta(x,y) \neq \delta(y,x)$ in general. Its symmetrization recovers the geodesic distance:
-    $\delta(x,y) + \delta(y,x) = \sqrt{c}\cdot$ `dist(x, y, c)`.
-
-    !!! warning
-        The antisymmetric part of $\delta$ is an exact **coboundary** (a difference of a per-point
-        potential), so it carries no circulation and is useless as an asymmetric quasimetric energy.
-        For that, use the `busemann` coordinate below with an external quasimetric combinator.
+    See [Poincaré ball limits](../user-guide/numerical-stability/limits-by-manifold.md#poincare-ball).
 
 !!! note "Busemann function (Chen et al. 2026)"
     `busemann(x, v, c)` is the closed-form **point-to-horosphere** coordinate $B^v(x)$ for a unit
@@ -125,11 +100,11 @@ A single constant-curvature manifold spanning **hyperbolic, Euclidean, and spher
 
     | `c` | sectional curvature | geometry |
     |---|---|---|
-    | $> 0$ | $< 0$ | hyperbolic — the `Poincare(c)` geometry (see below) |
+    | $> 0$ | $< 0$ | hyperbolic — the `Poincare` geometry at curvature `c` (see below) |
     | $= 0$ | $0$ | Euclidean (factor-2 limit; see below) |
     | $< 0$ | $> 0$ | spherical (stereographic projection of the sphere) |
 
-    Internally the paper's $\kappa = -c$. This is **sign-flipped from the paper/geoopt $\kappa$** (their $\kappa > 0$ = spherical), chosen so `c` matches every other hyperbolix manifold and so `Stereographic(c)` matches `Poincare(c)` for $c > 0$. Most ops return `Poincare`'s bits; `dist`, `logmap`, `expmap`, `expmap_0`, `logmap_0` and `scalar_mul` agree only to rounding (see [κ-Stereographic numerics](../user-guide/numerical-stability/derivatives-and-curvature.md#curvature-near-zero)).
+    Internally the paper's $\kappa = -c$. This is **sign-flipped from the paper/geoopt $\kappa$** (their $\kappa > 0$ = spherical), chosen so `c` matches every other hyperbolix manifold and so `Stereographic` matches `Poincare` for $c > 0$. Most ops return `Poincare`'s bits; `dist`, `logmap`, `expmap`, `expmap_0`, `logmap_0` and `scalar_mul` agree only to rounding (see [κ-Stereographic numerics](../user-guide/numerical-stability/derivatives-and-curvature.md#curvature-near-zero)).
 
 !!! warning "The Euclidean limit carries a factor of 2"
     The conformal factor is $\lambda^\kappa_x = 2/(1 - c\lVert x\rVert^2)$, so $\lambda^\kappa_0 = 2$ and the metric at $c = 0$ is $4\cdot I$, **not** $I$. As $c \to 0$: `addition`/`expmap`/`logmap` reduce to the *bare* Euclidean $x{+}y$ / $x{+}v$ / $y{-}x$, but `dist` $\to 2\lVert x-y\rVert$ and `tangent_norm` $\to 2\lVert v\rVert$ (paper Thm. 3). This matches Poincaré's own `dist_0` $\to 2\lVert x\rVert$, and therefore does **not** equal the separate `Euclidean` manifold's `dist` (bare metric $I$). Use `Euclidean` for un-scaled flat geometry; use `Stereographic` at $c=0$ only as the *continuous limit* of the curved family.
@@ -155,32 +130,23 @@ A single constant-curvature manifold spanning **hyperbolic, Euclidean, and spher
 
 The hyperboloid (Lorentz) model with Minkowski geometry.
 
-!!! note "Distance Versions"
-    The Hyperboloid `dist` method has a `version_idx` parameter selecting between 2 formulations:
+!!! note "Distance formulations and `smoothed`"
+    `Hyperboloid.dist(x, y, c, *, smoothed=False)` and `Hyperboloid.dist_0(x, c, *, smoothed=False)`
+    accept a keyword-only `smoothed` flag (must be a static Python `bool`; non-bools and tracers
+    raise `TypeError`):
 
-    - `VERSION_DEFAULT` (0): cancellation-free hyperbolic-haversine distance (default; see the
-      measured range and remaining input-representation limits in the numerical-stability guide)
-    - `VERSION_SMOOTHENED` (1): same evaluation, with a strictly-positive floor at coincidence
-
-    The same two slots select an arm of `dist_0`, which is a separate implementation:
-
-    - `VERSION_DEFAULT` (0): `arcsinh(√c·‖x_s‖)/√c`, read off the spatial part (default,
-      with no domain clamp)
-    - `VERSION_SMOOTHENED` (1): the same with `‖x_s‖` floored in quadrature, giving a floor of
-      `arcsinh(20·eps)/√c`
-
-    A `version_idx` outside {0, 1} raises `ValueError`.
+    - `smoothed=False` (default): cancellation-free hyperbolic-haversine distance for `dist`, and
+      `arcsinh(√c·‖x_s‖)/√c` read off the spatial part for `dist_0` (no domain clamp).
+    - `smoothed=True`: adds a strictly positive quadrature floor (`arcsinh(20·eps)/√c`) so the
+      gradient stays smooth at coincident points and at the origin.
 
     For squared distances, `sqdist(x, y, c)` returns the squared geodesic distance
     $d(x, y)^2$, whereas `lorentzian_sqdist(x, y, c)` returns the squared Lorentzian
     distance $d_L^2(x, y) = -2/c - 2\langle x, y\rangle_L$ (Law et al. 2019), evaluated
     in cancellation-free form as $(4/c)\sinh^2(\theta/2)$.
 
-    Constants are available as `hyperboloid.VERSION_DEFAULT` etc., or from
-    `hyperbolix.manifolds.hyperboloid`. See the [numerical-stability guide](
-    ../user-guide/numerical-stability/derivatives-and-curvature.md#a-distance-with-a-positive-floor) for when to use each, the
-    cancellation failure mode `VERSION_DEFAULT` fixes, and the [origin-chart rewrite](
-    ../user-guide/numerical-stability/limits-by-manifold.md#hyperboloid) behind the `dist_0` arms.
+    See [A distance with a positive floor](../user-guide/numerical-stability/derivatives-and-curvature.md#a-distance-with-a-positive-floor)
+    and [Hyperboloid limits](../user-guide/numerical-stability/limits-by-manifold.md#hyperboloid).
 
 !!! note "Lorentz Operations"
     The Hyperboloid class includes specialized operations for convolutional layers:
@@ -260,7 +226,7 @@ The gyrovector structure is Ungar's Einstein gyrovector space (Ungar 2009): `add
     Under the first pair, Einstein addition corresponds to Möbius addition. Einstein and Möbius scalar multiplication have the same formula, and so do the two models' `expmap_0`; `Klein` reuses Poincaré's code for both.
 
 !!! note "Distance: one formulation, cancellation-free"
-    `dist` has a single implementation; `version_idx` is accepted and ignored, as for `ProperVelocity`. With $w = y - x$,
+    `dist` uses a single cancellation-free formulation. With $w = y - x$,
 
     $$d(x, y) = \frac{1}{\sqrt{c}}\,\operatorname{arsinh}\sqrt{\frac{c\,\big[g_x\lVert w\rVert^2 + c\,\langle x, w\rangle^2\big]}{g_x\, g_y}},$$
 
@@ -308,7 +274,7 @@ The origin is $o = e_n/\sqrt{c}$, not 0, and every `_0` method is the general me
     Each equals the Möbius operation of the Poincaré ball conjugated by `halfspace_to_poincare`. Unlike `Poincare`, the identity element is $o = e_n/\sqrt{c}$, and $\ominus x \ne -x$.
 
 !!! note "Pairwise operations: cancellation-free"
-    `dist` has a single implementation; `version_idx` is accepted and ignored. With $r = \big((y - x)/\sqrt{x_n}\big)/\sqrt{y_n}$, divided in sequence so that $x_n y_n$ is never formed,
+    `dist` uses a single cancellation-free formulation. With $r = \big((y - x)/\sqrt{x_n}\big)/\sqrt{y_n}$, divided in sequence so that $x_n y_n$ is never formed,
 
     $$d(x, y) = \frac{2}{\sqrt{c}}\,\operatorname{arsinh}\!\Big(\tfrac12\lVert r\rVert\Big).$$
 

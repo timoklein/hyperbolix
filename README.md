@@ -118,6 +118,9 @@ dist = poincare.dist(x, y, 1.0)  # (dim,) → scalar
 **vmap-native API:** Methods operate on single points; use `jax.vmap` for batching.
 
 ```python
+y_batch = jax.vmap(poincare.expmap_0, (0, None))(
+    0.1 * jax.random.normal(jax.random.PRNGKey(1), (8, 128)), 1.0
+)
 distances = jax.vmap(poincare.dist, in_axes=(0, 0, None))(
     x_batch, y_batch, 1.0
 )

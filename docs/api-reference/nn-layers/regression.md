@@ -16,7 +16,7 @@ $u_k(x) = -\alpha_k B^{v_k}(x) + b_k$ from the closed-form Busemann function
 !!! note "Differs from the reference"
     `PoincareGaneaMLR` scores with Ganea Eq. 25 (parallel-transported kernel and `λ_p`, matching HDRL's `"rs"` mode rather than its `"standard"` default), evaluates the Möbius sum in cancellation-free expanded form without a `(B, P, D)` tensor, and initializes kernel std `(2·in_dim·out_dim)^-0.5` with bias `N(0, 0.01²)` instead of HDRL's unit-normal weight and zero bias. `PoincarePPMLR` uses one plain kernel with std `(2·in_dim·out_dim)^-0.5` and bias `N(0, 0.01²)` (curvature-independent, unlike HyperbolicCV's weight-norm `feat_dim^-0.5/sqrt(c)` init), uses `λ_x = 2/(1 - c‖x‖²)` (fixing the `2·(1 - c‖x‖²)` typo in HELM's copy), and scores `input_space="tangent"` in closed form.
 
-`PoincareBusemannMLR` (Chen et al. 2026) initializes `weight_v` normally with std `in_dim^-0.5`, `log_scale = log‖row‖`, and zero bias.
+`PoincareBusemannMLR` (Chen et al. 2026) initializes `kernel` normally with std `in_dim^-0.5`, `log_scale = log‖row‖`, and zero bias.
 
 ::: hyperbolix.nn.PoincareGaneaMLR
     options:
@@ -34,7 +34,7 @@ $u_k(x) = -\alpha_k B^{v_k}(x) + b_k$ from the closed-form Busemann function
 
 `HyperboloidFGGMLR` is the FGG-family head (Klis et al. 2026, Eq. 23), defaulting to
 `init="mlr"` (normal std `sqrt(5/in_dim)`) and `init_bias=0.5`; pair it with an FGG
-linear stack. `HyperboloidBusemannMLR` (Chen et al. 2026) initializes `weight_v`
+linear stack. `HyperboloidBusemannMLR` (Chen et al. 2026) initializes `kernel`
 normally with std `(in_dim - 1)^-0.5`, `log_scale = log‖row‖`, and zero bias.
 
 !!! note "Differs from the reference"

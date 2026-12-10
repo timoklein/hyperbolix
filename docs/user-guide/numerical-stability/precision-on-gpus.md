@@ -77,7 +77,7 @@ differently under x64:
 | Computation | What happens | What to do |
 |---|---|---|
 | `fit_horopca` | optax's Adam forms its bias correction in float64 under x64, so the fit rounds differently. | compare runs under the same x64 setting |
-| `HyperboloidGyroBatchNorm`, `PVGyroBatchNorm` in training mode, on an A100 | The float32 outputs differ by 92 and 56 ulp between a process with x64 and one without. On CPU they are bit-equal. | as above |
+| `HyperboloidGyroBatchNorm`, `PVGyroBatchNorm` in training mode, on a GPU | The float32 outputs differ by 92 and 56 ulp between a process with x64 and one without. On CPU they are bit-equal. | as above |
 
 ## Differences between backends and processes
 
@@ -85,4 +85,4 @@ differently under x64:
 |---|---|---|---|
 | TF32 and the size of a product | See the first table. | Ampere and Hopper GPUs | `"highest"` |
 | XLA's fusion autotuner | While it compiles, XLA times two code generators for each reduction. A process that compiles while other work keeps the GPU busy can get a different program, with different rounding, and keeps it for every later call of that shape. | two GPU launches of the same program: up to 735 ulp apart | `XLA_FLAGS=--xla_gpu_experimental_enable_fusion_autotuner=false` gives one program per input program, independent of the load |
-| float32 subnormal numbers | An A100 keeps them; XLA on CPU flushes them to zero. `safe_sqrt` treats a subnormal argument as zero on every backend: value, first and second derivative are 0 there. | a squared norm is subnormal for float32 radii of about 1e-22 to 3e-20 | nothing |
+| float32 subnormal numbers | GPUs keep them; XLA on CPU flushes them to zero. `safe_sqrt` treats a subnormal argument as zero on every backend: value, first and second derivative are 0 there. | a squared norm is subnormal for float32 radii of about 1e-22 to 3e-20 | nothing |

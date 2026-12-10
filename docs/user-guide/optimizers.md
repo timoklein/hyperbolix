@@ -63,6 +63,7 @@ curvature at call time via `"log"` (default, `c = exp(raw)`), `"softplus"`
 It receives a standard Euclidean gradient and updates cleanly with `optax.adam`:
 
 ```python
+from flax import nnx
 from hyperbolix import LearnableCurvature
 
 
@@ -84,11 +85,12 @@ hyperboloid. Their constructors tag those parameters with `ManifoldParam`
 internally:
 
 ```python
+from flax import nnx
 from hyperbolix.nn import PoincareGaneaLinear
 from hyperbolix.optim import riemannian_adam
 
 model = PoincareGaneaLinear(
-    in_dim=32, out_dim=16, input_space="manifold", c=1.0, rngs=rngs
+    in_dim=32, out_dim=16, input_space="manifold", c=1.0, rngs=nnx.Rngs(0)
 )
 optimizer = nnx.Optimizer(model, riemannian_adam(1e-3), wrt=nnx.Param)
 ```
@@ -99,7 +101,10 @@ itself. The optimizer reads `c` from that tag during each update rather than
 from the call-time argument:
 
 ```python
+from flax import nnx
 from hyperbolix import LearnableCurvature
+from hyperbolix.nn import PoincareGaneaLinear
+from hyperbolix.optim import riemannian_adam
 
 
 class Model(nnx.Module):
@@ -214,6 +219,7 @@ place of a float and evaluate it on every `update()`:
 
 ```python
 import optax
+from flax import nnx
 from hyperbolix.optim import riemannian_adam
 
 schedule = optax.warmup_cosine_decay_schedule(

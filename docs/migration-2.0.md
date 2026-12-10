@@ -306,7 +306,7 @@ Each argument below is required in 2.0. Pass the 1.7 value listed in the right c
 | Functions without `manifold_module` (`poincare_{relu,leaky_relu,tanh}`, `poincare_midpoint`, `poincare_weighted_midpoint`, `hyperboloid_flatten2d`) | Compute in the input array's dtype | Cast the input array to the target dtype before calling |
 | `focus_transform` | Returns `x.dtype` even if `temperature` has another dtype | Cast `x` if higher precision is required |
 | `HyperboloidGyroRMSNorm` | A non-finite time coordinate produces a NaN row (was a finite point in 1.7) | Ensure inputs are finite on the sheet before normalizing |
-| `PoincareGaneaLinear`, `PoincareGaneaMLR` | The bias `ManifoldParam` uses `Poincare(dtype=jnp.promote_types(param_dtype, jnp.float32))` | No action needed unless inspecting `bias.manifold.dtype` with half-precision `param_dtype` |
+| `PoincareGaneaLinear`, `PoincareGaneaMLR`, `HyperboloidEmbedding` | The `ManifoldParam` tags use `Poincare` / `Hyperboloid` in `jnp.promote_types(param_dtype, jnp.float32)` | No action needed unless inspecting `.manifold.dtype` with half-precision `param_dtype` |
 | `compute_hyperbolic_delta`, `get_delta` | Reject any `version` other than `"average"` or `"smallest"` with `ValueError` | Pass `"average"` or `"smallest"` |
 
 ## Removed variants and what to use instead

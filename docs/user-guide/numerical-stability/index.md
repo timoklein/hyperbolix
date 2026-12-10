@@ -46,6 +46,9 @@ To compute in float64, enable JAX's x64 mode before building anything, then buil
 in float64, or pass `dtype` to the layer:
 
 ```python
+import jax
+import jax.numpy as jnp
+
 jax.config.update("jax_enable_x64", True)
 
 from hyperbolix.manifolds import Poincare

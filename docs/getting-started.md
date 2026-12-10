@@ -114,8 +114,8 @@ curvature; pass `c` explicitly at every call:
 ```python
 poincare = Poincare()
 
-dist_a = poincare.dist(x_proj, y_proj, 0.5)
-dist_b = poincare.dist(x_proj, y_proj, 1.0)
+dist_a = poincare.dist(x_proj[0], y_proj[0], 0.5)
+dist_b = poincare.dist(x_proj[0], y_proj[0], 1.0)
 ```
 
 ### Smoothed Distance on `Hyperboloid`
