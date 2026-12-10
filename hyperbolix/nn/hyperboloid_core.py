@@ -32,6 +32,7 @@ from jaxtyping import Array, Float
 from hyperbolix.manifolds.hyperboloid import Hyperboloid, _sqdist
 from hyperbolix.manifolds.protocol import ScalarCurvature
 from hyperbolix.nn._helpers import quotient_in_input_dtype
+from hyperbolix.utils import precision
 from hyperbolix.utils.math_utils import (
     clamp_to,
     floor_at,
@@ -39,7 +40,6 @@ from hyperbolix.utils.math_utils import (
 )
 from hyperbolix.utils.math_utils import cosh as safe_cosh
 from hyperbolix.utils.math_utils import sinh as safe_sinh
-from hyperbolix.utils.precision import MATMUL_PRECISION
 
 # MATMUL_PRECISION's home is hyperbolix.utils.precision, a neutral module both manifolds/ and nn/
 # import from (manifolds/ must not depend on nn/); see hyperbolix/utils/precision.py for which sites
@@ -223,7 +223,7 @@ def extract_patches(
         # Pinned HIGHEST: XLA implements the patch extraction as a convolution against a 0/1
         # filter, so this is a pure data copy — under TF32 it would round every input value to
         # a 10-bit mantissa before the layer's own GEMM ever sees it, for no throughput gain.
-        precision=MATMUL_PRECISION,
+        precision=precision.MATMUL_PRECISION,
     )
 
     # 3. Reshape to separate channels and kernel dims, then transpose to point-major.
@@ -505,7 +505,7 @@ def hyperboloid_midpoint(
     # Pinned HIGHEST: the cancellation-free identity below only holds to O(eps) if its inputs
     # are float32-accurate; at the TF32 default the f32-vs-f64 relative error of this function
     # is 4.6e-5 … 2.6e-4 instead of 2.6e-8 … 1.6e-7 (see hyperbolix.utils.precision).
-    h_NA = jnp.einsum("...nm,...ma->...na", weights, points, precision=MATMUL_PRECISION)
+    h_NA = jnp.einsum("...nm,...ma->...na", weights, points, precision=precision.MATMUL_PRECISION)
     if centroid_form == "gemm":
         # Literal -c<h,h>_L from h alone: O(N*A) elementwise work, no (..., N, M, D) intermediate.
         # Cancels as eps*cosh²(a) at large radius (docstring); elementwise, so no TF32 either.
@@ -520,7 +520,7 @@ def hyperboloid_midpoint(
         # Direct variance: expanding these squares reintroduces large-radius cancellation.
         dev_sq_NM = jnp.sum((velocity_MD[..., None, :, :] - mean_ND[..., :, None, :]) ** 2, axis=-1)
         terms_NM = 1.0 / time_M[..., None, :] + c * time_M[..., None, :] * dev_sq_NM
-        weighted_N = jnp.einsum("...nm,...nm->...n", weights, terms_NM, precision=MATMUL_PRECISION)
+        weighted_N = jnp.einsum("...nm,...nm->...n", weights, terms_NM, precision=precision.MATMUL_PRECISION)
         neg_c_mink_N1 = (time_N * weighted_N)[..., None]  # (..., N, 1), = -c*<h,h>_L
     denom_N1 = jnp.sqrt(floor_at(jnp.abs(neg_c_mink_N1), eps))  # (..., N, 1)
     z_NA = h_NA / denom_N1  # (..., N, A)
@@ -569,9 +569,9 @@ def _floor_gemm_normalizer(
     the corrected value no longer matches.
     """
     # sum_m w_nm / t_m: one more weights contraction, pinned like the GEMM above (the bound must be float32-exact).
-    inv_time_sum_N1 = jnp.einsum("...nm,...m->...n", weights_NM, 1.0 / points_MA[..., 0], precision=MATMUL_PRECISION)[
-        ..., None
-    ]  # (..., N, 1)
+    inv_time_sum_N1 = jnp.einsum(
+        "...nm,...m->...n", weights_NM, 1.0 / points_MA[..., 0], precision=precision.MATMUL_PRECISION
+    )[..., None]  # (..., N, 1)
     bound_N1 = time_N1 * inv_time_sum_N1  # (..., N, 1)
     # min >= 0, not all(w >= 0): on XLA:CPU the latter changed the compiled second derivatives of the GEMM
     # path at small widths (A = 4) even where the floor does not bind; the former leaves them bit for bit.

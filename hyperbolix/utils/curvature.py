@@ -152,8 +152,7 @@ class LearnableCurvature(nnx.Module):
     Sharing note: Do **not** assign the same ``LearnableCurvature`` instance
     to multiple fields if you want independent learnable curvatures —
     instantiate one per location. Sharing creates a shared-reference
-    pattern in the NNX pytree that breaks ``nnx.scan`` / ``nnx.fori_loop``
-    (same root cause as the pre-refactor manifold bug).
+    pattern in the NNX pytree that breaks ``nnx.scan`` / ``nnx.fori_loop``.
 
     Clamp: the forward value is the recovered ``c`` clipped to
     ``[c_min, c_max]``. Strictly inside the interval the gradient is the full

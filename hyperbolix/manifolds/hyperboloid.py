@@ -724,7 +724,7 @@ def _polar_frame(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c
     continuous. The partial derivative in ``c`` with the stored points held fixed jumps there as well, by 0.2 to
     0.3 of its value for ``dist``, ``sqdist`` and ``lorentzian_sqdist`` at ``c`` from 0.1 to 2.5, and inside
     the near region it is the near form's extension, not the far form's. No Riemannian projection acts on it;
-    the derivative with both points rebuilt from ``c`` (layer outputs, ``LorentzEmbedding`` with
+    the derivative with both points rebuilt from ``c`` (layer outputs, ``HyperboloidEmbedding`` with
     ``parameterization="spatial"``) is continuous. It concerns a trainable ``c`` used with stored ambient points
     that are not rebuilt from it.
 

@@ -13,7 +13,7 @@ across zero):
 ======  =========================  ===================================================
  ``c``   sectional curvature        geometry
 ======  =========================  ===================================================
-``> 0``  ``< 0``                    hyperbolic — ``Poincare(c)``'s geometry (see below); open ball ‖x‖ < 1/√c
+``> 0``  ``< 0``                    hyperbolic — ``Poincare`` geometry at curvature ``c`` (see below); open ball ‖x‖ < 1/√c
 ``= 0``  ``0``                      Euclidean (see the factor-2 note below)
 ``< 0``  ``> 0``                    spherical (projected sphere); no boundary, all of R^d
 ======  =========================  ===================================================
@@ -21,7 +21,7 @@ across zero):
 Internally the paper's curvature ``κ = -c``. Every private function sets ``k = -c`` once and then
 follows the geoopt/Bachmann formulas verbatim. **This is sign-flipped from the paper/geoopt ``κ``**
 (their ``κ > 0`` = spherical ↔ our ``c < 0`` = spherical): the sign is chosen so ``c`` matches every
-other hyperbolix manifold and so ``Stereographic(c)`` matches ``Poincare(c)`` for ``c > 0``
+other hyperbolix manifold and so ``Stereographic`` matches ``Poincare`` for ``c > 0``
 (``addition``, ``gyration``, ``proj``, ``conformal_factor``, ``ptransp``, ``ptransp_0``,
 ``tangent_inner``, ``tangent_norm``, ``egrad2rgrad``, ``retraction``, and ``dist_0`` are
 identical to ``Poincare``; ``dist``, ``logmap``, ``expmap``, ``expmap_0``, ``logmap_0``, and

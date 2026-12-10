@@ -58,7 +58,7 @@ class HyperboloidBusemannLinear(nnx.Module):
     rngs : nnx.Rngs
         Random number generators for parameter initialization.
     activation : Callable or None
-        Optional Euclidean activation ``φ`` applied to the Busemann logits (default: identity).
+        Optional Euclidean activation ``φ`` applied to the Busemann logits (default: None, identity).
         Avoid ``relu`` when stacking several of these layers on high-dimensional input: at a
         random weight-normalized direction init, the Busemann score is positive for all but a
         narrow cone of directions, so ``relu`` can zero every output unit at once and collapse the
@@ -165,7 +165,7 @@ class PoincareBusemannLinear(nnx.Module):
     rngs : nnx.Rngs
         Random number generators for parameter initialization.
     activation : Callable or None
-        Optional Euclidean activation ``φ`` applied to the Busemann logits (default: identity).
+        Optional Euclidean activation ``φ`` applied to the Busemann logits (default: None, identity).
         Avoid ``relu`` when stacking several of these layers on high-dimensional input — same
         origin-collapse risk as :class:`HyperboloidBusemannLinear` (see its ``activation`` doc);
         ``tanh`` avoids it.
