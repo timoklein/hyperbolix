@@ -10,16 +10,18 @@ trade-offs) see the [NN Layers guide](../../user-guide/nn-layers.md#linear-fully
     layers take `in_dim = d` and `out_dim = d_out`. `HyperboloidFHCNNLinear` requires
     `out_dim >= 2` and raises `ValueError` otherwise.
 
-    Across linear layers, `init_scale` controls one of three quantities depending on the
-    layer and scheme:
+    Across linear layers, `init_scale` controls the kernel initialization scale depending on
+    the layer and scheme:
 
     - the uniform bound or normal standard deviation (`HyperboloidHTCLinear`,
       `HyperboloidPLFCLinear(init="reference")`, `PoincarePPLinear(init="fan_in")`,
       `PVLinear`);
     - the target row norm under `init="row_norm"` (`PoincarePPLinear` default `0.5`,
-      `HyperboloidPLFCLinear` default `1.0`);
-    - the initial value of the sigmoid `scale` parameter on `HyperboloidFHCNNLinear`
-      and `HyperboloidFHNNLinear` (default `2.3`).
+      `HyperboloidPLFCLinear` default `1.0`).
+
+    On `HyperboloidFHCNNLinear` and `HyperboloidFHNNLinear`, the initial sigmoid `scale`
+    parameter is named `init_sigmoid_scale` (default `2.3`) to distinguish it from kernel
+    initialization scales.
 
 ## Poincaré
 

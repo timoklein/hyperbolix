@@ -567,7 +567,7 @@ class HyperboloidFHNNConv2D(nnx.Module):
         Stride of the convolution (default: 1)
     padding : str
         Padding mode, either 'SAME' or 'VALID' (default: 'SAME')
-    init_scale : float
+    init_sigmoid_scale : float
         Initial value of the learnable sigmoid scale parameter ``scale`` (default: 2.3).
     eps : float
         Numerical stability epsilon (default: 1e-5)
@@ -621,7 +621,7 @@ class HyperboloidFHNNConv2D(nnx.Module):
         rngs: nnx.Rngs,
         stride: int | tuple[int, int] = 1,
         padding: str = "SAME",
-        init_scale: float = 2.3,
+        init_sigmoid_scale: float = 2.3,
         eps: float = 1e-5,
         activation: Callable[[Array], Array] | None = None,
         dropout_rate: float | None = None,
@@ -664,7 +664,7 @@ class HyperboloidFHNNConv2D(nnx.Module):
         self.bias = nnx.Param(jnp.zeros((1, out_channels), dtype=param_dtype))
 
         # Learnable scale for the sigmoid (always learnable in FHNN)
-        self.scale = nnx.Param(jnp.array(init_scale, dtype=param_dtype))
+        self.scale = nnx.Param(jnp.array(init_sigmoid_scale, dtype=param_dtype))
 
         # Optional dropout
         if dropout_rate is not None and dropout_rate > 0:

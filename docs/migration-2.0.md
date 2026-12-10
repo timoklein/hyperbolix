@@ -164,6 +164,7 @@ The callables below changed positional argument order or moved previously positi
 | `id_init` | `init` | `PoincarePPConv2D` (`id_init=True` → `init="identity"`, `id_init=False` → `init="fan_in"`) |
 | `init_bound` | `init_scale` | `HyperboloidHTCLinear`, `Hyperboloid{Full,Linear,Softmax}Attention`, `HyperboloidMLA`, `HyperboloidMoE`, `HyperboloidSwiGLU`, `HyperboloidPositionalEncoding` |
 | `kernel_init_std` | `init_scale` | `HyperboloidPLFCLinear`, `HyperboloidILNNConv2D`, `PVLinear`, `PVConv2D` |
+| `init_scale` (sigmoid scale) | `init_sigmoid_scale` | `HyperboloidFHCNNLinear`, `HyperboloidFHNNLinear`, `HyperboloidFHNNConv2D` |
 | `gain` | `init_gain` | `HyperboloidFGGLinear`, `HyperboloidFGGConv2D` |
 | `inner_activation` | `activation` | `PVLinear`, `PVConv2D` |
 | `epsilon` | `position_weight` | `HyperboloidPositionalEncoding` |
@@ -293,7 +294,7 @@ Each argument below is required in 2.0. Pass the 1.7 value listed in the right c
 | `HyperboloidFGGLinear`, `HyperboloidFGGConv2D` | `init_gain=None` picks `1.0` with `activation=None` and `sqrt(2)` with `jax.nn.relu` under `init="fan_out"` without weight norm, and raises `ValueError` for any other activation | Pass `init_gain=1.0` |
 | `PoincarePPLinear` | `init="row_norm"` (rows of norm `0.5`) | Pass `init="fan_in"` (`N(0, 1 / in_dim)`) |
 | `HyperboloidPLFCLinear` | `init="row_norm"` (rows of norm `1.0`) | Pass `init="reference", init_scale=0.02` (`N(0, 0.02^2)`) |
-| `HyperboloidFHCNNLinear` | For `normalize=False`, `init=None` selects `"fan_out"` with uniform bound `sqrt(3 / (out_dim - 1))` (`normalize=True` keeps `"reference"`); `out_dim < 2` raises `ValueError` | Pass `init="reference"` (`U(-0.02, 0.02)`); `init_scale` remains the initial learnable `scale` (default `2.3`) |
+| `HyperboloidFHCNNLinear` | For `normalize=False`, `init=None` selects `"fan_out"` with uniform bound `sqrt(3 / (out_dim - 1))` (`normalize=True` keeps `"reference"`); `out_dim < 2` raises `ValueError`; `init_scale` renamed to `init_sigmoid_scale` | Pass `init="reference"` (`U(-0.02, 0.02)`) and `init_sigmoid_scale=...` for the sigmoid `scale` (default `2.3`) |
 | `HyperboloidFHCNNConv2D`, `HyperboloidFHNNConv2D`, `extract_patches` | `pad_mode="origin"` (same default as `HyperboloidFGGConv2D` and `HyperboloidILNNConv2D`) | Pass `pad_mode="edge"` |
 | `HyperboloidFHNNLinear`, `HyperboloidFHNNConv2D` | `deterministic=False` | Pass `deterministic=True` (or call `model.eval()`) |
 | `HyperboloidFHNNConv2D(activation=...)` | Runs the native convolution path and checks that `activation` is elementwise; raises `ValueError` otherwise | Pass an elementwise activation, or apply a non-elementwise function after the layer |

@@ -742,7 +742,7 @@ def test_fhcnn_default_init_is_uniform_with_variance_one_over_spatial_out_dim(pa
     and the variance cannot tell ``out_dim - 1`` from ``out_dim`` (0.4 %); ``test_fhcnn_default_init_ambient_gain``
     and ``test_new_default_draws_are_frozen`` do. ``normalize=True`` keeps ``U(-0.02, 0.02)``, as does
     ``init="reference"`` with ``normalize=False``: both equal the draw of the previous default bit for bit;
-    the learnable ``scale`` still starts at ``init_scale``.
+    the learnable ``scale`` still starts at ``init_sigmoid_scale``.
     """
     d_in, d_out = 128, 256
     out_dim = d_out + 1
@@ -757,11 +757,11 @@ def test_fhcnn_default_init_is_uniform_with_variance_one_over_spatial_out_dim(pa
 
     previous = jax.random.uniform(nnx.Rngs(0).params(), (out_dim, d_in + 1), dtype=param_dtype, minval=-0.02, maxval=0.02)
     for layer in (
-        _fhcnn(d_in, d_out, param_dtype=param_dtype, normalize=True, learnable_scale=True, init_scale=1.7),
+        _fhcnn(d_in, d_out, param_dtype=param_dtype, normalize=True, learnable_scale=True, init_sigmoid_scale=1.7),
         _fhcnn(d_in, d_out, param_dtype=param_dtype, init="reference"),
     ):
         np.testing.assert_array_equal(np.asarray(layer.kernel[...], np.float64), np.asarray(previous, np.float64))
-    assert float(_fhcnn(2, 3, normalize=True, learnable_scale=True, init_scale=1.7).scale[...]) == pytest.approx(1.7)
+    assert float(_fhcnn(2, 3, normalize=True, learnable_scale=True, init_sigmoid_scale=1.7).scale[...]) == pytest.approx(1.7)
     with pytest.raises(ValueError, match="init"):
         _fhcnn(2, 3, init="uniform")
 

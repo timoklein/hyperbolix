@@ -617,8 +617,9 @@ class HyperboloidFHCNNLinear(nnx.Module):
         ``0.02²·(out_dim - 1)/3`` maps a deep ``normalize=False`` stack toward the origin.
         None (default) picks ``"fan_out"`` with ``normalize=False`` and ``"reference"`` with
         ``normalize=True``. The bias starts at zero.
-    init_scale : float
-        Initial value of the sigmoid scale parameter ``scale`` (default: 2.3).
+    init_sigmoid_scale : float
+        Initial value of the sigmoid scale parameter ``scale`` (used when ``normalize=True``,
+        default: 2.3).
     learnable_scale : bool
         Whether the scale parameter should be learnable (default: False)
     eps : float
@@ -669,7 +670,7 @@ class HyperboloidFHCNNLinear(nnx.Module):
         input_space: str,
         rngs: nnx.Rngs,
         init: str | None = None,
-        init_scale: float = 2.3,
+        init_sigmoid_scale: float = 2.3,
         learnable_scale: bool = False,
         eps: float = 1e-5,
         activation: Callable[[Array], Array] | None = None,
@@ -715,10 +716,10 @@ class HyperboloidFHCNNLinear(nnx.Module):
 
         # Scale parameter for sigmoid
         if learnable_scale:
-            self.scale = nnx.Param(jnp.array(init_scale, dtype=param_dtype))
+            self.scale = nnx.Param(jnp.array(init_sigmoid_scale, dtype=param_dtype))
         else:
             # For non-learnable scale, store as regular Python float (static)
-            self.scale = init_scale
+            self.scale = init_sigmoid_scale
 
     def __call__(
         self,
@@ -783,7 +784,7 @@ class HyperboloidFHNNLinear(nnx.Module):
         Note: This is a static configuration - changing it after initialization requires recompilation.
     rngs : nnx.Rngs
         Random number generators for parameter initialization
-    init_scale : float
+    init_sigmoid_scale : float
         Initial value of the learnable sigmoid scale parameter ``scale`` (default: 2.3).
     eps : float
         Numerical stability epsilon (default: 1e-5)
@@ -838,7 +839,7 @@ class HyperboloidFHNNLinear(nnx.Module):
         out_dim: int,
         input_space: str,
         rngs: nnx.Rngs,
-        init_scale: float = 2.3,
+        init_sigmoid_scale: float = 2.3,
         eps: float = 1e-5,
         activation: Callable[[Array], Array] | None = None,
         dropout_rate: float | None = None,
@@ -864,7 +865,7 @@ class HyperboloidFHNNLinear(nnx.Module):
         self.bias = nnx.Param(jnp.zeros((1, out_dim), dtype=param_dtype))
 
         # Learnable scale for the sigmoid (always learnable in FHNN)
-        self.scale = nnx.Param(jnp.array(init_scale, dtype=param_dtype))
+        self.scale = nnx.Param(jnp.array(init_sigmoid_scale, dtype=param_dtype))
 
         # Optional dropout
         if dropout_rate is not None and dropout_rate > 0:

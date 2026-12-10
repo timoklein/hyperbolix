@@ -176,9 +176,9 @@ boundary or far up the hyperboloid, where distances and gradients explode. Each
 layer family ships with a hyperbolic-aware default; keep it unless you have a
 specific reason to change it.
 
-Layers that expose initialization controls share three argument names: `init`
+Layers that expose initialization controls share three kernel-init argument names: `init`
 picks the scheme, `init_gain` multiplies random draws (FGG layers only), and
-`init_scale` sets a single numeric scale whose meaning depends on the layer:
+`init_scale` sets a single numeric kernel/codebook scale whose meaning depends on the layer:
 
 - **Standard deviation or uniform bound** on layers with a single scale override
   (`HyperboloidHTCLinear`, `HyperboloidILNNConv2D`, `PVLinear`, `PVConv2D`,
@@ -186,8 +186,9 @@ picks the scheme, `init_gain` multiplies random draws (FGG layers only), and
 - **Target row norm** under `init="row_norm"` (`PoincarePPLinear`,
   `PoincarePPConv2D`, `HyperboloidPLFCLinear`), or **diagonal entry** under
   `init="identity"` (`PoincarePPConv2D`).
-- **Starting value of the sigmoid `scale` parameter** (default `2.3`) on
-  `HyperboloidFHCNNLinear`, `HyperboloidFHNNLinear`, and `HyperboloidFHNNConv2D`.
+
+For the FHCNN/FHNN sigmoid `scale` parameter (default `2.3`), `HyperboloidFHCNNLinear`,
+`HyperboloidFHNNLinear`, and `HyperboloidFHNNConv2D` use `init_sigmoid_scale`.
 
 | Layer | Default init | Notes and reference switch |
 |---|---|---|
@@ -198,8 +199,8 @@ picks the scheme, `init_gain` multiplies random draws (FGG layers only), and
 | `PoincarePPConv2D` | `init="identity"` (`0.5 * eye(out_channels, K² * in_channels)`), bias `0` | Matches van Spengler et al. (2023); not a channel identity because patches are channel-major. Also accepts `init="row_norm"` (row norm `1/2`) and `init="fan_in"` (`std = 1 / sqrt(K² * in_channels)`). |
 | `HyperboloidPLFCLinear` | `init="row_norm"`, rows of norm `1` with uniform directions, bias `0` | Keeps `E[sinh²(√c·r)]` for equal widths; `init="reference"` restores the Shi et al. (2026) normal `std = 0.02`, which shrinks the radius at every layer. Larger inits lower the largest stable learning rate: in the init pilot, a depth-8 width-256 `HyperboloidPLFCLinear` stack with row-norm init diverged at Adam `1e-3` in 3/3 seeds while `std = 0.02` trained in 2/3, so use a smaller learning rate at large width and depth. |
 | `HyperboloidILNNConv2D` | Fan-out normal `std = sqrt(1 / out_spatial)` (`init_scale=None`), bias `0` | Norm-preserving with the fixed LogCat; `init_scale=0.02` restores the Shi et al. (2026) scale. |
-| `HyperboloidFHCNNLinear` | `init=None` → `"fan_out"` (`U(-sqrt(3 / (out_dim - 1)), sqrt(3 / (out_dim - 1)))`) when `normalize=False`, `"reference"` (`U(-0.02, 0.02)`) when `normalize=True`; bias `0` | `"fan_out"` keeps unnormalized stacks from collapsing toward the origin; `"reference"` matches Bdeir et al. (2023). `out_dim < 2` raises `ValueError`. `init_scale` (default `2.3`) sets the sigmoid `scale` parameter. |
-| `HyperboloidFHNNLinear` / `HyperboloidFHNNConv2D` | `U(-0.02, 0.02)` with the time column zeroed, bias `0` | Follows the Chen et al. (2022) translation code; `init_scale` (default `2.3`) sets the learnable sigmoid `scale`. |
+| `HyperboloidFHCNNLinear` | `init=None` → `"fan_out"` (`U(-sqrt(3 / (out_dim - 1)), sqrt(3 / (out_dim - 1)))`) when `normalize=False`, `"reference"` (`U(-0.02, 0.02)`) when `normalize=True`; bias `0` | `"fan_out"` keeps unnormalized stacks from collapsing toward the origin; `"reference"` matches Bdeir et al. (2023). `out_dim < 2` raises `ValueError`. `init_sigmoid_scale` (default `2.3`) sets the sigmoid `scale` parameter. |
+| `HyperboloidFHNNLinear` / `HyperboloidFHNNConv2D` | `U(-0.02, 0.02)` with the time column zeroed, bias `0` | Follows the Chen et al. (2022) translation code; `init_sigmoid_scale` (default `2.3`) sets the learnable sigmoid `scale`. |
 | `HyperboloidFHCNNConv2D` | `init="fan_in"`, normal `std = sqrt(1 / ((C - 1) · k_h · k_w + 1))`, bias `0` | Keeps spatial spread near 1 per layer; differs from Bdeir et al. (2023)'s `U(-s, s)` with `s = sqrt(2 / ((C - 1) · k_h · k_w))`. |
 | `HyperboloidHTCLinear` | Fan-in uniform `U(-sqrt(3 / in_dim), sqrt(3 / in_dim))` (`init_scale=None`), bias `0` | Norm-preserving for unnormalized stacks; pass `init_scale=2 * math.sqrt(3 / (in_dim + out_dim - 1))` to restore the Hypformer Xavier-uniform gain-`sqrt(2)` bound. |
 | `PoincareGaneaLinear` | Normal `std = 1 / sqrt(in_dim)`, `ManifoldParam` bias `N(0, 0.01²)` | Keeps initial outputs away from the ball boundary. |

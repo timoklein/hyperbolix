@@ -17,7 +17,7 @@ import pytest
 from flax import nnx
 
 from hyperbolix.manifolds.hyperboloid import Hyperboloid
-from hyperbolix.nn import HyperboloidFHCNNLinear, HyperboloidFHCNNMLR, HyperboloidFHNNLinear
+from hyperbolix.nn import HyperboloidFHCNNLinear, HyperboloidFHCNNMLR, HyperboloidFHNNConv2D, HyperboloidFHNNLinear
 
 
 def get_hyperboloid(dtype: jnp.dtype) -> Hyperboloid:
@@ -420,7 +420,7 @@ def test_fhcnn_normalize_matches_numpy_transcription(c):
     dtype = jnp.float64
     manifold = get_hyperboloid(dtype)
     batch_size, in_dim, out_dim = 5, 6, 7
-    init_scale, eps = 2.3, 1e-5
+    init_sigmoid_scale, eps = 2.3, 1e-5
 
     x = _hyperboloid_points(jax.random.PRNGKey(3), batch_size, in_dim, c, dtype)
     layer = HyperboloidFHCNNLinear(
@@ -428,7 +428,7 @@ def test_fhcnn_normalize_matches_numpy_transcription(c):
         out_dim=out_dim,
         rngs=nnx.Rngs(0),
         normalize=True,
-        init_scale=init_scale,
+        init_sigmoid_scale=init_sigmoid_scale,
         eps=eps,
         param_dtype=dtype,
         input_space="manifold",
@@ -439,7 +439,7 @@ def test_fhcnn_normalize_matches_numpy_transcription(c):
     layer.bias[...] = jax.random.normal(jax.random.PRNGKey(5), (1, out_dim), dtype=dtype) * 0.2
 
     y = layer(x, c)
-    expected = _fhcnn_normalize_reference(x, layer.kernel[...], layer.bias[...], init_scale, c)
+    expected = _fhcnn_normalize_reference(x, layer.kernel[...], layer.bias[...], init_sigmoid_scale, c)
 
     # rtol too: np.allclose's default rtol=1e-5 hid the eps offset of the time coordinate (~1e-6).
     np.testing.assert_allclose(np.asarray(y), expected, rtol=1e-12, atol=1e-12)
@@ -638,3 +638,20 @@ def test_default_dtype_follows_the_input(name, x_dtype, input_space):
     assert y_default.dtype == jnp.dtype(x_dtype)
     assert y_pinned.dtype == jnp.dtype(x_dtype)
     assert jnp.array_equal(y_default, y_pinned)
+
+
+@pytest.mark.parametrize(
+    ("cls", "kwargs"),
+    [
+        (HyperboloidFHCNNLinear, {"in_dim": 5, "out_dim": 4, "input_space": "manifold", "learnable_scale": True}),
+        (HyperboloidFHNNLinear, {"in_dim": 5, "out_dim": 4, "input_space": "manifold"}),
+        (HyperboloidFHNNConv2D, {"in_channels": 5, "out_channels": 4, "kernel_size": 3, "input_space": "manifold"}),
+    ],
+    ids=["fhcnn_linear", "fhnn_linear", "fhnn_conv2d"],
+)
+def test_init_sigmoid_scale_sets_scale_and_rejects_old_init_scale(cls, kwargs):
+    """FHCNN/FHNN layers accept ``init_sigmoid_scale`` (not ``init_scale``) for the sigmoid ``scale``."""
+    layer = cls(**kwargs, rngs=nnx.Rngs(0), init_sigmoid_scale=1.7)
+    assert float(layer.scale[...]) == pytest.approx(1.7)
+    with pytest.raises(TypeError, match="init_scale"):
+        cls(**kwargs, rngs=nnx.Rngs(0), init_scale=1.7)
