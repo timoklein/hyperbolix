@@ -674,6 +674,27 @@ def test_hrc_batchnorm_float64_keeps_float64_running_statistics():
         assert layer.bn.mean[...].dtype == jnp.float32 and layer.bn.var[...].dtype == jnp.float32
 
 
+def test_hrc_batchnorm_float64_input_default_param_dtype_no_scatter_warning():
+    """float64 compute with default float32 param_dtype emits no JAX unsafe-scatter FutureWarning."""
+    import warnings
+
+    bn = HyperboloidHRCBatchNorm(dim=5, rngs=nnx.Rngs(0))
+    spatial_BD = jax.random.normal(jax.random.PRNGKey(7), (16, 4), dtype=jnp.float64) + 0.2
+    x_f64 = jnp.concatenate([jnp.sqrt(1.0 + jnp.sum(spatial_BD**2, axis=-1, keepdims=True)), spatial_BD], axis=-1)
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        y_upd = bn(x_f64, 1.0, use_running_average=False, update_running_stats=True)
+        y_frz = bn(x_f64, 1.0, use_running_average=False, update_running_stats=False)
+        y_eval = bn(x_f64, 1.0, use_running_average=True)
+
+    future_warnings = [w for w in caught if issubclass(w.category, FutureWarning)]
+    assert future_warnings == [], [str(w.message) for w in future_warnings]
+    assert y_upd.dtype == jnp.float64 and y_frz.dtype == jnp.float64 and y_eval.dtype == jnp.float64
+    assert bn.bn.mean[...].dtype == jnp.float32 and bn.bn.var[...].dtype == jnp.float32
+    assert jnp.array_equal(y_upd, y_frz)
+
+
 def test_hrc_batchnorm_gradient():
     """Test gradients through HyperboloidHRCBatchNorm."""
     bn = HyperboloidHRCBatchNorm(dim=5, rngs=nnx.Rngs(0))

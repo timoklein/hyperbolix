@@ -474,11 +474,45 @@ class HyperboloidHRCBatchNorm(nnx.Module):
             c_out = c
 
         def bn_fn(z):
+            use_avg = self.bn.use_running_average if use_running_average is None else use_running_average
+            if use_avg:
+                return self.bn(z, use_running_average=True)
+            # Training mode: match nnx.BatchNorm's statistics and normalization, and cast the
+            # running-stat EMA updates explicitly back to each BatchStat's storage dtype.
+            # Calling nnx.BatchNorm.__call__ directly with float64 input and default float32
+            # param_dtype triggers JAX's unsafe-scatter FutureWarning on the BatchStat write-back.
+            scale = self.bn.scale[...] if self.bn.scale is not None else None
+            bias = self.bn.bias[...] if self.bn.bias is not None else None
+            z_c, _, _, scale_c, bias_c = _cast_batchnorm_args_to_input_dtype(
+                (z, self.bn.mean[...], self.bn.var[...], scale, bias)
+            )
+            reduction_axes = tuple(range(z_c.ndim - 1))
+            stat_dtype = jnp.promote_types(z_c.dtype, jnp.float32)
+            z_stat = jnp.asarray(z_c, stat_dtype)
+            batch_mean = jnp.mean(z_stat, axis=reduction_axes)
+            if self.bn.use_fast_variance:
+                batch_var = jnp.maximum(0.0, jnp.mean(jnp.square(z_stat), axis=reduction_axes) - jnp.square(batch_mean))
+            else:
+                batch_var = jnp.mean(
+                    jnp.square(z_stat - jnp.expand_dims(batch_mean, reduction_axes)),
+                    axis=reduction_axes,
+                )
             if update_running_stats:
-                return self.bn(z, use_running_average=use_running_average)
-            # A copy of the batch norm (the same arrays, new Variables) takes the update of the
-            # running statistics, so this module's statistics stay as they are and are not written.
-            return nnx.clone(self.bn)(z, use_running_average=use_running_average)
+                mean_old = self.bn.mean[...]
+                var_old = self.bn.var[...]
+                new_mean = self.bn.momentum * mean_old + (1.0 - self.bn.momentum) * batch_mean
+                new_var = self.bn.momentum * var_old + (1.0 - self.bn.momentum) * batch_var
+                self.bn.mean[...] = jax.lax.stop_gradient(new_mean.astype(mean_old.dtype))
+                self.bn.var[...] = jax.lax.stop_gradient(new_var.astype(var_old.dtype))
+            stats_shape = (1,) * (z_c.ndim - 1) + (z_c.shape[-1],)
+            y = z_c - batch_mean.reshape(stats_shape)
+            mul = jax.lax.rsqrt(batch_var.reshape(stats_shape) + self.bn.epsilon)
+            if scale_c is not None:
+                mul = mul * scale_c.reshape(stats_shape)
+            y = y * mul
+            if bias_c is not None:
+                y = y + bias_c.reshape(stats_shape)
+            return jnp.asarray(y, z_c.dtype)
 
         return hyperboloid_hrc(x, bn_fn, c, c_out=c_out, eps=self.eps)
 
