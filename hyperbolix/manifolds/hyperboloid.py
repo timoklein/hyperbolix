@@ -409,7 +409,10 @@ def _gyro_difference_spatial(
     ``close_pairs`` (static) adds the coordinate-difference branch described in :func:`_gyro_difference`.
     """
     frame = _polar_frame(x_A, y_A, c)
-    use_cartesian = frame.pair_near
+    # Use near_sel (pair_near & ~overflowed), not pair_near: an overflowed time coordinate
+    # (x_0 = inf) routed into _addition_spatial divides by (1 + inf) and silently returns a
+    # finite point instead of propagating non-finiteness through the far polar frame.
+    use_cartesian = frame.near_sel
     origin_A = _create_origin(c, x_A.shape[0] - 1, dtype=x_A.dtype)
     # Keep the unused ambient calculation finite for reverse mode at large radii.
     cart_x_A = jnp.where(use_cartesian, x_A, origin_A)
