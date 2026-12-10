@@ -95,6 +95,12 @@ class HyperboloidBusemannLinear(nnx.Module):
     ):
         if input_space not in ["tangent", "manifold"]:
             raise ValueError(f"input_space must be either 'tangent' or 'manifold', got '{input_space}'")
+        if in_dim < 2:
+            raise ValueError(f"in_dim must be at least 2 (ambient: the time coordinate plus one spatial input), got {in_dim}")
+        if out_dim < 2:
+            raise ValueError(
+                f"out_dim must be at least 2 (ambient: the time coordinate plus one spatial output), got {out_dim}"
+            )
 
         _assert_v_max_safe(v_max)
 
@@ -194,6 +200,10 @@ class PoincareBusemannLinear(nnx.Module):
     ):
         if input_space not in ["tangent", "manifold"]:
             raise ValueError(f"input_space must be either 'tangent' or 'manifold', got '{input_space}'")
+        if in_dim < 1:
+            raise ValueError(f"in_dim must be >= 1, got {in_dim}")
+        if out_dim < 1:
+            raise ValueError(f"out_dim must be >= 1, got {out_dim}")
 
         _assert_v_max_safe(v_max)
 

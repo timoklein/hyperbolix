@@ -798,3 +798,11 @@ def test_native_conv_derivatives_match_finite_differences(image):
     }
     for name, (auto, fd) in checks.items():
         assert float(auto) == pytest.approx(float(fd), rel=1e-6, abs=1e-8), name
+
+
+def test_ilnn_conv_rejects_degenerate_ambient_channels():
+    """Ambient in_channels/out_channels < 2 raise ValueError instead of ZeroDivisionError."""
+    with pytest.raises(ValueError, match="in_channels"):
+        HyperboloidILNNConv2D(in_channels=1, out_channels=4, kernel_size=3, input_space="manifold", rngs=nnx.Rngs(0))
+    with pytest.raises(ValueError, match="out_channels"):
+        HyperboloidILNNConv2D(in_channels=4, out_channels=1, kernel_size=3, input_space="manifold", rngs=nnx.Rngs(0))

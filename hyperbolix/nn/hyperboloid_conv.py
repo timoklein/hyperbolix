@@ -1241,6 +1241,14 @@ class HyperboloidILNNConv2D(nnx.Module):
             raise ValueError(f"padding must be either 'SAME' or 'VALID', got '{padding}'")
         if pad_mode not in ("origin", "edge"):
             raise ValueError(f"pad_mode must be 'origin' or 'edge', got '{pad_mode}'")
+        if in_channels < 2:
+            raise ValueError(
+                f"in_channels must be at least 2 (ambient: the time coordinate plus one spatial channel), got {in_channels}"
+            )
+        if out_channels < 2:
+            raise ValueError(
+                f"out_channels must be at least 2 (ambient: the time coordinate plus one spatial channel), got {out_channels}"
+            )
         _check_input_space(input_space)
 
         # Static configuration

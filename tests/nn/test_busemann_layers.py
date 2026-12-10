@@ -695,3 +695,19 @@ def test_busemann_fc_poincare_output_accepts_any_leading_shape(shape):
     flat = busemann_fc_poincare_output(u.reshape(-1, shape[-1]), C, v_max=10.0)
     assert got.shape == shape
     assert jnp.array_equal(got.reshape(-1, shape[-1]), flat)
+
+
+def test_busemann_layers_reject_degenerate_dimensions():
+    """Ambient Hyperboloid dims < 2 and Poincaré dims < 1 raise ValueError instead of ZeroDivisionError."""
+    with pytest.raises(ValueError, match="in_dim"):
+        HyperboloidBusemannLinear(in_dim=1, out_dim=4, input_space="manifold", rngs=nnx.Rngs(0))
+    with pytest.raises(ValueError, match="out_dim"):
+        HyperboloidBusemannLinear(in_dim=4, out_dim=1, input_space="manifold", rngs=nnx.Rngs(0))
+    with pytest.raises(ValueError, match="in_dim"):
+        HyperboloidBusemannMLR(in_dim=1, out_dim=4, input_space="manifold", rngs=nnx.Rngs(0))
+    with pytest.raises(ValueError, match="in_dim"):
+        PoincareBusemannLinear(in_dim=0, out_dim=4, input_space="manifold", rngs=nnx.Rngs(0))
+    with pytest.raises(ValueError, match="out_dim"):
+        PoincareBusemannLinear(in_dim=4, out_dim=0, input_space="manifold", rngs=nnx.Rngs(0))
+    with pytest.raises(ValueError, match="in_dim"):
+        PoincareBusemannMLR(in_dim=0, out_dim=4, input_space="manifold", rngs=nnx.Rngs(0))
