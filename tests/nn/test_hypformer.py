@@ -695,6 +695,97 @@ def test_hrc_batchnorm_float64_input_default_param_dtype_no_scatter_warning():
     assert jnp.array_equal(y_upd, y_frz)
 
 
+def _hrc_bn_points(shape, dtype, seed, scale=1.0):
+    """Hyperboloid points (c = 0.7) with Gaussian spatial parts of the given scale."""
+    spatial = scale * jax.random.normal(jax.random.PRNGKey(seed), (*shape[:-1], shape[-1] - 1), dtype=dtype)
+    return jnp.concatenate([jnp.sqrt(1.0 / 0.7 + jnp.sum(spatial**2, axis=-1, keepdims=True)), spatial], axis=-1)
+
+
+@pytest.mark.parametrize("use_fast_variance", [True, False])
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_hrc_batchnorm_matches_flax_batchnorm_bitwise(dtype, use_fast_variance):
+    """The training forward is ``hyperboloid_hrc`` around a standalone ``nnx.BatchNorm``, bit for bit.
+
+    Output, parameter gradient and input gradient of each of two training steps, and the running
+    statistics after them. Non-default momentum, epsilon, scale and bias, so a constant that ignores
+    the inner batch norm's setting shows.
+    """
+    from hyperbolix.nn._helpers import _cast_batchnorm_args_to_input_dtype
+
+    layer = HyperboloidHRCBatchNorm(dim=6, rngs=nnx.Rngs(0), momentum=0.9, norm_eps=1e-3, param_dtype=dtype)
+    layer.bn.use_fast_variance = use_fast_variance
+    ref = nnx.BatchNorm(
+        5,
+        momentum=0.9,
+        epsilon=1e-3,
+        param_dtype=dtype,
+        use_fast_variance=use_fast_variance,
+        promote_dtype=_cast_batchnorm_args_to_input_dtype,
+        rngs=nnx.Rngs(0),
+    )
+    ref.mean = nnx.BatchStat(jnp.zeros((5,), dtype=dtype))
+    ref.var = nnx.BatchStat(jnp.ones((5,), dtype=dtype))
+    for bn in (layer.bn, ref):
+        bn.scale[...] = (1.0 + 0.1 * jnp.arange(5)).astype(dtype)
+        bn.bias[...] = (0.05 * jnp.arange(5) - 0.1).astype(dtype)
+
+    weights = jnp.cos(jnp.arange(16 * 6, dtype=dtype)).reshape(16, 6)
+
+    def loss_layer(model, x):
+        y = model(x, 0.7, c_out=1.3, use_running_average=False)
+        return jnp.sum(jnp.sin(y) * weights), y
+
+    def loss_ref(bn, x):
+        y = hyperboloid_hrc(x, lambda z: bn(z, use_running_average=False), 0.7, c_out=1.3, eps=layer.eps)
+        return jnp.sum(jnp.sin(y) * weights), y
+
+    for seed, scale in ((1, 1.0), (2, 3.0)):
+        x = _hrc_bn_points((16, 6), dtype, seed, scale)
+        (_, y), (g_model, g_x) = nnx.value_and_grad(loss_layer, argnums=(0, 1), has_aux=True)(layer, x)
+        (_, y_ref), (g_ref, g_x_ref) = nnx.value_and_grad(loss_ref, argnums=(0, 1), has_aux=True)(ref, x)
+        assert y.dtype == dtype and jnp.array_equal(y, y_ref)
+        assert jnp.array_equal(g_model.bn.scale[...], g_ref.scale[...])
+        assert jnp.array_equal(g_model.bn.bias[...], g_ref.bias[...])
+        assert jnp.array_equal(g_x, g_x_ref)
+    assert jnp.array_equal(layer.bn.mean[...], ref.mean[...]) and jnp.array_equal(layer.bn.var[...], ref.var[...])
+    assert not jnp.all(layer.bn.mean[...] == 0.0)  # non-vacuous: the statistics moved
+
+
+def test_hrc_batchnorm_axis_name_averages_statistics_across_replicas():
+    """``bn.axis_name`` reaches the training forward: under ``vmap`` the batch statistics are averaged over replicas.
+
+    Reference: ``hyperboloid_hrc`` around a copy of the same ``nnx.BatchNorm`` under the same ``vmap``.
+    """
+    layer = HyperboloidHRCBatchNorm(dim=6, rngs=nnx.Rngs(0))
+    layer.bn.axis_name = "rep"
+    x_RBD = jnp.stack([_hrc_bn_points((8, 6), jnp.float32, 1), _hrc_bn_points((8, 6), jnp.float32, 2, scale=3.0)])
+
+    y = jax.vmap(lambda x: layer(x, 0.7, update_running_stats=False), axis_name="rep")(x_RBD)
+
+    def reference(x):
+        bn = nnx.clone(layer.bn)  # new Variables inside the trace, so flax may write its statistics
+        return hyperboloid_hrc(x, lambda z: bn(z, use_running_average=False), 0.7, eps=layer.eps)
+
+    assert jnp.array_equal(y, jax.vmap(reference, axis_name="rep")(x_RBD))
+    per_replica = HyperboloidHRCBatchNorm(dim=6, rngs=nnx.Rngs(0))
+    y_per_replica = jax.vmap(lambda x: per_replica(x, 0.7, update_running_stats=False))(x_RBD)
+    assert not jnp.allclose(y, y_per_replica, atol=1e-2)  # non-vacuous: pooled statistics differ
+    assert jnp.all(layer.bn.mean[...] == 0.0) and jnp.all(layer.bn.var[...] == 1.0)
+
+
+def test_hrc_batchnorm_unresolved_mode_raises():
+    """Without ``use_running_average`` from the constructor or the call, flax's ``ValueError`` is raised.
+
+    Neither mode is guessed, and the running statistics stay as they are.
+    """
+    bn = HyperboloidHRCBatchNorm(dim=6, rngs=nnx.Rngs(0), use_running_average=None)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="use_running_average"):
+        bn(_hrc_bn_points((8, 6), jnp.float32, 1), 0.7)
+    assert jnp.all(bn.bn.mean[...] == 0.0) and jnp.all(bn.bn.var[...] == 1.0)
+    bn.train()
+    assert bn(_hrc_bn_points((8, 6), jnp.float32, 1), 0.7).shape == (8, 6)
+
+
 def test_hrc_batchnorm_gradient():
     """Test gradients through HyperboloidHRCBatchNorm."""
     bn = HyperboloidHRCBatchNorm(dim=5, rngs=nnx.Rngs(0))
