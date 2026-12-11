@@ -522,7 +522,7 @@ def _dtype_test_arguments(manifold, name: str, point_dtype: jnp.dtype) -> dict[s
         known["v"] = raw[3]  # tangent at the origin
     args = {}
     for param in inspect.signature(getattr(manifold, name)).parameters:
-        if param in ("c", "eps", "atol", "smoothed", "score_form", "score_backward"):
+        if param in ("c", "eps", "atol", "smoothed", "score_form", "score_top_k"):
             continue  # defaults (``c`` is set by the caller)
         value = known[param]  # KeyError: a new argument name needs a rule above
         if isinstance(value, jax.Array) and jnp.issubdtype(value.dtype, jnp.inexact):

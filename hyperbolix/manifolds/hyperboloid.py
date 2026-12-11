@@ -48,6 +48,7 @@ Note: Keep curvature parameter 'c' dynamic to support learnable curvature.
 """
 
 import math
+import operator
 from typing import NamedTuple, cast
 
 import jax
@@ -2216,16 +2217,30 @@ def _log_radius_concat(
 # ---------------------------------------------------------------------------
 
 
-_MLR_SCORE_FORMS = ("direct", "horocycle", "combined")
-_MLR_SCORE_BACKWARDS = ("autodiff", "recompute")
+_MLR_SCORE_FORMS = ("direct", "combined")
 
 
-def _check_mlr_score_form(score_form: str, score_backward: str = "autodiff") -> None:
-    """Reject an unknown ``score_form`` or ``score_backward`` (see :meth:`Hyperboloid.compute_mlr`)."""
+def _check_mlr_score_form(score_form: str, score_top_k: int | None = None) -> int | None:
+    """Reject an unknown ``score_form`` or a bad ``score_top_k``, and return ``score_top_k`` as a Python int.
+
+    ``score_top_k`` must be a static positive integer (NumPy integers are accepted), and only
+    ``score_form="combined"`` reads it. See :meth:`Hyperboloid.compute_mlr`.
+    """
     if score_form not in _MLR_SCORE_FORMS:
         raise ValueError(f"score_form must be one of {_MLR_SCORE_FORMS}, got {score_form!r}")
-    if score_backward not in _MLR_SCORE_BACKWARDS:
-        raise ValueError(f"score_backward must be one of {_MLR_SCORE_BACKWARDS}, got {score_backward!r}")
+    if score_top_k is None:
+        return None
+    if score_form != "combined":
+        raise ValueError(f"score_top_k is only accepted with score_form='combined', got score_form={score_form!r}")
+    if isinstance(score_top_k, bool):
+        raise ValueError(f"score_top_k must be a static positive int or None, got {score_top_k!r}")
+    try:
+        top_k = operator.index(score_top_k)
+    except TypeError as err:  # a float, or a traced value
+        raise ValueError(f"score_top_k must be a static positive int or None, got {score_top_k!r}") from err
+    if top_k < 1:
+        raise ValueError(f"score_top_k must be a static positive int or None, got {score_top_k!r}")
+    return top_k
 
 
 def _compute_mlr(
@@ -2235,7 +2250,7 @@ def _compute_mlr(
     c: ScalarCurvature,
     min_enorm: float = 1e-15,
     score_form: str = "direct",
-    score_backward: str = "autodiff",
+    score_top_k: int | None = None,
 ) -> Float[Array, "batch out_dim"]:
     """Compute FHCNN multinomial linear regression on the hyperboloid.
 
@@ -2246,10 +2261,10 @@ def _compute_mlr(
         c: Manifold curvature (positive)
         min_enorm: Minimum norm to avoid division by zero
         score_form: Static choice of how the ``asinh`` argument is evaluated; see
-            :meth:`Hyperboloid.compute_mlr`. ``"direct"`` (default) is the code below;
-            ``"horocycle"`` and ``"combined"`` are :func:`_compute_mlr_split`.
-        score_backward: Static choice of the derivative rule of those two forms' per-pair sum of
-            squares, ``"autodiff"`` (default) or ``"recompute"``; the direct form does not read it.
+            :meth:`Hyperboloid.compute_mlr`. ``"direct"`` (default) is the code below,
+            ``"combined"`` is :func:`_compute_mlr_combined`.
+        score_top_k: Static number of pairs per input that ``"combined"`` evaluates in its own
+            form, the rest in the direct form; ``None`` (default) evaluates every pair.
 
     Returns:
         MLR scores, shape (batch, out_dim)
@@ -2258,9 +2273,7 @@ def _compute_mlr(
         Ahmad Bdeir et al. "Fully hyperbolic convolutional neural networks."
             arXiv:2303.15919 (2023).
     """
-    _check_mlr_score_form(score_form, score_backward)
-    if score_form != "direct":
-        return _compute_mlr_split(x, z, r, c, min_enorm, score_form, score_backward)
+    top_k = _check_mlr_score_form(score_form, score_top_k)
     x0_B1 = x[:, 0:1]  # time coordinate
     x_rem_BD = x[:, 1:]  # space coordinates, D = in_dim-1
     # Pinned HIGHEST: this feeds the alpha_BP difference in `_compute_mlr_from_products`, and the
@@ -2268,7 +2281,63 @@ def _compute_mlr(
     # _compute_mlr goes from 1.5e-4 (TF32, the XLA:GPU default on Ampere/Hopper) to 2.7e-7 relative
     # vs a float64 reference.
     zx_rem_BP = jnp.einsum("bi,oi->bo", x_rem_BD, z, precision=MATMUL_PRECISION)
+    if score_form == "combined":
+        return _compute_mlr_combined(x0_B1, x_rem_BD, zx_rem_BP, z, r, c, min_enorm, top_k)
     return _compute_mlr_from_products(x0_B1, zx_rem_BP, z, r, c, min_enorm)
+
+
+class _MLRDirectArgument(NamedTuple):
+    """The direct form's ``asinh`` argument and the per-hyperplane quantities it is built from.
+
+    Dimension key:
+        B: batch    P: hyperplanes (out_dim)
+    """
+
+    sqrt_c: Float[Array, ""]
+    sqrt_cr_1P: Float[Array, "1 out_dim"]  # scaled offsets rho
+    z_enorm_P1: Float[Array, "out_dim 1"]  # ‖z‖, not floored
+    z_norm_1P: Float[Array, "1 out_dim"]  # ‖z‖ floored at min_enorm
+    asinh_arg_BP: Float[Array, "batch out_dim"]
+
+
+def _mlr_direct_argument(
+    x0_B1: Float[Array, "batch 1"],
+    zx_rem_BP: Float[Array, "batch out_dim"],
+    z: Float[Array, "out_dim in_dim_minus_1"],
+    r: Float[Array, "out_dim 1"],
+    c: ScalarCurvature,
+    min_enorm: float,
+) -> _MLRDirectArgument:
+    """``A = √c·(cosh(rho)·⟨x_s, z⟩ - sinh(rho)·x₀·‖z‖)/‖z‖`` as the direct form evaluates it, op for op."""
+    sqrt_c = jnp.sqrt(c)
+    sqrt_cr_1P = sqrt_c * r.T  # r:(P,1) → r.T:(1,P)
+    # `safe_norm`, not `jnp.linalg.norm`: an all-zero hyperplane normal (one dead output channel,
+    # or a class that was pruned to zero) is a perfectly ordinary input here, and `linalg.norm`'s
+    # VJP at the zero vector is `z/‖z‖ = 0/0 = NaN`. The floor below cannot remove that — the NaN
+    # is created inside the norm's own VJP, and the `where`'s zero cotangent meets it as
+    # `0 * NaN = NaN`, poisoning the whole kernel gradient, not just that row. `safe_norm`'s
+    # double-`where` gives an exact 0 value and an exactly-zero VJP there, so the dead row simply
+    # receives no gradient.
+    # The floor itself is `floor_at` — a `where` on a comparison against the constant — not
+    # `clip`/`jnp.maximum`. On jax <= 0.11.1, `jnp.maximum(n, eps)` carries the tie-breaking JVP
+    # `g * [n == ans] / (1 + [eps == ans])` (jax's `_balanced_eq`), which tests the *operand* for
+    # bit equality with the *result*. That is safe only while both are the same value in the
+    # compiled graph. XLA:GPU emits `n = sqrt(sum(z*z))` twice here — once as its own fusion, once
+    # recomputed inside the backward fusion — and its per-process fusion autotuner may pick
+    # different emitters for the two (NATIVE_EMITTER vs BLOCK_LEVEL_EMITTER/Triton). The two copies
+    # then differ by 1 ulp, `[n == ans]` is false, and the entire `d‖z‖` branch of the gradient is
+    # silently zeroed for that output row — measured 1.0e-2 relative on
+    # `test_gradient_contract[linear_plfc-f32]`, firing in ~2 of 3 process launches on an A100.
+    # Reported as jax-ml/jax#40564 and fixed upstream by jax-ml/jax#40578 (merged 2026-09-09,
+    # first release after 0.11.1): the rule now compares the two operands, `n` against `eps`,
+    # which is exactly what `floor_at` does. `floor_at` compares `n` against `min_enorm` (0.027 vs
+    # 1e-15 here), which no 1-ulp disagreement can flip, keeps `maximum`'s NaN propagation, and
+    # stays because the library supports `jax>=0.9`; the fixed `maximum` would be no cheaper.
+    z_enorm_P1 = safe_norm(z)[:, None]  # (P,1)
+    z_norm_1P = floor_at(z_enorm_P1, min_enorm).T  # (1,P)
+    alpha_BP = -x0_B1 * sinh(sqrt_cr_1P) * z_norm_1P + cosh(sqrt_cr_1P) * zx_rem_BP
+    asinh_arg_BP = sqrt_c * alpha_BP / z_norm_1P
+    return _MLRDirectArgument(sqrt_c, sqrt_cr_1P, z_enorm_P1, z_norm_1P, asinh_arg_BP)
 
 
 def _compute_mlr_from_products(
@@ -2299,35 +2368,7 @@ def _compute_mlr_from_products(
     Returns:
         MLR scores, shape (batch, out_dim).
     """
-    sqrt_c = jnp.sqrt(c)
-    sqrt_cr_1P = sqrt_c * r.T  # r:(P,1) → r.T:(1,P)
-    # `safe_norm`, not `jnp.linalg.norm`: an all-zero hyperplane normal (one dead output channel,
-    # or a class that was pruned to zero) is a perfectly ordinary input here, and `linalg.norm`'s
-    # VJP at the zero vector is `z/‖z‖ = 0/0 = NaN`. The floor below cannot remove that — the NaN
-    # is created inside the norm's own VJP, and the `where`'s zero cotangent meets it as
-    # `0 * NaN = NaN`, poisoning the whole kernel gradient, not just that row. `safe_norm`'s
-    # double-`where` gives an exact 0 value and an exactly-zero VJP there, so the dead row simply
-    # receives no gradient.
-    # The floor itself is `floor_at` — a `where` on a comparison against the constant — not
-    # `clip`/`jnp.maximum`. On jax <= 0.11.1, `jnp.maximum(n, eps)` carries the tie-breaking JVP
-    # `g * [n == ans] / (1 + [eps == ans])` (jax's `_balanced_eq`), which tests the *operand* for
-    # bit equality with the *result*. That is safe only while both are the same value in the
-    # compiled graph. XLA:GPU emits `n = sqrt(sum(z*z))` twice here — once as its own fusion, once
-    # recomputed inside the backward fusion — and its per-process fusion autotuner may pick
-    # different emitters for the two (NATIVE_EMITTER vs BLOCK_LEVEL_EMITTER/Triton). The two copies
-    # then differ by 1 ulp, `[n == ans]` is false, and the entire `d‖z‖` branch of the gradient is
-    # silently zeroed for that output row — measured 1.0e-2 relative on
-    # `test_gradient_contract[linear_plfc-f32]`, firing in ~2 of 3 process launches on an A100.
-    # Reported as jax-ml/jax#40564 and fixed upstream by jax-ml/jax#40578 (merged 2026-09-09,
-    # first release after 0.11.1): the rule now compares the two operands, `n` against `eps`,
-    # which is exactly what `floor_at` does. `floor_at` compares `n` against `min_enorm` (0.027 vs
-    # 1e-15 here), which no 1-ulp disagreement can flip, keeps `maximum`'s NaN propagation, and
-    # stays because the library supports `jax>=0.9`; the fixed `maximum` would be no cheaper.
-    z_enorm_P1 = safe_norm(z)[:, None]  # (P,1)
-    z_norm_1P = floor_at(z_enorm_P1, min_enorm).T  # (1,P)
-    alpha_BP = -x0_B1 * sinh(sqrt_cr_1P) * z_norm_1P + cosh(sqrt_cr_1P) * zx_rem_BP
-    asinh_arg_BP = sqrt_c * alpha_BP / z_norm_1P
-
+    arg = _mlr_direct_argument(x0_B1, zx_rem_BP, z, r, c, min_enorm)
     # No clamp on the asinh argument: `asinh` is defined on all of R with derivative
     # `1/√(1+x²) ≤ 1`, and the only infinite argument comes from a point that has already
     # overflowed the float32 manifold — the retired `smooth_clamp` to ±log(2/eps) turned that
@@ -2335,103 +2376,55 @@ def _compute_mlr_from_products(
     # at c = 1, radius 5, default init the float32 logits sat 9.4e-2 (D = 128) / 1.8e-1
     # (D = 32) from the float64 ones relative to the largest logit, and every clamped cell had
     # an exactly-zero input gradient. logs/2026-09-04_safe_norm_hot_path_revert/precision/mlr_clamp
-    signed_dist2hyp_BP = asinh(asinh_arg_BP) / sqrt_c
-    res_BP = z_norm_1P * signed_dist2hyp_BP
+    signed_dist2hyp_BP = asinh(arg.asinh_arg_BP) / arg.sqrt_c
+    res_BP = arg.z_norm_1P * signed_dist2hyp_BP
     return res_BP
 
 
-def _pair_difference(
-    u_BD: Float[Array, "batch dim"],
-    k_BP: Float[Array, "batch_or_1 out_dim"],
-    v_PD: Float[Array, "out_dim dim"],
-) -> Float[Array, "batch out_dim dim"]:
-    """``u_b - k_bp·v_p`` for every pair, shape (B, P, D)."""
-    return u_BD[:, None, :] - k_BP[:, :, None] * v_PD[None, :, :]
+def _mlr_busemann_w(
+    x0_B1: Float[Array, "batch 1"],
+    x_hat_BD: Float[Array, "batch dim"],
+    radius_far_B1: Float[Array, "batch 1"],
+    near_B1: Array,
+    c: ScalarCurvature,
+    q_BX: Float[Array, "batch pairs"],
+    sign_BX: Float[Array, "batch_or_1 pairs"],
+    zh_BXD: Float[Array, "batch_or_1 pairs dim"],
+    deficit_BX: Float[Array, "batch_or_1 pairs"],
+) -> Float[Array, "batch pairs"]:
+    """``w = x₀ - s·q`` for every pair, without the subtraction on the far rows.
 
-
-def _pairwise_sqdist(
-    u_BD: Float[Array, "batch dim"],
-    k_BP: Float[Array, "batch_or_1 out_dim"],
-    v_PD: Float[Array, "out_dim dim"],
-) -> Float[Array, "batch out_dim"]:
-    """``‖u_b - k_bp·v_p‖²`` for every pair, summed from the explicit difference array.
-
-    The difference is formed per coordinate before it is squared, so a pair whose two vectors
-    nearly agree keeps its small result. The expanded form ``‖u‖² - 2k⟨u, v⟩ + k²‖v‖²`` takes the
-    same number from a matrix product and loses it to cancellation.
+    Far rows (``√c·R > _NEAR_ORIGIN``): ``w = 1/(c·(x₀ + R)) + (R/2)·(‖x̂ - s·ẑ‖² + deficit)``, two
+    non-negative terms, the chord ``‖x̂ - s·ẑ‖²`` summed from the per-pair difference (never from the
+    expanded ``2 - 2s⟨x̂, ẑ⟩``, which cancels). Near rows: ``x₀ - s·q`` as written. ``X`` is either
+    every hyperplane (``zh_BXD`` of shape (1, P, D)) or the gathered pairs of each row (B, K, D).
 
     Dimension key:
-        B: batch    P: hyperplanes (out_dim)    D: spatial dim
+        B: batch    X: pairs per row (P or K)    D: spatial dim
     """
-    return _sqnorm(_pair_difference(u_BD, k_BP, v_PD))
+    diff_BXD = x_hat_BD[:, None, :] - sign_BX[..., None] * zh_BXD  # x̂ - s·ẑ, (B, X, D)
+    chord_sq_BX = _sqnorm(diff_BXD) + deficit_BX
+    polar_BX = 1.0 / (c * (x0_B1 + radius_far_B1)) + 0.5 * radius_far_B1 * chord_sq_BX
+    return jnp.where(near_B1, x0_B1 - sign_BX * q_BX, polar_BX)
 
 
-@jax.custom_jvp
-def _pairwise_sqdist_recompute(
-    u_BD: Float[Array, "batch dim"],
-    k_BP: Float[Array, "batch_or_1 out_dim"],
-    v_PD: Float[Array, "out_dim dim"],
-) -> Float[Array, "batch out_dim"]:
-    """:func:`_pairwise_sqdist` with a derivative rule that recomputes the difference array.
-
-    The value is :func:`_pairwise_sqdist`'s, and the rule states the derivative autodiff derives,
-    ``dN = 2·Σ_d (u - k·v)_d·(du - dk·v - k·dv)_d``, as three reductions that each form the
-    (B, P, D) difference again from operands behind their own ``optimization_barrier``. Compiled,
-    the forward reduction fuses the difference into its loop and stores nothing of that shape.
-    Plain reverse mode needs the same array in two or three backward reductions, XLA shares one
-    materialized copy among them, and the backward keeps one to four (B, P, D) arrays. The three
-    barriers take the operands in different orders: XLA merges identical barriers and would then
-    share the array again.
-
-    The rule writes the arithmetic of plain reverse mode, but each compiled loop rounds on its own,
-    and the float32 results differ. Measured on XLA:CPU for pairs with ``‖u - k·v‖ ≈ 1e-3·‖u‖``: the
-    stored difference array is exact to ``eps`` relative to the difference (a rounded product would
-    leave 3e-5), and the ``dk`` and ``dv`` reductions of this rule are less accurate than the same
-    reductions over the stored array (``dv``: 6e-5 against 2e-7 of the largest entry), while the
-    ``du`` reduction is not. On the horocycle form's float32 input gradient at scaled radius 8 to
-    12, relative to its largest entry, that is 3e-6 to 4e-4 with this rule against 2e-7 to 9e-5
-    with plain reverse mode at a scaled offset of 8, up to 3 times the plain error at an offset of
-    4, and the same error up to an offset of 2. The combined form's differences contain no product
-    (``k = ±1``), and its gradient was measured the same under both rules.
-
-    Why the loops differ is not established. A fused multiply-add for ``u - k·v`` in some loops and
-    not in others would explain every number above, but the emitted code was not inspected, and
-    XLA:GPU was not measured.
-    """
-    return _pairwise_sqdist(u_BD, k_BP, v_PD)
-
-
-@_pairwise_sqdist_recompute.defjvp
-def _pairwise_sqdist_recompute_jvp(primals, tangents):
-    """``dN = 2·(Σ_d diff·du - dk·Σ_d diff·v - k·Σ_d diff·dv)``, the difference recomputed per term."""
-    u_BD, k_BP, v_PD = primals
-    du_BD, dk_BP, dv_PD = tangents
-    out_BP = _pairwise_sqdist(u_BD, k_BP, v_PD)
-    u1_BD, k1_BP, v1_PD = lax.optimization_barrier((u_BD, k_BP, v_PD))
-    k2_BP, v2_PD, u2_BD = lax.optimization_barrier((k_BP, v_PD, u_BD))
-    v3_PD, u3_BD, k3_BP = lax.optimization_barrier((v_PD, u_BD, k_BP))
-    du_term_BP = jnp.sum(_pair_difference(u1_BD, k1_BP, v1_PD) * du_BD[:, None, :], axis=-1)
-    dk_term_BP = dk_BP * jnp.sum(_pair_difference(u2_BD, k2_BP, v2_PD) * v2_PD[None, :, :], axis=-1)
-    dv_term_BP = k3_BP * jnp.sum(_pair_difference(u3_BD, k3_BP, v3_PD) * dv_PD[None, :, :], axis=-1)
-    return out_BP, 2.0 * (du_term_BP - dk_term_BP - dv_term_BP)
-
-
-def _compute_mlr_split(
-    x: Float[Array, "batch in_dim"],
-    z: Float[Array, "out_dim in_dim_minus_1"],
+def _compute_mlr_combined(
+    x0_B1: Float[Array, "batch 1"],
+    x_s_BD: Float[Array, "batch dim"],
+    zx_rem_BP: Float[Array, "batch out_dim"],
+    z: Float[Array, "out_dim dim"],
     r: Float[Array, "out_dim 1"],
     c: ScalarCurvature,
     min_enorm: float,
-    score_form: str,
-    score_backward: str,
+    top_k: int | None,
 ) -> Float[Array, "batch out_dim"]:
-    """The FHCNN MLR score with the offset's exponential growth split off (``"horocycle"``, ``"combined"``).
+    """The FHCNN MLR score with the offset's exponential growth split off (``score_form="combined"``).
 
     Dimension key:
-        B: batch    P: hyperplanes (out_dim)    D: spatial dim
+        B: batch    P: hyperplanes (out_dim)    K: refined pairs per row    D: spatial dim
 
     With the unit normal ``ẑ = z/‖z‖``, the scaled offset ``rho = √c·r``, ``q = ⟨x_s, ẑ⟩`` and
-    ``s = sign(rho)``, :func:`_compute_mlr_from_products` evaluates
+    ``s = sign(rho)`` (``+1`` at ``rho = 0``), the direct form evaluates
 
         A = √c·(cosh(rho)·q - sinh(rho)·x₀),        score = ‖z‖·asinh(A)/√c.
 
@@ -2440,81 +2433,98 @@ def _compute_mlr_split(
 
         A = √c·(e^{-|rho|}·q - sinh(rho)·w),        w = x₀ - s·q,
 
-    whose two products are about ``e^{a-|rho|}·tanh|rho|/2`` there, provided ``w`` (the Busemann argument
-    of ``x`` towards ``s·ẑ``, :func:`_busemann_arg`) is not formed by that subtraction. The two forms
-    differ only in how they form ``w``, each from a per-pair sum of squares (:func:`_pairwise_sqdist`):
+    whose two products are about ``e^{a-|rho|}·tanh|rho|/2`` there, provided ``w`` (the Busemann
+    argument of ``x`` towards ``s·ẑ``) is not formed by that subtraction. With ``R = ‖x_s‖`` and
+    ``x̂ = x_s/R``, ``x₀ - R = 1/(c·(x₀ + R))`` on the sheet and ``R - s·q = (R/2)·‖x̂ - s·ẑ‖²``, so
 
-    * ``"horocycle"``: with ``p = x_s - q·ẑ``, ``w = (1/c + ‖p‖²)/(x₀ + s·q)`` where ``s·q ≥ 0`` and the
-      plain sum ``x₀ - s·q`` elsewhere, the per-pair ``where`` of :func:`_busemann_arg`.
-    * ``"combined"``: with ``R = ‖x_s‖`` and ``x̂ = x_s/R``, ``w = 1/(c·(x₀ + R)) + (R/2)·‖x̂ - s·ẑ‖²``,
-      a sum of two non-negative terms for every pair, whatever the sign of ``q``. This is the polar
-      identity ``A = cos φ·sinh(a - |rho|) - ½‖x̂ - ẑ‖²·cosh(a)·sinh|rho|`` (``rho ≥ 0``) with
-      ``sinh(a - rho) = e^{-rho}·sinh a - e^{-a}·sinh rho`` expanded: written literally, each of its two
-      terms depends on the direction of ``x_s`` at the origin, and only their sum does not. A row
-      with ``√c·R ≤ _NEAR_ORIGIN`` takes ``w = x₀ - s·q`` as written, which loses nothing there
-      (``w ≥ 0.9·x₀``).
+        w = 1/(c·(x₀ + R)) + (R/2)·‖x̂ - s·ẑ‖²,
 
-    Both use ``x₀² - ‖x_s‖² = 1/c``, so ``x`` must lie on the sheet of curvature ``c``. Their values
-    and their derivatives along the sheet are those of the direct form; the partial derivatives in
-    ``x₀`` alone, or in ``c`` at a fixed ambient ``x``, differ from it by a multiple of the
-    constraint's gradient, which cancels for any ``x`` that upstream code keeps on the sheet.
+    two non-negative terms for every pair whatever the sign of ``q`` (:func:`_mlr_busemann_w`). A row
+    with ``√c·R ≤ _NEAR_ORIGIN`` takes ``w = x₀ - s·q`` as written, which loses nothing there
+    (``w ≥ 0.9·x₀``). ``q`` is the direct form's product divided by ``‖z‖``.
+
+    The form uses ``x₀² - ‖x_s‖² = 1/c``, so ``x`` must lie on the sheet of curvature ``c``. Its value
+    and its derivatives along the sheet are those of the direct form; the partial derivatives in
+    ``x₀`` alone, or in ``c`` at a fixed ambient ``x``, differ from them by a multiple of the
+    constraint's gradient on the far rows (and so jump at ``√c·R = _NEAR_ORIGIN``), which cancels for
+    any ``x`` that upstream code keeps on the sheet.
+
+    ``top_k``: ``None`` evaluates every pair in this form, with one (B, P, D) array of differences.
+    An integer ``K < P`` evaluates every pair in the direct form, ranks the pairs of each row by
+    how much the direct form cancels, ``|sinh rho|·x₀/hypot(1, A)`` where ``s·q > 0`` (only there do
+    the two products have the same sign) and ``-1`` elsewhere, under ``stop_gradient``, and
+    replaces the ``K`` largest by this form, from (B, K, D) gathered normals. The other pairs keep
+    the direct form's value and derivatives, so a row with more than ``K`` cancelling pairs keeps
+    the direct form's error on the rest. ``K ≥ P`` is the all-pairs form. Plain autodiff throughout.
 
     Guards, each on a finite input:
 
-    * ``‖z‖`` is ``safe_norm`` floored at ``min_enorm``, as in the direct form: a zero normal row
-      gives ``ẑ = 0``, a finite score of size ``min_enorm`` and a finite gradient.
+    * ``‖z‖`` is ``safe_norm`` floored at ``min_enorm``, as in the direct form. For a row with
+      ``‖z‖ < min_enorm`` that leaves ``‖ẑ‖ < 1`` (``ẑ = 0`` for a zero row), and the chord identity
+      needs a unit ``ẑ``: the deficit ``1 - ‖ẑ‖²`` is added to the chord there, which makes
+      ``chord + deficit = 2 - 2s·⟨x̂, ẑ⟩`` exactly and the row's value and derivatives of every order
+      those of the direct form (``ẑ = z/min_enorm`` is linear in ``z`` there).
     * ``|rho|`` is ``s·rho`` with ``s = +1`` at ``rho = 0``, not ``abs``: ``abs`` has derivative 0 at 0,
       which would drop the ``-s·q`` that cancels the ``s·q`` inside ``w`` in ``∂A/∂rho``.
-    * ``"horocycle"``: the unselected quotient's denominator is ``x₀ + where(s·q ≥ 0, s·q, 0)``, positive
-      in both branches (:func:`_busemann_arg`).
-    * ``"combined"``: the per-row ``where`` on ``√c·R ≤ _NEAR_ORIGIN``. The two terms of the polar ``w``
-      each have a kink in ``R`` at ``x_s = 0``, and only their sum is smooth. Sharing one floored ``R``
-      between the unit vector and the chord prefactor gives the right value and first derivative
-      there, but a Hessian in ``x_s`` of ``I/MIN_NORM``. The near rows therefore use the plain
-      difference, and the polar branch is fed the radius 1 for them, which keeps its unselected
-      derivatives finite at every order.
+    * The per-row ``where`` on ``√c·R ≤ _NEAR_ORIGIN``. The two terms of the polar ``w`` each have a
+      kink in ``R`` at ``x_s = 0``, and only their sum is smooth: sharing one floored ``R`` between
+      the unit vector and the chord prefactor gives the right value and first derivative there,
+      but a Hessian in ``x_s`` of ``I/MIN_NORM``. For the near rows the unselected polar branch is
+      fed ``R = 1/√c`` and ``x̂ = 0``, finite at every curvature and every order.
 
-    An infinite or NaN time coordinate gives NaN scores for its row. Without the ``where`` on ``x₀``
-    below, ``x₀ = inf`` on a finite spatial part would divide ``w`` to zero and return a finite score,
-    where the direct form returns ``±inf`` or NaN. Every other non-finite input propagates through
-    the arithmetic, and ``‖p‖²`` overflows float32 past coordinate 1.8e19 like :func:`_sqnorm`.
-
-    ``score_backward`` selects the derivative rule of the per-pair sum of squares: ``"autodiff"``
-    differentiates :func:`_pairwise_sqdist` as written, ``"recompute"`` uses
-    :func:`_pairwise_sqdist_recompute`. The values are the same.
+    An infinite or NaN time coordinate gives NaN scores for its row (the ``where`` on ``x₀``):
+    otherwise ``x₀ = ±inf`` on a finite spatial part would divide the radial term to zero and
+    return a finite score. Every other non-finite input propagates through the arithmetic. A
+    scaled offset ``|rho|`` beyond 87.8 (float32; 702.7 in float64) is clipped by the ``sinh`` of
+    ``math_utils``: the form then returns the finite score of the clipped offset where the direct
+    form returns NaN. That is outside every trained range, and no check is added to the
+    transcendentals.
     """
-    sqdist = _pairwise_sqdist if score_backward == "autodiff" else _pairwise_sqdist_recompute
-    sqrt_c = jnp.sqrt(c)
-    x0_B1 = x[:, 0:1]  # time coordinate
-    x0_B1 = jnp.where(jnp.isfinite(x0_B1), x0_B1, jnp.nan)
-    x_s_BD = x[:, 1:]  # space coordinates
+    arg = _mlr_direct_argument(x0_B1, zx_rem_BP, z, r, c, min_enorm)
+    sqrt_c, rho_1P, z_norm_1P = arg.sqrt_c, arg.sqrt_cr_1P, arg.z_norm_1P
+    batch, num_planes = zx_rem_BP.shape
 
-    z_norm_P1 = floor_at(safe_norm(z)[:, None], min_enorm)  # (P, 1), as in `_compute_mlr_from_products`
-    zh_PD = z / z_norm_P1  # unit normals; the zero vector for a zero row
-    rho_1P = sqrt_c * r.T  # r:(P,1) → (1,P)
+    zh_PD = z / z_norm_1P.T  # unit normals, ‖ẑ‖ < 1 on rows below the floor
+    below_floor_P1 = arg.z_enorm_P1 < min_enorm
+    zh_sq_P1 = jnp.sum(zh_PD * zh_PD, axis=-1, keepdims=True)
+    deficit_1P = jnp.where(below_floor_P1, 1.0 - zh_sq_P1, jnp.zeros_like(zh_sq_P1)).T  # 1 - ‖ẑ‖², 0 above the floor
     sign_1P = jnp.where(rho_1P < 0, -jnp.ones_like(rho_1P), jnp.ones_like(rho_1P))
-    rho_abs_1P = sign_1P * rho_1P
+    q_BP = zx_rem_BP / z_norm_1P  # ⟨x_s, ẑ⟩ from the pinned product
 
-    # Pinned HIGHEST: the decision quantity of the head, as in `_compute_mlr`.
-    q_BP = jnp.einsum("bd,pd->bp", x_s_BD, zh_PD, precision=MATMUL_PRECISION)
+    x0_w_B1 = jnp.where(jnp.isfinite(x0_B1), x0_B1, jnp.nan)  # see the docstring
+    radius_B1 = safe_norm(x_s_BD)[:, None]  # R
+    near_B1 = sqrt_c * radius_B1 <= _NEAR_ORIGIN  # False on NaN
+    radius_far_B1 = jnp.where(near_B1, 1.0 / sqrt_c, radius_B1)
+    x_hat_BD = jnp.where(near_B1, jnp.zeros_like(x_s_BD), x_s_BD / radius_far_B1)
 
-    if score_form == "horocycle":
-        qs_BP = sign_1P * q_BP  # projection onto the mirrored normal s·ẑ
-        perp_sq_BP = sqdist(x_s_BD, q_BP, zh_PD)  # ‖x_s - q·ẑ‖²
-        nonnegative_BP = qs_BP >= 0
-        denominator_BP = x0_B1 + jnp.where(nonnegative_BP, qs_BP, jnp.zeros_like(qs_BP))
-        w_BP = jnp.where(nonnegative_BP, (1.0 / c + perp_sq_BP) / denominator_BP, x0_B1 - qs_BP)
+    def regrouped_argument(q_BX, rho_BX, sign_BX, zh_BXD, deficit_BX):
+        w_BX = _mlr_busemann_w(x0_w_B1, x_hat_BD, radius_far_B1, near_B1, c, q_BX, sign_BX, zh_BXD, deficit_BX)
+        return sqrt_c * (jnp.exp(-(sign_BX * rho_BX)) * q_BX - sinh(rho_BX) * w_BX)
+
+    if top_k is None or top_k >= num_planes:
+        asinh_arg_BP = regrouped_argument(q_BP, rho_1P, sign_1P, zh_PD[None], deficit_1P)
     else:
-        radius_B1 = safe_norm(x_s_BD)[:, None]  # R
-        near_B1 = sqrt_c * radius_B1 <= _NEAR_ORIGIN  # False on NaN
-        radius_far_B1 = jnp.where(near_B1, jnp.ones_like(radius_B1), radius_B1)
-        chord_sq_BP = sqdist(x_s_BD / radius_far_B1, sign_1P, zh_PD)  # ‖x̂ - s·ẑ‖² on the far rows
-        polar_BP = 1.0 / (c * (x0_B1 + radius_far_B1)) + 0.5 * radius_far_B1 * chord_sq_BP
-        w_BP = jnp.where(near_B1, x0_B1 - sign_1P * q_BP, polar_BP)
+        direct_arg_BP = arg.asinh_arg_BP
+        # How many digits the direct form loses on each pair: its two products have the same sign
+        # only where s·q > 0, and then |sinh rho|·x₀ is their size and hypot(1, A) that of asinh's scale.
+        cancel_BP = jnp.where(
+            sign_1P * q_BP > 0,
+            jnp.abs(sinh(rho_1P)) * x0_B1 / jnp.hypot(jnp.ones_like(direct_arg_BP), direct_arg_BP),
+            -jnp.ones_like(direct_arg_BP),
+        )
+        _, idx_BK = lax.top_k(lax.stop_gradient(cancel_BP), top_k)  # (B, K) distinct hyperplane indices
+        refined_BK = regrouped_argument(
+            jnp.take_along_axis(q_BP, idx_BK, axis=1),
+            rho_1P[0][idx_BK],
+            sign_1P[0][idx_BK],
+            zh_PD[idx_BK],  # (B, K, D)
+            deficit_1P[0][idx_BK],
+        )
+        rows_B1 = jnp.arange(batch, dtype=jnp.int32)[:, None]
+        asinh_arg_BP = direct_arg_BP.at[rows_B1, idx_BK].set(refined_BK, unique_indices=True)
 
-    asinh_arg_BP = sqrt_c * (jnp.exp(-rho_abs_1P) * q_BP - sinh(rho_1P) * w_BP)
     # No clamp on the asinh argument, as in `_compute_mlr_from_products`.
-    return z_norm_P1.T * (asinh(asinh_arg_BP) / sqrt_c)
+    return z_norm_1P * (asinh(asinh_arg_BP) / sqrt_c)
 
 
 def _busemann_arg(x: Float[Array, "dim_plus_1"], v: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
@@ -2964,7 +2974,7 @@ class Hyperboloid(ManifoldBase):
         *,
         eps: float = 1e-15,
         score_form: str = "direct",
-        score_backward: str = "autodiff",
+        score_top_k: int | None = None,
     ) -> Float[Array, "batch out_dim"]:
         """Compute multinomial linear regression on hyperboloid.
 
@@ -2974,24 +2984,25 @@ class Hyperboloid(ManifoldBase):
 
         - ``"direct"`` (default): the two products as written. Near its hyperplane a float32 score
           loses accuracy as ``e^{a+|rho|}`` grows (``a`` the scaled radius of ``x``).
-        - ``"horocycle"``: ``A = √c·(e^{-|rho|}·q - sinh(rho)·w)`` with ``w = x₀ - sign(rho)·q`` formed without
-          the subtraction, as ``(1/c + ‖x_s - q·ẑ‖²)/(x₀ + sign(rho)·q)`` where that projection is
-          non-negative. Its two products are of size ``e^{a-|rho|}``, so the offset no longer adds to
-          the error of a far input: it helps a head with large offsets. It holds a
-          (batch, out_dim, dim) array of differences.
-        - ``"combined"``: the same regrouping with ``w = 1/(c·(x₀ + R)) + (R/2)·‖x_s/R - sign(rho)·ẑ‖²``,
-          ``R = ‖x_s‖``, the polar form of the same number; same use and same array.
+        - ``"combined"``: ``A = √c·(e^{-|rho|}·q - sinh(rho)·w)`` with ``w = x₀ - sign(rho)·q`` formed
+          without the subtraction, as ``1/(c·(x₀ + R)) + (R/2)·‖x_s/R - sign(rho)·z/‖z‖‖²`` with
+          ``R = ‖x_s‖``. Its two products are of size ``e^{a-|rho|}``, so the offset no longer adds to
+          the error of a far input near its hyperplane: it helps a head with large offsets. It uses
+          the sheet constraint, so ``x`` must lie on the hyperboloid of curvature ``c``, and it
+          holds a (batch, out_dim, dim) array of differences.
 
-        The last two use the sheet constraint, so ``x`` must lie on the hyperboloid of curvature ``c``.
+        ``score_top_k`` (static int, only with ``"combined"``; default ``None``, every pair): the
+        number of pairs per input evaluated in the combined form. The scores of all pairs are
+        computed in the direct form, the ``score_top_k`` pairs of each input on which the direct
+        form cancels most are evaluated again in the combined form, and the array of differences
+        shrinks to (batch, score_top_k, dim). A value at least ``out_dim`` is the all-pairs form.
 
-        ``score_backward`` is a static choice of how those two forms' array of differences is
-        differentiated; the direct form does not read it:
-
-        - ``"autodiff"`` (default): plain reverse mode, which keeps the array for the backward pass.
-        - ``"recompute"``: a derivative rule with the same arithmetic that forms the array again
-          inside each backward reduction, so a compiled gradient need not store it.
+        In float32 a scaled offset ``|√c·r|`` beyond 87.8 saturates through the ``sinh`` clip of
+        ``math_utils``: the combined form returns the score of the clipped offset, the direct form
+        NaN. That is outside every trained range, and no check is added.
         """
-        return _compute_mlr(self._cast(x), self._cast(z), self._cast(r), self._cast_c(c), eps, score_form, score_backward)
+        top_k = _check_mlr_score_form(score_form, score_top_k)
+        return _compute_mlr(self._cast(x), self._cast(z), self._cast(r), self._cast_c(c), eps, score_form, top_k)
 
     def busemann(self, x: Float[Array, "dim_plus_1"], v: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
         """Closed-form Lorentz Busemann function ``B^v(x) = (1/√c)·log(√c·(x_t - ⟨x_s, v⟩))``.
