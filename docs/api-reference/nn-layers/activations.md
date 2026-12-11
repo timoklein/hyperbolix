@@ -1,19 +1,24 @@
 # Activation Functions
 
-Hyperbolic activations that preserve manifold constraints. Two families:
-**Hyperboloid HRC** activations (`hyperboloid_*`, preserving curvature by default and
-supporting curvature change via `c_out`) and **Poincaré** tangent-space wrappers
-(`poincare_*`).
+Hyperbolic activations return points on the manifold. There are two families. The Hyperboloid
+activations (`hyperboloid_*`) follow the HRC pattern; they keep the curvature by default and
+change it when `c_out` is given. The Poincaré activations (`poincare_*`) apply the activation in
+the tangent space at the origin.
 
 !!! info "How the activations work"
-    Each `hyperboloid_*` activation follows the HRC pattern (Hypformer): (1) extract
-    space components `x_s = x[..., 1:]`, (2) apply the activation `y_s = f(x_s)`,
-    (3) when `c_out` is given, rescale `y_s = sqrt(c / c_out)·y_s`, and (4) reconstruct
-    time `y_t = sqrt(max(‖y_s‖² + 1/c_out, eps))` (`eps=1e-7`). Each `poincare_*`
-    activation applies `logmap_0 → activation → expmap_0` at curvature `c`.
+    Each `hyperboloid_*` activation follows the HRC pattern of Hypformer:
+
+    1. take the spatial coordinates `x_s = x[..., 1:]`;
+    2. apply the activation, `y_s = f(x_s)`;
+    3. when `c_out` is given, rescale `y_s = sqrt(c / c_out)·y_s`;
+    4. rebuild the time coordinate `y_t = sqrt(max(‖y_s‖² + 1/c_out, eps))`, with `eps=1e-7`.
+
+    Each `poincare_*` activation applies `logmap_0`, then the activation, then `expmap_0`, all at
+    curvature `c`.
 
 !!! note "Differs from the reference"
-    The `hyperboloid_*` activations floor the time radicand at `eps=1e-7` where Hypformer uses no floor (identical whenever `1/c_out >= eps`). Unlike HGCN's `HypAct` (which accepts separate `c_in`/`c_out` and calls `proj`), `poincare_*` operate at a single call-time curvature `c` with no extra `proj` call.
+    The `hyperboloid_*` activations floor the time radicand at `eps=1e-7`, where Hypformer has no floor; the two agree whenever `1/c_out >= eps`.
+    HGCN's `HypAct` takes separate `c_in` and `c_out` and calls `proj`, while the `poincare_*` activations take one call-time `c`, the library's convention, and call no extra `proj`.
 
 ## Hyperboloid (HRC pattern)
 
