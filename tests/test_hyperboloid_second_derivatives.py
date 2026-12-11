@@ -338,6 +338,37 @@ def test_overflowed_time_coordinate_of_a_near_point_stays_non_finite(dtype) -> N
             assert float(manifold.dist(y_A, bad_A, c)) == np.inf
 
 
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_negative_infinite_time_coordinate_is_non_finite_in_every_two_point_op(dtype) -> None:
+    """A stored time coordinate of ``-inf``, on a spatial part near the origin, far from it or zero, against a
+    partner at the origin, at scaled radius 0.03 or 2: every two-point operation is non-finite, in both argument
+    orders. 1421c94 returned finite values for ``gyro_difference(bad, y)`` and, against a far partner, for ``dist``
+    (3.62 in float32), ``sqdist``, ``lorentzian_sqdist``, ``logmap(bad, y)`` and ``gyro_difference(y, bad)``: the
+    floor on ``x₀ + r_x`` turned ``-inf`` into ``1e-15`` before the overflow test."""
+    manifold = Hyperboloid(dtype=dtype)
+    for c in (1.0, 0.1):
+        partners = [np.zeros(D), np.sinh(0.03) / np.sqrt(c) * _V, np.sinh(2.0) / np.sqrt(c) * _V]
+        for spatial in (np.sinh(0.03) / np.sqrt(c) * _U, np.sinh(2.0) / np.sqrt(c) * _U, np.zeros(D)):
+            bad_A = jnp.asarray(np.r_[-np.inf, spatial], dtype)
+            for partner in partners:
+                y_A = manifold.proj(jnp.asarray(np.r_[0.0, partner], dtype), c)
+                v_A = manifold.tangent_proj(jnp.asarray(np.r_[0.0, 0.3 * _U], dtype), y_A, c)
+                results = {
+                    "dist": (manifold.dist(bad_A, y_A, c), manifold.dist(y_A, bad_A, c)),
+                    "sqdist": (manifold.sqdist(bad_A, y_A, c), manifold.sqdist(y_A, bad_A, c)),
+                    "lorentzian_sqdist": (
+                        manifold.lorentzian_sqdist(bad_A, y_A, c),
+                        manifold.lorentzian_sqdist(y_A, bad_A, c),
+                    ),
+                    "logmap": (manifold.logmap(bad_A, y_A, c), manifold.logmap(y_A, bad_A, c)),
+                    "gyro_difference": (manifold.gyro_difference(bad_A, y_A, c), manifold.gyro_difference(y_A, bad_A, c)),
+                    "ptransp": (manifold.ptransp(v_A, bad_A, y_A, c), manifold.ptransp(v_A, y_A, bad_A, c)),
+                }
+                for name, outs in results.items():
+                    for k, out in enumerate(outs):
+                        assert not np.all(np.isfinite(np.asarray(out))), (dtype, c, name, k, spatial, partner, out)
+
+
 # A spatial part that is tiny but not zero: from the smallest subnormal through the band where its squared norm
 # underflows (float32 1e-37 to 1e-32, float64 1e-304 to 1e-258) and the band where the second derivative of its root
 # overflows (up to 1e-26 / 1e-210), to 1e-20.

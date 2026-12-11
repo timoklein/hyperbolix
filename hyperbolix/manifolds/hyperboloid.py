@@ -786,7 +786,8 @@ def _polar_frame(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c
     u_y = floor_at(y_time + r_y, MIN_NORM)
     time_sum = floor_at(x_time + y_time, MIN_NORM)
     u_gap = (r_x - r_y) * (1.0 + (r_x + r_y) / time_sum)
-    overflowed = jnp.isinf(u_x) | jnp.isinf(u_y)
+    # x₀ = -inf is tested on the time coordinates: the floor on u turns it into a finite MIN_NORM.
+    overflowed = jnp.isinf(u_x) | jnp.isinf(u_y) | jnp.isinf(x_time) | jnp.isinf(y_time)
     sinh_half_gap = jnp.where(
         overflowed,
         jnp.where(u_x > u_y, jnp.inf, jnp.where(u_x < u_y, -jnp.inf, jnp.nan)),
