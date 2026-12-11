@@ -273,11 +273,11 @@ def _dist(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) ->
     arm: against it the new form is within 7.1e-15 everywhere on that grid, the old within 3.6e-11
     (``step2c_pv_equivalence.out``, section B).
 
-    ``d(x, y) == 0`` stays *exactly* zero at ``x == y`` with an exactly-zero gradient, for the same
-    structural reason it did before: identical inputs give identical spatial radii and an identical
-    unit direction, so the frame's radial gap and chord are both exactly 0 and
-    ``2·arcsinh(hypot(0, 0))/√c`` is 0 through a ``safe_hypot`` whose VJP at the origin is zero.
-    No coincidence ``where`` is needed on either side.
+    ``d(x, x)`` is exactly 0 with an exactly zero gradient. Identical inputs make the vector the frame
+    reduces exactly zero in both of its forms (the far form's unit-vector difference and radial gap, the
+    near form's distributed coordinate difference), so ``sinh²(θ/2)`` is exactly 0, and the frame takes
+    its root through a double ``where`` that returns 0 with a zero derivative there. No coincidence test
+    is needed.
     """
     return _hyperboloid_dist(pv_to_hyperboloid(x, c), pv_to_hyperboloid(y, c), c)
 
@@ -429,16 +429,12 @@ def _logmap(y: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) 
 
         log^PV_x(y) = log^H_X(Y)[1:]
 
-    holds *exactly*. :func:`~hyperbolix.manifolds.hyperboloid._logmap` uses a
-    regular Cartesian expression when either endpoint is exactly the origin and
-    the stable polar frame otherwise. Ordinary autodiff follows the selected
-    expression, repairing the base-point derivative at the origin. The inherited
-    origin defect predates both the preceding
-    hyperboloid polar-frame sweep and the PV lift; the lift merely exposed the
-    lost base-point derivative in PV.
+    holds *exactly*. :func:`~hyperbolix.manifolds.hyperboloid._logmap` takes its displacement form
+    for a close pair (``sinh(θ/2) ≤ 0.5``) or a pair with either scaled spatial radius ``√c·‖x‖`` at
+    most 0.1, and its polar-frame form elsewhere. Both are analytic where they are selected, so plain
+    autodiff gives the right derivatives at the origin, the base point's included.
 
-    Historical measurements of the preceding lift and forward-value repair, before
-    the Cartesian origin rule: at ``c = 0.5``, dim 16, on two points a
+    Historical measurements of the lift: at ``c = 0.5``, dim 16, on two points a
     true 0.1 apart along a coordinate axis, float32
     ``‖log_x(y)‖_x``: the old spelling returned **0.0599 at a = 8**, **4.383 at a = 10** and
     **10.56 at a = 12**; this one is within **≤1.0e-6 relative** at all three, against a float32
@@ -450,8 +446,7 @@ def _logmap(y: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) 
     ``‖log_x(y)‖_x = d(x, y)`` now holds by construction rather than by two independent asinh
     evaluations agreeing: both read the same polar frame. Measured ≤1.3e-15 relative in float64.
 
-    **Historical collinear-gradient repair.** This repair also preceded the
-    Cartesian origin-derivative rule. When ``x`` and ``y`` lie on *exactly* the same ray through the
+    **Historical collinear-gradient repair.** When ``x`` and ``y`` lie on *exactly* the same ray through the
     origin, the angular unit vector ``n̂ = normalize(ŷ_s - ⟨x̂_s, ŷ_s⟩·x̂_s)`` that
     :func:`~hyperbolix.manifolds.hyperboloid._logmap_direction` used to build normalized a vector
     that is zero up to rounding, so its derivative was arbitrary; multiplied by a ``sin φ`` that is
@@ -916,9 +911,9 @@ class ProperVelocity(ManifoldBase):
     def logmap(self, y: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
         """Logarithmic map at x through the exact hyperboloid lift.
 
-        A regular Cartesian expression is used when either endpoint is exactly the
-        origin; otherwise the stable polar frame is used. Ordinary autodiff
-        preserves the base-point derivative at the origin.
+        A close pair or a pair with either scaled spatial radius ``√c·‖x‖`` at most 0.1 takes the
+        hyperboloid's displacement form, any other pair its polar-frame form. Plain autodiff gives the
+        right derivatives at the origin, the base point's included.
         """
         return _logmap(self._cast(y), self._cast(x), self._cast_c(c))
 
@@ -941,9 +936,9 @@ class ProperVelocity(ManifoldBase):
     ) -> Float[Array, "dim"]:
         """Parallel transport v from T_x PV to T_y PV through the exact lift.
 
-        The lifted hyperboloid transport uses its Cartesian closed form when either
-        endpoint's scaled spatial radius is at most 1e-1 and the stable polar frame
-        otherwise.
+        The lifted hyperboloid transport takes its Cartesian closed form when the scaled spatial
+        radius ``√c·‖x‖`` is at most 0.1, a hybrid form when only ``y``'s is, and the polar frame of
+        the pair otherwise.
         """
         return _ptransp(self._cast(v), self._cast(x), self._cast(y), self._cast_c(c))
 

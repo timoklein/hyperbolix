@@ -590,7 +590,7 @@ def _divisor_floor(dtype) -> float:
     derivative ``2/lo**2`` is finite, and a cotangent times ``lo**2`` is no subnormal. (With the floor at the
     smallest normal number, the divisor of :func:`~hyperbolix.utils.math_utils.safe_norm`, a float32 Hessian
     at a norm of 1e-20 was wrong by 0.4.) A vector whose largest entry is below ``floor * sqrt(tiny)``
-    (2.5e-32 float32) loses its smallest squares; ``safe_norm`` does not.
+    (2.5e-32 float32, 1e-258 float64) loses its smallest squares; ``safe_norm`` does not.
     """
     return 2.0 ** (-((-jnp.finfo(dtype).minexp) // 3))
 
@@ -712,7 +712,8 @@ def _polar_frame(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c
       for the radial gap, as in :func:`_dist_0_stable` and :func:`_proj`.
     * A point past the dtype's representable radius has ``x₀ = inf``. When exactly one point has overflowed,
       ``P = ±inf`` (the distance is infinite, and stays visible); when both have, ``P`` is NaN. The branch tests
-      ``isinf``, so a NaN input stays NaN. Such a pair keeps the far arm.
+      ``isinf`` on ``u_x``, ``u_y`` and both time coordinates, so ``x₀ = -inf``, which the floor on ``u`` would
+      turn into a finite value, is caught too, and a NaN input stays NaN. Such a pair keeps the far arm.
 
     ``r_x``, ``r_x_pos``, ``x_hat_D``, ``x_time`` and ``sinh_half_gap`` keep these operations because
     :func:`_ptransp_spatial` reads them. The ``MIN_NORM`` floor on the radii only keeps an unselected arm finite:
@@ -742,7 +743,14 @@ def _polar_frame(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c
     1e-2 to 4e-2), where the far form's ``P`` carries the stored time coordinate's rounding.
 
     The gradient of ``dist`` overflows for ``c`` below about ``3e-27`` (float32). A spatial part whose largest
-    entry is below ``2.5e-32`` (float32) loses its smallest squares (:func:`_divisor_floor`).
+    entry is below ``2.5e-32`` (float32, ``1e-258`` float64) loses its smallest squares (:func:`_divisor_floor`),
+    and ``dist`` against a point at the origin returns 0 with every derivative 0, the derivatives of the value
+    returned. A radius below about 7e-23 (float32; 1e-179 float64) carries no derivative; only the far scalars of
+    a near pair read it, and they are not selected. Every
+    first and second derivative stays finite from the smallest subnormal up, with one exception: the Hessian of
+    ``dist`` against a point at the origin, whose true size is ``1/r``, overflows in its intermediates under
+    forward over reverse (``jax.hessian``) and forward over forward for a spatial part from about 3e-32 to 6e-26
+    (float32; 1e-256 to 7e-206 float64). Reverse over reverse is finite there.
 
     Args:
         x: Hyperboloid point, shape (dim+1,)
