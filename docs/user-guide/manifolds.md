@@ -1,48 +1,42 @@
-# Manifolds User Guide
+# Manifolds
 
-This guide covers how to choose a manifold, apply Hyperbolix's dimension and
-curvature conventions, work with static and learnable curvature, map Euclidean
-features onto a manifold, and convert between models.
+This page helps you choose a model of hyperbolic space, set its curvature, map Euclidean
+features onto it and convert between models. The
+[Manifolds API reference](../api-reference/manifolds.md) lists every method with its signature.
 
-For per-method signatures and the full API surface, see the
-[Manifolds API reference](../api-reference/manifolds.md).
+## Choosing a manifold
 
-## Choosing a Manifold
+The models differ in how far from the origin a float32 point can lie and in which layers exist
+for them. The reach is given as the scaled radius `a = √c · d(0, x)`, as on
+[Limits by manifold](numerical-stability/limits-by-manifold.md#how-far-each-model-reaches).
 
-The table below summarizes each model's use case, its float32 reach in scaled
-radius `a = √c · d(0, x)` (matching
-[Limits by manifold](numerical-stability/limits-by-manifold.md#how-far-each-model-reaches)),
-and the neural-network layers built for it.
-
-| Manifold | Choose it when | Float32 reach | Available layers |
+| Manifold | Choose it when | Float32 reach | Layers |
 |---|---|---|---|
-| `Hyperboloid` | You want unbounded hyperbolic space or the broadest set of architectures (CNNs, transformers, MoE). | No fixed radius ceiling; stored-point rounding grows with `a` and coordinates overflow near `a ≈ 45` ([Hyperboloid](numerical-stability/limits-by-manifold.md#hyperboloid)). | Linear (`HyperboloidHTCLinear`, `HyperboloidFGGLinear`, `HyperboloidPLFCLinear`, `HyperboloidFHCNNLinear`, `HyperboloidFHNNLinear`, `HyperboloidBusemannLinear`), 2D convolutions, attention, `HyperboloidMLA`, `HyperboloidMoE`, `HyperboloidEmbedding`, normalization, residual, and positional encodings. |
-| `ProperVelocity` | You want unconstrained $\mathbb{R}^n$ coordinates with no projection step or constraint drift. | Same as `Hyperboloid`, because operations convert exactly to the hyperboloid and back ([Proper velocity](numerical-stability/limits-by-manifold.md#proper-velocity)). | `PVLinear`, `PVConv2D`, `PVMLR`, `PVGyroBatchNorm`, and `PVGyroRMSNorm`. |
-| `Poincare` | You want a bounded conformal ball for bounded-depth hierarchies, visualization, or HNN++ and Poincaré ResNet models. | Stops at `a = 12.65`, beyond which points cannot be distinguished from the boundary ([Poincaré ball](numerical-stability/limits-by-manifold.md#poincare-ball)). | Linear (`PoincarePPLinear`, `PoincareBusemannLinear`, `PoincareGaneaLinear`), `PoincarePPConv2D`, MLR heads, `PoincareBatchNorm2D`, `PoincareGyroRMSNorm`, and vector quantization (`PoincareVQEmbedding`, `PoincareVQMLR`). |
-| `Klein` | You need straight-chord geodesics or the closed-form Einstein midpoint (`einstein_midpoint`). | Stops at `a = 6.32`, with error already 1e-3 at `a = 6` ([Klein](numerical-stability/limits-by-manifold.md#klein)). | None; manifold operations and isometry maps only. |
-| `HalfSpace` | You work with horospheres centered at infinity (`x_n = const`) or vertical geodesics. | Pair distances reach `√c · d = 88.7`, with accuracy set by distance from the vertical axis through `e_n / √c` ([Half-space](numerical-stability/limits-by-manifold.md#half-space)). | None; manifold operations and isometry maps only. |
-| `Stereographic` | You have spherical or cyclic data, or want to learn the sign of curvature across hyperbolic (`c > 0`), flat (`c = 0`), and spherical (`c < 0`) geometry. | Matches `Poincare` (`a = 12.65`) for `c > 0`; spherical (`c < 0`) has no boundary but cannot represent the origin's antipode ([Stereographic](numerical-stability/limits-by-manifold.md#stereographic)). | None; manifold operations only. |
-| `ProductManifold` | Your data mixes heterogeneous structures (trees, cycles, and flat subspaces) in one product space. | Governed by each factor's own model and dtype ([Limits by manifold](numerical-stability/limits-by-manifold.md#how-far-each-model-reaches)). | None; manifold operations with per-factor curvatures only. |
+| `Hyperboloid` | you want unbounded hyperbolic space, or the widest choice of architectures (CNNs, transformers, mixture of experts) | no fixed ceiling: the rounding of a stored point grows with `a`, and coordinates overflow near `a ≈ 45` ([Hyperboloid](numerical-stability/limits-by-manifold.md#hyperboloid)) | linear (`HyperboloidHTCLinear`, `HyperboloidFGGLinear`, `HyperboloidPLFCLinear`, `HyperboloidFHCNNLinear`, `HyperboloidFHNNLinear`, `HyperboloidBusemannLinear`), 2D convolutions, attention, `HyperboloidMLA`, `HyperboloidMoE`, `HyperboloidEmbedding`, normalization, residual, positional encodings |
+| `ProperVelocity` | you want unconstrained $\mathbb{R}^n$ coordinates, with no projection step and no drift off a constraint | as `Hyperboloid`, because every operation converts exactly to the hyperboloid and back ([Proper velocity](numerical-stability/limits-by-manifold.md#proper-velocity)) | `PVLinear`, `PVConv2D`, `PVMLR`, `PVGyroBatchNorm`, `PVGyroRMSNorm` |
+| `Poincare` | you want a bounded conformal ball: hierarchies of bounded depth, visualization, HNN++ and Poincaré ResNet models | `a = 12.65`; beyond it a point cannot be told from the boundary ([Poincaré ball](numerical-stability/limits-by-manifold.md#poincare-ball)) | linear (`PoincarePPLinear`, `PoincareBusemannLinear`, `PoincareGaneaLinear`), `PoincarePPConv2D`, MLR heads, `PoincareBatchNorm2D`, `PoincareGyroRMSNorm`, vector quantization (`PoincareVQEmbedding`, `PoincareVQMLR`) |
+| `Klein` | you need geodesics that are straight chords, or the closed-form Einstein midpoint `einstein_midpoint` | `a = 6.32`; the error is already 1e-3 at `a = 6` ([Klein](numerical-stability/limits-by-manifold.md#klein)) | none: manifold operations and isometry maps only |
+| `HalfSpace` | you work with horospheres centered at infinity (`x_n = const`) or with vertical geodesics | pair distances up to `√c · d = 88.7`; the accuracy depends on the distance from the vertical axis through `e_n / √c` ([Half-space](numerical-stability/limits-by-manifold.md#half-space)) | none: manifold operations and isometry maps only |
+| `Stereographic` | you have spherical or cyclic data, or want to learn the sign of the curvature: hyperbolic (`c > 0`), flat (`c = 0`) or spherical (`c < 0`) | as `Poincare` for `c > 0`; for `c < 0` there is no boundary, but the antipode of the origin cannot be represented ([Stereographic](numerical-stability/limits-by-manifold.md#stereographic)) | none: manifold operations only |
+| `ProductManifold` | your data mixes structures, such as trees, cycles and flat subspaces, in one product space | set by each factor's own model and dtype ([Limits by manifold](numerical-stability/limits-by-manifold.md#how-far-each-model-reaches)) | none: manifold operations with one curvature per factor |
 
-If you are unsure which model to pick, start with `Hyperboloid()` (or
-`ProperVelocity()` when you want unconstrained coordinates) and treat the
-curvature `c` as a problem-dependent hyperparameter starting between 0.1 and 1.0.
+If you are unsure, start with `Hyperboloid()`, or with `ProperVelocity()` when you want
+unconstrained coordinates. Treat the curvature `c` as a hyperparameter between 0.1 and 1.0; the
+best value depends on the problem.
 
-## Dimension and Curvature Conventions
+## Dimension and curvature conventions
 
-Every dimension argument equals the last axis of the tensor you pass or receive:
-ambient `d + 1` (with the time coordinate at index 0) for every `Hyperboloid`
-layer, normalization, pooling, and positional encoding, and spatial `d` for
-`Poincare`, `ProperVelocity`, `Klein`, `HalfSpace`, `Stereographic`, and
-`Euclidean`. The only internal widths that do not appear on user-facing tensors
-are the head and latent dimensions inside `HyperboloidMLA` and the expert
-`inter_dim` of `HyperboloidMoE`, which are documented on those classes.
+Every dimension argument equals the last axis of the tensor you pass or receive. On the
+hyperboloid this is the ambient dimension `d + 1`, with the time coordinate at index 0, for every
+`Hyperboloid` layer, normalization, pooling and positional encoding. On `Poincare`,
+`ProperVelocity`, `Klein`, `HalfSpace`, `Stereographic` and `Euclidean` it is the spatial
+dimension `d`. Only the head and latent widths inside `HyperboloidMLA` and the expert width
+`inter_dim` of `HyperboloidMoE` never appear on a tensor you pass; their classes document them.
 
-Curvature is passed at call time on every manifold, including `Euclidean` (which
-accepts `c` and ignores it). Positive `c > 0` means sectional curvature `-c`, so
-larger `c` is more curved. `Stereographic` extends this convention across zero:
-`c > 0` is hyperbolic (matching `Poincare`), `c = 0` is Euclidean, and `c < 0`
-is spherical.
+Every manifold takes the curvature `c` at call time, including `Euclidean`, which accepts `c`
+and ignores it. A positive `c` means sectional curvature `-c`, so a larger `c` is more curved.
+`Stereographic` extends this convention across zero: `c > 0` is hyperbolic and matches
+`Poincare`, `c = 0` is Euclidean, and `c < 0` is spherical.
 
 !!! note "Differs from the reference (`Stereographic`)"
     Bachmann et al. (2020) and geoopt parameterize the stereographic model by
@@ -50,14 +44,13 @@ is spherical.
     uses `c = -κ` so `Stereographic` shares the library-wide `c > 0` hyperbolic
     convention with `Poincare`. Pass `-κ` as `c` to match the paper.
 
-## Working with Curvature
+## Working with curvature
 
 ### Static vs. learnable
 
-Manifolds are pure geometric utilities (plain Python classes, not `nnx.Module`)
-and store no curvature. Pass `c` explicitly at every geometry or layer call.
-For learnable curvature, attach one `LearnableCurvature` module per distinct
-curvature on your model:
+A manifold is a plain Python class, not an `nnx.Module`, and it stores no curvature: pass `c`
+at every geometry or layer call. For a learnable curvature, put one `LearnableCurvature` module
+on your model for each distinct curvature:
 
 ```python
 from flax import nnx
@@ -82,8 +75,8 @@ class Model(nnx.Module):
         return self.fc(x, c)
 ```
 
-The underlying raw parameter is Euclidean and works with any standard
-`nnx.Optimizer` (no Riemannian optimizer required):
+The module's raw parameter is Euclidean, so a standard `nnx.Optimizer` trains it, and no
+Riemannian optimizer is needed:
 
 ```python
 import optax
@@ -95,11 +88,11 @@ optimizer = nnx.Optimizer(model, optax.adam(1e-3), wrt=nnx.Param)
 
 ### Choosing a parameterization
 
-| Parameterization | Formula | Range | Gradient w.r.t. raw | When to prefer |
+| Parameterization | Formula | Range | Gradient with respect to `raw` | When to prefer it |
 |---|---|---|---|---|
-| `"log"` (default) | `c = exp(raw)` | `c > 0` | `c` — scale-invariant | Compiled loops or when `c` spans orders of magnitude |
-| `"softplus"` | `c = softplus(raw)` | `c > 0` | `sigmoid(raw) ∈ (0, 1)` — bounded | Matching geoopt's `Stereographic` / `PoincareBall` convention |
-| `"identity"` | `c = raw` | signed (`c ⋛ 0`) | `1` — crosses zero | `Stereographic` manifold: learn hyperbolic, Euclidean, or spherical geometry from data |
+| `"log"` (default) | `c = exp(raw)` | `c > 0` | `c`: scale-invariant | compiled loops, or a `c` that spans orders of magnitude |
+| `"softplus"` | `c = softplus(raw)` | `c > 0` | `sigmoid(raw) ∈ (0, 1)`: bounded | matching the convention of geoopt's `Stereographic` and `PoincareBall` |
+| `"identity"` | `c = raw` | any sign | `1`: crosses zero | `Stereographic`, to learn hyperbolic, Euclidean or spherical geometry from data |
 
 ```python
 self.curvature = LearnableCurvature(init_c=1.0, parameterization="log")
@@ -107,35 +100,31 @@ self.curvature = LearnableCurvature(init_c=1.0, parameterization="log")
 self.kappa = LearnableCurvature(init_c=-1.0, parameterization="identity")
 ```
 
-Positive parameterizations clamp the recovered `c` (not the raw parameter) to a
-decade either side of `init_c`, `[init_c / 10, init_c * 10]`, as a hard
-stability guard. `"identity"` instead uses a symmetric magnitude cap
-`[-10.0, 10.0]` that includes `0`, so it never forbids the Euclidean or
-spherical half. Pass `c_min` and `c_max` to set other bounds, or `None` to
-disable either bound. The clamp blocks only an outward gradient on a bound, so
-`c` moves back inside as soon as the loss pulls it inward (projected gradient
-descent with no extra step in the training loop).
+The positive parameterizations clamp the recovered `c`, not the raw parameter, to a decade on
+either side of `init_c`: `[init_c / 10, init_c * 10]`. This is a hard stability guard.
+`"identity"` instead caps the magnitude at `[-10.0, 10.0]`, which contains 0, so it never rules
+out the Euclidean or the spherical half. Pass `c_min` and `c_max` to set other bounds, or `None`
+to remove a bound. The clamp blocks only a gradient that pushes `c` outward at a bound, so `c`
+moves back inside as soon as the loss pulls it inward. This is projected gradient descent, with
+no extra step in the training loop.
 
 !!! note "Differs from the reference (`LearnableCurvature`)"
-    geoopt uses unconstrained `softplus` and HGCN uses an unconstrained raw
-    parameter, neither with a clamp. `LearnableCurvature` defaults to
-    `parameterization="log"` for a scale-invariant gradient and clamps `c` to
-    `[init_c / 10, init_c * 10]` (or `[-10.0, 10.0]` for `"identity"`) as a
-    stability guard. Pass `parameterization="softplus"` (or `"identity"`) with
-    `c_min=None, c_max=None` to match those references.
+    geoopt learns `c` through an unclamped `softplus`, and HGCN learns it as a raw
+    parameter with no clamp. `LearnableCurvature` defaults to `"log"` for a
+    scale-invariant gradient, and clamps `c` as a stability guard. Pass
+    `parameterization="softplus"` (or `"identity"`) with `c_min=None, c_max=None`
+    to match those references.
 
 ### Choosing a starting curvature
 
-Start with a curvature between 0.1 and 1.0. The best value depends on the
-problem, so treat `c` as a hyperparameter or learn it with `LearnableCurvature`.
+Start with a curvature between 0.1 and 1.0. The best value depends on the problem, so treat `c`
+as a hyperparameter or learn it with `LearnableCurvature`.
 
-On `Hyperboloid` and `ProperVelocity`, points are unbounded and tolerate a wide
-range of curvatures without a boundary ceiling. On `Poincare`, the conformal
-factor `λ(x) = 2 / (1 − c‖x‖²)` grows without bound near the boundary and the
-float32 chart stops at scaled radius `a = 12.65`, so tuning `c` within 0.1–1.0
-or using per-layer `LearnableCurvature` is especially important in deep ball
-networks. For example, van Spengler et al. (2023) sweep `c ∈ {1, 0.1, 0.01}`
-and use per-layer learnable softplus curvature in their Poincaré ResNet code:
+On `Hyperboloid` and `ProperVelocity` the points have no boundary, and a wide range of
+curvatures works. On `Poincare` the choice matters more. The conformal factor
+`λ(x) = 2 / (1 − c‖x‖²)` grows without bound toward the boundary, and the float32 ball stops at
+scaled radius `a = 12.65`. In a deep ball network, tune `c` within 0.1 to 1.0 or learn one
+curvature per layer, as this residual block does:
 
 ```python
 from flax import nnx
@@ -170,12 +159,11 @@ class HypResNetBlock(nnx.Module):
 
 ### Curvature in `ProductManifold`
 
-A `ProductManifold` has no single scalar `c`: it takes one curvature per factor.
-Every geometry method requires a positional `c` sequence of length `n_factors`,
-with no scalar fallback and no stored curvatures on the product or its factors.
-The `Curvature` protocol type unions scalar curvatures (used by single
-manifolds) with sequences (used by `ProductManifold`); annotate code that
-passes a per-factor sequence as `ProductManifold`.
+A `ProductManifold` has no single `c`. Every geometry method takes a positional sequence `c`
+with one curvature per factor, of length `n_factors`. There is no scalar fallback, and neither
+the product nor its factors store a curvature. The protocol type `Curvature` covers both a
+scalar and a per-factor sequence, while the `Manifold` protocol types `c` as a scalar
+(`ScalarCurvature`). Annotate code that passes a per-factor sequence as `ProductManifold`.
 
 ```python
 from hyperbolix.manifolds import Hyperboloid, Poincare, ProductManifold
@@ -187,8 +175,8 @@ d = product.dist(x, y, c)
 per_factor = product.component_dist(x, y, c)  # per-factor distances before reduction
 ```
 
-For learnable per-factor curvatures, instantiate one `LearnableCurvature` per
-factor on your model and build the tuple in `__call__`:
+For learnable curvatures, put one `LearnableCurvature` per factor on your model and build the
+tuple in `__call__`:
 
 ```python
 from flax import nnx
@@ -214,19 +202,16 @@ class Model(nnx.Module):
         return self.pm.dist(x, y, self.c)
 ```
 
-The curvature tuple is a JAX pytree, so `jax.jit(self.pm.dist)(x, y, c)` and
-`jax.vmap(self.pm.dist, in_axes=(0, 0, None))(xs, ys, c)` work without
-`static_argnames`: broadcast the tuple with `None` to map over batched points
-with shared factor curvatures.
+The curvature tuple is a JAX pytree, so `jax.jit(self.pm.dist)(x, y, c)` needs no
+`static_argnames`. To map over batched points that share the factor curvatures, broadcast the
+tuple with `None`: `jax.vmap(self.pm.dist, in_axes=(0, 0, None))(xs, ys, c)`.
 
-### Learnable curvature in compiled training loops (`nnx.scan` / `nnx.fori_loop`)
+### Learnable curvature under `nnx.scan` and `nnx.fori_loop`
 
-Assigning the same `LearnableCurvature` instance to multiple attributes creates
-a shared reference in the NNX pytree, which breaks `nnx.scan` and
-`nnx.fori_loop` with `ValueError: Dict key mismatch`. Instantiate a fresh
-`LearnableCurvature` per attribute where you want a distinct learnable `c`.
-Manifold objects are plain Python classes with no NNX state, so sharing a
-manifold instance across layers is always safe.
+Assigning one `LearnableCurvature` instance to several attributes creates a shared reference in
+the NNX pytree. `nnx.scan` and `nnx.fori_loop` then fail with `ValueError: Dict key mismatch`.
+Create a new `LearnableCurvature` for each attribute that should learn its own `c`. Sharing one
+manifold instance across layers is always safe, because a manifold holds no NNX state.
 
 ```python
 import optax
@@ -266,17 +251,16 @@ model = HypPolicy(nnx.Rngs(0))
 optimizer = nnx.Optimizer(model, optax.adam(1e-3), wrt=nnx.Param)
 ```
 
-## Going Euclidean → Manifold
+## Going Euclidean → manifold
 
-There are several ways to map a Euclidean feature vector onto a hyperbolic
-manifold, and they are not interchangeable:
+Four operations put a vector onto a manifold, and they are not interchangeable:
 
-| Pattern | When to use | Caveats |
+| Operation | When to use it | Caveats |
 |---|---|---|
-| `manifold.expmap_0(v, c)` | Small-norm Euclidean features near the origin | Involves $\sinh$/$\cosh$; large norms grow exponentially |
-| `spatial_to_hyperboloid(x, c)` (Hyperboloid only): `[sqrt(\|\|x\|\|² + 1/c), x]` | Large-norm features or CNN feature maps | Not a geodesic; enforces the Lorentz constraint (equivalent to `pv_to_hyperboloid`) |
-| `manifold.proj(x, c)` | Cleaning numerical drift on a point already near the manifold | Identity for `Euclidean` and `ProperVelocity`; ball clip for `Poincare` and `Klein`; height floor for `HalfSpace`; rebuilds time from the spatial part for `Hyperboloid` |
-| `manifold.expmap(v, x, c)` | Moving along a geodesic from an existing manifold point `x` | Requires `x` to lie on the manifold |
+| `manifold.expmap_0(v, c)` | Euclidean features of small norm, near the origin (pattern A below) | uses $\sinh$ and $\cosh$, so a large norm grows exponentially |
+| `spatial_to_hyperboloid(x, c)`, hyperboloid only: `[sqrt(\|\|x\|\|² + 1/c), x]` | features of large norm, or CNN feature maps (pattern B below) | not a geodesic; it enforces the Lorentz constraint and equals `pv_to_hyperboloid` |
+| `manifold.proj(x, c)` | removing numerical drift from a point already near the manifold | identity for `Euclidean` and `ProperVelocity`; a clip to the ball for `Poincare` and `Klein`; a floor on the height for `HalfSpace`; rebuilds the time coordinate from the spatial part for `Hyperboloid` |
+| `manifold.expmap(v, x, c)` | moving along a geodesic from a point `x` on the manifold | `x` must lie on the manifold |
 
 ```python
 import jax
@@ -299,16 +283,16 @@ features = cnn_stem(images)
 x_manifold = spatial_to_hyperboloid(features, c)
 ```
 
-In practice, a hybrid network (Euclidean stem → hyperbolic head) uses Pattern A
-after a bounded Euclidean embedding (or `input_space="tangent"` on Poincaré PP
-and Busemann heads), while a fully hyperbolic CNN uses Pattern B per pixel.
+A hybrid network, with a Euclidean stem and a hyperbolic head, uses pattern A after a bounded
+Euclidean embedding. The Poincaré PP and Busemann heads can instead take the Euclidean features
+directly with `input_space="tangent"`. A fully hyperbolic CNN applies pattern B to every pixel.
 
-## Switching Models: Use the Isometry
+## Switching models: use the isometry
 
-When you need to switch models (for example, from a `Hyperboloid` backbone to a
-`Poincare` head, or into unconstrained `ProperVelocity` coordinates), do not
-route through `logmap_0 → expmap_0`. Use the direct isometries in
-`hyperbolix.manifolds.isometry_mappings`, which are exact and distance-preserving:
+To switch models, for example from a `Hyperboloid` backbone to a `Poincare` head or into
+`ProperVelocity` coordinates, use the direct isometries in
+`hyperbolix.manifolds.isometry_mappings`. They are exact and preserve distances. A route through
+`logmap_0` and `expmap_0` instead accumulates rounding error in the tangent space.
 
 ```python
 from hyperbolix.manifolds import isometry_mappings
@@ -348,31 +332,31 @@ x_pv = isometry_mappings.halfspace_to_pv(x_halfspace, c)
 x_halfspace = isometry_mappings.pv_to_halfspace(x_pv, c)
 ```
 
-All isometries are single-point functions; batch them with
-`jax.vmap(fn, in_axes=(0, None))`.
-
-Routing through `logmap_0 → expmap_0` accumulates tangent-space rounding error.
-The direct isometries are exact and mutually consistent: `pv_to_hyperboloid`
-equals `poincare_to_hyperboloid ∘ pv_to_poincare`, `klein_to_hyperboloid` equals
+Every isometry takes a single point; batch it with `jax.vmap(fn, in_axes=(0, None))`. The maps
+are mutually consistent: `pv_to_hyperboloid` equals
+`poincare_to_hyperboloid ∘ pv_to_poincare`, `klein_to_hyperboloid` equals
 `pv_to_hyperboloid ∘ klein_to_pv`, and `halfspace_to_pv` is the spatial part of
 `halfspace_to_hyperboloid`.
 
 !!! warning "Mapping into Klein halves the representable radius"
     A point past scaled radius 6.32 (float32) or 13.86 (float64), at every `c`,
-    lands outside `Klein.proj`'s margin, and the maps into Klein do not project.
-    Call `Klein.proj` after mapping far points in. See
+    lands outside the margin of `Klein.proj`, and the maps into Klein do not
+    project. Call `Klein.proj` after mapping far points in. See
     [Klein](numerical-stability/limits-by-manifold.md#klein).
 
 !!! note "The half-space model: height last, origin at `e_n / √c`"
     A `HalfSpace` point stores its height `x_n > 0` in the last coordinate, and
     its origin is `e_n / √c`, not 0. Use `expmap_0` and `logmap_0`, which start
-    from `e_n / √c`. None of the maps into `HalfSpace` projects; `HalfSpace.proj`
-    floors the height at the dtype's smallest normal number. A worked example is
-    in the [API reference](../api-reference/manifolds.md#halfspace-operations).
+    from `e_n / √c`. None of the maps into `HalfSpace` projects, and
+    `HalfSpace.proj` floors the height at the dtype's smallest normal number. A
+    worked example is in the [API reference](../api-reference/manifolds.md#halfspace-operations).
 
-## Common Pitfalls
+## Common pitfalls
 
-### 1. Textbook `acosh` / `atanh` forms instead of the manifold's primitives
+### Textbook formulas instead of the manifold's primitives
+
+The textbook `acosh` and `atanh` forms lose small separations in float32, even with a clamp on
+their domain:
 
 ```python
 # Loses small separations in float32, even with a domain clamp
@@ -382,11 +366,7 @@ d = jnp.arccosh(-c * hyperboloid.minkowski_inner(x, y)) / jnp.sqrt(c)
 d = hyperboloid.dist(x, y, c)
 ```
 
-Build custom operations from the manifold's own primitives (`dist`, `logmap`,
-`gyro_difference`, `ptransp`) or from `asinh` forms. Calling `acosh(1 + t)` or
-`atanh` near 1 loses small separations in float32 even with a domain clamp.
-
-### 2. Re-implementing distance from scratch
+A distance written from scratch has the same problem, and can also saturate:
 
 ```python
 # Hand-rolled — likely to lose digits or saturate
@@ -397,38 +377,40 @@ d = some_formula(norm_sq)
 d = poincare.dist(x, y, c)
 ```
 
-### 3. Using a Riemannian optimizer for layers that do not need one
+Build custom operations from the manifold's own primitives (`dist`, `logmap`,
+`gyro_difference`, `ptransp`) or from `asinh` forms.
 
-Most layers (`HyperboloidHTCLinear`, `HyperboloidFGGLinear`,
-`HyperboloidPLFCLinear`, `PoincarePPLinear`, `PVLinear`, and all attention,
-normalization, convolution, and non-Ganea MLR layers) store their weights in
-Euclidean space. Train them with a standard Optax optimizer:
+### A Riemannian optimizer for layers that do not need one
+
+Most layers store their weights in Euclidean space: `HyperboloidHTCLinear`,
+`HyperboloidFGGLinear`, `HyperboloidPLFCLinear`, `PoincarePPLinear`, `PVLinear`, and every
+attention, normalization, convolution and non-Ganea MLR layer. Train them with a standard Optax
+optimizer:
 
 ```python
 optimizer = nnx.Optimizer(model, optax.adam(1e-3), wrt=nnx.Param)
 ```
 
-Use `riemannian_adam` or `riemannian_sgd` only when parameters live directly on
-the manifold: `HyperboloidEmbedding` with `parameterization="manifold"`,
-custom tables wrapped in `ManifoldParam(value, manifold=..., c=...)`, or the
-legacy Ganea layers (`PoincareGaneaLinear` and `PoincareGaneaMLR`, whose bias
-lives on the Poincaré ball). Prefer `PoincarePPLinear` and `PoincarePPMLR` to
-avoid Riemannian optimization altogether.
+Use `riemannian_adam` or `riemannian_sgd` only for parameters that live on the manifold:
+`HyperboloidEmbedding` with `parameterization="manifold"`, your own tables wrapped in
+`ManifoldParam(value, manifold=..., c=...)`, and the legacy Ganea layers `PoincareGaneaLinear`
+and `PoincareGaneaMLR`, whose bias lies on the Poincaré ball. `PoincarePPLinear` and
+`PoincarePPMLR` avoid Riemannian optimization altogether; prefer them.
 
-### 4. Skipping `proj` after updating all ambient coordinates
+### Skipping `proj` after updating all ambient coordinates
 
-Points drift off the hyperboloid when all ambient coordinates are updated
-directly, for example by a manual update to an embedding table.
-`manifold.proj(x, c)` rebuilds `x_0 = sqrt(1/c + ||x_s||^2)` from the spatial
-part and is idempotent on already-valid points:
+A point drifts off the hyperboloid when all its ambient coordinates are updated directly, for
+example by a manual update to an embedding table. `manifold.proj(x, c)` rebuilds the time
+coordinate `x_0 = sqrt(1/c + ||x_s||^2)` from the spatial part, and it is idempotent on points
+that are already valid:
 
 ```python
 x = manifold.proj(x, c)
 ```
 
-## See Also
+## See also
 
-- **[API Reference: Manifolds](../api-reference/manifolds.md)** — full method signatures and docstrings.
-- **[Numerical Stability Guide](numerical-stability/index.md)** — when to use float64, the conformal factor, and where each model's chart stops.
-- **[Batching & JIT Guide](batching-jit.md)** — `jax.vmap` patterns and static vs. dynamic JIT arguments.
-- **[Training Workflows](training-workflows.md)** — end-to-end training examples.
+- [API reference: Manifolds](../api-reference/manifolds.md): every method with its signature and docstring.
+- [Numerical stability](numerical-stability/index.md): when to use float64, and where each model stops.
+- [Batching and JIT](batching-jit.md): `jax.vmap` patterns, and static and dynamic arguments under `jax.jit`.
+- [Training workflows](training-workflows.md): a complete training loop.
