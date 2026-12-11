@@ -12,6 +12,7 @@ from flax import nnx
 from jax.typing import DTypeLike
 from jaxtyping import Array, Float
 
+from hyperbolix.manifolds.hyperboloid import _check_mlr_score_form
 from hyperbolix.manifolds.protocol import ScalarCurvature
 from hyperbolix.utils.math_utils import asinh
 
@@ -45,12 +46,23 @@ class HyperboloidFHCNNMLR(nnx.Module):
         Compute and output dtype; None (default) uses the input's dtype.
     param_dtype : DTypeLike
         Storage dtype of the trainable parameters (default: jnp.float32).
+    score_form : str
+        How the score's ``asinh`` argument is evaluated: ``"direct"`` (default), ``"horocycle"`` or
+        ``"combined"``, as in :meth:`~hyperbolix.manifolds.hyperboloid.Hyperboloid.compute_mlr`. The
+        last two regroup the argument so that a large offset ``|√c·bias|`` no longer multiplies the
+        float32 error of a far input near its hyperplane; they hold a (batch, out_dim, in_dim - 1)
+        array of differences. Static, like ``input_space``.
+    score_backward : str
+        How that array is differentiated: ``"autodiff"`` (default) keeps it for the backward pass,
+        ``"recompute"`` forms it again inside each backward reduction. ``score_form="direct"`` does
+        not read it. Static.
 
     Notes
     -----
     JIT Compatibility:
-        This layer is designed to work with nnx.jit. The configuration parameter ``input_space``
-        is treated as static and will be baked into the compiled function.
+        This layer is designed to work with nnx.jit. The configuration parameters ``input_space``,
+        ``score_form`` and ``score_backward`` are treated as static and will be baked into the
+        compiled function.
 
     References
     ----------
@@ -67,14 +79,19 @@ class HyperboloidFHCNNMLR(nnx.Module):
         rngs: nnx.Rngs,
         dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
+        score_form: str = "direct",
+        score_backward: str = "autodiff",
     ):
         _check_input_space(input_space)
+        _check_mlr_score_form(score_form, score_backward)
 
         # Static configuration (treated as compile-time constants for JIT)
         self.in_dim = in_dim
         self.out_dim = out_dim
         self.input_space = input_space
         self.dtype = dtype
+        self.score_form = score_form
+        self.score_backward = score_backward
 
         # Trainable parameters
         # kernel lies in the tangent space of the Hyperboloid origin, so the time coordinate along axis is zero
@@ -118,6 +135,8 @@ class HyperboloidFHCNNMLR(nnx.Module):
             self.kernel[...],
             self.bias[...],
             c,
+            score_form=self.score_form,
+            score_backward=self.score_backward,
         )
 
         return res
