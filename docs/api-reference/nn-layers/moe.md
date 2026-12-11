@@ -1,28 +1,31 @@
 # Mixture of Curvature Experts
 
-The feed-forward block of HELM-MiCE (He et al. 2025): a DeepSeek-style mixture of
-experts on the hyperboloid. Each routed expert works on its own hyperboloid sheet with
-its own curvature (initialized on `linspace(0.1, 2.0, num_routed)`, learnable via
-`LearnableCurvature` with `curvature_parameterization="log"`, and clamped by default to
-`[c_i / 10, c_i * 10]`, blocking only outward gradients; pass `c_min=None, c_max=None`
-to disable clamping). The routed and shared expert outputs are merged by one weighted
-Lorentzian centroid (`hyperboloid_midpoint`), with gates as routed weights, weight `1`
-for each shared expert, and no extra scale. `HyperboloidMoE` returns the block output
-and routing statistics; the Lorentzian residual with the block input is left to the
-caller (see [`HyperboloidResidual`](positional-encoding.md#lorentzian-residual-connection)).
-Attention for the same architecture is
-[`HyperboloidMLA`](attention.md#latent-attention-helm). `routed_curvatures(dtype=...)`
-returns the experts' curvatures in a given dtype; fixed curvatures
+The feed-forward block of HELM-MiCE (He et al. 2025) is a DeepSeek-style mixture of experts on
+the hyperboloid. Each routed expert works on its own hyperboloid sheet, with its own curvature.
+The curvatures start on `linspace(0.1, 2.0, num_routed)` and are learnable through
+`LearnableCurvature` with `curvature_parameterization="log"`. By default they are clamped to
+`[c_i / 10, c_i * 10]`, and the clamp blocks only outward gradients; pass
+`c_min=None, c_max=None` to disable it. One weighted Lorentzian centroid (`hyperboloid_midpoint`)
+merges the routed and shared expert outputs. The gates weight the routed experts, each shared
+expert has weight `1`, and no extra scale is applied.
+
+`HyperboloidMoE` returns the block output and the routing statistics. The Lorentzian residual
+with the block input is left to the caller (see
+[`HyperboloidResidual`](positional-encoding.md#lorentzian-residual-connection)). Attention for
+the same architecture is [`HyperboloidMLA`](attention.md#latent-attention-helm).
+`routed_curvatures(dtype=...)` returns the experts' curvatures in a given dtype. Fixed curvatures
 (`learnable_curvature=False`) stay float64 for a float64 `param_dtype`.
 
-Load balancing follows DeepSeek-V3: add `moe_sequence_balance_loss(stats, alpha)` to
-the training loss and call `update_bias(stats.mask, speed)` after each optimizer step.
-`update_bias` applies the DeepSeek-V3 sign rule (`bias += speed * sign(mean(load) - load)`
-on raw token counts). The routing bias is a `RoutingBias` state variable, not an
-`nnx.Param`, so gradient transforms and `nnx.Optimizer(..., wrt=nnx.Param)` skip it.
+Load balancing has two parts. Add `moe_sequence_balance_loss(stats, alpha)` to the training
+loss, and call `update_bias(stats.mask, speed)` after each optimizer step. `update_bias` applies
+the sign rule `bias += speed * sign(mean(load) - load)` to raw token counts. The routing bias is
+a `RoutingBias` state variable, not an `nnx.Param`, so gradient transforms and
+`nnx.Optimizer(..., wrt=nnx.Param)` skip it.
 
 !!! note "Differs from the reference"
-    `HyperboloidMoE` keeps HELM's Xavier-uniform init (gain `sqrt(2)` on experts, gain `1` on the gate) but merges routed and shared outputs in a single weighted `hyperboloid_midpoint` with `num_shared` separate `HyperboloidSwiGLU` experts (`eps=1e-7`) rather than HELM's order-dependent pairwise `LResNet` merges (`num_shared=1` matches HELM's single shared expert). Unlike HELM's code (which initializes every expert at raw unconstrained `c=1.0`, renormalizes weights only for `"sigmoid"`, leaves a proportional bias update commented out, and computes the balance loss over all batch tokens with fixed `k=2` and index values), Hyperbolix uses `linspace(0.1, 2.0, num_routed)` clamped to `[c_i / 10, c_i * 10]` (`expert_curvatures=[1.0]*E, learnable_curvature=False` or `c_min=None, c_max=None` disable these), renormalizes both `"softmax"` and `"sigmoid"` weights, updates `RoutingBias` with the DeepSeek-V3 sign rule, and computes `moe_sequence_balance_loss` per sequence from the routing mask.
+    One weighted centroid replaces HELM's order-dependent pairwise `LResNet` merges, and `num_shared` separate `HyperboloidSwiGLU` experts replace HELM's one wide shared expert; `num_shared=1` matches HELM's expert structure, not its output.
+    The expert curvatures start at `linspace(0.1, 2.0, E)` with the clamp to `[c_i / 10, c_i * 10]`, where HELM's code builds every expert at `c = 1`; `expert_curvatures=[1.0]*E, learnable_curvature=False` matches HELM with fixed curvatures, and `c_min=None, c_max=None` removes the clamp.
+    HELM's balance loss is wrong, because it uses index values instead of token counts and a fixed `k = 2`; the library fixes it with a per-sequence loss and adds the sign-rule bias update.
 
 ## Mixture layer
 
