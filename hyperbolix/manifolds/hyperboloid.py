@@ -2451,8 +2451,9 @@ def _compute_mlr_combined(
 
     ``top_k``: ``None`` evaluates every pair in this form, with one (B, P, D) array of differences.
     An integer ``K < P`` evaluates every pair in the direct form, ranks the pairs of each row by
-    how much the direct form cancels, ``|sinh rho|·x₀/hypot(1, A)`` where ``s·q > 0`` (only there do
-    the two products have the same sign) and ``-1`` elsewhere, under ``stop_gradient``, and
+    a quantity proportional to the direct form's logit error, ``‖z‖·|sinh rho|·x₀/hypot(1, A)``
+    where ``s·q > 0`` (only there do the two products have the same sign) and ``-1`` elsewhere,
+    under ``stop_gradient``, and
     replaces the ``K`` largest by this form, from (B, K, D) gathered normals. The other pairs keep
     the direct form's value and derivatives, so a row with more than ``K`` cancelling pairs keeps
     the direct form's error on the rest. ``K ≥ P`` is the all-pairs form. Plain autodiff throughout.
@@ -2474,11 +2475,11 @@ def _compute_mlr_combined(
 
     An infinite or NaN time coordinate gives NaN scores for its row (the ``where`` on ``x₀``):
     otherwise ``x₀ = ±inf`` on a finite spatial part would divide the radial term to zero and
-    return a finite score. Every other non-finite input propagates through the arithmetic. A
-    scaled offset ``|rho|`` beyond 87.8 (float32; 702.7 in float64) is clipped by the ``sinh`` of
-    ``math_utils``: the form then returns the finite score of the clipped offset where the direct
-    form returns NaN. That is outside every trained range, and no check is added to the
-    transcendentals.
+    return a finite score. Every other non-finite input propagates through the arithmetic. Past a
+    scaled offset ``|rho|`` of 87.8 (float32; 702.7 in float64) both forms compute with the clipped
+    ``sinh`` of ``math_utils`` and return the score of the clipped offset, until the product of that
+    ``sinh`` with ``x₀`` (here with ``w``) overflows; the score is then ``inf`` or NaN. That is outside
+    every trained range, and no check is added to the transcendentals.
     """
     arg = _mlr_direct_argument(x0_B1, zx_rem_BP, z, r, c, min_enorm)
     sqrt_c, rho_1P, z_norm_1P = arg.sqrt_c, arg.sqrt_cr_1P, arg.z_norm_1P
@@ -2505,11 +2506,12 @@ def _compute_mlr_combined(
         asinh_arg_BP = regrouped_argument(q_BP, rho_1P, sign_1P, zh_PD[None], deficit_1P)
     else:
         direct_arg_BP = arg.asinh_arg_BP
-        # How many digits the direct form loses on each pair: its two products have the same sign
-        # only where s·q > 0, and then |sinh rho|·x₀ is their size and hypot(1, A) that of asinh's scale.
+        # The direct form's logit error on each pair: its two products have the same sign only where
+        # s·q > 0, and then |sinh rho|·x₀ is their size, hypot(1, A) that of asinh's scale and ‖z‖ the
+        # factor on the logit.
         cancel_BP = jnp.where(
             sign_1P * q_BP > 0,
-            jnp.abs(sinh(rho_1P)) * x0_B1 / jnp.hypot(jnp.ones_like(direct_arg_BP), direct_arg_BP),
+            z_norm_1P * jnp.abs(sinh(rho_1P)) * x0_B1 / jnp.hypot(jnp.ones_like(direct_arg_BP), direct_arg_BP),
             -jnp.ones_like(direct_arg_BP),
         )
         _, idx_BK = lax.top_k(lax.stop_gradient(cancel_BP), top_k)  # (B, K) distinct hyperplane indices
@@ -2993,13 +2995,21 @@ class Hyperboloid(ManifoldBase):
 
         ``score_top_k`` (static int, only with ``"combined"``; default ``None``, every pair): the
         number of pairs per input evaluated in the combined form. The scores of all pairs are
-        computed in the direct form, the ``score_top_k`` pairs of each input on which the direct
-        form cancels most are evaluated again in the combined form, and the array of differences
-        shrinks to (batch, score_top_k, dim). A value at least ``out_dim`` is the all-pairs form.
+        computed in the direct form, the ``score_top_k`` pairs of each input with the largest
+        estimated float32 error of the direct form's score are evaluated again in the combined form,
+        and the array of differences shrinks to (batch, score_top_k, dim). A value at least
+        ``out_dim`` is the all-pairs form.
 
-        In float32 a scaled offset ``|√c·r|`` beyond 87.8 saturates through the ``sinh`` clip of
-        ``math_utils``: the combined form returns the score of the clipped offset, the direct form
-        NaN. That is outside every trained range, and no check is added.
+        The combined form, with or without ``score_top_k``, gives the direct form's value for an
+        ``x`` on the sheet of the ``c`` that is passed, and its derivatives for an ``x`` built
+        from that ``c`` (by a layer that takes ``c``, or from ``x_s`` with ``x₀ = √(1/c + ‖x_s‖²)``).
+        A derivative at a fixed stored ``x``, in ``c`` or in ``x₀`` alone, differs from the direct
+        form's, and with ``score_top_k`` it changes with the pairs selected.
+
+        In float32, past a scaled offset ``|√c·r|`` of 87.8, both forms compute with the clipped
+        ``sinh`` of ``math_utils`` and return the score of the clipped offset, until the product of
+        that ``sinh`` with ``x₀`` (in the combined form with ``w``, at most ``2·x₀``) overflows; the
+        score is then ``inf`` or NaN. That is outside every trained range, and no check is added.
         """
         top_k = _check_mlr_score_form(score_form, score_top_k)
         return _compute_mlr(self._cast(x), self._cast(z), self._cast(r), self._cast_c(c), eps, score_form, top_k)

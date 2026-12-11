@@ -341,14 +341,14 @@ def test_float32_extreme_curvature_and_radius(c):
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("top_k", [None, 1], ids=["all-pairs", "top1"])
 def test_zero_and_sub_floor_normal_rows_match_the_direct_form(top_k):
-    """Rows of ``z`` with ``‖z‖`` zero or below the floor ``min_enorm``: value, gradient and Hessian of the direct form.
+    """Rows of ``z`` with ``‖z‖`` zero or below the floor ``min_enorm``: value, gradient and Hessian in ``(x_s, z, r, c)``.
 
     The floor leaves ``‖ẑ‖ < 1`` there, and without the unit-norm deficit the combined form's chord
     identity gave the zero row a score 31 % off, a kernel gradient 65 % off and Hessian entries of
     the wrong sign (d514b73). Oracle: the NumPy direct form with its floor and central differences of
     it, with steps of 1e-19 in ``z`` (they stay below the floor; at 1e-17 the third derivative there,
-    about 1e30, leaves 2e-5) and 1e-5 in ``x_s`` and ``r``. Only the two sub-floor score columns enter
-    the sum, so their size (1e-15) is not lost to the others.
+    about 1e30, leaves 2e-5) and 1e-5 in ``x_s``, ``r`` and ``c`` (1e-4 for the Hessian). Only the two
+    sub-floor score columns enter the sum, so their size (1e-15) is not lost to the others.
     """
     x_s_BD = np.array([[2.0, -1.0, 0.5], [0.3, 1.4, -0.9], [-1.1, -0.2, 0.7], [0.03, 0.02, -0.04]])  # the last is near
     z_PD = np.array([[0.0, 0.0, 0.0], [5e-16, -3e-16, 1e-16], [0.4, -0.8, 0.3]])
@@ -357,33 +357,34 @@ def test_zero_and_sub_floor_normal_rows_match_the_direct_form(top_k):
     w_BP = np.random.default_rng(5).uniform(0.5, 1.5, (4, 3))
     flat = _Flat(x_s_BD, z_PD, r_P1, c, w_BP, columns=[0, 1])
     blocks = flat.blocks()
-    n_xzr = blocks["r"].stop  # c is held fixed here
-    h_N = np.full(n_xzr, 1e-5)
+    # The point is rebuilt from x_s with the perturbed c in both functions, so the c entries are
+    # derivatives along the sheet.
+    h_N = np.full(flat.v_N.size, 1e-5)
     h_N[blocks["z"]] = 1e-19
     fn = flat.jax(top_k)
     v_N = jnp.asarray(flat.v_N)
-
-    def numpy_xzr(u_N):
-        return flat.numpy(np.concatenate([u_N, flat.v_N[n_xzr:]]))
 
     manifold = Hyperboloid(dtype=F64)
     got_BP = np.asarray(_scores(manifold, _lift(jnp.asarray(x_s_BD), c), jnp.asarray(z_PD), jnp.asarray(r_P1), c, top_k))
     np.testing.assert_allclose(got_BP, _np_scores(x_s_BD, z_PD, r_P1, c), rtol=1e-12, atol=0.0)
 
-    g_N = np.asarray(jax.grad(fn)(v_N))[:n_xzr]
-    g_fd_N = _fd_gradient(numpy_xzr, flat.v_N[:n_xzr], h_N)
-    for name in ("x_s", "z", "r"):
+    names = list(blocks)  # x_s, z, r, c
+    g_N = np.asarray(jax.grad(fn)(v_N))
+    g_fd_N = _fd_gradient(flat.numpy, flat.v_N, h_N)
+    for name in names:
         scale = np.max(np.abs(g_fd_N[blocks[name]]))
         assert scale > 0.0
         np.testing.assert_allclose(g_N[blocks[name]], g_fd_N[blocks[name]], rtol=1e-6, atol=1e-6 * scale, err_msg=name)
 
-    H_fd = _fd_hessian(numpy_xzr, flat.v_N[:n_xzr], h_N)
+    hh_N = np.where(h_N == 1e-5, 1e-4, h_N)  # second differences: rounding grows as 1/h², and 1e-5 left 5e-5 in x_s-c
+    H_fd = _fd_hessian(flat.numpy, flat.v_N, hh_N)
     for outer in (jax.jacfwd, jax.jacrev):
-        H = np.asarray(outer(jax.grad(fn))(v_N))[:n_xzr, :n_xzr]
-        for a in ("x_s", "z", "r"):
-            for b in ("x_s", "z", "r"):
+        H = np.asarray(outer(jax.grad(fn))(v_N))
+        for a in names:
+            for b in names:
                 block_fd, block = H_fd[blocks[a], blocks[b]], H[blocks[a], blocks[b]]
                 scale = np.max(np.abs(block_fd))
+                assert scale > 0.0, f"{a}{b}: the oracle block is degenerate"
                 np.testing.assert_allclose(block, block_fd, rtol=1e-5, atol=1e-5 * scale, err_msg=f"{outer.__name__} {a}{b}")
 
 
@@ -520,13 +521,14 @@ def test_zero_normal_row_is_inert(dtype, form, top_k):
 # Derivatives against central finite differences
 # --------------------------------------------------------------------------- #
 def _derivative_inputs(c: float):
-    """Eight points and five hyperplanes that put every special case of the form in one batch.
+    """Nine points and five hyperplanes that put every special case of the form in one batch.
 
     Classes 0 to 2 share the direction ``e_0`` with offsets ``rho`` > 0, = 0 and < 0. Against them the
     rows are: the origin; parallel and antiparallel to the normal; orthogonal to it (``q = 0``
-    exactly); two generic rows; one at scaled radius 0.062 (near); and one at exactly the switch
-    radius ``√c·R = 0.1`` (``c`` is 0.25 or 1, so ``0.1/√c`` is exact in binary). Classes 3 and 4 are
-    generic, one with each sign of the offset.
+    exactly); two generic rows; one at scaled radius 0.062 (near); one at exactly the switch
+    radius ``√c·R = 0.1`` (``c`` is 0.25 or 1, so ``0.1/√c`` is exact in binary), where the near
+    formula applies; and one along the normal at the next float64 above it, the smallest radius
+    where the far formula applies. Classes 3 and 4 are generic, one with each sign of the offset.
     """
     x_s_BD = np.array(
         [
@@ -538,15 +540,18 @@ def _derivative_inputs(c: float):
             [0.8, 0.5, -0.4, -1.1],
             [0.02, -0.05, 0.03, 0.01],
             [0.0, 0.0, 0.1, 0.0],
+            [np.nextafter(0.1, 1.0), 0.0, 0.0, 0.0],
         ]
     ) / np.sqrt(c)
     z_PD = np.array(
         [[1.5, 0.0, 0.0, 0.0], [0.6, 0.0, 0.0, 0.0], [2.0, 0.0, 0.0, 0.0], [0.3, -0.8, 0.5, 0.1], [-0.7, 0.2, 0.9, -0.4]]
     )
     r_P1 = np.array([[0.7], [0.0], [-0.9], [0.4], [-1.2]]) / np.sqrt(c)
-    w_BP = np.random.default_rng(3).uniform(0.5, 1.5, (8, 5)) * np.array([1.0, -1.0, 1.0, -1.0, 1.0])
+    w_BP = np.random.default_rng(3).uniform(0.5, 1.5, (9, 5)) * np.array([1.0, -1.0, 1.0, -1.0, 1.0])
     seam = float(np.sqrt(np.float64(c)) * safe_norm(jnp.asarray(x_s_BD[7])))
     assert seam == 0.1, seam  # the library's own radius puts the row exactly on the switch
+    above = float(np.sqrt(np.float64(c)) * safe_norm(jnp.asarray(x_s_BD[8])))
+    assert above == np.nextafter(0.1, 1.0), above  # and this one on the first radius past it
     return x_s_BD, z_PD, r_P1, w_BP
 
 
@@ -572,7 +577,8 @@ def test_gradients_match_central_differences(c, top_k):
 def test_all_ten_second_derivative_blocks_match_central_differences(c, top_k):
     """The joint Hessian in ``(x_s, z, r, c)``, forward over reverse and reverse over reverse, block by block.
 
-    The inputs hold the origin, ``q = 0``, ``r = 0`` and a row exactly at the switch radius. A combined
+    The inputs hold the origin, ``q = 0``, ``r = 0``, a row exactly at the switch radius and one just
+    above it. A combined
     form that shares one floored radius between its unit vector and its chord prefactor passes the
     first-derivative test and returns ``1/MIN_NORM`` on the diagonal of the origin row's Hessian.
     Oracle: second central differences of the NumPy direct form, step 1e-4 (error about 1e-7).
@@ -676,6 +682,39 @@ def test_top_k_changes_at_most_k_scores_per_input():
         got_BP = np.asarray(_scores(manifold, x_BA, z_PD, r_P1, 1.0, k))
         changed_B = np.sum(got_BP != direct_BP, axis=-1)
         assert changed_B.max() <= k and changed_B.max() >= 1, changed_B
+
+
+def test_top_k_ranks_pairs_by_their_logit_error_with_normals_of_unequal_length():
+    """Float32, scaled radius 9, two hyperplanes with one direction: ``‖z‖ = 20`` at ``rho = 4.0`` and
+    ``‖z‖ = 0.05`` at ``rho = 4.6``, the 64 points on the second.
+
+    The direct form's logit error is about 4e-3 on the first pair and 1e-3 on the second: the
+    second cancels more in the ``asinh`` argument, but the logit multiplies that error by ``‖z‖``.
+    ``K = 1`` must refine the first pair of every row, to the all-pairs accuracy, and keep the
+    second in the direct form, so that its largest error is the second pair's. A ranking without
+    ``‖z‖`` refined the second and left the first at the direct form's error.
+    """
+    a, c, dim, batch = 9.0, 1.0, 16, 64
+    rng = np.random.default_rng(11)
+    zh_D, _, _ = _hyperplane(rng, 0.0, c, dim)
+    cos_B = np.full(batch, np.sinh(4.6) * np.cosh(a) / (np.cosh(4.6) * np.sinh(a)))  # on the second hyperplane
+    x_BA = jnp.asarray(_store_float32(_at_angle(rng, zh_D, cos_B, a, c), c))
+    z_PD = jnp.asarray(np.stack([20.0 * zh_D, 0.05 * zh_D]).astype(np.float32))
+    r_P1 = jnp.asarray(np.array([[4.0], [4.6]], np.float32) / np.float32(np.sqrt(c)))
+    manifold = Hyperboloid(dtype=F32)
+    ref_BP = _reference(x_BA, z_PD, r_P1, c)
+
+    def pair_errors(form, top_k=None):
+        got_BP = np.asarray(_scores(manifold, x_BA, z_PD, r_P1, c, top_k, form), np.float64)
+        return got_BP, np.max(np.abs(got_BP - ref_BP), axis=0)
+
+    direct_BP, err_direct_P = pair_errors("direct")
+    _, err_all_P = pair_errors("combined")
+    top1_BP, err_top1_P = pair_errors("combined", 1)
+    assert err_direct_P[0] > 2.0 * err_direct_P[1], err_direct_P  # the first pair has the larger error
+    assert err_direct_P[0] > 50.0 * err_all_P[0], (err_direct_P, err_all_P)
+    assert np.array_equal(top1_BP[:, 1], direct_BP[:, 1]), "K=1 refined the second pair"
+    assert err_top1_P[0] <= 1.5 * err_all_P[0], f"K=1, first pair: {err_top1_P[0]:.2e} against all pairs {err_all_P[0]:.2e}"
 
 
 @pytest.mark.parametrize("near_per_point", [1, 3])

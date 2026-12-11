@@ -54,11 +54,20 @@ class HyperboloidFHCNNMLR(nnx.Module):
         Static, like ``input_space``.
     score_top_k : int or None
         Only with ``score_form="combined"``: evaluate every score in the direct form and only the
-        ``score_top_k`` most cancelling pairs of each input in the combined form, which shrinks the
-        array to (batch, score_top_k, in_dim - 1). ``None`` (default): every pair. Static.
+        ``score_top_k`` pairs of each input with the largest estimated float32 error of the direct
+        form's score in the combined form, which shrinks the array to (batch, score_top_k,
+        in_dim - 1). ``None`` (default): every pair. Static.
 
     Notes
     -----
+    Score forms:
+        The combined form, with or without ``score_top_k``, gives the direct form's value for an
+        input on the sheet of the curvature ``c`` passed at call time, and its derivatives for an
+        input built with that ``c`` (``input_space="tangent"``, or a ``"manifold"`` input from a
+        layer that takes ``c``). A derivative at a fixed stored input, in ``c`` or in the time
+        coordinate alone, differs from the direct form's, and with ``score_top_k`` it changes with
+        the pairs selected.
+
     JIT Compatibility:
         This layer is designed to work with nnx.jit. The configuration parameters ``input_space``,
         ``score_form`` and ``score_top_k`` are treated as static and will be baked into the
