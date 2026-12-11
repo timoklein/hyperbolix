@@ -7,6 +7,7 @@ Python classes without state — not ``nnx.Module`` — so this adds no
 parameters and nothing to the NNX state pytree.
 """
 
+import operator
 from typing import Any, cast
 
 import jax
@@ -121,5 +122,12 @@ def normal_rows_of_norm(key: jax.Array, shape: tuple[int, int], norm: float, par
 
 
 def as_pair(x: int | tuple[int, int]) -> tuple[int, int]:
-    """Normalize an int-or-pair (e.g. kernel_size, stride) to a ``(h, w)`` tuple."""
-    return (x, x) if isinstance(x, int) else x
+    """Normalize an int-or-pair (e.g. kernel_size, stride) to a ``(h, w)`` tuple of Python ints.
+
+    NumPy integers are accepted and converted (``operator.index``, which rejects floats).
+    """
+    if isinstance(x, tuple | list):
+        h, w = x
+        return operator.index(h), operator.index(w)
+    size = operator.index(x)
+    return size, size

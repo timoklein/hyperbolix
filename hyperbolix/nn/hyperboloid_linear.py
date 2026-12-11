@@ -369,23 +369,38 @@ def _assert_v_max_safe(v_max: float) -> None:
         )
 
 
-def _fgg_auto_gain(activation: Callable[[Array], Array] | None, init: str, use_weight_norm: bool) -> float:
-    """The gain ``init_gain=None`` stands for on the FGG layers: under ``"fan_out"``, 1 without and √2 with a ReLU.
+def _fgg_auto_gain(
+    activation: Callable[[Array], Array] | None, init: str, use_weight_norm: bool, kernel_area: int = 1
+) -> float:
+    """The gain ``init_gain=None`` stands for on the FGG layers: under ``"fan_out"``, 1 without and √2 with a ReLU,
+    divided by ``√kernel_area`` for a convolution.
 
     With variance ``gain²/d_out`` per entry (``"fan_out"``), the space-linear layer keeps
     ``E[c‖y_s‖²] = alpha·gain²·c‖x_s‖²``, ``alpha = 1`` without and ``1/2`` with a ReLU, so these gains
-    keep ``E[sinh²(√c·r)]`` of the input radius ``r``. For ``"fan_out"`` with any other activation
-    the factor is unknown, and the caller must pass ``init_gain``. Every other scheme is fixed by its
-    own definition (``"kaiming"`` already holds the ReLU factor, ``"lorentz_kaiming"`` and ``"eye"`` are
-    the reference's draws), and under weight normalization the gain is normalized away; there the
-    automatic gain is 1 for every activation, which keeps the scheme's draw bit for bit.
+    keep ``E[sinh²(√c·r)]`` of the input radius ``r``. A convolution applies the same map to the HCat
+    of its ``kh x kw`` window, whose squared spatial norm is the sum of the window's per-pixel
+    ``‖x_s‖²``. Dividing the gain by ``√(kh·kw)`` (``kernel_area``) makes the output's
+    ``E[c‖y_s‖²]`` the window's mean of the per-pixel ``c‖x_s‖²``, so a stack keeps the radius in the
+    interior of the feature map. Windows at the border contain origin padding, whose spatial part is
+    zero, so on small maps the radius still shrinks slowly. ``kernel_area = 1`` (the linear layer and a
+    1x1 convolution) gives 1 and √2 exactly.
+
+    For ``"fan_out"`` with any other activation the factor is unknown, and the caller must pass
+    ``init_gain``. Every other scheme is fixed by its own definition (``"kaiming"`` already holds the
+    ReLU factor, ``"lorentz_kaiming"`` and ``"eye"`` are the reference's draws), and under weight
+    normalization the gain is normalized away; there the automatic gain is 1 for every activation and
+    every kernel area, which keeps the scheme's draw bit for bit.
     """
-    if init != "fan_out" or use_weight_norm or activation is None:
+    if init != "fan_out" or use_weight_norm:
         return 1.0
+    # Python floats from Python ints: the same weights with and without jax_enable_x64.
+    if activation is None:
+        return (1.0 / kernel_area) ** 0.5
     if activation is jax.nn.relu:
-        return 2.0**0.5  # a Python float: the same weights with and without jax_enable_x64
+        return (2.0 / kernel_area) ** 0.5
     raise ValueError(
-        f"init_gain=None (automatic) has a gain for no activation (1) and for jax.nn.relu (2 ** 0.5) only; "
+        f"init_gain=None (automatic) has a gain for no activation (1) and for jax.nn.relu (2 ** 0.5) only, "
+        f"each divided by the square root of the kernel area in a convolution; "
         f"pass init_gain explicitly for activation={activation!r} (1.0 draws without a gain)."
     )
 
@@ -401,6 +416,7 @@ def _fgg_weight_init(
     init_gain: float | None = 1.0,
     activation: Callable[[Array], Array] | None = None,
     use_weight_norm: bool = False,
+    kernel_area: int = 1,
 ) -> Float[Array, "in_spatial out_spatial"]:
     """Euclidean weight ``U`` of shape ``(I, O)`` for FGG layers (Klis et al. 2026).
 
@@ -431,12 +447,17 @@ def _fgg_weight_init(
         Multiplier applied to the random (non-``"eye"``) branches (default: 1.0). For
         ``"fan_out"`` this scales the norm-preservation factor. No-op for ``"eye"``
         (its ``0.5 * eye`` identity scale must not be rescaled). None picks it from
-        ``activation`` (:func:`_fgg_auto_gain`).
+        ``activation`` and ``kernel_area`` (:func:`_fgg_auto_gain`).
     activation : callable or None, optional
         The layer's activation; read only when ``init_gain`` is None.
     use_weight_norm : bool, optional
         Whether the layer stores the draw as a weight-normalized direction; read only when
         ``init_gain`` is None.
+    kernel_area : int, optional
+        Number of pixels ``kh·kw`` in a convolution's window, a Python int (default: 1, the
+        linear layer). Read only when ``init_gain`` is None: under ``"fan_out"`` without weight
+        normalization the automatic gain is divided by its square root, which keeps the radius
+        in the interior of a convolution's feature map.
 
     Returns
     -------
@@ -450,7 +471,7 @@ def _fgg_weight_init(
     # The scale is computed in the same dtype (`init_dtype`): a bare `jnp.sqrt(1.0 / n)` is float64
     # under x64 and rounds differently from the float32 one at some sizes.
     if init_gain is None:
-        init_gain = _fgg_auto_gain(activation, init, use_weight_norm)
+        init_gain = _fgg_auto_gain(activation, init, use_weight_norm, kernel_area)
     draw_dtype = init_dtype(param_dtype)
     shape = (in_spatial, out_spatial)
 
@@ -611,8 +632,10 @@ class HyperboloidFHCNNLinear(nnx.Module):
     init : str or None
         Kernel initialization scheme. ``"fan_out"``: uniform with variance ``1/(out_dim - 1)``, one over
         the number of spatial outputs, i.e. ``U(-sqrt(3/(out_dim - 1)), sqrt(3/(out_dim - 1)))`` (the
-        kernel's time row, discarded by ``normalize=False``, is no output): with ``normalize=False`` and
-        zero bias, ``E[c‖y_s‖²] = 1 + 2c‖x_s‖²``, gain 1.
+        kernel's time row, discarded by ``normalize=False``, is no output). With ``normalize=False`` and
+        zero bias it keeps ``E[c‖y_s‖²] = 1 + 2c‖x_s‖²``. A deep stack then does not collapse toward
+        the origin as with ``"reference"``, but in a plain stack the distance from the origin still
+        grows by about 0.4 per layer.
         ``"reference"``: the init of Bdeir et al. 2023, ``U(-0.02, 0.02)``, whose gain
         ``0.02²·(out_dim - 1)/3`` maps a deep ``normalize=False`` stack toward the origin.
         None (default) picks ``"fan_out"`` with ``normalize=False`` and ``"reference"`` with

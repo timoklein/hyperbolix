@@ -13,6 +13,7 @@ Dimension key:
   B: batch size       I: input dimension       O: output dimension
 """
 
+import operator
 from collections.abc import Callable
 
 import jax
@@ -127,6 +128,8 @@ class PVLinear(nnx.Module):
         dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
     ):
+        # Python ints: a NumPy-integer size would reach init scales and shapes as a strongly typed NumPy scalar.
+        in_dim, out_dim = operator.index(in_dim), operator.index(out_dim)
         if input_space not in ["tangent", "manifold"]:
             raise ValueError(f"input_space must be either 'tangent' or 'manifold', got '{input_space}'")
 

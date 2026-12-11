@@ -4,15 +4,19 @@ Utility functions for hyperbolic deep learning.
 
 ## Math Utilities
 
-Hyperbolic functions with domain and overflow guards: `acosh`/`atanh` clamp their argument into
-the open domain, `cosh`/`sinh` clip it at ±0.99·log(finfo.max), and `asinh`/`acosh` have
-overflow-free derivatives.
+The hyperbolic functions carry domain and overflow guards:
 
-Most per-sample norms in the library use the max-scaled `safe_norm` / `safe_hypot_norm` /
-`safe_normalize`, which read the input twice and are safe over the full float32 range; use them in
-your own code. A few hot operations (`proj`, `Hyperboloid.dist_0`, `Poincare.expmap`,
-`HyperboloidHTCLinear`, `HyperboloidFHCNNLinear`, and `HyperboloidFGGLinear`) use a single
-reduction instead. See
+| Function | Guard |
+|---|---|
+| `acosh`, `atanh` | clamp the argument into the open domain |
+| `cosh`, `sinh` | clip the argument at `±0.99·log(finfo.max)` |
+| `asinh`, `acosh` | overflow-free derivatives |
+
+Most per-sample norms in the library use the max-scaled `safe_norm`, `safe_hypot_norm` and
+`safe_normalize`. They read the input twice and are safe over the full float32 range; use them in
+your own code. A few frequently called operations use a single reduction instead: `proj`,
+`Hyperboloid.dist_0`, `Poincare.expmap`, `HyperboloidHTCLinear`, `HyperboloidFHCNNLinear` and
+`HyperboloidFGGLinear`. See
 [Norms: one reduction, gradient-safe at zero](../user-guide/numerical-stability/derivatives-and-curvature.md#norms-in-your-own-code).
 
 ::: hyperbolix.utils.math_utils
@@ -46,26 +50,28 @@ x = jnp.array([1.5, 2.0, 10.0])
 y = acosh(x)  # argument clamped into the open domain near 1.0
 ```
 
-`smooth_clamp` is a differentiable clamp for user code (e.g. bounding a parameter); the library
-itself does not use it.
+`smooth_clamp` is a differentiable clamp for your own code, for example to bound a parameter. The
+library itself does not use it.
 
-`capped_exp` caps its argument at `0.99·log(finfo.max)` (≈`87.8` in float32, `702.7`
-in float64), returning a finite value with zero gradient past the cap; it is provided
-for user code and is not used by the library's layers so a runaway scale parameter
-surfaces as a NaN loss.
+`capped_exp` caps its argument at `0.99·log(finfo.max)`, about `87.8` in float32 and `702.7` in
+float64. Past the cap it returns a finite value with zero gradient. It is meant for your own
+code. The library's layers do not use it, so that a runaway scale parameter shows up as a NaN
+loss.
 
 ## Matmul Precision
 
-`MATMUL_PRECISION` pins the geometry dots (manifold reductions, midpoints, attention
-scores, MLR heads, the point-to-hyperplane layers, and the `x @ V` product of
-`HyperboloidFGGLinear` / `HyperboloidFGGConv2D`) to `jax.lax.Precision.HIGHEST`, so
-XLA:GPU's default TF32 rounding does not hit the cancellations they rely on; it is not
-user-configurable, with one exception: `HyperboloidMLA(score_precision=...)` sets the
-precision of its two attention-score einsums only, and defaults to this pin. The other
-layer weight GEMMs (`HyperboloidHTCLinear`, `HyperboloidFHCNNLinear`,
-`HyperboloidFHNNLinear`, `PoincareGaneaLinear`, `HyperboloidHRCConv2D`) pass no
-`precision` and follow JAX's `jax_default_matmul_precision`, which means TF32 on
-Ampere/Hopper GPUs. To run those in full float32 too, set:
+`MATMUL_PRECISION` pins the geometry dots to `jax.lax.Precision.HIGHEST`, so that the TF32
+rounding XLA:GPU uses by default does not hit the cancellations they rely on. The pinned dots are
+the manifold reductions, the midpoints, the attention scores, the MLR heads, the
+point-to-hyperplane layers, and the `x @ V` product of `HyperboloidFGGLinear` and
+`HyperboloidFGGConv2D`. The pin is not user-configurable, with one exception:
+`HyperboloidMLA(score_precision=...)` sets the precision of its two attention-score einsums, and
+defaults to the pin.
+
+The weight GEMMs of the other layers (`HyperboloidHTCLinear`, `HyperboloidFHCNNLinear`,
+`HyperboloidFHNNLinear`, `PoincareGaneaLinear`, `HyperboloidHRCConv2D`) pass no `precision`.
+They follow JAX's `jax_default_matmul_precision`, which means TF32 on Ampere and Hopper GPUs. To
+run them in full float32 too, set:
 
 ```python
 import jax
@@ -78,7 +84,7 @@ with jax.default_matmul_precision("highest"):
     ...
 ```
 
-The full list of pinned sites and the measured costs are in [TF32 on Ampere and Hopper GPUs](../user-guide/numerical-stability/precision-on-gpus.md#tf32-in-float32-matrix-products).
+The full list of pinned sites is in [TF32 on Ampere and Hopper GPUs](../user-guide/numerical-stability/precision-on-gpus.md#tf32-in-float32-matrix-products).
 
 ::: hyperbolix.utils.precision
     options:
@@ -87,10 +93,28 @@ The full list of pinned sites and the measured costs are in [TF32 on Ampere and 
 
 ## Learnable Curvature
 
-`LearnableCurvature` is an `nnx.Module` that bundles a Euclidean raw parameter, a curvature reparameterization (positive `log` by default, positive `softplus`, or the **signed** `identity` — `c = raw` — for `Stereographic`), and a `[c_min, c_max]` clamp (on by default: `[init_c/10, init_c·10]` for `log`/`softplus`, `[-10, 10]` for `identity`; pass `None` to disable) into one object. Start with an `init_c` between `0.1` and `1.0` (the best value is problem-dependent). Assign one instance per distinct curvature on your model and call it in the forward pass to obtain the (optionally clamped) curvature. `eval_from_raw(raw)` maps a given raw value to its curvature without reading the module's own parameter; the Riemannian optimizers use it to evaluate the `c` of a `ManifoldParam` tagged with this module from the parameter tree they update (see the [optimizer guide](../user-guide/optimizers.md)).
+`LearnableCurvature` is an `nnx.Module` that holds a Euclidean raw parameter, maps it to the
+curvature `c`, and clamps `c` to `[c_min, c_max]`. The map is set by `parameterization`:
+
+| `parameterization` | `c` | Default clamp |
+|---|---|---|
+| `"log"` (default) | `exp(raw)`, positive | `[init_c/10, init_c·10]` |
+| `"softplus"` | `softplus(raw)`, positive | `[init_c/10, init_c·10]` |
+| `"identity"` | `raw`, signed, for `Stereographic` | `[-10, 10]` |
+
+Pass `c_min=None, c_max=None` to disable the clamp. Start with an `init_c` between `0.1` and
+`1.0`; the best value depends on the problem. Give your model one instance per distinct
+curvature, and call it in the forward pass to obtain `c`.
+
+`eval_from_raw(raw)` maps a given raw value to its curvature without reading the module's own
+parameter. The Riemannian optimizers use it to evaluate the `c` of a `ManifoldParam` tagged with
+this module from the parameter tree they update (see the
+[optimizer guide](../user-guide/optimizers.md)).
 
 !!! note "Differs from the reference"
-    Unlike geoopt (which uses unclamped `softplus` for positive curvature) and HGCN (which uses a raw unconstrained `nn.Parameter` initialized at `1.0`), `LearnableCurvature` defaults to `parameterization="log"` (`c = exp(raw)`) for scale-invariant gradients and clamps the recovered `c` to `[init_c / 10, init_c * 10]` (blocking only outward gradients so `c` is not pinned at a bound). Pass `parameterization="softplus"` (geoopt) or `"identity"` (HGCN, signed) and `c_min=None, c_max=None` to disable clamping.
+    geoopt uses an unclamped `softplus` and HGCN a raw `nn.Parameter` initialized at `1.0`, where `LearnableCurvature` defaults to `parameterization="log"` (`c = exp(raw)`) for a scale-invariant gradient.
+    It also clamps `c` to `[init_c / 10, init_c * 10]`, and the clamp blocks only outward gradients, so `c` is not pinned at a bound.
+    `parameterization="softplus"` (geoopt) or `"identity"` (HGCN, signed), with `c_min=None, c_max=None`, restores the references.
 
 ::: hyperbolix.utils.curvature.LearnableCurvature
     options:
@@ -210,11 +234,9 @@ print(f"Diameter: {diameter:.4f}")
 print(f"Relative delta: {rel_delta:.4f}")
 ```
 
-The Gromov delta quantifies tree-likeness:
-
-- δ ≈ 0: Perfect tree structure (hyperbolic)
-- δ > 0: Non-tree structure (less hyperbolic)
-- δ/diameter: Normalized measure (relative delta)
+The Gromov delta measures how close the data are to a tree. A delta near 0 means a tree-like,
+hyperbolic structure, and a larger delta a less tree-like one. The relative delta divides the
+delta by the diameter of the point set.
 
 ## Performance Tips
 
@@ -249,7 +271,7 @@ The Gromov delta quantifies tree-likeness:
 
 ## References
 
-- **Gromov Delta**: Gromov, M. (1987). "Hyperbolic groups."
+- Gromov, M. (1987). "Hyperbolic groups." (the Gromov delta)
 
 See also:
 

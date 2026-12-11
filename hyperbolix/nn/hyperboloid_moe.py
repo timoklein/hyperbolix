@@ -41,6 +41,7 @@ Wang et al., "Auxiliary-Loss-Free Load Balancing Strategy for Mixture-of-Experts
 """
 
 import math
+import operator
 from collections.abc import Sequence
 from typing import Literal, NamedTuple, cast
 
@@ -596,6 +597,8 @@ class HyperboloidMoE(nnx.Module):
         dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
     ):
+        # Python ints: a NumPy-integer size would reach init scales and shapes as a strongly typed NumPy scalar.
+        dim, inter_dim, num_routed, num_shared, top_k = map(operator.index, (dim, inter_dim, num_routed, num_shared, top_k))
         if num_shared < 0:
             raise ValueError(f"num_shared must be >= 0, got {num_shared}")
         if expert_curvatures is None:

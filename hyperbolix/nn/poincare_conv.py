@@ -20,6 +20,8 @@ Dimension key:
   N: flattened batch+spatial (B*H*W)
 """
 
+import operator
+
 import jax
 import jax.numpy as jnp
 from flax import nnx
@@ -131,6 +133,8 @@ class PoincarePPConv2D(nnx.Module):
         dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
     ):
+        # Python ints: a NumPy-integer size would reach init scales and shapes as a strongly typed NumPy scalar.
+        in_channels, out_channels = operator.index(in_channels), operator.index(out_channels)
         if padding not in ["SAME", "VALID"]:
             raise ValueError(f"padding must be either 'SAME' or 'VALID', got '{padding}'")
         if input_space not in ["tangent", "manifold"]:

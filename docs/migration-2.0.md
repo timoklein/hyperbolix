@@ -126,15 +126,15 @@ The callables below changed positional argument order or moved previously positi
 | `focus_transform` | `(x_D, temperature, power, eps=1e-7)` | `(x, *, temperature, power, eps=1e-7)` |
 | `busemann_fc_poincare_output` | `(u_BO, c, v_max)` | `(u, c, *, v_max)` |
 | `sinh_lift_to_hyperboloid` | `(spatial_BO, c, v_max, eps=1e-7)` | `(spatial, c, *, v_max, eps=1e-7)` |
-| `spatial_to_hyperboloid` | `(spatial, c_in, c_out=None, eps=1e-7)` | `(spatial, c, *, c_out=None, eps=1e-7)` |
-| `hyperboloid_hrc` / `hyperboloid_htc` | `(x, f_r/f_t, c_in, c_out=None, eps=1e-7, ...)` | `(x, f, c, *, c_out=None, eps=1e-7, ...)` |
-| `hope` | `(z, positions, c, base=10000.0, eps=1e-7)` | `(z, positions, c, *, base=10000.0, eps=1e-7)` |
+| `spatial_to_hyperboloid` | `(spatial, c_in, c_out, eps=1e-7)` | `(spatial, c, *, c_out=None, eps=1e-7)` |
+| `hyperboloid_hrc` / `hyperboloid_htc` | `(x, f_r/f_t, c_in, c_out, eps=1e-7, ...)` | `(x, f, c, *, c_out=None, eps=1e-7, ...)` |
+| `hope` | `(z, positions, c=1.0, base=10000.0, eps=1e-7)` | `(z, positions, c, *, base=10000.0, eps=1e-7)` |
 | `hope_rotate_space` | `(x_space, positions, base=10000.0)` | `(x_space, positions, *, base=10000.0)` |
 | `hyperboloid_leaky_relu` / `poincare_leaky_relu` | `(x, c, negative_slope=0.01, ...)` | `(x, c, *, negative_slope=0.01, ...)` |
 | `Manifold.origin` | `create_origin(c, dim)` / `ProductManifold.origin(c)` | `origin(c, *, dim)` |
-| `uniform_poincare.sample` | `(key, n, c, R, sample_shape=(), center=None, manifold_module=None, dtype=None)` | `(key, c, *, dim, radius, sample_shape=(), center=None, dtype=None)` |
+| `uniform_poincare.sample` | `(key, n, c, R, sample_shape=(), center=None, dtype=None, manifold_module=None)` | `(key, c, *, dim, radius, sample_shape=(), center=None, dtype=None)` |
 | `uniform_poincare.log_prob` | `(x, c, R, center=None, manifold_module=None)` | `(x, c, *, radius, center=None)` |
-| `uniform_poincare.volume` | `(n, c, R, dtype=None)` | `(c, *, dim, radius, dtype=None)` |
+| `uniform_poincare.volume` | `(c, n, R, dtype=None)` | `(c, *, dim, radius, dtype=None)` |
 | `wrapped_normal_*.sample` | `(key, mu, sigma=None, c=None, ...)` | `(key, mu, c, *, scale=None, cov=None, sample_shape=(), dtype=None)` |
 | `wrapped_normal_*.log_prob` | `(z, mu, sigma=None, c=None, ...)` | `(z, mu, c, *, scale=None, cov=None)` |
 | `riemannian_adam` / `riemannian_sgd` | `(learning_rate, beta1=..., ...)` / `(learning_rate, momentum=0.0, ...)` | `(learning_rate, *, beta1=..., ...)` / `(learning_rate, *, momentum=0.0, ...)` |
@@ -152,7 +152,7 @@ The callables below changed positional argument order or moved previously positi
 | `c` (on manifold constructor) | removed | `HalfSpace`, `Hyperboloid`, `Klein`, `Poincare`, `ProperVelocity`, `Stereographic` |
 | 4-tuple `(Cls, dim, count, c)` | 3-tuple `(Cls, dim, count)` | `ProductManifold.from_signature` |
 | `curvature` | `c` (init arg and `ManifoldParam.c` attribute) | `PoincareGaneaLinear`, `PoincareGaneaMLR`, `ManifoldParam`, `mark_manifold_param` |
-| `c_in` | `c` | `HyperboloidHTCLinear`, `HyperboloidHRC*`, `HyperboloidFGGBatchNorm`, `Hyperboloid{Full,Linear,Softmax}Attention`, `hyperboloid_hrc`, `hyperboloid_htc`, `hyperboloid_*` activations (from `hrc_*`), `spatial_to_hyperboloid` |
+| `c_in` | `c` | `HyperboloidHTCLinear`, `HyperboloidHRC{Batch,Layer,RMS}Norm`, `HyperboloidHRCDropout`, `HyperboloidFGGBatchNorm`, `Hyperboloid{Full,Linear,Softmax}Attention`, `hyperboloid_hrc`, `hyperboloid_htc`, `hyperboloid_*` activations (from `hrc_*`), `spatial_to_hyperboloid` |
 | `c_out` (call arg) | `c` | `HyperboloidEmbedding.__call__` |
 | `in_features`, `out_features` | `in_dim`, `out_dim` | `HyperboloidHTCLinear`, `HyperboloidFGGLinear`, `Hyperboloid{Full,Linear,Softmax}Attention` |
 | `in_features`, `num_classes` | `in_dim`, `out_dim` | `HyperboloidFGGMLR` |
@@ -179,7 +179,7 @@ The callables below changed positional argument order or moved previously positi
 | `sigma` | removed (pass `scale=` or `cov=`) | `wrapped_normal_hyperboloid`, `wrapped_normal_poincare` |
 | `n`, `R` | `dim`, `radius` | `uniform_poincare.{sample,volume}`; `R` → `radius` on `uniform_poincare.log_prob` |
 | `version_idx` | removed (`smoothed: bool = False` on Hyperboloid) | All manifold `dist`/`dist_0`, `horo_projection`, `compute_pairwise_distances`, `get_delta` |
-| `x_BAi`, `x_BSA`, `x_NA`, `x_NC`, `x_BD`, `x_BHWC`, `z` (RoPE), `x_D` | `x` | Call-time input keyword on FGG, MLA, MoE, SwiGLU, VQ, `HyperPPFeatureScaling`, `PoincareBatchNorm2D`, `HyperboloidRoPE`, `poincare_midpoint`, `focus_transform` |
+| `x_BAi`, `x_BSA`, `x_NA`, `x_NC`, `x_BD`, `x_BHWC`, `z` (RoPE), `x_D` | `x` | Call-time input keyword on `HyperboloidFGGLinear`, `HyperboloidFGGMLR`, MLA, `HyperboloidMoEGate`, SwiGLU, VQ, `HyperPPFeatureScaling`, `PoincareBatchNorm2D`, `HyperboloidRoPE`, `poincare_midpoint`, `focus_transform` |
 | `points_MC`/`weights_NM`, `z_NC`/`indices_N`, `U_IO`/`b_O`, `u_BO`, `spatial_BO` | `points`/`weights`, `z`/`indices`, `U`/`b`, `u`, `spatial` | `poincare_weighted_midpoint`, `PoincareVQEmbedding.ema_update`, `build_spacelike_V`, `busemann_fc_poincare_output`, `sinh_lift_to_hyperboloid` |
 
 ## Dimensions that are ambient now
@@ -291,7 +291,7 @@ Each argument below is required in 2.0. Pass the 1.7 value listed in the right c
 |---|---|---|
 | All layers (`dtype`) | `dtype=None` computes and outputs in the input's dtype (matching `HyperboloidHRCConv2D` in 1.7) | Pass `dtype=manifold.dtype` (or `dtype=jnp.float32`) when 1.7 used a manifold dtype different from the input |
 | `PoincareVQEmbedding`, `PoincareVQMLR` | `dtype` sets both compute and output dtype; initial codebook projection runs in `param_dtype` (at least float32) | Pass `dtype=manifold.dtype` and cast `output.quantized.astype(jnp.float32)` if downstream code expects float32 |
-| `HyperboloidFGGLinear`, `HyperboloidFGGConv2D` | `init_gain=None` picks `1.0` with `activation=None` and `sqrt(2)` with `jax.nn.relu` under `init="fan_out"` without weight norm, and raises `ValueError` for any other activation | Pass `init_gain=1.0` |
+| `HyperboloidFGGLinear`, `HyperboloidFGGConv2D` | `init_gain=None` picks `1.0` with `activation=None` and `sqrt(2)` with `jax.nn.relu` under `init="fan_out"` without weight norm, and raises `ValueError` for any other activation. In `HyperboloidFGGConv2D` both gains are divided by the square root of the kernel area | Pass `init_gain=1.0` |
 | `PoincarePPLinear` | `init="row_norm"` (rows of norm `0.5`) | Pass `init="fan_in"` (`N(0, 1 / in_dim)`) |
 | `HyperboloidPLFCLinear` | `init="row_norm"` (rows of norm `1.0`) | Pass `init="reference", init_scale=0.02` (`N(0, 0.02^2)`) |
 | `HyperboloidFHCNNLinear` | For `normalize=False`, `init=None` selects `"fan_out"` with uniform bound `sqrt(3 / (out_dim - 1))` (`normalize=True` keeps `"reference"`); `out_dim < 2` raises `ValueError`; `init_scale` renamed to `init_sigmoid_scale` | Pass `init="reference"` (`U(-0.02, 0.02)`) and `init_sigmoid_scale=...` for the sigmoid `scale` (default `2.3`) |

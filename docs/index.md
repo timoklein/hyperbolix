@@ -5,23 +5,47 @@
 
 <p align="center"><strong>Hyperbolic Deep Learning in JAX</strong></p>
 
-Hyperbolix is a pure JAX implementation of hyperbolic deep learning, providing manifold operations, neural network layers, and Riemannian optimizers for hyperbolic geometry. Built with Flax NNX and Optax for modern JAX workflows.
+Hyperbolix is a JAX library for hyperbolic deep learning. It provides manifold operations,
+neural network layers and Riemannian optimizers, and is built on Flax NNX and Optax. Manifold
+operations work on single points: batch them with `jax.vmap` and compile them with `jax.jit`.
+The library does not depend on PyTorch.
 
-**Status:** Stable, v2.0.0; see the [Changelog](changelog.md) and [Migration to 2.0](migration-2.0.md).
+This documentation describes version 2.0.0, which is stable. The [changelog](changelog.md)
+lists the changes, and [Migration to 2.0](migration-2.0.md) shows how to update existing code.
 
-## Features
+## What the library contains
 
-- **8 Manifolds**: Euclidean, Poincaré Ball, Hyperboloid, Proper Velocity, κ-Stereographic (signed curvature — hyperbolic, flat, and spherical in one manifold), Klein (Beltrami–Klein ball), Half-Space (Poincaré upper half-space), and Product Manifold (mixed-curvature composition)
-- **Learnable Curvature**: `LearnableCurvature` module bundles parameter + reparameterization (softplus, log/exp, or signed identity) + optional clamp; works with any `nnx.Optimizer`
-- **Neural Network Layers**: 50+ hyperbolic layers and operations (81 exports in `hyperbolix.nn`), including linear, convolutional, regression, attention, normalization, MoE, vector quantization, and PV layers
-- **Activation Functions**: 5 hyperbolic activations (ReLU, Leaky ReLU, Tanh, Swish, GELU)
-- **Riemannian Optimizers**: RAdam and RSGD with automatic manifold parameter detection
-- **Wrapped Normal Distributions**: For probabilistic modeling on hyperbolic manifolds
-- **Dimensionality Reduction**: HoroPCA (Chami et al. 2021), CO-SNE (Guo et al. 2022, hyperbolic t-SNE), and the Fréchet-mean centering primitive
-- **Pure JAX/Flax NNX**: No PyTorch dependency; operations work on single points, batch with `jax.vmap`, and support JIT compilation
-- **Test Suite**: 11,800+ tests (parametrized across dtypes, dimensions, manifolds) checked against independently transcribed NumPy/SciPy oracles
+| Part | Contents | Reference |
+|---|---|---|
+| Manifolds | `Euclidean`, `Poincare`, `Hyperboloid`, `ProperVelocity`, `Stereographic` (signed curvature: hyperbolic, flat and spherical in one manifold), `Klein` (Beltrami–Klein ball), `HalfSpace` (Poincaré upper half-space) and `ProductManifold` (mixed curvature) | [Manifolds](api-reference/manifolds.md) |
+| Learnable curvature | `LearnableCurvature`: a parameter with a reparameterization (softplus, log or signed identity) and an optional clamp. It trains with any `nnx.Optimizer`. | [Utilities](api-reference/utils.md) |
+| Layers | linear, convolutional, regression, attention, normalization, mixture-of-experts, vector-quantization and proper-velocity layers, in `hyperbolix.nn` | [NN layers](api-reference/nn-layers/index.md) |
+| Activations | ReLU, leaky ReLU and tanh for the Poincaré ball and the hyperboloid; Swish and GELU for the hyperboloid | [Activations](api-reference/nn-layers/activations.md) |
+| Optimizers | Riemannian Adam and Riemannian SGD (`riemannian_adam`, `riemannian_sgd`), which detect manifold parameters automatically | [Optimizers](api-reference/optimizers.md) |
+| Distributions | wrapped normal distributions, for probabilistic models on hyperbolic manifolds | [Distributions](api-reference/distributions.md) |
+| Dimensionality reduction | HoroPCA (Chami et al. 2021), CO-SNE (Guo et al. 2022, a hyperbolic t-SNE) and the Fréchet mean | [Decomposition](api-reference/decomposition.md) |
 
-## Quick Example
+## Installation
+
+Hyperbolix needs Python 3.12 or higher, JAX 0.9 or higher, Flax 0.12.5 or higher and Optax
+0.2.6 or higher.
+
+```bash
+pip install hyperbolix
+```
+
+Or install from source:
+
+```bash
+git clone https://github.com/timoklein/hyperbolix.git
+cd hyperbolix
+uv sync  # or pip install -e .
+```
+
+## A first example
+
+The example computes one distance on the Poincaré ball, then a batch of distances with
+`jax.vmap`.
 
 ```python
 import jax
@@ -50,28 +74,13 @@ y_proj = jax.vmap(poincare.proj, in_axes=(0, None))(y_batch, c)
 distances = jax.vmap(poincare.dist, in_axes=(0, 0, None))(x_proj, y_proj, c)
 ```
 
-## Installation
+## Where to go next
 
-```bash
-pip install hyperbolix
-```
-
-Or install from source:
-
-```bash
-git clone https://github.com/timoklein/hyperbolix.git
-cd hyperbolix
-uv sync  # or pip install -e .
-```
-
-Requirements: Python 3.12+, JAX 0.9+, Flax 0.12.5+, Optax 0.2.6+
-
-## Next Steps
-
-- [Getting Started](getting-started.md): Installation and first examples
-- [User Guide](user-guide/manifolds.md): Core concepts and patterns, including learnable curvature and product manifolds
-- [Training Workflows](user-guide/training-workflows.md): Hands-on training examples
-- [API Reference](api-reference/manifolds.md): Complete API documentation
+- [Getting started](getting-started.md): installation and first examples.
+- [User guide](user-guide/manifolds.md): concepts and patterns, including learnable curvature
+  and product manifolds.
+- [Training workflows](user-guide/training-workflows.md): a complete training example.
+- [API reference](api-reference/manifolds.md): every class and function.
 
 ## Citation
 
@@ -92,4 +101,7 @@ MIT License. See LICENSE for details.
 
 ## Acknowledgments
 
-This library implements methods from several research papers, among them Ganea et al. (2018), "Hyperbolic Neural Networks"; Bécigneul & Ganea (2019), "Riemannian Adaptive Optimization Methods"; and Bdeir et al. (2023), "Fully Hyperbolic Convolutional Neural Networks". See the references in individual modules for the others.
+The library implements methods from several research papers, among them Ganea et al. (2018),
+"Hyperbolic Neural Networks"; Bécigneul & Ganea (2019), "Riemannian Adaptive Optimization
+Methods"; and Bdeir et al. (2023), "Fully Hyperbolic Convolutional Neural Networks". The
+docstrings of the individual modules cite the others.
