@@ -15,8 +15,8 @@ relative error in a product of zero-mean matrices.
 |---|---|---|---|
 | geometry products: the manifold vector dots, `hyperboloid_midpoint`, `poincare_weighted_midpoint`, the patch extraction of the Poincaré and proper-velocity convolutions and of `HyperboloidFHNNConv2D` with active dropout, the attention score and aggregation einsums, the point-to-hyperplane products of the MLR heads and of the PLFC, Poincaré++ and proper-velocity layers (in `HyperboloidILNNConv2D`, one convolution), and the product `x @ V` of `HyperboloidFGGLinear` and `HyperboloidFGGConv2D` | They always run at full float32, whatever JAX's setting, because their results cancel. | | nothing: the precision is fixed |
 | weight products: `HyperboloidHTCLinear` (also the query, key and value projections of the attention layers), `HyperboloidFHCNNLinear`, `HyperboloidFHNNLinear`, the convolutions of `HyperboloidFHCNNConv2D`, `HyperboloidFHNNConv2D` and `HyperboloidHRCConv2D`, `PoincareGaneaLinear`, the codebook product of the vector quantizer | They follow JAX's setting and run in TF32 by default. The gradient error grows with depth. | a `HyperboloidHTCLinear` stack: the same training as full float32 at depth 2; gradient error 1.5 % at depth 16, against 2.5e-6 at full float32 | set `"highest"` (next section) for a deep or gradient-sensitive stack |
-| the two score products of `HyperboloidMLA` (`score_precision`) | The default is `HIGHEST`. `DEFAULT` (TF32) adds its own rounding to the score's cancellation, and the error grows with the radius. The centroid product stays at `HIGHEST`. | softmax error at `a = 6`: 0.16 at `DEFAULT`, at most 2.1e-4 at `HIGHEST` | `DEFAULT` is cheaper (roughly 1.6× faster in float32, 1.15× in bfloat16) and reasonable while queries and keys stay below about `a = 4`; past that keep `HIGHEST` |
-| any product, one sample against a batch | XLA runs small float32 products at full precision and larger ones in TF32. A sample evaluated alone can differ from the same sample inside a batch by the TF32 error. | `HyperboloidMLA`, width 9, 6 tokens: 3.3e-3 between one call on two sequences and two calls on one each; at most 7.6e-6 under `"highest"` | set `"highest"` when single and batched results must agree; on CPU they are bitwise equal |
+| the two score products of `HyperboloidMLA` (`score_precision`) | The default is `HIGHEST`. `DEFAULT` (TF32) adds its own rounding to the score's cancellation, and the error grows with the radius. The centroid product stays at `HIGHEST`. | softmax error at `a = 6`: 0.16 at `DEFAULT`, at most 2.1e-4 at `HIGHEST` | `DEFAULT` is cheaper (roughly 1.6× faster in float32) and reasonable while queries and keys stay below about `a = 4`; past that keep `HIGHEST` |
+| any product, one sample against a batch | XLA runs small float32 products at full precision and larger ones in TF32. A sample evaluated alone can differ from the same sample inside a batch by the TF32 error. | `HyperboloidMLA`: 3.3e-3 between one call on two sequences and two calls on one each; at most 7.6e-6 under `"highest"` | set `"highest"` when single and batched results must agree; on CPU they are bitwise equal |
 
 ## Full float32 everywhere
 
@@ -30,8 +30,8 @@ with jax.default_matmul_precision("highest"):                  # one block
 ```
 
 Both spellings are part of the JIT cache key, so changing them re-traces. `"highest"` replaces
-each TF32 pass with a three-pass float32 emulation, adding up to roughly 15% on typical backward
-passes in exchange for full float32 precision. It changes nothing on CPU, which has no TF32 path,
+each TF32 pass with a three-pass float32 emulation, adding up to roughly 15 % to a
+value-and-gradient step in exchange for full float32 precision. It changes nothing on CPU, which has no TF32 path,
 and nothing in float64.
 
 ## Bfloat16
@@ -69,7 +69,8 @@ The layer's `param_dtype` (default `jnp.float32`) sets the parameters and the pe
 batch-norm statistics and codebooks. A float32 parameter is promoted to float64 for the
 computation only. The Riemannian optimizers compute in the manifold's dtype and cast updates and
 momentum buffers back to the parameter's dtype. Use `param_dtype=jnp.float64` only for
-reproducibility studies or numerical debugging. Float64 compute costs roughly 1.5–3× float32 compute.
+reproducibility studies or numerical debugging. Float64 compute costs more than float32 compute;
+how much depends on the GPU.
 
 A seed draws the same initial weights with and without x64. Two computations still round
 differently under x64:
@@ -77,12 +78,12 @@ differently under x64:
 | Computation | What happens | What to do |
 |---|---|---|
 | `fit_horopca` | optax's Adam forms its bias correction in float64 under x64, so the fit rounds differently. | compare runs under the same x64 setting |
-| `HyperboloidGyroBatchNorm`, `PVGyroBatchNorm` in training mode, on a GPU | The float32 outputs differ by 92 and 56 ulp between a process with x64 and one without. On CPU they are bit-equal. | as above |
+| `HyperboloidGyroBatchNorm`, `PVGyroBatchNorm` in training mode, on a GPU | The float32 outputs differ in their last digits between a process with x64 and one without. On CPU they are bit-equal. | as above |
 
 ## Differences between backends and processes
 
 | Cause | What happens | From where | What to do |
 |---|---|---|---|
 | TF32 and the size of a product | See the first table. | Ampere and Hopper GPUs | `"highest"` |
-| XLA's fusion autotuner | While it compiles, XLA times two code generators for each reduction. A process that compiles while other work keeps the GPU busy can get a different program, with different rounding, and keeps it for every later call of that shape. | two GPU launches of the same program: up to 735 ulp apart | `XLA_FLAGS=--xla_gpu_experimental_enable_fusion_autotuner=false` gives one program per input program, independent of the load |
-| float32 subnormal numbers | GPUs keep them; XLA on CPU flushes them to zero. `safe_sqrt` treats a subnormal argument as zero on every backend: value, first and second derivative are 0 there. | a squared norm is subnormal for float32 radii of about 1e-22 to 3e-20 | nothing |
+| XLA's fusion autotuner | While it compiles, XLA times two code generators for each reduction. A process that compiles while other work keeps the GPU busy can get a different program, with different rounding, and keeps it for every later call of that shape. | a GPU busy with other work while XLA compiles | `XLA_FLAGS=--xla_gpu_experimental_enable_fusion_autotuner=false` gives one program per input program, independent of the load |
+| float32 subnormal numbers | GPUs keep them; XLA on CPU flushes them to zero. `safe_sqrt` treats a subnormal argument as zero on every backend: value, first and second derivative are 0 there. | a squared norm is subnormal for float32 radii of about 4e-23 to 1.1e-19 | nothing |
