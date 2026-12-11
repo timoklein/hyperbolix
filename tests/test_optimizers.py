@@ -1648,23 +1648,31 @@ def test_traced_update_keeps_float32_dtype_under_x64(make_tx):
     assert dtypes and all(dtype == jnp.float32 for dtype in dtypes), dtypes
 
 
-def test_radam_bfloat16_leaf_bias_corrects_in_float32():
+@pytest.mark.parametrize("jit", [False, True], ids=["eager", "jit"])
+def test_radam_bfloat16_leaf_bias_corrects_in_float32(jit):
     """A bfloat16 leaf's Adam step is formed in float32 from its stored moments and cast once.
 
-    The bias-corrected moments ``m / (1 - beta**t)`` and the step direction are float32, as a
-    float32 process computed them in 1.7.0. Rounding the correction ``1 - beta**t`` to bfloat16
-    before the division changed most steps of a bfloat16 leaf.
-    The check runs eagerly: under jit, XLA may divide the moment before rounding it to its stored
-    bfloat16 value, so an oracle built from the stored moments differs there by design.
+    The bias-corrected moments ``m / (1 - beta**t)`` and the step direction are float32; the
+    oracle replays that op by op from the stored bfloat16 moments, and the update must match it bit
+    for bit, with and without x64. Rounding the correction ``1 - beta**t`` to bfloat16 before the
+    division, as the code before the fix did, misses the oracle by up to 2 bfloat16 ulp in 143 of
+    the 320 updates here, eagerly and jitted.
+
+    The jitted case compiles with ``xla_allow_excess_precision`` off. With it on (XLA's default),
+    XLA divides the new moment before rounding it to its stored bfloat16 value, so the update
+    misses this oracle by 1 ulp in 62 of 320 updates by design. That default-jit update is the one
+    1.7.0 produced under jit with x64 off, bit for bit; run eagerly, 1.7.0 rounded the correction
+    and the quotient to bfloat16 and misses the oracle in 143 of 320 updates.
     """
     lr, beta1, beta2, eps = 1e-2, 0.9, 0.999, 1e-8
     tx = riemannian_adam(lr, beta1=beta1, beta2=beta2, eps=eps)
+    update = jax.jit(tx.update, compiler_options={"xla_allow_excess_precision": False}) if jit else tx.update
     params = {"w": jnp.asarray(np.linspace(-1.0, 1.0, 64, dtype=np.float32)).astype(jnp.bfloat16)}
     state = cast(RAdamState, tx.init({"w": nnx.Param(params["w"])}))
     rng = np.random.default_rng(0)
     for step in range(1, 6):
         grad = jnp.asarray(rng.normal(size=64).astype(np.float32) * 10.0 ** rng.uniform(-3, 1, 64)).astype(jnp.bfloat16)
-        updates, state = tx.update({"w": grad}, state, params)
+        updates, state = update({"w": grad}, state, params)
         state = cast(RAdamState, state)
         count = jnp.int32(step)
         m1_hat = state.m1["w"].astype(jnp.float32) / (1 - jnp.float32(beta1) ** count)

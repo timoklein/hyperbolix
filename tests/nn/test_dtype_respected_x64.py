@@ -1223,8 +1223,25 @@ def build():
     # to float64 under x64; an int kernel size or stride of the conv layers and the MoE expert count raised instead.
     n = np.int64
     params = lambda m: jnp.concatenate([jnp.ravel(v) for v in jax.tree.leaves(nnx.state(m, nnx.Param))])
-    for cls in (HyperboloidBusemannLinear, PoincareBusemannLinear, HyperboloidBusemannMLR, PoincareBusemannMLR, PVLinear):
-        out[f"{cls.__name__}-numpy-int-sizes"] = params(cls(in_dim=n(4), out_dim=n(3), rngs=r(), input_space="manifold"))
+    # The Busemann layers and PVLinear at float32 and bfloat16 parameters, each built twice from the same seed: from
+    # NumPy-integer and from Python-int sizes. The test requires the two builds to agree bit for bit, per parameter
+    # and on the forward output (values and dtype). At bfloat16 a NumPy float64 scale promoted the draw to float32
+    # even without x64. Inputs: 2 points at c = 0.9, in NumPy float32, cast to the parameter dtype.
+    space_23 = np.linspace(-0.4, 0.5, 6, dtype=np.float32).reshape(2, 3)
+    x_by_model = {
+        "Hyperboloid": on_sheet(space_23, 0.9),
+        "Poincare": jnp.asarray(np.linspace(-0.4, 0.45, 8, dtype=np.float32).reshape(2, 4)),
+        "PV": jnp.asarray(np.linspace(-0.8, 1.1, 8, dtype=np.float32).reshape(2, 4)),
+    }
+    for param_dtype in (jnp.float32, jnp.bfloat16):
+        for cls in (HyperboloidBusemannLinear, PoincareBusemannLinear, HyperboloidBusemannMLR, PoincareBusemannMLR, PVLinear):
+            x_BI = next(x for model, x in x_by_model.items() if cls.__name__.startswith(model)).astype(param_dtype)
+            for sizes, (i, o) in (("numpy-int", (n(4), n(3))), ("python-int", (4, 3))):
+                layer = cls(in_dim=i, out_dim=o, rngs=r(), input_space="manifold", param_dtype=param_dtype)
+                name = f"{cls.__name__}-{jnp.dtype(param_dtype).name}-{sizes}-sizes"
+                for path, v in nnx.state(layer, nnx.Param).flat_state():
+                    out[f"{name}/{'.'.join(map(str, path))}"] = v[...]
+                out[f"{name}/forward"] = layer(x_BI, 0.9)
     # `as_pair` (shared by the other conv layers) and Flax's own stride handling (HRC).
     for cls, kw in [(PVConv2D, {"input_space": "manifold"}), (HyperboloidHRCConv2D, {})]:
         conv = cls(in_channels=n(4), out_channels=n(5), kernel_size=n(3), stride=n(2), rngs=r(), **kw)
@@ -1355,7 +1372,10 @@ def test_seeded_init_and_logcat_scale_same_with_and_without_x64():
     ``JAX_PLATFORMS=cuda``.
 
     Layers built with NumPy-integer sizes (``np.int64``) are in the build too: a scale formed from them was a
-    NumPy float64, which promoted the float32 draw to float64 under x64.
+    NumPy float64, which promoted the float32 draw to float64 under x64, and a bfloat16 draw to float32 with x64
+    off as well. The Busemann layers and ``PVLinear`` are built at float32 and bfloat16 parameters from NumPy-integer
+    and from Python-int sizes; in each process the two builds must agree bit for bit, in every parameter's dtype and
+    values and in the forward output's.
     """
     reference = _seeded_x64_build_in_fresh_process(enable_x64=False)
     values = _seeded_x64_build_in_fresh_process(enable_x64=True)
@@ -1363,10 +1383,16 @@ def test_seeded_init_and_logcat_scale_same_with_and_without_x64():
     mismatched = []
     for name, (dtype, hex_values) in values.items():
         ref_dtype, ref_hex = reference[name]
-        assert ref_dtype == dtype == "float32", (name, ref_dtype, dtype)
+        expected_dtype = "bfloat16" if "-bfloat16-" in name else "float32"
+        assert ref_dtype == dtype == expected_dtype, (name, ref_dtype, dtype)
         if hex_values != ref_hex:
             mismatched.append(name)
     assert not mismatched, f"differ between x64 on and off: {mismatched}"
+    for enable_x64, build in ((False, reference), (True, values)):
+        numpy_int_names = [name for name in build if "-numpy-int-sizes/" in name]
+        assert len(numpy_int_names) == 2 * (4 * 3 + 2 + 5)  # 2 dtypes x (4 Busemann x 3 params + PV's 2 + 5 forwards)
+        differ = [n for n in numpy_int_names if build[n] != build[n.replace("-numpy-int-", "-python-int-")]]
+        assert not differ, f"NumPy-int and Python-int sizes differ (x64={enable_x64}): {differ}"
 
 
 @pytest.mark.parametrize(

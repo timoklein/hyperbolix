@@ -7,9 +7,10 @@ old file passed unchanged with a 2x-wrong Poincare distance: every assertion in 
 
 What each contract now checks:
 
-* jit   — the jitted call equals the eager call (to within ULP_TOL — XLA fusion inside jit can
-          differ from eager op-by-op by 1 ULP), the distance equals an independent closed form, and a
-          second call with the same signature does not retrace (the trace counter of
+* jit   — the jitted call equals the eager call (``dist`` to within JIT_DIST_ULPS, the exp and log
+          maps to within ULP_TOL — XLA fusion inside jit can differ from eager op-by-op by an ulp or
+          two), the distance equals an independent closed form, and a second call with the same
+          signature does not retrace (the trace counter of
           ``_counted``); the old tests only called a jitted function twice with different values
           and asserted the two results differed.
 * vmap  — the batched call equals a Python loop over the eager call, element for element.
@@ -181,9 +182,9 @@ CASES = [
 CASE_IDS = [case.name for case in CASES]
 
 # XLA is free to fuse and reorder float operations inside a jitted trace, which can cost 1 ULP
-# against eager op-by-op execution (for both ``dist`` and the composite exp/log maps), so jitted
-# comparisons use ULP_TOL. Both bounds are many orders of magnitude tighter than any semantic
-# difference (a dropped factor, a wrong branch) could hide in.
+# against eager op-by-op execution, so the jitted exp and log maps are compared with ULP_TOL (the
+# jitted ``dist`` with the tighter JIT_DIST_ULPS below). Both bounds are many orders of magnitude
+# tighter than any semantic difference (a dropped factor, a wrong branch) could hide in.
 ULP_TOL = {"rtol": 1e-13, "atol": 1e-15}
 
 # Tolerance for "the float64 kernel on float32-rounded inputs matches it on exact inputs" in
@@ -235,9 +236,9 @@ def _counted(fn: Callable) -> tuple[Callable, list[int]]:
 
 # ``dist`` under jit (and jit(vmap)) against eager (and vmap alone), in ulps of the eager value. ULP_TOL's
 # rtol=1e-13 is about 640 ulps of the Poincare distance here, so a jit-only change of up to ~640 ulps would pass
-# it. Measured largest distance over the six cases, jax 0.12.1 (``logs/2026-12-11_v2.0-final-pass/3_tests``):
-# CPU 1 ulp, A100 2 ulps, both for the Poincare ball only (its eager distance runs op by op since 2.0 dropped the
-# constant-index ``lax.switch``); 0 for the other five on both backends.
+# it. Measured largest distance over the six cases, jax 0.12.1: CPU 1 ulp, A100 2 ulps, both for the Poincare ball
+# only (its eager distance runs op by op since 2.0 dropped the constant-index ``lax.switch``); 0 for the other five
+# on both backends.
 JIT_DIST_ULPS = {False: 1, True: 2}
 
 
