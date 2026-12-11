@@ -1,11 +1,9 @@
-# Neural Network Layers User Guide
+# Neural network layers
 
-This guide helps you choose among Hyperbolix's neural network layers, handle
-the boundary between Euclidean and hyperbolic representations, follow the
-channel and initialization conventions, and compose complete architectures.
-
-For per-layer constructor and call signatures, see the
-[NN Layers API reference](../api-reference/nn-layers/index.md).
+This page helps you choose a layer, cross between Euclidean and hyperbolic representations,
+initialize layers and compose them into networks. The
+[NN Layers API reference](../api-reference/nn-layers/index.md) lists every constructor and call
+signature.
 
 The code examples on this page assume these imports:
 
@@ -30,12 +28,12 @@ from hyperbolix.nn import (
 rngs = nnx.Rngs(0)
 ```
 
-## Choosing a Layer
+## Choosing a layer
 
-Choose in three steps: pick the manifold, decide whether the network is fully
-hyperbolic or hybrid, and pick a layer family within that manifold.
+Choose in three steps: pick the manifold, decide whether the network is fully hyperbolic or
+hybrid, and pick a layer family on that manifold.
 
-### Linear / Fully Connected
+### Linear / fully connected
 
 | Layer | Manifold | When to pick |
 |---|---|---|
@@ -52,7 +50,7 @@ hyperbolic or hybrid, and pick a layer family within that manifold.
 
 | Layer | Manifold | When to pick |
 |---|---|---|
-| `HyperboloidFHCNNConv2D` | Hyperboloid | Default for hyperboloid convolutions — HCat formulation (Bdeir et al. 2023) with norm-preserving fan-in init. |
+| `HyperboloidFHCNNConv2D` | Hyperboloid | Default for hyperboloid convolutions — HCat formulation (Bdeir et al. 2023) with a fan-in init that keeps the spatial spread. |
 | `HyperboloidILNNConv2D` | Hyperboloid | Intrinsic Lorentz convolution (Shi et al. 2026) — log-radius-preserving concatenation (LogCat) plus PLFC channel mixing and optional gyro-bias. |
 | `HyperboloidFHNNConv2D` | Hyperboloid | HCat convolution following the FHNN formulation (Chen et al. 2022). |
 | `HyperboloidFGGConv2D` | Hyperboloid | HCat expressiveness with the FGG spacelike product; shares `HyperboloidFGGLinear`'s initialization options and sensitivity. |
@@ -60,18 +58,15 @@ hyperbolic or hybrid, and pick a layer family within that manifold.
 | `PVConv2D` | Proper Velocity | Proper-velocity 2D convolution with direct patch concatenation and no $\beta$-scaling. |
 | `HyperboloidHRCConv2D` | Hyperboloid | Legacy HRC convolution kept for baseline comparisons; not recommended for new models. |
 
-With `padding="SAME"`, all four HCat/LogCat convolutions
-(`HyperboloidFHCNNConv2D`, `HyperboloidFHNNConv2D`, `HyperboloidFGGConv2D`, and
-`HyperboloidILNNConv2D`) pad border pixels with the manifold origin by default
-(`pad_mode="origin"`); pass `pad_mode="edge"` to replicate the border pixels
-instead. All four compute the spatial convolution natively plus a window-summed
-time coordinate without materializing patch tensors. `HyperboloidFHNNConv2D`
-uses this native path for elementwise activations too (the constructor raises
-`ValueError` if `activation` is not elementwise); only active dropout uses the
-patch path. See the
+The four HCat and LogCat convolutions are `HyperboloidFHCNNConv2D`, `HyperboloidFHNNConv2D`,
+`HyperboloidFGGConv2D` and `HyperboloidILNNConv2D`. With `padding="SAME"` they pad the border
+with the manifold origin (`pad_mode="origin"`, the default); pass `pad_mode="edge"` to repeat the
+border pixels instead. All four compute the convolution without building patch tensors, except
+`HyperboloidFHNNConv2D` under active dropout. `HyperboloidFHNNConv2D` accepts only elementwise
+activations; its constructor raises `ValueError` for any other. See the
 [convolutional API reference](../api-reference/nn-layers/convolutional.md#hyperboloid).
 
-### Regression / Classification Head
+### Regression / classification head
 
 | Layer | When to pick |
 |---|---|
@@ -82,20 +77,19 @@ patch path. See the
 | `PoincareGaneaMLR` | Legacy Ganea head with a manifold-valued bias requiring `riemannian_adam`; prefer `PoincarePPMLR`. |
 | `PoincareBusemannMLR` / `HyperboloidBusemannMLR` | Busemann point-to-horosphere heads; support `input_space="tangent"`. |
 
-### Vector Quantization (Poincaré)
+### Vector quantization (Poincaré)
 
 | Layer | When to pick |
 |---|---|
 | `PoincareVQEmbedding` | Explicit on-ball codebook updated by geometric EMA (`ema_update`, called after `optimizer.update`); no Riemannian optimizer needed, optional dead-code revival. |
 | `PoincareVQMLR` | Codebook-free quantization via `PoincarePPMLR` logits and Gumbel-Softmax with plain `optax.adam`, deterministic argmax at eval (`model.eval()`), and closed-form tangent scoring. |
 
-Both quantizers take encoder tangent features, return `output.loss` to add to
-your reconstruction loss, and return `output.quantized` in the layer's `dtype`
-(`dtype` controls both compute and output dtype; `None`, the default, uses the
-input's dtype). See the
+Both quantizers take tangent features from the encoder. Add their `output.loss` to your
+reconstruction loss. `output.quantized` comes in the layer's `dtype`, which sets both the compute
+and the output dtype; the default `None` uses the input's dtype. See the
 [vector quantization API reference](../api-reference/nn-layers/vector-quantization.md).
 
-### Attention, Normalization, Positional Encoding
+### Attention, normalization, positional encoding
 
 | Use case | Layer |
 |---|---|
@@ -114,11 +108,11 @@ input's dtype). See the
 | Rotary positional encoding (hyperbolic) | `HyperboloidRoPE` / `hope`. |
 | Learnable positional encoding (Hypformer) | `HyperboloidPositionalEncoding`. |
 
-All five batch-normalization layers (`HyperboloidHRCBatchNorm`,
-`HyperboloidFGGBatchNorm`, `HyperboloidGyroBatchNorm`, `PVGyroBatchNorm`, and
-`PoincareBatchNorm2D`) default to `use_running_average=False` (toggled by
-`model.eval()` / `model.train()`) and accept the call-time keyword
-`update_running_stats=True` to freeze running statistics during training.
+The five batch-normalization layers are `HyperboloidHRCBatchNorm`, `HyperboloidFGGBatchNorm`,
+`HyperboloidGyroBatchNorm`, `PVGyroBatchNorm` and `PoincareBatchNorm2D`. All default to
+`use_running_average=False`, which `model.eval()` and `model.train()` toggle. To freeze the
+running statistics during training, call them with `update_running_stats=False` (the default is
+`True`).
 
 !!! tip "Recommended starting stack"
     For a new hyperbolic classifier, start with
@@ -128,19 +122,18 @@ All five batch-normalization layers (`HyperboloidHRCBatchNorm`,
     The HTC/HRC family has forgiving defaults and converges across a wide range
     of setups.
 
-## Layer Families at a Glance
+## Layer families at a glance
 
-The families differ in what space their weights live in, which determines the
-optimizer:
+The families differ in the space their weights live in, and that space decides the optimizer:
 
 | Family | Weight space | Optimizer | Examples | Role |
 |---|---|---|---|---|
-| **HRC / HTC** (Hypformer) | Euclidean | `optax.adam` | `HyperboloidHTCLinear`, `HyperboloidHRCLayerNorm` | Robust starting family |
-| **HCat** (Bdeir et al. 2023) | Euclidean | `optax.adam` | `HyperboloidFHCNNConv2D`, `HyperboloidFHCNNMLR` | Standard hyperboloid conv family |
-| **HNN++ / ILNN** (Shimizu et al. 2020; Shi et al. 2026) | Euclidean | `optax.adam` | `PoincarePPLinear`, `PoincarePPConv2D`, `HyperboloidPLFCLinear`, `HyperboloidILNNConv2D` | Standard for Poincaré and intrinsic Lorentz nets |
-| **PV** (Chen et al. 2026) | Euclidean | `optax.adam` | `PVLinear`, `PVConv2D`, `PVMLR` | Unconstrained $\mathbb{R}^n$ hyperbolic layers |
-| **FGG** (Klis et al. 2026) | Euclidean | `optax.adam` | `HyperboloidFGGLinear`, `HyperboloidFGGConv2D`, `HyperboloidFGGMLR` | Single-GEMM Lorentz family; init-sensitive |
-| **Ganea (legacy)** | Bias on Poincaré, kernel Euclidean | `riemannian_adam` | `PoincareGaneaLinear`, `PoincareGaneaMLR` | Legacy — prefer `PoincarePPLinear` / `PoincarePPMLR` |
+| HRC / HTC (Hypformer) | Euclidean | `optax.adam` | `HyperboloidHTCLinear`, `HyperboloidHRCLayerNorm` | Robust starting family |
+| HCat (Bdeir et al. 2023) | Euclidean | `optax.adam` | `HyperboloidFHCNNConv2D`, `HyperboloidFHCNNMLR` | Standard hyperboloid conv family |
+| HNN++ / ILNN (Shimizu et al. 2020; Shi et al. 2026) | Euclidean | `optax.adam` | `PoincarePPLinear`, `PoincarePPConv2D`, `HyperboloidPLFCLinear`, `HyperboloidILNNConv2D` | Standard for Poincaré and intrinsic Lorentz nets |
+| PV (Chen et al. 2026) | Euclidean | `optax.adam` | `PVLinear`, `PVConv2D`, `PVMLR` | Unconstrained $\mathbb{R}^n$ hyperbolic layers |
+| FGG (Klis et al. 2026) | Euclidean | `optax.adam` | `HyperboloidFGGLinear`, `HyperboloidFGGConv2D`, `HyperboloidFGGMLR` | Single-GEMM Lorentz family; init-sensitive |
+| Ganea (legacy) | Bias on Poincaré, kernel Euclidean | `riemannian_adam` | `PoincareGaneaLinear`, `PoincareGaneaMLR` | Legacy — prefer `PoincarePPLinear` / `PoincarePPMLR` |
 
 Every layer keeps its kernel Euclidean, so `optax.adam` works for all of them
 except two cases: the legacy Ganea layers (`PoincareGaneaLinear`,
@@ -149,18 +142,15 @@ except two cases: the legacy Ganea layers (`PoincareGaneaLinear`,
 stores its table on the hyperboloid. See the
 [Riemannian Optimizers guide](optimizers.md).
 
-## Channel Conventions
+## Channel conventions
 
-Every dimension argument equals the last axis of the tensor you pass or receive
-(see [Dimension and Curvature Conventions](manifolds.md#dimension-and-curvature-conventions)):
+Every dimension argument equals the last axis of the tensor you pass or receive (see
+[Dimension and curvature conventions](manifolds.md#dimension-and-curvature-conventions)). Every
+`Hyperboloid` layer, normalization, attention layer, embedding and positional encoding takes the
+ambient dimension `d + 1`, with the time coordinate first; no tensor you pass is spatial. Poincaré
+and PV layers take the spatial dimension `d`, with no time coordinate.
 
-- **Every `Hyperboloid` layer, normalization, attention layer, embedding, and
-  positional encoding** takes **ambient (`d + 1`)** dimensions (time coordinate
-  first) — there are no spatial exceptions on user-facing tensor shapes.
-- **Poincaré and PV layers** take **spatial (`d`)** dimensions (no time
-  coordinate).
-
-Example: a hyperboloid network with 32 spatial dimensions (`33` ambient):
+A hyperboloid network with 32 spatial dimensions therefore has width 33:
 
 ```python
 fc1 = HyperboloidFGGLinear(in_dim=33, out_dim=33, rngs=rngs)
@@ -168,41 +158,39 @@ norm = HyperboloidHRCLayerNorm(dim=33, rngs=rngs)
 fc2 = HyperboloidFGGLinear(in_dim=33, out_dim=33, rngs=rngs)
 ```
 
-## Initialization Scales
+## Initialization scales
 
-Standard Euclidean initializations (He, Xavier) are too large for most Poincaré
-and hyperboloid layers: they push first-layer outputs toward the Poincaré
-boundary or far up the hyperboloid, where distances and gradients explode. Each
-layer family ships with a hyperbolic-aware default; keep it unless you have a
-specific reason to change it.
+Standard Euclidean initializations (He, Xavier) are too large for most Poincaré and hyperboloid
+layers. They push the first layer's outputs toward the Poincaré boundary or far up the
+hyperboloid, where distances and gradients explode. Each layer family has a default made for
+hyperbolic layers; keep it unless you have a specific reason to change it.
 
-Layers that expose initialization controls share three kernel-init argument names: `init`
-picks the scheme, `init_gain` multiplies random draws (FGG layers only), and
-`init_scale` sets a single numeric kernel/codebook scale whose meaning depends on the layer:
+Layers with initialization controls share three argument names for the kernel. `init` picks the
+scheme, and `init_gain` multiplies the random draws (FGG layers only). `init_scale` sets one
+number for the kernel or codebook, and its meaning depends on the layer:
 
-- **Standard deviation or uniform bound** on layers with a single scale override
-  (`HyperboloidHTCLinear`, `HyperboloidILNNConv2D`, `PVLinear`, `PVConv2D`,
-  `PoincareVQEmbedding`, and `"fan_in"` / `"reference"` schemes).
-- **Target row norm** under `init="row_norm"` (`PoincarePPLinear`,
-  `PoincarePPConv2D`, `HyperboloidPLFCLinear`), or **diagonal entry** under
-  `init="identity"` (`PoincarePPConv2D`).
+| `init_scale` is | On |
+|---|---|
+| the standard deviation or the uniform bound | `HyperboloidHTCLinear`, `HyperboloidILNNConv2D`, `PVLinear`, `PVConv2D`, `PoincareVQEmbedding`, and the `"fan_in"` and `"reference"` schemes |
+| the target row norm | `PoincarePPLinear`, `PoincarePPConv2D` and `HyperboloidPLFCLinear` under `init="row_norm"` |
+| the diagonal entry | `PoincarePPConv2D` under `init="identity"` |
 
-For the FHCNN/FHNN sigmoid `scale` parameter (default `2.3`), `HyperboloidFHCNNLinear`,
-`HyperboloidFHNNLinear`, and `HyperboloidFHNNConv2D` use `init_sigmoid_scale`.
+`HyperboloidFHCNNLinear`, `HyperboloidFHNNLinear` and `HyperboloidFHNNConv2D` set their sigmoid
+`scale` parameter (default `2.3`) with `init_sigmoid_scale`.
 
 | Layer | Default init | Notes and reference switch |
 |---|---|---|
-| `HyperboloidFGGLinear` / `HyperboloidFGGConv2D` | `init="fan_out"`, normal `std = init_gain / sqrt(out_spatial)`, `init_bias=0.0`, `init_gain=None` | `init_gain=None` selects `1` without an activation and `sqrt(2)` for `jax.nn.relu` (keeping `E[sinh²(√c·r)]` for unnormalized stacks); any other activation raises `ValueError` unless `init_gain` is passed. Restore Klis et al. (2026) with `init="eye"` (linear) or `init="lorentz_kaiming"` (conv) and `init_bias=0.5`. |
-| `HyperboloidFGGLinear` / `HyperboloidFGGConv2D` (`use_weight_norm=True`) | Column norm `softplus(kernel_scale)` with `kernel_scale = sqrt(1 / (in + out))` (about `0.7`) | `init_gain` and the `fan_out` scale are normalized away; pass `init_kernel_scale=s` to set the initial column norm to `s`. |
+| `HyperboloidFGGLinear` / `HyperboloidFGGConv2D` | `init="fan_out"`, normal `std = init_gain / sqrt(out_spatial)`, `init_bias=0.0`, `init_gain=None` | `init_gain=None` selects `1` without an activation and `sqrt(2)` for `jax.nn.relu`. In an unnormalized stack this keeps `E[sinh²(√c·r)]` for `HyperboloidFGGLinear`; `HyperboloidFGGConv2D` with a kernel larger than 1×1 multiplies it by about the kernel area per layer (9 at 3×3) unless a normalization layer follows. Under `init="fan_out"` without weight norm, any other activation raises `ValueError` unless `init_gain` is passed. Restore Klis et al. (2026) with `init="eye"` (linear) or `init="lorentz_kaiming"` (conv) and `init_bias=0.5`. |
+| `HyperboloidFGGLinear` / `HyperboloidFGGConv2D` (`use_weight_norm=True`) | Column norm `softplus(sqrt(1 / (in + out)))`, about `0.7` for wide layers | `init_gain` and the `fan_out` scale are normalized away; pass `init_kernel_scale=s` to set the initial column norm to `s`. |
 | `HyperboloidFGGMLR` | `init="mlr"`, normal `std = sqrt(5 / in_dim)`, `init_bias=0.5` | Matches Klis et al. (2026) Eq. 23. |
 | `PoincarePPLinear` | `init="row_norm"`, rows of norm `1/2` with uniform directions, bias `0` | A ball row of norm `1/2` equals a hyperboloid hyperplane row of norm `1` (conformal factor 2 at the origin) and keeps `E[sinh²(√c·r)]` for equal widths. `init="fan_in"` draws `N(0, 1 / in_dim)`; `init="fan_in", init_scale=(2 * in_dim * out_dim)**-0.5` restores the random branch of van Spengler et al. (2023). |
 | `PoincarePPConv2D` | `init="identity"` (`0.5 * eye(out_channels, K² * in_channels)`), bias `0` | Matches van Spengler et al. (2023); not a channel identity because patches are channel-major. Also accepts `init="row_norm"` (row norm `1/2`) and `init="fan_in"` (`std = 1 / sqrt(K² * in_channels)`). |
-| `HyperboloidPLFCLinear` | `init="row_norm"`, rows of norm `1` with uniform directions, bias `0` | Keeps `E[sinh²(√c·r)]` for equal widths; `init="reference"` restores the Shi et al. (2026) normal `std = 0.02`, which shrinks the radius at every layer. Larger inits lower the largest stable learning rate: in the init pilot, a depth-8 width-256 `HyperboloidPLFCLinear` stack with row-norm init diverged at Adam `1e-3` in 3/3 seeds while `std = 0.02` trained in 2/3, so use a smaller learning rate at large width and depth. |
+| `HyperboloidPLFCLinear` | `init="row_norm"`, rows of norm `1` with uniform directions, bias `0` | Keeps `E[sinh²(√c·r)]` for equal widths; `init="reference"` restores the Shi et al. (2026) normal `std = 0.02`, which shrinks the radius at every layer. Larger inits lower the largest stable learning rate: an unnormalized stack of depth 8 and width 256 can diverge at Adam `1e-3`, so use a smaller learning rate at large width and depth. |
 | `HyperboloidILNNConv2D` | Fan-out normal `std = sqrt(1 / out_spatial)` (`init_scale=None`), bias `0` | Norm-preserving with the fixed LogCat; `init_scale=0.02` restores the Shi et al. (2026) scale. |
-| `HyperboloidFHCNNLinear` | `init=None` → `"fan_out"` (`U(-sqrt(3 / (out_dim - 1)), sqrt(3 / (out_dim - 1)))`) when `normalize=False`, `"reference"` (`U(-0.02, 0.02)`) when `normalize=True`; bias `0` | `"fan_out"` keeps unnormalized stacks from collapsing toward the origin; `"reference"` matches Bdeir et al. (2023). `out_dim < 2` raises `ValueError`. `init_sigmoid_scale` (default `2.3`) sets the sigmoid `scale` parameter. |
+| `HyperboloidFHCNNLinear` | `init=None` → `"fan_out"` (`U(-sqrt(3 / (out_dim - 1)), sqrt(3 / (out_dim - 1)))`) when `normalize=False`, `"reference"` (`U(-0.02, 0.02)`) when `normalize=True`; bias `0` | `"fan_out"` keeps unnormalized stacks from collapsing toward the origin, but in a plain stack the distance from the origin grows by about 0.4 per layer. `"reference"` matches Bdeir et al. (2023). `out_dim < 2` raises `ValueError`. `init_sigmoid_scale` (default `2.3`) sets the sigmoid `scale` parameter. |
 | `HyperboloidFHNNLinear` / `HyperboloidFHNNConv2D` | `U(-0.02, 0.02)` with the time column zeroed, bias `0` | Follows the Chen et al. (2022) translation code; `init_sigmoid_scale` (default `2.3`) sets the learnable sigmoid `scale`. |
 | `HyperboloidFHCNNConv2D` | `init="fan_in"`, normal `std = sqrt(1 / ((C - 1) · k_h · k_w + 1))`, bias `0` | Keeps spatial spread near 1 per layer; differs from Bdeir et al. (2023)'s `U(-s, s)` with `s = sqrt(2 / ((C - 1) · k_h · k_w))`. |
-| `HyperboloidHTCLinear` | Fan-in uniform `U(-sqrt(3 / in_dim), sqrt(3 / in_dim))` (`init_scale=None`), bias `0` | Norm-preserving for unnormalized stacks; pass `init_scale=2 * math.sqrt(3 / (in_dim + out_dim - 1))` to restore the Hypformer Xavier-uniform gain-`sqrt(2)` bound. |
+| `HyperboloidHTCLinear` | Fan-in uniform `U(-sqrt(3 / in_dim), sqrt(3 / in_dim))` (`init_scale=None`), bias `0` | Unit input gain: keeps the spread of the spatial coordinates, but without an activation the distance from the origin still grows by about 0.4 per layer. Pass `init_scale=2 * math.sqrt(3 / (in_dim + out_dim - 1))` to restore the Hypformer Xavier-uniform gain-`sqrt(2)` bound. |
 | `PoincareGaneaLinear` | Normal `std = 1 / sqrt(in_dim)`, `ManifoldParam` bias `N(0, 0.01²)` | Keeps initial outputs away from the ball boundary. |
 | `PoincareGaneaMLR` / `PoincarePPMLR` | Normal `std = (2 · in_dim · out_dim)^{-0.5}`, bias `N(0, 0.01²)` | Prevents initial row norms from growing as `sqrt(in_dim)` and saturating logits. |
 | `HyperboloidFHCNNMLR` | Normal `std = (2 · (in_dim - 1) · out_dim)^{-0.5}`, bias `N(0, 0.01²)` | Same scaling over spatial fan-in `in_dim - 1`; differs from Bdeir et al. (2023)'s `U(-1 / sqrt(in_dim - 1), 1 / sqrt(in_dim - 1))`. |
@@ -216,30 +204,29 @@ For the FHCNN/FHNN sigmoid `scale` parameter (default `2.3`), `HyperboloidFHCNNL
     divergence. Tune initialization with the layer's own arguments (`init`,
     `init_scale`, `init_gain`, `init_bias`, `init_kernel_scale`).
 
-!!! warning "Too small is as fatal as too large — and quieter"
+!!! warning "Too small is as fatal as too large, and quieter"
     A too-small init does not produce NaNs; it freezes training. When a layer's
-    per-layer gain `g ≈ σ_w · √fan_in` is below 1, stacking shrinks input
-    variation geometrically as `g^depth` until float32 rounds it away, leaving
-    gradients near zero from step 0. Distance resolution is not the cause
-    (`Hyperboloid.dist` resolves a spatial gap of `1e-6` in float32). See
+    gain `g ≈ σ_w · √fan_in` is below 1, a stack shrinks the variation of its input
+    as `g^depth` until float32 rounds it away, and the gradients are near zero
+    from step 0. Distance resolution is not the cause: near the origin,
+    `Hyperboloid.dist` resolves a spatial gap of `1e-6` in float32. See
     [Initialization and depth](numerical-stability/limits-by-layer.md#initialization-and-depth).
 
-## The Euclidean ↔ Hyperbolic Boundary
+## The Euclidean ↔ hyperbolic boundary
 
-Most networks are not fully hyperbolic; choose where to cross between Euclidean
-and hyperbolic representations:
+Most networks are not fully hyperbolic, so you choose where they cross between Euclidean and
+hyperbolic representations:
 
 | Pattern | Boundary location | Typical use case |
 |---|---|---|
-| **Fully hyperbolic** | Inputs already lie on the manifold (e.g. `HyperboloidEmbedding` or a ball table) | Knowledge-graph embeddings, hierarchy learning, hyperbolic LMs |
-| **Hyperbolic head** | Euclidean backbone → `expmap_0` or `spatial_to_hyperboloid` → hyperbolic head; Poincaré PP and Busemann heads accept Euclidean features directly with `input_space="tangent"` ([Pattern 2](#pattern-2-hybrid-cnn-backbone-poincare-head)) | Image classification with a hyperbolic MLR head |
-| **Hyperbolic backbone** | Input mapped per pixel via `expmap_0` or `spatial_to_hyperboloid`, then hyperbolic convs to an MLR head | Fully hyperbolic CNNs |
-| **Hybrid (sandwiched)** | Euclidean stem → `expmap_0` → hyperbolic block → `logmap_0` → Euclidean head | Inserting a hyperbolic block inside a Euclidean architecture |
+| Fully hyperbolic | Inputs already lie on the manifold (e.g. `HyperboloidEmbedding` or a ball table) | Knowledge-graph embeddings, hierarchy learning, hyperbolic LMs |
+| Hyperbolic head | Euclidean backbone → `expmap_0` or `spatial_to_hyperboloid` → hyperbolic head; Poincaré PP and Busemann heads accept Euclidean features directly with `input_space="tangent"` ([Pattern 2](#pattern-2-hybrid-cnn-backbone-poincare-head)) | Image classification with a hyperbolic MLR head |
+| Hyperbolic backbone | Input mapped per pixel via `expmap_0` or `spatial_to_hyperboloid`, then hyperbolic convs to an MLR head | Fully hyperbolic CNNs |
+| Hybrid (sandwiched) | Euclidean stem → `expmap_0` → hyperbolic block → `logmap_0` → Euclidean head | Inserting a hyperbolic block inside a Euclidean architecture |
 
-For the boundary lift itself, see
-[Going Euclidean → Manifold](manifolds.md#going-euclidean-manifold). On the
-hyperboloid, `HyperPPFeatureScaling` prepares Euclidean features before
-`expmap_0`:
+For the lift itself, see
+[Going Euclidean → manifold](manifolds.md#going-euclidean-manifold). On the hyperboloid,
+`HyperPPFeatureScaling` prepares Euclidean features before `expmap_0`:
 
 ```python
 hyperboloid, c, feature_dim = Hyperboloid(), 1.0, 16
@@ -254,15 +241,15 @@ x_manifold = jax.vmap(
 
 ### Proper Velocity: when to use `expmap_0`
 
-`ProperVelocity` points live in unconstrained $\mathbb{R}^n$, so `expmap_0` is
-a once-per-network entry rather than a per-layer adapter:
+`ProperVelocity` points live in unconstrained $\mathbb{R}^n$, so `expmap_0` is applied at most
+once per network, not between layers:
 
 | Architecture | Apply `expmap_0` at input? | Why |
 |---|---|---|
-| **Fully hyperbolic PV** | Yes, once at the beginning (or pass `input_space="tangent"` to the first PV layer) | Maps Euclidean tangent vectors into the proper-velocity frame |
-| **Hybrid PV** (Euclidean backbone → PV head) | No — pass Euclidean features with `input_space="manifold"` | Every vector in $\mathbb{R}^n$ is already a valid PV point |
+| Fully hyperbolic PV | Yes, once at the beginning (or pass `input_space="tangent"` to the first PV layer) | Maps Euclidean tangent vectors into the proper-velocity frame |
+| Hybrid PV (Euclidean backbone → PV head) | No — pass Euclidean features with `input_space="manifold"` | Every vector in $\mathbb{R}^n$ is already a valid PV point |
 
-## Composition Patterns
+## Composition patterns
 
 ### Pattern 1: HTC hyperboloid classifier (recommended starter)
 
@@ -294,18 +281,18 @@ logits = model(x_BAi, 1.0)  # (4, 10)
 
 ### Pattern 2: Hybrid CNN backbone + Poincaré head
 
-Pass Euclidean features directly to the head with `input_space="tangent"`
-instead of lifting them with `expmap_0` first. The head scores the point
-`expmap_0` would produce in closed form without storing a ball point, avoiding
-the float32 ball ceiling at tangent norm `t = √c · ‖v‖ ≈ 6.32`: at `t = 8`,
-float32 matches float64 to about `1e-5` for `PoincarePPMLR` and below `5e-7`
-for `PoincarePPConv2D` and `PoincareBusemannMLR` (see
+Pass the Euclidean features to the head with `input_space="tangent"`, instead of lifting them
+with `expmap_0` first. The head then scores the point that `expmap_0` would produce in closed
+form, without storing a ball point. It therefore does not stop at the float32 ball ceiling,
+which lies at tangent norm `t = √c · ‖v‖ ≈ 6.32`. At `t = 8`, float32 matches float64 to about
+`1e-5` for `PoincarePPMLR`, and below `5e-7` for `PoincarePPConv2D` and `PoincareBusemannMLR`
+(see
 [Tangent inputs and large scores on the Poincaré ball](numerical-stability/limits-by-layer.md#tangent-inputs-and-large-scores-on-the-poincare-ball)).
-`PoincarePPLinear`, `PoincareBusemannMLR`, `PoincareBusemannLinear`, and
-`PoincarePPConv2D` take the same `input_space` argument; pass
-`input_space="manifold"` when the input is already a ball point.
-`PoincarePPConv2D` always returns tangent vectors, so stacked Poincaré
-convolutions pass `input_space="tangent"` on every layer.
+
+`PoincarePPLinear`, `PoincareBusemannMLR`, `PoincareBusemannLinear` and `PoincarePPConv2D` take
+the same `input_space` argument; pass `input_space="manifold"` when the input is already a ball
+point. `PoincarePPConv2D` always returns tangent vectors, so every layer of a stack of Poincaré
+convolutions takes `input_space="tangent"`.
 
 ```python
 class HybridCNN(nnx.Module):
@@ -401,42 +388,40 @@ class HELMBlock(nnx.Module):
         return self.moe_res(x_BSA, h, c), stats
 ```
 
-Add `moe_sequence_balance_loss(stats, alpha=1e-4)` to the loss, and call
-`block.moe.update_bias(stats.mask, speed)` after each optimizer step
-(`RoutingBias` is not trained by gradient). Build the token table with
-`HyperboloidEmbedding(num_embeddings=vocab, dim=hidden, c=c, rngs=rngs)` and
-train it with `riemannian_adam` inside the same `nnx.Optimizer` as the
-Euclidean weights. Routed expert curvatures start at `linspace(0.1, 2.0, E)`
-and are learnable by default; pass `expert_curvatures=[1.0] * E,
-learnable_curvature=False` to match the released HELM checkpoint.
+Add `moe_sequence_balance_loss(stats, alpha=1e-4)` to the loss. After each optimizer step, call
+`block.moe.update_bias(stats.mask, speed)`, because the gradient does not train `RoutingBias`.
+Build the token table with `HyperboloidEmbedding(num_embeddings=vocab, dim=hidden, c=c, rngs=rngs)`,
+and train it with `riemannian_adam` in the same `nnx.Optimizer` as the Euclidean weights. The
+curvatures of the routed experts start at `linspace(0.1, 2.0, E)` and are learnable by default;
+pass `expert_curvatures=[1.0] * E, learnable_curvature=False` to match the released HELM
+checkpoint.
 
-## Common Pitfalls
+## Common pitfalls
 
-### 1. Wrong channel count (ambient vs. spatial)
+### Wrong channel count (ambient vs. spatial)
 
 Every `Hyperboloid` layer, normalization, and positional encoding expects
 ambient dimension `d + 1`; every `Poincare` and `ProperVelocity` layer expects
 spatial dimension `d`. If a layer raises a shape error on the first call, check
 whether you passed spatial `d` instead of ambient `d + 1` (or vice versa).
 
-### 2. Passing a traced `smoothed` flag under JIT
+### A traced `smoothed` flag under JIT
 
 `Hyperboloid.dist` and `Hyperboloid.dist_0` accept a keyword-only
 `smoothed: bool = False` flag that must stay static under `jax.jit`
 (`static_argnames=["smoothed"]`); passing a traced value raises `TypeError`.
-See [Static vs Dynamic Arguments](batching-jit.md#static-vs-dynamic-arguments).
+See [Static vs dynamic arguments](batching-jit.md#static-vs-dynamic-arguments).
 
-### 3. Using Euclidean `Dropout` or `LayerNorm` on hyperboloid points
+### Euclidean `Dropout` or `LayerNorm` on hyperboloid points
 
-A point on the hyperboloid satisfies $\langle x, x \rangle_L = -1/c$:
-elementwise zeroing or Euclidean affine normalization breaks the sheet
-constraint and causes downstream NaNs. Use the hyperboloid-aware layers:
-`HyperboloidHRCDropout`, `HyperboloidHRCLayerNorm`, `HyperboloidHRCRMSNorm`,
-`HyperboloidHRCBatchNorm`, `HyperboloidFGGBatchNorm`,
-`HyperboloidGyroBatchNorm`, or `HyperboloidGyroRMSNorm`. (Poincaré conv stacks
-use `PoincareBatchNorm2D`.)
+A point on the hyperboloid satisfies $\langle x, x \rangle_L = -1/c$. Zeroing elements or
+applying a Euclidean affine normalization breaks this constraint and causes NaNs further down.
+Use the hyperboloid layers instead: `HyperboloidHRCDropout`, `HyperboloidHRCLayerNorm`,
+`HyperboloidHRCRMSNorm`, `HyperboloidHRCBatchNorm`, `HyperboloidFGGBatchNorm`,
+`HyperboloidGyroBatchNorm` or `HyperboloidGyroRMSNorm`. Stacks of Poincaré convolutions use
+`PoincareBatchNorm2D`.
 
-### 4. Forgetting to project hand-built inputs
+### Hand-built inputs that are not projected
 
 If you build a hyperboloid point by hand and feed it to a hyperbolic layer,
 project it with `Hyperboloid.proj` (or build it via `spatial_to_hyperboloid`)
@@ -451,9 +436,9 @@ x_BAi = jax.vmap(hyperboloid.proj, in_axes=(0, None))(x_BAi, c)
 
 `proj` is idempotent on already-valid points.
 
-## See Also
+## See also
 
-- **[API Reference: NN Layers](../api-reference/nn-layers/index.md)** — full constructor and call signatures.
-- **[Manifolds Guide](manifolds.md)** — dimension and curvature conventions, Euclidean→manifold lifts, and isometry mappings.
-- **[Numerical Stability Guide](numerical-stability/index.md)** — when to use float64, where each model's chart stops, and per-layer limits.
-- **[Riemannian Optimizers Guide](optimizers.md)** — when (rarely) you need Riemannian optimization.
+- [API reference: NN layers](../api-reference/nn-layers/index.md): every constructor and call signature.
+- [Manifolds](manifolds.md): dimension and curvature conventions, lifts from Euclidean features, and isometry maps.
+- [Numerical stability](numerical-stability/index.md): when to use float64, where each model stops, and the limits of each layer.
+- [Riemannian optimizers](optimizers.md): the few cases that need a Riemannian optimizer.
