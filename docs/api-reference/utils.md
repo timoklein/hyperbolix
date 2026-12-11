@@ -112,9 +112,9 @@ this module from the parameter tree they update (see the
 [optimizer guide](../user-guide/optimizers.md)).
 
 !!! note "Differs from the reference"
-    geoopt uses an unclamped `softplus` and HGCN a raw `nn.Parameter` initialized at `1.0`, where `LearnableCurvature` defaults to `parameterization="log"` (`c = exp(raw)`) for a scale-invariant gradient.
+    geoopt's `PoincareBall` uses an unclamped `softplus` and HGCN a raw `nn.Parameter` initialized at `1.0`, where `LearnableCurvature` defaults to `parameterization="log"` (`c = exp(raw)`) for a scale-invariant gradient.
     It also clamps `c` to `[init_c / 10, init_c * 10]`, and the clamp blocks only outward gradients, so `c` is not pinned at a bound.
-    `parameterization="softplus"` (geoopt) or `"identity"` (HGCN, signed), with `c_min=None, c_max=None`, restores the references.
+    `parameterization="softplus"` (geoopt's `PoincareBall`) or `"identity"` (HGCN and geoopt's `Stereographic`, signed), with `c_min=None, c_max=None`, restores the references.
 
 ::: hyperbolix.utils.curvature.LearnableCurvature
     options:
