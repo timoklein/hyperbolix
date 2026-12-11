@@ -644,6 +644,7 @@ class _PolarFrame(NamedTuple):
     half_sq: Float[Array, ""]  # S²/half_lo², a polynomial in w and the per-pair scalars
     sinh_half_sq: Float[Array, ""]  # S² = (half_sq·half_lo)·half_lo
     sinh_half: Float[Array, ""]  # S; zero value and zero derivative at a coincident pair
+    sinh_half_rescaled: Float[Array, ""]  # S, with a second derivative that stays finite at a tiny S
     cosh_half: Float[Array, ""]  # C = sqrt(1 + S²), smooth on every pair
 
 
@@ -758,11 +759,19 @@ def _polar_frame(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c
     x_s_D, y_s_D = x[1:], y[1:]
     one = jnp.ones((), dtype=dtype)
     zero = jnp.zeros((), dtype=dtype)
+    # A point whose `sq` is below floor**1.5 has radius below floor**1.75 (2^-73.5 float32, 2^-595 float64): it is near
+    # the origin at every finite c. Its radius feeds only the far scalars of a near pair, which are not selected.
+    tiny_sq = _divisor_floor(dtype) ** 1.5
+    root_floor = jnp.asarray(2.0 ** (jnp.finfo(dtype).minexp // 2), dtype=dtype)  # √(smallest normal)
 
     def radius(v_s_D):
-        lo, sq, is_zero = _scaled_sq(v_s_D)
-        # `safe_norm`: exactly 0 with an exactly zero derivative at the zero vector (double `where`)
-        r = jnp.where(is_zero, zero, lo * jnp.sqrt(jnp.where(is_zero, one, sq)))
+        lo, sq, _ = _scaled_sq(v_s_D)
+        # The double `where` tests `sq` itself, not the zero vector: `sq` underflows to 0 below a largest entry of
+        # 2.5e-32 (float32). Below `tiny_sq` the root reads `sq` through `stop_gradient`: the second derivative of
+        # `sqrt(sq)` overflows there, and an unselected far scalar turned it into a NaN derivative. Same value.
+        zero_sq = sq == 0.0
+        safe_sq = jnp.where(zero_sq, one, sq)
+        r = jnp.where(zero_sq, zero, lo * jnp.sqrt(jnp.where(sq < tiny_sq, jax.lax.stop_gradient(safe_sq), safe_sq)))
         near = sqrt_c * jax.lax.stop_gradient(r) <= _NEAR_ORIGIN  # False on NaN
         return r, near, lo, sq
 
@@ -828,6 +837,15 @@ def _polar_frame(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c
     half_sq = jnp.where(near_sel, near_sq, far_sq)
     is_zero = half_sq == 0.0  # a coincident pair (False on NaN)
     sinh_half = jnp.where(is_zero, zero, half_lo * jnp.sqrt(jnp.where(is_zero, one, half_sq)))
+    # The same S with its root taken of half_sq/k² ∈ [1, 4), k = 2^⌊log2 √half_sq⌋ (k ≥ √tiny keeps k² normal; k = 1
+    # at 0, inf and NaN). Powers of two scale exactly, so value and derivatives equal sinh_half's, but the root's
+    # second derivative stays finite at a tiny half_sq, where sinh_half's overflows (a point within 1e-26 of a
+    # partner at the origin, float32). For the arms that take arcsinh(S) in closed form, which are not selected
+    # there: an unselected arm multiplied the overflow by its zero cotangent (NaN Hessian). `dist` keeps sinh_half:
+    # in its selected arm the rescaled root makes jacfwd(jacfwd) overflow up to 1e-19.
+    safe_sq = jnp.where(is_zero, one, half_sq)
+    root_k = jnp.maximum(_pow2_divisor(jax.lax.stop_gradient(jnp.sqrt(safe_sq))), root_floor)
+    sinh_half_rescaled = jnp.where(is_zero, zero, (half_lo * root_k) * jnp.sqrt(safe_sq / (root_k * root_k)))
     sinh_half_sq = (half_sq * half_lo) * half_lo
     # C = sqrt(1 + S²) in one expression for small and large S, never sqrt(0): smooth on every pair.
     half_hi = jnp.maximum(half_lo, one)
@@ -856,6 +874,7 @@ def _polar_frame(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c
         half_sq=half_sq,
         sinh_half_sq=sinh_half_sq,
         sinh_half=sinh_half,
+        sinh_half_rescaled=sinh_half_rescaled,
         cosh_half=cosh_half,
     )
 
@@ -1011,7 +1030,7 @@ def _dist_squared(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], 
     s_sq_near = jnp.where(series, s_sq, zero)
     ratio = _arsinhc(s_sq_near)  # the series: its argument is below the seam
     near = (s_sq_near * ratio) * ratio
-    far = asinh(jnp.where(series, jnp.ones_like(s_sq), frame.sinh_half)) ** 2
+    far = asinh(jnp.where(series, jnp.ones_like(s_sq), frame.sinh_half_rescaled)) ** 2
     return (4.0 / jnp.asarray(c, dtype=x.dtype)) * jnp.where(series, near, far)
 
 
@@ -1380,7 +1399,7 @@ def _logmap_impl(
     # asinh(S)/S once for both arms. Its series argument is S² where the displacement arm is selected and the
     # constant 1 elsewhere (S > 0.5 there, so the closed form on S is taken).
     series_arg = jnp.where(use_displacement, s_sq_disp, jnp.ones_like(s_sq_disp))
-    asinhc_s = _arsinhc(series_arg, frame.sinh_half)
+    asinhc_s = _arsinhc(series_arg, frame.sinh_half_rescaled)
     scale = asinhc_s / frame.cosh_half
 
     disp_s_D = scale * ((y_s_D - x_s_D) - (2.0 * s_sq_disp) * x_s_D)
