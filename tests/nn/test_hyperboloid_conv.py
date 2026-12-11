@@ -525,6 +525,23 @@ def test_extract_patches_pad_mode_defaults_to_origin():
         extract_patches(x, None, **geometry)
 
 
+def test_extract_patches_convolution_is_pinned_at_highest():
+    """The patch-extraction convolution reads its input at ``HIGHEST``.
+
+    XLA extracts the patches as a convolution against a 0/1 filter. At JAX's default precision a GPU
+    runs it in TF32, which rounds every input coordinate to a 10-bit mantissa; on CPU both settings
+    are the same arithmetic, so the pin shows only in the traced ``precision`` parameter.
+    """
+    from hyperbolix.nn import extract_patches
+
+    x = _feature_map(0.5)
+    jaxpr = jax.make_jaxpr(lambda a: extract_patches(a, 0.5, kernel_size=(3, 3), stride=(1, 1), padding="SAME"))(x).jaxpr
+    convs = [e for e in jaxpr.eqns if e.primitive.name == "conv_general_dilated"]
+    assert len(convs) == 1
+    precision = convs[0].params["precision"]
+    assert precision is not None and precision[0] == jax.lax.Precision.HIGHEST  # the input operand
+
+
 def test_hypconv_hyperboloid_rejects_invalid_pad_mode():
     with pytest.raises(ValueError, match="pad_mode"):
         HyperboloidFHCNNConv2D(
