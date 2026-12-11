@@ -1,14 +1,13 @@
-# Training Workflows
+# Training workflows
 
-A hyperbolic training loop is a standard Flax NNX and Optax loop. The main
-differences from Euclidean training are passing curvature at call time,
-projecting hand-built inputs when needed, and choosing appropriate
-hyperparameters for the manifold.
+A hyperbolic training loop is a standard Flax NNX and Optax loop. It differs from Euclidean
+training in three ways: the curvature is passed at call time, hand-built inputs may need a
+projection onto the manifold, and some hyperparameters need values suited to the manifold.
 
-## Minimal Training Loop
+## Minimal training loop
 
-The following classifier trains on synthetic data for 200 steps. Copy, run,
-and adapt it to your task.
+The following classifier trains on synthetic data for 200 steps. Copy it, run it and adapt it to
+your task.
 
 ```python
 import jax
@@ -79,40 +78,37 @@ for step in range(200):
         print(f"step {step:3d}: loss = {loss:.4f}")
 ```
 
-Two details to keep in mind:
+The curvature is passed at call time and is never stored on a manifold or a layer. Calls take
+`c`, and some also take an optional `c_out`, which defaults to `c`. The inputs are built as
+ambient points with `spatial_to_hyperboloid`, pattern B in
+[Going Euclidean → manifold](manifolds.md#going-euclidean-manifold). To lift Euclidean
+embeddings of small norm, use `expmap_0` instead.
 
-- **Curvature is passed at call time**, never stored on a manifold or layer.
-  Calls take `c` (and optional `c_out`, which defaults to `c`).
-- **Inputs are built as ambient points** with `spatial_to_hyperboloid`
-  (Pattern B in
-  [Going Euclidean → Manifold](manifolds.md#going-euclidean-manifold)). Use
-  `expmap_0` instead when lifting small-norm Euclidean embeddings.
+## Hyperparameters that matter
 
-## Hyperparameters That Matter
-
-Most defaults from Euclidean training transfer. Pay attention to these:
+Most defaults from Euclidean training carry over. These need attention:
 
 | Hyperparameter | Recommendation |
 |---|---|
-| **Learning rate** | Adam `1e-3` is a reasonable starting point for HTC, HCat, PP, and PV stacks. Use a smaller learning rate for deep Poincaré networks or wide, deep `HyperboloidPLFCLinear` stacks. |
-| **Gradient clipping** | Norm-clipping at `1.0` is a safe default when training is noisy, though not always required. |
-| **Curvature** | Start with a curvature between 0.1 and 1.0; the best value is problem-dependent, so treat `c` as a hyperparameter or learn it with `LearnableCurvature`. By default `LearnableCurvature` clamps `c` to `[init_c / 10, init_c * 10]`, and a value resting on a bound moves back inside once the loss pulls it inward. |
-| **Float precision** | Float32 works for `Hyperboloid` and `ProperVelocity` at modest depths. For high curvature, deep `Poincare` networks, or points near the ball boundary, enable `jax_enable_x64` and pass `dtype=jnp.float64` to manifolds and layers (parameters remain float32 under the default `param_dtype`). See [Precision on GPUs](numerical-stability/precision-on-gpus.md#float64-and-the-x64-mode). |
-| **Layer init** | Keep each layer's default (`HyperboloidHTCLinear` uses fan-in uniform, `PoincarePPLinear` and `HyperboloidPLFCLinear` use row-norm init, `HyperboloidFGGLinear` uses fan-out with automatic gain). Standard He/Xavier is too large for most hyperbolic layers, and a fixed small bound can silently freeze deep stacks — see [Initialization Scales](nn-layers.md#initialization-scales). |
+| Learning rate | Start with Adam at `1e-3`, and lower the learning rate if the loss diverges. For deep Poincaré networks and wide, deep `HyperboloidPLFCLinear` stacks, start lower. |
+| Gradient clipping | Start with gradient-norm clipping at `1.0`. |
+| Curvature | Start with a curvature between 0.1 and 1.0. The best value depends on the problem, so treat `c` as a hyperparameter or learn it with `LearnableCurvature`. By default `LearnableCurvature` clamps `c` to `[init_c / 10, init_c * 10]`, and a value on a bound moves back inside once the loss pulls it inward. |
+| Float precision | Float32 works for `Hyperboloid` and `ProperVelocity` at modest depths. For high curvature, deep `Poincare` networks or points near the ball's boundary, enable `jax_enable_x64` and pass `dtype=jnp.float64` to manifolds and layers; the parameters stay float32 under the default `param_dtype`. See [Precision on GPUs](numerical-stability/precision-on-gpus.md#float64-and-the-x64-mode). |
+| Layer init | Keep each layer's default: fan-in uniform for `HyperboloidHTCLinear`, row norm for `PoincarePPLinear` and `HyperboloidPLFCLinear`, fan-out with an automatic gain for `HyperboloidFGGLinear`. Standard He or Xavier init is too large for most hyperbolic layers, and a fixed small bound can freeze a deep stack without any NaN. See [Initialization scales](nn-layers.md#initialization-scales). |
 
-## Common Training Failures
+## Common training failures
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
-| NaN loss in the first step | Init too large (such as a He/Xavier override) or learning rate too high for a wide/deep stack | Keep each layer's default init and lower the learning rate |
-| Stuck at random-chance accuracy (`Poincare`) | Curvature too high — features hit the float32 ball ceiling where gradients vanish | Try a smaller curvature in the 0.1–1.0 range (or learn `c` with per-layer `LearnableCurvature`), enable float64, or switch to `Hyperboloid` |
-| Loss explodes after warmup (`Hyperboloid` float32) | Ambient drift or large radii past float32 precision | Call `jax.vmap(manifold.proj, in_axes=(0, None))(x, c)` on hand-built points, bound radii with `HyperboloidGyroRMSNorm`, or switch to float64 |
-| Training loss decreases but eval is erratic | Precision or mode mismatch between train and eval | Use the same input and layer `dtype` in both paths and call `model.eval()` for batch-norm / dropout layers |
-| Using `riemannian_adam` for Euclidean-weighted layers | Wrong optimizer for `HyperboloidHTCLinear`, `HyperboloidFGGLinear`, `PoincarePPLinear`, or `PVLinear` | Switch to `optax.adam` — see [Optimizers Guide](optimizers.md) |
+| NaN loss in the first step | an init that is too large, such as a He or Xavier override, or a learning rate too high for a wide, deep stack | keep each layer's default init and lower the learning rate |
+| accuracy stuck at chance (`Poincare`) | a curvature so high that features hit the float32 ball ceiling, where the gradients vanish | try a smaller curvature in the range 0.1 to 1.0 or learn `c` per layer with `LearnableCurvature`, enable float64, or switch to `Hyperboloid` |
+| the loss explodes after warmup (`Hyperboloid`, float32) | drift off the hyperboloid, or radii past float32 precision | call `jax.vmap(manifold.proj, in_axes=(0, None))(x, c)` on hand-built points, bound the radii with `HyperboloidGyroRMSNorm`, or switch to float64 |
+| the training loss decreases but evaluation is erratic | a precision or mode mismatch between training and evaluation | use the same input and layer `dtype` in both, and call `model.eval()` for batch-norm and dropout layers |
+| `riemannian_adam` trains layers with Euclidean weights only | the wrong optimizer for `HyperboloidHTCLinear`, `HyperboloidFGGLinear`, `PoincarePPLinear` or `PVLinear`; it adds overhead with no benefit | switch to `optax.adam` (see [Riemannian optimizers](optimizers.md)) |
 
-## See Also
+## See also
 
-- **[NN Layers Guide](nn-layers.md)** — choosing layers, composition patterns, and channel conventions.
-- **[Optimizers Guide](optimizers.md)** — when (rarely) you need Riemannian optimization.
-- **[Numerical Stability Guide](numerical-stability/index.md)** — float32 vs. float64 and per-model limits.
-- **[Manifolds Guide](manifolds.md)** — manifold operations, curvature workflows, and common pitfalls.
+- [Neural network layers](nn-layers.md): choosing layers, composition patterns and channel conventions.
+- [Riemannian optimizers](optimizers.md): the few cases that need a Riemannian optimizer.
+- [Numerical stability](numerical-stability/index.md): float32 or float64, and where each model stops.
+- [Manifolds](manifolds.md): manifold operations, curvature, and common pitfalls.
