@@ -4,11 +4,10 @@ Probability distributions on hyperbolic manifolds.
 
 ## Overview
 
-Hyperbolix provides wrapped normal distributions (Poincaré ball, hyperboloid) and a Riemannian-uniform distribution on a Poincaré geodesic ball, as plain functions. Uses include:
-
-- Variational Autoencoders (VAEs) with hyperbolic latent spaces
-- Bayesian neural networks on manifolds
-- Uncertainty quantification in hyperbolic embeddings
+Hyperbolix provides wrapped normal distributions on the Poincaré ball and the hyperboloid, and a
+uniform distribution on a geodesic ball of the Poincaré ball, as plain functions. Typical uses are
+hyperbolic latent spaces in variational autoencoders, Bayesian neural networks on manifolds, and
+uncertainty estimates for hyperbolic embeddings.
 
 ## Riemannian Uniform Distribution
 
@@ -19,12 +18,16 @@ Hyperbolix provides wrapped normal distributions (Poincaré ball, hyperboloid) a
       show_source: true
       heading_level: 4
 
-Samples uniformly with respect to the Riemannian volume measure within a geodesic ball $B(\text{center}, R)$ on the Poincaré ball. Uses geodesic polar decomposition: direction from $S^{n-1}$ (Muller method), radial component from $p(r) \propto \sinh^{n-1}(\sqrt{c}\,r)$.
+`uniform_poincare` samples uniformly with respect to the Riemannian volume within a geodesic
+ball $B(\text{center}, R)$ of the Poincaré ball. It draws in geodesic polar coordinates: the
+direction from $S^{n-1}$ by Muller's method, and the radius from
+$p(r) \propto \sinh^{n-1}(\sqrt{c}\,r)$. For $n = 2$ the radius has a closed form through
+$u = \cosh(\sqrt{c}\,r) - 1$. For $n \geq 3$ it is drawn by rejection sampling in a
+`jax.lax.while_loop`, which compiles under `jax.jit`; radii too small or too large for the loop
+are drawn in closed form. Use it for uniform priors in hyperbolic VAEs, or to spread test points
+evenly over a geodesic ball.
 
-- For $n=2$: closed-form radial sampling via $u = \cosh(\sqrt{c}\,r) - 1$
-- For $n \geq 3$: rejection sampling with `jax.lax.while_loop` (JIT-compatible); for radii too small or too large for the loop, the radius is drawn in closed form.
-
-**Usage:**
+#### Example
 
 ```python
 from hyperbolix.distributions import uniform_poincare
@@ -53,18 +56,20 @@ log_p = uniform_poincare.log_prob(samples, 1.0, radius=1.0)
 print(jnp.allclose(log_p, log_p[0]))  # True — uniform
 ```
 
-**Use cases**: uniform priors for hyperbolic VAEs, and test points spread evenly over a geodesic ball.
-
 ## Wrapped Normal Distribution
 
-The wrapped normal distribution extends the Gaussian distribution to hyperbolic manifolds by wrapping Euclidean Gaussians via the exponential map.
+The wrapped normal distribution carries a Euclidean Gaussian onto a hyperbolic manifold with the
+exponential map. `sample` and `log_prob` take the noise through one of two keyword arguments:
 
-`sample` and `log_prob` take the noise as one of two keyword arguments: `scale=` takes
-standard deviations (a scalar, a vector `(n,)` of per-axis values, or `(B, n)` with one
-row per mean), and `cov=` takes a full covariance (`(n, n)` or `(B, n, n)`).
+| Argument | Accepts |
+|---|---|
+| `scale=` | standard deviations: a scalar, a vector `(n,)` of per-axis values, or `(B, n)` with one row per mean |
+| `cov=` | a full covariance, `(n, n)` or `(B, n, n)` |
 
 !!! note "Differs from the reference"
-    `wrapped_normal_hyperboloid` implements Nagano et al. (2019) and `wrapped_normal_poincare` implements Mathieu et al. (2019). Unlike HyperbolicCV's `wrapped_normal.py` (which omits `√c` in the hyperboloid log-determinant and rescales covariances by `2.5/sqrt(dim)` when `dim > 6`), Hyperbolix uses the curvature-general log-determinant `(n - 1)·log(sinh(√c·r)/(√c·r))` (evaluated with a small-argument Taylor branch and a large-argument `log(-expm1(-2x))` branch, without clipping `sinh`) and uses `scale=` and `cov=` as given (pass a pre-multiplied `cov=` to match HyperbolicCV's heuristic). `wrapped_normal_poincare` uses the same stable log-determinant without a `1e-15` norm floor.
+    `wrapped_normal_hyperboloid` follows Nagano et al. (2019), and `wrapped_normal_poincare` follows Mathieu et al. (2019).
+    HyperbolicCV's hyperboloid log-determinant lacks `√c` and is correct only at `c = 1`; the library fixes it with the curvature-general form `(n - 1)·log(sinh(√c·r)/(√c·r))`.
+    HyperbolicCV multiplies the covariance by `2.5/sqrt(dim)` above dimension 6, while the library uses `scale=` and `cov=` as given, so pass a pre-multiplied `cov=` to match it.
 
 ### Poincaré Wrapped Normal
 
@@ -232,11 +237,11 @@ where $n$ is the manifold dimension and $r$ the Riemannian norm of $v$.
 
 ## Numerical Considerations
 
-At very small scales `scale` or far means in float32, storage rounding of the sampled
-points limits the accuracy of `log_prob` and its gradients with respect to the mean
-(for a sample `0.5` from a far mean on the hyperboloid, the float32 mean gradient is
-off by about `5e-3` at scaled radius `a = 12` and `0.3` at `a = 16`); use float64 when
-higher precision is needed.
+In float32, at a very small `scale` or for a far mean, the rounding of the stored samples limits
+the accuracy of `log_prob` and of its gradient with respect to the mean. Take a sample at distance
+`0.5` from a far mean on the hyperboloid, displaced across the mean's ray: the float32 gradient
+has a relative error of about `5e-3` at scaled radius `a = 12` and `0.3` at `a = 16`. Use float64
+where you need more precision.
 
 !!! note "Curvature"
     For a fixed σ, the geodesic distance of a sample from μ has the same distribution for every
