@@ -47,12 +47,12 @@ uv run pytest tests/nn/
 uv run pytest tests/nn/test_hyperboloid_fgg.py
 uv run pytest tests/test_manifolds.py::test_dist_properties -v
 
-# Fast slice: dimension 2, float32 only (ids spell the dimension as a bare
-# number, e.g. [PoincareBall-c1-2-float32-10]; 134 of 650 tests in test_manifolds.py)
-uv run pytest -k "2-float32"
+# Fast slice: dimension 2, float32 only (ids read manifold-curvature-dtype-seed-dimension,
+# e.g. [PoincareBall-c1-float32-10-2]; 131 of 729 tests in test_manifolds.py)
+uv run pytest tests/test_manifolds.py -k "float32-10-2"
 ```
 
-Out of memory: use fewer xdist workers (`-n 4`) or the `-k "2-float32"` slice.
+Out of memory: use fewer xdist workers (`-n 4`) or the `-k "float32-10-2"` slice.
 Passes locally but fails in CI: check `uv lock --check` and `.python-version`
 (the Python version CI uses).
 
@@ -132,9 +132,9 @@ adding a neural network layer, and contributing documentation.
 1. **Implement the `Manifold` protocol** (`hyperbolix/manifolds/protocol.py`)
    on a new class. Required methods, all single-point `(dim,) → scalar` or
    `(dim,) → (dim,)`:
-    - `proj`, `dist`, `dist_0`
+    - `origin`, `proj`, `dist`, `dist_0`
     - `expmap`, `expmap_0`, `logmap`, `logmap_0`
-    - `addition`, `scalar_mul`, `retraction`
+    - `addition`, `gyro_difference`, `scalar_mul`, `retraction`
     - `ptransp`, `ptransp_0`
     - `tangent_inner`, `tangent_norm`, `tangent_proj`
     - `egrad2rgrad`, `is_in_manifold`, `is_in_tangent_space`
@@ -171,10 +171,11 @@ manifold class are needed to support it.
    `Euclidean`). See [Manifolds Guide § Dimension and Curvature
    Conventions](https://timoklein.github.io/hyperbolix/latest/user-guide/manifolds/#dimension-and-curvature-conventions)
    (`docs/user-guide/manifolds.md#dimension-and-curvature-conventions`).
-2. **Use the family's init scale.** Standard He/Xavier is too large for
+2. **Use the family's init scale.** Standard He/Xavier is too large for most
    hyperbolic layers; reuse the convention of the closest family (fan-in
-   uniform for `HyperboloidHTCLinear`, norm-preserving fan-out normal with
-   `init="fan_out"` and automatic `init_gain=None` for FGG —
+   uniform for `HyperboloidHTCLinear`, fan-out normal with `init="fan_out"`
+   and automatic `init_gain=None` for FGG, norm-preserving in
+   `HyperboloidFGGLinear` —
    `init="eye"`/`"lorentz_kaiming"` restores the older BatchNorm-regime
    reference — `init="row_norm"` for `PoincarePPLinear` and
    `HyperboloidPLFCLinear`, etc.). See
