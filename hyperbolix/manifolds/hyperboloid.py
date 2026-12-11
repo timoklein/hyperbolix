@@ -391,7 +391,7 @@ def _addition_spatial(
 
 # Scaled spatial radius √c·‖x_s‖ at or below which a point counts as near the origin. A pair with a near point
 # takes the displacement form of `_logmap_impl` and the Cartesian chart of `_gyro_difference_spatial`, and
-# `_polar_frame` gives its scalars the divisor 1; a near base point takes the Cartesian chart of `_expmap_spatial` and
+# `_polar_frame` gives its near point the divisor 1; a near base point takes the Cartesian chart of `_expmap_spatial` and
 # `_ptransp_spatial`.
 _NEAR_ORIGIN = 1e-1
 
@@ -812,11 +812,11 @@ class _PolarFrame(NamedTuple):
     # --- regions
     pair_near: Array  # either scaled spatial radius at most _NEAR_ORIGIN
     near_sel: Array  # pair_near and no overflowed time coordinate: every reader takes another form
-    # --- the unit vectors and their chord; divisor 1 where near_sel
+    # --- the unit vectors and their chord; divisor 1 for a near point where near_sel
     x_dir_D: Float[Array, "dim"]  # x_s / r_x_dir
     y_dir_D: Float[Array, "dim"]
     w_D: Float[Array, "dim"]  # x̂ - ŷ
-    r_x_dir: Float[Array, ""]  # r_x_pos, or 1 where near_sel
+    r_x_dir: Float[Array, ""]  # r_x_pos, or 1 where near_sel and x is near the origin
     r_y_dir: Float[Array, ""]
     q_scale: Float[Array, ""]  # k = √c·√r_x·√r_y/2
     chord_sq: Float[Array, ""]  # ‖x̂ - ŷ‖² as a sum of squares
@@ -853,8 +853,9 @@ def _polar_frame(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c
 
     **A pair with a point near the origin** (``near_sel``) takes another form in every reader: the Cartesian chart
     in ``_gyro_difference_spatial``, the displacement form in ``_logmap_impl``, the Cartesian or hybrid form in
-    ``_ptransp_spatial``. Its frame scalars are computed with the divisor 1 in place of the radii (a scalar
-    select), so that the first and second derivatives through the unselected arm stay finite at any radius.
+    ``_ptransp_spatial``. Its frame scalars are computed with the divisor 1 in place of the radius of a point near the
+    origin (a scalar select; a far partner keeps its own radius), so that the first and second derivatives through
+    the unselected arm stay finite at any radius.
 
     **What is computed.** Three rescaled reductions (:func:`_scaled_sq`): one per point (its norm) and one of
     ``x̂ - ŷ``. Everything after the reductions is scalar (:func:`_half_angle_scalars`).
@@ -932,8 +933,10 @@ def _polar_frame(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c
 
     # --- unit vectors and chord; divisor 1 in a pair that every reader takes elsewhere ------------------------
     near_sel = pair_near & ~overflowed
-    r_x_dir = jnp.where(near_sel, one, r_x_pos)
-    r_y_dir = jnp.where(near_sel, one, r_y_pos)
+    # Divisor 1 only for the point near the origin: a far partner keeps its own radius, or its unselected products
+    # reach ‖y_s‖³ and overflow float32 past scaled radius 30 (a NaN gradient through the select).
+    r_x_dir = jnp.where(near_sel & x_near, one, r_x_pos)
+    r_y_dir = jnp.where(near_sel & y_near, one, r_y_pos)
     q_scale = (0.5 * sqrt_c) * (jnp.sqrt(r_x_dir) * jnp.sqrt(r_y_dir))
     x_dir_D = x_s_D / r_x_dir
     y_dir_D = y_s_D / r_y_dir
