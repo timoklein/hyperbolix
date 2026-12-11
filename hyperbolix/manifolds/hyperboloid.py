@@ -670,7 +670,7 @@ def _half_angle(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c:
 
         S² = g² + k²·‖w‖²,   g = (x₀ - y₀)/(2·√x₀·√y₀),   k = √c·√x₀·√y₀/2,   w = x_s/x₀ - y_s/y₀
 
-    (``w`` is the chord of the two points in the Beltrami-Klein model, scaled by ``1/√c``). Both terms are
+    (``w`` is the chord of the two points in the Beltrami-Klein model, scaled by ``√c``). Both terms are
     non-negative and nothing is a square root of a spatial norm, so ``S²`` is analytic at the origin, at a
     coincident pair (where its Hessian is ``c/2`` times the Minkowski metric of ``dx - dy``) and on every ray.
 
@@ -693,10 +693,11 @@ def _half_angle(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c:
     with the subtraction into a fused multiply-add, which breaks ``w(y, x) == -w(x, y)`` and leaves a rounding residue
     at ``x = y``, and on a coordinate axis ``m/√(m·m)`` is exactly 1 where ``(1/m)·m`` need not be. So ``S`` is bitwise
     symmetric, a coincident pair gives ``w = 0`` exactly (value 0, gradient 0), and two points on one coordinate axis
-    past the radius where the quotient rounds to 1 give ``w = 0`` exactly. Each quotient is bounded by ``1/√c``, the
-    derivatives are those of the plain expression at every order, and the gradient is continuous everywhere. Under a
-    vmap over all pairs of two point sets the quotients stay one array per point, and only the per-pair difference is
-    recomputed inside the reductions over ``w``.
+    give ``w = 0`` exactly once both quotients round to ±1, past a scaled radius of about 9 in float32. Each quotient
+    has norm ``tanh`` of the point's scaled radius, below 1, the derivatives are those of the plain expression at
+    every order, and the gradient is continuous everywhere. Under a vmap over all pairs of two point sets the
+    quotients stay one array per point, and only the per-pair difference is recomputed inside the reductions over
+    ``w``.
 
     **Non-finite inputs.** A stored time coordinate that is ``±inf`` or NaN replaces ``g`` by ``±inf`` (exactly one
     point infinitely far) or NaN (two, or a NaN), so ``S`` is not finite. A NaN spatial entry or ``c`` gives NaN.
@@ -705,9 +706,9 @@ def _half_angle(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c:
     ``eps·r/‖x_s - y_s‖``, ``r`` the spatial norm: the stored points' own rounding, at every radius. The rounding of
     ``w`` enters ``S`` multiplied by ``k ≈ e^((a+b)/2)/2`` (``a``, ``b`` the scaled radii), in quadrature with ``g``.
     For two points on a generic ray, where ``S`` is ``|g|`` and ``w`` is a rounding residue, the float32 relative error
-    grows as ``(eps·e^a)²/(4·S²)``: for two points a unit apart (median / max) 4e-7 / 5e-6 at ``a = 10``, 2e-6 / 2e-5
-    at 11, 2e-5 / 2e-4 at 12, 1e-4 / 2e-3 at 13, 1e-3 / 9e-3 at 14. On a coordinate axis ``w`` is exactly 0 there and
-    the error stays at the rounding of the result. Past the float32 storage floor (``a ≈ 16.6``) the result is no
+    grows as ``(eps·e^a)²/(4·S²)``: for two points a unit apart (median / max, ``c = 1`` and 0.1) 4e-7 / 6e-6 at
+    ``a = 10``, 3e-6 / 4e-5 at 11, 2e-5 / 3e-4 at 12, 2e-4 / 2e-3 at 13, 1e-3 / 1e-2 at 14. On a coordinate axis the
+    error stays below 2e-7 from ``a = 6`` to 16. Past the float32 storage floor (``a ≈ 16.6``) the result is no
     longer accurate for pairs on a generic ray.
 
     **Limits.** The rebuilt time coordinate divides by ``c·lo²``, ``lo`` the power of two near a point's largest
