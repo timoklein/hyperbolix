@@ -710,13 +710,17 @@ def _half_angle(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c:
     the error stays at the rounding of the result. Past the float32 storage floor (``a ≈ 16.6``) the result is no
     longer accurate for pairs on a generic ray.
 
-    **Limits.** The gradient of ``dist`` overflows for ``c`` below about ``3e-27`` (float32). A spatial part whose
-    largest entry is below ``2.5e-32`` (float32, ``1e-258`` float64) loses its smallest squares
-    (:func:`_divisor_floor`), and ``dist`` against a point at the origin returns 0 with every derivative 0, the
-    derivatives of the value returned. The Hessian of ``dist`` against a point at the origin, whose true size is
-    ``1/r``, overflows in its intermediates under forward over reverse (``jax.hessian``) and forward over forward
-    for a spatial part from about 3e-32 to 6e-26 (float32; 1e-256 to 7e-206 float64). Reverse over reverse is
-    finite there.
+    **Limits.** The rebuilt time coordinate divides by ``c·lo²``, ``lo`` the power of two near a point's largest
+    spatial entry (at least ``2^-42`` float32, ``2^-340`` float64, and 1 at the exact origin), so under ``jit``
+    ``dist`` and its gradient are NaN once ``c·lo²`` falls below the smallest normal number (eagerly once its
+    reciprocal overflows, about 4 times lower). In float32 that is ``c`` below 2.2e-13 for a point whose largest
+    spatial entry is under 2.3e-13, below 1.8e-37 at spatial norm 0.8, and a subnormal ``c`` at the exact origin; in
+    float64, ``c`` below about 1e-103 for a point within ``2^-340`` of the origin. A spatial part whose largest entry
+    is below ``2.5e-32`` (float32, ``1e-258`` float64) loses its smallest squares (:func:`_divisor_floor`), and
+    ``dist`` against a point at the origin returns 0 with every derivative 0, the derivatives of the value returned.
+    The Hessian of ``dist`` against a point at the origin, whose true size is ``1/r``, overflows in its intermediates
+    under forward over reverse (``jax.hessian``) and forward over forward for a spatial part from about 3e-32 to
+    6e-26 (float32; 1e-256 to 7e-206 float64). Reverse over reverse is finite there.
 
     Args:
         x: Hyperboloid point, shape (dim+1,)
