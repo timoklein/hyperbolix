@@ -742,8 +742,10 @@ def _gradients_either_side(fn, c: float, x_s_of, y_A):
 def test_gradient_is_continuous_at_scaled_radius_0_1_and_across_equal_radii(name: str, c: float) -> None:
     """Float64, ``y`` at scaled radius 1. At ``√c·‖x_s‖ = 0.1·(1 ∓ 1e-6)`` the raw ambient gradient in ``x`` changes
     by no more than the step moves it (the previous build switched formulas there and jumped by 0.23 of its norm).
-    Across ``x₀ = y₀`` (``x`` at scaled radius 1·(1 ∓ 1e-9)) the Riemannian gradient is continuous and the raw
-    gradient changes only along the normal ``J·x = (-x₀, x_s)``: the two arms of the chord ``w`` agree on the sheet."""
+    Across ``x₀ = y₀`` (``x`` at scaled radius 1·(1 ∓ 1e-9)) the raw and the Riemannian gradient are continuous, and
+    the raw gradient's time component is exactly 0: the chord's derivative does not depend on the arm that gives its
+    value, and the time coordinates are rebuilt from the spatial parts (a build with one arm per sign of the gap
+    jumped by twice the gradient's size along the normal ``J·x``)."""
     fn = _SQUARED_AND_DIST[name]
     gen = np.random.default_rng(5)
     for _ in range(5):
@@ -763,6 +765,8 @@ def test_gradient_is_continuous_at_scaled_radius_0_1_and_across_equal_radii(name
         jump = grads[1] - grads[0]
         off_normal = jump - (jump @ normal) / (normal @ normal) * normal
         assert np.linalg.norm(off_normal) <= 1e-6 * np.linalg.norm(grads[0]), (jump, normal)
+        assert np.linalg.norm(jump) <= 1e-6 * np.linalg.norm(grads[0]), (jump, normal)
+        assert grads[0][0] == 0.0 and grads[1][0] == 0.0, grads
 
 
 @pytest.mark.parametrize("c", CURVATURES)

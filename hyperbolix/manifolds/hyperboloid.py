@@ -595,8 +595,8 @@ def _divisor_floor(dtype) -> float:
     return 2.0 ** (-((-jnp.finfo(dtype).minexp) // 3))
 
 
-def _scaled_sq(v_D: Float[Array, "dim"]) -> tuple[Float[Array, ""], Float[Array, ""], Array]:
-    """``(lo, sq, is_zero)`` with ``sq = sum((v/lo)**2)`` and ``lo`` a constant power of two near ``max|v|``.
+def _scaled_sq(v_D: Float[Array, "dim"]) -> tuple[Float[Array, ""], Float[Array, "dim"], Float[Array, ""]]:
+    """``(lo, u_D, sq)`` with ``u_D = v/lo``, ``sq = sum(u_D**2)`` and ``lo`` a constant power of two near ``max|v|``.
 
     ``safe_norm``'s rescaled reduction with the divisor floored at :func:`_divisor_floor`. The norm is
     ``lo*sqrt(sq)``, the polynomial ``sum(v**2)`` is ``(sq*lo)*lo``: a polynomial has the right second
@@ -607,7 +607,8 @@ def _scaled_sq(v_D: Float[Array, "dim"]) -> tuple[Float[Array, ""], Float[Array,
     """
     scale = jnp.max(jnp.abs(jax.lax.stop_gradient(v_D)), axis=-1)
     lo = jnp.maximum(_pow2_divisor(scale), jnp.asarray(_divisor_floor(v_D.dtype), dtype=v_D.dtype))
-    return lo, jnp.sum((v_D / lo) ** 2, axis=-1), scale == 0.0
+    u_D = v_D / lo
+    return lo, u_D, jnp.sum(u_D**2, axis=-1)
 
 
 def _half_angle_scalars(
@@ -659,30 +660,6 @@ class _HalfAngle(NamedTuple):
     cosh_half: Float[Array, ""]  # C = sqrt(1 + S²), smooth on every pair
 
 
-def _pow2_reciprocal(p: Float[Array, ""]) -> Float[Array, ""]:
-    """``1/p`` for a power of two ``p`` in the normal range whose reciprocal is normal, built from the exponent bits.
-
-    Exact, and not a division: XLA's algebraic simplifier merges a chain of divisions into one division by the
-    product of the divisors, which can overflow where every single divisor is finite.
-    """
-    info = jnp.finfo(p.dtype)
-    int_dtype = {2: jnp.int16, 4: jnp.int32, 8: jnp.int64}[p.dtype.itemsize]
-    biased_exponent = lax.bitcast_convert_type(p, int_dtype) >> info.nmant
-    bias2 = 2 * (2 ** (info.nexp - 1) - 1)  # the biased exponent of 1/p is bias2 minus that of p
-    return lax.bitcast_convert_type((bias2 - biased_exponent).astype(int_dtype) << info.nmant, p.dtype)
-
-
-def _pow4_split(t: Float[Array, ""]) -> tuple[Float[Array, ""], Float[Array, ""], Float[Array, ""]]:
-    """``(p, 1/p, m)`` with ``t = m·p²``, ``p`` a constant power of two (``2^⌊log2 √t⌋``) and ``m`` in ``[1, 4)``.
-
-    ``p`` is a constant for autodiff, ``√t = p·√m`` exactly, and ``m`` is formed without a division. For ``t`` at
-    0, ``inf`` or NaN, ``p = 1``.
-    """
-    p = _pow2_divisor(jax.lax.stop_gradient(jnp.sqrt(t)))
-    inv_p = _pow2_reciprocal(p)
-    return p, inv_p, (t * inv_p) * inv_p
-
-
 def _half_angle(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c: ScalarCurvature) -> _HalfAngle:
     """``S = sinh(θ/2)``, ``θ = √c·d(x, y)``, of the pair ``(x, y)`` in one form for every pair, ``S²`` a polynomial.
 
@@ -691,53 +668,55 @@ def _half_angle(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c:
 
     **The form.** On the sheet ``c·x₀² - c·‖x_s‖² = 1``::
 
-        S² = (c·x₀·y₀/4)·‖w‖² + (x₀ - y₀)²/(4·x₀·y₀),      w = x_s/x₀ - y_s/y₀
+        S² = g² + k²·‖w‖²,   g = (x₀ - y₀)/(2·√x₀·√y₀),   k = √c·√x₀·√y₀/2,   w = x_s/x₀ - y_s/y₀
 
     (``w`` is the chord of the two points in the Beltrami-Klein model, scaled by ``1/√c``). Both terms are
-    non-negative, nothing is a square root of a spatial norm and ``x₀, y₀ ≥ 1/√c``, so ``S²`` is analytic at the
-    origin, at a coincident pair (where its Hessian is ``c/2`` times the Minkowski metric of ``dx - dy``) and on every
-    ray. ``S²`` is formed as ``half_sq·half_lo²`` with ``half_lo`` a constant power of two near ``S``, and the
-    factor ``k = √c·√x₀·√y₀/2`` meets ``w`` only after the rescaling of ``w``'s reduction, so no factor overflows
-    for a partner up to the float32 coordinate limit.
+    non-negative and nothing is a square root of a spatial norm, so ``S²`` is analytic at the origin, at a
+    coincident pair (where its Hessian is ``c/2`` times the Minkowski metric of ``dx - dy``) and on every ray.
 
-    **The radial gap** is read off the spatial parts, never off the difference of the stored time coordinates
-    (which cancels for a close pair): on the sheet ``x₀ - y₀ = (r_x² - r_y²)/(x₀ + y₀)``, so with ``T = x₀ + y₀``
-    and ``r² = (sq·lo)·lo`` from each point's own rescaled reduction (:func:`_scaled_sq`)::
+    **Time coordinates from the spatial parts.** Each point is read as ``u = x_s/lo`` and ``sq = ‖u‖²``
+    (:func:`_scaled_sq`, ``lo`` a constant power of two near ``max|x_s|``), and ``x₀ = √(1/c + ‖x_s‖²)`` enters
+    only as ``a = lo/x₀ = 1/√(sq + 1/(c·lo²))``, at most 1 (``√c·lo`` at the origin). So the result is that of the
+    projected points, smooth at the origin, and its gradient with respect to a stored time coordinate is 0. The
+    stored time coordinates are read only so that a non-finite one stays loud (below).
 
-        g = (x₀ - y₀)/(2·√x₀·√y₀) = ½·(r_x²/(√x₀·√y₀·T) - r_y²/(√x₀·√y₀·T))
-        δ = 1/x₀ - 1/y₀           = r_y²/(x₀·y₀·T) - r_x²/(x₀·y₀·T)
+    **The radial gap** is not a difference of time coordinates (it cancels for a close pair) but of the spatial
+    sums of squares, through ``x₀ - y₀ = (r_x² - r_y²)/(x₀ + y₀)``::
 
-    Each of the four terms is a product of factors at most 1 (``lo/x₀``, ``lo/T``) and ``sq ≤ 4·D``.
+        δ = 1/x₀ - 1/y₀ = t_y - t_x,   t_x = r_x²/(x₀·y₀·(x₀ + y₀)) = (sq_x·a_x²)/(1 + y₀/x₀) · (1/y₀)
 
-    **The vector** ``w`` is not formed as the difference of two quotients: near the origin both are ``O(r)`` and
-    their difference loses ``eps·r/‖x_s - y_s‖`` for a close pair. It is split at the larger time coordinate::
+    every factor at most 1 (``1/y₀`` at most ``√c``), and ``g = -δ·√x₀·√y₀/2``. No factor overflows and no
+    divisor of a derivative exceeds ``1 + y₀/x₀``, for a partner up to the float32 coordinate limit.
 
-        w = (x_s - y_s)/y₀ + δ·x_s    if x₀ < y₀,        w = (x_s - y_s)/x₀ + δ·y_s    otherwise
+    **The chord: value from a split, derivative from the plain expression.** ``x_s/x₀ - y_s/y₀`` as written loses
+    ``eps·r/‖x_s - y_s‖`` for a close pair near the origin. Its value is taken from the split at the larger time
+    coordinate, ``(x_s - y_s)/y₀ + δ·x_s`` for ``δ > 0`` (mirrored for ``δ < 0``), where the coordinate difference
+    is exact for a close pair (Sterbenz) and ``δ`` is ``O(c·r²)``. Its derivatives are those of
+    ``a_x·u_x - a_y·u_y`` (``= x_s/x₀ - y_s/y₀``)::
 
-    both equal to ``x_s/x₀ - y_s/y₀`` on the sheet. The coordinate difference is exact for a close pair (Sterbenz),
-    ``|δ|·r ≤ 1`` on the side it multiplies, and ``δ`` is ``O(c·r²)`` near the origin. The arm is chosen on the
-    sign of ``δ``, a constant for autodiff; at ``δ = 0`` it is the arm whose divisor is ``max(x₀, y₀)``. Swapping
-    the arguments negates ``δ`` and selects the mirrored arm with the same divisor, so ``w(y, x) == -w(x, y)``
-    bitwise and ``S`` is bitwise symmetric; at a coincident pair ``w = 0`` exactly (value 0, gradient 0). Each arm
-    is an identity on the sheet, so either has the exact derivative along the sheet, at a tie too. The two arms
-    differ off the sheet: the gradient with respect to the stored ambient coordinates changes by a covector normal
-    to the sheet (along ``J·x``) where ``x₀ = y₀`` is crossed. Its tangential part, the Riemannian gradient, and
-    every derivative through points that stay on the sheet are continuous.
+        w = s·(x_s - y_s) + (k_x·u_x - k_y·u_y),     s = sg(1/max(x₀, y₀))
+        k_x = sg(lo_x·δ if δ > 0 else 0) + (a_x - sg(a_x)),   k_y = sg(-lo_y·δ if δ < 0 else 0) + (a_y - sg(a_y))
 
-    **Non-finite inputs.** A time coordinate ``±inf`` (tested on the stored coordinates, before any floor) gives
-    ``g = ±inf`` from the comparison of the two time coordinates and a chord term of 0, so ``S = inf``: the
-    distance to an infinitely far point is infinite, and a pair with two such points, or a NaN anywhere, gives
-    NaN.
+    with ``sg`` = ``stop_gradient``. ``a - sg(a)`` is exactly 0 and ``lo`` a power of two, so the value is the
+    split (where the sign of ``δ`` and the order of the rounded time coordinates disagree, ``|δ|`` is at the rounding
+    of ``1/x₀`` and the value moves by ``δ·(x_s - y_s)``, below that rounding). The differential is
+    ``s·(dx_s - dy_s) + sg_x·du_x - sg_y·du_y + da_x·u_x - da_y·u_y`` with ``s + sg_x/lo_x = 1/x₀``, that of
+    ``a_x·u_x - a_y·u_y`` at every order whichever arm gave the value. So no derivative depends on the arm, the
+    gradient is continuous across ``x₀ = y₀``, and a tie needs only a symmetric value. Swapping the arguments
+    negates ``δ`` and selects the mirrored arm with the same ``s``; one of ``k_x``, ``k_y`` is exactly 0, so a fused
+    multiply-add cannot break ``w(y, x) == -w(x, y)``, and ``S`` is bitwise symmetric. At a coincident pair ``w = 0``
+    and ``δ = 0`` exactly (value 0, gradient 0).
+
+    **Non-finite inputs.** A stored time coordinate that is ``±inf`` or NaN replaces ``g`` by ``±inf`` (exactly one
+    point infinitely far) or NaN (two, or a NaN), so ``S`` is not finite. A NaN spatial entry or ``c`` gives NaN.
 
     **Accuracy.** The rounding of ``w`` is about ``eps/√c`` per entry and enters ``S`` multiplied by ``k ≈
     e^((a+b)/2)/2`` (``a``, ``b`` the scaled radii), in quadrature with ``g``. For a close pair at a generic angle
     this is below the stored points' own rounding. For two points on one ray, where ``S`` is ``|g|`` and ``w`` is a
     rounding residue, the float32 relative error grows as ``(eps·e^a)²/(4·S²)``: for two points a unit apart
     (median / max over 2,000 pairs) 6e-7 / 2e-5 at ``a = 10``, 4e-6 / 1e-4 at 11, 3e-5 / 6e-4 at 12, 2e-4 /
-    6e-3 at 13, the same on a coordinate axis; a step of 0.1 along the ray is about 100 times worse. The same
-    holds for a stored time coordinate off the sheet by a relative ``δ₀``: it moves ``w`` by about ``δ₀/√c``, so
-    on a ray at large radius float32-stored points read in float64 carry the float32 error. Past the float32
-    storage floor (``a ≈ 16.6``) the result is no longer accurate for such pairs.
+    6e-3 at 13, the same on a coordinate axis; a step of 0.1 along the ray is about 100 times worse. Past the
+    float32 storage floor (``a ≈ 16.6``) the result is no longer accurate for such pairs.
 
     **Limits.** The gradient of ``dist`` overflows for ``c`` below about ``3e-27`` (float32). A spatial part whose
     largest entry is below ``2.5e-32`` (float32, ``1e-258`` float64) loses its smallest squares
@@ -756,63 +735,53 @@ def _half_angle(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c:
         The :class:`_HalfAngle` of the pair.
     """
     dtype = x.dtype
+    sg = jax.lax.stop_gradient
     c = jnp.asarray(c, dtype=dtype)
     sqrt_c = jnp.sqrt(c)
-    x_time, y_time = x[0], y[0]
-    x_s_D, y_s_D = x[1:], y[1:]
+    one = jnp.ones((), dtype=dtype)
     zero = jnp.zeros((), dtype=dtype)
+    x_time, y_time = x[0], y[0]
 
-    lo_x, sq_x, _ = _scaled_sq(x_s_D)  # r_x² = (sq_x·lo_x)·lo_x
-    lo_y, sq_y, _ = _scaled_sq(y_s_D)
-    x0 = floor_at(x_time, MIN_NORM)
-    y0 = floor_at(y_time, MIN_NORM)
-    time_sum = floor_at(x_time + y_time, MIN_NORM)
-    # Each time coordinate and their sum as m·p² with p a constant power of two and m in [1, 4). Every quantity
-    # below is scaled by multiplying with an exact 1/p and divides only by an m: the derivative of a/b with respect
-    # to b is formed as -g·a·b⁻², and b⁻² underflows once b passes 1.8e19 (float32), a partner at scaled radius 45.
-    p_x, inv_p_x, m_x = _pow4_split(x0)
-    p_y, inv_p_y, m_y = _pow4_split(y0)
-    _, inv_p_t, m_t = _pow4_split(time_sum)
-    root_m_x, root_m_y = jnp.sqrt(m_x), jnp.sqrt(m_y)
-    root_x0, root_y0 = p_x * root_m_x, p_y * root_m_y  # √x₀, √y₀
-    # Tested on the stored time coordinates: the floor turns x₀ = -inf into a finite MIN_NORM.
-    overflowed = jnp.isinf(x_time) | jnp.isinf(y_time)
+    # u = x_s/lo, sq = ‖u‖², a = lo/x₀ with x₀ = √(1/c + ‖x_s‖²) rebuilt from sq. Not `rsqrt`: its derivative forms
+    # rsqrt(z)/z, subnormal in float32 near the origin (a ≈ √c·lo, lo down to 2^-42).
+    lo_x, u_x_D, sq_x = _scaled_sq(x[1:])
+    lo_y, u_y_D, sq_y = _scaled_sq(y[1:])
+    inv_c = one / c
+    a_x = one / jnp.sqrt(sq_x + inv_c / (lo_x * lo_x))
+    a_y = one / jnp.sqrt(sq_y + inv_c / (lo_y * lo_y))
+    x0, y0 = lo_x / a_x, lo_y / a_y
+    inv_x0, inv_y0 = a_x / lo_x, a_y / lo_y
 
-    # g = (x₀ - y₀)/(2·√x₀·√y₀) and δ = 1/x₀ - 1/y₀, from the spatial reductions: the sums of
-    # ((lo_x/√x₀)·(lo_x/T))·sq_x/√y₀ and ((lo_x/x₀)·(lo_x/T))·sq_x/y₀, every factor at most 1.
-    lo_x_t = ((lo_x * inv_p_t) * inv_p_t) / m_t  # lo_x/T
-    lo_y_t = ((lo_y * inv_p_t) * inv_p_t) / m_t
-    gap_x = (((((lo_x * inv_p_x) / root_m_x) * lo_x_t) * sq_x) * inv_p_y) / root_m_y
-    gap_y = (((((lo_y * inv_p_y) / root_m_y) * lo_y_t) * sq_y) * inv_p_x) / root_m_x
-    gap = jnp.where(
-        overflowed,
-        jnp.where(x_time > y_time, jnp.inf, jnp.where(x_time < y_time, -jnp.inf, jnp.nan)),
-        0.5 * (gap_x - gap_y),
-    )
-    t_x = ((((((lo_x * inv_p_x) * inv_p_x) / m_x) * lo_x_t) * sq_x) * inv_p_y) * inv_p_y / m_y
-    t_y = ((((((lo_y * inv_p_y) * inv_p_y) / m_y) * lo_y_t) * sq_y) * inv_p_x) * inv_p_x / m_x
+    # δ = 1/x₀ - 1/y₀ from the sums of squares (see the docstring). Each term ends in a division: a product would be
+    # contracted with the subtraction into a fused multiply-add, which leaves its rounding residue at x = y.
+    t_x = ((sq_x * a_x * a_x) * inv_y0) / (one + y0 * inv_x0)
+    t_y = ((sq_y * a_y * a_y) * inv_x0) / (one + x0 * inv_y0)
     inv_gap = t_y - t_x
 
-    # w = x_s/x₀ - y_s/y₀, split at the larger time coordinate (see the docstring): (x_s - y_s)/y₀ + δ·x_s for
-    # x₀ < y₀, else (x_s - y_s)/x₀ - (-δ)·y_s. Both are identities, so either arm has the exact derivative; the
-    # selection is a constant for autodiff. A tie in δ (then δ = 0) goes to the arm whose divisor is max(x₀, y₀),
-    # which is the same divisor in both argument orders.
-    x_lt = jax.lax.stop_gradient((t_x < t_y) | ((t_x == t_y) & (x0 < y0)))  # x₀ < y₀
-    inv_p_m = jnp.where(x_lt, inv_p_y, inv_p_x)
-    m_m = jnp.where(x_lt, m_y, m_x)
-    c_x = jnp.where(x_lt, (inv_gap * p_x) * p_x, zero)  # δ·p_x², multiplying x_s/p_x²
-    c_y = jnp.where(x_lt, zero, -(inv_gap * p_y) * p_y)
-    diff_D = (((x_s_D - y_s_D) * inv_p_m) * inv_p_m) / m_m
-    w_D = diff_D + (c_x * ((x_s_D * inv_p_x) * inv_p_x) - c_y * ((y_s_D * inv_p_y) * inv_p_y))
-    lo, sq_w, _ = _scaled_sq(w_D)  # ‖w‖² = (sq_w·lo)·lo
+    # w: the value of the split at the larger time coordinate, the derivative of a_x·u_x - a_y·u_y
+    s = sg(jnp.minimum(inv_x0, inv_y0))  # 1/max(x₀, y₀)
+    k_x = sg(jnp.where(inv_gap > 0, lo_x * inv_gap, zero)) + (a_x - sg(a_x))
+    k_y = sg(jnp.where(inv_gap < 0, -(lo_y * inv_gap), zero)) + (a_y - sg(a_y))
+    w_D = s * (x[1:] - y[1:]) + (k_x * u_x_D - k_y * u_y_D)
 
-    # S² = g² + (k·lo)²·sq_w, k = √c·√x₀·√y₀/2, rescaled by the constant power of two `half_lo` near S. An overflowed
-    # pair keeps the gap alone, so an infinite time coordinate gives S = inf, not inf·0.
-    k_lo = jnp.where(overflowed, zero, ((0.5 * sqrt_c) * (root_x0 * root_y0)) * lo)
-    sq_w = jnp.where(overflowed, zero, sq_w)
+    # ‖w‖² = (sq_w·lo)·lo, `lo` the constant power of two below the triangle bound of the split rather than of max|w|:
+    # under a pair-matrix gradient a reduction over w is one more consumer of the per-pair chord, and XLA then writes
+    # the chord out instead of recomputing it. The chord is only multiplied (by the exact 1/lo), never divided.
     floor = jnp.asarray(_divisor_floor(dtype), dtype=dtype)
-    q_est = jax.lax.stop_gradient(k_lo * jnp.sqrt(sq_w))
-    half_lo = jnp.maximum(_pow2_divisor(jnp.maximum(q_est, jnp.abs(jax.lax.stop_gradient(gap)))), floor)
+    x_s_D, y_s_D = sg(x[1:]), sg(y[1:])
+    bound = s * jnp.max(jnp.abs(x_s_D - y_s_D)) + (
+        sg(k_x) * jnp.max(jnp.abs(sg(u_x_D))) + sg(k_y) * jnp.max(jnp.abs(sg(u_y_D)))
+    )
+    lo = jnp.maximum(_pow2_divisor(bound), floor)
+    sq_w = jnp.sum((w_D * (one / lo)) ** 2)
+
+    # S² = g² + (k·lo)²·sq_w, rescaled by the constant power of two `half_lo` near S. The gap's sign is not used.
+    root = jnp.sqrt(x0) * jnp.sqrt(y0)
+    loud = jnp.where(x_time < y_time, jnp.inf, jnp.where(x_time > y_time, -jnp.inf, jnp.nan))
+    gap = jnp.where(jnp.isfinite(x_time) & jnp.isfinite(y_time), (0.5 * root) * inv_gap, loud)
+    k_lo = ((0.5 * sqrt_c) * root) * lo
+    q_est = sg(k_lo * jnp.sqrt(sq_w))
+    half_lo = jnp.maximum(_pow2_divisor(jnp.maximum(q_est, jnp.abs(sg(gap)))), floor)
     half_sq = (gap / half_lo) ** 2 + ((k_lo / half_lo) * sq_w) * (k_lo / half_lo)
 
     sinh_half, sinh_half_rescaled, sinh_half_sq, cosh_half = _half_angle_scalars(half_lo, half_sq)
@@ -937,7 +906,7 @@ def _polar_frame(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c
     tiny_sq = _divisor_floor(dtype) ** 1.5
 
     def radius(v_s_D):
-        lo, sq, _ = _scaled_sq(v_s_D)
+        lo, _, sq = _scaled_sq(v_s_D)
         # The double `where` tests `sq` itself, not the zero vector: `sq` underflows to 0 below a largest entry of
         # 2.5e-32 (float32). Below `tiny_sq` the root reads `sq` through `stop_gradient`: the second derivative of
         # `sqrt(sq)` overflows there, and an unselected scalar turned it into a NaN derivative. Same value.
@@ -976,7 +945,7 @@ def _polar_frame(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c
     x_dir_D = x_s_D / r_x_dir
     y_dir_D = y_s_D / r_y_dir
     w_D = x_dir_D - y_dir_D
-    lo, sq_w, _ = _scaled_sq(w_D)
+    lo, _, sq_w = _scaled_sq(w_D)
     chord_sq = (sq_w * lo) * lo  # unit vectors: between 0 and 4
 
     # S² = P² + k²·‖w‖², rescaled by the constant power of two `half_lo` near S
