@@ -236,7 +236,8 @@ class HyperboloidMoEGate(nnx.Module):
         training step, over all tokens of the step (gather ``mask`` across data shards first); its
         ``speed`` (``gamma``) was 0.001 for the first 14.3T tokens. The HELM paper takes its
         auxiliary-loss-free balancing from DeepSeek-V3 and describes it as dynamically updating a
-        bias term; it states neither the rule nor the speed.
+        bias term; it states neither the rule nor the speed. HELM's code sets the speed to 0.005
+        (``config/args.py``, ``bias_update_speed``).
 
         Parameters
         ----------
