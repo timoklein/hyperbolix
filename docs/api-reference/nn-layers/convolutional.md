@@ -1,46 +1,50 @@
 # Convolutional Layers
 
-2D hyperbolic convolutions and pooling for the Hyperboloid, Poincaré, and Proper
-Velocity models. For **which** conv to pick see the
+2D hyperbolic convolutions and pooling for the Hyperboloid, Poincaré and Proper Velocity models.
+For which convolution to pick, see the
 [NN Layers guide](../../user-guide/nn-layers.md#convolutional).
 
 !!! warning "Dimensional growth is internal, not in the output shape"
-    `HyperboloidFHCNNConv2D`, `HyperboloidFHNNConv2D`, `HyperboloidILNNConv2D`, and
-    `HyperboloidFGGConv2D` combine a `d + 1`-ambient input over an `N`-pixel receptive
-    field into a `(d·N) + 1`-ambient intermediate, which the kernel projects to
-    `out_channels`. The output ambient width is always `out_channels`; a larger kernel
-    changes parameter count and compute, not output width. `HyperboloidHRCConv2D`
-    does no HCat and also outputs `out_channels`.
+    `HyperboloidFHCNNConv2D`, `HyperboloidFHNNConv2D`, `HyperboloidILNNConv2D` and
+    `HyperboloidFGGConv2D` concatenate the `d + 1`-ambient points of an `N`-pixel receptive
+    field into one point of ambient width `(d·N) + 1`. The kernel projects that point to
+    `out_channels`. The output's ambient width is therefore always `out_channels`: a larger kernel
+    changes the parameter count and the compute, not the output width. `HyperboloidHRCConv2D`
+    does not concatenate and also outputs `out_channels`.
 
 ## Hyperboloid
 
-`HyperboloidFHCNNConv2D` implements HCat patch concatenation + Lorentz FC (Bdeir et al.
-2023). `HyperboloidFHCNNConv2D`, `HyperboloidFHNNConv2D` (when dropout is inactive),
-`HyperboloidILNNConv2D`, and `HyperboloidFGGConv2D` compute the exact patch-concatenated
-map natively without materializing the patch tensor: a convolution of the spatial
-coordinates with the kernel's spatial columns plus each patch's time coordinate (a
-window sum) times the kernel's time column.
+| Class | Concatenation of the receptive field | Map applied to the concatenated point |
+|---|---|---|
+| `HyperboloidFHCNNConv2D` | HCat | Lorentz fully connected map (Bdeir et al. 2023) |
+| `HyperboloidFHNNConv2D` | HCat | the map of `HyperboloidFHNNLinear` |
+| `HyperboloidFGGConv2D` | HCat | the FGG product `x @ V` |
+| `HyperboloidILNNConv2D` | LogCat (`Hyperboloid.log_radius_concat`) | PLFC (Shi et al. 2026) |
+| `HyperboloidHRCConv2D` | none | a Euclidean 2D convolution of the spatial coordinates; `hyperboloid_hrc` rebuilds the time coordinate |
 
-- **`HyperboloidFHNNConv2D`** takes the native convolution path both without an
-  activation and with an elementwise activation (`jax.nn.relu`, `jnp.tanh`, ...); the
-  constructor checks that `activation` acts elementwise and raises `ValueError`
-  otherwise (for functions of the whole point such as `hyperboloid_relu`, softmax, or
-  normalization). When dropout is active (`dropout_rate` set and `deterministic=False`,
-  the default), the layer keeps explicit patches so each HCat patch receives its own
-  mask.
-- **Border padding**: all four HCat/LogCat convolutions (`HyperboloidFHCNNConv2D`,
-  `HyperboloidFHNNConv2D`, `HyperboloidILNNConv2D`, `HyperboloidFGGConv2D`) default to
-  `pad_mode="origin"` for `"SAME"` padding (filling borders with the manifold origin)
-  and accept `pad_mode="edge"` to replicate border pixels.
-- **`HyperboloidILNNConv2D`** (Shi et al. 2026) combines LogCat
-  (`Hyperboloid.log_radius_concat`, shrink factor `exp(½(ψ(d/2) - ψ(Nd/2)))`) with PLFC.
-- **`HyperboloidHRCConv2D`** applies a Euclidean 2D convolution to the spatial
-  coordinates and reconstructs time via `hyperboloid_hrc`.
+The four concatenating layers compute the exact concatenated map without building the patch
+tensor. The map becomes a convolution of the spatial coordinates with the kernel's spatial
+columns, plus each patch's time coordinate (a window sum) times the kernel's time column.
+`HyperboloidFHNNConv2D` takes this path only while dropout is inactive. When dropout is active
+(`dropout_rate` set and `deterministic=False`, the default), it keeps explicit patches, so that
+each patch receives its own mask. Its `activation` must act elementwise (`jax.nn.relu`,
+`jnp.tanh`, ...). The constructor raises `ValueError` for a function of the whole point, such
+as `hyperboloid_relu`, a softmax or a normalization.
+
+The four concatenating layers default to `pad_mode="origin"`, which fills the border of
+`"SAME"` padding with the manifold origin; `pad_mode="edge"` replicates the border pixels
+instead. LogCat in `HyperboloidILNNConv2D` scales the radius by the shrink factor
+`exp(½(ψ(d/2) - ψ(Nd/2)))`.
+
+`HyperboloidILNNConv2D` draws its kernel from a fan-out normal with std `sqrt(1/out_spatial)`;
+`init_scale=0.02` overrides it. `HyperboloidFGGConv2D` defaults to `init="fan_out"`,
+`init_bias=0.0` and `init_gain=None`; `init="lorentz_kaiming", init_bias=0.5` selects the Kaiming
+init. Its `x @ V` product runs at `MATMUL_PRECISION` (`HIGHEST`).
 
 !!! note "Differs from the reference"
-    `HyperboloidFHCNNConv2D` draws its kernel from `N(0, 1/((C - 1)·k_h·k_w + 1))` with zero bias rather than Bdeir et al.'s `U(-s, s)` with `s = sqrt(2/((C - 1)·k_h·k_w))` (no switch back), omits the `LFC_normalize` flag, and rebuilds HCat time from spatial coordinates (`sqrt(1/c + Σ‖x_s‖²)`). `HyperboloidFHNNConv2D` inherits `HyperboloidFHNNLinear`'s time floor `1/sqrt(c) + eps`, `dropout_rate=None`, and `deterministic=False` defaults. All four HCat/LogCat convolutions default to `pad_mode="origin"` (matching Bdeir et al.'s origin border padding) and add `pad_mode="edge"`.
-
-For `HyperboloidILNNConv2D` (Shi et al. 2026), Hyperbolix uses the shrinking LogCat factor `exp(½(ψ(d/2) - ψ(Nd/2)))` and defaults to fan-out normal std `sqrt(1/out_spatial)` (`init_scale=0.02` overrides). For `HyperboloidFGGConv2D` (Klis et al. 2026), Hyperbolix defaults to `init="fan_out"`, `init_bias=0.0`, and `init_gain=None` (pass `init="lorentz_kaiming", init_bias=0.5` for the paper's Kaiming init) and runs `x @ V` at `MATMUL_PRECISION` (`HIGHEST`).
+    `HyperboloidFHCNNConv2D` draws its kernel from `N(0, 1/((C - 1)·k_h·k_w + 1))` with a zero bias, where Bdeir et al. draw kernel and bias from `U(-s, s)` with `s = sqrt(2/((C - 1)·k_h·k_w))`; no setting restores theirs.
+    It defaults to `padding="SAME"`, where Bdeir et al. use `padding=0`, and fills the border with the origin (`pad_mode="origin"`), as Bdeir et al. do.
+    Chen et al.'s FHNN code has no convolution, so `HyperboloidFHNNConv2D` differs only through its linear map, `HyperboloidFHNNLinear`: the curvature-tied time floor and `dropout_rate=None`.
 
 ::: hyperbolix.nn.HyperboloidFHCNNConv2D
     options:
@@ -64,13 +68,15 @@ For `HyperboloidILNNConv2D` (Shi et al. 2026), Hyperbolix uses the shrinking Log
 
 ## Poincaré
 
-`PoincarePPConv2D` extracts patches, applies beta-concatenation (HNN++, Shimizu
-et al. 2020) over the receptive field, and applies a `PoincarePPLinear` projection. The
-concatenated `K²·C_in` patch is mapped to `C_out`. Input is tangent by default
-(`input_space="manifold"` accepts ball points); output is always tangent vectors.
+`PoincarePPConv2D` extracts patches, beta-concatenates each receptive field (HNN++, Shimizu et
+al. 2020), and maps the concatenated `K²·C_in` patch to `C_out` with a `PoincarePPLinear`
+projection. `input_space` is required: `"tangent"` for Euclidean or tangent features,
+`"manifold"` for ball points. The output is always a tangent vector.
 
 !!! note "Differs from the reference"
-    `PoincarePPConv2D` keeps HELM's `0.5·I` default (`init="identity"`) and adds `init="row_norm"` and `init="fan_in"` (`init="fan_in", init_scale=(2*C_in*K*K*C_out)**-0.5` restores HELM's random branch). Unlike HELM's copy of van Spengler's conv (which returns ball points and defaults to `padding=0` with a `stride > 1` output-size error), Hyperbolix returns tangent vectors in closed form and defaults to `padding="SAME"` (pass `padding="VALID"` for unpadded output).
+    `PoincarePPConv2D` keeps HELM's `0.5·I` default (`init="identity"`) and adds `init="row_norm"` and `init="fan_in"`; `init="fan_in", init_scale=(2*C_in*K*K*C_out)**-0.5` restores HELM's random branch.
+    HELM's copy of van Spengler's convolution returns ball points and defaults to `padding=0`, where the library returns tangent vectors in closed form and defaults to `padding="SAME"` (`padding="VALID"` gives unpadded output).
+    The library fixes two bugs of HELM's copy: its output size is wrong for `stride > 1`, and its conformal factor is `2(1 - c‖x‖²)` instead of `2/(1 - c‖x‖²)`, so the outputs differ from HELM's.
 
 ::: hyperbolix.nn.PoincarePPConv2D
     options:
@@ -78,12 +84,12 @@ concatenated `K²·C_in` patch is mapped to `C_out`. Input is tangent by default
 
 ## Proper Velocity
 
-`PVConv2D` (Chen et al. 2026, Sec. 5.3) operates in unconstrained $\mathbb{R}^n$, so
-patch concatenation coincides with Euclidean concatenation with no beta-scaling step;
-the output width is `out_channels`. Outputs live on the PV manifold, so Euclidean
-activations apply directly between conv layers. Hyperbolix initializes the kernel with
-He scaling `sqrt(2/(K²·C_in))` (`init_scale=1e-2` overrides), draws the bias from
-`U(-1e-3, 1e-3)`, and passes non-finite pre-`sinh` scores through as NaN.
+`PVConv2D` (Chen et al. 2026, Sec. 5.3) operates in the unconstrained $\mathbb{R}^n$, so patch
+concatenation is Euclidean concatenation, with no beta scaling. The output width is
+`out_channels`. The outputs live on the PV manifold, so Euclidean activations apply directly
+between convolution layers. The kernel is initialized with He scaling `sqrt(2/(K²·C_in))`
+(`init_scale=1e-2` overrides it), and the bias is drawn from `U(-1e-3, 1e-3)`. Non-finite scores
+before the `sinh` pass through as NaN.
 
 ::: hyperbolix.nn.PVConv2D
     options:
@@ -91,19 +97,17 @@ He scaling `sqrt(2/(K²·C_in))` (`init_scale=1e-2` overrides), draws the bias f
 
 ## Pooling & flattening (conv → FC bridge)
 
-Two ways to turn a `(B, H', W', C)` hyperboloid feature map into one point per
-sample before a classification head. `hyperboloid_avg_pool2d` averages the spatial
-parts over the grid and keeps the width (`C` in → `C` out). `hyperboloid_flatten2d`
-keeps every pixel by LogCat-concatenating them, so the width grows to
-`H'·W'·(C - 1) + 1`.
+Two functions turn a `(B, H', W', C)` hyperboloid feature map into one point per sample before a
+classification head. `hyperboloid_avg_pool2d` averages the spatial parts over the grid and keeps
+the width: `C` in, `C` out. `hyperboloid_flatten2d` keeps every pixel by concatenating them with
+LogCat, so the width grows to `H'·W'·(C - 1) + 1`.
 
 !!! warning "Do not flatten a feature map with a plain `reshape`"
-    Concatenating `N = H'·W'` hyperboloid points without the LogCat digamma rescale
-    inflates the flattened point's spatial radius by `≈ √(H'·W')` — the same
-    dimension-widening bias `Hyperboloid.log_radius_concat` corrects inside
-    `HyperboloidILNNConv2D`'s per-patch concat, but with `N` equal to the whole
-    feature map instead of one 3×3 receptive field. Use `hyperboloid_flatten2d`; see
-    the [numerical-stability guide](../../user-guide/numerical-stability/limits-by-layer.md#convolutions-and-flattening).
+    Concatenating `N = H'·W'` hyperboloid points without LogCat's digamma rescale inflates the
+    spatial radius of the flattened point by about `√(H'·W')`. `Hyperboloid.log_radius_concat`
+    corrects this bias inside each receptive field of `HyperboloidILNNConv2D`; flattening meets it
+    with `N` equal to the whole feature map. Use `hyperboloid_flatten2d`, and see the
+    [numerical-stability guide](../../user-guide/numerical-stability/limits-by-layer.md#convolutions-and-flattening).
 
 ::: hyperbolix.nn.hyperboloid_avg_pool2d
     options:

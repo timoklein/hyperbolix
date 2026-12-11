@@ -1,25 +1,35 @@
 # Vector Quantization
 
-Hyperbolic VQ-VAE quantizer bottlenecks for the Poincaré ball. Both take encoder
-features (Euclidean tangent vectors at the origin) and return a `PoincareVQOutput`
-with the straight-through quantized vector for the decoder, the discrete code indices,
-an auxiliary loss, and the codebook perplexity. The `dtype` argument controls both the
-compute dtype and the output dtype (`out.quantized`, `out.z`, and `out.loss`); `None`
-(default) uses the input's dtype. The encoder and decoder stay in user code — these
-layers are *only* the quantization step. For when to pick each, see the
+Hyperbolic VQ-VAE quantizers for the Poincaré ball. Both layers take encoder features, which
+are Euclidean tangent vectors at the origin, and return a `PoincareVQOutput`. It holds the
+straight-through quantized vector for the decoder, the discrete code indices, an auxiliary loss
+and the codebook perplexity. The `dtype` argument sets both the compute dtype and the dtype of
+`out.quantized`, `out.z` and `out.loss`; the default `None` uses the input's dtype. The encoder
+and the decoder stay in your code: these layers are the quantization step alone. For when to
+pick which, see the
 [NN Layers guide](../../user-guide/nn-layers.md#vector-quantization-poincare).
 
 ## Embedding VQ (HVQ-VAE, EMA codebook)
 
-The codebook is an `nnx.Variable` **buffer** initialized from a zero-centered Gaussian
-(`init_scale=1e-3`, projected at `c=1`), so `nnx.Optimizer(..., wrt=nnx.Param)` ignores
-it — it moves only through `ema_update(z, indices, c)`, the hyperbolic weighted
-gyromidpoint EMA (`ema_decay=0.99`) of GGBall (Bu et al. 2026). Call `ema_update` in
-the train step **after** `optimizer.update`. The commitment loss defaults to
-`commitment_weight * mean(d)` (Chen et al. 2025), and `squared_commitment=True` selects
-`mean(d²)` (Bu et al. 2026); the STE copies gradients in tangent space. Set
-`dead_code_revival=True` (with a `reset_key`) to replace stale codes with random
-encoder points; float32 dead-code revival is independent of `jax_enable_x64`.
+The codebook of `PoincareVQEmbedding` is an `nnx.Variable` buffer, not an `nnx.Param`, so
+`nnx.Optimizer(..., wrt=nnx.Param)` ignores it. It starts from a zero-centered Gaussian
+(`init_scale=1e-3`), projected at `c=1`. It moves only through `ema_update(z, indices, c)`, the
+EMA by hyperbolic weighted gyromidpoints of GGBall (Bu et al. 2026), with `ema_decay=0.99`. Call
+`ema_update` in the train step after `optimizer.update`.
+
+The commitment loss defaults to `commitment_weight * mean(d)` (Chen et al. 2025), and
+`squared_commitment=True` selects `mean(d²)` (Bu et al. 2026). The straight-through estimator
+copies gradients in the tangent space. `dead_code_revival=True`, with a `reset_key`, replaces
+stale codes with random encoder points; in float32 it gives the same result with and without
+`jax_enable_x64`.
+
+`ema_update` computes the one-hot weighted gyromidpoint with segment sums, so it needs no
+`(codes, points, dim)` intermediate, and blends every code with its batch midpoint in one
+row-wise two-point midpoint. The general weighted gyromidpoint is
+`poincare_weighted_midpoint` under [Primitives](primitives.md). The forward pass finds the
+nearest code, the exact geodesic argmin, in one dense computation up to `2^28` query-code pair
+elements `N·K·C` (1 GiB in float32), and in row blocks of tokens above that. The block size is
+set per call, so under `vmap` the memory of the search grows with the mapped size.
 
 ::: hyperbolix.nn.PoincareVQEmbedding
     options:
@@ -27,16 +37,16 @@ encoder points; float32 dead-code revival is independent of `jax_enable_x64`.
 
 ## MLR VQ (HyperVQ, implicit codebook)
 
-The codebook is `bias · kernel` of an internal `PoincarePPMLR` (Goswami et al. 2025),
-trained by plain `optax.adam`, and `loss` is `0` (reconstruction-only). Selection is a
-Gumbel-Softmax straight-through sample over the MLR scores; putting the STE on the
-categorical weights (not on `z_q`) is what lets the gradient reach the MLR parameters.
-A `deterministic` flag (toggled by `model.eval()` / `model.train()`) switches to an
-argmax MAP estimate at inference. The layer scores its tangent input in closed form
-(the tangent path of `PoincarePPMLR`), so long encoder features are not clipped at the
-ball's float32 ceiling. The Gumbel noise is drawn from the `rngs` stream `default` if
-there is one, else `gumbel`, else the first other stream, with `params` used only when
-it is the only stream.
+The codebook of `PoincareVQMLR` is `bias · kernel` of an internal `PoincarePPMLR` (Goswami et
+al. 2025). It is trained by plain `optax.adam`, and `loss` is `0`, because training uses the
+reconstruction loss alone. A code is selected by a straight-through Gumbel-Softmax sample over the
+MLR scores. The straight-through estimator sits on the categorical weights, not on `z_q`, which
+lets the gradient reach the MLR parameters. The `deterministic` flag, toggled by `model.eval()`
+and `model.train()`, switches to the argmax at inference. The layer scores its tangent input in
+closed form through the tangent path of `PoincarePPMLR`, so long encoder features are not clipped
+at the ball's float32 ceiling. The Gumbel noise comes from the `rngs` stream `default` if there
+is one, else from `gumbel`, else from the first other stream; `params` is used only when it is
+the only stream.
 
 ::: hyperbolix.nn.PoincareVQMLR
     options:
@@ -47,14 +57,6 @@ it is the only stream.
 ::: hyperbolix.nn.PoincareVQOutput
     options:
       heading_level: 3
-
-The GGBall weighted gyromidpoint behind the EMA centroid is a reusable helper —
-see `poincare_weighted_midpoint` under [Primitives](primitives.md). `ema_update` computes the
-one-hot case with segment sums instead, which needs no `(codes, points, dim)` intermediate, and blends
-every code with its batch midpoint in one row-wise two-point midpoint. The forward pass finds the
-nearest code (the exact geodesic argmin) in one dense computation up to 2^28 query-code pair elements
-`N·K·C` (1 GiB in float32) and in row blocks of tokens above that; the block size is set per call, so
-under `vmap` the search's memory grows with the mapped size.
 
 ## Example
 
