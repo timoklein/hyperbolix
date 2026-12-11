@@ -304,19 +304,24 @@ def test_rejects_bad_call_shapes():
         layer(x, 1.0, causal=True, segment_ids=jnp.zeros((BATCH, SEQ + 1), dtype=jnp.int32))
 
 
-def test_gemm_centroid_has_no_sequence_squared_times_width_intermediate():
+def test_gemm_centroid_has_no_sequence_squared_times_width_intermediate(on_gpu):
     """The default ``"gemm"`` centroid holds no ``(B, H, S, T, v_head_dim - 1)`` array.
 
-    Compiled temp memory of one forward+backward at ``S = 256``, ``v_head_dim = 129``: the
-    variance form's intermediate alone is ``B*H*S*S*128*4`` bytes (64 MiB here). The default
-    layer's temp must stay below an eighth of it (8 MiB, above XLA:GPU's ~4 MiB fixed cuBLAS
-    workspace on JAX 0.12; measured on A100: 6.16 MiB at ``v_head_dim = 65`` and 6.66 MiB at
-    ``v_head_dim = 129``, i.e. +0.50 MiB instead of +32 MiB). On CPU, where XLA materializes
-    that array in the variance form's backward, the variance layer's temp must also reach it,
-    so the check can see the intermediate (XLA:GPU fuses it away; measured there on JAX 0.9:
-    2.3 vs 3.5 MiB at ``v_head_dim = 33``). ``logs/2026-09-30_helm-centroid/memory_probe_*.out``.
+    Compiled temp memory of one forward+backward at ``S = 256``, ``v_head_dim = 65``: the
+    variance form's intermediate alone is ``B*H*S*S*64*4`` bytes (32 MiB here). The default
+    layer's temp must stay below an eighth of it, and the variance layer's temp must reach it,
+    so the check can see the intermediate (CPU, jax 0.12.1: 2.71 and 35.23 MiB).
+
+    CPU only. XLA:GPU fuses the intermediate away and adds a fixed cuBLAS workspace, so on an A100
+    the two forms cannot be told apart (``v_head_dim = 65``: 6.10 MiB gemm, 6.74 MiB variance;
+    ``v_head_dim = 129``: 6.60 and 7.36 MiB; ``logs/2026-12-11_v2.0-final-pass/3_tests/gpu``).
     """
-    batch, heads, seq, v_head = 1, 2, 256, 129
+    if on_gpu:
+        pytest.skip(
+            "CPU only: XLA:GPU fuses the variance form's (B, H, S, T, v_head_dim - 1) array away; on an A100 its "
+            "temp memory is 6.74 MiB against the gemm form's 6.10 MiB, far below the array's 32 MiB, so the check is blind"
+        )
+    batch, heads, seq, v_head = 1, 2, 256, 65
     intermediate_bytes = batch * heads * seq * seq * (v_head - 1) * 4
 
     def temp_bytes(**kwargs):
@@ -344,9 +349,8 @@ def test_gemm_centroid_has_no_sequence_squared_times_width_intermediate():
     gemm_temp, default_form = temp_bytes()
     assert default_form == "gemm"
     assert gemm_temp < intermediate_bytes / 8, (gemm_temp, intermediate_bytes)
-    if jax.default_backend() == "cpu":
-        variance_temp, _ = temp_bytes(centroid_form="variance")
-        assert variance_temp >= intermediate_bytes, (variance_temp, intermediate_bytes)
+    variance_temp, _ = temp_bytes(centroid_form="variance")
+    assert variance_temp >= intermediate_bytes, (variance_temp, intermediate_bytes)
 
 
 def _far_value_centroid_errors(seed, centroid_form, c=0.5, seq=16, radius=9.0):

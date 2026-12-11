@@ -233,9 +233,22 @@ def _counted(fn: Callable) -> tuple[Callable, list[int]]:
 # ---------------------------------------------------------------------------
 # Contracts
 
+# ``dist`` under jit (and jit(vmap)) against eager (and vmap alone), in ulps of the eager value. ULP_TOL's
+# rtol=1e-13 is about 640 ulps of the Poincare distance here, so a jit-only change of up to ~640 ulps would pass
+# it. Measured largest distance over the six cases, jax 0.12.1 (``logs/2026-12-11_v2.0-final-pass/3_tests``):
+# CPU 1 ulp, A100 2 ulps, both for the Poincare ball only (its eager distance runs op by op since 2.0 dropped the
+# constant-index ``lax.switch``); 0 for the other five on both backends.
+JIT_DIST_ULPS = {False: 1, True: 2}
+
+
+def _assert_within_ulps(got, want, max_ulps: int) -> None:
+    """``|got - want| <= max_ulps`` ulps of ``want``, elementwise."""
+    got, want = np.asarray(got), np.asarray(want)
+    assert np.all(np.abs(got - want) <= max_ulps * np.spacing(np.abs(want))), (got, want, max_ulps)
+
 
 @pytest.mark.parametrize("case", CASES, ids=CASE_IDS)
-def test_jit_matches_eager_and_reuses_cache(case: ManifoldCase) -> None:
+def test_jit_matches_eager_and_reuses_cache(case: ManifoldCase, on_gpu: bool) -> None:
     """Jitted calls must equal eager calls, and must not recompile on the second call."""
     manifold, x, y, x2, y2, v = _prepare(case, jnp.float64)
     dist = _dist_fn(case, manifold)
@@ -245,11 +258,11 @@ def test_jit_matches_eager_and_reuses_cache(case: ManifoldCase) -> None:
 
     counted_dist, dist_traces = _counted(dist)
     dist_jit = jax.jit(counted_dist)
-    assert jnp.allclose(dist_jit(x, y, case.c), dist(x, y, case.c), **ULP_TOL)
+    _assert_within_ulps(dist_jit(x, y, case.c), dist(x, y, case.c), JIT_DIST_ULPS[on_gpu])
     assert len(dist_traces) == 1
 
     # Second call, same shapes/dtypes/static arguments: must reuse the existing trace.
-    assert jnp.allclose(dist_jit(x2, y2, case.c), dist(x2, y2, case.c), **ULP_TOL)
+    _assert_within_ulps(dist_jit(x2, y2, case.c), dist(x2, y2, case.c), JIT_DIST_ULPS[on_gpu])
     assert len(dist_traces) == 1
 
     expmap_jit = jax.jit(manifold.expmap)
@@ -260,7 +273,7 @@ def test_jit_matches_eager_and_reuses_cache(case: ManifoldCase) -> None:
 
 
 @pytest.mark.parametrize("case", CASES, ids=CASE_IDS)
-def test_vmap_matches_per_point_loop(case: ManifoldCase) -> None:
+def test_vmap_matches_per_point_loop(case: ManifoldCase, on_gpu: bool) -> None:
     """Batched calls must equal a Python loop over the single-point calls, element for element."""
     manifold, x, y, x2, y2, v = _prepare(case, jnp.float64)
     dist = _dist_fn(case, manifold)
@@ -280,9 +293,9 @@ def test_vmap_matches_per_point_loop(case: ManifoldCase) -> None:
     proj_batched = jax.vmap(manifold.proj, in_axes=(0, None))(x_batch, case.c)
     assert jnp.allclose(proj_batched, jnp.stack([manifold.proj(x, case.c), manifold.proj(x2, case.c)]), rtol=0, atol=0)
 
-    # vmap and jit compose without changing the result beyond XLA fusion rounding.
+    # vmap and jit compose without changing the result beyond XLA fusion rounding (JIT_DIST_ULPS).
     composed = jax.jit(lambda a, b: jax.vmap(dist, in_axes=(0, 0, None))(a, b, case.c))(x_batch, y_batch)
-    assert jnp.allclose(composed, dist_batched, **ULP_TOL)
+    _assert_within_ulps(composed, dist_batched, JIT_DIST_ULPS[on_gpu])
 
 
 @pytest.mark.parametrize("case", CASES, ids=CASE_IDS)
