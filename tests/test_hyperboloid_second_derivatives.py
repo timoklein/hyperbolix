@@ -270,6 +270,8 @@ _FD64_BOUND = 1e-7
 # 1.5e-3, gradient 5.9e-5. Measured here (offsets 0 to 1e-3): 3.2e-6 (logmap, opposite ray), 3.5e-4 (PV
 # gyro_difference, both at the origin), 6.9e-5 (squared distances, coincident set at offset 1e-3, c = 0.1).
 _F32_BOUNDS = {"xy": 1e-4, "c": 3e-3, "grad": 1e-4}
+# The Lorentzian functions' c column on the equal-radii set, in units of eps32·8·S²/c³ (see the test).
+_F32_LORENTZIAN_C_UNITS = 8.0
 
 
 def _fd_gradient(name: str, z_NZ: np.ndarray) -> np.ndarray:
@@ -358,6 +360,9 @@ def test_float32_derivatives_match_float64(name: str, set_name: str) -> None:
     h64_NZZ = np.asarray(_hessian_fn(name)(jnp.asarray(z64_NZ)))
     g32_NZ = np.asarray(_grad_fn(name)(jnp.asarray(z32_NZ)), np.float64)
     g64_NZ = np.asarray(_grad_fn(name)(jnp.asarray(z64_NZ)))
+    lorentzian_c = name in _LORENTZIAN_OPS and set_name == "equal radii"
+    if lorentzian_c:
+        value64_N = np.asarray(jax.jit(jax.vmap(OPS[name]))(jnp.asarray(z64_NZ)))  # (4/c)·S²
     xy = slice(0, 2 * D)
     for i, z_Z in enumerate(z64_NZ):
         errs = {
@@ -365,9 +370,15 @@ def test_float32_derivatives_match_float64(name: str, set_name: str) -> None:
             "c": _rel(h32_NZZ[i, :, 2 * D], h64_NZZ[i, :, 2 * D]),
             "grad": _rel(g32_NZ[i], g64_NZ[i]),
         }
-        if name in _LORENTZIAN_OPS and set_name == "equal radii":
-            # ∂²/∂c² of (4/c)·S² cancels terms of size 8·S²/c³ (4,800 at c = 0.1) to a true value below 1e-3 on this
-            # set: float32 leaves 3e-4 there, 0.3 of the measure's floor, in this build and in the previous one.
+        if lorentzian_c:
+            # ∂²/∂c² of (4/c)·S² cancels terms of size 8·S²/c³ (5,500 at c = 0.1) to a true value near 0 on this set.
+            # Float32 leaves up to 2.4e-4 there, 0.4·eps32·8·S²/c³, so the measure above is 0.24 against its bound
+            # of 3e-3, in this build and in the previous one (the same 2.4e-4). The c column is checked in units of
+            # that cancellation instead: measured at most 1.8 units (a mixed partial at c = 2.5), the previous build 2.8.
+            c = z_Z[2 * D]
+            unit = float(np.finfo(np.float32).eps) * 8.0 * (value64_N[i] * c / 4.0) / c**3
+            c_err = float(np.max(np.abs(h32_NZZ[i, :, 2 * D] - h64_NZZ[i, :, 2 * D])))
+            assert c_err <= _F32_LORENTZIAN_C_UNITS * unit, (z_Z, c_err / unit)
             del errs["c"]
         assert all(errs[k] <= _F32_BOUNDS[k] for k in errs), (z_Z, errs)
 
