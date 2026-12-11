@@ -62,7 +62,7 @@ import jax
 import jax.numpy as jnp
 from flax import nnx
 from hyperbolix.manifolds import Poincare
-from hyperbolix.nn import PoincareGaneaLinear
+from hyperbolix.nn import PoincarePPLinear
 
 # Plain Python manifold class (optionally float64); the curvature is passed at every call
 poincare = Poincare()  # dtype=jnp.float64 also needs jax.config.update("jax_enable_x64", True)
@@ -73,9 +73,7 @@ y = jnp.array([0.3, -0.1])
 distance = poincare.dist(x, y, 1.0)
 
 # Neural network layer
-layer = PoincareGaneaLinear(
-    in_dim=128, out_dim=64, input_space="manifold", c=1.0, rngs=nnx.Rngs(0)
-)
+layer = PoincarePPLinear(in_dim=128, out_dim=64, input_space="manifold", rngs=nnx.Rngs(0))
 v_batch = 0.1 * jax.random.normal(jax.random.PRNGKey(0), (8, 128))
 x_batch = jax.vmap(poincare.expmap_0, (0, None))(v_batch, 1.0)  # (8, 128) ball points
 output = layer(x_batch, 1.0)  # (8, 64)
