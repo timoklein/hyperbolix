@@ -1,16 +1,11 @@
-# Batching & JIT Guide
+# Batching and JIT
 
-How to batch and compile Hyperbolix code with JAX.
+Every manifold method operates on a single point of shape `(dim,)`, or `(dim + 1,)` ambient on
+`Hyperboloid`. There are no `axis` or `keepdim` arguments: batch with `jax.vmap`, compile with
+`jax.jit`, and keep the `smoothed` flag of `Hyperboloid.dist` static. Neural network layers are
+the exception: they accept batched inputs directly.
 
-## Overview
-
-Every manifold method operates on a single point of shape `(dim,)` (or
-`(dim + 1,)` ambient for `Hyperboloid`). There are no `axis` or `keepdim`
-arguments: batch with `jax.vmap`, compile with `jax.jit`, and keep
-`Hyperboloid.dist`'s `smoothed` flag static. Neural network layers are the
-exception: they accept batched inputs directly.
-
-## The vmap-Native API
+## Batching manifold operations with `jax.vmap`
 
 ```python
 import jax
@@ -40,19 +35,18 @@ points = jax.vmap(poincare.expmap, in_axes=(0, None, None))(v_batch, x, 1.0)
 print(points.shape)  # (100, 2)
 ```
 
-`in_axes` has one entry per positional argument: `0` maps over the leading
-axis, and `None` broadcasts the same value to every element.
+`in_axes` has one entry per positional argument: `0` maps over the leading axis, and `None`
+broadcasts the same value to every element. Every argument mapped with `0` must have the same
+leading size. A shared `c` therefore takes `None`, and a per-sample `c` needs one value per point.
 
-## JIT Compilation
+## JIT compilation
 
-### Static vs Dynamic Arguments
+### Static vs dynamic arguments
 
-The curvature `c` is **dynamic**: passing a new value reuses the compiled
-function without recompilation. On `Hyperboloid`, `dist` and `dist_0` accept a
-keyword-only `smoothed: bool = False` flag that must stay **static** under
-`jax.jit` (`static_argnames=["smoothed"]`); passing a traced value raises
-`TypeError`. A new input shape or a different `smoothed` value triggers a
-recompile.
+The curvature `c` is dynamic: a new value reuses the compiled function. On `Hyperboloid`, `dist`
+and `dist_0` take a keyword-only flag `smoothed: bool = False`, which must stay static under
+`jax.jit` (`static_argnames=["smoothed"]`); a traced value raises `TypeError`. A new input shape
+or a different `smoothed` value compiles the function again.
 
 ```python
 from hyperbolix.manifolds import Hyperboloid
@@ -68,15 +62,14 @@ hy = hyperboloid.proj(jnp.array([1.0, 0.3, 0.4]), 1.0)
 dh = h_dist_jit(hx, hy, 1.0, smoothed=True)
 ```
 
-!!! warning "Learnable Curvature"
-    Do not mark `c` static: it recompiles for every value and blocks gradients.
-    Learnable curvature comes from a `LearnableCurvature` module called inside
-    the model (see [Manifolds](manifolds.md#working-with-curvature)).
+!!! warning "Learnable curvature"
+    Do not mark `c` static: that compiles again for every value and blocks the
+    gradient. A learnable curvature comes from a `LearnableCurvature` module called
+    inside the model (see [Manifolds](manifolds.md#working-with-curvature)).
 
 ### Combining vmap and jit
 
-Put `jax.jit` outermost: wrap `jax.vmap` inside `jax.jit` (or compile the whole
-training step).
+Put `jax.jit` outermost: wrap `jax.vmap` inside `jax.jit`, or compile the whole training step.
 
 ```python
 dist_batched = jax.jit(jax.vmap(poincare.dist, in_axes=(0, 0, None)))
@@ -88,14 +81,13 @@ print(distances.shape)  # (3,)
     `jax.vmap(jax.jit(f))` produces the same numbers, but re-traces the vmapped
     wrapper on every call instead of compiling the batched computation once.
 
-## Neural Network Layers
+## Neural network layers
 
-Layers accept batched inputs directly, with no `vmap`. Hyperboloid activations
-(`hyperboloid_relu`, `hyperboloid_gelu`, `hyperboloid_swish`,
-`hyperboloid_tanh`, `hyperboloid_leaky_relu`) take ambient points
-`(..., dim + 1)` with any leading batch axes and apply only to hyperboloid
-points (use `poincare_relu`, `poincare_leaky_relu`, or `poincare_tanh` on the
-Poincaré ball).
+Layers accept batched inputs directly, with no `vmap`. The hyperboloid activations
+(`hyperboloid_relu`, `hyperboloid_gelu`, `hyperboloid_swish`, `hyperboloid_tanh`,
+`hyperboloid_leaky_relu`) take ambient points `(..., dim + 1)` with any leading batch axes. They
+apply to hyperboloid points only; on the Poincaré ball use `poincare_relu`,
+`poincare_leaky_relu` or `poincare_tanh`.
 
 ```python
 from flax import nnx
@@ -116,10 +108,10 @@ h_batch = Hyperboloid().proj_batch(
 print(hyperboloid_relu(h_batch, 1.0).shape)  # (32, 4)
 ```
 
-## Training Step
+## Training step
 
-Use `nnx.jit`, not `jax.jit`, for a training step: `jax.jit` drops the in-place
-parameter and optimizer state updates, so the model never trains.
+Compile a training step with `nnx.jit`, not `jax.jit`. `jax.jit` drops the in-place updates of
+the parameters and the optimizer state, so the model never trains.
 
 ```python
 import optax
@@ -154,19 +146,11 @@ for step in range(5):
     print(f"step {step}: loss = {loss:.4f}")
 ```
 
-For a complete loop, see [Training Workflows](training-workflows.md).
+For a complete loop, see [Training workflows](training-workflows.md).
 
-## Common Pitfalls
+## See also
 
-- **Shape mismatch in `in_axes`.** Every argument mapped with `0` must share
-  the same leading size. A per-sample `c` needs one value per point; a shared
-  `c` uses `None`.
-- **`jax.jit` on an NNX training step.** It drops parameter and optimizer
-  updates; use `nnx.jit`.
-
-## See Also
-
-- [Manifolds API](../api-reference/manifolds.md): Manifold function signatures.
-- [NN Layers API](../api-reference/nn-layers/index.md): Layer implementations.
-- [Training Workflows](training-workflows.md): Complete training examples.
-- [Numerical Stability](numerical-stability/index.md): Precision and chart limits.
+- [API reference: Manifolds](../api-reference/manifolds.md): the signatures of the manifold methods.
+- [API reference: NN layers](../api-reference/nn-layers/index.md): the layers.
+- [Training workflows](training-workflows.md): a complete training loop.
+- [Numerical stability](numerical-stability/index.md): precision, and where each model stops.
