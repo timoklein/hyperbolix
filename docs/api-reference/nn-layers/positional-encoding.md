@@ -1,15 +1,15 @@
 # Positional Encoding
 
-Position-aware layers for hyperbolic Transformers on the hyperboloid. **HOPE**
-(`hope` / `HyperboloidRoPE`) is a deterministic rotary encoding with no learnable
-parameters that preserves relative position (`⟨HOPE(q,i), HOPE(k,j)⟩_L` depends only
-on `i - j`); **`HyperboloidPositionalEncoding`** is learnable (`HyperboloidHTCLinear`
-+ Lorentzian residual). For when to prefer each, see the
+Position-aware layers for hyperbolic Transformers on the hyperboloid. HOPE (`hope`,
+`HyperboloidRoPE`) is a deterministic rotary encoding with no learnable parameters. It preserves
+relative position: `⟨HOPE(q,i), HOPE(k,j)⟩_L` depends only on `i - j`.
+`HyperboloidPositionalEncoding` is learnable: a `HyperboloidHTCLinear` followed by a Lorentzian
+residual. For when to prefer each, see the
 [NN Layers guide](../../user-guide/nn-layers.md#attention-normalization-positional-encoding).
 
-The `hyperboloid_residual` and `hyperboloid_scale` functions that back the residual
-skip connection are documented under [Primitives](primitives.md); the
-`HyperboloidResidual` NNX module wrapper is here.
+The functions `hyperboloid_residual` and `hyperboloid_scale` behind the residual connection are
+documented under [Primitives](primitives.md); their NNX module wrapper, `HyperboloidResidual`,
+is on this page.
 
 ## HOPE (Hyperbolic Rotary Positional Encoding)
 
@@ -30,17 +30,21 @@ skip connection are documented under [Primitives](primitives.md); the
 
 ## Hypformer Positional Encoding
 
+!!! note "Differs from the reference"
+    `HyperboloidPositionalEncoding` keeps `position_weight=1.0` fixed and non-negative, as Hypformer's fixed `1.0`; HELM's weight is learnable and can turn negative and leave the upper sheet.
+    Hypformer and HELM apply a linear map to the raw Euclidean input features, while the library applies `HyperboloidHTCLinear` to the hyperboloid input `x` itself.
+    Hypformer combines the two with an equal-weight midpoint and HELM with its learnable weight; the library combines them with `hyperboloid_residual(x, p, c, w_y=position_weight)`.
+
 ::: hyperbolix.nn.HyperboloidPositionalEncoding
     options:
       heading_level: 3
 
-!!! note "Differs from the reference"
-    `HyperboloidPositionalEncoding` keeps `position_weight=1.0` fixed and non-negative (following Hypformer's fixed `1.0` rather than HELM's learnable parameter, which can drop below `-1` and leave the upper sheet). Unlike Hypformer and HELM (which apply a linear map to raw Euclidean input features and combine via an equal-weight midpoint), Hyperbolix applies `HyperboloidHTCLinear` to the hyperboloid input `x` itself and combines via `hyperboloid_residual(x, p, c, w_y=position_weight)`.
-
 ## Lorentzian residual connection
 
 !!! note "Differs from the reference"
-    `HyperboloidResidual` constrains learnable `w_y` through `softplus` (initialized at `init_w_y=1.0`; pass `learnable_weight=False` and `weight=` for an unconstrained call-time value) so the residual cannot leave the upper sheet. Like HELM's `LResNet(use_scale=False)`, `scale=False` applies no scaling by default; when enabled, Hyperbolix defaults to `init_gamma=2.0`, `learnable_scale=False`, and `scale_parameterization="softplus"` without HELM's zero-scale skip (to match HELM's `LResNet(use_scale=True)` default of learnable `exp(4.0)`, pass `scale=True, learnable_scale=True, scale_parameterization="exp", init_gamma=math.exp(4.0)`).
+    `HyperboloidResidual` keeps its learnable `w_y` positive through `softplus`, initialized at `init_w_y=1.0`, where HELM keeps it raw, so the residual cannot leave the upper sheet; pass `weight=` at call time for an unconstrained value.
+    As in HELM's `LResNet(use_scale=False)`, the default `scale=False` applies no scaling; with `scale=True` the defaults are `init_gamma=2.0`, `learnable_scale=False` and `scale_parameterization="softplus"`.
+    `scale=True, learnable_scale=True, scale_parameterization="exp", init_gamma=math.exp(4.0)` reproduces HELM's `LResNet(use_scale=True)`, a learnable `exp(4.0)`.
 
 ::: hyperbolix.nn.HyperboloidResidual
     options:
