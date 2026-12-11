@@ -617,9 +617,9 @@ def _half_angle_scalars(
     """``(S, S rescaled, S², C)`` from ``S² = half_sq·half_lo²``, ``half_lo`` a constant power of two near ``S``.
 
     ``S = half_lo·√half_sq`` through a double ``where``: zero value and zero derivative where ``half_sq`` is 0 (a
-    coincident pair). ``S² = (half_sq·half_lo)·half_lo`` is the polynomial. ``C = hi·√(half_sq·(half_lo/hi)² +
-    1/hi²)``, ``hi = max(half_lo, 1)``, is ``√(1 + S²)`` in one expression for small and large ``S`` that never takes
-    ``√0``, so it is smooth on every pair.
+    coincident pair) or subnormal (flushed to 0 on CPU anyway). ``S² = (half_sq·half_lo)·half_lo`` is the polynomial.
+    ``C = hi·√(half_sq·(half_lo/hi)² + 1/hi²)``, ``hi = max(half_lo, 1)``, is ``√(1 + S²)`` in one expression for
+    small and large ``S`` that never takes ``√0``, so it is smooth on every pair.
 
     The rescaled ``S`` takes its root of ``half_sq/k²`` in ``[1, 4)``, ``k = 2^⌊log2 √half_sq⌋`` (``k ≥ √tiny``
     keeps ``k²`` normal; ``k = 1`` at 0, inf and NaN). Powers of two scale exactly, so its value and derivatives
@@ -633,7 +633,9 @@ def _half_angle_scalars(
     one = jnp.ones((), dtype=dtype)
     zero = jnp.zeros((), dtype=dtype)
     root_floor = jnp.asarray(2.0 ** (jnp.finfo(dtype).minexp // 2), dtype=dtype)  # √(smallest normal)
-    is_zero = half_sq == 0.0  # a coincident pair (False on NaN)
+    # A coincident pair, or a subnormal `half_sq` (False on NaN). XLA:CPU flushes subnormal results to 0, XLA:GPU keeps
+    # them, and the root's second derivative at a subnormal overflows; below the smallest normal both backends give 0.
+    is_zero = half_sq < jnp.asarray(jnp.finfo(dtype).tiny, dtype=dtype)
     safe_sq = jnp.where(is_zero, one, half_sq)
     sinh_half = jnp.where(is_zero, zero, half_lo * jnp.sqrt(safe_sq))
     root_k = jnp.maximum(_pow2_divisor(jax.lax.stop_gradient(jnp.sqrt(safe_sq))), root_floor)
