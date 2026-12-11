@@ -147,7 +147,7 @@ stores its table on the hyperboloid. See the
 Every dimension argument equals the last axis of the tensor you pass or receive (see
 [Dimension and curvature conventions](manifolds.md#dimension-and-curvature-conventions)). Every
 `Hyperboloid` layer, normalization, attention layer, embedding and positional encoding takes the
-ambient dimension `d + 1`, with the time coordinate first; no tensor you pass is spatial. Poincaré
+ambient dimension `d + 1`, with the time coordinate first; no layer takes a spatial tensor. Poincaré
 and PV layers take the spatial dimension `d`, with no time coordinate.
 
 A hyperboloid network with 32 spatial dimensions therefore has width 33:
@@ -171,7 +171,8 @@ number for the kernel or codebook, and its meaning depends on the layer:
 
 | `init_scale` is | On |
 |---|---|
-| the standard deviation or the uniform bound | `HyperboloidHTCLinear`, `HyperboloidILNNConv2D`, `PVLinear`, `PVConv2D`, `PoincareVQEmbedding`, and the `"fan_in"` and `"reference"` schemes |
+| the uniform bound | `HyperboloidHTCLinear`, the three attention layers of Hypformer, `HyperboloidPositionalEncoding`, `HyperboloidMLA`, `HyperboloidMoE` and `HyperboloidSwiGLU` |
+| the standard deviation | `HyperboloidILNNConv2D`, `PVLinear`, `PVConv2D`, `PoincareVQEmbedding`, and the `"fan_in"` and `"reference"` schemes |
 | the target row norm | `PoincarePPLinear`, `PoincarePPConv2D` and `HyperboloidPLFCLinear` under `init="row_norm"` |
 | the diagonal entry | `PoincarePPConv2D` under `init="identity"` |
 

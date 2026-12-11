@@ -1,7 +1,8 @@
 # Batching and JIT
 
 Every manifold method operates on a single point of shape `(dim,)`, or `(dim + 1,)` ambient on
-`Hyperboloid`. There are no `axis` or `keepdim` arguments: batch with `jax.vmap`, compile with
+`Hyperboloid`. The exceptions are `proj_batch`, `embed_spatial_0` and `conformal_factor`, which
+accept any leading batch axes. There are no `axis` or `keepdim` arguments: batch with `jax.vmap`, compile with
 `jax.jit`, and keep the `smoothed` flag of `Hyperboloid.dist` static. Neural network layers are
 the exception: they accept batched inputs directly.
 
