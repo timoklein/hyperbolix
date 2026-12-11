@@ -122,11 +122,16 @@ def poincare_weighted_midpoint(
         dtype: weights and ``c`` are cast to it, and so is the result.
     weights : Array, shape (N, M)
         Combination weights, one row per output midpoint. Typically non-negative
-        (assignment / attention weights). The midpoint does not depend on a row's
-        common weight scale, and because ``λ(x) ≥ 2`` the denominator
+        (assignment / attention weights). Mathematically the midpoint does not depend on a
+        row's common weight scale, and because ``λ(x) ≥ 2`` the denominator
         ``D_n = Σ_m w_nm (λ-1)`` is at least the row's total weight, so a row with any
         positive mass gets its midpoint, however small that mass; an all-zero row maps
-        to the origin.
+        to the origin. Large weights have a limit: the ``"gemm"`` form squares ``D_n``, so
+        in float32 a row with ``D_n`` above about ``1.8e19`` (the square root of the largest
+        float32) returns a wrong midpoint or NaN. ``D_n`` is the row's total weight times the
+        weighted mean of ``λ - 1``, which grows toward the boundary, so points far from the
+        origin reach this limit at a smaller total weight. The ``"variance"`` form holds while
+        ``D_n`` itself is finite.
     c : float
         Curvature (positive).
     centroid_form : {"variance", "gemm"}
@@ -419,8 +424,8 @@ class PoincareBatchNorm2D(nnx.Module):
     momentum : float
         EMA momentum for running statistics (default: 0.9).
     norm_eps : float
-        The epsilon of ``sqrt(var / (batch_var + norm_eps))``, also the floor of the batch
-        midpoint's denominator (default: 1e-6).
+        The epsilon added to the batch variance in the rescale factor
+        ``sqrt(var / (batch_var + norm_eps))`` (default: 1e-6).
     dtype : DTypeLike or None
         Compute and output dtype (default: None, the input's dtype).
     param_dtype : DTypeLike
