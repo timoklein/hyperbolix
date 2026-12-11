@@ -240,9 +240,8 @@ def get_delta(
         True
 
     Notes:
-        - Subsampling is done randomly without replacement
+        - Subsampling draws without replacement, with ``jax.random.permutation``
         - For reproducibility, always provide the same random key
-        - The PyTorch version used torch.randperm; we use jax.random.permutation
     """
     _check_delta_version(version)  # before the O(n²) distance matrix
     n_points = points.shape[0]

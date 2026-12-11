@@ -1196,7 +1196,7 @@ class HyperboloidILNNConv2D(nnx.Module):
         to the fan-out, norm-preserving value ``sqrt(1 / out_spatial)`` with
         ``out_spatial = out_channels - 1`` (per-layer spatial-norm gain ~= 1; see
         Notes). Pass ``init_scale=0.02`` to restore the Shi et al. 2026 PLFC
-        reference value bit-for-bit, or ``1.0`` for the old HNN++-style init
+        reference value bit-for-bit, or ``1.0`` for an HNN++-style init
         (Shimizu et al. 2020) — note that large values push the pre-guard scores
         into the ``v_max`` saturation regime (default: None).
     dtype : DTypeLike or None

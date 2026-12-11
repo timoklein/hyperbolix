@@ -267,9 +267,8 @@ class HyperboloidSwiGLU(nnx.Module):
     With ``c_e = c`` this is the paper's dense Lorentzian feed-forward: the forward map is the same
     as HELM's ``LorentzFeedForward``, but the code is not a copy of HELM's. The input time
     coordinate is rebuilt from the space part (step 1) and not read from ``x``, so the ambient
-    input gradient differs from HELM's only along the hyperboloid normal. In float64 probes against
-    a port of HELM's code the tangential difference was 3.6e-15 and the Riemannian gradients agreed
-    to 2.3e-13.
+    input gradient differs from HELM's only along the hyperboloid normal. The tangential part and
+    the Riemannian gradient are the same as HELM's up to rounding.
 
     Parameters
     ----------

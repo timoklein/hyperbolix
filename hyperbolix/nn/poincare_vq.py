@@ -151,7 +151,7 @@ class PoincareVQEmbedding(nnx.Module):
         code); with plain ``d`` the gradient magnitude stays ~constant near
         the code (oscillates around it but is scale-robust far away).
     ema_decay : float
-        ``β`` in Eq. 42 — weight on the OLD code (slow update). Also the
+        ``β`` in Eq. 42, the weight on the code's position before the update (slow update). Also the
         cluster-size EMA decay (default: 0.99).
     dead_code_threshold : float
         Per-code usage below which a code is "stale" and revived (default: 1.0).

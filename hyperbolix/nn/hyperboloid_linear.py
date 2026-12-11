@@ -1134,18 +1134,18 @@ class HyperboloidHTCLinear(nnx.Module):
     Notes
     -----
     Weight Initialization:
-        The default bound ``sqrt(3 / in_dim)`` is norm-preserving: ``U(-a, a)``
+        The default bound ``sqrt(3 / in_dim)`` gives unit input gain: ``U(-a, a)``
         has entry std ``a / sqrt(3)``, and ``hyperboloid_htc`` applies no nonlinearity to the
         matmul output, so the per-layer input-Jacobian RMS gain is
-        ``(a / sqrt(3)) * sqrt(in_dim) ~= 1``. A fixed bound such as
-        ``U(-0.02, 0.02)`` (an in-house convention inherited from the FHNN/FHCNN
-        family, not the Hypformer reference) is width-dependent *contractive*:
+        ``(a / sqrt(3)) * sqrt(in_dim) ~= 1``. It keeps the spread of the spatial
+        coordinates; without an activation the distance from the origin still grows by
+        about 0.4 per layer. A fixed bound such as ``U(-0.02, 0.02)`` (the init of the
+        FHNN/FHCNN layers, not of the Hypformer reference) is contractive at usual widths:
         its gain ``0.02 / sqrt(3) * sqrt(in_dim)`` is ~0.09 at
         ``in_dim=65``, so stacks of two or more layers collapse
-        input-dependent variation below the float32 noise floor -- the stack
-        becomes a constant map with near-zero gradients and training freezes from
-        step 0 (observed in goal-conditioned RL: depth-2 head, c=0.5, frozen
-        through 3.1M steps).
+        input-dependent variation below the float32 noise floor. The stack then
+        becomes a constant map with near-zero gradients, and training does not move
+        from its first step.
 
         The official Hypformer reference initializes with Xavier-uniform and gain
         ``sqrt(2)``, i.e. ``bound = 2 * sqrt(3 / (in_dim + out_dim - 1))``
@@ -1155,10 +1155,10 @@ class HyperboloidHTCLinear(nnx.Module):
         normalization, the He-style ``init_scale = sqrt(6 / in_dim)`` compensates
         the ReLU variance halving.
 
-        Caution: the norm-preserving default is validated for shallow stacks
-        (depth <= 2) behind a Euclidean trunk at moderate curvature (c=0.5). In
-        deep fully-hyperbolic stacks or at large ``c``, any gain above 1 compounds
-        as ``gain**depth`` -- monitor output norms.
+        Caution: the default has been tested in shallow stacks (depth <= 2) behind a
+        Euclidean trunk at moderate curvature (c=0.5). In deep fully hyperbolic stacks
+        or at large ``c``, any gain above 1 compounds as ``gain**depth``; monitor the
+        output norms.
 
     See Also
     --------
