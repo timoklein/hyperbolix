@@ -1076,7 +1076,7 @@ def test_param_dtype_float64_opt_in():
 # of a Python-float `c`, at c = 0.9, which float32 and float64 round differently there. The forward passes
 # of the 1.7.0 sites follow at the same c: the native hyperboloid convolutions (window-summed HCat and LogCat
 # time coordinates), the `lorentz_midpoint` gemm floor, `htc(return_space=True)` and the one-pass gyro norms.
-# Run once in this process (x64 on) and once in a fresh interpreter (x64 off).
+# Run in two fresh interpreters, x64 off and x64 on, with the XLA:GPU fusion autotuner off (`_X64_BUILD_XLA_FLAG`).
 _SEEDED_X64_BUILD = """
 import jax
 import jax.numpy as jnp
@@ -1231,94 +1231,111 @@ def build():
         out[f"{cls.__name__}-numpy-int-sizes"] = params(conv)
     moe = HyperboloidMoE(dim=n(5), inter_dim=n(4), num_routed=n(2), num_shared=n(1), top_k=n(1), rngs=r())
     out["HyperboloidMoE-numpy-int-sizes"] = params(moe)
-    # 1.7.0 forward paths at c = 0.9 and row_norm inits (which run a linalg.norm reduction). They run on the CPU
-    # device in both processes: on a GPU two launches of the same program may pick different reduction/fusion
-    # schedules (up to 735 ulp measured on an A100 between two x64-off processes), which says nothing about x64.
-    # A no-op where the CPU is the default.
-    with jax.default_device(jax.devices("cpu")[0]):
-        out["PoincarePPLinear-row_norm"] = PoincarePPLinear(
-            in_dim=7, out_dim=5, rngs=r(), input_space="manifold", dtype=poi.dtype
-        ).kernel[...]
-        out["PoincarePPConv2D-row_norm"] = PoincarePPConv2D(
-            in_channels=2, out_channels=3, kernel_size=3, rngs=r(), init="row_norm", input_space="tangent", dtype=poi.dtype
-        ).kernel[...]
-        out["HyperboloidPLFCLinear-row_norm"] = HyperboloidPLFCLinear(
-            in_dim=8, out_dim=6, rngs=r(), input_space="manifold", dtype=hyp.dtype
-        ).kernel[...]
-        x_BHWA = on_sheet(np.linspace(-0.6, 0.8, 2 * 5 * 5 * 3).reshape(2, 5, 5, 3), 0.9)
-        for pad_mode in ("edge", "origin"):
-            conv = HyperboloidFHCNNConv2D(
-                in_channels=4,
-                out_channels=5,
-                kernel_size=3,
-                rngs=r(),
-                pad_mode=pad_mode,
-                input_space="manifold",
-                dtype=hyp.dtype,
-            )
-            out[f"HypConv2DHyperboloid-{pad_mode}"] = conv(x_BHWA, 0.9)
-        out["HypConv2DHyperboloidFHNN"] = HyperboloidFHNNConv2D(
+    # 1.7.0 forward paths at c = 0.9 and row_norm inits (which run a linalg.norm reduction).
+    out["PoincarePPLinear-row_norm"] = PoincarePPLinear(
+        in_dim=7, out_dim=5, rngs=r(), input_space="manifold", dtype=poi.dtype
+    ).kernel[...]
+    out["PoincarePPConv2D-row_norm"] = PoincarePPConv2D(
+        in_channels=2, out_channels=3, kernel_size=3, rngs=r(), init="row_norm", input_space="tangent", dtype=poi.dtype
+    ).kernel[...]
+    out["HyperboloidPLFCLinear-row_norm"] = HyperboloidPLFCLinear(
+        in_dim=8, out_dim=6, rngs=r(), input_space="manifold", dtype=hyp.dtype
+    ).kernel[...]
+    x_BHWA = on_sheet(np.linspace(-0.6, 0.8, 2 * 5 * 5 * 3).reshape(2, 5, 5, 3), 0.9)
+    for pad_mode in ("edge", "origin"):
+        conv = HyperboloidFHCNNConv2D(
             in_channels=4,
             out_channels=5,
             kernel_size=3,
             rngs=r(),
+            pad_mode=pad_mode,
             input_space="manifold",
-            pad_mode="edge",
-            deterministic=True,
             dtype=hyp.dtype,
-        )(x_BHWA, 0.9)
-        out["FGGConv2D-forward"] = HyperboloidFGGConv2D(
-            in_channels=4, out_channels=5, kernel_size=3, rngs=r(), init_gain=1.0, dtype=hyp.dtype
-        )(x_BHWA, 0.9)
-        out["HypConv2DHyperboloidILNN"] = HyperboloidILNNConv2D(
-            in_channels=4, out_channels=5, kernel_size=3, rngs=r(), use_gyro_bias=True, input_space="manifold", dtype=hyp.dtype
-        )(x_BHWA, 0.9)
-        # A tight cluster at scaled radius 8 (the gemm floor binds there) and a spread group near the origin.
-        dir_MD = np.array([[0.6, -0.48, 0.64]] * 3 + [[0.6, -0.47, 0.64], [0.1, 0.5, -0.3], [-0.4, 0.2, 0.1]])
-        dir_MD = dir_MD / np.linalg.norm(dir_MD, axis=-1, keepdims=True)
-        radius_M1 = np.array([8.0, 8.0, 8.0, 8.0, 0.5, 1.0])[:, None]
-        x_1MA = on_sheet((np.sinh(radius_M1) / np.sqrt(0.9) * dir_MD)[None], 0.9)
-        w_1NM = jnp.asarray(np.float32([[[1, 1, 1, 1, 0, 0], [0, 0, 0, 0, 1, 1], [0.5, 0, 0, 0.2, 0.3, 0]]]))
-        for form in ("variance", "gemm"):
-            out[f"lorentz_midpoint-{form}"] = hyperboloid_midpoint(x_1MA, w_1NM, 0.9, centroid_form=form)
-        x_BA = x_BHWA.reshape(-1, 4)
-        W_AO = jnp.asarray(np.linspace(-0.5, 0.5, 4 * 6, dtype=np.float32).reshape(4, 6))
-        out["htc-return_space"] = hyperboloid_htc(x_BA, lambda z: z @ W_AO, 0.9, c_out=0.4, return_space=True)
-        pv_BD = jnp.asarray(np.linspace(-1.5, 2.0, 50 * 3, dtype=np.float32).reshape(50, 3))
-        p_BD = jnp.asarray(np.linspace(-0.5, 0.55, 50 * 3, dtype=np.float32).reshape(50, 3))  # ball radius < 0.95 / sqrt(0.9)
-        pv = ProperVelocity(dtype=jnp.float32)
-        out["HyperboloidGyroRMSNorm"] = HyperboloidGyroRMSNorm(dim=4, use_bias=True, dtype=hyp.dtype)(x_BA, 0.9)
-        out["PoincareGyroRMSNorm"] = PoincareGyroRMSNorm(dim=3, use_bias=True, dtype=poi.dtype)(p_BD, 0.9)
-        out["ProperVelocityGyroRMSNorm"] = PVGyroRMSNorm(dim=3, use_bias=True, dtype=pv.dtype)(pv_BD, 0.9)
-        out["HyperboloidGyroBatchNorm-train"] = HyperboloidGyroBatchNorm(dim=4, dtype=hyp.dtype)(x_BA, 0.9)
-        out["ProperVelocityGyroBatchNorm-train"] = PVGyroBatchNorm(dim=3, dtype=pv.dtype)(pv_BD, 0.9)
-        # focus_transform with a Python-float temperature (`|t| + eps` ran in float64 under x64).
-        x_ND = jnp.asarray(np.linspace(-0.7, 0.9, 18, dtype=np.float32).reshape(3, 6))
-        out["focus_transform"] = focus_transform(x_ND, temperature=0.8, power=2.0)
-        # A NumPy-integer dim made `(n - 1) * log_sinh` in the quadrature float64 under x64.
-        out["uniform_poincare.volume-numpy-int-dim"] = uniform_poincare.volume(
-            0.9, dim=np.int64(3), radius=1.5, dtype=jnp.float32
         )
-        # VQ dead-code revival: without a dtype the revival rows were drawn as int64 under x64, which picks other rows.
-        vq = PoincareVQEmbedding(num_codes=6, dim=5, rngs=r(), init_scale=0.3, dead_code_revival=True, ema_decay=0.3)
-        z_NC = jnp.asarray(np.linspace(-0.3, 0.35, 16 * 5, dtype=np.float32).reshape(16, 5))
-        vq_out = vq(z_NC, 0.9)
-        vq.ema_update(vq_out.z, vq_out.indices, 0.9, reset_key=jax.random.PRNGKey(3))
-        out["PoincareVQEmbedding-revival"] = vq.codebook[...]
-        # riemannian_adam: the bias correction `1 - beta**count` ran in float64 under x64.
-        model = AdamModel(
-            jnp.asarray(np.linspace(-0.4, 0.5, 12, dtype=np.float32).reshape(3, 4)),
-            jnp.asarray(np.linspace(-0.6, 0.6, 4, dtype=np.float32)),
-        )
-        opt = nnx.Optimizer(model, riemannian_adam(learning_rate=0.05, beta1=0.8, beta2=0.99, eps=1e-6), wrt=nnx.Param)
-        target_C = jnp.asarray(np.float32([0.1, -0.2, 0.3, 0.05]))
-        for _ in range(2):
-            grads = nnx.grad(lambda m: jnp.sum((m.point[...] - target_C) ** 2) + jnp.sum(m.w[...] ** 3))(model)
-            opt.update(model, grads)
-        out["riemannian_adam-point"] = model.point[...]
-        out["riemannian_adam-w"] = model.w[...]
+        out[f"HypConv2DHyperboloid-{pad_mode}"] = conv(x_BHWA, 0.9)
+    out["HypConv2DHyperboloidFHNN"] = HyperboloidFHNNConv2D(
+        in_channels=4,
+        out_channels=5,
+        kernel_size=3,
+        rngs=r(),
+        input_space="manifold",
+        pad_mode="edge",
+        deterministic=True,
+        dtype=hyp.dtype,
+    )(x_BHWA, 0.9)
+    out["FGGConv2D-forward"] = HyperboloidFGGConv2D(
+        in_channels=4, out_channels=5, kernel_size=3, rngs=r(), init_gain=1.0, dtype=hyp.dtype
+    )(x_BHWA, 0.9)
+    out["HypConv2DHyperboloidILNN"] = HyperboloidILNNConv2D(
+        in_channels=4, out_channels=5, kernel_size=3, rngs=r(), use_gyro_bias=True, input_space="manifold", dtype=hyp.dtype
+    )(x_BHWA, 0.9)
+    # A tight cluster at scaled radius 8 (the gemm floor binds there) and a spread group near the origin.
+    dir_MD = np.array([[0.6, -0.48, 0.64]] * 3 + [[0.6, -0.47, 0.64], [0.1, 0.5, -0.3], [-0.4, 0.2, 0.1]])
+    dir_MD = dir_MD / np.linalg.norm(dir_MD, axis=-1, keepdims=True)
+    radius_M1 = np.array([8.0, 8.0, 8.0, 8.0, 0.5, 1.0])[:, None]
+    x_1MA = on_sheet((np.sinh(radius_M1) / np.sqrt(0.9) * dir_MD)[None], 0.9)
+    w_1NM = jnp.asarray(np.float32([[[1, 1, 1, 1, 0, 0], [0, 0, 0, 0, 1, 1], [0.5, 0, 0, 0.2, 0.3, 0]]]))
+    for form in ("variance", "gemm"):
+        out[f"lorentz_midpoint-{form}"] = hyperboloid_midpoint(x_1MA, w_1NM, 0.9, centroid_form=form)
+    x_BA = x_BHWA.reshape(-1, 4)
+    W_AO = jnp.asarray(np.linspace(-0.5, 0.5, 4 * 6, dtype=np.float32).reshape(4, 6))
+    out["htc-return_space"] = hyperboloid_htc(x_BA, lambda z: z @ W_AO, 0.9, c_out=0.4, return_space=True)
+    pv_BD = jnp.asarray(np.linspace(-1.5, 2.0, 50 * 3, dtype=np.float32).reshape(50, 3))
+    p_BD = jnp.asarray(np.linspace(-0.5, 0.55, 50 * 3, dtype=np.float32).reshape(50, 3))  # ball radius < 0.95 / sqrt(0.9)
+    pv = ProperVelocity(dtype=jnp.float32)
+    out["HyperboloidGyroRMSNorm"] = HyperboloidGyroRMSNorm(dim=4, use_bias=True, dtype=hyp.dtype)(x_BA, 0.9)
+    out["PoincareGyroRMSNorm"] = PoincareGyroRMSNorm(dim=3, use_bias=True, dtype=poi.dtype)(p_BD, 0.9)
+    out["ProperVelocityGyroRMSNorm"] = PVGyroRMSNorm(dim=3, use_bias=True, dtype=pv.dtype)(pv_BD, 0.9)
+    out["HyperboloidGyroBatchNorm-train"] = HyperboloidGyroBatchNorm(dim=4, dtype=hyp.dtype)(x_BA, 0.9)
+    out["ProperVelocityGyroBatchNorm-train"] = PVGyroBatchNorm(dim=3, dtype=pv.dtype)(pv_BD, 0.9)
+    # focus_transform with a Python-float temperature (`|t| + eps` ran in float64 under x64).
+    x_ND = jnp.asarray(np.linspace(-0.7, 0.9, 18, dtype=np.float32).reshape(3, 6))
+    out["focus_transform"] = focus_transform(x_ND, temperature=0.8, power=2.0)
+    # A NumPy-integer dim made `(n - 1) * log_sinh` in the quadrature float64 under x64.
+    out["uniform_poincare.volume-numpy-int-dim"] = uniform_poincare.volume(
+        0.9, dim=np.int64(3), radius=1.5, dtype=jnp.float32
+    )
+    # VQ dead-code revival: without a dtype the revival rows were drawn as int64 under x64, which picks other rows.
+    vq = PoincareVQEmbedding(num_codes=6, dim=5, rngs=r(), init_scale=0.3, dead_code_revival=True, ema_decay=0.3)
+    z_NC = jnp.asarray(np.linspace(-0.3, 0.35, 16 * 5, dtype=np.float32).reshape(16, 5))
+    vq_out = vq(z_NC, 0.9)
+    vq.ema_update(vq_out.z, vq_out.indices, 0.9, reset_key=jax.random.PRNGKey(3))
+    out["PoincareVQEmbedding-revival"] = vq.codebook[...]
+    # riemannian_adam: the bias correction `1 - beta**count` ran in float64 under x64.
+    model = AdamModel(
+        jnp.asarray(np.linspace(-0.4, 0.5, 12, dtype=np.float32).reshape(3, 4)),
+        jnp.asarray(np.linspace(-0.6, 0.6, 4, dtype=np.float32)),
+    )
+    opt = nnx.Optimizer(model, riemannian_adam(learning_rate=0.05, beta1=0.8, beta2=0.99, eps=1e-6), wrt=nnx.Param)
+    target_C = jnp.asarray(np.float32([0.1, -0.2, 0.3, 0.05]))
+    for _ in range(2):
+        grads = nnx.grad(lambda m: jnp.sum((m.point[...] - target_C) ** 2) + jnp.sum(m.w[...] ** 3))(model)
+        opt.update(model, grads)
+    out["riemannian_adam-point"] = model.point[...]
+    out["riemannian_adam-w"] = model.w[...]
     return out
 """
+
+
+# On a GPU the fusion autotuner picks a kernel emitter per process, so two launches of one program can round
+# differently: on an A100, seeded `row_norm` inits up to 2 ulp apart in a third of the processes and forward paths up
+# to 735 ulp (`lorentz_midpoint` gemm form), with x64 off in both. With the autotuner off, 104 of 104 processes
+# agreed bit for bit (`logs/2026-12-11_v2.0-final-pass/STATE.md`). On CPU the flag changes nothing.
+_X64_BUILD_XLA_FLAG = "--xla_gpu_experimental_enable_fusion_autotuner=false"
+
+
+def _seeded_x64_build_in_fresh_process(enable_x64: bool) -> dict:
+    """``build()`` of ``_SEEDED_X64_BUILD`` in a new interpreter: ``{name: [dtype, float32 hex values]}``."""
+    code = _SEEDED_X64_BUILD + (
+        "\nimport json\n"
+        "assert jax.config.jax_enable_x64 is ENABLE_X64, jax.config.jax_enable_x64\n"
+        "print(json.dumps({k: [str(v.dtype), [float(x).hex() for x in np.asarray(v).ravel()]] for k, v in build().items()}))"
+    ).replace("ENABLE_X64", str(enable_x64))
+    xla_flags = f"{os.environ.get('XLA_FLAGS', '')} {_X64_BUILD_XLA_FLAG}".strip()
+    env = {**os.environ, "JAX_ENABLE_X64": "1" if enable_x64 else "0", "XLA_FLAGS": xla_flags}
+    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False, env=env)
+    assert proc.returncode == 0, proc.stderr
+    return json.loads(proc.stdout.strip().splitlines()[-1])
 
 
 def test_seeded_init_and_logcat_scale_same_with_and_without_x64():
@@ -1330,42 +1347,24 @@ def test_seeded_init_and_logcat_scale_same_with_and_without_x64():
     parameters), which leaves every value without x64 as it was. The FHNN origin fallback and the
     Poincaré-ball rejection sampler took ``jnp.sqrt`` of a Python-float ``c`` the same way.
 
-    Every entry is compared bit for bit. The scalar-scaled inits and the 1.6.0 entries (FHNN origin, sampler,
-    LogCat, Poincaré midpoints) run on the default device, a GPU included; the ``row_norm`` inits (which run a
-    row-norm reduction) and the 1.7.0 forward paths run on the CPU device in both processes, because on an A100
-    two launches of one program can pick different reduction schedules (up to 735 ulp on ``lorentz_midpoint``
-    gemm form with x64 off in both), and a tolerance that covers that would miss the 1-ulp differences this test
-    exists for.
+    Every entry is compared bit for bit, on the default device. Both settings are built in fresh interpreters
+    with the XLA:GPU fusion autotuner off: on a GPU the autotuner picks emitters per process, so two launches
+    with x64 off in both differ (seeded ``row_norm`` inits by up to 2 ulp, ``lorentz_midpoint`` gemm by up to
+    735 ulp on an A100), and a tolerance that covers that would miss the 1-ulp differences this test exists for.
+    Running part of the build on the CPU device instead, as 2.0 first did, raised "Unknown backend cpu" under
+    ``JAX_PLATFORMS=cuda``.
 
     Layers built with NumPy-integer sizes (``np.int64``) are in the build too: a scale formed from them was a
     NumPy float64, which promoted the float32 draw to float64 under x64.
     """
-    code = _SEEDED_X64_BUILD + (
-        "\nimport json\n"
-        "print(json.dumps({k: [str(v.dtype), [float(x).hex() for x in np.asarray(v).ravel()]] for k, v in build().items()}))"
-    )
-    proc = subprocess.run(
-        [sys.executable, "-c", code],
-        capture_output=True,
-        text=True,
-        check=False,
-        env={**os.environ, "JAX_ENABLE_X64": "0"},
-    )
-    assert proc.returncode == 0, proc.stderr
-    reference = json.loads(proc.stdout.strip().splitlines()[-1])
-
-    namespace: dict = {}
-    exec(_SEEDED_X64_BUILD, namespace)
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        values = namespace["build"]()
-    assert jax.config.jax_enable_x64
+    reference = _seeded_x64_build_in_fresh_process(enable_x64=False)
+    values = _seeded_x64_build_in_fresh_process(enable_x64=True)
     assert set(values) == set(reference)
     mismatched = []
-    for name, value in values.items():
+    for name, (dtype, hex_values) in values.items():
         ref_dtype, ref_hex = reference[name]
-        assert ref_dtype == "float32" and value.dtype == F32, (name, ref_dtype, value.dtype)
-        if not np.array_equal(np.asarray(value).ravel(), np.float32([float.fromhex(h) for h in ref_hex])):
+        assert ref_dtype == dtype == "float32", (name, ref_dtype, dtype)
+        if hex_values != ref_hex:
             mismatched.append(name)
     assert not mismatched, f"differ between x64 on and off: {mismatched}"
 
