@@ -831,10 +831,12 @@ class HyperboloidFGGConv2D(nnx.Module):
     init : str, optional
         Weight init of the FGG linear map: ``"eye"``, ``"xavier"``, ``"kaiming"``,
         ``"lorentz_kaiming"``, ``"fan_out"``, or ``"mlr"`` (default: ``"fan_out"``).
-        The ``"fan_out"`` default (std ``sqrt(1/out_spatial)``) is norm-preserving, a
-        deliberate deviation from the Klis et al. 2026 classification reference for
-        unnormalized stacks (e.g. an RL backbone feeding a bounded projection). Pass
-        ``init="lorentz_kaiming", init_bias=0.5`` to recover the reference init.
+        The ``"fan_out"`` default (std ``init_gain / sqrt(out_spatial)``) is norm-preserving with
+        the automatic ``init_gain``, a deliberate deviation from the Klis et al. 2026
+        classification reference for unnormalized stacks (e.g. an RL backbone feeding a bounded
+        projection). It keeps the radius in the interior of the feature map. Windows at the
+        border contain origin padding, so on small maps the radius shrinks slowly from layer to
+        layer. Pass ``init="lorentz_kaiming", init_bias=0.5`` to recover the reference init.
     use_weight_norm : bool, optional
         Weight normalization of the FGG linear map (default: False). Note ``init_gain`` and
         the ``"fan_out"`` scale are renormalized away in this mode; each column's norm is
@@ -851,12 +853,16 @@ class HyperboloidFGGConv2D(nnx.Module):
     init_gain : float or None, optional
         Multiplier on the random init. With ``"fan_out"`` it sets the effective column std to
         ``init_gain / sqrt(out_spatial)``. No-op for ``"eye"``; renormalized away under
-        ``use_weight_norm=True``. None (default) picks it from ``activation`` under ``"fan_out"``
-        without weight normalization: 1 without an activation, ``√2`` with ``jax.nn.relu``, and a
-        ``ValueError`` for any other activation, which needs an explicit value. For every other
-        scheme and under ``use_weight_norm=True``, None is 1 for every activation, so
-        ``init="lorentz_kaiming"`` draws the reference's weights with any activation.
-        ``init_gain=1.0`` draws without a gain for every activation.
+        ``use_weight_norm=True``. None (default) picks it from ``activation`` and the kernel size
+        under ``"fan_out"`` without weight normalization: ``1/sqrt(kh*kw)`` without an activation,
+        ``sqrt(2/(kh*kw))`` with ``jax.nn.relu``, and a ``ValueError`` for any other activation,
+        which needs an explicit value. These are the gains of :class:`HyperboloidFGGLinear` divided
+        by the square root of the kernel area: the HCat of a window sums the squared spatial norms
+        of its ``kh*kw`` pixels, and the division makes each output pixel's expected ``c‖y_s‖²``
+        the window's mean of the per-pixel ``c‖x_s‖²``. For every other scheme and under
+        ``use_weight_norm=True``, None is 1 for every activation, so ``init="lorentz_kaiming"``
+        draws the reference's weights with any activation. ``init_gain=1.0`` draws without a gain
+        for every activation and kernel size.
     eps : float, optional
         Numerical stability floor (default: 1e-7).
     dtype : DTypeLike or None
@@ -916,8 +922,11 @@ class HyperboloidFGGConv2D(nnx.Module):
         self.activation = activation
         self.use_weight_norm = use_weight_norm
 
-        # Euclidean weight U (I, O). Default "fan_out" std sqrt(1/out_spatial) is
-        # norm-preserving; init_gain scales the random init (no-op for "eye").
+        # Euclidean weight U (I, O). Default "fan_out" std sqrt(1/out_spatial); init_gain scales the
+        # random init (no-op for "eye"). The automatic gain is divided by sqrt(kh·kw), because the HCat
+        # of the window sums the per-pixel squared spatial norms. Python ints, so the gain is a Python
+        # float even for NumPy-integer kernel sizes (the same weights with and without x64).
+        kh, kw = self.kernel_size
         U_init = _fgg_weight_init(
             rngs.params(),
             in_spatial,
@@ -929,6 +938,7 @@ class HyperboloidFGGConv2D(nnx.Module):
             init_gain=init_gain,
             activation=activation,
             use_weight_norm=use_weight_norm,
+            kernel_area=int(kh) * int(kw),
         )
 
         # Weight normalization: decompose kernel = softplus(kernel_scale) * kernel_dir / ||kernel_dir||
