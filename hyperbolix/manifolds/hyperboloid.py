@@ -688,35 +688,27 @@ def _half_angle(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c:
     every factor at most 1 (``1/y₀`` at most ``√c``), and ``g = -δ·√x₀·√y₀/2``. No factor overflows and no
     divisor of a derivative exceeds ``1 + y₀/x₀``, for a partner up to the float32 coordinate limit.
 
-    **The chord: value from a split, derivative from the plain expression.** ``x_s/x₀ - y_s/y₀`` as written loses
-    ``eps·r/‖x_s - y_s‖`` for a close pair near the origin. Its value is taken from the split at the larger time
-    coordinate, ``(x_s - y_s)/y₀ + δ·x_s`` for ``δ > 0`` (mirrored for ``δ < 0``), where the coordinate difference
-    is exact for a close pair (Sterbenz) and ``δ`` is ``O(c·r²)``. Its derivatives are those of
-    ``a_x·u_x - a_y·u_y`` (``= x_s/x₀ - y_s/y₀``)::
-
-        w = s·(x_s - y_s) + (k_x·u_x - k_y·u_y),     s = sg(1/max(x₀, y₀))
-        k_x = sg(lo_x·δ if δ > 0 else 0) + (a_x - sg(a_x)),   k_y = sg(-lo_y·δ if δ < 0 else 0) + (a_y - sg(a_y))
-
-    with ``sg`` = ``stop_gradient``. ``a - sg(a)`` is exactly 0 and ``lo`` a power of two, so the value is the
-    split (where the sign of ``δ`` and the order of the rounded time coordinates disagree, ``|δ|`` is at the rounding
-    of ``1/x₀`` and the value moves by ``δ·(x_s - y_s)``, below that rounding). The differential is
-    ``s·(dx_s - dy_s) + sg_x·du_x - sg_y·du_y + da_x·u_x - da_y·u_y`` with ``s + sg_x/lo_x = 1/x₀``, that of
-    ``a_x·u_x - a_y·u_y`` at every order whichever arm gave the value. So no derivative depends on the arm, the
-    gradient is continuous across ``x₀ = y₀``, and a tie needs only a symmetric value. Swapping the arguments
-    negates ``δ`` and selects the mirrored arm with the same ``s``; one of ``k_x``, ``k_y`` is exactly 0, so a fused
-    multiply-add cannot break ``w(y, x) == -w(x, y)``, and ``S`` is bitwise symmetric. At a coincident pair ``w = 0``
-    and ``δ = 0`` exactly (value 0, gradient 0).
+    **The chord** is the difference of two per-point arrays, ``w = x_s/x₀ - y_s/y₀`` with ``x_s/x₀ = u_x/√(sq_x +
+    1/(c·lo_x²))``, plain autodiff. Each quotient is one division: a product with a reciprocal would be contracted
+    with the subtraction into a fused multiply-add, which breaks ``w(y, x) == -w(x, y)`` and leaves a rounding residue
+    at ``x = y``, and on a coordinate axis ``m/√(m·m)`` is exactly 1 where ``(1/m)·m`` need not be. So ``S`` is bitwise
+    symmetric, a coincident pair gives ``w = 0`` exactly (value 0, gradient 0), and two points on one coordinate axis
+    past the radius where the quotient rounds to 1 give ``w = 0`` exactly. Each quotient is bounded by ``1/√c``, the
+    derivatives are those of the plain expression at every order, and the gradient is continuous everywhere. Under a
+    vmap over all pairs of two point sets the quotients stay one array per point, and only the per-pair difference is
+    recomputed inside the reductions over ``w``.
 
     **Non-finite inputs.** A stored time coordinate that is ``±inf`` or NaN replaces ``g`` by ``±inf`` (exactly one
     point infinitely far) or NaN (two, or a NaN), so ``S`` is not finite. A NaN spatial entry or ``c`` gives NaN.
 
-    **Accuracy.** The rounding of ``w`` is about ``eps/√c`` per entry and enters ``S`` multiplied by ``k ≈
-    e^((a+b)/2)/2`` (``a``, ``b`` the scaled radii), in quadrature with ``g``. For a close pair at a generic angle
-    this is below the stored points' own rounding. For two points on one ray, where ``S`` is ``|g|`` and ``w`` is a
-    rounding residue, the float32 relative error grows as ``(eps·e^a)²/(4·S²)``: for two points a unit apart
-    (median / max over 2,000 pairs) 6e-7 / 2e-5 at ``a = 10``, 4e-6 / 1e-4 at 11, 3e-5 / 6e-4 at 12, 2e-4 /
-    6e-3 at 13, the same on a coordinate axis; a step of 0.1 along the ray is about 100 times worse. Past the
-    float32 storage floor (``a ≈ 16.6``) the result is no longer accurate for such pairs.
+    **Accuracy.** Each quotient is rounded to ``eps/2`` relative, so a close pair is resolved to about
+    ``eps·r/‖x_s - y_s‖``, ``r`` the spatial norm: the stored points' own rounding, at every radius. The rounding of
+    ``w`` enters ``S`` multiplied by ``k ≈ e^((a+b)/2)/2`` (``a``, ``b`` the scaled radii), in quadrature with ``g``.
+    For two points on a generic ray, where ``S`` is ``|g|`` and ``w`` is a rounding residue, the float32 relative error
+    grows as ``(eps·e^a)²/(4·S²)``: for two points a unit apart (median / max) 4e-7 / 5e-6 at ``a = 10``, 2e-6 / 2e-5
+    at 11, 2e-5 / 2e-4 at 12, 1e-4 / 2e-3 at 13, 1e-3 / 9e-3 at 14. On a coordinate axis ``w`` is exactly 0 there and
+    the error stays at the rounding of the result. Past the float32 storage floor (``a ≈ 16.6``) the result is no
+    longer accurate for pairs on a generic ray.
 
     **Limits.** The gradient of ``dist`` overflows for ``c`` below about ``3e-27`` (float32). A spatial part whose
     largest entry is below ``2.5e-32`` (float32, ``1e-258`` float64) loses its smallest squares
@@ -739,7 +731,6 @@ def _half_angle(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c:
     c = jnp.asarray(c, dtype=dtype)
     sqrt_c = jnp.sqrt(c)
     one = jnp.ones((), dtype=dtype)
-    zero = jnp.zeros((), dtype=dtype)
     x_time, y_time = x[0], y[0]
 
     # u = x_s/lo, sq = ‖u‖², a = lo/x₀ with x₀ = √(1/c + ‖x_s‖²) rebuilt from sq. Not `rsqrt`: its derivative forms
@@ -747,8 +738,9 @@ def _half_angle(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c:
     lo_x, u_x_D, sq_x = _scaled_sq(x[1:])
     lo_y, u_y_D, sq_y = _scaled_sq(y[1:])
     inv_c = one / c
-    a_x = one / jnp.sqrt(sq_x + inv_c / (lo_x * lo_x))
-    a_y = one / jnp.sqrt(sq_y + inv_c / (lo_y * lo_y))
+    root_x = jnp.sqrt(sq_x + inv_c / (lo_x * lo_x))  # x₀/lo
+    root_y = jnp.sqrt(sq_y + inv_c / (lo_y * lo_y))
+    a_x, a_y = one / root_x, one / root_y
     x0, y0 = lo_x / a_x, lo_y / a_y
     inv_x0, inv_y0 = a_x / lo_x, a_y / lo_y
 
@@ -758,22 +750,16 @@ def _half_angle(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c:
     t_y = ((sq_y * a_y * a_y) * inv_x0) / (one + x0 * inv_y0)
     inv_gap = t_y - t_x
 
-    # w: the value of the split at the larger time coordinate, the derivative of a_x·u_x - a_y·u_y
-    s = sg(jnp.minimum(inv_x0, inv_y0))  # 1/max(x₀, y₀)
-    k_x = sg(jnp.where(inv_gap > 0, lo_x * inv_gap, zero)) + (a_x - sg(a_x))
-    k_y = sg(jnp.where(inv_gap < 0, -(lo_y * inv_gap), zero)) + (a_y - sg(a_y))
-    w_D = s * (x[1:] - y[1:]) + (k_x * u_x_D - k_y * u_y_D)
+    # w = x_s/x₀ - y_s/y₀, the difference of two per-point arrays. Each ends in a division: a product would be
+    # contracted with the subtraction into a fused multiply-add, which breaks w(y, x) == -w(x, y) and leaves a rounding
+    # residue at x = y.
+    klein_x_D = u_x_D / root_x
+    klein_y_D = u_y_D / root_y
+    w_D = klein_x_D - klein_y_D
 
-    # ‖w‖² = (sq_w·lo)·lo, `lo` the constant power of two below the triangle bound of the split rather than of max|w|:
-    # under a pair-matrix gradient a reduction over w is one more consumer of the per-pair chord, and XLA then writes
-    # the chord out instead of recomputing it. The chord is only multiplied (by the exact 1/lo), never divided.
+    # ‖w‖² = (sq_w·lo)·lo, `lo` the constant power of two near max|w|
     floor = jnp.asarray(_divisor_floor(dtype), dtype=dtype)
-    x_s_D, y_s_D = sg(x[1:]), sg(y[1:])
-    bound = s * jnp.max(jnp.abs(x_s_D - y_s_D)) + (
-        sg(k_x) * jnp.max(jnp.abs(sg(u_x_D))) + sg(k_y) * jnp.max(jnp.abs(sg(u_y_D)))
-    )
-    lo = jnp.maximum(_pow2_divisor(bound), floor)
-    sq_w = jnp.sum((w_D * (one / lo)) ** 2)
+    lo, _, sq_w = _scaled_sq(w_D)
 
     # S² = g² + (k·lo)²·sq_w, rescaled by the constant power of two `half_lo` near S. The gap's sign is not used.
     root = jnp.sqrt(x0) * jnp.sqrt(y0)
