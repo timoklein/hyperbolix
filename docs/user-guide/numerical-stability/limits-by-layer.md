@@ -141,6 +141,8 @@ A fixed init scale therefore assumes a width. `U(−0.02, 0.02)` gives `g ≈ 0.
 reaches `g ≈ 1` only near fan-in 7,500. Layers followed by a LayerNorm or BatchNorm tolerate
 `g > 1`; unnormalized stacks, common in reinforcement learning, do not. Standard Euclidean inits
 (He, Xavier) are too large for most hyperbolic layers. Most defaults scale with fan-in or
-fan-out; `HyperboloidFHNNLinear` and `HyperboloidFHNNConv2D` keep their paper's fixed
-`U(−0.02, 0.02)`. [Initialization scales](../nn-layers.md#initialization-scales) lists the
+fan-out. `HyperboloidFHNNLinear` and `HyperboloidFHNNConv2D` keep their paper's fixed
+`U(−0.02, 0.02)`: they set the radius of their output with a sigmoid and rescale the spatial part
+to match, so the size of the kernel does not set the size of the output.
+[Initialization scales](../nn-layers.md#initialization-scales) lists the
 defaults, with the `init` or `init_scale` value that restores each paper's init, where one exists.
