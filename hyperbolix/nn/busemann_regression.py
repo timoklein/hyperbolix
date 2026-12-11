@@ -12,6 +12,8 @@ MLRs ``HyperboloidFHCNNMLR`` (Bdeir et al. 2023) and ``PoincarePPMLR``
 (Shimizu et al. 2020). The Lorentz BMLR is the fastest hyperbolic MLR in the paper.
 """
 
+import operator
+
 import jax.numpy as jnp
 from flax import nnx
 from jax.typing import DTypeLike
@@ -68,6 +70,8 @@ class HyperboloidBusemannMLR(nnx.Module):
         dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
     ):
+        # Python ints: a NumPy-integer size would reach init scales and shapes as a strongly typed NumPy scalar.
+        in_dim, out_dim = operator.index(in_dim), operator.index(out_dim)
         if input_space not in ["tangent", "manifold"]:
             raise ValueError(f"input_space must be either 'tangent' or 'manifold', got '{input_space}'")
         if in_dim < 2:
@@ -134,6 +138,8 @@ class PoincareBusemannMLR(nnx.Module):
         dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
     ):
+        # Python ints: a NumPy-integer size would reach init scales and shapes as a strongly typed NumPy scalar.
+        in_dim, out_dim = operator.index(in_dim), operator.index(out_dim)
         if input_space not in ["tangent", "manifold"]:
             raise ValueError(f"input_space must be either 'tangent' or 'manifold', got '{input_space}'")
         if in_dim < 1:

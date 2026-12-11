@@ -7,6 +7,7 @@ Dimension key:
   A: ambient dimension (in_channels or hcat output dim)
 """
 
+import operator
 from collections.abc import Callable
 
 import jax
@@ -126,6 +127,9 @@ class HyperboloidHRCConv2D(nnx.Module):
         dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
     ):
+        # Python ints: a NumPy-integer size would reach init scales and shapes as a strongly typed NumPy scalar.
+        in_channels, out_channels = operator.index(in_channels), operator.index(out_channels)
+        stride = stride if isinstance(stride, tuple | list) else operator.index(stride)  # Flax stretches only a Python int
         # Static configuration
         self.in_channels = in_channels
         self.out_channels = out_channels
@@ -405,6 +409,8 @@ class HyperboloidFHCNNConv2D(nnx.Module):
         dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
     ):
+        # Python ints: a NumPy-integer size would reach init scales and shapes as a strongly typed NumPy scalar.
+        in_channels, out_channels = operator.index(in_channels), operator.index(out_channels)
         if padding not in ["SAME", "VALID"]:
             raise ValueError(f"padding must be either 'SAME' or 'VALID', got '{padding}'")
         if pad_mode not in ("edge", "origin"):
@@ -630,6 +636,8 @@ class HyperboloidFHNNConv2D(nnx.Module):
         dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
     ):
+        # Python ints: a NumPy-integer size would reach init scales and shapes as a strongly typed NumPy scalar.
+        in_channels, out_channels = operator.index(in_channels), operator.index(out_channels)
         if padding not in ["SAME", "VALID"]:
             raise ValueError(f"padding must be either 'SAME' or 'VALID', got '{padding}'")
         if pad_mode not in ("edge", "origin"):
@@ -889,6 +897,8 @@ class HyperboloidFGGConv2D(nnx.Module):
         dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
     ):
+        # Python ints: a NumPy-integer size would reach init scales and shapes as a strongly typed NumPy scalar.
+        in_channels, out_channels = operator.index(in_channels), operator.index(out_channels)
         if init_kernel_scale is not None and not use_weight_norm:
             raise ValueError("init_kernel_scale requires use_weight_norm=True")
         if padding not in ("SAME", "VALID"):
@@ -1237,6 +1247,8 @@ class HyperboloidILNNConv2D(nnx.Module):
         dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
     ):
+        # Python ints: a NumPy-integer size would reach init scales and shapes as a strongly typed NumPy scalar.
+        in_channels, out_channels = operator.index(in_channels), operator.index(out_channels)
         if padding not in ["SAME", "VALID"]:
             raise ValueError(f"padding must be either 'SAME' or 'VALID', got '{padding}'")
         if pad_mode not in ("origin", "edge"):

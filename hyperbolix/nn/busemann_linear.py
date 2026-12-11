@@ -18,6 +18,7 @@ An optional intrinsic gyro-bias ``y ← y ⊕ exp_0(b)`` is available (default o
 paper's Sec. 4.2 generalization and ``HyperboloidPLFCLinear``'s gyro-bias convention.
 """
 
+import operator
 from collections.abc import Callable
 
 import jax
@@ -93,6 +94,8 @@ class HyperboloidBusemannLinear(nnx.Module):
         dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
     ):
+        # Python ints: a NumPy-integer size would reach init scales and shapes as a strongly typed NumPy scalar.
+        in_dim, out_dim = operator.index(in_dim), operator.index(out_dim)
         if input_space not in ["tangent", "manifold"]:
             raise ValueError(f"input_space must be either 'tangent' or 'manifold', got '{input_space}'")
         if in_dim < 2:
@@ -198,6 +201,8 @@ class PoincareBusemannLinear(nnx.Module):
         dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
     ):
+        # Python ints: a NumPy-integer size would reach init scales and shapes as a strongly typed NumPy scalar.
+        in_dim, out_dim = operator.index(in_dim), operator.index(out_dim)
         if input_space not in ["tangent", "manifold"]:
             raise ValueError(f"input_space must be either 'tangent' or 'manifold', got '{input_space}'")
         if in_dim < 1:

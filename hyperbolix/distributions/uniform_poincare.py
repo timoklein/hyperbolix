@@ -21,6 +21,8 @@ Dimension key:
   T: total flattened points (rejection sampling, and log_prob's flattened leading axes)
 """
 
+import operator
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -132,7 +134,8 @@ def volume(c: float, *, dim: int, radius: float, dtype=None) -> Float[Array, ""]
     Returns:
         Scalar volume, of dtype ``dtype``.
     """
-    n, R = dim, radius
+    # A Python int: a NumPy-integer dim made `(n - 1) * log_sinh` float64 under x64.
+    n, R = operator.index(dim), radius
     _check_radius(R)
     working_dtype = jnp.dtype(dtype) if dtype is not None else _default_float_dtype()
     return jnp.exp(_log_volume(c, n, R, working_dtype))
