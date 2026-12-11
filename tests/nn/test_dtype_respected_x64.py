@@ -1109,7 +1109,18 @@ from hyperbolix.nn import (
     hyperboloid_midpoint,
     poincare_weighted_midpoint,
 )
-from hyperbolix.nn import PoincareVQEmbedding, focus_transform
+from hyperbolix.nn import (
+    HyperboloidBusemannLinear,
+    HyperboloidBusemannMLR,
+    HyperboloidHRCConv2D,
+    HyperboloidMoE,
+    PoincareBusemannLinear,
+    PoincareBusemannMLR,
+    PoincareVQEmbedding,
+    PVConv2D,
+    PVLinear,
+    focus_transform,
+)
 from hyperbolix.optim import ManifoldParam, riemannian_adam
 
 
@@ -1207,6 +1218,19 @@ def build():
     w_NM = np.float32([[1, 1, 1, 1, 0, 0, 0], [0, 0, 0.5, 0, 1, 1, 0], [0.2, 0, 0, 0, 0, 0, 1]])
     for form in ("variance", "gemm"):
         out[f"poincare_weighted_midpoint-{form}"] = poincare_weighted_midpoint(pts_MC, w_NM, 0.9, centroid_form=form)
+    # NumPy-integer sizes (from `x.shape` of a NumPy array, `np.prod`, a config file). A scale formed from them,
+    # `(2 * in_spatial * out_spatial) ** -0.5`, was a strongly typed NumPy float64 and promoted the float32 draw
+    # to float64 under x64; an int kernel size or stride of the conv layers and the MoE expert count raised instead.
+    n = np.int64
+    params = lambda m: jnp.concatenate([jnp.ravel(v) for v in jax.tree.leaves(nnx.state(m, nnx.Param))])
+    for cls in (HyperboloidBusemannLinear, PoincareBusemannLinear, HyperboloidBusemannMLR, PoincareBusemannMLR, PVLinear):
+        out[f"{cls.__name__}-numpy-int-sizes"] = params(cls(in_dim=n(4), out_dim=n(3), rngs=r(), input_space="manifold"))
+    # `as_pair` (shared by the other conv layers) and Flax's own stride handling (HRC).
+    for cls, kw in [(PVConv2D, {"input_space": "manifold"}), (HyperboloidHRCConv2D, {})]:
+        conv = cls(in_channels=n(4), out_channels=n(5), kernel_size=n(3), stride=n(2), rngs=r(), **kw)
+        out[f"{cls.__name__}-numpy-int-sizes"] = params(conv)
+    moe = HyperboloidMoE(dim=n(5), inter_dim=n(4), num_routed=n(2), num_shared=n(1), top_k=n(1), rngs=r())
+    out["HyperboloidMoE-numpy-int-sizes"] = params(moe)
     # 1.7.0 forward paths at c = 0.9 and row_norm inits (which run a linalg.norm reduction). They run on the CPU
     # device in both processes: on a GPU two launches of the same program may pick different reduction/fusion
     # schedules (up to 735 ulp measured on an A100 between two x64-off processes), which says nothing about x64.
@@ -1271,6 +1295,10 @@ def build():
         # focus_transform with a Python-float temperature (`|t| + eps` ran in float64 under x64).
         x_ND = jnp.asarray(np.linspace(-0.7, 0.9, 18, dtype=np.float32).reshape(3, 6))
         out["focus_transform"] = focus_transform(x_ND, temperature=0.8, power=2.0)
+        # A NumPy-integer dim made `(n - 1) * log_sinh` in the quadrature float64 under x64.
+        out["uniform_poincare.volume-numpy-int-dim"] = uniform_poincare.volume(
+            0.9, dim=np.int64(3), radius=1.5, dtype=jnp.float32
+        )
         # VQ dead-code revival: without a dtype the revival rows were drawn as int64 under x64, which picks other rows.
         vq = PoincareVQEmbedding(num_codes=6, dim=5, rngs=r(), init_scale=0.3, dead_code_revival=True, ema_decay=0.3)
         z_NC = jnp.asarray(np.linspace(-0.3, 0.35, 16 * 5, dtype=np.float32).reshape(16, 5))
@@ -1308,6 +1336,9 @@ def test_seeded_init_and_logcat_scale_same_with_and_without_x64():
     two launches of one program can pick different reduction schedules (up to 735 ulp on ``lorentz_midpoint``
     gemm form with x64 off in both), and a tolerance that covers that would miss the 1-ulp differences this test
     exists for.
+
+    Layers built with NumPy-integer sizes (``np.int64``) are in the build too: a scale formed from them was a
+    NumPy float64, which promoted the float32 draw to float64 under x64.
     """
     code = _SEEDED_X64_BUILD + (
         "\nimport json\n"
