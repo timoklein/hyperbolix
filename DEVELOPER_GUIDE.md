@@ -173,9 +173,8 @@ manifold class are needed to support it.
    (`docs/user-guide/manifolds.md#dimension-and-curvature-conventions`).
 2. **Use the family's init scale.** Standard He/Xavier is too large for most
    hyperbolic layers; reuse the convention of the closest family (fan-in
-   uniform for `HyperboloidHTCLinear`, fan-out normal with `init="fan_out"`
-   and automatic `init_gain=None` for FGG, norm-preserving in
-   `HyperboloidFGGLinear` —
+   uniform for `HyperboloidHTCLinear`, norm-preserving fan-out normal with
+   `init="fan_out"` and automatic `init_gain=None` for FGG —
    `init="eye"`/`"lorentz_kaiming"` restores the older BatchNorm-regime
    reference — `init="row_norm"` for `PoincarePPLinear` and
    `HyperboloidPLFCLinear`, etc.). See
