@@ -30,8 +30,9 @@ Every dimension argument equals the last axis of the tensor you pass or receive.
 hyperboloid this is the ambient dimension `d + 1`, with the time coordinate at index 0, for every
 `Hyperboloid` layer, normalization, pooling and positional encoding. On `Poincare`,
 `ProperVelocity`, `Klein`, `HalfSpace`, `Stereographic` and `Euclidean` it is the spatial
-dimension `d`. Only the head and latent widths inside `HyperboloidMLA` and the expert width
-`inter_dim` of `HyperboloidMoE` never appear on a tensor you pass; their classes document them.
+dimension `d`. The exceptions are widths that never appear on a tensor you pass: the head and
+latent widths inside `HyperboloidMLA`, and the hidden width `inter_dim` of `HyperboloidSwiGLU` and
+`HyperboloidMoE`. Their classes document them.
 
 Every manifold takes the curvature `c` at call time, including `Euclidean`, which accepts `c`
 and ignores it. A positive `c` means sectional curvature `-c`, so a larger `c` is more curved.
@@ -91,7 +92,7 @@ optimizer = nnx.Optimizer(model, optax.adam(1e-3), wrt=nnx.Param)
 | Parameterization | Formula | Range | Gradient with respect to `raw` | When to prefer it |
 |---|---|---|---|---|
 | `"log"` (default) | `c = exp(raw)` | `c > 0` | `c`: scale-invariant | compiled loops, or a `c` that spans orders of magnitude |
-| `"softplus"` | `c = softplus(raw)` | `c > 0` | `sigmoid(raw) ∈ (0, 1)`: bounded | matching the convention of geoopt's `Stereographic` and `PoincareBall` |
+| `"softplus"` | `c = softplus(raw)` | `c > 0` | `sigmoid(raw) ∈ (0, 1)`: bounded | matching the convention of geoopt's `PoincareBall` |
 | `"identity"` | `c = raw` | any sign | `1`: crosses zero | `Stereographic`, to learn hyperbolic, Euclidean or spherical geometry from data |
 
 ```python
@@ -109,8 +110,8 @@ moves back inside as soon as the loss pulls it inward. This is projected gradien
 no extra step in the training loop.
 
 !!! note "Differs from the reference (`LearnableCurvature`)"
-    geoopt learns `c` through an unclamped `softplus`, and HGCN learns it as a raw
-    parameter with no clamp. `LearnableCurvature` defaults to `"log"` for a
+    geoopt's `PoincareBall` learns `c` through an unclamped `softplus`, and geoopt's
+    `Stereographic` and HGCN learn it as a raw parameter. `LearnableCurvature` defaults to `"log"` for a
     scale-invariant gradient, and clamps `c` as a stability guard. Pass
     `parameterization="softplus"` (or `"identity"`) with `c_min=None, c_max=None`
     to match those references.
@@ -208,10 +209,10 @@ tuple with `None`: `jax.vmap(self.pm.dist, in_axes=(0, 0, None))(xs, ys, c)`.
 
 ### Learnable curvature under `nnx.scan` and `nnx.fori_loop`
 
-Assigning one `LearnableCurvature` instance to several attributes creates a shared reference in
-the NNX pytree. `nnx.scan` and `nnx.fori_loop` then fail with `ValueError: Dict key mismatch`.
-Create a new `LearnableCurvature` for each attribute that should learn its own `c`. Sharing one
-manifold instance across layers is always safe, because a manifold holds no NNX state.
+One `LearnableCurvature` instance assigned to several attributes is a single parameter, so all
+of them learn the same `c`. Create a new `LearnableCurvature` for each attribute that should
+learn its own `c`. A manifold holds no NNX state, so one manifold instance can be shared across
+layers, also inside `nnx.scan` and `nnx.fori_loop`.
 
 ```python
 import optax

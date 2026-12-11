@@ -213,9 +213,11 @@ The library implements methods from these papers:
 - Guo et al. (2022): CO-SNE: Dimensionality Reduction and Visualization for Hyperbolic Data
 - Bdeir et al. (2023): Fully Hyperbolic CNNs
 - Mao et al. (2024): Klein Model for Hyperbolic Neural Networks
+- Yang et al. (2024): Hypformer: Exploring Efficient Transformer Fully in Hyperbolic Space
 - Bdeir et al. (2025): Robust Hyperbolic Learning
 - Klis et al. (2026): Fast and Geometrically Grounded Lorentz Neural Networks
 - Chen et al. (2026): Proper Velocity Neural Networks
+- Chen, Schölkopf & Sebe (2026): Hyperbolic Busemann Neural Networks
 - Zhang et al. (2026): Klein Hyperbolic Metric Learning
 
 
