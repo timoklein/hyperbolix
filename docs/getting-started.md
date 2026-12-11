@@ -1,17 +1,14 @@
-# Getting Started
+# Getting started
 
-This guide helps you install Hyperbolix and run your first examples.
+This page installs hyperbolix, computes a first distance, batches it, and builds a small
+network.
 
 ## Installation
 
-### Requirements
+Hyperbolix needs Python 3.12 or higher, JAX 0.9 or higher (with CPU or GPU support), Flax NNX
+0.12.5 or higher and Optax 0.2.6 or higher.
 
-- Python 3.12 or higher
-- JAX 0.9+ (with CPU or GPU support)
-- Flax NNX 0.12.5+
-- Optax 0.2.6+
-
-### Install from PyPI
+Install the package from PyPI:
 
 ```bash
 pip install hyperbolix
@@ -19,7 +16,7 @@ pip install hyperbolix
 uv add hyperbolix
 ```
 
-### Install from Source
+Or install it from source:
 
 ```bash
 git clone https://github.com/timoklein/hyperbolix.git
@@ -33,12 +30,13 @@ For GPU support, install JAX with CUDA:
 uv pip install "jax[cuda12]"
 ```
 
-Then run with `uv run --no-sync ...` so the lockfile sync does not remove the
-CUDA plugin.
+Then run your commands with `uv run --no-sync ...`. A plain `uv run` first syncs the
+environment to the lockfile, which removes the CUDA plugin.
 
-## Quick Start: Distance Computation
+## A first distance
 
-Compute distances on the Poincaré ball:
+A manifold is a plain Python object that holds the operations of one geometry. The example
+computes the distance between two points on the Poincaré ball:
 
 ```python
 import jax
@@ -62,10 +60,9 @@ distance = poincare.dist(x_proj, y_proj, c)
 print(f"Distance: {distance:.4f}")
 ```
 
-## Batching with vmap
+## Batching with `jax.vmap`
 
-Hyperbolix uses a **vmap-native API**: manifold methods operate on single
-points, and you batch them with `jax.vmap`:
+A manifold method works on a single point. To apply it to a batch, wrap it in `jax.vmap`:
 
 ```python
 poincare = Poincare()
@@ -84,32 +81,37 @@ distances = jax.vmap(poincare.dist, in_axes=(0, 0, None))(x_proj, y_proj, c)
 print(f"Distances shape: {distances.shape}")  # (100,)
 ```
 
-## Key Concepts
+## Key concepts
 
 ### Manifolds
 
-Hyperbolix provides eight manifold types:
+Hyperbolix has eight manifold classes:
 
-- **`Euclidean`**: Flat space (baseline)
-- **`Poincare`**: Conformal ball model (angles preserved)
-- **`Hyperboloid`**: Lorentz model (unbounded, broadest layer support)
-- **`ProperVelocity`**: Unconstrained $\mathbb{R}^n$ model (Chen et al. 2026) — no projection step, Euclidean retraction
-- **`Stereographic`**: Signed curvature — hyperbolic (`c > 0`), flat (`c = 0`), or spherical (`c < 0`) in one model (Bachmann et al. 2020)
-- **`Klein`**: Beltrami–Klein ball model — geodesics are straight chords, Einstein gyrovector operations (Mao et al. 2024; Zhang et al. 2026)
-- **`HalfSpace`**: Poincaré upper half-space model — height is the last coordinate, origin is `e_n / √c`, and gyrovector operations go through the Cayley transform
-- **`ProductManifold`**: Mixed-curvature composition of several factor manifolds (Gu et al. 2019)
+| Class | Model | What is particular to it |
+|---|---|---|
+| `Euclidean` | flat space | a baseline |
+| `Poincare` | Poincaré ball | conformal: angles are preserved |
+| `Hyperboloid` | hyperboloid (Lorentz) model | unbounded, and the model with the most layers |
+| `ProperVelocity` | proper-velocity model (Chen et al. 2026) | unconstrained coordinates in $\mathbb{R}^n$: no projection step, and the retraction is Euclidean |
+| `Stereographic` | κ-stereographic model (Bachmann et al. 2020) | signed curvature: hyperbolic (`c > 0`), flat (`c = 0`) or spherical (`c < 0`) in one model |
+| `Klein` | Beltrami–Klein ball (Mao et al. 2024; Zhang et al. 2026) | geodesics are straight chords, and the gyrovector operations are Einstein's |
+| `HalfSpace` | Poincaré upper half-space | the height is the last coordinate, the origin is `e_n / √c`, and the gyrovector operations go through the Cayley transform |
+| `ProductManifold` | product of several factor manifolds (Gu et al. 2019) | mixed curvature |
 
-### Curvature Parameter
+[Choosing a manifold](user-guide/manifolds.md#choosing-a-manifold) says which one suits which
+task.
 
-The curvature `c` controls how strongly the space curves (`c > 0` gives
-sectional curvature `-c`):
+### Curvature
 
-- `c → 0`: the geometry approaches Euclidean space. Hyperbolic models require `c > 0` (`Poincare().dist` returns NaN at `c = 0`); only `Stereographic` accepts `c = 0` and `c < 0` (see the [Manifolds guide](user-guide/manifolds.md)).
-- Larger `c` makes the space more curved.
+The curvature `c` sets how strongly the space curves. A positive `c` means sectional curvature
+`-c`, so a larger `c` is more curved, and the geometry approaches Euclidean space as `c`
+approaches 0. The hyperbolic models require `c > 0`: `Poincare().dist` returns NaN at `c = 0`.
+Only `Stereographic` accepts `c = 0` and `c < 0` (see the
+[Manifolds guide](user-guide/manifolds.md)).
 
-Start with a curvature between 0.1 and 1.0 as a problem-dependent
-hyperparameter, or learn it with `LearnableCurvature`. Manifolds store no
-curvature; pass `c` explicitly at every call:
+Start with a curvature between 0.1 and 1.0; the best value depends on the problem. You can
+also learn it with `LearnableCurvature`. A manifold stores no curvature, so pass `c` at every
+call:
 
 ```python
 poincare = Poincare()
@@ -118,18 +120,18 @@ dist_a = poincare.dist(x_proj[0], y_proj[0], 0.5)
 dist_b = poincare.dist(x_proj[0], y_proj[0], 1.0)
 ```
 
-### Smoothed Distance on `Hyperboloid`
+### Smoothed distance on `Hyperboloid`
 
-`Hyperboloid.dist` and `Hyperboloid.dist_0` accept a keyword-only
-`smoothed=False` flag. Setting `smoothed=True` adds a small positive floor in
-quadrature for smooth gradients at coincident points; keep it static under
-`jax.jit` (`static_argnames=["smoothed"]`). See the
-[Numerical Stability guide](user-guide/numerical-stability/derivatives-and-curvature.md#a-distance-with-a-positive-floor).
+`Hyperboloid.dist` and `Hyperboloid.dist_0` take a keyword-only flag `smoothed`, which is
+`False` by default. `smoothed=True` adds a small positive floor in quadrature, so that the
+gradient is smooth at coincident points. Keep the flag static under `jax.jit`
+(`static_argnames=["smoothed"]`). See
+[A distance with a positive floor](user-guide/numerical-stability/derivatives-and-curvature.md#a-distance-with-a-positive-floor).
 
-## Building a Neural Network
+## Building a neural network
 
-A 2-layer hyperbolic network using `PoincarePPLinear` (works with standard
-`optax.adam`):
+The example builds a network of two `PoincarePPLinear` layers. A layer takes a batch and the
+curvature `c` at call time. This network trains with the standard `optax.adam`.
 
 ```python
 import jax
@@ -164,28 +166,20 @@ output = model(x_proj, c=1.0)
 print(output.shape)  # (10, 8)
 ```
 
-## Next Steps
+## Common issues
 
-- **[Manifolds Guide](user-guide/manifolds.md)**: Choosing a manifold, dimension conventions, and learnable curvature.
-- **[Batching & JIT Guide](user-guide/batching-jit.md)**: `jax.vmap` and `jax.jit` patterns.
-- **[NN Layers Guide](user-guide/nn-layers.md)**: Choosing and composing hyperbolic layers.
-- **[Training Workflows](user-guide/training-workflows.md)**: End-to-end training loop and hyperparameters.
-- **[API Reference](api-reference/manifolds.md)**: Complete function documentation.
+### Import errors
 
-## Common Issues
-
-### Import Errors
-
-If you see import errors, install all dependencies:
+If an import fails in a source checkout, install all dependencies:
 
 ```bash
 uv sync --dev
 ```
 
-### Float32 Precision
+### NaN or `inf` values
 
-If you see `NaN` or `inf` values, compute in float64: enable x64 and pass
-`dtype=jnp.float64` to manifolds and layers.
+If you see NaN or `inf` values, compute in float64: enable x64, and pass `dtype=jnp.float64` to
+the manifolds and the layers.
 
 ```python
 import jax
@@ -201,12 +195,14 @@ layer = PoincarePPLinear(
 )
 ```
 
-See [Numerical Stability](user-guide/numerical-stability/index.md) for details.
+[Numerical stability](user-guide/numerical-stability/index.md) says where float32 stops for
+each manifold and layer.
 
-### JIT Compilation
+### JIT compilation
 
-Manifold methods are JIT-compatible. Keep curvature `c` dynamic (not static) so
-recompilation is avoided and learnable curvature receives gradients:
+Manifold methods can be compiled with `jax.jit`. Pass the curvature `c` as a traced argument,
+not as a static one. The function is then not recompiled for a new `c`, and a learnable
+curvature receives gradients.
 
 ```python
 import jax
@@ -225,3 +221,13 @@ def forward(x, y, c):
 d1 = forward(x, y, c=0.5)
 d2 = forward(x, y, c=1.0)  # No recompilation needed
 ```
+
+## Next steps
+
+- [Manifolds guide](user-guide/manifolds.md): choosing a manifold, dimension conventions and
+  learnable curvature.
+- [Batching and JIT guide](user-guide/batching-jit.md): patterns for `jax.vmap` and `jax.jit`.
+- [NN layers guide](user-guide/nn-layers.md): choosing and composing hyperbolic layers.
+- [Training workflows](user-guide/training-workflows.md): a complete training loop and its
+  hyperparameters.
+- [API reference](api-reference/manifolds.md): every class and function.
