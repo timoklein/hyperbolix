@@ -6,7 +6,7 @@ layer is a Flax NNX module. It takes the curvature `c` at call time and no manif
 its constructor. Every dimension argument equals the array's last axis: the ambient width
 `d + 1` on the Hyperboloid, and the intrinsic width `d` on Poincaré and Proper Velocity.
 
-!!! tip "Looking for *which* layer to use?"
+!!! tip "Looking for which layer to use?"
     This API reference documents signatures and call semantics. Layer selection, channel
     conventions, initialization scales and composition patterns are in the
     [NN Layers guide](../../user-guide/nn-layers.md).
