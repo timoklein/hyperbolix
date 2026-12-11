@@ -42,7 +42,7 @@ below were measured on the hyperboloid head.
 | logit of an input near a hyperplane | Off by the amount above. | 1e-3 at `a + |ρ| ≈ 10.4`; 1e-4 at 8.1, 1e-2 at 12.7 | keep `a + |ρ|` below the value for the accuracy you need: bound the radius of the trunk and weight-decay the head's bias; or a float64 head (last row) |
 | gradient of a logit with respect to the input | Its relative error is about `|tanh δ|` times the logit error, with `δ` the scaled signed distance to the hyperplane. Exactly on the hyperplane it is far smaller, so a check made only there understates it. | largest relative error 3.4e-3 to 6.6e-3 at offset 2, `a = 10` | as above |
 | inputs far from every hyperplane | The `asinh` of the score compresses the error. | 99.9 % of logits within 1.1e-4 at every `a ≤ 14` and offset ≤ 8 | nothing |
-| a float64 head on a float32 trunk | The head computes in its `dtype`. The offset multiplies the rounding of a stored float32 time coordinate by `sinh |ρ|`, so rebuild the time coordinate in float64 from the spatial part. | at `a = 10`, `ρ = 2`: largest error 2e-4 with the rebuilt time coordinate, against 8e-3 to 1.6e-2 in float32 | enable x64, build the head with `dtype=jnp.float64`, and pass it `spatial_to_hyperboloid(x[..., 1:].astype(jnp.float64), c)` |
+| a float64 head on a float32 trunk | The head computes in its `dtype`. The offset multiplies the rounding of a stored float32 time coordinate by `sinh |ρ|`, so rebuild the time coordinate in float64 from the spatial part. | at `a = 10`, `ρ = 2`, in 32 dimensions: largest error 2e-4 with the rebuilt time coordinate, against 8e-3 to 1.6e-2 in float32 | enable x64, build the head with `dtype=jnp.float64`, and pass it `spatial_to_hyperboloid(x[..., 1:].astype(jnp.float64), c)` |
 
 ## Tangent inputs and large scores on the Poincaré ball
 
@@ -60,7 +60,7 @@ overflow of float32's `sinh`. A non-finite score gives a NaN output row.
 
 | Operation | What happens | From where | What to do |
 |---|---|---|---|
-| `HyperboloidBusemannLinear`, `HyperboloidBusemannMLR` with `input_space="manifold"`: gradient at a far stored point | The scores stay right, but the float32 backward pass underflows on CPU: the gradients of scores with `⟨x_s, ω⟩ ≥ 0` are off by up to about 1 relative to their largest entry. The Poincaré Busemann layers never get there, because the ball caps a stored point at 12.65. | from `a ≈ 29.8` at `c = 1` (29.4 at `c = 0.3`) | `input_space="tangent"`, which scores without forming the point |
+| `HyperboloidBusemannLinear`, `HyperboloidBusemannMLR` with `input_space="manifold"`: gradient at a far stored point | The scores stay right, but the float32 backward pass underflows on CPU with jax 0.9 (jax 0.12 does not show it): the gradients of scores with `⟨x_s, ω⟩ ≥ 0` are off by up to about 1 relative to their largest entry. The Poincaré Busemann layers never get there, because the ball caps a stored point at 12.65. | from `a ≈ 29.8` at `c = 1` (29.4 at `c = 0.3`) | `input_space="tangent"`, which scores without forming the point |
 | hyperboloid Busemann layers with a tangent input along a class direction `ω` | For random `ω` the outputs and gradients stay accurate. For `ω` within float32 rounding of the input's direction, the score depends on a misalignment times `sinh t`, which float32 cannot resolve. | within 1.2e-6 of float64 from `t = 1` to 50 for random `ω`; aligned `ω` at `t = 20`: `√c · B` off by 0.1 to 3 | nothing |
 | `Hyperboloid.busemann(x, v, c)` | `v` must be a unit vector. Near the origin the value is accurate to an absolute `eps`, not a relative one: at radius 1e-8 along `v`, float32 returns 0 where the exact value is −1e-8. The gradient stays right. | | normalize learned directions before the call |
 
@@ -106,8 +106,8 @@ points is 3.7e-4.
 
 | Operation | What happens | From where | What to do |
 |---|---|---|---|
-| `wrapped_normal_hyperboloid.log_prob`, gradient with respect to a far mean | The value holds. The gradient with respect to the mean is limited by the float32 storage of the two points, so float64 arithmetic on the same stored points does no better. With the sample at scaled radius 1 the ambient gradient stays accurate; converting it to a Riemannian gradient at the far mean loses all digits past the storage floor. | sample 0.5 from the mean: gradient off by about 5e-3 at `a = 12`, 0.3 at 16, 1 at 20 | none in float32: the stored points set the error |
-| the same, near the float32 coordinate limit | At `a = 44` the value is still right but the ambient gradient is off by a factor of about 45. Past the limit, `expmap_0` gives the mean an infinite time coordinate and the result is NaN. | `a ≈ 44` (float32, `c = 1`) | keep the mean well inside the limit: with the sample at scaled radius 1, the ambient gradient stays within about 1e-5 of float64 through `a = 40` |
+| `wrapped_normal_hyperboloid.log_prob`, gradient with respect to a far mean | The value holds. The gradient with respect to the mean is limited by the float32 storage of the two points, so float64 arithmetic on the same stored points does no better. With the sample at scaled radius 1 the ambient gradient stays accurate; converting it to a Riemannian gradient at the far mean loses all digits past the storage floor. | sample 0.5 from the mean, displaced across the mean's ray: gradient off by about 5e-3 at `a = 12`, 0.3 at 16, 1 at 20 | none in float32: the stored points set the error |
+| the same, near the float32 coordinate limit | At `a = 44` the value is still right, but with jax 0.9 the ambient gradient is off by a factor of about 45; jax 0.12 does not show it. Past the limit, `expmap_0` gives the mean an infinite time coordinate and the result is NaN. | `a ≈ 44` (float32, `c = 1`) | keep the mean well inside the limit: with the sample at scaled radius 1, the ambient gradient stays within about 1e-5 of float64 through `a = 40` |
 
 ## Inputs past the float32 coordinate limit
 
@@ -134,12 +134,13 @@ A too-small init fails silently. The input-Jacobian gain of one layer is about
 `g ≈ σ_w · √fan_in` for weights of standard deviation `σ_w`, and a stack of `L` layers
 multiplies it to `g^L`. With `g < 1` the input variation shrinks geometrically until float32
 rounds it away: the gradients are about 0 from the first step, with no NaN. The distance is not
-the cause, since `Hyperboloid.dist` resolves a spatial gap of 1e-6 in float32. A too-large init
+the cause, since near the origin `Hyperboloid.dist` resolves a spatial gap of 1e-6 in float32. A too-large init
 is loud: NaN within a few steps.
 
 A fixed init scale therefore assumes a width. `U(−0.02, 0.02)` gives `g ≈ 0.09` at fan-in 65 and
 reaches `g ≈ 1` only near fan-in 7,500. Layers followed by a LayerNorm or BatchNorm tolerate
 `g > 1`; unnormalized stacks, common in reinforcement learning, do not. Standard Euclidean inits
-(He, Xavier) are too large for hyperbolic layers. The library's defaults scale with fan-in or
-fan-out; [Initialization scales](../nn-layers.md#initialization-scales) lists them, with the
-`init` value that restores each paper's init.
+(He, Xavier) are too large for most hyperbolic layers. Most defaults scale with fan-in or
+fan-out; `HyperboloidFHNNLinear` and `HyperboloidFHNNConv2D` keep their paper's fixed
+`U(−0.02, 0.02)`. [Initialization scales](../nn-layers.md#initialization-scales) lists the
+defaults, with the `init` or `init_scale` value that restores each paper's init, where one exists.
