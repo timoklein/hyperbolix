@@ -378,14 +378,14 @@ def _lorentz_sqdist_polar(x_A: Float[Array, "... A"], p_A: Float[Array, "... A"]
     Dimension key: A = ambient dim (D + 1, time slot first).
 
     :func:`~hyperbolix.manifolds.hyperboloid._sqdist` (the squared Lorentzian distance on the polynomial
-    ``S² = sinh²(θ/2)`` of ``_polar_frame``, ``θ = √c·d(x, p)``) vectorized over the leading axes, which
+    ``S² = sinh²(θ/2)`` of ``_half_angle``, ``θ = √c·d(x, p)``) vectorized over the leading axes, which
     broadcast: :func:`hyperboloid_residual` gets the whole batch of ``<x - y, x - y>_L`` it needs from one
     call, and an ``(M, M)`` pair table, ``x_A`` shaped ``(..., M, 1, A)`` against ``p_A`` shaped
     ``(..., 1, M, A)``, comes from one call too.
 
     The literal ``-δ₀² + ||δ_s||²`` it replaces is a difference of two ``O(e^{2a})`` numbers whose value is
     ``O(e^{2θ})``, so it keeps only the bits past the Gromov product and returns noise for a radial pair once
-    ``a`` exceeds ~8 in float32; ``_polar_frame`` reads the radial gap off the spatial radii and builds ``S²``
+    ``a`` exceeds ~8 in float32; ``_half_angle`` reads the radial gap off the spatial radii and builds ``S²``
     from non-negative terms. Being ``_sqdist``, it is bitwise equal to it, exactly ``0`` with an exactly zero
     gradient on the diagonal (``x_A`` and ``p_A`` the same point), and its Hessian is right there (twice the
     Minkowski metric of ``dx - dp``) and on every ray. One overflowed time coordinate gives ``inf``, two give

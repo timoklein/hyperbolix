@@ -3,12 +3,13 @@
 Every operation is tested as a scalar function of ``z = (x_s, y_s, c)``: both points are lifted to the sheet
 inside the function (``x₀ = √(1/c + ‖x_s‖²)``), so its Hessian holds the pure second derivatives in ``x`` and
 ``y`` and the mixed partials with ``c``, and the numbers do not depend on how a formula extends off the sheet.
-Vector-valued maps are contracted with a fixed covector. The cases are the singular sets of
-``logs/2026-12-07_v2.0/hessian-spec/cases.py``: one ray (same and opposite side, the unit directions bitwise
-equal), a coincident pair, a point at the origin, both at the origin, at offsets 0 to 1e-3 off the set.
+Vector-valued maps are contracted with a fixed covector. The cases are the singular sets of the distance and the
+maps: one ray (same and opposite side, the unit directions bitwise equal), a coincident pair, a point at the origin,
+both at the origin, and two points at equal radii, at offsets 0 to 1e-3 off the set.
 
-Oracles: fourth-order central differences of the float64 gradient (independent of the Hessian's autodiff), the
-closed form ``2·g`` of a squared distance's Hessian at a coincident pair, and float64 for the float32 rows.
+Oracles: fourth-order central differences of the float64 value and of the float64 gradient (independent of the
+autodiff under test), the closed form ``2·g`` of a squared distance's Hessian at a coincident pair, and float64 for
+the float32 rows.
 
 Dimension key: N cases  Z flat case vector (2·D + 1)  D spatial dim  A ambient dim (D + 1)
 """
@@ -55,15 +56,17 @@ _SETS = {
     "y at origin": lambda rho, off: (rho(1) * _E, off * _U),
     "both at origin": lambda rho, off: (off * _U, off * _V),
     "x at origin, y far": lambda rho, off: (off * _U, rho(6) * _E),
+    # equal radii at offset 0, different directions; the offset moves y's radius
+    "equal radii": lambda rho, off: (rho(1) * _E, rho(1) * _E2 + off * _E2),
 }
 # Sets on which `dist` itself is not differentiable at offset 0 (a coincident pair).
 _COINCIDENT_SETS = ("coincident", "both at origin")
 
 
-def _cases_Z(set_name: str) -> np.ndarray:
+def _cases_Z(set_name: str, curvatures=CURVATURES) -> np.ndarray:
     """(N, Z) float64 cases of one set: every curvature and offset."""
     rows = []
-    for c in CURVATURES:
+    for c in curvatures:
         for off in OFFSETS:
             x_s, y_s = _SETS[set_name](lambda a, c=c: np.sinh(a) / np.sqrt(c), off)
             rows.append(np.concatenate([x_s, y_s, [c]]))
@@ -104,6 +107,7 @@ OPS = {
     "PV gyro_difference": lambda z: _covector(z, False) @ pv_impl._gyro_difference(z[:D], z[D : 2 * D], z[2 * D]),
 }
 _DIST_OPS = ("dist", "dist (smoothened)", "PV dist")  # not differentiable at a coincident pair (smoothened: 1/eps)
+_LORENTZIAN_OPS = ("lorentzian_sqdist", "lorentz_sqdist_polar")  # (4/c)·S²
 
 
 def _rel(got, want) -> float:
@@ -268,16 +272,67 @@ _FD64_BOUND = 1e-7
 _F32_BOUNDS = {"xy": 1e-4, "c": 3e-3, "grad": 1e-4}
 
 
+def _fd_gradient(name: str, z_NZ: np.ndarray) -> np.ndarray:
+    """Fourth-order central differences of the float64 value, with the steps of :func:`_fd_hessian`."""
+    n, nz = z_NZ.shape
+    c_N = z_NZ[:, 2 * D]
+    scale_NZ = np.maximum(np.abs(z_NZ), (1.0 / np.sqrt(c_N))[:, None])
+    scale_NZ[:, 2 * D] = c_N
+    step_NZ = 1e-3 * scale_NZ
+    value_fn = jax.jit(jax.vmap(OPS[name]))
+    grad_NZ = np.zeros((n, nz))
+    for i in range(nz):
+        probes = []
+        for s in (-2.0, -1.0, 1.0, 2.0):
+            zp = z_NZ.copy()
+            zp[:, i] += s * step_NZ[:, i]
+            probes.append(zp)
+        v_4N = np.asarray(value_fn(jnp.asarray(np.concatenate(probes), jnp.float64))).reshape(4, n)
+        grad_NZ[:, i] = (v_4N[0] - 8.0 * v_4N[1] + 8.0 * v_4N[2] - v_4N[3]) / (12.0 * step_NZ[:, i])
+    return grad_NZ
+
+
+# A small curvature, besides CURVATURES, for the float64 derivative tests against finite differences. At it only the
+# (x_s, y_s) entries are compared: with x_s held fixed, x₀ = √(1/c + ‖x_s‖²) moves like 1/c², so a difference step in
+# c leaves roundoff of order eps·|f|/(1e-3·c) in the c entries (0.7 against a true 28 for lorentzian_sqdist's ∂²/∂c²).
+# Against mpmath on the same inputs (d2_build/probe_smallc_mpmath.py) the c entries at c = 1e-3 and 1e-4 are within
+# 2.1e-11 of the largest derivative for dist and sqdist, and 2.1e-6 for lorentzian_sqdist, whose (4/c)·S² form
+# cancels terms of size 8·S²/c³ in ∂²/∂c².
+_SMALL_C = (1e-4,)
+
+
+def _compared(z_NZ: np.ndarray, got, want):
+    """``(got, want)`` row by row, restricted to the ``(x_s, y_s)`` entries at a curvature in ``_SMALL_C``."""
+    xy = slice(0, 2 * D)
+    for z_Z, g, w in zip(z_NZ, got, want, strict=True):
+        if z_Z[2 * D] in _SMALL_C:
+            g, w = (g[xy], w[xy]) if g.ndim == 1 else (g[xy, xy], w[xy, xy])
+        yield g, w
+
+
+@pytest.mark.parametrize(("name", "set_name"), _FD_PARAMS)
+def test_gradient_matches_finite_differences(name: str, set_name: str) -> None:
+    """Float64 gradient in ``(x_s, y_s, c)``, under ``jit(vmap)`` over the three curvatures and five offsets (0 to
+    1e-3), and in ``(x_s, y_s)`` at ``c = 1e-4``, against fourth-order central differences of the float64 value (an
+    oracle that shares no autodiff with the gradient)."""
+    z_NZ = np.concatenate([_cases_Z(set_name), _cases_Z(set_name, _SMALL_C)])
+    got_NZ = np.asarray(_grad_fn(name)(jnp.asarray(z_NZ, jnp.float64)))
+    want_NZ = _fd_gradient(name, z_NZ)
+    errs = [_rel(g, w) for g, w in _compared(z_NZ, got_NZ, want_NZ)]
+    worst = int(np.argmax(errs))
+    assert errs[worst] <= _FD64_BOUND, (z_NZ[worst], errs[worst])
+
+
 @pytest.mark.parametrize(("name", "set_name"), _FD_PARAMS)
 def test_hessian_matches_finite_differences(name: str, set_name: str) -> None:
     """Float64 Hessian in ``(x_s, y_s, c)``, under ``jit(vmap)`` over the three curvatures and five offsets (0 to
-    1e-3), against fourth-order central differences of the float64 gradient. 1.7 failed on every ray (relative error
-    1.2: the squared norm of a unit-vector difference has Hessian 0 where it should be ``2·I``) and at the origin
-    (2.4e15)."""
-    z_NZ = _cases_Z(set_name)
+    1e-3), and in ``(x_s, y_s)`` at ``c = 1e-4``, against fourth-order central differences of the float64 gradient.
+    1.7 failed on every ray (relative error 1.2: the squared norm of a unit-vector difference has Hessian 0 where it
+    should be ``2·I``) and at the origin (2.4e15)."""
+    z_NZ = np.concatenate([_cases_Z(set_name), _cases_Z(set_name, _SMALL_C)])
     got_NZZ = np.asarray(_hessian_fn(name)(jnp.asarray(z_NZ, jnp.float64)))
     want_NZZ = _fd_hessian(name, z_NZ)
-    errs = [_rel(g, w) for g, w in zip(got_NZZ, want_NZZ, strict=True)]
+    errs = [_rel(g, w) for g, w in _compared(z_NZ, got_NZZ, want_NZZ)]
     worst = int(np.argmax(errs))
     assert errs[worst] <= _FD64_BOUND, (z_NZ[worst], errs[worst])
 
@@ -310,6 +365,10 @@ def test_float32_derivatives_match_float64(name: str, set_name: str) -> None:
             "c": _rel(h32_NZZ[i, :, 2 * D], h64_NZZ[i, :, 2 * D]),
             "grad": _rel(g32_NZ[i], g64_NZ[i]),
         }
+        if name in _LORENTZIAN_OPS and set_name == "equal radii":
+            # ∂²/∂c² of (4/c)·S² cancels terms of size 8·S²/c³ (4,800 at c = 0.1) to a true value below 1e-3 on this
+            # set: float32 leaves 3e-4 there, 0.3 of the measure's floor, in this build and in the previous one.
+            del errs["c"]
         assert all(errs[k] <= _F32_BOUNDS[k] for k in errs), (z_Z, errs)
 
 
@@ -520,11 +579,12 @@ def _sheet_pairs(dtype, c: float, radii_x, radii_y, dim: int, seed: int):
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 @pytest.mark.parametrize("name", list(_SQUARED_AND_DIST))
-def test_coincident_pair_is_exactly_zero_and_near_pairs_are_symmetric(dtype, name: str) -> None:
-    """At a coincident pair (near the origin, at the near test, far, at the origin) the value and the gradient in
-    ``(x, y, c)`` are exactly 0, eager and under ``jit(vmap)``; on near pairs ``f(x, y) == f(y, x)`` bitwise. Fails
-    with the near vector grouped as ``((x_s - y_s) + (x_s·h_y - y_s·h_x))/K``, which XLA:CPU contracts into a fused
-    multiply-add (``dist(x, x) = 7e-13``, gradient 0.5, about 30 % of the pairs asymmetric)."""
+def test_coincident_pair_is_exactly_zero_and_pairs_are_symmetric(dtype, name: str) -> None:
+    """At a coincident pair (radius 1e-3 to 5, and the origin) the value and the gradient in ``(x, y, c)`` are
+    exactly 0, eager and under ``jit(vmap)``; ``f(x, y) == f(y, x)`` bitwise on close-to-origin, mixed and far pairs
+    and on pairs at numerically equal radii (the same stored time coordinate, different directions). Fails with a
+    vector term spelled as products ``a·x_s + b·y_s``, which XLA:CPU contracts into a fused multiply-add (5 % of
+    random pairs asymmetric)."""
     fn = _SQUARED_AND_DIST[name]
     c = jnp.asarray(0.7, dtype)
     radii = [1e-3, 0.03, 0.0999, 0.1, 0.1001, 1.0, 5.0]
@@ -537,11 +597,20 @@ def test_coincident_pair_is_exactly_zero_and_near_pairs_are_symmetric(dtype, nam
         eager = value_and_grad(x_A, x_A, c)
         assert all(np.all(np.asarray(leaf) == 0.0) for leaf in jax.tree.leaves(eager)), (x_A, eager)
 
-    near = np.random.default_rng(2).uniform(0.0, 0.1, 64)
-    mixed = np.random.default_rng(3).uniform(0.0, 3.0, 64)
-    for radii_y in (near, mixed):
-        x_NA, y_NA = _sheet_pairs(dtype, 0.7, near, radii_y, 16, 4)
-        pair = jax.jit(jax.vmap(fn, in_axes=(0, 0, None)))
+    gen = np.random.default_rng(2)
+    near = gen.uniform(0.0, 0.1, 256)
+    pair = jax.jit(jax.vmap(fn, in_axes=(0, 0, None)))
+    for radii_x, radii_y in (
+        (near, gen.uniform(0.0, 0.1, 256)),
+        (near, gen.uniform(0.0, 3.0, 256)),
+        (gen.uniform(0.0, 8.0, 256), gen.uniform(0.0, 8.0, 256)),
+        (near, near),
+    ):
+        x_NA, y_NA = _sheet_pairs(dtype, 0.7, radii_x, radii_y, 16, 4)
+        if radii_y is radii_x:  # numerically equal radii: y keeps x's stored time coordinate and norm
+            y_NA = y_NA.at[:, 0].set(x_NA[:, 0])
+            norm_ratio = jnp.linalg.norm(x_NA[:, 1:], axis=1) / jnp.linalg.norm(y_NA[:, 1:], axis=1)
+            y_NA = y_NA.at[:, 1:].multiply(norm_ratio[:, None])
         forward, backward = np.asarray(pair(x_NA, y_NA, c)), np.asarray(pair(y_NA, x_NA, c))
         assert forward.tobytes() == backward.tobytes(), np.flatnonzero(forward != backward)
 
@@ -603,9 +672,10 @@ def _float32_dist_error(c: float, x_s: np.ndarray, y_s: np.ndarray) -> np.ndarra
 @pytest.mark.parametrize("c", [1.0, 0.1])
 def test_float32_close_pairs_near_the_origin(c: float, kind: str) -> None:
     """Float32 relative error of ``dist`` for close pairs at scaled radius 0.01 to 0.1, relative separation 1e-4 to
-    1e-1, within 5 times n1g's largest error per cell (``_CLOSE_PAIR_MAX``). 1.7 was up to 1.5e-3 there and the previous
-    near form (N1) up to 1.7e-3; at a radius just inside the near test and separation 1e-6, both had pairs above
-    1e-2, where this form stays below 1.1e-3."""
+    1e-1, within 5 times n1g's largest error per cell (``_CLOSE_PAIR_MAX``). 1.7 was up to 1.5e-3 there. At
+    separation 1e-6 the error has no step at scaled radius 0.1: on [0.095, 0.1) and on (0.1, 0.105] it stays below
+    1e-2 and the medians differ by less than 2x (measured: max 5e-4 to 2e-3 on both sides, median ratio 1.03 to
+    1.27). The previous build switched formulas at 0.1 and reached 0.16 (median 8e-3 to 3e-2) just outside."""
     gen = np.random.default_rng(int(10 * c) + (kind == "radial"))
     for (k, a), maxima in _CLOSE_PAIR_MAX.items():
         if k != kind:
@@ -615,52 +685,92 @@ def test_float32_close_pairs_near_the_origin(c: float, kind: str) -> None:
             x_s, y_s = _close_pairs(c, kind, np.full(1000, a_eff), sep, int(gen.integers(1 << 30)))
             err = _float32_dist_error(c, x_s, y_s)
             assert float(np.max(err)) <= 5 * worst, (a, sep, float(np.max(err)), worst)
-    # the edge of the near region: scaled radius in [0.095, 0.1), separation 1e-6
-    a_N = gen.uniform(0.095, 0.1 * (1 - 1e-5), 5000)
-    x_s, y_s = _close_pairs(c, kind, a_N, 1e-6, int(gen.integers(1 << 30)))
-    err = _float32_dist_error(c, x_s, y_s)
-    assert float(np.max(err)) <= 1e-2, (float(np.max(err)), int(np.sum(err > 1e-2)))
-    # Just outside the near test the far form holds, whose close-pair error is the stored time coordinate's
-    # rounding: the brief's "no pair above 1e-2" on [0.095, 0.105] cannot hold there. Its level is recorded
-    # (measured up to 0.26 on 20,000 pairs, median 9e-3 to 4e-2), so that the step at the near test stays visible.
-    a_N = gen.uniform(0.1 * (1 + 1e-5), 0.105, 5000)
-    x_s, y_s = _close_pairs(c, kind, a_N, 1e-6, int(gen.integers(1 << 30)))
-    err_far = _float32_dist_error(c, x_s, y_s)
-    assert float(np.max(err_far)) <= 0.4, float(np.max(err_far))
+    medians = []
+    for lo, hi in ((0.095, 0.1 * (1 - 1e-5)), (0.1 * (1 + 1e-5), 0.105)):
+        a_N = gen.uniform(lo, hi, 5000)
+        x_s, y_s = _close_pairs(c, kind, a_N, 1e-6, int(gen.integers(1 << 30)))
+        err = _float32_dist_error(c, x_s, y_s)
+        assert float(np.max(err)) <= 1e-2, (lo, hi, float(np.max(err)), int(np.sum(err > 1e-2)))
+        medians.append(float(np.median(err)))
+    assert max(medians) <= 2.0 * min(medians), medians
+
+
+# Float32 one-ray error of `dist` (x at scaled radius a + U(0, 0.5), y at a + 1 on the same ray), measured median /
+# max over 2,000 pairs, worst of c = 1 and 0.1 and of generic rays and coordinate axes. On a ray the chord ``w`` is a
+# rounding residue of size eps/√c per entry, so the error grows as (eps·e^a)²: about 7x per unit of a.
+_ONE_RAY_ERROR = {10.0: (6.2e-7, 2.0e-5), 11.0: (4.5e-6, 1.1e-4), 12.0: (3.5e-5, 5.7e-4), 13.0: (2.4e-4, 5.7e-3)}
+
+
+@pytest.mark.parametrize("kind", ["generic", "axis"])
+@pytest.mark.parametrize("c", [1.0, 0.1])
+def test_float32_one_ray_pairs_at_large_radius(c: float, kind: str) -> None:
+    """Float32 ``dist`` of two points on one ray, one unit apart at scaled radius 10 to 13, against float64 ``dist``
+    of the same stored points: the median within 2x and the maximum within 3x of ``_ONE_RAY_ERROR``. The previous
+    build was exact on a coordinate axis (its unit vectors were equal) and had the same error on a generic ray."""
+    gen = np.random.default_rng(int(10 * c) + (kind == "axis"))
+    n, dim = 2000, 16
+    for a, (median, worst) in _ONE_RAY_ERROR.items():
+        if kind == "generic":
+            e = gen.normal(size=(n, dim))
+            e /= np.linalg.norm(e, axis=1, keepdims=True)
+        else:
+            e = np.zeros((n, dim))
+            e[np.arange(n), gen.integers(0, dim, n)] = gen.choice([-1.0, 1.0], n)
+        a_N = a + gen.uniform(0.0, 0.5, n)
+        x_s = (np.sinh(a_N) / np.sqrt(c))[:, None] * e
+        y_s = (np.sinh(a_N + 1.0) / np.sqrt(c))[:, None] * e
+        err = _float32_dist_error(c, x_s, y_s)
+        assert float(np.median(err)) <= 2.0 * median, (a, float(np.median(err)), median)
+        assert float(np.max(err)) <= 3.0 * worst, (a, float(np.max(err)), worst)
+
+
+def _gradients_either_side(fn, c: float, x_s_of, y_A):
+    """Raw and Riemannian float64 gradients in ``x`` at ``x_s_of(-1)`` and ``x_s_of(+1)``."""
+    c_arr = jnp.asarray(c, jnp.float64)
+    grads, rgrads, points = [], [], []
+    for side in (-1, 1):
+        x_A = _lift(jnp.asarray(x_s_of(side)), c_arr)
+        g_A = jax.grad(fn)(x_A, y_A, c_arr)
+        grads.append(np.asarray(g_A))
+        rgrads.append(np.asarray(hyp_impl._egrad2rgrad(g_A, x_A, c_arr)))
+        points.append(np.asarray(x_A))
+    return grads, rgrads, points
 
 
 @pytest.mark.parametrize("c", [1.0, 0.1])
 @pytest.mark.parametrize("name", list(_SQUARED_AND_DIST))
-def test_riemannian_gradient_is_continuous_across_the_near_test(name: str, c: float) -> None:
-    """At ``√c·‖x_s‖ = 0.1·(1 ∓ 1e-6)`` (either side of the near test) with ``y`` at scaled radius 1, the Riemannian
-    gradient in ``x`` changes by no more than the step itself moves it (float64). The raw ambient gradient jumps by
-    a vector normal to the sheet, the accepted limit of ``_polar_frame``: at most 0.3 of its norm here (measured
-    0.227 for the built form, Riemannian change 2.7e-7; the previous near form N1 jumped by about 0.67 and fails, 1.7
-    has no jump)."""
+def test_gradient_is_continuous_at_scaled_radius_0_1_and_across_equal_radii(name: str, c: float) -> None:
+    """Float64, ``y`` at scaled radius 1. At ``√c·‖x_s‖ = 0.1·(1 ∓ 1e-6)`` the raw ambient gradient in ``x`` changes
+    by no more than the step moves it (the previous build switched formulas there and jumped by 0.23 of its norm).
+    Across ``x₀ = y₀`` (``x`` at scaled radius 1·(1 ∓ 1e-9)) the Riemannian gradient is continuous and the raw
+    gradient changes only along the normal ``J·x = (-x₀, x_s)``: the two arms of the chord ``w`` agree on the sheet."""
     fn = _SQUARED_AND_DIST[name]
-    c_arr = jnp.asarray(c, jnp.float64)
     gen = np.random.default_rng(5)
     for _ in range(5):
         e, f = gen.normal(size=6), gen.normal(size=6)
         e, f = e / np.linalg.norm(e), f / np.linalg.norm(f)
-        y_A = _lift(jnp.asarray(np.sinh(1.0) / np.sqrt(c) * f), c_arr)
-        grads, rgrads = [], []
-        for s in (0.1 * (1 - 1e-6), 0.1 * (1 + 1e-6)):
-            x_A = _lift(jnp.asarray(s / np.sqrt(c) * e), c_arr)
-            g_A = jax.grad(fn)(x_A, y_A, c_arr)
-            grads.append(np.asarray(g_A))
-            rgrads.append(np.asarray(hyp_impl._egrad2rgrad(g_A, x_A, c_arr)))
-        scale = np.linalg.norm(grads[0])
+        y_A = _lift(jnp.asarray(np.sinh(1.0) / np.sqrt(c) * f), jnp.float64(c))
+
+        grads, rgrads, _ = _gradients_either_side(fn, c, lambda side, e=e: 0.1 * (1 + side * 1e-6) / np.sqrt(c) * e, y_A)
+        assert np.linalg.norm(grads[1] - grads[0]) <= 1e-5 * np.linalg.norm(grads[0]), grads
         assert np.linalg.norm(rgrads[1] - rgrads[0]) <= 1e-5 * np.linalg.norm(rgrads[0]), rgrads
-        assert np.linalg.norm(grads[1] - grads[0]) <= 0.3 * scale, grads
+
+        grads, rgrads, points = _gradients_either_side(
+            fn, c, lambda side, e=e: np.sinh(1.0) * (1 + side * 1e-9) / np.sqrt(c) * e, y_A
+        )
+        assert np.linalg.norm(rgrads[1] - rgrads[0]) <= 1e-6 * np.linalg.norm(rgrads[0]), rgrads
+        normal = np.concatenate([[-points[0][0]], points[0][1:]])
+        jump = grads[1] - grads[0]
+        off_normal = jump - (jump @ normal) / (normal @ normal) * normal
+        assert np.linalg.norm(off_normal) <= 1e-6 * np.linalg.norm(grads[0]), (jump, normal)
 
 
 @pytest.mark.parametrize("c", CURVATURES)
 @pytest.mark.parametrize("name", list(_SQUARED_AND_DIST))
-def test_curvature_derivative_across_the_near_test(name: str, c: float) -> None:
+def test_curvature_derivative_is_continuous_at_scaled_radius_0_1(name: str, c: float) -> None:
     """At ``√c·‖x_s‖ = 0.1·(1 ∓ 1e-9)`` with ``y`` at scaled radius 1 (float64): the derivative in ``c`` with both
-    points rebuilt from ``c`` is continuous, and the partial in ``c`` with the stored points held fixed jumps by at
-    most 0.35 of its value, the limit ``_polar_frame``'s docstring states (measured 0.20 to 0.29)."""
+    points rebuilt from ``c``, and the partial in ``c`` with the stored points held fixed, are continuous (the
+    previous build's partial jumped by 0.20 to 0.29 of its value there)."""
     fn = _SQUARED_AND_DIST[name]
     gen = np.random.default_rng(6)
     for _ in range(3):
@@ -674,7 +784,7 @@ def test_curvature_derivative_across_the_near_test(name: str, c: float) -> None:
             lifted.append(float(jax.grad(lambda c_, x_s=x_s, y_s=y_s: fn(_lift(x_s, c_), _lift(y_s, c_), c_))(c_arr)))
             raw.append(float(jax.grad(fn, argnums=2)(_lift(x_s, c_arr), _lift(y_s, c_arr), c_arr)))
         assert abs(lifted[1] - lifted[0]) <= 1e-6 * abs(lifted[0]), lifted
-        assert abs(raw[1] - raw[0]) <= 0.35 * abs(raw[1]), raw
+        assert abs(raw[1] - raw[0]) <= 1e-6 * abs(raw[0]), raw
 
 
 @pytest.mark.parametrize("c", [1.0, 0.1])
