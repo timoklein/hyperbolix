@@ -43,15 +43,17 @@ import optax
 from ._riemannian_base import make_riemannian_optimizer
 
 
-def _bias_correction(beta: float, count: jnp.ndarray, dtype: Any) -> jnp.ndarray:
-    """``1 - beta**count`` in the moment's dtype, the same value with and without ``jax_enable_x64``.
+def _bias_corrected(moment: jnp.ndarray, beta: float, count: jnp.ndarray) -> jnp.ndarray:
+    """``moment / (1 - beta**count)`` in float32 (float64 for a float64 moment), with and without x64.
 
-    As a JAX op on a Python float it ran in float64 under x64 and promoted a float32 leaf's update to
-    float64 before the cast back, so float32 steps depended on the flag. It is formed in float32 (float64
-    for a float64 leaf), the value a float32 process always used, and cast to ``dtype``.
+    The correction is formed in that working dtype: as a JAX op on a Python float it would run in
+    float64 under ``jax_enable_x64``, so a float32 leaf's step would depend on the flag. The quotient
+    stays in the working dtype, so a bfloat16 or float16 leaf computes its step direction in float32
+    and is cast to its own dtype only with the finished update.
     """
-    work_dtype = jnp.float64 if jnp.dtype(dtype) == jnp.float64 else jnp.float32
-    return (1 - jnp.asarray(beta, dtype=work_dtype) ** count).astype(dtype)
+    work_dtype = jnp.float64 if moment.dtype == jnp.float64 else jnp.float32
+    correction = 1 - jnp.asarray(beta, dtype=work_dtype) ** count
+    return moment.astype(work_dtype) / correction
 
 
 class RAdamState(NamedTuple):
@@ -164,8 +166,8 @@ def riemannian_adam(
         new_m2 = beta2 * m2_value + (1 - beta2) * rgrad_sq
 
         # Bias correction
-        m1_hat = new_m1 / _bias_correction(beta1, count, new_m1.dtype)
-        m2_hat = new_m2 / _bias_correction(beta2, count, new_m2.dtype)
+        m1_hat = _bias_corrected(new_m1, beta1, count)
+        m2_hat = _bias_corrected(new_m2, beta2, count)
 
         # Direction (expmap/retraction applied by base)
         lr_cast = lr.astype(m1_hat.dtype)
@@ -180,8 +182,8 @@ def riemannian_adam(
         new_m1 = beta1 * m1_value + (1 - beta1) * grad_value
         new_m2 = beta2 * m2_value + (1 - beta2) * (grad_value**2)
 
-        m1_hat = new_m1 / _bias_correction(beta1, count, new_m1.dtype)
-        m2_hat = new_m2 / _bias_correction(beta2, count, new_m2.dtype)
+        m1_hat = _bias_corrected(new_m1, beta1, count)
+        m2_hat = _bias_corrected(new_m2, beta2, count)
 
         lr_cast = lr.astype(m1_hat.dtype)
         param_update = -lr_cast * m1_hat / (jnp.sqrt(m2_hat) + eps)
