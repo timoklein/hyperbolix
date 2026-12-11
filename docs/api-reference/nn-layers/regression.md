@@ -12,9 +12,9 @@ closed-form Busemann function (`Hyperboloid.busemann`, `Poincare.busemann`).
 | Class | Decision geometry | Method |
 |---|---|---|
 | `PoincareGaneaMLR` | point-to-hyperplane | Ganea et al. (2018) |
-| `PoincarePPMLR` | point-to-hyperplane | Shimizu et al. (2020), HNN++ |
+| `PoincarePPMLR` | point-to-hyperplane | Shimizu et al. (2021), HNN++ |
 | `PoincareBusemannMLR` | point-to-horosphere | Chen et al. (2026) |
-| `HyperboloidFHCNNMLR` | point-to-hyperplane | Bdeir et al. (2023) |
+| `HyperboloidFHCNNMLR` | point-to-hyperplane | Bdeir et al. (2024) |
 | `HyperboloidFGGMLR` | point-to-hyperplane | Klis et al. (2026) |
 | `HyperboloidBusemannMLR` | point-to-horosphere | Chen et al. (2026) |
 | `PVMLR` | point-to-hyperplane | Chen et al. (2026), Proper Velocity |

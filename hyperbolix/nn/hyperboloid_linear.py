@@ -187,7 +187,7 @@ def _fhnn_forward(
     scale_val: Array,
     eps: float,
 ) -> Float[Array, "batch out_dim"]:
-    """Pure-function FHNN forward pass (Chen et al. 2021).
+    """Pure-function FHNN forward pass (Chen et al. 2022).
 
     Time-primary parameterization: the time coordinate is computed via scaled
     sigmoid with an additive floor at 1/sqrt(c), and spatial coordinates are
@@ -636,7 +636,7 @@ class HyperboloidFHCNNLinear(nnx.Module):
         zero bias it keeps ``E[c‖y_s‖²] = 1 + 2c‖x_s‖²``. A deep stack then does not collapse toward
         the origin as with ``"reference"``, but in a plain stack the distance from the origin still
         grows by about 0.4 per layer.
-        ``"reference"``: the init of Bdeir et al. 2023, ``U(-0.02, 0.02)``, whose gain
+        ``"reference"``: the init of Bdeir et al. 2024, ``U(-0.02, 0.02)``, whose gain
         ``0.02²·(out_dim - 1)/3`` maps a deep ``normalize=False`` stack toward the origin.
         None (default) picks ``"fan_out"`` with ``normalize=False`` and ``"reference"`` with
         ``normalize=True``. The bias starts at zero.
@@ -682,7 +682,7 @@ class HyperboloidFHCNNLinear(nnx.Module):
     References
     ----------
     Ahmad Bdeir, Kristian Schwethelm, and Niels Landwehr. "Fully hyperbolic convolutional neural networks for computer vision."
-        arXiv preprint arXiv:2303.15919 (2023).
+        ICLR 2024, arXiv:2303.15919.
     """
 
     def __init__(
@@ -731,7 +731,7 @@ class HyperboloidFHCNNLinear(nnx.Module):
                 rngs.params(), (out_dim, in_dim), dtype=init_dtype(param_dtype), minval=-bound, maxval=bound
             ).astype(param_dtype)
         else:
-            # "reference": U(-0.02, 0.02) (Bdeir et al. 2023)
+            # "reference": U(-0.02, 0.02) (Bdeir et al. 2024)
             bound = 0.02
             weight_init = jax.random.uniform(rngs.params(), (out_dim, in_dim), dtype=param_dtype, minval=-bound, maxval=bound)
         self.kernel = nnx.Param(weight_init)
@@ -780,7 +780,7 @@ class HyperboloidFHCNNLinear(nnx.Module):
 
 
 class HyperboloidFHNNLinear(nnx.Module):
-    """Fully Hyperbolic Neural Networks linear layer (Chen et al. 2021).
+    """Fully Hyperbolic Neural Networks linear layer (Chen et al. 2022).
 
     Time-primary parameterization: the time coordinate is computed via scaled
     sigmoid with an additive floor at 1/sqrt(c), and spatial coordinates are
@@ -834,7 +834,7 @@ class HyperboloidFHNNLinear(nnx.Module):
     Weight Initialization:
         Weights are initialized as tangent vectors at the hyperboloid origin: U(-0.02, 0.02)
         with the time column (column 0) zeroed. This is the init of ``LorentzLinear`` in the
-        machine-translation code of Chen et al. 2021 (``mt/onmt/modules/hyper_nets.py``); the
+        machine-translation code of Chen et al. 2022 (``mt/onmt/modules/hyper_nets.py``); the
         ``LorentzLinear`` of their graph code uses ``U(-1/sqrt(out), 1/sqrt(out))`` instead,
         also with the time column zeroed.
 
@@ -852,7 +852,7 @@ class HyperboloidFHNNLinear(nnx.Module):
     References
     ----------
     Weize Chen, et al. "Fully hyperbolic neural networks."
-        arXiv preprint arXiv:2105.14686 (2021).
+        ACL 2022, arXiv:2105.14686.
     """
 
     def __init__(
@@ -952,7 +952,7 @@ class HyperboloidPLFCLinear(nnx.Module):
     constraint, so the signed distance from the output to the k-th coordinate
     hyperplane equals the k-th score (margin preservation, Shi et al. 2026, Thm. 1-2).
     This is the Lorentz analog of the HNN++ point-to-hyperplane FC formulation
-    (Shimizu et al. 2020).
+    (Shimizu et al. 2021).
 
     Computation steps:
         0) Project the input tensor onto the manifold (optional)
@@ -1011,8 +1011,8 @@ class HyperboloidPLFCLinear(nnx.Module):
     ----------
     Xianglong Shi, Ziheng Chen, Yunhan Jiang, and Nicu Sebe. "Intrinsic Lorentz Neural Network."
         ICLR 2026, Sec. 4.1 (PLFC layer, Theorem 1).
-    Shimizu Ryohei, Yusuke Mukuta, and Tatsuya Harada. "Hyperbolic neural networks++."
-        arXiv preprint arXiv:2006.08210 (2020).
+    Ryohei Shimizu, Yusuke Mukuta, and Tatsuya Harada. "Hyperbolic neural networks++."
+        ICLR 2021, arXiv:2006.08210.
     """
 
     def __init__(
@@ -1168,7 +1168,7 @@ class HyperboloidHTCLinear(nnx.Module):
     References
     ----------
     Yang et al., "Hypformer: Exploring Efficient Transformer Fully in
-    Hyperbolic Space", 2025.
+    Hyperbolic Space", KDD 2024 (arXiv:2407.01290).
 
     Examples
     --------

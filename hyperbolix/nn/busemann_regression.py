@@ -8,8 +8,8 @@ Dimension key:
 Both heads return Euclidean logits via the Busemann point-to-horosphere distance
 (Chen et al. 2026, Eq. 8): ``u_k(x) = -alpha_k·B^{v_k}(x) + b_k``. This is the
 point-to-*horosphere* lineage (Chen/Atigh/Fan), distinct from the point-to-*hyperplane*
-MLRs ``HyperboloidFHCNNMLR`` (Bdeir et al. 2023) and ``PoincarePPMLR``
-(Shimizu et al. 2020). The Lorentz BMLR is the fastest hyperbolic MLR in the paper.
+MLRs ``HyperboloidFHCNNMLR`` (Bdeir et al. 2024) and ``PoincarePPMLR``
+(Shimizu et al. 2021). The Lorentz BMLR is the fastest hyperbolic MLR in the paper.
 """
 
 import operator

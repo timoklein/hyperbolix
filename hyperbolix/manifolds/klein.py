@@ -220,9 +220,9 @@ def _expmap(v: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) 
     ``B`` are exact identities of the same function; the double ``where`` on θ and on ``θ - u`` (zero
     only at ``v = 0``) keeps the untaken branch finite in reverse mode.
 
-    The Zhang et al. (2026) reference implementation's ``_klein_expmap`` (sc-zyl/Klein_hml,
-    ``Hyperbolic/hmath.py``) omits the factor ``c`` in the denominator's second term (exact only
-    at ``c = 1``).
+    The reference implementation of Zhang et al. (2026) (sc-zyl/Klein_hml, ``Hyperbolic/hmath.py``,
+    ``_klein_expmap``) leaves out the factor ``c`` in the second term of the denominator; that is the
+    curvature -1 formula of Mao et al. (2024, Eq. 10), exact only at ``c = 1``.
 
     ``g_x‖v‖²`` overflows float32 past tangent coordinate ~1.8e19 (a diverging network); there
     ``θ = inf``, the denominator is taken as θ itself, and the result is the base point ``x``, as for

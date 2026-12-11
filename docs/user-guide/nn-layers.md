@@ -44,13 +44,13 @@ hybrid, and pick a layer family on that manifold.
 | `PoincareGaneaLinear` | Poincaré | Legacy Ganea et al. (2018) layer with a manifold-valued bias requiring `riemannian_adam`; prefer `PoincarePPLinear`. |
 | `PVLinear` | Proper Velocity | Proper-velocity networks on unconstrained $\mathbb{R}^n$ with Euclidean weights and He init. |
 | `PoincareBusemannLinear` / `HyperboloidBusemannLinear` | Poincaré / Hyperboloid | Busemann FC (Chen, Schölkopf & Sebe 2026) using point-to-horosphere scores; both support `input_space="tangent"` to score tangent vectors directly. |
-| `HyperboloidFHNNLinear` / `HyperboloidFHCNNLinear` | Hyperboloid | Reproducing Chen et al. (2022) or Bdeir et al. (2023). |
+| `HyperboloidFHNNLinear` / `HyperboloidFHCNNLinear` | Hyperboloid | Reproducing Chen et al. (2022) or Bdeir et al. (2024). |
 
 ### Convolutional
 
 | Layer | Manifold | When to pick |
 |---|---|---|
-| `HyperboloidFHCNNConv2D` | Hyperboloid | Default for hyperboloid convolutions — HCat formulation (Bdeir et al. 2023) with a fan-in init that keeps the spatial spread. |
+| `HyperboloidFHCNNConv2D` | Hyperboloid | Default for hyperboloid convolutions — HCat formulation (Bdeir et al. 2024) with a fan-in init that keeps the spatial spread. |
 | `HyperboloidILNNConv2D` | Hyperboloid | Intrinsic Lorentz convolution (Shi et al. 2026) — log-radius-preserving concatenation (LogCat) plus PLFC channel mixing and optional gyro-bias. |
 | `HyperboloidFHNNConv2D` | Hyperboloid | HCat convolution following the FHNN formulation (Chen et al. 2022). |
 | `HyperboloidFGGConv2D` | Hyperboloid | HCat expressiveness with the FGG spacelike product; shares `HyperboloidFGGLinear`'s initialization options and sensitivity. |
@@ -129,8 +129,8 @@ The families differ in the space their weights live in, and that space decides t
 | Family | Weight space | Optimizer | Examples | Role |
 |---|---|---|---|---|
 | HRC / HTC (Hypformer) | Euclidean | `optax.adam` | `HyperboloidHTCLinear`, `HyperboloidHRCLayerNorm` | Robust starting family |
-| HCat (Bdeir et al. 2023) | Euclidean | `optax.adam` | `HyperboloidFHCNNConv2D`, `HyperboloidFHCNNMLR` | Standard hyperboloid conv family |
-| HNN++ / ILNN (Shimizu et al. 2020; Shi et al. 2026) | Euclidean | `optax.adam` | `PoincarePPLinear`, `PoincarePPConv2D`, `HyperboloidPLFCLinear`, `HyperboloidILNNConv2D` | Standard for Poincaré and intrinsic Lorentz nets |
+| HCat (Bdeir et al. 2024) | Euclidean | `optax.adam` | `HyperboloidFHCNNConv2D`, `HyperboloidFHCNNMLR` | Standard hyperboloid conv family |
+| HNN++ / ILNN (Shimizu et al. 2021; Shi et al. 2026) | Euclidean | `optax.adam` | `PoincarePPLinear`, `PoincarePPConv2D`, `HyperboloidPLFCLinear`, `HyperboloidILNNConv2D` | Standard for Poincaré and intrinsic Lorentz nets |
 | PV (Chen et al. 2026) | Euclidean | `optax.adam` | `PVLinear`, `PVConv2D`, `PVMLR` | Unconstrained $\mathbb{R}^n$ hyperbolic layers |
 | FGG (Klis et al. 2026) | Euclidean | `optax.adam` | `HyperboloidFGGLinear`, `HyperboloidFGGConv2D`, `HyperboloidFGGMLR` | Single-GEMM Lorentz family; init-sensitive |
 | Ganea (legacy) | Bias on Poincaré, kernel Euclidean | `riemannian_adam` | `PoincareGaneaLinear`, `PoincareGaneaMLR` | Legacy — prefer `PoincarePPLinear` / `PoincarePPMLR` |
@@ -188,13 +188,13 @@ number for the kernel or codebook, and its meaning depends on the layer:
 | `PoincarePPConv2D` | `init="identity"` (`0.5 * eye(out_channels, K² * in_channels)`), bias `0` | Matches van Spengler et al. (2023); not a channel identity because patches are channel-major. Also accepts `init="row_norm"` (row norm `1/2`) and `init="fan_in"` (`std = 1 / sqrt(K² * in_channels)`). |
 | `HyperboloidPLFCLinear` | `init="row_norm"`, rows of norm `1` with uniform directions, bias `0` | Keeps `E[sinh²(√c·r)]` for equal widths; `init="reference"` restores the Shi et al. (2026) normal `std = 0.02`, which shrinks the radius at every layer. Larger inits lower the largest stable learning rate: an unnormalized stack of depth 8 and width 256 can diverge at Adam `1e-3`, so use a smaller learning rate at large width and depth. |
 | `HyperboloidILNNConv2D` | Fan-out normal `std = sqrt(1 / out_spatial)` (`init_scale=None`), bias `0` | Norm-preserving with the fixed LogCat; `init_scale=0.02` restores the Shi et al. (2026) scale. |
-| `HyperboloidFHCNNLinear` | `init=None` → `"fan_out"` (`U(-sqrt(3 / (out_dim - 1)), sqrt(3 / (out_dim - 1)))`) when `normalize=False`, `"reference"` (`U(-0.02, 0.02)`) when `normalize=True`; bias `0` | `"fan_out"` keeps unnormalized stacks from collapsing toward the origin, but in a plain stack the distance from the origin grows by about 0.4 per layer. `"reference"` matches Bdeir et al. (2023). `out_dim < 2` raises `ValueError`. `init_sigmoid_scale` (default `2.3`) sets the sigmoid `scale` parameter. |
+| `HyperboloidFHCNNLinear` | `init=None` → `"fan_out"` (`U(-sqrt(3 / (out_dim - 1)), sqrt(3 / (out_dim - 1)))`) when `normalize=False`, `"reference"` (`U(-0.02, 0.02)`) when `normalize=True`; bias `0` | `"fan_out"` keeps unnormalized stacks from collapsing toward the origin, but in a plain stack the distance from the origin grows by about 0.4 per layer. `"reference"` matches Bdeir et al. (2024). `out_dim < 2` raises `ValueError`. `init_sigmoid_scale` (default `2.3`) sets the sigmoid `scale` parameter. |
 | `HyperboloidFHNNLinear` / `HyperboloidFHNNConv2D` | `U(-0.02, 0.02)` with the time column zeroed, bias `0` | Follows the Chen et al. (2022) translation code; `init_sigmoid_scale` (default `2.3`) sets the learnable sigmoid `scale`. |
-| `HyperboloidFHCNNConv2D` | `init="fan_in"`, normal `std = sqrt(1 / ((C - 1) · k_h · k_w + 1))`, bias `0` | Keeps spatial spread near 1 per layer; differs from Bdeir et al. (2023)'s `U(-s, s)` with `s = sqrt(2 / ((C - 1) · k_h · k_w))`. |
+| `HyperboloidFHCNNConv2D` | `init="fan_in"`, normal `std = sqrt(1 / ((C - 1) · k_h · k_w + 1))`, bias `0` | Keeps spatial spread near 1 per layer; differs from Bdeir et al. (2024)'s `U(-s, s)` with `s = sqrt(2 / ((C - 1) · k_h · k_w))`. |
 | `HyperboloidHTCLinear` | Fan-in uniform `U(-sqrt(3 / in_dim), sqrt(3 / in_dim))` (`init_scale=None`), bias `0` | Unit input gain: keeps the spread of the spatial coordinates, but without an activation the distance from the origin still grows by about 0.4 per layer. Pass `init_scale=2 * math.sqrt(3 / (in_dim + out_dim - 1))` to restore the Hypformer Xavier-uniform gain-`sqrt(2)` bound. |
 | `PoincareGaneaLinear` | Normal `std = 1 / sqrt(in_dim)`, `ManifoldParam` bias `N(0, 0.01²)` | Keeps initial outputs away from the ball boundary. |
 | `PoincareGaneaMLR` / `PoincarePPMLR` | Normal `std = (2 · in_dim · out_dim)^{-0.5}`, bias `N(0, 0.01²)` | Prevents initial row norms from growing as `sqrt(in_dim)` and saturating logits. |
-| `HyperboloidFHCNNMLR` | Normal `std = (2 · (in_dim - 1) · out_dim)^{-0.5}`, bias `N(0, 0.01²)` | Same scaling over spatial fan-in `in_dim - 1`; differs from Bdeir et al. (2023)'s `U(-1 / sqrt(in_dim - 1), 1 / sqrt(in_dim - 1))`. |
+| `HyperboloidFHCNNMLR` | Normal `std = (2 · (in_dim - 1) · out_dim)^{-0.5}`, bias `N(0, 0.01²)` | Same scaling over spatial fan-in `in_dim - 1`; differs from Bdeir et al. (2024)'s `U(-1 / sqrt(in_dim - 1), 1 / sqrt(in_dim - 1))`. |
 | `HyperboloidBusemannLinear` / `PoincareBusemannLinear` | Weight-norm normal `std = (2 · in_spatial · out_spatial)^{-0.5}`, bias `0` | `HyperboloidBusemannMLR` and `PoincareBusemannMLR` use `std = in_spatial^{-0.5}`, bias `0`. |
 | `PVLinear` / `PVConv2D` | He normal `std = sqrt(2 / fan_in)` (`init_scale=None`), bias `U(-1e-3, 1e-3)` | Proper velocity is unconstrained $\mathbb{R}^n$; `init_scale=1e-2` restores the Chen et al. (2026) MLR scale. |
 | `PVMLR` | Normal `std = 1e-2`, bias `U(-1e-3, 1e-3)` | Small initial logits matching Chen et al. (2026). |

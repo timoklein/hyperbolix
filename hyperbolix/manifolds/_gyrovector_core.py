@@ -376,7 +376,7 @@ def _addition(
     promises ``c > 0`` and is passed on to :func:`_mobius_denominator`.
 
     References:
-        Ungar. "A gyrovector space approach to hyperbolic geometry." 2022.
+        Ungar. "A gyrovector space approach to hyperbolic geometry." 2009.
     """
     x2 = jnp.dot(x, x, precision=MATMUL_PRECISION)
     y2 = jnp.dot(y, y, precision=MATMUL_PRECISION)
@@ -631,7 +631,7 @@ def _gyration(
     (see the implementation notes), which is the same function at every real ``c``.
 
     References:
-        Ungar. "A gyrovector space approach to hyperbolic geometry." 2022.
+        Ungar. "A gyrovector space approach to hyperbolic geometry." 2009.
     """
     x_sqnorm = jnp.dot(x, x, precision=MATMUL_PRECISION)  # scalar
     y_sqnorm = jnp.dot(y, y, precision=MATMUL_PRECISION)  # scalar

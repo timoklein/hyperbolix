@@ -208,16 +208,25 @@ The library implements methods from these papers:
 - Gu et al. (2019): Learning Mixed-Curvature Representations in Product Spaces
 - Nagano et al. (2019): Wrapped Normal Distribution on Hyperbolic Space
 - Bachmann et al. (2020): Constant Curvature Graph Convolutional Networks
-- Shimizu et al. (2020): Hyperbolic Neural Networks++
+- Shimizu et al. (2021): Hyperbolic Neural Networks++
 - Chami et al. (2021): HoroPCA: Hyperbolic Dimensionality Reduction via Horospherical Projections
 - Guo et al. (2022): CO-SNE: Dimensionality Reduction and Visualization for Hyperbolic Data
-- Bdeir et al. (2023): Fully Hyperbolic CNNs
+- Chen et al. (2022): Fully Hyperbolic Neural Networks
+- van Spengler et al. (2023): Poincaré ResNet
+- Bdeir et al. (2024): Fully Hyperbolic CNNs
 - Mao et al. (2024): Klein Model for Hyperbolic Neural Networks
 - Yang et al. (2024): Hypformer: Exploring Efficient Transformer Fully in Hyperbolic Space
 - Bdeir et al. (2025): Robust Hyperbolic Learning
+- Chen, Song, Wu & Sebe (2025): Gyrogroup Batch Normalization
+- Chen et al. (2025): HVQ-VAE: Variational auto-encoder with hyperbolic vector quantization
+- Goswami et al. (2025): HyperVQ: MLR-based Vector Quantization in Hyperbolic Space
+- He et al. (2025): HELM: Hyperbolic Large Language Models via Mixture-of-Curvature Experts
+- He, Yang & Ying (2025): Lorentzian Residual Neural Networks
+- Bu et al. (2026): GGBall: Graph Generative Model on Poincaré Ball
 - Klis et al. (2026): Fast and Geometrically Grounded Lorentz Neural Networks
 - Chen et al. (2026): Proper Velocity Neural Networks
 - Chen, Schölkopf & Sebe (2026): Hyperbolic Busemann Neural Networks
+- Shi et al. (2026): Intrinsic Lorentz Neural Network
 - Zhang et al. (2026): Klein Hyperbolic Metric Learning
 
 

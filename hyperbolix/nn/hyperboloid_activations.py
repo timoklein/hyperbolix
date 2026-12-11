@@ -57,8 +57,7 @@ def hyperboloid_relu(
     References
     ----------
     Ahmad Bdeir, Kristian Schwethelm, and Niels Landwehr. "Fully hyperbolic
-    convolutional neural networks for computer vision." arXiv preprint
-    arXiv:2303.15919 (2023).
+    convolutional neural networks for computer vision." ICLR 2024, arXiv:2303.15919.
 
     Examples
     --------
@@ -109,8 +108,7 @@ def hyperboloid_leaky_relu(
     References
     ----------
     Ahmad Bdeir, Kristian Schwethelm, and Niels Landwehr. "Fully hyperbolic
-    convolutional neural networks for computer vision." arXiv preprint
-    arXiv:2303.15919 (2023).
+    convolutional neural networks for computer vision." ICLR 2024, arXiv:2303.15919.
 
     Examples
     --------
@@ -160,8 +158,7 @@ def hyperboloid_tanh(
     References
     ----------
     Ahmad Bdeir, Kristian Schwethelm, and Niels Landwehr. "Fully hyperbolic
-    convolutional neural networks for computer vision." arXiv preprint
-    arXiv:2303.15919 (2023).
+    convolutional neural networks for computer vision." ICLR 2024, arXiv:2303.15919.
 
     Examples
     --------
@@ -206,8 +203,7 @@ def hyperboloid_swish(
     References
     ----------
     Ahmad Bdeir, Kristian Schwethelm, and Niels Landwehr. "Fully hyperbolic
-    convolutional neural networks for computer vision." arXiv preprint
-    arXiv:2303.15919 (2023).
+    convolutional neural networks for computer vision." ICLR 2024, arXiv:2303.15919.
 
     Examples
     --------
