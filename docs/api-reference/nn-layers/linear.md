@@ -1,35 +1,46 @@
 # Linear Layers
 
-Fully-connected hyperbolic layers across the Poincaré, Hyperboloid, and Proper
-Velocity models. For **which** linear layer to pick (defaults, speed/expressiveness
-trade-offs) see the [NN Layers guide](../../user-guide/nn-layers.md#linear-fully-connected).
+Fully connected hyperbolic layers for the Poincaré, Hyperboloid and Proper Velocity models. For
+which linear layer to pick, with its defaults and its trade-offs between speed and
+expressiveness, see the [NN Layers guide](../../user-guide/nn-layers.md#linear-fully-connected).
 
 !!! note "Dimension convention and `init_scale`"
-    Every dimension argument matches the array's last axis: all Hyperboloid linear layers
-    take **ambient** `in_dim = d + 1` and `out_dim = d_out + 1`, while Poincaré and PV
-    layers take `in_dim = d` and `out_dim = d_out`. `HyperboloidFHCNNLinear` requires
-    `out_dim >= 2` and raises `ValueError` otherwise.
+    Every dimension argument equals the array's last axis. The Hyperboloid linear layers take
+    the ambient widths `in_dim = d + 1` and `out_dim = d_out + 1`; the Poincaré and PV layers
+    take `in_dim = d` and `out_dim = d_out`. `HyperboloidFHCNNLinear` requires `out_dim >= 2` and
+    raises `ValueError` otherwise.
 
-    Across linear layers, `init_scale` controls the kernel initialization scale depending on
-    the layer and scheme:
+    What `init_scale` sets depends on the layer and its init scheme:
 
-    - the uniform bound or normal standard deviation (`HyperboloidHTCLinear`,
-      `HyperboloidPLFCLinear(init="reference")`, `PoincarePPLinear(init="fan_in")`,
-      `PVLinear`);
-    - the target row norm under `init="row_norm"` (`PoincarePPLinear` default `0.5`,
-      `HyperboloidPLFCLinear` default `1.0`).
+    | Layer | Init scheme | `init_scale` sets | Default |
+    |---|---|---|---|
+    | `HyperboloidHTCLinear` | uniform | the bound | `sqrt(3/in_dim)` |
+    | `HyperboloidPLFCLinear` | `init="row_norm"` (default) | the row norm | `1.0` |
+    | `HyperboloidPLFCLinear` | `init="reference"` | the normal std | `0.02` |
+    | `PoincarePPLinear` | `init="row_norm"` (default) | the row norm | `0.5` |
+    | `PoincarePPLinear` | `init="fan_in"` | the normal std | fan-in scale |
+    | `PVLinear` | normal | the std | `sqrt(2/in_dim)` |
 
     On `HyperboloidFHCNNLinear` and `HyperboloidFHNNLinear`, the initial sigmoid `scale`
-    parameter is named `init_sigmoid_scale` (default `2.3`) to distinguish it from kernel
-    initialization scales.
+    parameter is named `init_sigmoid_scale` (default `2.3`), to keep it apart from the kernel's
+    init scale.
 
 ## Poincaré
 
-`PoincarePPLinear` defaults to `init="row_norm"` (rows of norm `0.5` with uniform
-directions), keeping `E[sinh²(√c·r)]` preserved when `in_dim == out_dim`.
+`PoincarePPLinear` defaults to `init="row_norm"`: rows of norm `0.5` with uniform directions. When
+`in_dim == out_dim`, this init preserves `E[sinh²(√c·r)]` of the input radius `r`.
+`PoincareBusemannLinear` (Chen et al. 2026) puts its optional gyro bias on the right,
+`F(x) ⊕ b` (`use_gyro_bias=True`), and lets a non-finite logit through as NaN. Chen et al.'s
+code was not available to compare it against.
 
-!!! note "Differs from the reference"
-    `PoincareGaneaLinear` draws its kernel from `N(0, 1/in_dim)` rather than HGCN's Xavier-uniform gain `sqrt(2)`, stores its bias as a `ManifoldParam` initialized `N(0, 0.01²)` (requiring a Riemannian optimizer) rather than a zero tangent vector mapped with `expmap_0`, and omits weight dropout. `PoincarePPLinear` defaults to `init="row_norm"` instead of HELM's `0.5·I` identity init (pass `init="fan_in", init_scale=(2*in_dim*out_dim)**-0.5` to match HELM's random branch) and evaluates the `sinh` lift in log-rescaled form followed by `proj` to prevent float32 overflow. For `PoincareBusemannLinear` (Chen et al. 2026), Hyperbolix applies gyro-bias on the right (`F(x) ⊕ b`), clips `sqrt(c)·u` to `±v_max` (`10.0`) while leaving non-finite logits as NaN, uses an overflow-free `sinh` lift followed by `proj`, and scores `input_space="tangent"` directly from the tangent vector.
+!!! note "Differs from the reference: `PoincareGaneaLinear`"
+    Its kernel is drawn from `N(0, 1/in_dim)` instead of HGCN's Xavier-uniform with gain `sqrt(2)`.
+    Its bias is a ball point (`ManifoldParam`) initialized from `N(0, 0.01²)` and meant for a Riemannian optimizer, where HGCN maps a zero tangent vector with `expmap_0`.
+    It has no weight dropout, and no setting restores HGCN's layer.
+
+!!! note "Differs from the reference: `PoincarePPLinear`"
+    It defaults to `init="row_norm"` where HELM uses `0.5·I`, which no setting restores; `init="fan_in", init_scale=(2*in_dim*out_dim)**-0.5` gives HELM's random branch.
+    HELM's `PoincareMLR` writes the conformal factor as `2(1 - c‖x‖²)` instead of `2/(1 - c‖x‖²)`; the library fixes it, so its outputs differ from HELM's.
 
 ::: hyperbolix.nn.PoincareGaneaLinear
     options:
@@ -45,26 +56,34 @@ directions), keeping `E[sinh²(√c·r)]` preserved when `in_dim == out_dim`.
 
 ## Hyperboloid
 
-`HyperboloidPLFCLinear` is the point-to-hyperplane Lorentz FC (Shi et al. 2026),
-the Lorentz analog of the HNN++ formulation; `HyperboloidBusemannLinear` decides with
-point-to-*horosphere* distances. `HyperboloidHTCLinear` is documented here; the
-foundational `hyperboloid_htc()` function lives in [Primitives](primitives.md).
+`HyperboloidPLFCLinear` is the point-to-hyperplane Lorentz fully connected layer of Shi et al.
+(2026), the Lorentz analogue of the HNN++ layer. `HyperboloidBusemannLinear` decides with
+point-to-horosphere distances instead. `HyperboloidHTCLinear` is documented here; the
+underlying function `hyperboloid_htc()` is in [Primitives](primitives.md).
 
-- **`HyperboloidFHCNNLinear`**: `init=None` (default) selects `"fan_out"` with
-  uniform bound `sqrt(3/(out_dim - 1))` when `normalize=False`, and `"reference"`
-  (`U(-0.02, 0.02)`) when `normalize=True`; `out_dim < 2` raises `ValueError`.
-- **`HyperboloidFHNNLinear`**: `dropout_rate=None` and `deterministic=False` by
-  default (training mode, matching `nnx.Dropout`; call `model.eval()` or pass
-  `deterministic=True` at inference).
-- **`HyperboloidPLFCLinear`**: defaults to `init="row_norm"` (rows of norm `1.0`).
-  This norm-preserving initialization lowers the largest stable learning rate compared
-  with `init="reference"` (std `0.02`); if an unnormalized stack diverges at `1e-3`,
-  use a smaller learning rate.
+| Layer | Defaults and behavior |
+|---|---|
+| `HyperboloidHTCLinear` | uniform init with bound `sqrt(3/in_dim)` |
+| `HyperboloidFHCNNLinear` | `init=None` selects `"fan_out"` (uniform, bound `sqrt(3/(out_dim - 1))`) under `normalize=False` and `"reference"` (`U(-0.02, 0.02)`) under `normalize=True`; `out_dim < 2` raises `ValueError` |
+| `HyperboloidFHNNLinear` | init `U(-0.02, 0.02)` with the time column zero; `dropout_rate=None`; `deterministic=False` is training mode, as in `nnx.Dropout`, so call `model.eval()` or pass `deterministic=True` at inference |
+| `HyperboloidPLFCLinear` | `init="row_norm"`, rows of norm `1.0`, or `init="reference"`, a normal with std `0.02`; clips `sqrt(c)·v` to `±v_max` (`10.0`) and lets a non-finite score through as NaN |
+| `HyperboloidBusemannLinear` | puts its optional gyro bias on the right (`F(x) ⊕ b`), lets a non-finite logit through as NaN, and scores `input_space="tangent"` directly from the tangent vector |
 
-!!! note "Differs from the reference"
-    `HyperboloidHTCLinear` defaults to uniform bound `sqrt(3/in_dim)` instead of Hypformer's Xavier-uniform `2*sqrt(3/(in_dim + out_dim - 1))` (restore with `init_scale=2*math.sqrt(3/(in_dim + out_dim - 1))`). `HyperboloidFHCNNLinear` defaults to `init="fan_out"` when `normalize=False` instead of Bdeir et al.'s `U(-0.02, 0.02)` (restore with `init="reference"`), always includes a zero-initialized bias, and omits Bdeir et al.'s `+1e-5` inside the `normalize=True` time root so outputs stay on-sheet. `HyperboloidFHNNLinear` uses Chen et al.'s translation-code `U(-0.02, 0.02)` init (time column zeroed), ties the time floor to `1/sqrt(c) + eps` instead of `1.1`, adds an origin fallback for zero spatial norm, and defaults to `dropout_rate=None` (pass `dropout_rate=0.1` to match Chen et al.).
+The norm-preserving `init="row_norm"` of `HyperboloidPLFCLinear` lowers the largest stable
+learning rate compared with `init="reference"`. If an unnormalized stack diverges at a learning
+rate of `1e-3`, use a smaller one.
 
-For `HyperboloidPLFCLinear` (Shi et al. 2026), Hyperbolix defaults to `init="row_norm"` (pass `init="reference"` for normal std `0.02`) and clips `sqrt(c)·v` to `±v_max` (`10.0`) while leaving non-finite scores as NaN. For `HyperboloidBusemannLinear` (Chen et al. 2026), gyro-bias is applied on the right (`F(x) ⊕ b`), non-finite logits pass through unclipped, and `input_space="tangent"` scores directly from the tangent vector.
+!!! note "Differs from the reference: `HyperboloidHTCLinear`"
+    Its uniform bound `sqrt(3/in_dim)` replaces Hypformer's Xavier-uniform bound `2*sqrt(3/(in_dim + out_dim - 1))`, which `init_scale=2*math.sqrt(3/(in_dim + out_dim - 1))` restores.
+
+!!! note "Differs from the reference: `HyperboloidFHCNNLinear`"
+    Under `normalize=False` it defaults to `init="fan_out"` instead of Bdeir et al.'s `U(-0.02, 0.02)`, which `init="reference"` restores.
+    Its bias is always present and starts at zero, where Bdeir et al.'s bias is optional.
+    The library fixes the `+1e-5` that Bdeir et al. add inside the `normalize=True` time root, which moves every output off the sheet.
+
+!!! note "Differs from the reference: `HyperboloidFHNNLinear`"
+    Chen et al.'s fixed time floor of `1.1` ignores the curvature and gives NaN near the floor for `c` below about `0.83`; the library fixes it with the curvature-tied floor `1/sqrt(c) + eps`.
+    It defaults to `dropout_rate=None`, where `dropout_rate=0.1` matches Chen et al.
 
 ::: hyperbolix.nn.HyperboloidHTCLinear
     options:
@@ -88,14 +107,13 @@ For `HyperboloidPLFCLinear` (Shi et al. 2026), Hyperbolix defaults to `init="row
 
 ### FGG Linear (Klis et al. 2026)
 
-`HyperboloidFGGLinear` achieves linear (not logarithmic) growth of hyperbolic distance
-via the sinh/arcsinh cancellation in the Lorentzian activation chain. It defaults to
-`init="fan_out"`, `init_bias=0.0`, and `init_gain=None` — when `use_weight_norm=False`
-under `init="fan_out"`, `init_gain=None` resolves to `1` without an activation and
-`sqrt(2)` for `jax.nn.relu` (other activations require an explicit `init_gain` and
-raise `ValueError` otherwise). Pass `init="eye", init_bias=0.5` for the identity
-initialization (and `init_gain=1.0` to override automatic gain). The `x @ V` product
-runs at `MATMUL_PRECISION` (`HIGHEST`); see the
+`HyperboloidFGGLinear` makes the hyperbolic distance grow linearly, not logarithmically, through
+the cancellation of `sinh` and `arcsinh` in its Lorentzian activation chain. It defaults to
+`init="fan_out"`, `init_bias=0.0` and `init_gain=None`. With `use_weight_norm=False` under
+`init="fan_out"`, `init_gain=None` resolves to `1` without an activation and to `sqrt(2)` for
+`jax.nn.relu`; any other activation needs an explicit `init_gain` and raises `ValueError`
+otherwise. Pass `init="eye", init_bias=0.5` for the identity init, and `init_gain=1.0` to
+override the automatic gain. The `x @ V` product runs at `MATMUL_PRECISION` (`HIGHEST`). See the
 [init-scales note](../../user-guide/nn-layers.md#initialization-scales).
 
 ::: hyperbolix.nn.HyperboloidFGGLinear
@@ -104,13 +122,12 @@ runs at `MATMUL_PRECISION` (`HIGHEST`); see the
 
 ## Proper Velocity
 
-`PVLinear` implements the PV fully-connected layer from Chen et al. 2026
-(Thm. 5.3 / Eq. 22): $y_k = (1/\sqrt{c}) \cdot \sinh(\sqrt{c} \cdot v_k(x))$ where
-$v_k(x)$ is the PV multinomial-logistic-regression signed margin. PV is an
-unconstrained $\mathbb{R}^n$ model, so inputs and outputs are Euclidean with no
-projection step. Hyperbolix initializes the kernel with He scaling `sqrt(2/in_dim)`
-(override with `init_scale=1e-2`), initializes the bias from `U(-1e-3, 1e-3)`, and
-passes non-finite pre-`sinh` scores through as NaN.
+`PVLinear` is the PV fully connected layer of Chen et al. 2026 (Thm. 5.3 / Eq. 22):
+$y_k = (1/\sqrt{c}) \cdot \sinh(\sqrt{c} \cdot v_k(x))$, where $v_k(x)$ is the signed margin
+of the PV multinomial logistic regression. PV is an unconstrained $\mathbb{R}^n$ model, so inputs
+and outputs are Euclidean, with no projection step. The kernel is initialized with He scaling
+`sqrt(2/in_dim)` (`init_scale=1e-2` overrides it), and the bias is drawn from
+`U(-1e-3, 1e-3)`. Non-finite scores before the `sinh` pass through as NaN.
 
 ::: hyperbolix.nn.PVLinear
     options:
