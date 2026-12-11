@@ -23,7 +23,9 @@ task is answered in [Choosing a manifold](../user-guide/manifolds.md#choosing-a-
 All eight classes satisfy the `Manifold` protocol and follow the same conventions.
 
 A method works on a single point: it maps arrays of shape `(dim,)` to a scalar or to an array
-of shape `(dim,)`. Batch a method with `jax.vmap`. Every method can be compiled with `jax.jit`.
+of shape `(dim,)`. Batch a method with `jax.vmap`. The exceptions are `proj_batch`,
+`embed_spatial_0` and `conformal_factor`, which accept any leading batch axes. Every method can
+be compiled with `jax.jit`.
 
 A manifold is instantiated with a dtype, and every method casts its arguments to that dtype.
 The default is float32. `dtype=jnp.float64` needs `jax_enable_x64`.
@@ -132,8 +134,8 @@ curvature is $-c$:
 !!! note "Differs from the reference"
     `Stereographic` takes `c = -κ` (`c > 0` hyperbolic, `c < 0` spherical), the opposite sign to Bachmann et al. (2020) and geoopt, so that `Stereographic` matches `Poincare` for `c > 0`. Pass `-κ` as `c` to match the paper or geoopt.
 
-For `c > 0` most operations return the same bits as `Poincare`. `dist`, `logmap`, `expmap`,
-`expmap_0`, `logmap_0` and `scalar_mul` agree with `Poincare` only to rounding.
+For `c > 0` most operations return the same bits as `Poincare`. `dist`, `dist_0`, `logmap`,
+`expmap`, `expmap_0`, `logmap_0` and `scalar_mul` agree with `Poincare` only to rounding.
 
 The Euclidean limit carries a factor of 2 in distances and norms. The conformal factor is
 $\lambda^\kappa_x = 2/(1 - c\lVert x\rVert^2)$, so $\lambda^\kappa_0 = 2$ and the metric at
@@ -145,9 +147,9 @@ whose `dist_0` $\to 2\lVert x\rVert$. The separate `Euclidean` manifold has the 
 `Stereographic` at $c=0$ only as the continuous limit of the curved family.
 
 The Möbius operations are differentiable in `c` across $c=0$. Their common denominator is
-computed in a different factored form on each side of zero. For nonzero operands, both forms
-have the value and the derivative in `c` of the plain polynomial at $c=0$. How accurate this
-derivative is near zero is described in
+computed in one form for $c > 0$ and in another for $c \le 0$. At $c=0$ both forms have the
+value and the derivative in `c` of the plain polynomial, also when an operand is zero. How
+accurate this derivative is near zero is described in
 [Curvature near zero](../user-guide/numerical-stability/derivatives-and-curvature.md#curvature-near-zero).
 
 Beyond the `Manifold` protocol, `Stereographic` provides `conformal_factor`, `gyration`,
