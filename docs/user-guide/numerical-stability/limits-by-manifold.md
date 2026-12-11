@@ -33,12 +33,12 @@ cancellation, also for two far points that lie close together.
 
 | Operation | What happens | From where | What to do |
 |---|---|---|---|
-| any operation on a stored point | The point itself is rounded when it is stored. A displacement below `eps · sinh(a) / √c` is lost, and no formula recovers it. | float32: a distance of 1 between two far points is off by 5e-4 at `a = 12` and by 6e-2 at `a = 16.6` | float64 for points this far out |
+| any operation on a stored point | The point itself is rounded when it is stored. A displacement below `eps · sinh(a) / √c` is lost, and no formula recovers it. | float32: a distance of 1 between two points at the same radius in different directions is off by a median 5e-4 at `a = 12` and about 7e-2 at `a = 16.6` | float64 for points this far out |
 | your own formula with `minkowski_inner(x, y)` | It subtracts two huge numbers. Every digit of the result is noise. | `√c · (d(0,x) + d(0,y) − d(x,y))` above 15.9 (float32) or 36.0 (float64) | build it from `dist`, `logmap`, `ptransp`, `gyro_difference` or `busemann` |
 | `addition(neg(x), y)` for far `x ≈ y` | The error is `eps · cosh²(a) / √c`, however close the two points are. | float32: 0.9 to 2.6 at `a = 9` | `gyro_difference(x, y, c)` |
 | `tangent_proj`, `egrad2rgrad` on an arbitrary ambient vector | They lose digits at large radius. The lost digits were never in the vector, so no formula does better. | large `a` | pass a vector that is tangent already: the output of `logmap` or `ptransp` |
-| `dist`: gradient with respect to a far point | The value is right and the gradient is wrong, on CPU only. | float32, `c = 1`: off by 0.5 to 4 % at `a = 43`, wrong at 44 | keep points below `a ≈ 42`, or use float64 |
-| `busemann`: gradient at a far stored point | The value is right and the gradient underflows, on CPU only. | float32: `a ≈ 29.8` at `c = 1` | in the Busemann layers, pass tangent vectors (`input_space="tangent"`) |
+| `dist`: gradient with respect to a far point | The value is right and the gradient is wrong, on CPU with jax 0.9; jax 0.12 does not show it. | float32, `c = 1`: off by 0.5 to 4 % at `a = 43`, wrong at 44 | keep points below `a ≈ 42`, or use float64 |
+| `busemann`: gradient at a far stored point | The value is right and the gradient underflows, on CPU with jax 0.9; jax 0.12 does not show it. | float32: `a ≈ 29.8` at `c = 1` | in the Busemann layers, pass tangent vectors (`input_space="tangent"`) |
 | `proj`, `dist_0` | The time coordinate, or the distance, becomes `inf`. | `a ≈ 45` (float32), 356 (float64) | a model that gets here has diverged: bound what feeds the layer |
 | `logmap_0` | The result becomes `inf`. | `a ≈ 89` (float32), 710 (float64) | as above |
 | `expmap_0(v, c)` with `‖v‖ > 1.84e19` | It returns the origin, with no error. | float32 | as above |
@@ -67,7 +67,7 @@ the boundary. `addition`, `expmap` and the layers already project their result, 
 | storing a point: `proj`, `expmap_0` | A point beyond the ceiling is stored at the ceiling. Radii 14 and 20 give the same point, and `logmap_0(expmap_0(v))` returns the ceiling instead of `v`. | `a = 12.65` (float32), 27.73 (float64), at every `c` | float64, or the hyperboloid |
 | the conformal factor `λ(x) = 2 / (1 − c‖x‖²)` | It grows as `e^a / 2`, and every gradient is scaled by it. `proj` caps it. | cap 1.6e5 (float32), 5.5e11 (float64) | for larger radii change the model; do not shrink the margin of `proj` |
 | `expmap` from a far base point | A long step does not saturate. The error that remains is the rounding of the base point. | float32: 6.6e-4 relative at `a = 10` | float64 for far base points |
-| `expmap` that ends at the ceiling | The result can lie a few `eps` outside the bound that `proj` enforces. | float32: 2.5 `eps` in dimension 16, 18.6 in dimension 4,096 | call `proj` if the point must satisfy the bound exactly |
+| `expmap` that ends at the ceiling | The result can lie a few `eps` outside the bound that `proj` enforces. | float32 | call `proj` if the point must satisfy the bound exactly |
 | `proj(x, c)` with `‖x‖ > 1.84e19` | It returns the origin, with a zero gradient and no error. | float32 | a model that gets here has diverged |
 | `dist_0`, and `dist` to the origin, when every coordinate is tiny | They return 0 with a zero gradient, on CPU. | float32, all coordinates below 1.1e-19 | none on the ball; `ProperVelocity.dist_0` is correct at such radii |
 
