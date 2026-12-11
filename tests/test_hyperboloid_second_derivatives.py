@@ -696,20 +696,26 @@ def test_float32_close_pairs_near_the_origin(c: float, kind: str) -> None:
 
 
 # Float32 one-ray error of `dist` (x at scaled radius a + U(0, 0.5), y at a + 1 on the same ray), measured median /
-# max over 2,000 pairs, worst of c = 1 and 0.1 and of generic rays and coordinate axes. On a ray the chord ``w`` is a
-# rounding residue of size eps/√c per entry, so the error grows as (eps·e^a)²: about 7x per unit of a.
+# max over 2,000 pairs, worst of c = 1 and 0.1, on generic rays. On a generic ray the chord ``w`` is a rounding residue
+# of size eps/√c per entry, so the error grows as (eps·e^a)²: about 7x per unit of a.
 _ONE_RAY_ERROR = {10.0: (6.2e-7, 2.0e-5), 11.0: (4.5e-6, 1.1e-4), 12.0: (3.5e-5, 5.7e-4), 13.0: (2.4e-4, 5.7e-3)}
+# The same on coordinate axes, measured median / max worst of c = 1 and 0.1 and of a = 10 to 13: 1.25e-7 / 3.9e-7.
+# Past a ≈ 9 both quotients x_s/x₀ round to exactly ±1 in the axis entry, so w = 0 and the error is the rounding
+# of the result at every radius. A chord that leaves a rounding residue there has the generic-ray error (median 7e-7
+# at a = 10, 2.6e-4 at a = 13) and fails the median bound at a = 10.
+_ONE_RAY_AXIS_ERROR = (1.3e-7, 4.0e-7)
 
 
 @pytest.mark.parametrize("kind", ["generic", "axis"])
 @pytest.mark.parametrize("c", [1.0, 0.1])
 def test_float32_one_ray_pairs_at_large_radius(c: float, kind: str) -> None:
     """Float32 ``dist`` of two points on one ray, one unit apart at scaled radius 10 to 13, against float64 ``dist``
-    of the same stored points: the median within 2x and the maximum within 3x of ``_ONE_RAY_ERROR``. The previous
-    build was exact on a coordinate axis (its unit vectors were equal) and had the same error on a generic ray."""
+    of the same stored points: the median within 2x and the maximum within 3x of ``_ONE_RAY_ERROR`` on a generic ray
+    and of ``_ONE_RAY_AXIS_ERROR`` on a coordinate axis."""
     gen = np.random.default_rng(int(10 * c) + (kind == "axis"))
     n, dim = 2000, 16
-    for a, (median, worst) in _ONE_RAY_ERROR.items():
+    for a, generic_bounds in _ONE_RAY_ERROR.items():
+        median, worst = generic_bounds if kind == "generic" else _ONE_RAY_AXIS_ERROR
         if kind == "generic":
             e = gen.normal(size=(n, dim))
             e /= np.linalg.norm(e, axis=1, keepdims=True)
