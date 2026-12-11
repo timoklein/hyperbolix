@@ -301,8 +301,8 @@ def safe_norm(v: Float[Array, "... n"]) -> Float[Array, "..."]:
     Divides by the power of two just below ``max|v|`` (:func:`_pow2_divisor`) before squaring, so
     the sum of squares always sits in ``[1, 4n)`` no matter how large or small ``v`` is. The
     divisor being a power of two is what keeps this **bit-identical to** ``sqrt(sum(v**2))``
-    wherever that neither overflows nor underflows -- see :func:`_pow2_divisor`. That is what the library's older
-    ``sqrt(sum(v**2) + MIN_NORM**2)`` idiom cannot do, in *both* directions:
+    wherever that neither overflows nor underflows -- see :func:`_pow2_divisor`. The common
+    ``sqrt(sum(v**2) + MIN_NORM**2)`` idiom fails in both directions:
 
     * **Overflow**: ``sum(v**2)`` overflows float32 once ``|v| > 1.8e19`` — reached by the spatial
       part of a hyperboloid point at geodesic radius ~45 (``arcsinh(1.8e19) = 45.03`` at ``c = 1``;
@@ -382,8 +382,7 @@ def safe_hypot(p: Float[Array, "..."], q: Float[Array, "..."]) -> Float[Array, "
     (so ``safe_hypot(1e30, 1.0)`` is finite in float32 even though ``1e30**2`` is not), and
     non-finite inputs pass through as ``inf`` rather than NaN.
 
-    Used to build a hyperbolic ``sinh(θ/2)`` out of two non-negative contributions whose squares
-    routinely straddle the dtype's whole exponent range.
+    Use it where the squares of the two legs can span the dtype's whole exponent range.
 
     Args:
         p: First leg (any shape, broadcast against ``q``)
@@ -407,17 +406,16 @@ def safe_hypot_norm(v: Float[Array, "... n"], q: Float[Array, "..."]) -> Float[A
     Not ``safe_hypot(safe_norm(v), q)``. That spelling rounds ``‖v‖`` to the dtype and then squares
     it again, so the ``sum(v**2)`` it started from is not recoverable: ``r = round(sqrt(S))`` gives
     ``r² = S(1 + 2δ)``, an error of up to one ulp *of S*. This form keeps the sum of squares intact
-    and appends ``q²`` to it, exactly as the pre-``safe_norm`` idiom ``sqrt(sum(v**2) + q**2)`` did,
-    so it is bit-identical to that idiom wherever it neither overflows nor underflows — the same
+    and appends ``q²`` to it, exactly as the plain ``sqrt(sum(v**2) + q**2)`` does,
+    so it is bit-identical to that form wherever it neither overflows nor underflows — the same
     guarantee :func:`_pow2_divisor` gives :func:`safe_norm`, and for the same reason.
 
     That matters because the library's callers **recompute the same sum of squares** right after.
     The hyperboloid time slot is ``x₀ = sqrt(‖x_s‖² + 1/c)`` and its own constraint is
     ``-x₀² + ‖x_s‖² = -1/c``: when ``x₀`` is built from the same ``sum(x_s**2)`` the check forms,
     the rounding cancels and the residual is one rounding of ``x₀``; when it is built from a
-    re-squared ``‖x_s‖`` the two no longer cancel. At ``x₀ ≈ 34`` in float32 one ulp of ``x₀²`` is
-    1.2e-4, which is larger than the 1e-4 tolerance the manifold checks use
-    (``tests/nn/test_hypformer.py::test_hrc_*_extreme_curvatures``).
+    re-squared ``‖x_s‖`` the two do not cancel. At ``x₀ ≈ 34`` in float32 one ulp of ``x₀²`` is
+    1.2e-4, already larger than a membership tolerance of 1e-4.
 
     Overflow-free in the same way as :func:`safe_norm`: nothing is squared before the exact
     power-of-two rescale, so a spatial part at float32 radius 1e20 still returns a finite ``x₀``.
@@ -453,8 +451,8 @@ def safe_sqrt(x: Float[Array, "..."]) -> Float[Array, "..."]:
     by the incoming cotangent — which for the usual ``v = 0`` case is exactly ``0``, giving
     ``0 * inf = NaN`` for the whole row.
 
-    The library's older answer was to add ``MIN_NORM**2`` under the ``sqrt``, which has the same
-    two defects :func:`safe_norm` documents: the ``1e-30`` floor dominates a genuinely small ``x``
+    Adding ``MIN_NORM**2`` under the ``sqrt`` instead has the same two defects
+    :func:`safe_norm` documents: the ``1e-30`` floor dominates a genuinely small ``x``
     (a form of ``1e-40`` comes back as ``1e-15``), and it does nothing about a large one.
 
     Same **double** ``where`` as :func:`safe_norm`: the first replaces the *argument* so the
