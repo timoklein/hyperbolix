@@ -338,6 +338,161 @@ def test_overflowed_time_coordinate_of_a_near_point_stays_non_finite(dtype) -> N
             assert float(manifold.dist(y_A, bad_A, c)) == np.inf
 
 
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_negative_infinite_time_coordinate_is_non_finite_in_every_two_point_op(dtype) -> None:
+    """A stored time coordinate of ``-inf``, on a spatial part near the origin, far from it or zero, against a
+    partner at the origin, at scaled radius 0.03 or 2: every two-point operation is non-finite, in both argument
+    orders. 1421c94 returned finite values for ``gyro_difference(bad, y)`` and, against a far partner, for ``dist``
+    (3.62 in float32), ``sqdist``, ``lorentzian_sqdist``, ``logmap(bad, y)`` and ``gyro_difference(y, bad)``: the
+    floor on ``x₀ + r_x`` turned ``-inf`` into ``1e-15`` before the overflow test."""
+    manifold = Hyperboloid(dtype=dtype)
+    for c in (1.0, 0.1):
+        partners = [np.zeros(D), np.sinh(0.03) / np.sqrt(c) * _V, np.sinh(2.0) / np.sqrt(c) * _V]
+        for spatial in (np.sinh(0.03) / np.sqrt(c) * _U, np.sinh(2.0) / np.sqrt(c) * _U, np.zeros(D)):
+            bad_A = jnp.asarray(np.r_[-np.inf, spatial], dtype)
+            for partner in partners:
+                y_A = manifold.proj(jnp.asarray(np.r_[0.0, partner], dtype), c)
+                v_A = manifold.tangent_proj(jnp.asarray(np.r_[0.0, 0.3 * _U], dtype), y_A, c)
+                results = {
+                    "dist": (manifold.dist(bad_A, y_A, c), manifold.dist(y_A, bad_A, c)),
+                    "sqdist": (manifold.sqdist(bad_A, y_A, c), manifold.sqdist(y_A, bad_A, c)),
+                    "lorentzian_sqdist": (
+                        manifold.lorentzian_sqdist(bad_A, y_A, c),
+                        manifold.lorentzian_sqdist(y_A, bad_A, c),
+                    ),
+                    "logmap": (manifold.logmap(bad_A, y_A, c), manifold.logmap(y_A, bad_A, c)),
+                    "gyro_difference": (manifold.gyro_difference(bad_A, y_A, c), manifold.gyro_difference(y_A, bad_A, c)),
+                    "ptransp": (manifold.ptransp(v_A, bad_A, y_A, c), manifold.ptransp(v_A, y_A, bad_A, c)),
+                }
+                for name, outs in results.items():
+                    for k, out in enumerate(outs):
+                        assert not np.all(np.isfinite(np.asarray(out))), (dtype, c, name, k, spatial, partner, out)
+
+
+# A spatial part that is tiny but not zero: from the smallest subnormal through the band where its squared norm
+# underflows (float32 1e-37 to 1e-32, float64 1e-304 to 1e-258) and the band where the second derivative of its root
+# overflows (up to 1e-26 / 1e-210), to 1e-20.
+_TINY_MAGNITUDES = {
+    jnp.float32: (1.4e-45, 1e-38, 1e-35, 1e-32, 1e-29, 1e-26, 1e-20),
+    jnp.float64: (5e-324, 1e-300, 1e-280, 1e-259, 1e-240, 1e-212, 1e-20),
+}
+# Below these `dist` against a point at the origin may lose its value (the squared norm underflows); above, it may not.
+_VALUE_KEPT_FROM = {jnp.float32: 1e-29, jnp.float64: 1e-240}
+
+
+def _tiny_cases_Z(dtype, name: str) -> tuple[np.ndarray, np.ndarray]:
+    """``(z_NZ, tiny_N)``: one point at a tiny magnitude, its partner at the origin, at scaled radius 0.03 or 2, or
+    coincident; the tiny point in either slot; stored in ``dtype``. ``tiny_N`` is the slot of the tiny point."""
+    rows, slots = [], []
+    for c in CURVATURES:
+        for m in _TINY_MAGNITUDES[dtype]:
+            tiny = m * _U
+            partners = [np.zeros(D), np.sinh(0.03) / np.sqrt(c) * _E, np.sinh(2.0) / np.sqrt(c) * _E]
+            for p in partners:
+                rows += [np.concatenate([tiny, p, [c]]), np.concatenate([p, tiny, [c]])]
+                slots += [0, 1]
+            if name not in _DIST_OPS:  # `dist` is not differentiable at a coincident pair
+                rows.append(np.concatenate([tiny, tiny, [c]]))
+                slots.append(0)
+    z_NZ = np.stack(rows).astype(dtype)
+    if name == "dist (smoothened)":  # its curvature at a coincident pair is 1/(10·eps): only a near or far partner
+        keep = np.any(z_NZ[:, :D] != 0, axis=1) & np.any(z_NZ[:, D : 2 * D] != 0, axis=1)
+        return z_NZ[keep], np.asarray(slots)[keep]
+    return z_NZ, np.asarray(slots)
+
+
+def _cone(z_Z: np.ndarray, slot: int) -> tuple[np.ndarray, np.ndarray]:
+    """Gradient and Hessian of ``dist`` between a tiny point and the origin, in ``(x_s, y_s, c)``: the cone ``‖x_s -
+    y_s‖`` to relative order ``r²``. Gradient ``±û``, Hessian ``±(I - ûûᵀ)/r`` in the spatial blocks, 0 in ``c``."""
+    s = z_Z[slot * D : (slot + 1) * D]
+    m = np.max(np.abs(s))
+    u = (s / m) / np.linalg.norm(s / m)  # no underflow at a subnormal entry
+    r = m * np.linalg.norm(s / m)
+    sign = 1.0 if slot == 0 else -1.0
+    grad = np.concatenate([sign * u, -sign * u, [0.0]])
+    block = (np.eye(D) - np.outer(u, u)) / r
+    hess = np.zeros((2 * D + 1, 2 * D + 1))
+    hess[:D, :D] = hess[D : 2 * D, D : 2 * D] = block
+    hess[:D, D : 2 * D] = hess[D : 2 * D, :D] = -block
+    return grad, hess
+
+
+def _fd_derivatives(name: str, z_NZ: np.ndarray, length_N: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Gradient and Hessian by fourth-order central differences of the float64 value and of the float64 gradient,
+    step 1e-3 of ``length_N`` in every spatial entry (the partner's distance from the tiny point) and of ``c``."""
+    value_fn = jax.jit(jax.vmap(OPS[name]))
+    n, nz = z_NZ.shape
+    step_NZ = np.repeat(1e-3 * length_N[:, None], nz, axis=1)
+    step_NZ[:, 2 * D] = 1e-3 * z_NZ[:, 2 * D]
+    grad_NZ, hess_NZZ = np.zeros((n, nz)), np.zeros((n, nz, nz))
+    for i in range(nz):
+        probes = []
+        for s in (-2.0, -1.0, 1.0, 2.0):
+            zp = z_NZ.copy()
+            zp[:, i] += s * step_NZ[:, i]
+            probes.append(zp)
+        z_P = jnp.asarray(np.concatenate(probes), jnp.float64)
+        v_4N = np.asarray(value_fn(z_P)).reshape(4, n)
+        g_4NZ = np.asarray(_grad_fn(name)(z_P)).reshape(4, n, nz)
+        grad_NZ[:, i] = (v_4N[0] - 8.0 * v_4N[1] + 8.0 * v_4N[2] - v_4N[3]) / (12.0 * step_NZ[:, i])
+        hess_NZZ[:, :, i] = (g_4NZ[0] - 8.0 * g_4NZ[1] + 8.0 * g_4NZ[2] - g_4NZ[3]) / (12.0 * step_NZ[:, i : i + 1])
+    return grad_NZ, 0.5 * (hess_NZZ + np.transpose(hess_NZZ, (0, 2, 1)))
+
+
+@pytest.mark.parametrize("name", list(OPS))
+def test_derivatives_at_a_tiny_spatial_part(name: str) -> None:
+    """Gradient and Hessian (``jit(vmap)``) at a spatial part from the smallest subnormal to 1e-20 against a partner
+    at the origin, at scaled radius 0.03 or 2, or coincident, in both slots, float32 and float64. Oracle: finite
+    differences of the float64 value and gradient at the same pair with the tiny part set to 0 (the derivatives move
+    by a relative 1e-20 at most; a coincident pair goes to both at the origin), and for ``dist`` against the origin
+    the cone ``‖x_s - y_s‖``. Where ``dist`` against the origin loses its value (the squared norm underflows), it
+    returns 0 with derivatives exactly 0, the derivatives of the value returned. 1421c94 returned NaN in both bands:
+    the squared norm underflowed to 0 under a double ``where`` that tested the zero vector, and the second derivative
+    of its root overflowed in an unselected arm. The cone's Hessian (above 1e25 in float32 below 1e-26) is taken by
+    reverse over reverse: forward over reverse and forward over forward overflow in their intermediates there."""
+    for dtype in (jnp.float32, jnp.float64):
+        z_NZ, slot_N = _tiny_cases_Z(dtype, name)
+        z64_NZ = z_NZ.astype(np.float64)
+        partner_ND = np.where((slot_N == 0)[:, None], z64_NZ[:, D : 2 * D], z64_NZ[:, :D])
+        origin_partner_N = np.all(partner_ND == 0.0, axis=1)
+        cone_N = origin_partner_N & (name in _DIST_OPS)
+        z0_NZ = z64_NZ.copy()
+        for i, slot in enumerate(slot_N):
+            z0_NZ[i, slot * D : (slot + 1) * D] = 0.0
+            if name not in _DIST_OPS and np.array_equal(z64_NZ[i, :D], z64_NZ[i, D : 2 * D]):
+                z0_NZ[i, : 2 * D] = 0.0  # coincident: both at the origin
+        smooth = ~cone_N
+        length_N = np.linalg.norm(z0_NZ[:, : 2 * D], axis=1)  # the partner's radius, 0 when both go to the origin
+        length_N = np.where(length_N > 0.0, length_N, 1.0 / np.sqrt(z64_NZ[:, 2 * D]))
+        want_g_NZ = np.zeros_like(z64_NZ)
+        want_h_NZZ = np.zeros((len(z_NZ), 2 * D + 1, 2 * D + 1))
+        if smooth.any():
+            want_g_NZ[smooth], want_h_NZZ[smooth] = _fd_derivatives(name, z0_NZ[smooth], length_N[smooth])
+
+        value_N = np.asarray(jax.jit(jax.vmap(OPS[name]))(jnp.asarray(z_NZ)))
+        g_NZ = np.asarray(_grad_fn(name)(jnp.asarray(z_NZ)), np.float64)
+        h_NZZ = np.array(_hessian_fn(name)(jnp.asarray(z_NZ)), np.float64)
+        if cone_N.any():  # the cone's Hessian by reverse over reverse (see the docstring)
+            rr_NZZ = np.asarray(jax.jit(jax.vmap(jax.jacrev(jax.jacrev(OPS[name]))))(jnp.asarray(z_NZ)), np.float64)
+            h_NZZ[cone_N] = rr_NZZ[cone_N]
+        bounds = {"grad": _FD64_BOUND, "xy": _FD64_BOUND, "c": _FD64_BOUND} if dtype == jnp.float64 else _F32_BOUNDS
+        xy = slice(0, 2 * D)
+        for i, z_Z in enumerate(z64_NZ):
+            magnitude = float(np.max(np.abs(z_Z[slot_N[i] * D : (slot_N[i] + 1) * D])))
+            if cone_N[i] and np.all(value_N[i] == 0.0):
+                assert magnitude < _VALUE_KEPT_FROM[dtype], (dtype, z_Z)
+                assert np.all(g_NZ[i] == 0.0) and np.all(h_NZZ[i] == 0.0), (dtype, z_Z, g_NZ[i], h_NZZ[i])
+                continue
+            if cone_N[i]:
+                want_g_NZ[i], want_h_NZZ[i] = _cone(z_Z, int(slot_N[i]))
+            errs = {
+                "grad": _rel(g_NZ[i], want_g_NZ[i]),
+                "xy": _rel(h_NZZ[i, xy, xy], want_h_NZZ[i, xy, xy]),
+                "c": _rel(h_NZZ[i, :, 2 * D], want_h_NZZ[i, :, 2 * D]),
+            }
+            assert all(errs[k] <= bounds[k] for k in errs), (dtype, z_Z, errs)
+
+
 # ---------------------------------------------------------------------------------------------------------------
 # The near form's spelling, its float32 accuracy, the seam, and a far partner (H3)
 # ---------------------------------------------------------------------------------------------------------------
