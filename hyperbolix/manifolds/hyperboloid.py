@@ -757,6 +757,13 @@ def _half_angle(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c:
     klein_y_D = u_y_D / root_y
     w_D = klein_x_D - klein_y_D
 
+    # A coincident pair (bitwise-equal spatial parts) gets the gap and the chord exactly 0 in value, their derivatives
+    # unchanged (`v - sg(v)`). XLA:GPU lowers the same per-point expression differently by kernel context (an
+    # in-kernel `1/sqrt` becomes `rsqrt`, a loaded root is divided), so the two operands' chains need not agree there.
+    same = jnp.all(x[1:] == y[1:])  # False on NaN
+    inv_gap = jnp.where(same, inv_gap - sg(inv_gap), inv_gap)
+    w_D = jnp.where(same, w_D - sg(w_D), w_D)
+
     # ‖w‖² = (sq_w·lo)·lo, `lo` the constant power of two near max|w|
     floor = jnp.asarray(_divisor_floor(dtype), dtype=dtype)
     lo, _, sq_w = _scaled_sq(w_D)

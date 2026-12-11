@@ -270,8 +270,8 @@ def _dist(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) ->
     Accuracy).
 
     ``d(x, x)`` is exactly 0 with an exactly zero gradient. Identical inputs make the radial gap and the chord
-    exactly zero, so ``sinh²(θ/2)`` is exactly 0, and the root is taken through a double ``where`` that returns
-    0 with a zero derivative there. No coincidence test is needed.
+    exactly zero (on a GPU through a test for bitwise-equal spatial parts, see ``_half_angle``), so ``sinh²(θ/2)``
+    is exactly 0, and the root is taken through a double ``where`` that returns 0 with a zero derivative there.
     """
     return _hyperboloid_dist(pv_to_hyperboloid(x, c), pv_to_hyperboloid(y, c), c)
 
