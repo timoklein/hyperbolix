@@ -611,8 +611,10 @@ class HyperboloidFHCNNLinear(nnx.Module):
     init : str or None
         Kernel initialization scheme. ``"fan_out"``: uniform with variance ``1/(out_dim - 1)``, one over
         the number of spatial outputs, i.e. ``U(-sqrt(3/(out_dim - 1)), sqrt(3/(out_dim - 1)))`` (the
-        kernel's time row, discarded by ``normalize=False``, is no output): with ``normalize=False`` and
-        zero bias, ``E[c‖y_s‖²] = 1 + 2c‖x_s‖²``, gain 1.
+        kernel's time row, discarded by ``normalize=False``, is no output). With ``normalize=False`` and
+        zero bias it keeps ``E[c‖y_s‖²] = 1 + 2c‖x_s‖²``. A deep stack then does not collapse toward
+        the origin as with ``"reference"``, but in a plain stack the distance from the origin still
+        grows by about 0.4 per layer.
         ``"reference"``: the init of Bdeir et al. 2023, ``U(-0.02, 0.02)``, whose gain
         ``0.02²·(out_dim - 1)/3`` maps a deep ``normalize=False`` stack toward the origin.
         None (default) picks ``"fan_out"`` with ``normalize=False`` and ``"reference"`` with
