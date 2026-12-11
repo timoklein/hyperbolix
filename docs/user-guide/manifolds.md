@@ -110,8 +110,8 @@ moves back inside as soon as the loss pulls it inward. This is projected gradien
 no extra step in the training loop.
 
 !!! note "Differs from the reference (`LearnableCurvature`)"
-    geoopt's `PoincareBall` learns `c` through an unclamped `softplus`. geoopt's
-    `Stereographic` and HGCN learn it as a raw parameter with no clamp. `LearnableCurvature` defaults to `"log"` for a
+    geoopt's `PoincareBall` learns `c` through an unclamped `softplus`, and geoopt's
+    `Stereographic` and HGCN learn it as a raw parameter. `LearnableCurvature` defaults to `"log"` for a
     scale-invariant gradient, and clamps `c` as a stability guard. Pass
     `parameterization="softplus"` (or `"identity"`) with `c_min=None, c_max=None`
     to match those references.
