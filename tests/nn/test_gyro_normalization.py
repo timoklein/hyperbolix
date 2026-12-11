@@ -754,10 +754,24 @@ def _bn_cluster(model, a, spread, n, dim, c, dtype, seed):
     return jnp.asarray(x_NF, dtype=dtype)
 
 
+# The jitted float32 layer's error against float64 in train mode at scaled radius 9, c = 0.1 (relative to the row's
+# largest coordinate or 1). Most of it is the far-form centring's float32 rounding (about eps * sinh(a)); the
+# centring and the batch mean (`hyperboloid_midpoint`) are code the layer and the composition share, so the ratio
+# check against the jitted composition cannot see an error there grow. This direct bound keeps a doubled error
+# failing. Measured at this test's input with jax 0.12.1 (`logs/2026-12-11_v2.0-final-pass/3_tests`):
+# CPU 4.17e-4 (hyperboloid) and 1.452e-3 (PV), bounds 1.44 times that;
+# A100 4.856e-4 (hyperboloid; 4.821e-4 in some processes) and 2.910e-3 (PV) in every one of 15 processes, under load,
+# idle and with the fusion autotuner off, bounds 1.5 times that.
+_BN_JIT_FAR_BOUND = {
+    False: {"hyperboloid": 6e-4, "pv": 2.1e-3},
+    True: {"hyperboloid": 7.3e-4, "pv": 4.4e-3},
+}
+
+
 @pytest.mark.parametrize("use_running_average", [False, True], ids=["train", "eval"])
 @pytest.mark.parametrize("dtype", DTYPES)
 @pytest.mark.parametrize("model", BN_MODELS)
-def test_bn_one_frame_matches_the_composition(model, dtype, use_running_average):
+def test_bn_one_frame_matches_the_composition(model, dtype, use_running_average, on_gpu):
     """One frame per point equals ``frechet_variance`` + ``gyro_difference`` + ``scalar_mul`` + ``addition`` + ``proj``.
 
     Clusters of spread 0.05 to 2 centred at scaled radius 0 to 9 (the Cartesian near-origin branch and the polar
@@ -767,6 +781,11 @@ def test_bn_one_frame_matches_the_composition(model, dtype, use_running_average)
     is (times 1.25). Comparing jitted layer against jitted composition avoids a platform-specific constant: at scaled
     radius 9, ``c = 0.1`` in train mode, CPU and A100 draw different float32 rounding errors (1.45e-3 vs 2.91e-3 on
     PV), while layer/composition stays within 0.93-1.03x on both backends.
+
+    That ratio cannot see an error the layer and the composition share (the centring, the batch mean). The jitted
+    layer in train mode at scaled radius 9, ``c = 0.1`` is therefore also bounded against float64 directly
+    (``_BN_JIT_FAR_BOUND``, with a separate A100 bound from ``on_gpu``), so a doubled error fails there whichever
+    code it comes from.
     """
     cfg = CONFIGS[model]
     tol = 1e-5 if dtype == jnp.float32 else 4e-12
@@ -807,6 +826,9 @@ def test_bn_one_frame_matches_the_composition(model, dtype, use_running_average)
                 err_N = np.max(np.abs(np.asarray(out_NF, dtype=np.float64) - ref_NF), axis=-1)
                 where = (c, a, spread, jit, float(np.max(err_N / scale_N)))
                 assert np.all(err_N <= allowed * scale_N), (*where, allowed)
+                if dtype == jnp.float32 and not use_running_average and jit and (c, a) == (0.1, 9.0):
+                    far = _BN_JIT_FAR_BOUND[on_gpu][model]
+                    assert np.all(err_N <= far * scale_N), (*where, far)
                 # The statistics are stored in at least float32: compare against the reference as stored.
                 stat_dtype = bn.running_mean[...].dtype
                 stat_tol = max(tol, 4 * float(jnp.finfo(stat_dtype).eps))
