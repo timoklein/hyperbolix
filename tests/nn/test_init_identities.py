@@ -55,7 +55,7 @@ POINCARE = Poincare(dtype=F64)
 # Monte Carlo comparisons: the mean over N_DRAWS independent weight draws must lie within Z_MAX
 # standard errors (sample standard deviation / √N_DRAWS) of the stated expectation. A correct
 # identity fails one two-sided comparison with probability 2·Φ(-4.5) = 6.8e-6, and one of the file's
-# 312 comparisons with probability about 0.2 %; the seeds are fixed, so every run gives the same outcome.
+# 360 comparisons with probability about 0.2 %; the seeds are fixed, so every run gives the same outcome.
 N_DRAWS = 20_000
 Z_MAX = 4.5
 V_MAX = 10.0  # HypLinearHyperboloidPLFC's default clip on √c·score
@@ -582,18 +582,21 @@ def _fgg(kind: str, activation=None, **kw):
 
 @pytest.mark.parametrize("kind", ["linear", "conv"])
 def test_fgg_automatic_gain(kind):
-    """``init_gain=None`` (the default) under ``"fan_out"`` is 1 without an activation and √2 with ``jax.nn.relu``.
+    """``init_gain=None`` (the default) under ``"fan_out"`` is 1 without an activation and √2 with ``jax.nn.relu``,
+    divided by √(kh·kw) in the convolution (3x3 here: 1/3 and √(2/9)).
 
     Compared bit for bit with the explicit gains; ``init_gain=1.0`` with a ReLU keeps the draw without a
     gain. Every other scheme (``"eye"``, the reference's ``"lorentz_kaiming"``, ``"kaiming"``, which
     already holds the ReLU factor, ``"xavier"``, ``"mlr"``) and weight normalization keep their own
     draw: there the automatic value is 1 for every activation.
     """
+    area = 1 if kind == "linear" else 9
     k = lambda layer: np.asarray(layer.kernel[...])  # noqa: E731
-    np.testing.assert_array_equal(k(_fgg(kind)), k(_fgg(kind, init_gain=1.0)))
+    np.testing.assert_array_equal(k(_fgg(kind)), k(_fgg(kind, init_gain=(1.0 / area) ** 0.5)))
+    np.testing.assert_allclose(k(_fgg(kind)), math.sqrt(1.0 / area) * k(_fgg(kind, init_gain=1.0)), rtol=1e-6)
     relu_auto, relu_one = k(_fgg(kind, jax.nn.relu)), k(_fgg(kind, jax.nn.relu, init_gain=1.0))
-    np.testing.assert_array_equal(relu_auto, k(_fgg(kind, jax.nn.relu, init_gain=2.0**0.5)))
-    np.testing.assert_allclose(relu_auto, math.sqrt(2.0) * relu_one, rtol=1e-6)
+    np.testing.assert_array_equal(relu_auto, k(_fgg(kind, jax.nn.relu, init_gain=(2.0 / area) ** 0.5)))
+    np.testing.assert_allclose(relu_auto, math.sqrt(2.0 / area) * relu_one, rtol=1e-6)
     assert not np.array_equal(relu_auto, relu_one)
     for act in (jax.nn.relu, jax.nn.gelu):
         for init in ("eye", "lorentz_kaiming", "kaiming", "xavier", "mlr"):
@@ -653,6 +656,46 @@ def test_fgg_default_init_preserves_the_radius_in_expectation(name):
             s_y_NB = _s(draws(int(rng.integers(2**31)), x_BA, c), c)
             for b, s_x in enumerate(_s(x_BA, c)):
                 _assert_mean(s_y_NB[:, b], s_x, f"{name}, c={c}, d=({d_in},{d_out}), s(x)={s_x:.4g}")
+
+
+@pytest.mark.parametrize("name", ["FGGConv2D", "FGGConv2D-ReLU"])
+def test_fgg_conv_default_init_preserves_the_radius_in_expectation(name):
+    """``HyperboloidFGGConv2D``'s default init keeps ``E[s(y)] = s(x)`` per pixel, with and without a ReLU.
+
+    The convolution applies the space-linear layer to the HCat of its kh x kw window, whose ``s`` is the
+    sum of the window's per-pixel ``s``. The automatic gain, 1/√(kh·kw) without an activation and
+    √(2/(kh·kw)) with ``jax.nn.relu``, makes an output pixel's ``E[s(y)]`` the window's mean of
+    ``s(x)``. Every pixel of an input map lies at one radius (directions drawn independently), so each
+    output pixel's expectation is that pixel's ``s(x)``. ``padding="VALID"`` keeps every window inside
+    the map, away from the origin padding at the border (the gain does not depend on the padding).
+    N = 20,000 layers from independent keys, kernels 3x3 and 2x3, c ∈ {1, 0.3}, (d_in, d_out) ∈
+    {(5, 7), (9, 3)}, radii 0.5, 2 and 5, 3x3 output pixels. Tolerance: per map, the mean over draws of
+    the mean over output pixels within 4.5 standard errors of s(x). The linear layer's gain (1 and √2)
+    multiplies the mean by the kernel area, 9 or 6.
+    """
+    activation = jax.nn.relu if name.endswith("ReLU") else None
+    rng = np.random.default_rng([1003, activation is not None])
+    for kh, kw in ((3, 3), (2, 3)):
+        height, width = kh + 2, kw + 2  # 3x3 output pixels under VALID
+        for d_in, d_out in GAIN_WIDTHS:
+            draws = _default_draws(
+                lambda rngs, d_in=d_in, d_out=d_out, kh=kh, kw=kw: HyperboloidFGGConv2D(
+                    in_channels=d_in + 1,
+                    out_channels=d_out + 1,
+                    kernel_size=(kh, kw),
+                    rngs=rngs,
+                    padding="VALID",
+                    activation=activation,
+                    param_dtype=F64,
+                )
+            )
+            for c in GAIN_CURVATURES:
+                radii = np.repeat(GAIN_RADII, height * width)
+                x_BHWA = _hyperboloid_points(rng, d_in, radii, c).reshape(len(GAIN_RADII), height, width, d_in + 1)
+                s_y_NBHW = _s(draws(int(rng.integers(2**31)), x_BHWA, c), c)
+                s_y_NB = s_y_NBHW.mean(axis=(2, 3))  # per draw: the mean over the output pixels
+                for b, s_x in enumerate(_s(x_BHWA[:, 0, 0], c)):
+                    _assert_mean(s_y_NB[:, b], s_x, f"{name}, {kh}x{kw}, c={c}, d=({d_in},{d_out}), s(x)={s_x:.4g}")
 
 
 @pytest.mark.parametrize("widths", GAIN_WIDTHS)
