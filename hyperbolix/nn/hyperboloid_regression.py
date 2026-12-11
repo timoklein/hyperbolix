@@ -64,9 +64,10 @@ class HyperboloidFHCNNMLR(nnx.Module):
         The combined form, with or without ``score_top_k``, gives the direct form's value for an
         input on the sheet of the curvature ``c`` passed at call time, and its derivatives for an
         input built with that ``c`` (``input_space="tangent"``, or a ``"manifold"`` input from a
-        layer that takes ``c``). A derivative at a fixed stored input, in ``c`` or in the time
-        coordinate alone, differs from the direct form's, and with ``score_top_k`` it changes with
-        the pairs selected.
+        layer that takes ``c``). At a fixed stored input the derivative in ``c`` differs from the
+        direct form's, and the gradient in the input differs from it by a multiple of the sheet's
+        normal (in every coordinate, not only the time coordinate); with ``score_top_k`` both change
+        with the pairs selected.
 
     JIT Compatibility:
         This layer is designed to work with nnx.jit. The configuration parameters ``input_space``,

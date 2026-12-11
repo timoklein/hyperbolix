@@ -3003,8 +3003,9 @@ class Hyperboloid(ManifoldBase):
         The combined form, with or without ``score_top_k``, gives the direct form's value for an
         ``x`` on the sheet of the ``c`` that is passed, and its derivatives for an ``x`` built
         from that ``c`` (by a layer that takes ``c``, or from ``x_s`` with ``x₀ = √(1/c + ‖x_s‖²)``).
-        A derivative at a fixed stored ``x``, in ``c`` or in ``x₀`` alone, differs from the direct
-        form's, and with ``score_top_k`` it changes with the pairs selected.
+        At a fixed stored ``x`` the derivative in ``c`` differs from the direct form's, and the
+        gradient in ``x`` differs from it by a multiple of the sheet's normal (in every coordinate,
+        not only ``x₀``); with ``score_top_k`` both change with the pairs selected.
 
         In float32, past a scaled offset ``|√c·r|`` of 87.8, both forms compute with the clipped
         ``sinh`` of ``math_utils`` and return the score of the clipped offset, until the product of
