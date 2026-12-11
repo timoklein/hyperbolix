@@ -1,7 +1,8 @@
 # Attention & Transformer
 
-The three attention variants of Hypformer (Yang et al. 2025, Sec. 4.3) operate on ambient
-hyperboloid points, with `in_dim = d_in + 1` and `out_dim = d_out + 1`. Each takes three
+The three attention variants of Hypformer (Yang et al. 2024; its linear attention is Sec. 4.3)
+operate on ambient hyperboloid points, with `in_dim = d_in + 1` and `out_dim = d_out + 1`. Each
+takes three
 curvatures: `c` for the input, `c_attn` for the attention computation and `c_out` for the output.
 `c_attn` and `c_out` default to `c`, so a call that passes only `c` keeps all three equal. For
 when to use which variant, see the

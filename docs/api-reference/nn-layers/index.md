@@ -3,7 +3,9 @@
 `hyperbolix.nn` holds more than 40 hyperbolic layer classes for the Poincaré, Hyperboloid and
 Proper Velocity models, and the activations and primitive functions that support them. Every
 layer is a Flax NNX module. It takes the curvature `c` at call time and no manifold object in
-its constructor. Every dimension argument equals the array's last axis: the ambient width
+its constructor. Three layers also take a curvature in the constructor: the legacy Ganea layers
+tag their ball-valued bias with it for the Riemannian optimizer, and `HyperboloidEmbedding`
+builds its table at it. Every dimension argument equals the array's last axis: the ambient width
 `d + 1` on the Hyperboloid, and the intrinsic width `d` on Poincaré and Proper Velocity.
 
 !!! tip "Looking for which layer to use?"
@@ -38,11 +40,11 @@ The layers implement methods from the following papers.
 | Bdeir et al. (2023), "Fully Hyperbolic Convolutional Neural Networks for Computer Vision" | `HyperboloidFHCNNConv2D`, `HyperboloidFHCNNLinear`, `HyperboloidFHCNNMLR` |
 | Chen et al. (2022), "Fully Hyperbolic Neural Networks" | `HyperboloidFHNNLinear`, `HyperboloidFHNNConv2D` |
 | He, Yang & Ying (2025), "Lorentzian Residual Neural Networks" (KDD 2025) | `HyperboloidHRCConv2D`, `HyperboloidResidual` |
-| Yang et al. (2025), Hypformer: "Hyperbolic Transformers" | HTC and HRC components (`hyperboloid_htc`, `hyperboloid_hrc`, `HyperboloidHTCLinear`), the attention layers, `HyperboloidPositionalEncoding` |
+| Yang et al. (2024), "Hypformer: Exploring Efficient Transformer Fully in Hyperbolic Space" (KDD 2024, arXiv:2407.01290) | HTC and HRC components (`hyperboloid_htc`, `hyperboloid_hrc`, `HyperboloidHTCLinear`), the attention layers, `HyperboloidPositionalEncoding` |
 | He et al. (2025), "HELM: Hyperbolic Large Language Models via Mixture-of-Curvature Experts" (arXiv:2505.24722) | `HyperboloidMLA`, `HyperboloidMoE` (`HyperboloidMoEGate`, `HyperboloidSwiGLU`), `HyperboloidEmbedding`, HOPE positional encoding, Lorentzian residual connections |
 | Klis et al. (2026), "Fast and Geometrically Grounded Lorentz Neural Networks" | `HyperboloidFGGLinear`, `HyperboloidFGGConv2D`, `HyperboloidFGGMLR`, `HyperboloidFGGBatchNorm` |
 | Chen et al. (2026), "Proper Velocity Neural Networks" | `PVLinear`, `PVConv2D`, `PVMLR` |
-| Chen, Schölkopf & Sebe (2026), "Hyperbolic Busemann Neural Networks" (arXiv:2602.18858) | Busemann MLR heads and fully connected layers (`HyperboloidBusemann*`, `PoincareBusemann*`) |
+| Chen, Schölkopf & Sebe (2026), "Hyperbolic Busemann Neural Networks" (CVPR 2026, arXiv:2602.18858) | Busemann MLR heads and fully connected layers (`HyperboloidBusemann*`, `PoincareBusemann*`) |
 | Chen et al. (2025), "Hyperbolic VQ-VAE (HVQ-VAE)" | `PoincareVQEmbedding` |
 | Goswami et al. (2025), "HyperVQ" | `PoincareVQMLR` |
 | Bu et al. (2026), "GGBall: Graph Generative Model on Poincaré Ball" | the hyperbolic EMA codebook update and the weighted gyromidpoint (`ema_update`, `poincare_weighted_midpoint`) |
