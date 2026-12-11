@@ -228,13 +228,15 @@ class HyperboloidMoEGate(nnx.Module):
     def update_bias(self, mask: Float[Array, "... E"], speed: float) -> None:
         """Auxiliary-loss-free bias update from the step's routing mask.
 
-        ``load_i`` is the number of tokens routed to expert ``i`` in ``mask``. The update is
-        DeepSeek-V3's sign rule, the one the HELM paper cites,
+        ``load_i`` is the number of tokens routed to expert ``i`` in ``mask``. The update is the
+        sign rule of Wang et al. (2024, arXiv:2408.15664, Alg. 1),
         ``b_i += speed * sign(mean(load) - load_i)``. An overloaded expert's bias drops by
         ``speed``, an underloaded one's rises by ``speed``, and an exactly average one's is
-        unchanged. DeepSeek-V3 applies it at the end of each training step, over all tokens of
-        the step (gather ``mask`` across data shards first); its ``speed`` (``gamma``) was
-        0.001, HELM's config sets 0.005.
+        unchanged. DeepSeek-V3 (Sec. 2.1.2) adopts this strategy and applies it at the end of each
+        training step, over all tokens of the step (gather ``mask`` across data shards first); its
+        ``speed`` (``gamma``) was 0.001 for the first 14.3T tokens. The HELM paper takes its
+        auxiliary-loss-free balancing from DeepSeek-V3 and describes it as dynamically updating a
+        bias term; it states neither the rule nor the speed.
 
         Parameters
         ----------
@@ -440,7 +442,7 @@ class HyperboloidMoE(nnx.Module):
 
     Load balancing, as the paper takes it from DeepSeek-V3, uses the returned ``stats``: add
     ``moe_sequence_balance_loss(stats, alpha)`` to the loss (HELM's ``alpha = 1e-4``), and after
-    the optimizer step call ``moe.update_bias(stats.mask, speed)`` (DeepSeek-V3's sign rule; see
+    the optimizer step call ``moe.update_bias(stats.mask, speed)`` (the sign rule of Wang et al. 2024; see
     :meth:`HyperboloidMoEGate.update_bias`).
 
     Curvatures
@@ -498,7 +500,8 @@ class HyperboloidMoE(nnx.Module):
       ``n_shared_experts * moe_inter_dim``. They agree for ``R = 1``.
     - **Routing bias.** The code's bias is an ``nn.Parameter`` that no gradient reaches and whose
       update is commented out of the training loop. Here it is a :class:`RoutingBias` updated by
-      :meth:`update_bias` with the DeepSeek-V3 sign rule the paper cites. The code's proportional
+      :meth:`update_bias` with the sign rule of Wang et al. (2024), which DeepSeek-V3 uses and the
+      paper takes from it. The code's proportional
       ``update_bias`` (``self.bias += self.bias_update_spd * (mean - util)``), which its training
       loop never calls, is not offered.
     - **Balance loss.** The code's ``sequence_balance_loss`` fixes ``k=2``, overwrites the

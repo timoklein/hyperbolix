@@ -24,7 +24,7 @@ which varies per leaf. Scalars (lr, count) have no suffix.
 References
 ----------
 Bécigneul, Gary, and Octavian-Eugen Ganea. "Riemannian adaptive optimization methods."
-    arXiv preprint arXiv:1810.00760 (2018).
+    ICLR 2019, arXiv:1810.00760.
 """
 
 from typing import Any, NamedTuple

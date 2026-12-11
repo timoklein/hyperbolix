@@ -16,7 +16,7 @@ For which convolution to pick, see the
 
 | Class | Concatenation of the receptive field | Map applied to the concatenated point |
 |---|---|---|
-| `HyperboloidFHCNNConv2D` | HCat | Lorentz fully connected map (Bdeir et al. 2023) |
+| `HyperboloidFHCNNConv2D` | HCat | Lorentz fully connected map (Bdeir et al. 2024) |
 | `HyperboloidFHNNConv2D` | HCat | the map of `HyperboloidFHNNLinear` |
 | `HyperboloidFGGConv2D` | HCat | the FGG product `x @ V` |
 | `HyperboloidILNNConv2D` | LogCat (`Hyperboloid.log_radius_concat`) | PLFC (Shi et al. 2026) |

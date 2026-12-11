@@ -445,7 +445,7 @@ class PoincareBatchNorm2D(nnx.Module):
 
     References
     ----------
-    van Spengler et al. "Poincaré ResNet." ICML 2023.
+    van Spengler et al. "Poincaré ResNet." ICCV 2023.
     """
 
     def __init__(

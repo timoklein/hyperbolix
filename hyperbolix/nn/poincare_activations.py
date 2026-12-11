@@ -11,8 +11,8 @@ of the Poincaré ball with curvature c.
 
 References
 ----------
-van Spengler et al. "Poincaré ResNet." ICML 2023.
-Shimizu et al. "Hyperbolic neural networks++." arXiv:2006.08210 (2020).
+van Spengler et al. "Poincaré ResNet." ICCV 2023.
+Shimizu et al. "Hyperbolic neural networks++." ICLR 2021, arXiv:2006.08210.
 """
 
 import jax
@@ -91,7 +91,7 @@ def poincare_relu(
 
     References
     ----------
-    van Spengler et al. "Poincaré ResNet." ICML 2023.
+    van Spengler et al. "Poincaré ResNet." ICCV 2023.
 
     Examples
     --------

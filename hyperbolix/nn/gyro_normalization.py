@@ -10,8 +10,8 @@ all three, since it relies only on gyro ``scalar_mul`` (which scales geodesic ra
 
 1. **Gyrogroup Batch Normalization** (``HyperboloidGyroBatchNorm``,
    ``PVGyroBatchNorm``). Port of GyroBN (Chen et al., "Gyrogroup Batch
-   Normalization", ICLR 2024; "Riemannian Batch Normalization: A Gyro Approach",
-   2025). For a batch of points it computes a mean point ``mu`` and a scalar Fréchet
+   Normalization", ICLR 2025; "Riemannian Batch Normalization: A Gyro Approach",
+   arXiv:2509.07115, 2025). For a batch of points it computes a mean point ``mu`` and a scalar Fréchet
    variance, then::
 
        y = w ⊕ ( (gamma / sqrt(var + norm_eps)) ⊗ ( (⊖mu) ⊕ x ) )
@@ -58,8 +58,8 @@ Dimension key
 
 References
 ----------
-Chen et al. "Gyrogroup Batch Normalization." ICLR 2024.
-Chen et al. "Riemannian Batch Normalization: A Gyro Approach." 2025.
+Chen, Song, Wu & Sebe. "Gyrogroup Batch Normalization." ICLR 2025.
+Chen, Wu, Schölkopf & Sebe. "Riemannian Batch Normalization: A Gyro Approach." arXiv:2509.07115 (2025).
 Shi et al. "Intrinsic Lorentz Neural Network." 2026 (Lorentz gyro addition / scaling).
 """
 

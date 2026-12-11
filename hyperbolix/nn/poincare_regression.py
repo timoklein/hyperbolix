@@ -25,7 +25,7 @@ class PoincareGaneaMLR(nnx.Module):
     """
     Hyperbolic Neural Networks multinomial linear regression layer (Poincaré ball model).
 
-    Superseded by :class:`PoincarePPMLR` (Shimizu et al. 2020); kept for
+    Superseded by :class:`PoincarePPMLR` (Shimizu et al. 2021); kept for
     reproduction of Ganea et al. 2018. This head stores each hyperplane as an explicit
     manifold base point (a ``ManifoldParam`` bias requiring a Riemannian optimizer) plus a
     parallel-transported tangent normal, where the HNN++ head needs only Euclidean
@@ -71,7 +71,7 @@ class PoincareGaneaMLR(nnx.Module):
 
     References
     ----------
-    Ganea Octavian, Gary Bécigneul, and Thomas Hofmann. "Hyperbolic neural networks."
+    Octavian-Eugen Ganea, Gary Bécigneul, and Thomas Hofmann. "Hyperbolic neural networks."
         Advances in neural information processing systems 31 (2018).
     """
 
@@ -138,7 +138,7 @@ class PoincareGaneaMLR(nnx.Module):
 
         References
         ----------
-        Ganea Octavian, Gary Bécigneul, and Thomas Hofmann. "Hyperbolic neural networks."
+        Octavian-Eugen Ganea, Gary Bécigneul, and Thomas Hofmann. "Hyperbolic neural networks."
             Advances in neural information processing systems 31 (2018).
         """
         # The compute dtype decides: points, normals and c are cast at the boundary.
@@ -261,8 +261,8 @@ class PoincarePPMLR(nnx.Module):
 
     References
     ----------
-    Shimizu Ryohei, Yusuke Mukuta, and Tatsuya Harada. "Hyperbolic neural networks++."
-        arXiv preprint arXiv:2006.08210 (2020).
+    Ryohei Shimizu, Yusuke Mukuta, and Tatsuya Harada. "Hyperbolic neural networks++."
+        ICLR 2021, arXiv:2006.08210.
     """
 
     def __init__(

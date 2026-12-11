@@ -24,7 +24,7 @@ class PoincareGaneaLinear(nnx.Module):
     """
     Hyperbolic Neural Networks fully connected layer (Poincaré ball model).
 
-    Superseded by :class:`PoincarePPLinear` (Shimizu et al. 2020); kept for
+    Superseded by :class:`PoincarePPLinear` (Shimizu et al. 2021); kept for
     reproduction of Ganea et al. 2018. The Möbius matrix-vector product used here
     routes through ``logmap_0``/``expmap_0``, which is both slower and less stable
     near the ball boundary than the HNN++ formulation.
@@ -72,7 +72,7 @@ class PoincareGaneaLinear(nnx.Module):
 
     References
     ----------
-    Ganea Octavian, Gary Bécigneul, and Thomas Hofmann. "Hyperbolic neural networks."
+    Octavian-Eugen Ganea, Gary Bécigneul, and Thomas Hofmann. "Hyperbolic neural networks."
         Advances in neural information processing systems 31 (2018).
     """
 
@@ -337,8 +337,8 @@ class PoincarePPLinear(nnx.Module):
 
     References
     ----------
-    Shimizu Ryohei, Yusuke Mukuta, and Tatsuya Harada. "Hyperbolic neural networks++."
-        arXiv preprint arXiv:2006.08210 (2020).
+    Ryohei Shimizu, Yusuke Mukuta, and Tatsuya Harada. "Hyperbolic neural networks++."
+        ICLR 2021, arXiv:2006.08210.
     """
 
     def __init__(

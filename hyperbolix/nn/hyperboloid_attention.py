@@ -1,6 +1,6 @@
 """Hyperbolic attention layers for the hyperboloid manifold.
 
-Implements three attention variants from the Hypformer paper (Yang et al. 2025,
+Implements three attention variants from the Hypformer paper (Yang et al. 2024,
 Section 4.3), with the full and linear variants cross-referenced against the
 official PyTorch implementation (which does not include the softmax variant):
 
@@ -20,7 +20,7 @@ A : ambient dimension per head (``out_dim``)
 References
 ----------
 Yang et al., "Hypformer: Exploring Efficient Transformer Fully in
-Hyperbolic Space", 2025.
+Hyperbolic Space", KDD 2024 (arXiv:2407.01290).
 """
 
 import math

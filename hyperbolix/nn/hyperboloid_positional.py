@@ -14,7 +14,7 @@ References
 ----------
 He et al., "HELM: Hyperbolic Large Language Models via Mixture-of-Curvature Experts", 2025 (arXiv:2505.24722).
 Yang et al., "Hypformer: Exploring Efficient Transformer Fully in
-Hyperbolic Space", 2025.
+Hyperbolic Space", KDD 2024 (arXiv:2407.01290).
 """
 
 import jax.numpy as jnp
@@ -79,7 +79,7 @@ class HyperboloidPositionalEncoding(nnx.Module):
     ----------
     He et al., "HELM: Hyperbolic Large Language Models via Mixture-of-Curvature Experts", 2025 (arXiv:2505.24722).
     Yang et al., "Hypformer: Exploring Efficient Transformer Fully in
-    Hyperbolic Space", 2025.
+    Hyperbolic Space", KDD 2024 (arXiv:2407.01290).
     """
 
     def __init__(

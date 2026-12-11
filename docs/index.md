@@ -103,5 +103,5 @@ MIT License. See LICENSE for details.
 
 The library implements methods from several research papers, among them Ganea et al. (2018),
 "Hyperbolic Neural Networks"; Bécigneul & Ganea (2019), "Riemannian Adaptive Optimization
-Methods"; and Bdeir et al. (2023), "Fully Hyperbolic Convolutional Neural Networks". The
+Methods"; and Bdeir et al. (2024), "Fully Hyperbolic Convolutional Neural Networks". The
 docstrings of the individual modules cite the others.

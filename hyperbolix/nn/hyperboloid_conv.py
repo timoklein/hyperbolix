@@ -370,7 +370,7 @@ class HyperboloidFHCNNConv2D(nnx.Module):
         ``hcat_out_ambient_dim = (in_channels - 1) * kh * kw + 1`` is the width of the
         HCat-ed receptive field. This fan-in init keeps the spatial coordinate spread
         roughly constant per layer so deep stacks neither collapse nor blow up. It
-        differs from Bdeir et al. 2023 (``LorentzConv2d.reset_parameters``), which draws
+        differs from Bdeir et al. 2024 (``LorentzConv2d.reset_parameters``), which draws
         kernel and bias from ``U(-s, s)`` with ``s = sqrt(2 / ((in_channels - 1) * kh * kw))``
         and gradually shrinks the spatial spread across layers.
     pad_mode : str
@@ -391,7 +391,7 @@ class HyperboloidFHCNNConv2D(nnx.Module):
     References
     ----------
     Ahmad Bdeir, Kristian Schwethelm, and Niels Landwehr. "Fully hyperbolic convolutional neural networks for computer vision."
-        arXiv preprint arXiv:2303.15919 (2023).
+        ICLR 2024, arXiv:2303.15919.
     """
 
     def __init__(
@@ -535,7 +535,7 @@ def _check_elementwise_activation(activation: Callable[[Array], Array], layer_na
 
 
 class HyperboloidFHNNConv2D(nnx.Module):
-    """Fully Hyperbolic Neural Networks 2D convolutional layer (Chen et al. 2021).
+    """Fully Hyperbolic Neural Networks 2D convolutional layer (Chen et al. 2022).
 
     Uses HCat (Lorentz direct concatenation) to combine receptive field points,
     then applies the FHNN linear transform (time-primary sigmoid parameterization)
@@ -614,7 +614,7 @@ class HyperboloidFHNNConv2D(nnx.Module):
     References
     ----------
     Weize Chen, et al. "Fully hyperbolic neural networks."
-        arXiv preprint arXiv:2105.14686 (2021).
+        ACL 2022, arXiv:2105.14686.
     """
 
     def __init__(
@@ -1143,7 +1143,7 @@ class HyperboloidILNNConv2D(nnx.Module):
     log-radius-preserving concatenation (LogCat) and mixed across channels by the
     PLFC linear transform (MLR scores -> sinh diffeomorphism -> time
     reconstruction). This extends the HNN++ linearized-kernel convolution
-    (Shimizu et al. 2020) by replacing the Euclidean FC and naive concatenation
+    (Shimizu et al. 2021) by replacing the Euclidean FC and naive concatenation
     with their intrinsic Lorentz counterparts.
 
     Computation steps (per receptive field, mathematically):
@@ -1197,7 +1197,7 @@ class HyperboloidILNNConv2D(nnx.Module):
         ``out_spatial = out_channels - 1`` (per-layer spatial-norm gain ~= 1; see
         Notes). Pass ``init_scale=0.02`` to restore the Shi et al. 2026 PLFC
         reference value bit-for-bit, or ``1.0`` for an HNN++-style init
-        (Shimizu et al. 2020) — note that large values push the pre-guard scores
+        (Shimizu et al. 2021) — note that large values push the pre-guard scores
         into the ``v_max`` saturation regime (default: None).
     dtype : DTypeLike or None
         Compute and output dtype; None (default) uses the input's dtype.
@@ -1236,8 +1236,8 @@ class HyperboloidILNNConv2D(nnx.Module):
     ----------
     Xianglong Shi, Ziheng Chen, Yunhan Jiang, and Nicu Sebe. "Intrinsic Lorentz Neural Network."
         ICLR 2026, arXiv:2602.23981 (Sec. 4.3: Lorentz convolution, log-radius concatenation).
-    Shimizu Ryohei, Yusuke Mukuta, and Tatsuya Harada. "Hyperbolic neural networks++."
-        arXiv preprint arXiv:2006.08210 (2020).
+    Ryohei Shimizu, Yusuke Mukuta, and Tatsuya Harada. "Hyperbolic neural networks++."
+        ICLR 2021, arXiv:2006.08210.
     """
 
     def __init__(

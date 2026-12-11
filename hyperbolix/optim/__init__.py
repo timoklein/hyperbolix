@@ -26,7 +26,7 @@ Example:
 
 References:
     Bécigneul, Gary, and Octavian-Eugen Ganea. "Riemannian adaptive optimization methods."
-        arXiv preprint arXiv:1810.00760 (2018).
+        ICLR 2019, arXiv:1810.00760.
 """
 
 from ._riemannian_adam import RAdamState, riemannian_adam

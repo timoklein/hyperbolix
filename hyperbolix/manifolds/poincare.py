@@ -609,7 +609,7 @@ def _compute_mlr_pp(
         MLR scores, shape (batch, out_dim)
 
     References:
-        Shimizu et al. "Hyperbolic neural networks++." arXiv:2006.08210 (2020).
+        Shimizu et al. "Hyperbolic neural networks++." ICLR 2021, arXiv:2006.08210.
     """
     sqrt_c = jnp.sqrt(c)
     sqrt_c2r_1P = 2 * sqrt_c * r.T  # (1, P) — r is (P, 1), .T broadcasts
@@ -797,7 +797,7 @@ def _compute_mlr_pp_tangent(
         MLR scores, shape (batch, out_dim)
 
     References:
-        Shimizu et al. "Hyperbolic neural networks++." arXiv:2006.08210 (2020).
+        Shimizu et al. "Hyperbolic neural networks++." ICLR 2021, arXiv:2006.08210.
     """
     seam = _mlr_pp_log_seam(v.dtype)
     sqrt_c = jnp.sqrt(c)
@@ -866,7 +866,7 @@ def _compute_mlr_pp_tangent(
 
 
 # ---------------------------------------------------------------------------
-# Beta-concatenation (HNN++, Shimizu et al. 2020)
+# Beta-concatenation (HNN++, Shimizu et al. 2021)
 # ---------------------------------------------------------------------------
 
 
@@ -904,7 +904,7 @@ def _beta_concat(points: Float[Array, "M n_i"], c: ScalarCurvature) -> Float[Arr
         Concatenated point on the Poincaré ball, shape (M * n_i,)
 
     References:
-        Shimizu et al. "Hyperbolic neural networks++." arXiv:2006.08210 (2020).
+        Shimizu et al. "Hyperbolic neural networks++." ICLR 2021, arXiv:2006.08210.
     """
     M, n_i = points.shape
     n = M * n_i  # concatenated dimension

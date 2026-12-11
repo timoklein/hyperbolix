@@ -39,8 +39,8 @@ normalization exists for the Hyperboloid and Proper Velocity models; the Poincar
 normalizer is the tangent-space `PoincareBatchNorm2D` above. The per-sample radial RMSNorm
 covers all three models.
 
-`HyperboloidGyroBatchNorm` and `PVGyroBatchNorm` implement GyroBN (Chen et al., ICLR 2024 and
-2025; Shi et al. 2026). Both compute the batch mean as the closed-form Lorentz centroid
+`HyperboloidGyroBatchNorm` and `PVGyroBatchNorm` implement GyroBN (Chen et al., ICLR 2025 and
+arXiv:2509.07115; Shi et al. 2026). Both compute the batch mean as the closed-form Lorentz centroid
 (`hyperboloid_midpoint`, on the exact hyperboloid lift for PV), and center once with
 `gyro_difference`. They read the batch variance and the scaling radius from one norm of the
 centered spatial part. The variance is floored at `min_var=1e-2` (`min_var=0.0` disables the

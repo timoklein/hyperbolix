@@ -17,7 +17,7 @@ Key components:
 References
 ----------
 Yang et al., "Hypformer: Exploring Efficient Transformer Fully in
-Hyperbolic Space", 2025.
+Hyperbolic Space", KDD 2024 (arXiv:2407.01290).
 Klis et al. "Fast and Geometrically Grounded Lorentz Neural Networks" (2026), Section 4.4.
 Salimans & Kingma "Weight Normalization" (2016).
 """

@@ -30,9 +30,9 @@ which varies per leaf. Scalars (lr, count, bias_correction) have no suffix.
 References
 ----------
 Bécigneul, Gary, and Octavian-Eugen Ganea. "Riemannian adaptive optimization methods."
-    arXiv preprint arXiv:1810.00760 (2018).
+    ICLR 2019, arXiv:1810.00760.
 Kingma, Diederik P., and Jimmy Ba. "Adam: A method for stochastic optimization."
-    arXiv preprint arXiv:1412.6980 (2014).
+    ICLR 2015, arXiv:1412.6980.
 """
 
 from typing import Any, NamedTuple
