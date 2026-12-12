@@ -136,7 +136,7 @@ jobs:
           - "nn/test_poincare_linear_gradients.py nn/test_poincare_vq.py nn/test_poincare_midpoint_small_weights.py"
           - "nn/test_pv_conv.py nn/test_pv_linear.py nn/test_pv_regression.py"
           # NN layer tests: misc/general
-          - "nn/test_regression_layers.py nn/test_nn_layers.py nn/test_busemann_layers.py nn/test_gyro_normalization.py nn/test_gyro_rmsnorm_nonfinite_time.py nn/test_hybrid_regularization.py nn/test_dtype_respected_x64.py nn/test_helpers_validation.py"
+          - "nn/test_regression_layers.py nn/test_hyperboloid_mlr_score_forms.py nn/test_nn_layers.py nn/test_busemann_layers.py nn/test_gyro_normalization.py nn/test_gyro_rmsnorm_nonfinite_time.py nn/test_hybrid_regularization.py nn/test_dtype_respected_x64.py nn/test_helpers_validation.py"
           - "nn/test_layer_contract.py"
           - "nn/test_init_identities.py"
 
