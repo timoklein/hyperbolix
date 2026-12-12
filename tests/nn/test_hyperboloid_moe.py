@@ -509,6 +509,11 @@ def test_moe_gradients_reach_gate_and_all_expert_kernels():
             assert np.all(np.abs(kernel_grad).reshape(count, -1).sum(-1) > 0), f"{group}.{name}"
 
 
+# Under the full-precision fixture, like the other 1e-5 comparisons of this file: in one of several whole-suite runs on
+# an A100 (ten workers on the GPU) the float32 jitted output was 3.6e-4 from the eager one in 130 of 144 entries, the
+# size of TF32 rounding. It did not recur in 135 single processes nor in six runs of this file; which of the two
+# programs ran a weight GEMM in TF32 there is not known.
+@pytest.mark.usefixtures("full_float32_matmul")
 @pytest.mark.parametrize("dtype", DTYPES, ids=DTYPE_IDS)
 def test_moe_jit_matches_eager(dtype):
     moe = _make_moe(dtype)
