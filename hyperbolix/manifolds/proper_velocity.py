@@ -256,18 +256,18 @@ def _dist(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) ->
     This is the failure of the literal Minkowski inner product ``⟨x, y⟩_L`` on the hyperboloid, for a
     concrete reason: PV coordinates *are* the hyperboloid spatial part. Measured at ``c = 0.5``, dim 16, on
     two points a true 0.1 apart along a coordinate axis (which survives the float32 cast exactly, so only the
-    arithmetic is measured), float32 returned **0.0599 at a = 8**, **4.383 at a = 10** and **10.56 at a = 12**.
+    arithmetic is measured), Eq. 13 in float32 returns **0.0599 at a = 8**, **4.30 at a = 10** and **8.74 at a = 12**.
 
     **Why the lift is exact.** ``pv_to_hyperboloid`` is an isometry that appends the on-sheet time
     slot ``√(1/c + ‖x‖²)`` -- a sum of positives, no cancellation of its own -- and leaves the
     coordinates alone, so ``d_PV(x, y) = d_H(X, Y)`` holds *exactly*, not to some tolerance. The
     hyperboloid distance forms ``sinh²(θ/2)`` as a sum of two non-negative terms, a radial gap read off the
     spatial norms and the Beltrami-Klein chord (:func:`~hyperbolix.manifolds.hyperboloid._half_angle`). Same
-    construction, same points: float32 relative error 4e-7 at ``a = 8``, 7e-5 at ``a = 10`` and 2e-3 at
-    ``a = 12``. On one ray the chord is a rounding residue whose contribution grows as ``(eps·e^a)²``
-    relative to ``sinh²(θ/2)``, so a short radial step at a large radius is the hardest case; for two points
-    a unit apart the error is about 1e-6 at ``a = 10`` (:func:`~hyperbolix.manifolds.hyperboloid._half_angle`,
-    Accuracy).
+    construction, same points: float32 relative error 8e-7 at ``a = 8``, 1e-6 at ``a = 10`` and 7e-7 at
+    ``a = 12``. On a generic ray the chord is a rounding residue whose contribution grows as ``(eps·e^a)²``
+    relative to ``sinh²(θ/2)``, so a short radial step at a large radius is the hardest case: the same 0.1 step
+    has a median error of 6e-5 at ``a = 10`` and 4e-3 at ``a = 12``, and two points a unit apart have 4e-7 at
+    ``a = 10`` (:func:`~hyperbolix.manifolds.hyperboloid._half_angle`, Accuracy).
 
     ``d(x, x)`` is exactly 0 with an exactly zero gradient. Identical inputs make the radial gap and the chord
     exactly zero, so ``sinh²(θ/2)`` is exactly 0, and the root is taken through a double ``where`` that returns

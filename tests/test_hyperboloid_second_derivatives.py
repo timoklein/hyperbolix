@@ -270,6 +270,8 @@ _FD64_BOUND = 1e-7
 # 1.5e-3, gradient 5.9e-5. Measured here (offsets 0 to 1e-3): 3.2e-6 (logmap, opposite ray), 3.5e-4 (PV
 # gyro_difference, both at the origin), 6.9e-5 (squared distances, coincident set at offset 1e-3, c = 0.1).
 _F32_BOUNDS = {"xy": 1e-4, "c": 3e-3, "grad": 1e-4}
+# The Lorentzian functions' c column on the equal-radii set, in units of eps32·8·S²/c³ (see the test).
+_F32_LORENTZIAN_C_UNITS = 8.0
 
 
 def _fd_gradient(name: str, z_NZ: np.ndarray) -> np.ndarray:
@@ -358,6 +360,9 @@ def test_float32_derivatives_match_float64(name: str, set_name: str) -> None:
     h64_NZZ = np.asarray(_hessian_fn(name)(jnp.asarray(z64_NZ)))
     g32_NZ = np.asarray(_grad_fn(name)(jnp.asarray(z32_NZ)), np.float64)
     g64_NZ = np.asarray(_grad_fn(name)(jnp.asarray(z64_NZ)))
+    lorentzian_c = name in _LORENTZIAN_OPS and set_name == "equal radii"
+    if lorentzian_c:
+        value64_N = np.asarray(jax.jit(jax.vmap(OPS[name]))(jnp.asarray(z64_NZ)))  # (4/c)·S²
     xy = slice(0, 2 * D)
     for i, z_Z in enumerate(z64_NZ):
         errs = {
@@ -365,9 +370,15 @@ def test_float32_derivatives_match_float64(name: str, set_name: str) -> None:
             "c": _rel(h32_NZZ[i, :, 2 * D], h64_NZZ[i, :, 2 * D]),
             "grad": _rel(g32_NZ[i], g64_NZ[i]),
         }
-        if name in _LORENTZIAN_OPS and set_name == "equal radii":
-            # ∂²/∂c² of (4/c)·S² cancels terms of size 8·S²/c³ (4,800 at c = 0.1) to a true value below 1e-3 on this
-            # set: float32 leaves 3e-4 there, 0.3 of the measure's floor, in this build and in the previous one.
+        if lorentzian_c:
+            # ∂²/∂c² of (4/c)·S² cancels terms of size 8·S²/c³ (5,500 at c = 0.1) to a true value near 0 on this set.
+            # Float32 leaves up to 2.4e-4 there, 0.4·eps32·8·S²/c³, so the measure above is 0.24 against its bound
+            # of 3e-3, in this build and in the previous one (the same 2.4e-4). The c column is checked in units of
+            # that cancellation instead: measured at most 1.8 units (a mixed partial at c = 2.5), the previous build 2.8.
+            c = z_Z[2 * D]
+            unit = float(np.finfo(np.float32).eps) * 8.0 * (value64_N[i] * c / 4.0) / c**3
+            c_err = float(np.max(np.abs(h32_NZZ[i, :, 2 * D] - h64_NZZ[i, :, 2 * D])))
+            assert c_err <= _F32_LORENTZIAN_C_UNITS * unit, (z_Z, c_err / unit)
             del errs["c"]
         assert all(errs[k] <= _F32_BOUNDS[k] for k in errs), (z_Z, errs)
 
@@ -696,20 +707,26 @@ def test_float32_close_pairs_near_the_origin(c: float, kind: str) -> None:
 
 
 # Float32 one-ray error of `dist` (x at scaled radius a + U(0, 0.5), y at a + 1 on the same ray), measured median /
-# max over 2,000 pairs, worst of c = 1 and 0.1 and of generic rays and coordinate axes. On a ray the chord ``w`` is a
-# rounding residue of size eps/√c per entry, so the error grows as (eps·e^a)²: about 7x per unit of a.
+# max over 2,000 pairs, worst of c = 1 and 0.1, on generic rays. On a generic ray the chord ``w`` is a rounding residue
+# of size eps/√c per entry, so the error grows as (eps·e^a)²: about 7x per unit of a.
 _ONE_RAY_ERROR = {10.0: (6.2e-7, 2.0e-5), 11.0: (4.5e-6, 1.1e-4), 12.0: (3.5e-5, 5.7e-4), 13.0: (2.4e-4, 5.7e-3)}
+# The same on coordinate axes, measured median / max worst of c = 1 and 0.1 and of a = 10 to 13: 1.25e-7 / 3.9e-7.
+# Past a ≈ 9 both quotients x_s/x₀ round to exactly ±1 in the axis entry, so w = 0 and the error is the rounding
+# of the result at every radius. A chord that leaves a rounding residue there has the generic-ray error (median 7e-7
+# at a = 10, 2.6e-4 at a = 13) and fails the median bound at a = 10.
+_ONE_RAY_AXIS_ERROR = (1.3e-7, 4.0e-7)
 
 
 @pytest.mark.parametrize("kind", ["generic", "axis"])
 @pytest.mark.parametrize("c", [1.0, 0.1])
 def test_float32_one_ray_pairs_at_large_radius(c: float, kind: str) -> None:
     """Float32 ``dist`` of two points on one ray, one unit apart at scaled radius 10 to 13, against float64 ``dist``
-    of the same stored points: the median within 2x and the maximum within 3x of ``_ONE_RAY_ERROR``. The previous
-    build was exact on a coordinate axis (its unit vectors were equal) and had the same error on a generic ray."""
+    of the same stored points: the median within 2x and the maximum within 3x of ``_ONE_RAY_ERROR`` on a generic ray
+    and of ``_ONE_RAY_AXIS_ERROR`` on a coordinate axis."""
     gen = np.random.default_rng(int(10 * c) + (kind == "axis"))
     n, dim = 2000, 16
-    for a, (median, worst) in _ONE_RAY_ERROR.items():
+    for a, generic_bounds in _ONE_RAY_ERROR.items():
+        median, worst = generic_bounds if kind == "generic" else _ONE_RAY_AXIS_ERROR
         if kind == "generic":
             e = gen.normal(size=(n, dim))
             e /= np.linalg.norm(e, axis=1, keepdims=True)
