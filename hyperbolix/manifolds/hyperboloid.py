@@ -1125,13 +1125,16 @@ def _dist_squared(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], 
 def _dist_squared_tail(half_lo: Float[Array, ""], half_sq: Float[Array, ""], c: Float[Array, ""]) -> Float[Array, ""]:
     """The scalar part of :func:`_dist_squared` from ``(half_lo, half_sq, c)``, recomputed in the backward pass.
 
-    Same values and derivatives as without the checkpoint (bit for bit on CPU, 120,000 pairs per dtype); no
-    ``optimization_barrier``, since ``prevent_cse`` is off. Without it reverse mode saves about 24 per-pair scalars
-    more than :func:`_dist_stable` does (the series terms, both arms, their masks), and under a ``lax.scan`` every
-    saved scalar is a stacked array written by a kernel of its own in each iteration. Measured on an A100 (batch
-    2,048, float32, 64 calls in one scan, gradient with respect to both points): the gradient took 0.71 (width 64)
-    and 0.80 (width 512) of the time it took with them saved. The checkpoint saves only the three inputs; the
-    backward pass recomputes the tail inside a kernel it already runs.
+    The checkpoint saves only the three inputs. Without it reverse mode saves about 30 per-pair values more (the
+    series terms, both arms, their masks), and a gradient taken through a ``lax.scan`` stacks every saved value over
+    the iterations. Measured on an A100 (batch 2,048, float32, one gradient through 64 chained calls, with respect
+    to both points): with the checkpoint the gradient takes 0.72 (width 64) and 0.81 (width 512) of the time it takes
+    without. A training step that calls the function once gains nothing from the checkpoint; its gain comes from
+    :func:`~hyperbolix.utils.math_utils._arsinhc_series`. No ``optimization_barrier``, since ``prevent_cse`` is off.
+
+    Against the tail evaluated inline through ``_arsinhc``, values and reverse-mode gradients are the same bit for
+    bit on CPU (120,000 pairs per dtype). Forward-mode first derivatives differ by a few ulp (largest seen: 13 in
+    float32, 3 in float64), which comes from the series helper, and second derivatives differ at rounding level.
     """
     _, sinh_half_rescaled, s_sq, _ = _half_angle_scalars(half_lo, half_sq)
     series = _origin_series_mask(s_sq)  # False on NaN: a NaN pair takes the closed form and stays NaN

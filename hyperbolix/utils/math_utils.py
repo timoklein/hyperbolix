@@ -1174,14 +1174,20 @@ def _arsinhc(z2: Float[Array, "..."], z: Float[Array, "..."] | None = None) -> F
 def _arsinhc_series(z2: Float[Array, "..."]) -> Float[Array, "..."]:
     """The Maclaurin series of :func:`_arsinhc` in ``z2``, without its closed-form branch.
 
-    Same coefficients and term count as :func:`_arsinhc`, hence its value and derivatives wherever ``|z2| < 1/16``
-    (``_ORIGIN_SERIES_SEAM``), where :func:`_arsinhc` selects its series. For a caller whose argument is already
-    sanitised below the seam: ``_arsinhc`` would add its mask, root and closed form, which are dead there yet saved as
-    reverse-mode residuals (in a ``lax.scan`` each one is a stacked array, written by a kernel of its own).
+    Same coefficients and term count as :func:`_arsinhc`. Valid only for ``|z2| < 1/16`` (``_ORIGIN_SERIES_SEAM``),
+    where :func:`_arsinhc` selects its series: above the seam the truncated series is wrong without any signal, so a
+    caller masks its argument first. Below the seam the value and the reverse-mode gradient are those of
+    :func:`_arsinhc` bit for bit (checked through ``Hyperboloid.sqdist`` on CPU), and forward-mode derivatives agree
+    to a few ulp.
+
+    For a caller whose argument is already below the seam it spares the mask, root and closed form, which
+    :func:`_arsinhc` computes for every element before it selects. Measured on an A100 (batch 2,048, width 64,
+    float32): an embedding training step with a ``sqdist`` loss takes 0.91 of the time it takes through
+    :func:`_arsinhc`, with or without the checkpoint around the caller.
 
     ``_jit`` like :func:`_arsinhc`: the call boundary fixes the order in which reverse mode sums the cotangents of
-    ``z2`` from the Horner steps, so gradients are bit-identical to those through :func:`_arsinhc` (inlined, they
-    differed by up to thousands of ulp in float32 where the sum cancels).
+    ``z2`` from the Horner steps (inlined, the gradients differed by up to thousands of ulp in float32 where the sum
+    cancels).
     """
     coeffs = _EVEN_RATIO_COEFFS["_arsinhc"][: _series_terms("_arsinhc", float(jnp.finfo(z2.dtype).eps))]
     return _horner(z2, coeffs)
