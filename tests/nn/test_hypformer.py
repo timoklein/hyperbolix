@@ -613,10 +613,11 @@ def test_hrc_batchnorm_update_running_stats(on_gpu: bool):
     y_updated_jit = forward(HyperboloidHRCBatchNorm(dim=5, rngs=nnx.Rngs(0)), x, True)
     y_frozen_jit = forward(frozen, x, False)
     if on_gpu:
-        # The two compiled programs differ (one also returns the new statistics), and XLA:GPU chooses how to emit a
-        # fusion from timings taken at compile time. On an idle A100 the outputs were bit-equal in 6 of 6 processes;
-        # with ten processes on the GPU, 16 of 40 differed in 89 of the 160 entries, by at most 9.54e-7 (entries up
-        # to 3.7). The bound is twice that.
+        # The two compiled programs differ (one also returns the new statistics), and XLA:GPU's fusion autotuner can
+        # emit them differently. On an idle A100 the outputs were bit-equal in 6 of 6 processes; with ten processes
+        # on the GPU, 16 of 40 differed in 89 of the 160 entries, by at most 9.54e-7 (entries up to 3.7); with
+        # XLA_FLAGS=--xla_gpu_experimental_enable_fusion_autotuner=false 40 of 40 were bit-equal. The bound is twice
+        # the measured difference.
         assert float(jnp.max(jnp.abs(y_frozen_jit - y_updated_jit))) <= 2e-6
     else:
         assert jnp.array_equal(y_frozen_jit, y_updated_jit)

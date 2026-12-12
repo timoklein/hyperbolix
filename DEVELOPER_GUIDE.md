@@ -65,7 +65,9 @@ and on CPU every test checks what it checked before. Each GPU bound covers the v
 on an A100 by a factor of about 1.5 to 2, and the test states both. `grep -rn on_gpu tests/`
 lists these tests. Two GPU processes can compile the same program differently under load; the
 user guide's page "Precision on GPUs" gives the XLA flag that makes the program independent of
-the load.
+the load. A test that compares two compiled programs bit for bit can therefore fail on a busy GPU
+(two did, by 4 ulp and by 9.5e-7): rerun it with that flag, and if it then passes, give it an
+`on_gpu` bound.
 
 ### The barriers in the Möbius `expmap`
 
