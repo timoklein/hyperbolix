@@ -214,7 +214,7 @@ first derivatives along the sheet agree where the branches meet. See
 ## Proper velocity
 
 The proper-velocity (PV) model represents hyperbolic space in unconstrained coordinates
-$\mathbb{R}^n$. It comes from the proper velocity of special relativity (Ungar 2022, Ch. 10;
+$\mathbb{R}^n$. It comes from the proper velocity of special relativity (Ungar 2009;
 Chen et al. 2026). As a gyrovector space it is isomorphic to the Poincaré ball through
 $\pi(x) = (\beta_x / (1 + \beta_x)) \cdot x$, and its Riemannian metric makes that isomorphism
 an isometry. The curvature convention is that of the other hyperbolic models: `c > 0` and
