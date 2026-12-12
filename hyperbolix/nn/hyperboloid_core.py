@@ -18,7 +18,7 @@ expensive exp/log maps by using constraint-based time reconstruction.
 References
 ----------
 Yang et al., "Hypformer: Exploring Efficient Transformer Fully in
-Hyperbolic Space", 2025.
+Hyperbolic Space", KDD 2024.
 Klis et al. "Fast and Geometrically Grounded Lorentz Neural Networks" (2026)
 """
 
@@ -320,21 +320,20 @@ def sinh_lift_to_hyperboloid(
         y_t = √(‖y_s‖² + 1/c)
 
     The ``clip`` is an output-side overflow guard: the score ∝ ``‖kernel_row‖`` is unbounded
-    (neither ``compute_mlr`` nor the Busemann logit bounds anything — ``compute_mlr``'s
-    ``smooth_clamp`` was removed in this release), and the ``sinh`` exponentiates it. Hard
-    ``jnp.clip`` (not ``smooth_clamp``) matches the Shi
+    (neither ``compute_mlr`` nor the Busemann logit bounds it), and the ``sinh`` exponentiates
+    it. A hard clip (``clamp_to``, the value of ``jnp.clip``; not ``smooth_clamp``) matches the Shi
     et al. 2026 reference and is value-identical for ``|√c·score| ≤ v_max`` — it only zeroes
-    the gradient in the already-saturated tail. Callers must ``_assert_v_max_safe(v_max)`` so
-    the bare ``jnp.sinh`` below cannot overflow float32.
+    the gradient in the already-saturated tail. Callers must ``_assert_v_max_safe(v_max)``, so that
+    the square of one clipped ``sinh`` entry, which the time coordinate sums, cannot overflow
+    float32.
 
     The clip guards *finite* scores only: a non-finite ``√c · score`` (the input point's time
     coordinate already overflowed float32 upstream) is passed through unchanged instead of being
     clipped to ``±v_max``, so the spatial slot stays ``inf``/NaN, the reconstructed time slot goes
     non-finite with it, and the loss goes NaN at the onset minibatch rather than a plausible
     saturated point hiding the divergence behind a finite loss and a NaN parameter gradient.
-    Finite rows take the same expression as before op-for-op — value and ``jax.grad`` are
-    unchanged — and the inner ``where`` keeps the non-finite row's NaN out of the ``sinh`` VJP,
-    so it cannot contaminate the finite rows' cotangents.
+    Finite rows take the clipped expression, and the inner ``where`` keeps the non-finite row's NaN
+    out of the ``sinh`` VJP, so it cannot contaminate the finite rows' cotangents.
 
     Parameters
     ----------
@@ -436,10 +435,10 @@ def hyperboloid_midpoint(
     gradients through an origin point in a mixed cloud retain its contribution.
 
     ``weights`` must be non-negative; negative weights are unsupported. An
-    all-zero weight row returns the origin, preserving the existing convention.
-    Its division by ``T`` is guarded. That value convention does not prescribe a
-    weight derivative: the normalized mean has no continuous extension at zero
-    weights. The existing ``abs`` and ``eps`` normalization remains in effect.
+    all-zero weight row returns the origin; its division by ``T`` is guarded.
+    That value convention does not prescribe a weight derivative: the normalized
+    mean has no continuous extension at zero weights. The normalizer is
+    ``sqrt(max(abs(D²), eps))``, as in the formula above.
 
     Cost is ``O(N*M*D)``: the direct variance uses one ``(..., N, M, D)``
     broadcast and reduction. For batch means and head averages, ``N = 1`` and
@@ -558,15 +557,18 @@ def _floor_gemm_normalizer(
     Value only: the derivative stays the GEMM form's (``stop_gradient`` on the correction). Differentiating
     the bound instead drops the spread term's derivatives where the floor binds: the pure second
     derivative in the points loses that term entirely, even at coincident points in float64, and the
-    first derivative at a tight cluster (measured, ``logs/2026-12-04_v1.7/L-mid/``). The floor sits on the
+    first derivative at a tight cluster (measured). The floor sits on the
     ``c``-free factor ``-<h,h>_L``, so the explicit ``c``-derivative of ``-c<h,h>_L`` is the corrected
     factor, not the rounded GEMM one (flooring ``-c<h,h>_L`` itself left ``d/dc`` off by about
-    ``(bound - gemm)/c``: 4.5 at scaled radius 10 against v1.6.0's 0.3, in units of ``|G| |s| / c``;
-    ``review_floor1_cderiv*.out``). Where the floor does not bind the correction is exactly zero, so
+    ``(bound - gemm)/c``: 4.5 at scaled radius 10 against v1.6.0's 0.3, in units of ``|G| |s| / c``).
+    Where the floor does not bind the correction is exactly zero, so
     values and gradients equal the unfloored form's bit for bit. Where it binds in float32, the
-    second derivative in the weights is worse than the unfloored form's (``hyperboloid_midpoint``'s
-    docstring has the numbers): the GEMM derivatives carry the stored points' sheet residual, which
-    the corrected value no longer matches.
+    second derivative in the weights is worse than the unfloored form's: the GEMM derivatives carry
+    the stored points' sheet residual, which the corrected value no longer matches. On coincident
+    clusters (M = 4, D = 8, ``c = 1``), largest error against the float64 variance form in units of
+    the natural scale, it was 2.3 against v1.6.0's 0.58 at scaled radius 8 and 1.8e3 against 1.1 at
+    10, while the first derivatives (points, weights, ``c``) and the mixed weights-points second
+    derivative came out better than v1.6.0's.
     """
     # sum_m w_nm / t_m: one more weights contraction, pinned like the GEMM above (the bound must be float32-exact).
     inv_time_sum_N1 = jnp.einsum(
@@ -693,7 +695,8 @@ def hyperboloid_residual(
     # The naive -ave_0^2 + ||ave_s||^2 subtracts two O(||s||^2) squares to reach an O(1/c) result
     # (float32 rel. error ~ eps*c*||s||^2, sign flip above ||s|| ~ 1e4); both terms below are
     # non-positive for w >= 0, so the combination itself adds magnitudes instead of cancelling.
-    # <x-y, x-y>_L is the polar form 4(P^2 + q^2)/c, not the literal -d_0^2 + ||d_s||^2, which is
+    # <x-y, x-y>_L is 4*S^2/c with S^2 = sinh^2(theta/2) of `_half_angle` (a sum of a squared radial gap and
+    # a squared Klein chord), not the literal -d_0^2 + ||d_s||^2, which is
     # itself a difference of two O(e^{2a}) squares and keeps no float32 bits for a radial pair
     # past a ~ 8 — the accuracy of the whole normalizer is the accuracy of this one term.
     # The input's dtype decides, not a float64 `c`. The term `-(1 + w)^2/c` is divided in the wider
@@ -878,8 +881,7 @@ def hyperboloid_flatten2d(
     point's spatial radius (and hence its geodesic radius from the origin) inflates by
     ``≈ √(H·W)``. At a conv → FC boundary ``N`` is the whole feature map — tens to low
     hundreds — so the inflation is far larger than the ``√9`` of a single 3x3 receptive
-    field. Before the MLR ``asinh`` clamp was removed, an MLR head fed such a point sat
-    pinned at that clamp at init, with near-zero gradients.
+    field.
     LogCat rescales every block by the digamma ratio
     ``s = exp(½·(ψ(D/2) - ψ(N·D/2))) ≈ 1/√N`` before concatenating and then recomputes
     the time coordinate, so the expected log spatial radius of the flattened point
@@ -1021,10 +1023,11 @@ def hyperboloid_hrc(
     References
     ----------
     Yang et al., "Hypformer: Exploring Efficient Transformer Fully in
-    Hyperbolic Space", 2025.
+    Hyperbolic Space", KDD 2024.
 
     Examples
     --------
+    >>> import jax
     >>> import jax.numpy as jnp
     >>> from hyperbolix.nn.hyperboloid_core import hyperboloid_hrc
     >>> from hyperbolix.manifolds import Hyperboloid
@@ -1118,7 +1121,7 @@ def hyperboloid_htc(
     References
     ----------
     Yang et al., "Hypformer: Exploring Efficient Transformer Fully in
-    Hyperbolic Space", 2025.
+    Hyperbolic Space", KDD 2024.
 
     Examples
     --------

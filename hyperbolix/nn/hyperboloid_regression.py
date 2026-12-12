@@ -27,7 +27,7 @@ class HyperboloidFHCNNMLR(nnx.Module):
     Fully Hyperbolic Convolutional Neural Networks multinomial linear regression layer (Hyperboloid model).
 
     Computation steps:
-        0) Project the input tensor onto the manifold (optional)
+        0) Map a tangent input onto the manifold with ``expmap_0`` (``input_space="tangent"`` only)
         1) Compute the multinomial linear regression score(s)
 
     Parameters
@@ -49,8 +49,9 @@ class HyperboloidFHCNNMLR(nnx.Module):
     score_form : str
         How the score's ``asinh`` argument is evaluated: ``"direct"`` (default) or ``"combined"``, as
         in :meth:`~hyperbolix.manifolds.hyperboloid.Hyperboloid.compute_mlr`. ``"combined"`` regroups
-        the argument so that a large offset ``|√c·bias|`` no longer multiplies the float32 error of a
-        far input near its hyperplane; it holds a (batch, out_dim, in_dim - 1) array of differences.
+        the argument so that a large offset ``|√c·bias|`` does not multiply the float32 error of a
+        far input near its hyperplane, as it does in the direct form; it holds a
+        (batch, out_dim, in_dim - 1) array of differences.
         Static, like ``input_space``.
 
     Notes
@@ -70,7 +71,7 @@ class HyperboloidFHCNNMLR(nnx.Module):
     References
     ----------
     Ahmad Bdeir, Kristian Schwethelm, and Niels Landwehr. "Fully hyperbolic convolutional neural networks for computer vision."
-        arXiv preprint arXiv:2303.15919 (2023).
+        ICLR 2024 (arXiv:2303.15919).
     """
 
     def __init__(
@@ -116,7 +117,8 @@ class HyperboloidFHCNNMLR(nnx.Module):
         Parameters
         ----------
         x : Array of shape (batch, in_dim)
-            Input tensor where the hyperbolic_axis is last
+            Hyperboloid points (``input_space="manifold"``) or tangent vectors at the origin
+            (``input_space="tangent"``), ambient coordinates on the last axis, time first.
         c : float
             Curvature of the input hyperboloid (positive).
 
