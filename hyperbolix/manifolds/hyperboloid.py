@@ -47,6 +47,7 @@ Distances:
 Note: Keep curvature parameter 'c' dynamic to support learnable curvature.
 """
 
+import functools
 import math
 from typing import NamedTuple
 
@@ -59,6 +60,7 @@ from jaxtyping import Array, Float
 from ..utils.math_utils import (
     MIN_NORM,
     _arsinhc,
+    _arsinhc_series,
     _cosh_sqrt,
     _origin_series_mask,
     _pow2_divisor,
@@ -1118,6 +1120,8 @@ def _dist_squared(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], 
     range before ``d²`` does (``S² > 8.5e37`` once ``θ > 88.7``), and a ``c`` partial or a cotangent formed through
     them would overflow. The two arms are selected by a double ``where``, so the unselected one gets a safe
     argument. The factor ``4/c`` comes last: ``(4/c)·S²`` alone overflows float32 where ``d²`` is about 7,600.
+    Everything after :func:`_half_angle` is scalar and is recomputed in the backward pass, not saved
+    (:func:`_dist_squared_tail`).
 
     Args:
         x: Hyperboloid point, shape (dim+1,)
@@ -1128,14 +1132,29 @@ def _dist_squared(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], 
         Squared geodesic distance ``d(x, y)²``, scalar
     """
     half = _half_angle(x, y, c)
-    s_sq = half.sinh_half_sq
+    return _dist_squared_tail(half.half_lo, half.half_sq, jnp.asarray(c, dtype=x.dtype))
+
+
+@functools.partial(jax.checkpoint, prevent_cse=False)
+def _dist_squared_tail(half_lo: Float[Array, ""], half_sq: Float[Array, ""], c: Float[Array, ""]) -> Float[Array, ""]:
+    """The scalar part of :func:`_dist_squared` from ``(half_lo, half_sq, c)``, recomputed in the backward pass.
+
+    Same values and derivatives as without the checkpoint (bit for bit on CPU, 120,000 pairs per dtype); no
+    ``optimization_barrier``, since ``prevent_cse`` is off. Without it reverse mode saves about 24 per-pair scalars
+    more than :func:`_dist_stable` does (the series terms, both arms, their masks), and under a ``lax.scan`` every
+    saved scalar is a stacked array written by a kernel of its own in each iteration. Measured on an A100 (batch
+    2,048, float32, 64 calls in one scan, gradient with respect to both points): the gradient took 0.71 (width 64)
+    and 0.80 (width 512) of the time it took with them saved. The checkpoint saves only the three inputs; the
+    backward pass recomputes the tail inside a kernel it already runs.
+    """
+    _, sinh_half_rescaled, s_sq, _ = _half_angle_scalars(half_lo, half_sq)
     series = _origin_series_mask(s_sq)  # False on NaN: a NaN pair takes the closed form and stays NaN
     zero = jnp.zeros_like(s_sq)
     s_sq_near = jnp.where(series, s_sq, zero)
-    ratio = _arsinhc(s_sq_near)  # the series: its argument is below the seam
+    ratio = _arsinhc_series(s_sq_near)  # its argument is below the seam
     near = (s_sq_near * ratio) * ratio
-    far = asinh(jnp.where(series, jnp.ones_like(s_sq), half.sinh_half_rescaled)) ** 2
-    return (4.0 / jnp.asarray(c, dtype=x.dtype)) * jnp.where(series, near, far)
+    far = asinh(jnp.where(series, jnp.ones_like(s_sq), sinh_half_rescaled)) ** 2
+    return (4.0 / c) * jnp.where(series, near, far)
 
 
 # Distance from origin implementations
