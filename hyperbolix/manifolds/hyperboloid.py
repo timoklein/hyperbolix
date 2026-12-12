@@ -194,14 +194,6 @@ def _time_slot(x_spatial: Float[Array, "... n"], inv_c: Float[Array, "..."]) -> 
     of the same run are noisier, one round contaminated), and up to ~5 % at ``B = 4096, D = 32``,
     where the whole forward plus backward is under 0.1 ms.
 
-    Evidence (the ``logs/`` tree is gitignored and local):
-    ``logs/2026-09-04_safe_norm_hot_path_revert/vda/timing_D{32,128}/`` and
-    ``.../vda3/timing_D{32,128}/`` (the two H100 hosts),
-    ``.../kernels/branch_D{32,128}.json`` (before) and
-    ``.../kernels_final/branch_D{32,128}.json`` (after),
-    ``.../audit/gradient_fix_agent_report_c5eff23.md``, and
-    ``logs/2026-09-06_numerics_independent_review/timing/barrier/`` (the scalar-loss measurement).
-
     Args:
         x_spatial: Spatial part ``x_s``, reduced over the last axis
         inv_c: ``1/c``, broadcast against ``x_spatial.shape[:-1]``
@@ -294,7 +286,7 @@ def _proj_batch(x: Float[Array, "... dim_plus_1"], c: ScalarCurvature) -> Float[
 def _addition(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c: ScalarCurvature) -> Float[Array, "dim_plus_1"]:
     """Lorentz gyrovector addition ``x ⊕ y`` on the Hyperboloid.
 
-    Implements the gyroaddition of Chen et al. (2025b), adopted as the intrinsic Lorentz
+    Implements the gyroaddition of Chen et al. (2025), adopted as the intrinsic Lorentz
     addition by Shi et al. (2026), Eq. (1)::
 
         x ⊕ y = Exp_x( PT_{0→x}( Log_0(y) ) )
@@ -327,7 +319,6 @@ def _addition(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c: S
     with ``‖b‖ = 0.5`` is 9.7e-5 / 7.8e-4 / 8.0e-3 in geodesic error against the float64 result and
     its ``jax.grad`` w.r.t. ``b`` is within 1.4e-7 relative, where the previous spelling's gradient
     was off by 0.53 at ``a = 8`` and 1.9 at ``a = 10``.
-    (``logs/2026-09-08_hyperboloid_tangent_primitives/step1_equivalence.out``.)
 
     Calling :func:`_time_slot` directly rather than ``_proj(concatenate([0, s]))`` is a spelling
     choice with a measured GPU cost behind it, not a tidy-up. Under ``vmap`` + reverse-mode the
@@ -342,10 +333,7 @@ def _addition(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c: S
     ``HyperboloidPLFCLinear(in_dim=65, out_dim=65, use_gyro_bias=True, ...)`` forward+backward: 2.41 ms -> 0.58 ms,
     against 0.61 ms for the pre-boost round-trip spelling; the forward is unchanged at ~0.21 ms.
     Bit-identical output and bit-identical ``∂L/∂gyro_bias`` (max relative deviation 0.0 on both),
-    so nothing numerical rides on it. Evidence (the ``logs/`` tree is gitignored and local):
-    ``logs/2026-09-08_hyperboloid_tangent_primitives/diag_plfc_ablations2_900f054.out`` (the
-    spelling battery), ``diag_plfc_kernels_{900f054,b586169}.out`` (the per-kernel profile that
-    attributes the cost) and ``diag_plfc_gpu_{900f054,b586169}.out``.
+    so nothing numerical rides on it.
 
     The one configuration no ambient spelling can serve is the **gyro-difference** ``(⊖x) ⊕ y``
     with ``y`` close to ``x``, where the boost's three ``O(e^{2a})`` terms cancel identically —
@@ -360,7 +348,7 @@ def _addition(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c: S
         Gyrovector sum x ⊕ y, shape (dim+1,)
 
     References:
-        Chen et al. "Hyperbolic neural networks: gyrovector operations on the Lorentz model." 2025b.
+        Chen et al. "Riemannian batch normalization: A gyro approach." arXiv:2509.07115v2, 2025, Eq. (26).
         Shi et al. "Intrinsic Lorentz Neural Network." ICLR 2026, Eq. (1).
     """
     res_s_D = _addition_spatial(x, y, c)
@@ -500,7 +488,6 @@ def _gyro_difference(
     input-limited everywhere. This table describes the polar frame only; inside the near-origin
     neighborhood below (scaled spatial radius ≤ 1e-1) the Cartesian chart is used instead, where
     accuracy is limited to one float32 ulp of the operand radius, not this relative floor.
-    (``logs/2026-09-08_hyperboloid_tangent_primitives/step2c_gyro_difference_accuracy.out``.)
 
     The general :func:`_addition` deliberately keeps the ambient boost: for the ordinary gyro-bias
     ``x ⊕ exp_0(b)``, whose result is as far out as its base point, the boost is the accurate
@@ -509,7 +496,7 @@ def _gyro_difference(
     **Close pairs can keep the coordinate difference** (``close_pairs=True``, a static flag that only
     ``wrapped_normal_hyperboloid.log_prob`` sets). It is off by default because of its cost where the
     primitive is stacked: the gyro batch norm layers measured 1.21x to 1.33x on forward plus backward
-    (CPU, ``logs/2026-10-07_wrapped-normal-far-mean/final/timing_gyrobn_stacked.out``); with the flag
+    (CPU); with the flag
     off the code is the one before this branch existed. With it on, for ``sinh(θ/2) <= 0.5`` (the seam
     of :func:`_logmap_impl`'s displacement form) both parts are read off ``d = y_s - x_s``::
 
@@ -526,8 +513,6 @@ def _gyro_difference(
     1.6e-2 → 6.7e-5, and no pair worse than before. A pair whose two unit directions are bitwise
     equal keeps ``perp_y``, which is exactly zero there. The numbers in the two paragraphs above were
     measured before this branch existed.
-    (``logs/2026-10-07_wrapped-normal-far-mean/``: ``verify/probe_6d_mix_{main,new}.out``, and
-    ``probe_gyro_primitive_key_table.out`` for the radius bands up to 12.)
 
     When either scaled spatial radius is at most 1e-1, the inverse boost supplies well-conditioned
     Cartesian derivatives. Outside that neighborhood, the polar frame preserves precision near coincidence, including
@@ -538,7 +523,6 @@ def _gyro_difference(
     perpendicular operand pairs and the three degenerate cases: worst relative disagreement 2.3e-15
     on the committed oracle's scale, and against a ``np.longdouble`` reference the result was always
     inside the float64 representation floor of its own radius (worst 0.62x).
-    (``logs/2026-09-08_hyperboloid_tangent_primitives/step2c_gyro_difference_equivalence.out``.)
 
     Args:
         x: Hyperboloid point, shape (dim+1,) — the point subtracted
@@ -549,7 +533,7 @@ def _gyro_difference(
         Gyrovector difference ``(⊖x) ⊕ y``, shape (dim+1,)
 
     References:
-        Chen et al. "Hyperbolic neural networks: gyrovector operations on the Lorentz model." 2025b.
+        Chen et al. "Riemannian batch normalization: A gyro approach." arXiv:2509.07115v2, 2025, Eq. (26).
         Shi et al. "Intrinsic Lorentz Neural Network." ICLR 2026, Eq. (1).
     """
     res_s_D = _gyro_difference_spatial(x, y, c, close_pairs)
@@ -1151,7 +1135,7 @@ def _dist_0_stable(x: Float[Array, "dim_plus_1"], c: ScalarCurvature) -> Float[A
     this):
     1.5e3 → 2.5e-9 at ``r = 1e-6``, 5.4e-1 → 9.8e-8 at 1e-3, 5.0e-4 → 2.7e-8 at 1e-2, 3.5e-6 →
     1.8e-8 at 0.1 (the ``eps/(2·c·d²)`` term), and ≤7.1e-8 → ≤5.2e-8 over ``r ∈ [1, 40]``
-    (``logs/2026-09-02_submission-numerics/probe_hyperboloid_origin.py``, A100, jax 0.9.1).
+    (A100, jax 0.9.1).
 
     ``arcsinh`` needs no domain clamp (its argument is a norm, so the whole real half-line is
     valid) and its derivative ``1/sqrt(1 + u²)`` is bounded by 1 everywhere, so the singularity
@@ -1278,8 +1262,7 @@ def _expmap(v: Float[Array, "dim_plus_1"], x: Float[Array, "dim_plus_1"], c: Sca
     The geodesic length is a sum of two non-negative terms (see :func:`_expmap_spatial`). The literal
     ``sqrt(⟨v, v⟩_L)`` subtracts two numbers of size ``(cosh(a)·‖v‖)²``: measured in float32 at ``c = 1``
     on the exact unit radial tangent scaled to Riemannian norm 1e-3, it returns 8.457e-4 at ``a = 8`` and
-    **exactly 0** from ``a = 11`` on, where the map silently degenerates into ``x + v``
-    (``logs/2026-09-08_hyperboloid_tangent_primitives/``).
+    **exactly 0** from ``a = 11`` on, where the map silently degenerates into ``x + v``.
 
     Since 1.7.0, ``θ²`` enters as a polynomial in ``v`` into the smooth ``cosh(√·)`` and ``sinh(√·)/√·``,
     instead of the floored norm ``θ`` dividing ``sinh(θ)·v``. Values move by rounding; the second
@@ -1287,8 +1270,7 @@ def _expmap(v: Float[Array, "dim_plus_1"], x: Float[Array, "dim_plus_1"], c: Sca
     every base point) and wrong in float64 (relative error 1.0 at ``v = 0`` to 1e-15 away from the origin),
     and at an exactly radial tangent of any length, whose component across ``x̂`` is exactly 0 in floating
     point (1.6.0 took ``safe_norm`` of it; relative error 0.3 to 1.0, both dtypes), are finite and right
-    in both dtypes (``logs/2026-12-04_v1.7/polar-spec-hyp/spec.md`` section 3.1,
-    ``derivs_expmap_cartesian_only.txt``). The Jacobian at ``x`` = origin, ``v = 0`` is the identity for
+    in both dtypes. The Jacobian at ``x`` = origin, ``v = 0`` is the identity for
     every ``c``, pinned by ``tests/test_manifold_oracles.py::
     test_hyperboloid_expmap_at_the_origin_has_the_identity_jacobian``.
 
@@ -1788,8 +1770,6 @@ def _ptransp(
     working precision removes. The time slot's tangency residual ``|w₀ - ⟨y_s, w_s⟩/y₀|/‖w_s‖``, which
     1.6.0 carried through the closed form (0.54 at ``a = 16``), is at most 1.7e-7. Every second
     derivative is finite and right, at ``y = x`` and on ``x``'s ray included.
-    (``logs/2026-12-04_v1.7/polar-spec-hyp/``: ``spec.md`` sections 2 and 7, ``oracle_ptransp.txt``,
-    ``derivs_ptransp.txt``, ``seams.txt``.)
 
     Args:
         v: Tangent vector at x, shape (dim+1,); the time slot is ignored
@@ -1879,8 +1859,9 @@ def _tangent_at_origin_cartesian(
     divides by ``‖x_s‖``: its two terms each change with ``x̂_s`` at a rate ``1/‖x_s‖`` and only their
     sum is smooth in ``x_s``, so the gradient of the split form with respect to a near-origin base
     point carries an absolute error of about ``eps/(√c·‖x_s‖)`` times its natural scale
-    ``√c·‖u‖·‖v‖``, while the true gradient there is ``O(‖x_s‖)``. :func:`_expmap` reads its geodesic
-    length from :func:`_tangent_norm`, so its base-point Jacobian lost the same factor. Measured in
+    ``√c·‖u‖·‖v‖``, while the true gradient there is ``O(‖x_s‖)``. :func:`_expmap_spatial` forms its
+    squared geodesic length from the same two arms; with the split alone, ``expmap``'s base-point
+    Jacobian lost the same factor. Measured in
     float32 against float64 on the same inputs (``D`` = 8 and 64, ``c`` = 0.1 and 1, steps of scaled
     length 0.3 to 10, 16 pairs, largest relative error): the Jacobian of ``expmap`` with respect to the
     base point was off by 7e-4 at scaled radius 1e-3, 4e-2 at 1e-5 and 4 at 1e-7, and is within about
@@ -1888,9 +1869,6 @@ def _tangent_at_origin_cartesian(
     length 10). Just outside the neighborhood the split's error is 4e-6 for ``expmap`` and falls
     like ``1/‖x_s‖``. The raw gradient with respect to the ambient point differs between the two arms
     along the sheet's normal, which the lift or ``egrad2rgrad`` removes.
-    (``logs/2026-10-07_logmap-base-point-jacobian/``: ``siblings/screen_fix.json`` before,
-    ``siblings/screen_port2.json`` after, ``siblings/sample_check.out`` and ``sample_check_port.out``
-    for the wrapped normal's ``sample``, ``expmap_port/verify/`` for the edge cases.)
 
     This form has no ``‖x_s‖`` in a denominator. Its subtraction removes at most ``(√c·‖x_s‖)²/2`` of
     ``v_s``, 0.5 % inside the neighborhood; at large radius it would cancel like the literal
@@ -2076,8 +2054,7 @@ def _tangent_proj(
     it has no significant bits left at geodesic radius ``a ≈ 9`` (float32) / ``19`` (float64), and
     once it collapses the projection is a division by (the floor under) zero. Measured: with the
     previous spelling the chain ``egrad2rgrad → expmap → ptransp`` returns NaN at ``a = 10`` in
-    float32, where the new one preserves the transport isometry to 1.3e-6
-    (``logs/2026-09-08_hyperboloid_tangent_primitives/step1_equivalence.out``). Renormalising ``x``
+    float32, where the new one preserves the transport isometry to 1.3e-6. Renormalising ``x``
     by that same measured norm first cannot help — it is the division that fails, not the scale.
 
     One ``_minkowski_inner`` remains, on ``⟨x, v⟩_L``. That one cancels too, but only down to the
@@ -2199,7 +2176,7 @@ def _hcat(
     y = [sqrt(1/c + ‖y_s‖²), y_s],   y_s = [x_1[1:], ..., x_N[1:]]
 
     where x_i[1:] are the space components. On the sheet ``1/c + ‖y_s‖² = Σ x_i[0]² - (N-1)/c``,
-    the time coordinate of Qu & Zou (2022) and Bdeir et al. (2023).
+    the time coordinate of Qu & Zou (2022) and Bdeir et al. (2024).
 
     Args:
         points: N points in (d+1)-dimensional ambient space, shape (N, d+1).
@@ -2212,9 +2189,11 @@ def _hcat(
         - Space coordinates: concatenation of all input space components
 
     References:
-        Qu, M., & Zou, J. (2022). Hyperbolic Hierarchical Knowledge Graph Embeddings for Link Prediction.
+        Qu, E., & Zou, D. (2022). Lorentzian Fully Hyperbolic Generative Adversarial Network.
+            arXiv:2201.12825 (later versions titled "Autoencoding Hyperbolic Representation for
+            Adversarial Generation").
         Ahmad Bdeir, et al. "Fully hyperbolic convolutional neural networks for computer vision."
-            arXiv preprint arXiv:2303.15919 (2023).
+            ICLR 2024 (arXiv:2303.15919).
 
     Notes:
         The output satisfies the Lorentz constraint for the (dN)-dimensional manifold by
@@ -2261,7 +2240,7 @@ def _log_radius_concat(
 ) -> Float[Array, "dN_plus_1"]:
     """Log-radius-preserving concatenation of N Hyperboloid points.
 
-    A hyperboloid analog of the Poincaré β-concatenation (Shimizu et al. 2020), introduced by
+    A hyperboloid analog of the Poincaré β-concatenation (Shimizu et al. 2021), introduced by
     Shi et al. (2026, Sec. 4.3). Naively stacking the spatial parts of N blocks (as ``_hcat``
     does) biases the expected spatial radius upward with the post-concat dimension: for
     Gaussian spatial parts ``‖v‖² ~ χ²_k``, so ``E[log‖v‖] = ½·(ψ(k/2) + log 2)`` grows with
@@ -2376,8 +2355,8 @@ def _compute_mlr(
         MLR scores, shape (batch, out_dim)
 
     References:
-        Ahmad Bdeir et al. "Fully hyperbolic convolutional neural networks."
-            arXiv:2303.15919 (2023).
+        Ahmad Bdeir, et al. "Fully hyperbolic convolutional neural networks for computer vision."
+            ICLR 2024 (arXiv:2303.15919).
     """
     _check_mlr_score_form(score_form)
     x0_B1 = x[:, 0:1]  # time coordinate
@@ -2481,7 +2460,7 @@ def _compute_mlr_from_products(
     # into a finite, plausible logit and hid the divergence. Its bound was dtype-dependent, so
     # at c = 1, radius 5, default init the float32 logits sat 9.4e-2 (D = 128) / 1.8e-1
     # (D = 32) from the float64 ones relative to the largest logit, and every clamped cell had
-    # an exactly-zero input gradient. logs/2026-09-04_safe_norm_hot_path_revert/precision/mlr_clamp
+    # an exactly-zero input gradient.
     signed_dist2hyp_BP = asinh(arg.asinh_arg_BP) / arg.sqrt_c
     res_BP = arg.z_norm_1P * signed_dist2hyp_BP
     return res_BP
@@ -2850,7 +2829,7 @@ class Hyperboloid(ManifoldBase):
     ) -> Float[Array, "dim_plus_1"]:
         """Lorentz gyrovector addition ``x ⊕ y = Exp_x(PT_{0→x}(Log_0(y)))``.
 
-        The intrinsic Lorentz addition of Chen et al. (2025b) / Shi et al. (2026, Eq. 1).
+        The intrinsic Lorentz addition of Chen et al. (2025) / Shi et al. (2026, Eq. 1).
         Forms a gyrocommutative gyrogroup with identity = origin and inverse
         ``⊖x = (-1) ⊙ x = [x₀, -x_s]``; matches Poincaré Möbius addition under the
         stereographic isometry. ``scalar_mul`` provides the companion gyro scaling (Eq. 2).
@@ -2914,7 +2893,7 @@ class Hyperboloid(ManifoldBase):
 
         Twice differentiable on every pair: at a coincident pair its Hessian is twice the metric, where
         ``dist(x, y)**2`` has Hessian 0. Use it for losses and second-order methods on squared distances.
-        Evaluated as ``(4/c)·arcsinh(S)²`` off the :func:`_polar_frame` decomposition, ``S = sinh(√c·d/2)``
+        Evaluated as ``(4/c)·arcsinh(S)²`` with ``S = sinh(√c·d/2)`` from :func:`_half_angle`
         (:func:`_dist_squared`). For the squared Lorentzian dissimilarity ``-2/c - 2⟨x, y⟩_L``,
         see :meth:`lorentzian_sqdist`.
         """
@@ -2926,9 +2905,9 @@ class Hyperboloid(ManifoldBase):
         """Squared Lorentzian distance ``d_L²(x, y) = -2/c - 2⟨x,y⟩_L`` (Law et al. 2019).
 
         That is the mathematical definition; it is evaluated cancellation-free as
-        ``d_L² = 4·sinh²(√c·d(x,y)/2)/c`` off the :func:`_polar_frame` decomposition instead of the
-        literal ``-2/c - 2⟨x,y⟩_L`` subtraction, which loses precision the same way the old
-        ``acosh`` form did (see :func:`_sqdist`'s docstring for the full derivation).
+        ``d_L² = 4·sinh²(√c·d(x,y)/2)/c`` with ``sinh²(√c·d/2)`` from :func:`_half_angle` instead of the
+        literal ``-2/c - 2⟨x,y⟩_L`` subtraction, whose two terms cancel at large radius
+        (see :func:`_sqdist`'s docstring for the full derivation).
 
         A fast, ``acosh``-free dissimilarity that is monotone in the geodesic :meth:`dist`
         (``d_L² = (2/c)(cosh(√c·d) - 1)``) but is **not** the squared geodesic distance (that is
@@ -3060,8 +3039,9 @@ class Hyperboloid(ManifoldBase):
           loses accuracy as ``e^{a+|rho|}`` grows (``a`` the scaled radius of ``x``).
         - ``"combined"``: ``A = √c·(e^{-|rho|}·q - sinh(rho)·w)`` with ``w = x₀ - sign(rho)·q`` formed
           without the subtraction, as ``1/(c·(x₀ + R)) + (R/2)·‖x_s/R - sign(rho)·z/‖z‖‖²`` with
-          ``R = ‖x_s‖``. Its two products are of size ``e^{a-|rho|}``, so the offset no longer adds to
-          the error of a far input near its hyperplane: it helps a head with large offsets. It uses
+          ``R = ‖x_s‖``. Its two products are of size ``e^{a-|rho|}``, so, unlike in the direct form,
+          the offset does not add to the error of a far input near its hyperplane: it helps a head
+          with large offsets. It uses
           the sheet constraint, so ``x`` must lie on the hyperboloid of curvature ``c``, and it
           holds a (batch, out_dim, dim) array of differences.
 

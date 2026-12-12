@@ -43,7 +43,7 @@ Use jax.vmap for batching and jax.jit for compilation:
 References
 ----------
 Chen et al. "Proper Velocity Neural Networks." ICLR 2026.
-Ungar. "A Gyrovector Space Approach to Hyperbolic Geometry." 2022.
+Ungar. "A Gyrovector Space Approach to Hyperbolic Geometry." Morgan & Claypool, 2009.
 """
 
 import jax.numpy as jnp
@@ -101,8 +101,7 @@ def _beta_inv(x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
     square either, and unlike the two-leg ``safe_hypot(1, √c·safe_norm(x))`` it does not round
     ``‖x‖`` to the dtype and then square it again. Measured against an 80-bit reference over
     ``c ∈ {0.3, 1, 2.5}``, dims 2/8/16, both dtypes, radii 1e-3…1e3: mean 0.25 ulp and max 2,
-    against 0.32 and max 3 for the two-leg form
-    (``logs/2026-09-04_ci_regressions/probe_beta_inv_spellings.py``).
+    against 0.32 and max 3 for the two-leg form.
 
     ``√c·x``, not ``√c·‖x‖``: scaling the components cannot overflow where the result does not,
     because ``1/β_x ≥ √c·‖x‖ ≥ √c·max|xᵢ|``. The alternative that scales the scalar leg instead,
@@ -152,8 +151,7 @@ def _addition(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature
     coefficient; the ambient form only splits ``(1/β_y)·x`` into ``x + (1/β_y - 1)·x``. Measured in
     float64 over ``c ∈ {0.1, 0.5, 1, 3}``, dims 2/5/64, five pair geometries and 5 seeds:
     ≤1.4e-13 relative at ``a ≤ 3`` and ≤5.8e-12 at ``a ≤ 6`` — the two forms' own rounding on the
-    anti-parallel case, not a difference of law
-    (``logs/2026-09-08_hyperboloid_tangent_primitives/step2c_pv_addition_is_the_boost.out``).
+    anti-parallel case, not a difference of law.
 
     **Why the boost.** It is the same result read off the hyperboloid, so the PV gyro-ops and
     :func:`_dist`/:func:`_logmap`/:func:`_expmap` now all speak through one lift instead of two
@@ -161,9 +159,7 @@ def _addition(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature
     conditioning is documented at :func:`~hyperbolix.manifolds.hyperboloid._addition`. Accuracy is
     a wash to slightly better: against an 80-bit ``np.longdouble`` reference on the same grid the
     worst case is the anti-parallel pair, 8.8e-14 for this form against 1.6e-13 for the ambient one
-    at ``a ≤ 3`` and 2.4e-11 against 2.9e-11 at ``a ≤ 6``; every other geometry is at 1e-15 for both
-    (``logs/2026-09-08_hyperboloid_tangent_primitives/step2c_pv_expmap_equivalence.out``,
-    sections A and B).
+    at ``a ≤ 3`` and 2.4e-11 against 2.9e-11 at ``a ≤ 6``; every other geometry is at 1e-15 for both.
 
     ``x ⊕ 0`` and ``0 ⊕ y`` stay exact up to one ulp: with ``y = 0`` the boost's second and third
     terms vanish and the first is ``(√c·Y₀)·x`` with ``√c·Y₀ = √c·√(1/c)``, which is 1 only to
@@ -281,7 +277,7 @@ def _dist_0(x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
 
     d(0, x) = (1/√c) · asinh(√c · ||x||)
 
-    Uses ``safe_norm`` for the same reason as :func:`_dist`: ``jnp.linalg.norm``'s VJP at
+    Uses ``safe_norm`` because ``jnp.linalg.norm``'s VJP at
     ``x = 0`` is ``0/0 = NaN``, and the origin is exactly where this function is most often
     differentiated (it is the PV analogue of the wrapped-normal NaN-at-the-mean bug). Not a
     norm floored at ``MIN_NORM``: the norm is not a divisor here, so ``d(0, 0)`` is exactly 0 and a
@@ -345,7 +341,7 @@ def _expmap(v: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) 
     The landing ``x ⊕ ·`` then adds its own ``eps·e^{2a}`` (the boost's three-term conditioning,
     see :func:`_addition`). Measured at ``c = 0.5``, dim 16, on a radial step of true length 0.1:
     the ambient spelling's ``dπ`` is 5.9e-5 relative off at ``a = 8`` and 5.9e-4 at ``a = 10`` in
-    float32 (``logs/2026-09-08_hyperboloid_tangent_primitives/step6b_pv_expmap_isolation.out``), and
+    float32, and
     the step it landed measured 0.100011573 at ``a = 8``, 0.099952025 on the CPU and 0.099870228 on
     an A100 at ``a = 10``, and 0.098831346 at ``a = 12`` — the ``a = 10`` figure is 1.3x the
     ``rel=1e-3`` bound of
@@ -372,7 +368,7 @@ def _expmap(v: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) 
 
     **Measured.** Float32 landing error ``|d(x, exp_x(v)) - ‖v‖_x| / ‖v‖_x`` against a float64
     yardstick, ``c = 0.5``, dim 16, radial tangent of Riemannian length 0.1, worst over 4 random
-    base directions per radius, CPU / A100 (``step2c_pv_expmap_landing_{cpu,gpu}.out``)::
+    base directions per radius, CPU / A100::
 
         a       ambient            this form          float32 storage floor of the pair
         8       3.4e-4 / 2.3e-4    3.2e-7 / 3.2e-7    2.5e-7
@@ -388,9 +384,9 @@ def _expmap(v: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) 
     In float64 the new and old spellings agree to ≤3.2e-14 relative at ``a ≤ 3`` over
     ``c ∈ {0.1, 0.5, 1, 3}``, dims 2/5/64, five tangent geometries and step lengths 1e-3…1, which
     pins this to a re-spelling; at ``a ≤ 6`` an 80-bit reference puts this form at 6.0e-15 and the
-    ambient one at 3.9e-14 (``step2c_pv_expmap_equivalence.out``, sections A and B). Its float32
+    ambient one at 3.9e-14. Its float32
     gradients track float64 to ≤1.3e-6 relative with no non-finite entry, against ≤6.4e-6 for the
-    ambient form (``step2c_pv_expmap_gradients.out``).
+    ambient form.
 
     The float64 round trip ``exp_x(log_x(y)) = y`` is *not* what this improves: 1.6e-13 at ``a ≤ 3``
     and 7.5e-10 at ``a ≤ 6``, against 2.5e-13 and 6.5e-10 for the ambient form. That composition is
@@ -432,13 +428,15 @@ def _logmap(y: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) 
     true 0.1 apart along a coordinate axis, float32
     ``‖log_x(y)‖_x``: the old spelling returned **0.0599 at a = 8**, **4.383 at a = 10** and
     **10.56 at a = 12**; this one is within **≤1.0e-6 relative** at all three, against a float32
-    storage floor of 9.2e-7 (``step2c_pv_accuracy.out``). In float64 the two agree to ≤8.1e-14 in
+    storage floor of 9.2e-7. In float64 the two agree to ≤8.1e-14 in
     PV tangent norm at ``a ≤ 3``, dims 2/5/64, ``c ∈ {0.1, 0.5, 1, 3}``, and against an 80-bit
-    reference at ``a ≤ 6`` the new form is within 4.4e-14 *relative* and the old within 2.7e-11
-    (``logs/2026-09-08_hyperboloid_tangent_primitives/step2c_pv_equivalence.out``).
+    reference at ``a ≤ 6`` the new form is within 4.4e-14 *relative* and the old within 2.7e-11.
 
-    ``‖log_x(y)‖_x = d(x, y)`` now holds by construction rather than by two independent asinh
-    evaluations agreeing: both read the same polar frame. Measured ≤1.3e-15 relative in float64.
+    ``‖log_x(y)‖_x = d(x, y)`` holds to rounding: the distance reads the hyperboloid's
+    :func:`~hyperbolix.manifolds.hyperboloid._half_angle`, and so does the displacement form, while
+    the polar-frame form takes its length from the frame's ``sinh(θ/2)``, equal to it to rounding.
+    Measured in float64 over ``c ∈ {0.1, 0.5, 1, 3}``, dims 2/5/64 and scaled radii up to 6: at
+    most 2.0e-15 relative on random pairs, and up to 2.6e-9 on pairs 1e-3 apart (dim 2).
 
     **Historical collinear-gradient repair.** When ``x`` and ``y`` lie on *exactly* the same ray through the
     origin, the angular unit vector ``n̂ = normalize(ŷ_s - ⟨x̂_s, ŷ_s⟩·x̂_s)`` that
@@ -447,22 +445,21 @@ def _logmap(y: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) 
     itself only ``O(rounding)`` rather than exactly 0, it left an ``O(1)`` error in the *gradient*
     while the forward value stayed correct. Measured on ``∇ ‖log_x(y)‖²`` against an 80-bit finite
     difference, that spelling was 0.12 relative in float64 and 11 in float32 on a same-ray pair,
-    against 2.5e-11 / 4.2e-6 for the pre-lift PV form (``step2c_pv_equivalence.out``, section F).
+    against 2.5e-11 / 4.2e-6 for the pre-lift PV form.
     The helper now returns the unnormalized ``perp_y`` instead, which is smooth on the whole
     collinear set. Re-measured with both arms against the *same* 80-bit reference on the same grid
     (``c ∈ {0.5, 1}``, dims 5/64, ``a ≤ 3``, same-ray and anti-ray): the lift is **3.3e-10** in
     float64 and **2.2e-5** in float32, the pre-lift ambient form 3.3e-10 and 4.1e-5 — identical in
-    float64, where both sit on the reference's own floor, and 1.9x better in float32
-    (``logs/2026-09-08_hyperboloid_tangent_primitives/step2e_gradients.out``, section J).
+    float64, where both sit on the reference's own floor, and 1.9x better in float32.
     """
     return _hyperboloid_logmap(pv_to_hyperboloid(y, c), pv_to_hyperboloid(x, c), c)[1:]
 
 
 def _retraction(v: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
-    """Euclidean retraction x + v. PV is unconstrained, so this is exact.
+    """Euclidean retraction ``x + v``, a first-order approximation of :func:`_expmap`.
 
-    Kept separate from expmap to match the other manifolds' APIs; use ``expmap``
-    for the exact Riemannian map.
+    PV is unconstrained, so the sum needs no projection. Kept separate from expmap to match the
+    other manifolds' APIs; use ``expmap`` for the exact Riemannian map.
     """
     del c  # PV is unconstrained -- no projection needed.
     return x + v
@@ -527,8 +524,7 @@ def _ptransp(
     isometry defect ``|‖PT v‖_y/‖v‖_x - 1|`` on random-direction operands,
     ``c = 0.5``, dim 16, transport step 0.05 and 1 nat, worst over 4 seeds and both ``v``
     geometries; the transported *direction* is the angle to a float64 leg fed the same float32
-    numbers, taken in the PV metric at ``y``
-    (``logs/2026-09-08_hyperboloid_tangent_primitives/step2c_pv_ptransp_accuracy.out``)::
+    numbers, taken in the PV metric at ``y``::
 
         a     ambient isometry    this      ambient direction    this
         8     3.4e-1              9.4e-6    1.2e-1 rad           4.0e-5 rad
@@ -542,12 +538,11 @@ def _ptransp(
     left at ``a = 14`` is not the lift: transporting the same lifted operands with
     :func:`~hyperbolix.manifolds.hyperboloid._ptransp` directly measures 1.803e-3 against this
     map's 1.804e-3, so the residue is the hyperboloid primitive's own float32 behaviour near the
-    representation floor (same file, section D).
+    representation floor.
 
     In float64 the new and old spellings agree to 1.2e-14 relative at ``a ≤ 3`` over
     ``c ∈ {0.1, 0.5, 1, 3}``, dims 2/5/64, four pair and three tangent geometries, and
-    ``ptransp(v, 0, y)`` matches :func:`_ptransp_0` to 2.0e-16
-    (``step2c_pv_ptransp_equivalence.out``).
+    ``ptransp(v, 0, y)`` matches :func:`_ptransp_0` to 2.0e-16.
 
     Args:
         v: PV tangent vector at x, shape (dim,)
@@ -818,10 +813,12 @@ class ProperVelocity(ManifoldBase):
     """Proper Velocity (PV) manifold with automatic dtype casting.
 
     PV is an unconstrained representation of hyperbolic geometry rooted in
-    special relativity's proper velocity (Ungar 2022, Ch. 10). Points live
-    in R^n without any manifold constraint, which gives better numerical
-    stability for large radii than the bounded Poincaré ball or the
-    constrained hyperboloid (Chen et al. 2026, Tables 1-3).
+    special relativity's proper velocity (Ungar 2009). Points live
+    in R^n without any manifold constraint; Chen et al. 2026 (Tables 1-3) report
+    better numerical stability for large radii than with the bounded Poincaré ball or the
+    constrained hyperboloid. Here the two-point operations (``dist``, ``addition``,
+    ``gyro_difference``, ``expmap``, ``logmap``, ``ptransp``) are evaluated through the exact lift to
+    the hyperboloid, so in float32 they share the hyperboloid's limits at large radius.
 
     Args:
         dtype: Target JAX dtype for computations (default: ``jnp.float32``).
@@ -916,7 +913,7 @@ class ProperVelocity(ManifoldBase):
         return _logmap_0(self._cast(y), self._cast_c(c))
 
     def retraction(self, v: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
-        """Euclidean retraction (exact for PV)."""
+        """Euclidean retraction ``x + v``: a first-order approximation of :meth:`expmap`, which needs no projection on PV."""
         return _retraction(self._cast(v), self._cast(x), self._cast_c(c))
 
     # -- Parallel transport --------------------------------------------------
