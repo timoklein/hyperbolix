@@ -865,7 +865,8 @@ def _polar_frame(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c
     * A point past the dtype's representable radius has ``x₀ = inf``. When exactly one point has overflowed,
       ``P = ±inf``; when both have, ``P`` is NaN. The branch tests ``isinf`` on ``u_x``, ``u_y`` and both time
       coordinates, so ``x₀ = -inf``, which the floor on ``u`` would turn into a finite value, is caught too, and a
-      NaN input stays NaN. Such a pair keeps this frame in every reader.
+      NaN input stays NaN. Such a pair keeps this frame in ``_gyro_difference_spatial`` (``near_sel`` excludes it);
+      ``_logmap_impl`` and ``_ptransp_spatial`` select their form without testing for an overflowed coordinate.
 
     ``r_x``, ``r_x_pos``, ``x_hat_D``, ``x_time`` and ``sinh_half_gap`` keep these operations because
     :func:`_ptransp_spatial` reads them, also for a pair with a point near the origin. A spatial part whose largest
@@ -999,8 +1000,8 @@ def _dist_stable_smoothened(
 
     The floor ``2·arcsinh(ε)/√c`` is ≈ 2.4e-6 (float32) / 4.4e-15 (float64): a distance that is never exactly
     zero, smooth through a coincident pair. In quadrature the perturbation is ``O(ε²/S)``, invisible above the
-    floor. ``S²`` enters as the polynomial of :func:`_half_angle`, rescaled by ``m = max(lo', 2^⌊log2 ε⌋)`` so no square
-    under- or overflows.
+    floor. ``S²`` enters as the polynomial of :func:`_half_angle`, rescaled by ``m = max(half_lo, 2^⌊log2 ε⌋)``
+    (``half_lo`` is that function's power-of-two scale of ``S``) so no square under- or overflows.
 
     ``smooth_clamp_min`` is deliberately not used: its softplus remainder adds ``log(2)/β = 0.0139`` at the
     clamp point and never decays, so it would shift every distance by ~0.028.
@@ -1103,7 +1104,8 @@ def _dist_squared(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], 
     ``arcsinh(S)²``, whose derivatives are those of :func:`_dist_stable`: ``S²`` and ``1/S²`` leave the float32
     range before ``d²`` does (``S² > 8.5e37`` once ``θ > 88.7``), and a ``c`` partial or a cotangent formed through
     them would overflow. The two arms are selected by a double ``where``, so the unselected one gets a safe
-    argument. The factor ``4/c`` comes last: ``(4/c)·S²`` alone overflows float32 where ``d²`` is about 7,600.
+    argument. The factor ``4/c`` comes last: ``(4/c)·S²`` alone overflows float32 where ``d²`` is about 7,900
+    (``θ = 88.7`` at ``c = 1``).
     Everything after :func:`_half_angle` is scalar and is recomputed in the backward pass, not saved
     (:func:`_dist_squared_tail`).
 
@@ -2925,7 +2927,8 @@ class Hyperboloid(ManifoldBase):
 
         That is the mathematical definition; it is evaluated cancellation-free as
         ``d_L² = 4·sinh²(√c·d(x,y)/2)/c`` with ``sinh²(√c·d/2)`` from :func:`_half_angle` instead of the
-        literal ``-2/c - 2⟨x,y⟩_L`` subtraction, whose two terms cancel at large radius
+        literal ``-2/c - 2⟨x,y⟩_L`` subtraction, whose two terms cancel for close pairs, as do the two
+        terms of ``⟨x,y⟩_L`` at large radius
         (see :func:`_sqdist`'s docstring for the full derivation).
 
         A fast, ``acosh``-free dissimilarity that is monotone in the geodesic :meth:`dist`
