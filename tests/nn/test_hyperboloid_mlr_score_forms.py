@@ -594,6 +594,74 @@ def test_float32_gradient_of_a_far_point_with_a_large_offset():
     assert errs_direct[0] > 10.0 * errs[0], f"direct {errs_direct}, combined {errs}"
 
 
+def _head_problem(seed: int, batch: int, clusters: int, cluster_size: int, dim: int, a: float, c: float):
+    """Float32 points at scaled radius ``a``, each within scaled distance 2 of a hyperplane with ``|rho|`` in [2, 6].
+
+    The ``clusters·cluster_size`` hyperplanes come in clusters that share a normal direction and an
+    offset sign, their offsets 0.002 apart: a point near the middle one of a cluster is then within
+    scaled distance about 2.5 of all of them, so each point has ``cluster_size`` cancelling pairs.
+    Row ``b`` is near cluster ``b mod clusters``. The normals' lengths are random in [0.5, 2].
+    """
+    rng = np.random.default_rng(seed)
+    zh_KD = rng.standard_normal((clusters, dim))
+    zh_KD /= np.linalg.norm(zh_KD, axis=-1, keepdims=True)
+    rho_K = rng.uniform(2.0, 6.0, clusters) * rng.choice([-1.0, 1.0], clusters)
+    step_J = 0.002 * np.arange(cluster_size)
+    rho_P = (rho_K[:, None] + np.sign(rho_K)[:, None] * step_J[None, :]).ravel()
+    zh_PD = np.repeat(zh_KD, cluster_size, axis=0)
+    x_s_BD = np.empty((batch, dim))
+    for b in range(batch):
+        k = b % clusters
+        cos = _near_cosines(rng, a, rho_K[k] + np.sign(rho_K[k]) * step_J[cluster_size // 2], 64)[1:2]
+        x_s_BD[b] = _at_angle(rng, zh_KD[k], cos, a, c)[0]
+    z_PD = (zh_PD * rng.uniform(0.5, 2.0, (zh_PD.shape[0], 1))).astype(np.float32)
+    r_P1 = (rho_P / np.sqrt(c))[:, None].astype(np.float32)
+    return jnp.asarray(_store_float32(x_s_BD, c)), jnp.asarray(z_PD), jnp.asarray(r_P1)
+
+
+def test_float32_normals_of_unequal_length():
+    """Float32, scaled radius 9, two hyperplanes with one direction: ``‖z‖ = 20`` at ``rho = 4.0`` and
+    ``‖z‖ = 0.05`` at ``rho = 4.6``, the 64 points on the second.
+
+    The direct form's logit error is about 4e-3 on the first pair and 1e-3 on the second: the
+    second cancels more in the ``asinh`` argument, but the logit multiplies that error by ``‖z‖``.
+    The combined form is at least 50 times more accurate on the first pair.
+    """
+    a, c, dim, batch = 9.0, 1.0, 16, 64
+    rng = np.random.default_rng(11)
+    zh_D, _, _ = _hyperplane(rng, 0.0, c, dim)
+    cos_B = np.full(batch, np.sinh(4.6) * np.cosh(a) / (np.cosh(4.6) * np.sinh(a)))  # on the second hyperplane
+    x_BA = jnp.asarray(_store_float32(_at_angle(rng, zh_D, cos_B, a, c), c))
+    z_PD = jnp.asarray(np.stack([20.0 * zh_D, 0.05 * zh_D]).astype(np.float32))
+    r_P1 = jnp.asarray(np.array([[4.0], [4.6]], np.float32) / np.float32(np.sqrt(c)))
+    manifold = Hyperboloid(dtype=F32)
+    ref_BP = _reference(x_BA, z_PD, r_P1, c)
+
+    def pair_errors(form):
+        got_BP = np.asarray(_scores(manifold, x_BA, z_PD, r_P1, c, form), np.float64)
+        return np.max(np.abs(got_BP - ref_BP), axis=0)
+
+    err_direct_P = pair_errors("direct")
+    err_combined_P = pair_errors("combined")
+    assert err_direct_P[0] > 2.0 * err_direct_P[1], err_direct_P  # the first pair has the larger error
+    assert err_direct_P[0] > 50.0 * err_combined_P[0], (err_direct_P, err_combined_P)
+
+
+@pytest.mark.parametrize("near_per_point", [1, 3])
+def test_float32_head_with_many_hyperplanes(near_per_point):
+    """Float32, scaled radius 10, 24 hyperplanes with ``|rho|`` in [2, 6] and normals of length 0.5 to 2,
+    each point near 1 or 3 of them (``_head_problem``).
+
+    The combined form's largest logit error is at least 50 times below the direct form's.
+    """
+    x_BA, z_PD, r_P1 = _head_problem(2, 128, 24 // near_per_point, near_per_point, 64, 10.0, 1.0)
+    manifold = Hyperboloid(dtype=F32)
+    ref_BP = _reference(x_BA, z_PD, r_P1, 1.0)
+    err_direct = _max_err(manifold, x_BA, z_PD, r_P1, 1.0, "direct", ref_BP)
+    err_combined = _max_err(manifold, x_BA, z_PD, r_P1, 1.0, "combined", ref_BP)
+    assert err_direct > 50.0 * err_combined, (err_direct, err_combined)
+
+
 # --------------------------------------------------------------------------- #
 # Transformations, dtypes and x64
 # --------------------------------------------------------------------------- #
