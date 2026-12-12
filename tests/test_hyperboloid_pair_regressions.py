@@ -51,7 +51,7 @@ _COINCIDENT_FNS = {
 @pytest.mark.parametrize("name", list(_COINCIDENT_FNS))
 @pytest.mark.parametrize("c", [1.0, 0.1])
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64], ids=["f32", "f64"])
-def test_coincident_pairs_are_exact_under_jit_vmap_value_and_grad(name: str, c: float, dtype, on_gpu: bool) -> None:
+def test_coincident_pairs_are_exact_under_jit_vmap_value_and_grad(name: str, c: float, dtype) -> None:
     """``f(x, x)`` with ``x`` passed as two separate arrays, under ``jit(vmap(value_and_grad))`` in both argument
     orders: the value is exactly 0 (the smoothed distance: one value for every pair, its floor ``2·asinh(10·eps)/√c``
     to 2 ulp) and the gradient in both points exactly 0.
@@ -60,8 +60,9 @@ def test_coincident_pairs_are_exact_under_jit_vmap_value_and_grad(name: str, c: 
     pairs. XLA fused the backward program so that one operand's ``1/sqrt`` was computed in the pair kernel (lowered to
     ``rsqrt``) and the other's from a root stored by another kernel (an approximate division of an approximate
     ``sqrt``); the two time-coordinate terms of the radial gap then differed by an ulp. XLA:CPU computes both as IEEE
-    ``sqrt`` and division, so on CPU this test cannot fail; it shows the defect only on a GPU (``on_gpu``), in every
-    process (it does not depend on the fusion autotuner)."""
+    ``sqrt`` and division, so this defect shows only when the suite runs on a GPU, there in every process (it does not
+    depend on the fusion autotuner). On CPU the test guards the same contract against other spellings: a chord formed
+    from products, which XLA:CPU contracts into a fused multiply-add, broke it there."""
     f = _COINCIDENT_FNS[name]
     x_NA = _coincident_points_NA(dtype, c)
     y_NA = jnp.asarray(np.asarray(x_NA).copy())  # a separate buffer holding the same bits
@@ -76,11 +77,11 @@ def test_coincident_pairs_are_exact_under_jit_vmap_value_and_grad(name: str, c: 
         bad_N = np.any(np.asarray(g_a) != 0, axis=-1) | np.any(np.asarray(g_b) != 0, axis=-1)
         if name == "dist (smoothened)":
             floor = 2.0 * np.arcsinh(10.0 * float(jnp.finfo(dtype).eps)) / np.sqrt(np.float64(np.asarray(cc)))
-            assert np.all(value == value[0]), (on_gpu, np.unique(value))
-            assert abs(float(value[0]) - floor) <= 2 * float(np.spacing(np.asarray(floor, dtype))), (on_gpu, value[0], floor)
+            assert np.all(value == value[0]), np.unique(value)
+            assert abs(float(value[0]) - floor) <= 2 * float(np.spacing(np.asarray(floor, dtype))), (value[0], floor)
         else:
             bad_N |= np.atleast_1d(value) != 0
-        assert not bad_N.any(), (on_gpu, int(bad_N.sum()), np.flatnonzero(bad_N)[:8])
+        assert not bad_N.any(), (int(bad_N.sum()), np.flatnonzero(bad_N)[:8])
 
 
 # ---------------------------------------------------------------------------------------------------------------
