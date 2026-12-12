@@ -96,7 +96,7 @@ Pairwise ops hold to the scaled radius `a = √c·d` below (float32 / float64, `
 | Klein | 6.32 / 13.86, at every `c` | half the Poincaré radius, and the floor `eps·cosh²(a)`. The maps into Klein don't project, so call `Klein.proj` after mapping far points in |
 | HalfSpace | `inf`/NaN past 88.7 / 709.8 | the floor `≈ 0.4·(eps/2)·cosh(√c·δ)/√c`, where `δ` is the distance to the vertical axis through `e_n/√c` |
 
-A few hyperboloid sites still lose float32 accuracy at large radius, chiefly the GEMM-formed attention scores (`HyperboloidFullAttention`, `HyperboloidMLA`), the default `"gemm"` centroid of `HyperboloidMLA` and `HyperboloidFullAttention`, and the MLR and FGG products at a large hyperplane offset. The full list is in `docs/user-guide/numerical-stability/limits-by-layer.md`.
+A few hyperboloid sites still lose float32 accuracy at large radius, chiefly the GEMM-formed attention scores (`HyperboloidFullAttention`, `HyperboloidMLA`), the default `"gemm"` centroid of `HyperboloidMLA` and `HyperboloidFullAttention`, and the MLR and FGG products at a large hyperplane offset (`HyperboloidFHCNNMLR` and `Hyperboloid.compute_mlr` take the opt-in `score_form="combined"`, with which the offset no longer multiplies the error; the stacked hyperplane layers stay on the direct form). The full list is in `docs/user-guide/numerical-stability/limits-by-layer.md`.
 
 ## Tests
 

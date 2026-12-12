@@ -194,6 +194,16 @@ and [Hyperboloid limits](../user-guide/numerical-stability/limits-by-manifold.md
 | `hcat` | the Lorentz direct concatenation of several points into one |
 | `log_radius_concat` | a concatenation of $N$ points of dimension $d$ that preserves the log-radius, through the shrink factor $\exp(\tfrac{1}{2}(\psi(d/2) - \psi(Nd/2)))$ with $\psi$ the digamma function (Shi et al. 2026, Sec. 4.3) |
 
+`compute_mlr(x, z, r, c, *, eps=1e-15, score_form="direct")` scores a batch of points against
+hyperplanes with normals `z` and offsets `r`; `HyperboloidFHCNNMLR` is built on it.
+`score_form` is a static choice of how the score is computed. The default, `"direct"`, is
+unchanged; near a hyperplane its float32 or bfloat16 score loses accuracy as `e^(a + |ρ|)`
+grows, with `a` the point's scaled radius and `ρ = √c · r` the scaled offset. `"combined"`
+regroups the score so that the offset no longer multiplies this error. The combined score alone
+takes up to several times as long as the direct one; as a classification head it costs a few
+percent of a training step. It needs `x` on the hyperboloid of the `c` passed. See
+[Hyperplane heads and layers](../user-guide/numerical-stability/limits-by-layer.md#hyperplane-heads-and-layers).
+
 !!! note "Differs from the reference"
     `sqdist`, `proj`, `expmap` and `logmap` use cancellation-free forms without the guards of HGCN (a cap `d² <= 50`, floors at `1 + eps`, `eps` and `min_norm`, a clamp at `max_norm = 1e6`), so small separations stay accurate and an overflow stays visible. `compute_mlr` uses `‖z‖` directly where HyperbolicCV computes `sqrt(‖w_s‖² - w_t²)`, which avoids a cancellation. `hcat` rebuilds the time coordinate from the concatenated spatial coordinates as `sqrt(1/c + Σ‖x_s‖²)`, where Bdeir et al. (2024) use `sqrt(Σ t_i² - (N - 1)/c)`; this removes a cancellation near the origin and changes the partial derivative in `c` at fixed inputs.
 

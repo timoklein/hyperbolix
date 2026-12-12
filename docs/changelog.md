@@ -7,32 +7,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [2.0.0] - 2026-12-09
+## [2.0.0] - 2026-12-12
 
-Breaking API redesign across manifolds, layers, and utilities; see [Migration to 2.0](migration-2.0.md) for the full rename, default, and dimension tables.
+2.0 redesigns the API of the manifolds, the layers and the utilities. [Migration to 2.0](migration-2.0.md) lists every rename, default and dimension change, with the argument that reproduces the 1.7 behaviour where one exists.
 
 ### Breaking changes
-- **Unified API (`hyperbolix.nn`):** renamed the layers package and classes to `<Manifold><Family><Kind>`, removed stored curvature on manifolds and `manifold_module` on layers, made `c` required at call time everywhere (including `Euclidean`), made layer constructors and post-`c` call arguments keyword-only, and unified `init`/`init_scale`/`dtype`/`norm_eps`.
-- **Uniform ambient Hyperboloid dimensions:** every `Hyperboloid` layer, normalization, pooling, and positional encoding now uses ambient dimension `d + 1`; a `Hyperboloid` product factor with ambient `dim < 2` raises `ValueError`.
-- **Removals:** removed `version_idx` (replaced by `smoothed: bool = False` on `Hyperboloid.dist` and `dist_0`), wrapped-normal `sigma=`, `ProductManifold.curvatures`, `poincare_weighted_midpoint(..., eps=)`, and `hyperbolix.utils.delta`.
-- **`Hyperboloid.sqdist`:** now computes squared geodesic distance; the 1.7 squared Lorentzian distance moved to `Hyperboloid.lorentzian_sqdist`.
-- **Layer defaults and behavior:** `pad_mode="origin"` on all four HCat/LogCat convolutions, `deterministic=False` on FHNN layers, `update_running_stats` on all five batch norms, and `PoincareVQEmbedding` `dtype` as both compute and output dtype.
-- **Initialization defaults:** `HyperboloidFGGLinear`/`HyperboloidFGGConv2D` select `init_gain` automatically under `init="fan_out"`, `PoincarePPLinear` and `HyperboloidPLFCLinear` default to `init="row_norm"`, and `HyperboloidFHCNNLinear` defaults to `init=None` (`"fan_out"` when `normalize=False`; `out_dim < 2` raises `ValueError`).
+- The layers live in `hyperbolix.nn` and are named `<Manifold><Family><Kind>`, for example `HyperboloidHTCLinear` and `PoincarePPConv2D`.
+- The curvature `c` is a required argument of every manifold method and every layer call, `Euclidean` included. A manifold no longer stores a curvature, and a layer no longer takes `manifold_module`.
+- Layer constructors, and the call arguments after `c`, are keyword-only. The names `in_dim`/`out_dim`/`dim`, `init`, `init_scale`, `init_gain`, `dtype` and `norm_eps` mean the same on every layer.
+- Every `Hyperboloid` layer, normalization, pooling and positional encoding takes the ambient dimension `d + 1`. Hyperboloid layers and product factors raise `ValueError` for an ambient dimension below 2.
+- `Hyperboloid.sqdist` returns the squared geodesic distance. The squared Lorentzian distance of 1.7 is `Hyperboloid.lorentzian_sqdist`.
+- `version_idx` is removed. `Hyperboloid.dist` and `dist_0` take `smoothed: bool = False` instead.
+- Removed without replacement: the wrapped normal's `sigma=`, `ProductManifold.curvatures`, `poincare_weighted_midpoint(..., eps=)` and `hyperbolix.utils.delta`.
+- Changed defaults: `pad_mode="origin"` on the four HCat and LogCat convolutions, `deterministic=False` on the FHNN layers, and `update_running_stats` on all five batch norms. `PoincareVQEmbedding` computes and returns in its `dtype`.
+- Changed init defaults: `PoincarePPLinear` and `HyperboloidPLFCLinear` draw with `init="row_norm"`, and `HyperboloidFHCNNLinear` with `"fan_out"` when `normalize=False`. The FGG layers pick `init_gain` from the activation under `init="fan_out"`: 1 without an activation and `sqrt(2)` with ReLU, both divided by the square root of the kernel area in `HyperboloidFGGConv2D`. Each of these layers has a setting that restores the 1.7 draw bit for bit.
+- The sigmoid scale of the FHCNN and FHNN layers is named `init_sigmoid_scale` (default `2.3`), to keep it apart from the kernel's `init_scale`.
+- `HyperboloidEmbedding` raises `ValueError` for a non-finite `c` or `init_radius`.
+
+### Added
+- `Hyperboloid.compute_mlr` and `HyperboloidFHCNNMLR` take `score_form="combined"`, a score whose float32 error does not grow with the hyperplane offset. For inputs near a hyperplane at scaled radius 10 and scaled offset 4, the largest logit error falls from 0.15 to below 1e-4 on an A100. As a classification head it costs 1 to 3 % of a ResNet-18 training step; inside stacked hyperplane layers it costs 2.5 to 12 times the direct form, so the default stays `score_form="direct"`.
 
 ### Changed
-- **Second-derivative-safe hyperboloid and PV maps:** `Hyperboloid` and `ProperVelocity` `dist`, `sqdist`, `logmap`, and `gyro_difference` now produce accurate second derivatives and mixed curvature derivatives across all inputs, including the origin and coincident pairs.
-- **`HyperboloidFHNNConv2D` native activation path:** elementwise activations now run through the native convolution without patch materialization; non-elementwise activations raise `ValueError`.
-- **`HyperboloidEmbedding` traced curvature:** calling an embedding with a traced `c` scales its table by `sqrt(c_table / c)` so curvature gradients flow through the lookup.
-- **Distance dispatch and `_mobius_denominator`:** simplified `lax.switch` dispatch in `Poincare` and `Hyperboloid` distance functions, and used scalar reciprocals in `_mobius_denominator` to reduce `Stereographic.addition` backward temporary memory under JAX `0.12.1`.
-- **Locked dependencies (`uv.lock`):** upgraded to JAX `0.12.1`, Flax `0.12.12`, Optax `0.2.9`, NumPy `2.5.5`, and SciPy `1.18.1` (`pyproject.toml` lower bounds unchanged).
+- `dist`, `sqdist`, `lorentzian_sqdist`, `logmap` and `gyro_difference` of `Hyperboloid` and `ProperVelocity` have correct second derivatives, and correct mixed derivatives in the curvature, at the origin, at coincident pairs and on one ray. In float64, the gradient and Hessian agree with a multiprecision reference in all 1,244 tested cases, where the Hessian of 1.7 is wrong in 258.
+- `sqdist` and `lorentzian_sqdist` have the Hessian of a squared distance at a coincident pair, twice the metric. `dist(x, y, c) ** 2` has a zero Hessian there, as 1.7's `sqdist` had.
+- `dist`, `sqdist` and `lorentzian_sqdist` are computed from the spatial parts of the two points. A stored time coordinate changes the result only when it is not finite, and its gradient is 0 ([Derivatives and curvature](user-guide/numerical-stability/derivatives-and-curvature.md)).
+- Float32 `dist` of a close pair on a coordinate axis is accurate to the rounding of the stored points, no longer beyond it: a pair 1e-4 apart at scaled radius 5 has relative error 5e-4, where 1.7 had 1e-7. The error stays inside the storage floor `eps·sinh(a)/√c` of the stability guide. Close pairs off the axes keep the accuracy of 1.7.
+- On an A100 at batch 2,048 in float32, a gradient through 64 chained calls of `dist`, `sqdist`, `lorentzian_sqdist` or the proper-velocity `dist` takes 0.88 to 1.08 times as long as in 1.7 (`sqdist` against 1.7's `dist ** 2`). The gradient of a 2,048 by 2,048 pair matrix of `dist` takes 1.13 to 1.21 times as long, in the same memory. That of `sqdist` takes 1.27 times as long as 1.7's `dist ** 2`, in 1.16 times the memory.
+- `Poincare.dist` and `Hyperboloid.dist` compile a single variant.
+- `HyperboloidFHNNConv2D` applies an elementwise activation inside the native convolution, without building the patch tensor. A non-elementwise activation raises `ValueError`.
+- `HyperboloidEmbedding` called with a traced `c` scales its table by `sqrt(c_table / c)`, so a learnable curvature receives a gradient through the lookup. A half-precision table is updated by the Riemannian optimizers in float32.
+- `Stereographic.addition` uses less temporary memory in the backward pass on JAX 0.12.
+- `uv.lock` moves to JAX 0.12.1, Flax 0.12.12, Optax 0.2.9, NumPy 2.5.5 and SciPy 1.18.1. The lower bounds in `pyproject.toml` are unchanged.
 
 ### Fixed
-- **`poincare_weighted_midpoint` tiny weights:** rescaled tiny positive total weights so the midpoint stays accurate in float32 down to total weight `1e-30` (only exact zero total weight returns the origin).
-- **Wrapped-normal `cov=` batch sampling:** fixed batched covariance sampling in `wrapped_normal_poincare` and `wrapped_normal_hyperboloid`.
-- **x64-independent float32 behavior and NaN propagation:** made `focus_transform`, `riemannian_adam`, and `PoincareVQEmbedding` revival match with and without `jax_enable_x64`; `HyperboloidGyroRMSNorm` now returns NaN rows for non-finite time coordinates.
+- `poincare_weighted_midpoint` stays accurate in float32 down to a total weight of `1e-30`. Only a total weight of exactly zero returns the origin.
+- `wrapped_normal_poincare` and `wrapped_normal_hyperboloid` sample correctly from a batch of `cov=` matrices.
+- `focus_transform`, `riemannian_adam` and the code revival of `PoincareVQEmbedding` give the same float32 values with and without `jax_enable_x64`.
+- `HyperboloidGyroRMSNorm` returns a NaN row for a non-finite time coordinate instead of a finite one. The gradients of its scale and bias are then NaN as well.
+- The two-point operations of `Hyperboloid` return NaN for an infinite time coordinate. In 1.7, `gyro_difference` returned a finite value for `+inf`, and `dist` and `logmap` did for `-inf`.
+- `HyperboloidHRCBatchNorm` no longer triggers JAX's dtype warning for float64 input on float32 running statistics.
+- The Busemann layers and `PVLinear` draw a float32 kernel under `jax_enable_x64` when their sizes are NumPy integers. 1.7 drew a float64 kernel.
 
 ### Documentation
-- Rewrote the documentation with a 6-page [Numerical Stability Guide](user-guide/numerical-stability/index.md), audited "Differs from the reference" notes, and the [Migration to 2.0](migration-2.0.md) guide.
+- The numerical-stability guide is split into six pages, starting at [Numerical stability](user-guide/numerical-stability/index.md).
+- Every API page states how a layer differs from its reference implementation, checked against the reference code where a public copy exists.
+- [Migration to 2.0](migration-2.0.md) is new.
 
 ## [1.7.0] - 2026-12-05
 

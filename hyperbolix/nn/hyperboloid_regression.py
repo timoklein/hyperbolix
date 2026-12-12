@@ -50,8 +50,9 @@ class HyperboloidFHCNNMLR(nnx.Module):
         How the score's ``asinh`` argument is evaluated: ``"direct"`` (default) or ``"combined"``, as
         in :meth:`~hyperbolix.manifolds.hyperboloid.Hyperboloid.compute_mlr`. ``"combined"`` regroups
         the argument so that a large offset ``|√c·bias|`` does not multiply the float32 error of a
-        far input near its hyperplane, as it does in the direct form; it holds a
-        (batch, out_dim, in_dim - 1) array of differences.
+        far input near its hyperplane, as it does in the direct form; it evaluates
+        batch·out_dim·(in_dim - 1) differences elementwise, where the direct form is one matrix
+        product.
         Static, like ``input_space``.
 
     Notes
