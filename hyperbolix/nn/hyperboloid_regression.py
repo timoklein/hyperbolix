@@ -52,27 +52,20 @@ class HyperboloidFHCNNMLR(nnx.Module):
         the argument so that a large offset ``|√c·bias|`` no longer multiplies the float32 error of a
         far input near its hyperplane; it holds a (batch, out_dim, in_dim - 1) array of differences.
         Static, like ``input_space``.
-    score_top_k : int or None
-        Only with ``score_form="combined"``: evaluate every score in the direct form and only the
-        ``score_top_k`` pairs of each input with the largest estimated float32 error of the direct
-        form's score in the combined form, which shrinks the array to (batch, score_top_k,
-        in_dim - 1). ``None`` (default): every pair. Static.
 
     Notes
     -----
     Score forms:
-        The combined form, with or without ``score_top_k``, gives the direct form's value for an
-        input on the sheet of the curvature ``c`` passed at call time, and its derivatives for an
-        input built with that ``c`` (``input_space="tangent"``, or a ``"manifold"`` input from a
-        layer that takes ``c``). At a fixed stored input the derivative in ``c`` differs from the
-        direct form's, and the gradient in the input differs from it by a multiple of the sheet's
-        normal (in every coordinate, not only the time coordinate); with ``score_top_k`` both change
-        with the pairs selected.
+        The combined form gives the direct form's value for an input on the sheet of the curvature
+        ``c`` passed at call time, and its derivatives for an input built with that ``c``
+        (``input_space="tangent"``, or a ``"manifold"`` input from a layer that takes ``c``). At a
+        fixed stored input the derivative in ``c`` differs from the direct form's, and the gradient
+        in the input differs from it by a multiple of the sheet's normal (in every coordinate, not
+        only the time coordinate).
 
     JIT Compatibility:
-        This layer is designed to work with nnx.jit. The configuration parameters ``input_space``,
-        ``score_form`` and ``score_top_k`` are treated as static and will be baked into the
-        compiled function.
+        This layer is designed to work with nnx.jit. The configuration parameters ``input_space``
+        and ``score_form`` are treated as static and will be baked into the compiled function.
 
     References
     ----------
@@ -90,10 +83,9 @@ class HyperboloidFHCNNMLR(nnx.Module):
         dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
         score_form: str = "direct",
-        score_top_k: int | None = None,
     ):
         _check_input_space(input_space)
-        score_top_k = _check_mlr_score_form(score_form, score_top_k)
+        _check_mlr_score_form(score_form)
 
         # Static configuration (treated as compile-time constants for JIT)
         self.in_dim = in_dim
@@ -101,7 +93,6 @@ class HyperboloidFHCNNMLR(nnx.Module):
         self.input_space = input_space
         self.dtype = dtype
         self.score_form = score_form
-        self.score_top_k = score_top_k
 
         # Trainable parameters
         # kernel lies in the tangent space of the Hyperboloid origin, so the time coordinate along axis is zero
@@ -146,7 +137,6 @@ class HyperboloidFHCNNMLR(nnx.Module):
             self.bias[...],
             c,
             score_form=self.score_form,
-            score_top_k=self.score_top_k,
         )
 
         return res

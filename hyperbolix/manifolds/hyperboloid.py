@@ -48,7 +48,6 @@ Note: Keep curvature parameter 'c' dynamic to support learnable curvature.
 """
 
 import math
-import operator
 from typing import NamedTuple
 
 import jax
@@ -2347,27 +2346,10 @@ def _log_radius_concat(
 _MLR_SCORE_FORMS = ("direct", "combined")
 
 
-def _check_mlr_score_form(score_form: str, score_top_k: int | None = None) -> int | None:
-    """Reject an unknown ``score_form`` or a bad ``score_top_k``, and return ``score_top_k`` as a Python int.
-
-    ``score_top_k`` must be a static positive integer (NumPy integers are accepted), and only
-    ``score_form="combined"`` reads it. See :meth:`Hyperboloid.compute_mlr`.
-    """
+def _check_mlr_score_form(score_form: str) -> None:
+    """Reject an unknown ``score_form``. See :meth:`Hyperboloid.compute_mlr`."""
     if score_form not in _MLR_SCORE_FORMS:
         raise ValueError(f"score_form must be one of {_MLR_SCORE_FORMS}, got {score_form!r}")
-    if score_top_k is None:
-        return None
-    if score_form != "combined":
-        raise ValueError(f"score_top_k is only accepted with score_form='combined', got score_form={score_form!r}")
-    if isinstance(score_top_k, bool):
-        raise ValueError(f"score_top_k must be a static positive int or None, got {score_top_k!r}")
-    try:
-        top_k = operator.index(score_top_k)
-    except TypeError as err:  # a float, or a traced value
-        raise ValueError(f"score_top_k must be a static positive int or None, got {score_top_k!r}") from err
-    if top_k < 1:
-        raise ValueError(f"score_top_k must be a static positive int or None, got {score_top_k!r}")
-    return top_k
 
 
 def _compute_mlr(
@@ -2377,7 +2359,6 @@ def _compute_mlr(
     c: ScalarCurvature,
     min_enorm: float = 1e-15,
     score_form: str = "direct",
-    score_top_k: int | None = None,
 ) -> Float[Array, "batch out_dim"]:
     """Compute FHCNN multinomial linear regression on the hyperboloid.
 
@@ -2390,8 +2371,6 @@ def _compute_mlr(
         score_form: Static choice of how the ``asinh`` argument is evaluated; see
             :meth:`Hyperboloid.compute_mlr`. ``"direct"`` (default) is the code below,
             ``"combined"`` is :func:`_compute_mlr_combined`.
-        score_top_k: Static number of pairs per input that ``"combined"`` evaluates in its own
-            form, the rest in the direct form; ``None`` (default) evaluates every pair.
 
     Returns:
         MLR scores, shape (batch, out_dim)
@@ -2400,7 +2379,7 @@ def _compute_mlr(
         Ahmad Bdeir et al. "Fully hyperbolic convolutional neural networks."
             arXiv:2303.15919 (2023).
     """
-    top_k = _check_mlr_score_form(score_form, score_top_k)
+    _check_mlr_score_form(score_form)
     x0_B1 = x[:, 0:1]  # time coordinate
     x_rem_BD = x[:, 1:]  # space coordinates, D = in_dim-1
     # Pinned HIGHEST: this feeds the alpha_BP difference in `_compute_mlr_from_products`, and the
@@ -2409,7 +2388,7 @@ def _compute_mlr(
     # vs a float64 reference.
     zx_rem_BP = jnp.einsum("bi,oi->bo", x_rem_BD, z, precision=MATMUL_PRECISION)
     if score_form == "combined":
-        return _compute_mlr_combined(x0_B1, x_rem_BD, zx_rem_BP, z, r, c, min_enorm, top_k)
+        return _compute_mlr_combined(x0_B1, x_rem_BD, zx_rem_BP, z, r, c, min_enorm)
     return _compute_mlr_from_products(x0_B1, zx_rem_BP, z, r, c, min_enorm)
 
 
@@ -2514,25 +2493,24 @@ def _mlr_busemann_w(
     radius_far_B1: Float[Array, "batch 1"],
     near_B1: Array,
     c: ScalarCurvature,
-    q_BX: Float[Array, "batch pairs"],
-    sign_BX: Float[Array, "batch_or_1 pairs"],
-    zh_BXD: Float[Array, "batch_or_1 pairs dim"],
-    deficit_BX: Float[Array, "batch_or_1 pairs"],
-) -> Float[Array, "batch pairs"]:
+    q_BP: Float[Array, "batch out_dim"],
+    sign_1P: Float[Array, "1 out_dim"],
+    zh_1PD: Float[Array, "1 out_dim dim"],
+    deficit_1P: Float[Array, "1 out_dim"],
+) -> Float[Array, "batch out_dim"]:
     """``w = x₀ - s·q`` for every pair, without the subtraction on the far rows.
 
     Far rows (``√c·R > _NEAR_ORIGIN``): ``w = 1/(c·(x₀ + R)) + (R/2)·(‖x̂ - s·ẑ‖² + deficit)``, two
     non-negative terms, the chord ``‖x̂ - s·ẑ‖²`` summed from the per-pair difference (never from the
-    expanded ``2 - 2s⟨x̂, ẑ⟩``, which cancels). Near rows: ``x₀ - s·q`` as written. ``X`` is either
-    every hyperplane (``zh_BXD`` of shape (1, P, D)) or the gathered pairs of each row (B, K, D).
+    expanded ``2 - 2s⟨x̂, ẑ⟩``, which cancels). Near rows: ``x₀ - s·q`` as written.
 
     Dimension key:
-        B: batch    X: pairs per row (P or K)    D: spatial dim
+        B: batch    P: hyperplanes (out_dim)    D: spatial dim
     """
-    diff_BXD = x_hat_BD[:, None, :] - sign_BX[..., None] * zh_BXD  # x̂ - s·ẑ, (B, X, D)
-    chord_sq_BX = _sqnorm(diff_BXD) + deficit_BX
-    polar_BX = 1.0 / (c * (x0_B1 + radius_far_B1)) + 0.5 * radius_far_B1 * chord_sq_BX
-    return jnp.where(near_B1, x0_B1 - sign_BX * q_BX, polar_BX)
+    diff_BPD = x_hat_BD[:, None, :] - sign_1P[..., None] * zh_1PD  # x̂ - s·ẑ, (B, P, D)
+    chord_sq_BP = _sqnorm(diff_BPD) + deficit_1P
+    polar_BP = 1.0 / (c * (x0_B1 + radius_far_B1)) + 0.5 * radius_far_B1 * chord_sq_BP
+    return jnp.where(near_B1, x0_B1 - sign_1P * q_BP, polar_BP)
 
 
 def _compute_mlr_combined(
@@ -2543,12 +2521,11 @@ def _compute_mlr_combined(
     r: Float[Array, "out_dim 1"],
     c: ScalarCurvature,
     min_enorm: float,
-    top_k: int | None,
 ) -> Float[Array, "batch out_dim"]:
     """The FHCNN MLR score with the offset's exponential growth split off (``score_form="combined"``).
 
     Dimension key:
-        B: batch    P: hyperplanes (out_dim)    K: refined pairs per row    D: spatial dim
+        B: batch    P: hyperplanes (out_dim)    D: spatial dim
 
     With the unit normal ``ẑ = z/‖z‖``, the scaled offset ``rho = √c·r``, ``q = ⟨x_s, ẑ⟩`` and
     ``s = sign(rho)`` (``+1`` at ``rho = 0``), the direct form evaluates
@@ -2576,14 +2553,8 @@ def _compute_mlr_combined(
     constraint's gradient on the far rows (and so jump at ``√c·R = _NEAR_ORIGIN``), which cancels for
     any ``x`` that upstream code keeps on the sheet.
 
-    ``top_k``: ``None`` evaluates every pair in this form, with one (B, P, D) array of differences.
-    An integer ``K < P`` evaluates every pair in the direct form, ranks the pairs of each row by
-    a quantity proportional to the direct form's logit error, ``‖z‖·|sinh rho|·x₀/hypot(1, A)``
-    where ``s·q > 0`` (only there do the two products have the same sign) and ``-1`` elsewhere,
-    under ``stop_gradient``, and
-    replaces the ``K`` largest by this form, from (B, K, D) gathered normals. The other pairs keep
-    the direct form's value and derivatives, so a row with more than ``K`` cancelling pairs keeps
-    the direct form's error on the rest. ``K ≥ P`` is the all-pairs form. Plain autodiff throughout.
+    Every pair is evaluated in this form, with one (B, P, D) array of differences. Plain autodiff
+    throughout.
 
     Guards, each on a finite input:
 
@@ -2610,7 +2581,6 @@ def _compute_mlr_combined(
     """
     arg = _mlr_direct_argument(x0_B1, zx_rem_BP, z, r, c, min_enorm)
     sqrt_c, rho_1P, z_norm_1P = arg.sqrt_c, arg.sqrt_cr_1P, arg.z_norm_1P
-    batch, num_planes = zx_rem_BP.shape
 
     zh_PD = z / z_norm_1P.T  # unit normals, ‖ẑ‖ < 1 on rows below the floor
     below_floor_P1 = arg.z_enorm_P1 < min_enorm
@@ -2625,32 +2595,8 @@ def _compute_mlr_combined(
     radius_far_B1 = jnp.where(near_B1, 1.0 / sqrt_c, radius_B1)
     x_hat_BD = jnp.where(near_B1, jnp.zeros_like(x_s_BD), x_s_BD / radius_far_B1)
 
-    def regrouped_argument(q_BX, rho_BX, sign_BX, zh_BXD, deficit_BX):
-        w_BX = _mlr_busemann_w(x0_w_B1, x_hat_BD, radius_far_B1, near_B1, c, q_BX, sign_BX, zh_BXD, deficit_BX)
-        return sqrt_c * (jnp.exp(-(sign_BX * rho_BX)) * q_BX - sinh(rho_BX) * w_BX)
-
-    if top_k is None or top_k >= num_planes:
-        asinh_arg_BP = regrouped_argument(q_BP, rho_1P, sign_1P, zh_PD[None], deficit_1P)
-    else:
-        direct_arg_BP = arg.asinh_arg_BP
-        # The direct form's logit error on each pair: its two products have the same sign only where
-        # s·q > 0, and then |sinh rho|·x₀ is their size, hypot(1, A) that of asinh's scale and ‖z‖ the
-        # factor on the logit.
-        cancel_BP = jnp.where(
-            sign_1P * q_BP > 0,
-            z_norm_1P * jnp.abs(sinh(rho_1P)) * x0_B1 / jnp.hypot(jnp.ones_like(direct_arg_BP), direct_arg_BP),
-            -jnp.ones_like(direct_arg_BP),
-        )
-        _, idx_BK = lax.top_k(lax.stop_gradient(cancel_BP), top_k)  # (B, K) distinct hyperplane indices
-        refined_BK = regrouped_argument(
-            jnp.take_along_axis(q_BP, idx_BK, axis=1),
-            rho_1P[0][idx_BK],
-            sign_1P[0][idx_BK],
-            zh_PD[idx_BK],  # (B, K, D)
-            deficit_1P[0][idx_BK],
-        )
-        rows_B1 = jnp.arange(batch, dtype=jnp.int32)[:, None]
-        asinh_arg_BP = direct_arg_BP.at[rows_B1, idx_BK].set(refined_BK, unique_indices=True)
+    w_BP = _mlr_busemann_w(x0_w_B1, x_hat_BD, radius_far_B1, near_B1, c, q_BP, sign_1P, zh_PD[None], deficit_1P)
+    asinh_arg_BP = sqrt_c * (jnp.exp(-(sign_1P * rho_1P)) * q_BP - sinh(rho_1P) * w_BP)
 
     # No clamp on the asinh argument, as in `_compute_mlr_from_products`.
     return z_norm_1P * (asinh(asinh_arg_BP) / sqrt_c)
@@ -3103,7 +3049,6 @@ class Hyperboloid(ManifoldBase):
         *,
         eps: float = 1e-15,
         score_form: str = "direct",
-        score_top_k: int | None = None,
     ) -> Float[Array, "batch out_dim"]:
         """Compute multinomial linear regression on hyperboloid.
 
@@ -3120,27 +3065,19 @@ class Hyperboloid(ManifoldBase):
           the sheet constraint, so ``x`` must lie on the hyperboloid of curvature ``c``, and it
           holds a (batch, out_dim, dim) array of differences.
 
-        ``score_top_k`` (static int, only with ``"combined"``; default ``None``, every pair): the
-        number of pairs per input evaluated in the combined form. The scores of all pairs are
-        computed in the direct form, the ``score_top_k`` pairs of each input with the largest
-        estimated float32 error of the direct form's score are evaluated again in the combined form,
-        and the array of differences shrinks to (batch, score_top_k, dim). A value at least
-        ``out_dim`` is the all-pairs form.
-
-        The combined form, with or without ``score_top_k``, gives the direct form's value for an
-        ``x`` on the sheet of the ``c`` that is passed, and its derivatives for an ``x`` built
-        from that ``c`` (by a layer that takes ``c``, or from ``x_s`` with ``x₀ = √(1/c + ‖x_s‖²)``).
-        At a fixed stored ``x`` the derivative in ``c`` differs from the direct form's, and the
-        gradient in ``x`` differs from it by a multiple of the sheet's normal (in every coordinate,
-        not only ``x₀``); with ``score_top_k`` both change with the pairs selected.
+        The combined form gives the direct form's value for an ``x`` on the sheet of the ``c`` that
+        is passed, and its derivatives for an ``x`` built from that ``c`` (by a layer that takes
+        ``c``, or from ``x_s`` with ``x₀ = √(1/c + ‖x_s‖²)``). At a fixed stored ``x`` the derivative
+        in ``c`` differs from the direct form's, and the gradient in ``x`` differs from it by a
+        multiple of the sheet's normal (in every coordinate, not only ``x₀``).
 
         In float32, past a scaled offset ``|√c·r|`` of 87.8, both forms compute with the clipped
         ``sinh`` of ``math_utils`` and return the score of the clipped offset, until the product of
         that ``sinh`` with ``x₀`` (in the combined form with ``w``, at most ``2·x₀``) overflows; the
         score is then ``inf`` or NaN. That is outside every trained range, and no check is added.
         """
-        top_k = _check_mlr_score_form(score_form, score_top_k)
-        return _compute_mlr(self._cast(x), self._cast(z), self._cast(r), self._cast_c(c), eps, score_form, top_k)
+        _check_mlr_score_form(score_form)
+        return _compute_mlr(self._cast(x), self._cast(z), self._cast(r), self._cast_c(c), eps, score_form)
 
     def busemann(self, x: Float[Array, "dim_plus_1"], v: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
         """Closed-form Lorentz Busemann function ``B^v(x) = (1/√c)·log(√c·(x_t - ⟨x_s, v⟩))``.

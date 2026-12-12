@@ -1,11 +1,10 @@
-"""The opt-in combined form of the hyperboloid MLR score and its top-K refinement.
+"""The opt-in combined form of the hyperboloid MLR score.
 
 ``Hyperboloid.compute_mlr`` evaluates ``‖z‖·asinh(A)/√c`` with ``A = √c·(cosh(rho)·q - sinh(rho)·x₀)``,
 ``rho = √c·r`` and ``q = ⟨x_s, z/‖z‖⟩``. Near its hyperplane the default (``score_form="direct"``)
 subtracts two products of size ``e^{a+|rho|}/4`` (``a`` the scaled radius of ``x``).
 ``score_form="combined"`` regroups ``A`` as ``√c·(e^{-|rho|}·q - sinh(rho)·w)`` with
-``w = x₀ - sign(rho)·q = 1/(c·(x₀ + R)) + (R/2)·‖x_s/R - sign(rho)·ẑ‖²``, and ``score_top_k=K``
-evaluates only the K most cancelling pairs of each input that way, the rest in the direct form.
+``w = x₀ - sign(rho)·q = 1/(c·(x₀ + R)) + (R/2)·‖x_s/R - sign(rho)·ẑ‖²``.
 
 Oracles: ``_np_scores``, the direct form written in NumPy float64 (the floor on ``‖z‖`` included),
 and central finite differences of it for every derivative, first and second order. The time
@@ -35,8 +34,6 @@ from hyperbolix.utils.math_utils import safe_norm
 F16, BF16, F32, F64 = jnp.float16, jnp.bfloat16, jnp.float32, jnp.float64
 EPS32 = float(np.finfo(np.float32).eps)
 MIN_ENORM = 1e-15  # `compute_mlr`'s default `eps`, the floor on ‖z‖
-TOP_K = [None, 2]  # all pairs, and two refined pairs per input (out of 3 to 5 hyperplanes below)
-TOP_K_IDS = ["all-pairs", "top2"]
 
 
 def _lift(x_s_BD, c):
@@ -97,12 +94,12 @@ def _near_hyperplane(rng, zh_D, a: float, rho: float, c: float, batch: int) -> n
     return _store_float32(_at_angle(rng, zh_D, _near_cosines(rng, a, rho, batch), a, c), c)
 
 
-def _scores(manifold, x_BA, z_PD, r_P1, c, top_k, form="combined"):
-    return manifold.compute_mlr(x_BA, z_PD, r_P1, c, score_form=form, score_top_k=top_k)
+def _scores(manifold, x_BA, z_PD, r_P1, c, form="combined"):
+    return manifold.compute_mlr(x_BA, z_PD, r_P1, c, score_form=form)
 
 
-def _max_err(manifold, x_BA, z_PD, r_P1, c, form, ref_BP, top_k=None) -> float:
-    got_BP = jax.jit(lambda x, z, r: _scores(manifold, x, z, r, c, top_k, form))(x_BA, z_PD, r_P1)
+def _max_err(manifold, x_BA, z_PD, r_P1, c, form, ref_BP) -> float:
+    got_BP = jax.jit(lambda x, z, r: _scores(manifold, x, z, r, c, form))(x_BA, z_PD, r_P1)
     assert got_BP.dtype == manifold.dtype
     return float(np.max(np.abs(np.asarray(got_BP, np.float64) - ref_BP)))
 
@@ -164,12 +161,12 @@ class _Flat:
         x_s, z, r, c = self._unpack(v_N, np)
         return float(self._select(_np_scores(x_s, z, r, c), np))
 
-    def jax(self, top_k, form="combined"):
+    def jax(self, form="combined"):
         manifold = Hyperboloid(dtype=F64)
 
         def fn(v_N):
             x_s, z, r, c = self._unpack(v_N, jnp)
-            return self._select(_scores(manifold, _lift(x_s, c), z, r, c, top_k, form), jnp)
+            return self._select(_scores(manifold, _lift(x_s, c), z, r, c, form), jnp)
 
         return fn
 
@@ -177,7 +174,7 @@ class _Flat:
 # --------------------------------------------------------------------------- #
 # The keywords
 # --------------------------------------------------------------------------- #
-def test_unknown_score_form_or_bad_top_k_raises():
+def test_unknown_score_form_raises():
     manifold = Hyperboloid(dtype=F32)
     x_BA, z_PD, r_P1 = _lift(jnp.ones((2, 3), F32), 1.0), jnp.ones((4, 3), F32), jnp.zeros((4, 1), F32)
     for form in ("half_angle", "horocycle", "Combined"):  # "horocycle" was removed
@@ -185,44 +182,25 @@ def test_unknown_score_form_or_bad_top_k_raises():
             manifold.compute_mlr(x_BA, z_PD, r_P1, 1.0, score_form=form)
     with pytest.raises(TypeError):  # the derivative-rule keyword was removed
         manifold.compute_mlr(x_BA, z_PD, r_P1, 1.0, score_form="combined", score_backward="recompute")  # type: ignore[call-arg]
-    for top_k in (0, -1, 2.0, True, "4"):
-        with pytest.raises(ValueError, match="score_top_k"):
-            manifold.compute_mlr(x_BA, z_PD, r_P1, 1.0, score_form="combined", score_top_k=top_k)  # type: ignore[arg-type]
-    with pytest.raises(ValueError, match="score_top_k is only accepted"):
-        manifold.compute_mlr(x_BA, z_PD, r_P1, 1.0, score_top_k=2)
-    # A traced K is refused, an unknown form is refused while tracing, and both when the layer is built.
-    with pytest.raises(ValueError, match="score_top_k"):
-        jax.jit(lambda x, k: manifold.compute_mlr(x, z_PD, r_P1, 1.0, score_form="combined", score_top_k=k))(x_BA, 2)
+    # An unknown form is refused while tracing, and when the layer is built.
     with pytest.raises(ValueError, match="score_form"):
         jax.jit(lambda x: manifold.compute_mlr(x, z_PD, r_P1, 1.0, score_form="polar"))(x_BA)
-    for match, kwargs in (
-        ("score_form", {"score_form": "horocycle"}),
-        ("score_top_k is only accepted", {"score_top_k": 2}),
-        ("score_top_k", {"score_form": "combined", "score_top_k": 0}),
-    ):
-        with pytest.raises(ValueError, match=match):
-            HyperboloidFHCNNMLR(in_dim=4, out_dim=4, input_space="manifold", rngs=nnx.Rngs(0), **kwargs)
-    # A NumPy integer is a static K.
-    out_BP = manifold.compute_mlr(x_BA, z_PD, r_P1, 1.0, score_form="combined", score_top_k=np.int64(2))
-    assert out_BP.shape == (2, 4)
-    head = HyperboloidFHCNNMLR(
-        in_dim=4, out_dim=4, input_space="manifold", rngs=nnx.Rngs(0), score_form="combined", score_top_k=np.int32(3)
-    )
-    assert type(head.score_top_k) is int and head.score_top_k == 3
+    with pytest.raises(ValueError, match="score_form"):
+        HyperboloidFHCNNMLR(in_dim=4, out_dim=4, input_space="manifold", rngs=nnx.Rngs(0), score_form="horocycle")
 
 
 @pytest.mark.parametrize("dtype", [F32, F64], ids=["f32", "f64"])
 def test_default_score_form_is_direct(dtype):
-    """Leaving the keywords out, naming the defaults and the head's default give the same bits."""
+    """Leaving the keyword out, naming the default and the head's default give the same bits."""
     manifold = Hyperboloid(dtype=dtype)
     k_x, k_z, k_r = jax.random.split(jax.random.PRNGKey(0), 3)
     x_BA = _lift(jax.random.normal(k_x, (5, 6), dtype), 0.7)
     z_PD, r_P1 = jax.random.normal(k_z, (4, 6), dtype), jax.random.normal(k_r, (4, 1), dtype)
     default_BP = manifold.compute_mlr(x_BA, z_PD, r_P1, 0.7)
-    named_BP = manifold.compute_mlr(x_BA, z_PD, r_P1, 0.7, score_form="direct", score_top_k=None)
+    named_BP = manifold.compute_mlr(x_BA, z_PD, r_P1, 0.7, score_form="direct")
     assert np.array_equal(np.asarray(default_BP), np.asarray(named_BP))
     layer = HyperboloidFHCNNMLR(in_dim=7, out_dim=4, input_space="manifold", rngs=nnx.Rngs(0), param_dtype=dtype)
-    assert (layer.score_form, layer.score_top_k) == ("direct", None)
+    assert layer.score_form == "direct"
     assert np.array_equal(
         np.asarray(layer(x_BA, 0.7)), np.asarray(manifold.compute_mlr(x_BA, layer.kernel[...], layer.bias[...], 0.7))
     )
@@ -231,9 +209,8 @@ def test_default_score_form_is_direct(dtype):
 # --------------------------------------------------------------------------- #
 # Values
 # --------------------------------------------------------------------------- #
-@pytest.mark.parametrize("top_k", [None, 3], ids=["all-pairs", "top3"])
 @pytest.mark.parametrize("c", [0.01, 0.1, 1.0, 2.5, 50.0])
-def test_combined_equals_the_direct_form_in_float64(c, top_k):
+def test_combined_equals_the_direct_form_in_float64(c):
     """Random points and hyperplanes, offsets of both signs and exactly zero, the origin included, small and large ``c``."""
     manifold = Hyperboloid(dtype=F64)
     rng = np.random.default_rng(0)
@@ -245,7 +222,7 @@ def test_combined_equals_the_direct_form_in_float64(c, top_k):
     x_BA = _lift(jnp.asarray(x_s_BD), c)
     ref_BP = _np_scores(x_s_BD, z_PD, r_P1, c)
     for form in ("direct", "combined"):
-        got_BP = _scores(manifold, x_BA, jnp.asarray(z_PD), jnp.asarray(r_P1), c, top_k if form == "combined" else None, form)
+        got_BP = _scores(manifold, x_BA, jnp.asarray(z_PD), jnp.asarray(r_P1), c, form)
         np.testing.assert_allclose(np.asarray(got_BP), ref_BP, rtol=1e-11, atol=1e-12 / np.sqrt(c), err_msg=form)
 
 
@@ -329,18 +306,16 @@ def test_float32_extreme_curvature_and_radius(c):
     for rho in (0.0, 3.0, -8.0):  # no offset equals a radius: no score is 0, where a relative check means nothing
         r_P1 = np.array([[rho / np.sqrt(c)]], np.float32)
         ref_BP = _reference(x_BA, z_PD, r_P1, c)
-        for top_k in (None, 1):
-            got_BP = np.asarray(_scores(manifold, x_BA, jnp.asarray(z_PD), jnp.asarray(r_P1), c, top_k), np.float64)
-            np.testing.assert_allclose(got_BP, ref_BP, rtol=2e-6, err_msg=f"rho={rho} top_k={top_k}")
-        g_BA = jax.grad(lambda x, r: jnp.sum(_scores(manifold, x, jnp.asarray(z_PD), r, c, None)))(x_BA, jnp.asarray(r_P1))
+        got_BP = np.asarray(_scores(manifold, x_BA, jnp.asarray(z_PD), jnp.asarray(r_P1), c), np.float64)
+        np.testing.assert_allclose(got_BP, ref_BP, rtol=2e-6, err_msg=f"rho={rho}")
+        g_BA = jax.grad(lambda x, r: jnp.sum(_scores(manifold, x, jnp.asarray(z_PD), r, c)))(x_BA, jnp.asarray(r_P1))
         assert bool(jnp.isfinite(g_BA).all()), g_BA
 
 
 # --------------------------------------------------------------------------- #
 # The two defects of d514b73
 # --------------------------------------------------------------------------- #
-@pytest.mark.parametrize("top_k", [None, 1], ids=["all-pairs", "top1"])
-def test_zero_and_sub_floor_normal_rows_match_the_direct_form(top_k):
+def test_zero_and_sub_floor_normal_rows_match_the_direct_form():
     """Rows of ``z`` with ``‖z‖`` zero or below the floor ``min_enorm``: value, gradient and Hessian in ``(x_s, z, r, c)``.
 
     The floor leaves ``‖ẑ‖ < 1`` there, and without the unit-norm deficit the combined form's chord
@@ -361,11 +336,11 @@ def test_zero_and_sub_floor_normal_rows_match_the_direct_form(top_k):
     # derivatives along the sheet.
     h_N = np.full(flat.v_N.size, 1e-5)
     h_N[blocks["z"]] = 1e-19
-    fn = flat.jax(top_k)
+    fn = flat.jax()
     v_N = jnp.asarray(flat.v_N)
 
     manifold = Hyperboloid(dtype=F64)
-    got_BP = np.asarray(_scores(manifold, _lift(jnp.asarray(x_s_BD), c), jnp.asarray(z_PD), jnp.asarray(r_P1), c, top_k))
+    got_BP = np.asarray(_scores(manifold, _lift(jnp.asarray(x_s_BD), c), jnp.asarray(z_PD), jnp.asarray(r_P1), c))
     np.testing.assert_allclose(got_BP, _np_scores(x_s_BD, z_PD, r_P1, c), rtol=1e-12, atol=0.0)
 
     names = list(blocks)  # x_s, z, r, c
@@ -401,19 +376,17 @@ def test_zero_normal_row_kernel_gradient_under_cross_entropy_float32():
     y_B = jnp.asarray(rng.integers(0, 5, 32))
     manifold = Hyperboloid(dtype=F32)
 
-    def loss(z, form, top_k):
-        s_BP = _scores(manifold, x_BA, z, r_P1, c, top_k, form)
+    def loss(z, form):
+        s_BP = _scores(manifold, x_BA, z, r_P1, c, form)
         return -jnp.mean(jax.nn.log_softmax(s_BP)[jnp.arange(32), y_B])
 
-    g_ref_PD = jax.grad(loss)(z_PD, "direct", None)
+    g_ref_PD = jax.grad(loss)(z_PD, "direct")
     assert float(jnp.linalg.norm(g_ref_PD[2])) > 1e-2
-    for top_k in (None, 2):
-        g_PD = jax.grad(loss)(z_PD, "combined", top_k)
-        np.testing.assert_allclose(np.asarray(g_PD), np.asarray(g_ref_PD), rtol=2e-5, atol=2e-6, err_msg=f"top_k={top_k}")
+    g_PD = jax.grad(loss)(z_PD, "combined")
+    np.testing.assert_allclose(np.asarray(g_PD), np.asarray(g_ref_PD), rtol=2e-5, atol=2e-6)
 
 
-@pytest.mark.parametrize("top_k", TOP_K, ids=TOP_K_IDS)
-def test_near_rows_compute_no_overflowed_intermediate(top_k):
+def test_near_rows_compute_no_overflowed_intermediate():
     """Near rows feed the unselected polar branch ``R = 1/√c`` and ``x̂ = 0``, on the curvature's scale.
 
     d514b73 fed it ``R = 1``: at ``c = 1e-7`` in float16 a near row has ``R = 285``, the unselected
@@ -429,17 +402,17 @@ def test_near_rows_compute_no_overflowed_intermediate(top_k):
     z_PD = jnp.asarray([[0.6, 0.8, 0.0], [0.0, -0.6, 0.8], [1.0, 0.0, 0.0]], F16)
     r_P1 = jnp.asarray([[0.5], [-200.0], [0.0]], F16)
 
-    def scores(x, form, k):
-        return _scores(manifold, x, z_PD, r_P1, c, k, form)
+    def scores(x, form):
+        return _scores(manifold, x, z_PD, r_P1, c, form)
 
     with jax.debug_infs(True), jax.debug_nans(True):
-        out_BP = scores(x_BA, "combined", top_k)
-        g_BA = jax.grad(lambda x: jnp.sum(scores(x, "combined", top_k)))(x_BA)
-        _, t_BP = jax.jvp(lambda x: scores(x, "combined", top_k), (x_BA,), (jnp.ones_like(x_BA),))
+        out_BP = scores(x_BA, "combined")
+        g_BA = jax.grad(lambda x: jnp.sum(scores(x, "combined")))(x_BA)
+        _, t_BP = jax.jvp(lambda x: scores(x, "combined"), (x_BA,), (jnp.ones_like(x_BA),))
     tol = 8.0 * float(jnp.finfo(F16).eps)
-    out_ref = np.asarray(scores(x_BA, "direct", None), np.float64)
+    out_ref = np.asarray(scores(x_BA, "direct"), np.float64)
     np.testing.assert_allclose(np.asarray(out_BP, np.float64), out_ref, rtol=tol, atol=tol * np.max(np.abs(out_ref)))
-    g_ref = np.asarray(jax.grad(lambda x: jnp.sum(scores(x, "direct", None)))(x_BA), np.float64)
+    g_ref = np.asarray(jax.grad(lambda x: jnp.sum(scores(x, "direct")))(x_BA), np.float64)
     np.testing.assert_allclose(np.asarray(g_BA, np.float64), g_ref, rtol=tol, atol=tol * np.max(np.abs(g_ref)))
     assert bool(jnp.isfinite(t_BP).all())
 
@@ -447,9 +420,8 @@ def test_near_rows_compute_no_overflowed_intermediate(top_k):
 # --------------------------------------------------------------------------- #
 # Non-finite and inert inputs
 # --------------------------------------------------------------------------- #
-@pytest.mark.parametrize("top_k", TOP_K, ids=TOP_K_IDS)
 @pytest.mark.parametrize("dtype", [F32, F64], ids=["f32", "f64"])
-def test_non_finite_input_stays_non_finite(dtype, top_k):
+def test_non_finite_input_stays_non_finite(dtype):
     """``x₀ = ±inf``/NaN, ``x_s = inf``/NaN, ``z = inf``/NaN, ``r = NaN``, ``c = 0``/``inf``/NaN never give a finite score.
 
     Exactly the poisoned rows (inputs) or columns (hyperplanes) are non-finite, as in the direct
@@ -466,7 +438,7 @@ def test_non_finite_input_stays_non_finite(dtype, top_k):
     tol = 64 * float(jnp.finfo(dtype).eps)
 
     def check(x, z, r, c, bad_rows=(), bad_cols=(), name=""):
-        out_BP = np.asarray(_scores(manifold, x, z, r, c, top_k))
+        out_BP = np.asarray(_scores(manifold, x, z, r, c))
         direct_BP = np.asarray(manifold.compute_mlr(x, z, r, c))
         bad_BP = np.zeros(out_BP.shape, bool)
         bad_BP[list(bad_rows), :] = True
@@ -484,11 +456,9 @@ def test_non_finite_input_stays_non_finite(dtype, top_k):
         check(x_BA, z_PD, r_P1, c, bad_rows=range(6), name=f"c={c}")
 
 
-@pytest.mark.parametrize(
-    ("form", "top_k"), [("direct", None), ("combined", None), ("combined", 2)], ids=["direct", *TOP_K_IDS]
-)
+@pytest.mark.parametrize("form", ["direct", "combined"])
 @pytest.mark.parametrize("dtype", [F32, F64], ids=["f32", "f64"])
-def test_zero_normal_row_is_inert(dtype, form, top_k):
+def test_zero_normal_row_is_inert(dtype, form):
     """A zero row of ``z`` (a dead class) gives finite scores and a finite gradient, and is inert.
 
     The row's score is of size ``min_enorm``, and under a loss in the squared scores its gradient is
@@ -503,7 +473,7 @@ def test_zero_normal_row_is_inert(dtype, form, top_k):
     r_P1 = jax.random.normal(k_r, (3, 1), dtype) * 0.3
 
     def scores(z):
-        return _scores(manifold, x_BA, z, r_P1, c, top_k, form)
+        return _scores(manifold, x_BA, z, r_P1, c, form)
 
     out_BP = scores(z_PD)
     assert jnp.isfinite(out_BP).all()
@@ -555,13 +525,13 @@ def _derivative_inputs(c: float):
     return x_s_BD, z_PD, r_P1, w_BP
 
 
-@pytest.mark.parametrize("top_k", [None, 2, "direct"], ids=["all-pairs", "top2", "direct"])
+@pytest.mark.parametrize("form", ["combined", "direct"])
 @pytest.mark.parametrize("c", [0.25, 1.0])
-def test_gradients_match_central_differences(c, top_k):
+def test_gradients_match_central_differences(c, form):
     """``∂/∂x_s``, ``∂/∂z``, ``∂/∂r`` and ``∂/∂c`` at the special inputs, reverse and forward mode."""
     x_s_BD, z_PD, r_P1, w_BP = _derivative_inputs(c)
     flat = _Flat(x_s_BD, z_PD, r_P1, c, w_BP)
-    fn = flat.jax(None, "direct") if top_k == "direct" else flat.jax(top_k)
+    fn = flat.jax(form)
     g_fd_N = _fd_gradient(flat.numpy, flat.v_N, np.full(flat.v_N.size, 1e-6))
     v_N = jnp.asarray(flat.v_N)
     for mode, g_N in (("reverse", jax.grad(fn)(v_N)), ("forward", jax.jacfwd(fn)(v_N))):
@@ -572,9 +542,8 @@ def test_gradients_match_central_differences(c, top_k):
             )
 
 
-@pytest.mark.parametrize("top_k", [None, 2], ids=["all-pairs", "top2"])
 @pytest.mark.parametrize("c", [0.25, 1.0])
-def test_all_ten_second_derivative_blocks_match_central_differences(c, top_k):
+def test_all_ten_second_derivative_blocks_match_central_differences(c):
     """The joint Hessian in ``(x_s, z, r, c)``, forward over reverse and reverse over reverse, block by block.
 
     The inputs hold the origin, ``q = 0``, ``r = 0``, a row exactly at the switch radius and one just
@@ -587,7 +556,7 @@ def test_all_ten_second_derivative_blocks_match_central_differences(c, top_k):
     flat = _Flat(x_s_BD, z_PD, r_P1, c, w_BP)
     H_fd = _fd_hessian(flat.numpy, flat.v_N, np.full(flat.v_N.size, 1e-4))
     scale = np.max(np.abs(H_fd))
-    fn, v_N = flat.jax(top_k), jnp.asarray(flat.v_N)
+    fn, v_N = flat.jax(), jnp.asarray(flat.v_N)
     names = list(flat.blocks())
     for outer in (jax.jacfwd, jax.jacrev):
         H = np.asarray(outer(jax.grad(fn))(v_N))
@@ -598,153 +567,38 @@ def test_all_ten_second_derivative_blocks_match_central_differences(c, top_k):
                 np.testing.assert_allclose(block, block_fd, rtol=1e-5, atol=2e-6 * scale, err_msg=f"{outer.__name__} {a}{b}")
 
 
-@pytest.mark.parametrize("top_k", [None, 1], ids=["all-pairs", "top1"])
-def test_float32_gradient_of_a_far_point_with_a_large_offset(top_k):
+def test_float32_gradient_of_a_far_point_with_a_large_offset():
     """Float32 against float64 gradients at the regression input (radius 10, offset 4, near the hyperplane).
 
     Errors are relative to the largest float64 entry. Measured on d514b73: the combined form at most
-    3.6e-5 in ``x_s``, 2.6e-5 in ``z`` and 8e-7 in ``r``; the direct form 2.8e-2 in ``x_s``. One hyperplane,
-    so ``score_top_k=1`` is the all-pairs form.
+    3.6e-5 in ``x_s``, 2.6e-5 in ``z`` and 8e-7 in ``r``; the direct form 2.8e-2 in ``x_s``.
     """
     a, rho, c, dim = 10.0, 4.0, 1.0, 64
     rng = np.random.default_rng(7)
     zh_D, z_PD, r_P1 = _hyperplane(rng, rho, c, dim)
     x_BA = _near_hyperplane(rng, zh_D, a, rho, c, 256)
 
-    def grads(dtype, form, k):
+    def grads(dtype, form):
         manifold = Hyperboloid(dtype=dtype)
 
         def fn(x_s_BD, z, r):
-            return jnp.sum(_scores(manifold, _lift(x_s_BD, c), z, r, c, k, form))
+            return jnp.sum(_scores(manifold, _lift(x_s_BD, c), z, r, c, form))
 
         args = (jnp.asarray(t, dtype) for t in (x_BA[:, 1:], z_PD, r_P1))
         return [np.asarray(g, np.float64) for g in jax.jit(jax.grad(fn, argnums=(0, 1, 2)))(*args)]
 
-    ref = grads(F64, "direct", None)
-    errs = [float(np.max(np.abs(g - e)) / np.max(np.abs(e))) for g, e in zip(grads(F32, "combined", top_k), ref, strict=True)]
+    ref = grads(F64, "direct")
+    errs = [float(np.max(np.abs(g - e)) / np.max(np.abs(e))) for g, e in zip(grads(F32, "combined"), ref, strict=True)]
     assert max(errs) < 1e-3, f"relative gradient errors (x_s, z, r) {errs}"
-    errs_direct = [
-        float(np.max(np.abs(g - e)) / np.max(np.abs(e))) for g, e in zip(grads(F32, "direct", None), ref, strict=True)
-    ]
+    errs_direct = [float(np.max(np.abs(g - e)) / np.max(np.abs(e))) for g, e in zip(grads(F32, "direct"), ref, strict=True)]
     assert errs_direct[0] > 10.0 * errs[0], f"direct {errs_direct}, combined {errs}"
-
-
-# --------------------------------------------------------------------------- #
-# Top-K
-# --------------------------------------------------------------------------- #
-def _head_problem(seed: int, batch: int, clusters: int, cluster_size: int, dim: int, a: float, c: float):
-    """Float32 points at scaled radius ``a``, each within scaled distance 2 of a hyperplane with ``|rho|`` in [2, 6].
-
-    The ``clusters·cluster_size`` hyperplanes come in clusters that share a normal direction and an
-    offset sign, their offsets 0.002 apart: a point near the middle one of a cluster is then within
-    scaled distance about 2.5 of all of them, so each point has ``cluster_size`` cancelling pairs.
-    Row ``b`` is near cluster ``b mod clusters``. The normals' lengths are random in [0.5, 2].
-    """
-    rng = np.random.default_rng(seed)
-    zh_KD = rng.standard_normal((clusters, dim))
-    zh_KD /= np.linalg.norm(zh_KD, axis=-1, keepdims=True)
-    rho_K = rng.uniform(2.0, 6.0, clusters) * rng.choice([-1.0, 1.0], clusters)
-    step_J = 0.002 * np.arange(cluster_size)
-    rho_P = (rho_K[:, None] + np.sign(rho_K)[:, None] * step_J[None, :]).ravel()
-    zh_PD = np.repeat(zh_KD, cluster_size, axis=0)
-    x_s_BD = np.empty((batch, dim))
-    for b in range(batch):
-        k = b % clusters
-        cos = _near_cosines(rng, a, rho_K[k] + np.sign(rho_K[k]) * step_J[cluster_size // 2], 64)[1:2]
-        x_s_BD[b] = _at_angle(rng, zh_KD[k], cos, a, c)[0]
-    z_PD = (zh_PD * rng.uniform(0.5, 2.0, (zh_PD.shape[0], 1))).astype(np.float32)
-    r_P1 = (rho_P / np.sqrt(c))[:, None].astype(np.float32)
-    return jnp.asarray(_store_float32(x_s_BD, c)), jnp.asarray(z_PD), jnp.asarray(r_P1)
-
-
-@pytest.mark.parametrize("dtype", [F32, F64], ids=["f32", "f64"])
-def test_top_k_covering_every_hyperplane_is_the_all_pairs_form(dtype):
-    """``K ≥ P`` gives the all-pairs combined form bit for bit, in value and gradient."""
-    x_BA, z_PD, r_P1 = (t.astype(dtype) for t in _head_problem(0, 16, 6, 1, 12, 6.0, 0.5))
-    manifold = Hyperboloid(dtype=dtype)
-
-    def loss(z, k):
-        return jnp.sum(jnp.sin(_scores(manifold, x_BA, z, r_P1, 0.5, k)))
-
-    ref_BP = _scores(manifold, x_BA, z_PD, r_P1, 0.5, None)
-    g_ref_PD = jax.grad(loss)(z_PD, None)
-    for k in (6, 7, 1000):
-        assert np.array_equal(np.asarray(_scores(manifold, x_BA, z_PD, r_P1, 0.5, k)), np.asarray(ref_BP))
-        assert np.array_equal(np.asarray(jax.grad(loss)(z_PD, k)), np.asarray(g_ref_PD))
-
-
-def test_top_k_changes_at_most_k_scores_per_input():
-    """Eagerly, every score outside the ``K`` refined pairs of an input is the direct form's, bit for bit."""
-    x_BA, z_PD, r_P1 = _head_problem(1, 32, 4, 3, 16, 8.0, 1.0)
-    manifold = Hyperboloid(dtype=F32)
-    direct_BP = np.asarray(manifold.compute_mlr(x_BA, z_PD, r_P1, 1.0))
-    for k in (1, 3, 5):
-        got_BP = np.asarray(_scores(manifold, x_BA, z_PD, r_P1, 1.0, k))
-        changed_B = np.sum(got_BP != direct_BP, axis=-1)
-        assert changed_B.max() <= k and changed_B.max() >= 1, changed_B
-
-
-def test_top_k_ranks_pairs_by_their_logit_error_with_normals_of_unequal_length():
-    """Float32, scaled radius 9, two hyperplanes with one direction: ``‖z‖ = 20`` at ``rho = 4.0`` and
-    ``‖z‖ = 0.05`` at ``rho = 4.6``, the 64 points on the second.
-
-    The direct form's logit error is about 4e-3 on the first pair and 1e-3 on the second: the
-    second cancels more in the ``asinh`` argument, but the logit multiplies that error by ``‖z‖``.
-    ``K = 1`` must refine the first pair of every row, to the all-pairs accuracy, and keep the
-    second in the direct form, so that its largest error is the second pair's. A ranking without
-    ``‖z‖`` refined the second and left the first at the direct form's error.
-    """
-    a, c, dim, batch = 9.0, 1.0, 16, 64
-    rng = np.random.default_rng(11)
-    zh_D, _, _ = _hyperplane(rng, 0.0, c, dim)
-    cos_B = np.full(batch, np.sinh(4.6) * np.cosh(a) / (np.cosh(4.6) * np.sinh(a)))  # on the second hyperplane
-    x_BA = jnp.asarray(_store_float32(_at_angle(rng, zh_D, cos_B, a, c), c))
-    z_PD = jnp.asarray(np.stack([20.0 * zh_D, 0.05 * zh_D]).astype(np.float32))
-    r_P1 = jnp.asarray(np.array([[4.0], [4.6]], np.float32) / np.float32(np.sqrt(c)))
-    manifold = Hyperboloid(dtype=F32)
-    ref_BP = _reference(x_BA, z_PD, r_P1, c)
-
-    def pair_errors(form, top_k=None):
-        got_BP = np.asarray(_scores(manifold, x_BA, z_PD, r_P1, c, top_k, form), np.float64)
-        return got_BP, np.max(np.abs(got_BP - ref_BP), axis=0)
-
-    direct_BP, err_direct_P = pair_errors("direct")
-    _, err_all_P = pair_errors("combined")
-    top1_BP, err_top1_P = pair_errors("combined", 1)
-    assert err_direct_P[0] > 2.0 * err_direct_P[1], err_direct_P  # the first pair has the larger error
-    assert err_direct_P[0] > 50.0 * err_all_P[0], (err_direct_P, err_all_P)
-    assert np.array_equal(top1_BP[:, 1], direct_BP[:, 1]), "K=1 refined the second pair"
-    assert err_top1_P[0] <= 1.5 * err_all_P[0], f"K=1, first pair: {err_top1_P[0]:.2e} against all pairs {err_all_P[0]:.2e}"
-
-
-@pytest.mark.parametrize("near_per_point", [1, 3])
-def test_top_k_reaches_the_all_pairs_accuracy_when_k_covers_the_cancelling_pairs(near_per_point):
-    """Float32, scaled radius 10, 24 hyperplanes with ``|rho|`` in [2, 6], each point near 1 or 3 of them (``_head_problem``).
-
-    With ``K`` at least the number of hyperplanes a point is near, top-K is within 1.5 times the
-    all-pairs form's largest error (and at least 50 times better than the direct form's); with ``K``
-    below it, the uncovered near pairs keep the direct form's error.
-    """
-    x_BA, z_PD, r_P1 = _head_problem(2, 128, 24 // near_per_point, near_per_point, 64, 10.0, 1.0)
-    manifold = Hyperboloid(dtype=F32)
-    ref_BP = _reference(x_BA, z_PD, r_P1, 1.0)
-    err_direct = _max_err(manifold, x_BA, z_PD, r_P1, 1.0, "direct", ref_BP)
-    err_all = _max_err(manifold, x_BA, z_PD, r_P1, 1.0, "combined", ref_BP)
-    assert err_direct > 50.0 * err_all, (err_direct, err_all)
-    for k in (near_per_point, near_per_point + 4):
-        err_k = _max_err(manifold, x_BA, z_PD, r_P1, 1.0, "combined", ref_BP, top_k=k)
-        assert err_k <= 1.5 * err_all, f"K={k}: {err_k:.2e} against all pairs {err_all:.2e}"
-    if near_per_point > 1:
-        err_short = _max_err(manifold, x_BA, z_PD, r_P1, 1.0, "combined", ref_BP, top_k=near_per_point - 1)
-        assert err_short > 10.0 * err_all, f"K too small: {err_short:.2e} against all pairs {err_all:.2e}"
 
 
 # --------------------------------------------------------------------------- #
 # Transformations, dtypes and x64
 # --------------------------------------------------------------------------- #
-@pytest.mark.parametrize("top_k", TOP_K, ids=TOP_K_IDS)
 @pytest.mark.parametrize("dtype", [F32, F64], ids=["f32", "f64"])
-def test_jit_grad_and_vmap_agree(dtype, top_k):
+def test_jit_grad_and_vmap_agree(dtype):
     """``jit(grad)``, ``grad(jit)`` and eager ``grad`` agree, and ``vmap(jit)`` over points equals the batched call."""
     c = 0.5
     manifold = Hyperboloid(dtype=dtype)
@@ -753,7 +607,7 @@ def test_jit_grad_and_vmap_agree(dtype, top_k):
     z_PD, r_P1 = jax.random.normal(k_z, (6, 5), dtype), jax.random.normal(k_r, (6, 1), dtype)
 
     def scores(x_s, z, r, cc):
-        return _scores(manifold, _lift(x_s, cc), z, r, cc, top_k)
+        return _scores(manifold, _lift(x_s, cc), z, r, cc)
 
     def loss(x_s, z, r, cc):
         return jnp.sum(jnp.sin(scores(x_s, z, r, cc)))
@@ -772,8 +626,7 @@ def test_jit_grad_and_vmap_agree(dtype, top_k):
     np.testing.assert_allclose(np.asarray(jax.vmap(single)(x_s_BD)), np.asarray(scores(*args)), rtol=rtol, atol=rtol)
 
 
-@pytest.mark.parametrize("top_k", TOP_K, ids=TOP_K_IDS)
-def test_manifold_dtype_governs(top_k):
+def test_manifold_dtype_governs():
     """bfloat16 points, float64 normals and a float64 ``c`` on a float32 manifold compute in float32.
 
     The scores and the gradient are those of the same call on arguments cast to float32 beforehand.
@@ -784,7 +637,7 @@ def test_manifold_dtype_governs(top_k):
     k_x, k_z, k_r = jax.random.split(jax.random.PRNGKey(2), 3)
     x16_BA = _lift(jax.random.normal(k_x, (6, 5), F32) * 0.4, 1.0).astype(BF16)
     z64_PD, r64_P1 = jax.random.normal(k_z, (4, 5), F64), jax.random.normal(k_r, (4, 1), F64) * 0.5
-    kwargs = {"score_form": "combined", "score_top_k": top_k}
+    kwargs = {"score_form": "combined"}
 
     out_BP = manifold.compute_mlr(x16_BA, z64_PD, r64_P1, np.float64(1.0), **kwargs)
     cast_BP = manifold.compute_mlr(x16_BA.astype(F32), z64_PD.astype(F32), r64_P1.astype(F32), 1.0, **kwargs)
@@ -824,26 +677,23 @@ def build():
     r = jnp.asarray(rng.uniform(-4.0, 4.0, (7, 1)).astype(np.float32))
     m = Hyperboloid(dtype=jnp.float32)
     out = {}
-    for k in (None, 2):
-        f = lambda x, z, r: m.compute_mlr(x, z, r, c, score_form="combined", score_top_k=k)
-        out[f"scores-{k}"] = f(x, z, r)
-        out[f"scores-jit-{k}"] = jax.jit(f)(x, z, r)
-        for i, g in enumerate(jax.grad(lambda x, z, r: jnp.sum(jnp.sin(f(x, z, r))), argnums=(0, 1, 2))(x, z, r)):
-            out[f"grad{i}-{k}"] = g
-        head = HyperboloidFHCNNMLR(
-            in_dim=10, out_dim=5, input_space="tangent", rngs=nnx.Rngs(1), score_form="combined", score_top_k=k
-        )
-        v = x.at[:, 0].set(0.0)
-        out[f"head-{k}"] = head(v, c)
-        grads = nnx.grad(lambda h: jnp.sum(jnp.cos(h(v, c))))(head)
-        out[f"head-kernel-grad-{k}"] = grads["kernel"][...]
-        out[f"head-bias-grad-{k}"] = grads["bias"][...]
+    f = lambda x, z, r: m.compute_mlr(x, z, r, c, score_form="combined")
+    out["scores"] = f(x, z, r)
+    out["scores-jit"] = jax.jit(f)(x, z, r)
+    for i, g in enumerate(jax.grad(lambda x, z, r: jnp.sum(jnp.sin(f(x, z, r))), argnums=(0, 1, 2))(x, z, r)):
+        out[f"grad{i}"] = g
+    head = HyperboloidFHCNNMLR(in_dim=10, out_dim=5, input_space="tangent", rngs=nnx.Rngs(1), score_form="combined")
+    v = x.at[:, 0].set(0.0)
+    out["head"] = head(v, c)
+    grads = nnx.grad(lambda h: jnp.sum(jnp.cos(h(v, c))))(head)
+    out["head-kernel-grad"] = grads["kernel"][...]
+    out["head-bias-grad"] = grads["bias"][...]
     return out
 """
 
 
 def test_same_float32_values_with_and_without_x64():
-    """The combined form and top-K, eager and jitted, their gradients and the head give the same float32 bits without x64.
+    """The combined form, eager and jitted, its gradients and the head give the same float32 bits without x64.
 
     Constants and casts follow the manifold's dtype, never JAX's default float. Run on the CPU
     device in both processes (a GPU may pick another reduction schedule per process).
@@ -875,9 +725,8 @@ def test_same_float32_values_with_and_without_x64():
 # --------------------------------------------------------------------------- #
 # The head
 # --------------------------------------------------------------------------- #
-@pytest.mark.parametrize("top_k", TOP_K, ids=TOP_K_IDS)
 @pytest.mark.parametrize("input_space", ["manifold", "tangent"])
-def test_head_matches_the_direct_head(input_space, top_k):
+def test_head_matches_the_direct_head(input_space):
     """Float64 scores and parameter and input gradients of the head equal the default head's, under ``nnx.jit`` too.
 
     The tangent batch holds the zero vector (the origin, a zero-initialised or padded input); the
@@ -901,7 +750,7 @@ def test_head_matches_the_direct_head(input_space, top_k):
         x = v if input_space == "tangent" else jax.vmap(manifold.expmap_0, in_axes=(0, None))(v, c)
         return jnp.sum(jnp.cos(layer(x, c)))
 
-    ref, new = build(), build(score_form="combined", score_top_k=top_k)
+    ref, new = build(), build(score_form="combined")
     np.testing.assert_allclose(np.asarray(nnx.jit(loss)(new, v_BA)), np.asarray(loss(ref, v_BA)), rtol=1e-12)
     g_ref, gv_ref = nnx.grad(loss, argnums=(0, 1))(ref, v_BA)
     g_new, gv_new = nnx.jit(nnx.grad(loss, argnums=(0, 1)))(new, v_BA)
