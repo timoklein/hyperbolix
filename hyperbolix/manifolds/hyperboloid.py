@@ -391,7 +391,7 @@ def _addition_spatial(
 
 # Scaled spatial radius √c·‖x_s‖ at or below which a point counts as near the origin. A pair with a near point
 # takes the displacement form of `_logmap_impl` and the Cartesian chart of `_gyro_difference_spatial`, and
-# `_polar_frame` gives its scalars the divisor 1; a near base point takes the Cartesian chart of `_expmap_spatial` and
+# `_polar_frame` gives its near point the divisor 1; a near base point takes the Cartesian chart of `_expmap_spatial` and
 # `_ptransp_spatial`.
 _NEAR_ORIGIN = 1e-1
 
@@ -617,9 +617,9 @@ def _half_angle_scalars(
     """``(S, S rescaled, S², C)`` from ``S² = half_sq·half_lo²``, ``half_lo`` a constant power of two near ``S``.
 
     ``S = half_lo·√half_sq`` through a double ``where``: zero value and zero derivative where ``half_sq`` is 0 (a
-    coincident pair). ``S² = (half_sq·half_lo)·half_lo`` is the polynomial. ``C = hi·√(half_sq·(half_lo/hi)² +
-    1/hi²)``, ``hi = max(half_lo, 1)``, is ``√(1 + S²)`` in one expression for small and large ``S`` that never takes
-    ``√0``, so it is smooth on every pair.
+    coincident pair) or subnormal (flushed to 0 on CPU anyway). ``S² = (half_sq·half_lo)·half_lo`` is the polynomial.
+    ``C = hi·√(half_sq·(half_lo/hi)² + 1/hi²)``, ``hi = max(half_lo, 1)``, is ``√(1 + S²)`` in one expression for
+    small and large ``S`` that never takes ``√0``, so it is smooth on every pair.
 
     The rescaled ``S`` takes its root of ``half_sq/k²`` in ``[1, 4)``, ``k = 2^⌊log2 √half_sq⌋`` (``k ≥ √tiny``
     keeps ``k²`` normal; ``k = 1`` at 0, inf and NaN). Powers of two scale exactly, so its value and derivatives
@@ -633,7 +633,9 @@ def _half_angle_scalars(
     one = jnp.ones((), dtype=dtype)
     zero = jnp.zeros((), dtype=dtype)
     root_floor = jnp.asarray(2.0 ** (jnp.finfo(dtype).minexp // 2), dtype=dtype)  # √(smallest normal)
-    is_zero = half_sq == 0.0  # a coincident pair (False on NaN)
+    # A coincident pair, or a subnormal `half_sq` (False on NaN). XLA:CPU flushes subnormal results to 0, XLA:GPU keeps
+    # them, and the root's second derivative at a subnormal overflows; below the smallest normal both backends give 0.
+    is_zero = half_sq < jnp.asarray(jnp.finfo(dtype).tiny, dtype=dtype)
     safe_sq = jnp.where(is_zero, one, half_sq)
     sinh_half = jnp.where(is_zero, zero, half_lo * jnp.sqrt(safe_sq))
     root_k = jnp.maximum(_pow2_divisor(jax.lax.stop_gradient(jnp.sqrt(safe_sq))), root_floor)
@@ -762,6 +764,13 @@ def _half_angle(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c:
     klein_y_D = u_y_D / root_y
     w_D = klein_x_D - klein_y_D
 
+    # A coincident pair (bitwise-equal spatial parts) gets the gap and the chord exactly 0 in value, their derivatives
+    # unchanged (`v - sg(v)`). XLA:GPU lowers the same per-point expression differently by kernel context (an
+    # in-kernel `1/sqrt` becomes `rsqrt`, a loaded root is divided), so the two operands' chains need not agree there.
+    same = jnp.all(x[1:] == y[1:])  # False on NaN
+    inv_gap = jnp.where(same, inv_gap - sg(inv_gap), inv_gap)
+    w_D = jnp.where(same, w_D - sg(w_D), w_D)
+
     # ‖w‖² = (sq_w·lo)·lo, `lo` the constant power of two near max|w|
     floor = jnp.asarray(_divisor_floor(dtype), dtype=dtype)
     lo, _, sq_w = _scaled_sq(w_D)
@@ -810,11 +819,11 @@ class _PolarFrame(NamedTuple):
     # --- regions
     pair_near: Array  # either scaled spatial radius at most _NEAR_ORIGIN
     near_sel: Array  # pair_near and no overflowed time coordinate: every reader takes another form
-    # --- the unit vectors and their chord; divisor 1 where near_sel
+    # --- the unit vectors and their chord; divisor 1 for a near point where near_sel
     x_dir_D: Float[Array, "dim"]  # x_s / r_x_dir
     y_dir_D: Float[Array, "dim"]
     w_D: Float[Array, "dim"]  # x̂ - ŷ
-    r_x_dir: Float[Array, ""]  # r_x_pos, or 1 where near_sel
+    r_x_dir: Float[Array, ""]  # r_x_pos, or 1 where near_sel and x is near the origin
     r_y_dir: Float[Array, ""]
     q_scale: Float[Array, ""]  # k = √c·√r_x·√r_y/2
     chord_sq: Float[Array, ""]  # ‖x̂ - ŷ‖² as a sum of squares
@@ -851,8 +860,9 @@ def _polar_frame(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c
 
     **A pair with a point near the origin** (``near_sel``) takes another form in every reader: the Cartesian chart
     in ``_gyro_difference_spatial``, the displacement form in ``_logmap_impl``, the Cartesian or hybrid form in
-    ``_ptransp_spatial``. Its frame scalars are computed with the divisor 1 in place of the radii (a scalar
-    select), so that the first and second derivatives through the unselected arm stay finite at any radius.
+    ``_ptransp_spatial``. Its frame scalars are computed with the divisor 1 in place of the radius of a point near the
+    origin (a scalar select; a far partner keeps its own radius), so that the first and second derivatives through
+    the unselected arm stay finite at any radius.
 
     **What is computed.** Three rescaled reductions (:func:`_scaled_sq`): one per point (its norm) and one of
     ``x̂ - ŷ``. Everything after the reductions is scalar (:func:`_half_angle_scalars`).
@@ -930,8 +940,10 @@ def _polar_frame(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c
 
     # --- unit vectors and chord; divisor 1 in a pair that every reader takes elsewhere ------------------------
     near_sel = pair_near & ~overflowed
-    r_x_dir = jnp.where(near_sel, one, r_x_pos)
-    r_y_dir = jnp.where(near_sel, one, r_y_pos)
+    # Divisor 1 only for the point near the origin: a far partner keeps its own radius, or its unselected products
+    # reach ‖y_s‖³ and overflow float32 past scaled radius 30 (a NaN gradient through the select).
+    r_x_dir = jnp.where(near_sel & x_near, one, r_x_pos)
+    r_y_dir = jnp.where(near_sel & y_near, one, r_y_pos)
     q_scale = (0.5 * sqrt_c) * (jnp.sqrt(r_x_dir) * jnp.sqrt(r_y_dir))
     x_dir_D = x_s_D / r_x_dir
     y_dir_D = y_s_D / r_y_dir
