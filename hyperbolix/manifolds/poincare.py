@@ -11,7 +11,7 @@ Create a Poincare instance with desired dtype, then use its methods:
 
     >>> import jax
     >>> import jax.numpy as jnp
-    >>> from hyperbolix.manifolds.poincare import Poincare, VERSION_MOBIUS_DIRECT
+    >>> from hyperbolix.manifolds.poincare import Poincare
     >>>
     >>> # Create manifold with float32 (default) or float64
     >>> manifold = Poincare(dtype=jnp.float32)
@@ -19,28 +19,21 @@ Create a Poincare instance with desired dtype, then use its methods:
     >>> # Single point operations
     >>> x = jnp.array([0.1, 0.2])
     >>> y = jnp.array([0.3, 0.4])
-    >>> distance = manifold.dist(x, y, c=1.0, version_idx=VERSION_MOBIUS_DIRECT)
+    >>> distance = manifold.dist(x, y, 1.0)
     >>>
     >>> # Batch operations with vmap
     >>> x_batch = jnp.array([[0.1, 0.2], [0.15, 0.25]])  # (batch, dim)
     >>> y_batch = jnp.array([[0.3, 0.4], [0.35, 0.45]])
-    >>> dist_batched = jax.vmap(manifold.dist, in_axes=(0, 0, None, None))
-    >>> distances = dist_batched(x_batch, y_batch, 1.0, VERSION_MOBIUS_DIRECT)
+    >>> dist_batched = jax.vmap(manifold.dist, in_axes=(0, 0, None))
+    >>> distances = dist_batched(x_batch, y_batch, 1.0)
     >>>
     >>> # JIT compilation
-    >>> dist_jit = jax.jit(manifold.dist, static_argnames=['version_idx'])
-    >>> distance = dist_jit(x, y, c=1.0, version_idx=VERSION_MOBIUS_DIRECT)
+    >>> dist_jit = jax.jit(manifold.dist)
+    >>> distance = dist_jit(x, y, 1.0)
 
-Version Constants:
-    VERSION_MOBIUS_DIRECT (0): Direct Möbius distance formula (default)
-    VERSION_MOBIUS (1): Möbius distance via addition
-    VERSION_METRIC_TENSOR (2): Metric tensor induced distance
-
-For dist, slots 0 and 2 are the same function and run one body, the arcsinh form
-2·arcsinh(√c||x - y||/√(B_x·B_y))/√c with B_x = 1 - c||x||².
+The distance is the arcsinh form 2·arcsinh(√c||x - y||/√(B_x·B_y))/√c with B_x = 1 - c||x||².
 
 Note: Keep curvature parameter 'c' dynamic to support learnable curvature.
-Use version_idx as static argument for JIT (static_argnames=['version_idx']).
 
 Numerical Precision and Float32 Limitations
 -------------------------------------------
@@ -59,22 +52,17 @@ Float32 (~7 significant digits) loses precision in operations like:
 
 For numerical accuracy with large distances or near-boundary points:
 - Use Poincare(dtype=jnp.float64)
-- Far pairs: the default dist (slots 0 and 2), logmap and ptransp stay accurate up to the ball
+- Far pairs: dist, logmap and ptransp stay accurate up to the ball
   chart's ceiling, scaled radius √c·d(0,x) ≈ 12.6 per point in float32 (27.7 in float64) at
   c = 1. What is left is the rounding of 1 - c||x||², eps/(1 - c||x||²) relative (ptransp up to
   1.7 times that). Two float32 points at scaled radius 7.2 on opposite sides (true √c·d = 14.4,
   c = 1) give 14.400112.
-  VERSION_MOBIUS (1) takes the norm of the projected (-x) ⊕ y, which cannot pass the ceiling,
-  so in float32 it still saturates: 12.637328 for the same pair, and its gradient is lost
-  (relative error 1.0). In float64 it saturates once √c·d passes the float64 ceiling 27.7:
-  27.725826 for a true 29 or 40, with the same loss of gradient.
 - Consider projection after operations to maintain manifold constraints
 """
 
 import math
 
 import jax
-import jax.lax as lax
 import jax.numpy as jnp
 from jaxtyping import Array, Float
 
@@ -100,7 +88,7 @@ from ..utils.math_utils import (
     tanh,
 )
 from ..utils.precision import MATMUL_PRECISION
-from ._base import ManifoldBase, default_atol
+from ._base import ManifoldBase, _point_dim, default_atol
 from ._gyrovector_core import (
     _addition,
     _boundary_divisor_floor,
@@ -112,13 +100,7 @@ from ._gyrovector_core import (
     _proj,
     _proj_batch,
 )
-from ._gyrovector_core import _mobius_denominator as _mobius_denominator  # re-exported: tests reach it here
 from .protocol import ScalarCurvature
-
-# Version selection constants for dist() and dist_0()
-VERSION_MOBIUS_DIRECT = 0
-VERSION_MOBIUS = 1
-VERSION_METRIC_TENSOR = 2
 
 
 def _scalar_mul(r: float | Float[Array, ""], x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
@@ -176,21 +158,21 @@ def _embed_spatial_0(v_spatial: Float[Array, "... n"]) -> Float[Array, "... n"]:
     return v_spatial
 
 
-# Distance implementations for lax.switch
+# Distance implementations
 def _dist_mobius_direct(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
-    """Geodesic distance in the ``arcsinh`` form ``2·arcsinh(√t)/√c`` — version slots 0 **and** 2.
+    """Geodesic distance in the ``arcsinh`` form ``2·arcsinh(√t)/√c``.
 
-    The Möbius form (slot 0) is ``2·atanh(u)/√c`` with ``u = √c‖x - y‖/√D₋`` and
+    The Möbius form is ``2·atanh(u)/√c`` with ``u = √c‖x - y‖/√D₋`` and
     ``D₋ = 1 - 2c⟨x,y⟩ + c²‖x‖²‖y‖²``. Writing ``B_x = 1 - c‖x‖²`` (``= 2/λ_x``), the identity
     ``D₋ = B_x·B_y + c‖x - y‖²`` gives ``1 - u² = B_x·B_y/D₋``, and ``atanh(u) = arcsinh(u/√(1 - u²))``
     turns the distance into::
 
         √t = √c‖x - y‖ / √(B_x·B_y),   d(x, y) = 2·arcsinh(√t)/√c
 
-    The metric-tensor integral (slot 2, ``VERSION_METRIC_TENSOR``) gives ``acosh(1 + 2t)/√c`` with the
-    same ``t = c‖x - y‖²/((1 - c‖x‖²)(1 - c‖y‖²))``, and the half-angle identity
-    ``acosh(1 + 2t) = 2·arcsinh(√t)`` lands on the same expression, so both slots run this body. Each
-    literal spelling had its own defect. The ``atanh`` one saturated for far pairs, where ``u → 1``
+    The metric-tensor integral gives ``acosh(1 + 2t)/√c`` with the same
+    ``t = c‖x - y‖²/((1 - c‖x‖²)(1 - c‖y‖²))``, and the half-angle identity
+    ``acosh(1 + 2t) = 2·arcsinh(√t)`` lands on the same expression, so this body is that distance too.
+    Each literal spelling had its own defect. The ``atanh`` one saturated for far pairs, where ``u → 1``
     and the float32 domain clip at ``1 - 10·eps`` took over: two points on opposite sides at scaled
     radius 7.2 each (true ``√c·d = 14.4``, c = 1) came back 14.333 with an exactly zero gradient, and
     at 9 each (true 18.0) still 14.333 — both pairs well inside the float32 chart. The ``acosh`` one
@@ -204,7 +186,7 @@ def _dist_mobius_direct(x: Float[Array, "dim"], y: Float[Array, "dim"], c: Scala
 
     It is also the cheaper body: three reductions (``‖x - y‖²``, ``‖x‖²``, ``‖y‖²``) where the
     factored ``D₋`` took five with a traced ``c`` (its ``‖x‖²``, ``‖y‖²`` and both chord/sum
-    reductions of ``_mobius_denominator``) and slot 2's own body four (``safe_norm``'s max-scaling
+    reductions of ``_mobius_denominator``) and the metric-tensor body four (``safe_norm``'s max-scaling
     pass, which a difference of two ball points does not need), plus a second rounding of each
     ``B`` taken as ``2/λ``.
     """
@@ -230,88 +212,13 @@ def _dist_mobius_direct(x: Float[Array, "dim"], y: Float[Array, "dim"], c: Scala
     return 2.0 * asinh(sqrt_t) / sqrt_c
 
 
-def _dist_mobius(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
-    """Möbius distance via addition."""
-    sqrt_c = jnp.sqrt(c)
-    diff = _addition(-x, y, c, positive_c=True)
-    # `safe_sqrt`, not `safe_norm`: the argument is a **ball point** (or a difference of two),
-    # so `sum(.**2) <= 4/c` and the max-scaling `safe_norm` pays a second reduction for is
-    # unreachable here. `safe_sqrt`'s double-`where` supplies the same finite (zero) derivative
-    # at 0 that the old `+ MIN_NORM**2` did, without its 1e-15 floor on the value.
-    # `diff` is `_addition`'s projected output, so it is a ball point. Not a divisor, so no floor.
-    diff_norm = safe_sqrt(jnp.sum(diff**2))
-    dist_c = atanh(sqrt_c * diff_norm)
-    return 2 * dist_c / sqrt_c
-
-
-def _apollonian_dist(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
-    """Apollonian weak metric δ(x, y) on the Poincaré ball.
-
-    A *weak metric*: δ(x, y) ≥ 0, δ(x, x) = 0 and the triangle inequality hold, but δ is
-    NON-SYMMETRIC (δ(x, y) ≠ δ(y, x) in general). It is defined as the boundary supremum
-    δ(x, y) = sup_{‖a‖=1/√c} log(‖x - a‖ / ‖y - a‖). Its symmetrization recovers the geodesic
-    distance: δ(x, y) + δ(y, x) = √c · dist(x, y).
-
-    Closed form (curvature-c, n-dimensional generalization of Papadopoulos & Troyanov, Thm 2):
-        δ_c(x, y) = log( (√c‖x - y‖ + G) / (1 - c‖y‖²) )
-        G = √(c²‖x‖²‖y‖² - 2c⟨x, y⟩ + 1)        (= |c·x·ȳ - 1| in the n=2 / C case)
-
-    The paper's Theorem 2 covers the unit disk (c=1, n=2, x,y ∈ C). The complex term |x·ȳ - 1|
-    expands to the real, dimension-free radical G; curvature enters via the similarity x ↦ √c·x
-    (δ is a log of a *ratio* of distances, so similarity-invariant — paper Prop 4.3).
+def _dist(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
+    """Compute geodesic distance between Poincaré ball points (:func:`_dist_mobius_direct`).
 
     Args:
         x: Poincaré ball point, shape (dim,)
         y: Poincaré ball point, shape (dim,)
         c: Curvature (positive)
-
-    Returns:
-        Apollonian weak metric δ(x, y), scalar
-
-    References:
-        Papadopoulos & Troyanov. "Weak metrics on Euclidean domains." (Theorem 2.)
-    """
-    sqrt_c = jnp.sqrt(c)
-    diff_sqnorm = jnp.sum((x - y) ** 2)
-    # 1 - c‖x‖² and 1 - c‖y‖² (= 2/λ) floored below the cap's rounding band, as in
-    # `_dist_mobius_direct` (δ → ∞ as y → ∂ball is expected; see `_boundary_divisor_floor`). Taken
-    # directly rather than as `2/λ`, whose two roundings left δ(x, x) one ulp off 0 (2.2e-16 in
-    # float64 at scaled radius 3, 1.2e-7 in float32 at 12).
-    floor_b = _boundary_divisor_floor(x, c)
-    one_minus_cx = floor_at(1.0 - c * jnp.dot(x, x, precision=MATMUL_PRECISION), floor_b)
-    one_minus_cy = floor_at(1.0 - c * jnp.dot(y, y, precision=MATMUL_PRECISION), floor_b)
-    # G = |c·x·ȳ - 1| generalized to ℝⁿ, i.e. G² = c²‖x‖²‖y‖² - 2c⟨x,y⟩ + 1, spelled as
-    # (1 - c‖x‖²)(1 - c‖y‖²) + c‖x - y‖² (expand both to check): for c > 0 a sum of two
-    # non-negative terms, nothing cancels. The Gram-determinant form (1 - c⟨x,y⟩)² +
-    # c²(‖x‖²‖y‖² - ⟨x,y⟩²) used before only looked that way: its Gram determinant is itself a
-    # difference of O(1) terms that cancels for a close pair, and near the boundary G is
-    # O(1 - c‖x‖²), so float32 came back off by eps/(1 - c‖x‖²)² relative. Measured on a 0.05-nat
-    # pair (|δ| ≈ 0.03, max over 20 directions, float32 vs float64): 9.5e-4 absolute at scaled
-    # radius 5.7 and 6.7e-2 at 8 before, 5.3e-6 and 5.3e-5 after. It also reuses ‖x - y‖² and
-    # drops the ⟨x,y⟩ reduction (three instead of four). The sum is at least the squared floor, so
-    # the sqrt needs no guard, and at x = y the two factors are bitwise equal: G is exactly the
-    # denominator and δ(x, x) an exact 0.
-    G = jnp.sqrt(one_minus_cx * one_minus_cy + c * diff_sqnorm)
-    # `safe_sqrt`, not `jnp.linalg.norm`: at x == y the latter's VJP is 0/0 = NaN, and 0*NaN
-    # survives every downstream operation, so grad(delta)(x, x) was NaN. Both arguments are ball
-    # points, so the sum of squares cannot overflow and no max-scaling is needed.
-    num = sqrt_c * safe_sqrt(diff_sqnorm) + G
-    return jnp.log(num / one_minus_cy)
-
-
-def _dist(
-    x: Float[Array, "dim"],
-    y: Float[Array, "dim"],
-    c: ScalarCurvature,
-    version_idx: int = VERSION_MOBIUS_DIRECT,
-) -> Float[Array, ""]:
-    """Compute geodesic distance between Poincaré ball points.
-
-    Args:
-        x: Poincaré ball point, shape (dim,)
-        y: Poincaré ball point, shape (dim,)
-        c: Curvature (positive)
-        version_idx: Distance version index (use VERSION_* constants)
 
     Returns:
         Geodesic distance d(x, y), scalar
@@ -319,13 +226,11 @@ def _dist(
     References:
         Ganea et al. "Hyperbolic neural networks." NeurIPS 2018.
     """
-    # Slot 2 (metric tensor) is the same function as slot 0 and runs its body; see _dist_mobius_direct.
-    return lax.switch(version_idx, [_dist_mobius_direct, _dist_mobius, _dist_mobius_direct], x, y, c)
+    return _dist_mobius_direct(x, y, c)
 
 
-# Distance from origin implementations for lax.switch
 def _dist_0_mobius(x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
-    """Möbius distance from origin (mobius_direct and mobius use same formula)."""
+    """Möbius distance from origin, ``2·atanh(√c‖x‖)/√c``."""
     sqrt_c = jnp.sqrt(c)
     # `safe_sqrt`, not `safe_norm`: the argument is a **ball point** (or a difference of two),
     # so `sum(.**2) <= 4/c` and the max-scaling `safe_norm` pays a second reduction for is
@@ -338,62 +243,12 @@ def _dist_0_mobius(x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "
     return 2 * dist_c / sqrt_c
 
 
-def _dist_0_metric_tensor(x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
-    """Metric-tensor distance from origin, in the ``arcsinh`` form: ``2·arcsinh(√t)/√c``.
-
-    The metric-tensor integral gives ``acosh(1 + 2t)/√c`` with ``t = c‖x‖²/(1 - c‖x‖²)``, which is
-    what this arm used to evaluate. That spelling has the same defect as the hyperboloid's old
-    ``acosh(√c·x₀)`` route (see ``hyperboloid._dist_0_stable``): the whole radial signal sits in the
-    ``2t ≈ 2c‖x‖²`` perturbation of a leading 1, so ``r`` is stored to ``sqrt(eps)`` resolution at
-    best, and ``math_utils.acosh``'s ``1 + 10·eps`` domain clamp pinned every float32 radius
-    below ``sqrt(10·eps/(2c)) = sqrt(5·eps/c)`` ≈ 7.7e-4/√c to the constant
-    ``acosh(1 + 10·eps)/√c`` ≈ 1.5e-3/√c (killing the gradient). The extra ``arg < 1 + MIN_NORM``
-    guard zeroed a second, smaller band below ``sqrt(MIN_NORM/(2c))`` ≈ 2.2e-8/√c in float64
-    (in float32 ``1 + MIN_NORM`` rounds to 1, so it never fired).
-
-    The half-angle identity ``acosh(1 + 2t) = 2·arcsinh(√t)`` (both sides are ``2θ`` for the ``θ``
-    with ``sinh²θ = t``, since ``cosh 2θ = 1 + 2 sinh²θ``) moves the radius out of the perturbed
-    leading 1 and into an argument that is *linear* in ``r`` near the origin::
-
-        √t = √c‖x‖ / sqrt(1 - c‖x‖²),   d₀(x) = 2·arcsinh(√t)/√c
-
-    ``arcsinh`` needs no domain clamp (its argument is a norm over the whole real half-line) and its
-    derivative is bounded by 1, so the acosh floor and the ``where``-guard are both gone rather than
-    moved, and the arm reproduces slot 0's ``2·atanh(√c‖x‖)/√c`` to rounding at every radius. The
-    two forms are algebraically the same function, so this is **not** a new version slot — slot 2 is
-    the metric-tensor *distance*, and it is now computed accurately.
-
-    ``‖x‖`` and ``1 - c‖x‖²`` come from one reduction, as in the pairwise slot-2 body
-    (:func:`_dist_mobius_direct`): ``safe_sqrt`` of it, not ``safe_norm``, whose max-scaling pass a
-    ball point does not need, and ``1 - c‖x‖²`` taken directly, not as ``2/λ``, which rounds twice.
-    ``safe_sqrt`` supplies the exactly-zero value *and* exactly-zero VJP at the origin, so
-    ``jax.grad`` is finite there without the ``where``-guard that used to pin it, and ``d₀(0) = 0``
-    stays exact. Below float32 radius ≈ 1e-19 the squared norm underflows, exactly as in slot 0's
-    ``_dist_0_mobius``.
-
-    ``1 - c‖x‖²`` is floored at :func:`_boundary_divisor_floor`, below every capped point's rounding
-    band. A capped point reads as the chart's ceiling, ``√c·d₀ ≈ 12.6`` (float32) / ``27.7``
-    (float64) at c = 1, with its gradient intact. At ``_boundary_floor``, the floor bound for 11-76 %
-    (mean 39 %; float32 and float64, c in {0.1, 0.3, 1, 2.5}) of the capped points and zeroed the
-    dominant ``2c·x/(1 - c‖x‖²)`` term of the gradient (relative error 1.0). Only a point past the
-    cap, never projected, meets the floor.
-    """
-    sqrt_c = jnp.sqrt(c)
-    x_sqnorm = jnp.dot(x, x, precision=MATMUL_PRECISION)
-    x_norm = safe_sqrt(x_sqnorm)
-    one_minus_cx = floor_at(1.0 - c * x_sqnorm, _boundary_divisor_floor(x, c))
-    sqrt_t = sqrt_c * x_norm / jnp.sqrt(one_minus_cx)
-    return 2.0 * asinh(sqrt_t) / sqrt_c
-
-
-def _dist_0(x: Float[Array, "dim"], c: ScalarCurvature, version_idx: int = VERSION_MOBIUS_DIRECT) -> Float[Array, ""]:
-    """Compute geodesic distance from Poincaré ball origin.
+def _dist_0(x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
+    """Compute geodesic distance from Poincaré ball origin (:func:`_dist_0_mobius`).
 
     Args:
         x: Poincaré ball point, shape (dim,)
         c: Curvature (positive)
-        version_idx: Distance version index (use VERSION_* constants)
-                     Note: VERSION_MOBIUS_DIRECT and VERSION_MOBIUS produce same result
 
     Returns:
         Geodesic distance d(0, x), scalar
@@ -401,8 +256,7 @@ def _dist_0(x: Float[Array, "dim"], c: ScalarCurvature, version_idx: int = VERSI
     References:
         Ganea et al. "Hyperbolic neural networks." NeurIPS 2018.
     """
-    # mobius_direct and mobius use same implementation for dist_0
-    return lax.switch(version_idx, [_dist_0_mobius, _dist_0_mobius, _dist_0_metric_tensor], x, c)
+    return _dist_0_mobius(x, c)
 
 
 def _expmap(v: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
@@ -515,7 +369,7 @@ def _logmap(y: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) 
     #
     # The bracket is the numerator of (-x) ⊕ y in `_addition`'s grouping (A - B = c‖y - x‖² exactly), and
     # D₋ its denominator (`_mobius_denominator`'s c > 0 form). √c‖(-x) ⊕ y‖ = √(c‖y - x‖²/D₋), and artanh of
-    # that is asinh(u), slot 0's `dist` argument (cancellation-free for far pairs, where the artanh form hit
+    # that is asinh(u), `dist`'s argument (cancellation-free for far pairs, where the artanh form hit
     # its float32 domain clip). `arsinhc` (`math_utils._arsinhc`) is asinh(u)/u as a smooth function of the
     # squared u², rational in (x, y, c), so every derivative is finite and right at y = x. The form before
     # 1.7.0 normalised (-x) ⊕ y by a floored norm: same values, but NaN (float32) or wrong second derivatives
@@ -740,7 +594,7 @@ def _compute_mlr_pp(
     z: Float[Array, "out_dim in_dim"],
     r: Float[Array, "out_dim 1"],
     c: ScalarCurvature,
-    min_enorm: float = 1e-15,
+    eps: float = 1e-15,
 ) -> Float[Array, "batch out_dim"]:
     """Compute HNN++ multinomial linear regression on the Poincare ball.
 
@@ -749,22 +603,22 @@ def _compute_mlr_pp(
         z: Hyperplane tangent normals at origin, shape (out_dim, in_dim)
         r: Hyperplane translations, shape (out_dim, 1)
         c: Manifold curvature (positive)
-        min_enorm: Minimum norm to avoid division by zero
+        eps: Floor on ‖z‖ when normalizing z (avoids division by zero)
 
     Returns:
         MLR scores, shape (batch, out_dim)
 
     References:
-        Shimizu et al. "Hyperbolic neural networks++." arXiv:2006.08210 (2020).
+        Shimizu et al. "Hyperbolic neural networks++." ICLR 2021, arXiv:2006.08210.
     """
     sqrt_c = jnp.sqrt(c)
     sqrt_c2r_1P = 2 * sqrt_c * r.T  # (1, P) — r is (P, 1), .T broadcasts
 
     # `safe_norm` + `floor_at`: `z_norm_P1` is a divisor below (`z / z_norm_P1`), so the floor at
-    # `min_enorm` is the deliberate part; the max-scaling removes the old spelling's float32
+    # `eps` is the deliberate part; the max-scaling removes the old spelling's float32
     # overflow and its 1e-15 floor on small hyperplane normals. Mirrors
-    # `poincare_regression._compute_mlr`'s `floor_at(safe_norm(a)[:, None], min_enorm)`.
-    z_norm_P1 = floor_at(safe_norm(z)[:, None], min_enorm)  # (P, 1)
+    # `poincare_regression._compute_mlr`'s `floor_at(safe_norm(a)[:, None], eps)`.
+    z_norm_P1 = floor_at(safe_norm(z)[:, None], eps)  # (P, 1)
 
     # Conformal factor lam(x) = 2 / (1 - c||x||²) per HNN++ Eq. 26 (boundary-clamped).
     # NOTE: van Spengler's poincare-resnet repo has 2*(1 - c||x||²) here — a
@@ -894,7 +748,7 @@ def _compute_mlr_pp_tangent(
     z: Float[Array, "out_dim in_dim"],
     r: Float[Array, "out_dim 1"],
     c: ScalarCurvature,
-    min_enorm: float = 1e-15,
+    eps: float = 1e-15,
 ) -> Float[Array, "batch out_dim"]:
     """:func:`_compute_mlr_pp` of ``x = expmap_0(v)``, evaluated on the tangent vector ``v`` itself.
 
@@ -906,7 +760,7 @@ def _compute_mlr_pp_tangent(
     so the ball point is never formed. That route read ``λ_x = 2/(1 - c‖x‖²)`` back off the stored
     point, a relative error ≈ ``eps·e^{2t}/4``, and in float32 its lift stopped at the ball's
     ceiling ``t ≈ 6.32`` (c = 1), past which the scores were constant with a zero radial gradient.
-    Measured through ``HypRegressionPoincarePP`` (float32 vs float64 on the same inputs, relative
+    Measured through ``PoincarePPMLR`` (float32 vs float64 on the same inputs, relative
     to the largest entry, c ∈ {0.3, 1}): at t = 6 scores 1.1e-3 → 8.4e-7 and input gradients
     1.4e-3 → 1.3e-5; at t = 8 2.0e-1 → 1.5e-6 and 3.8e-1 → 2.8e-5. What remains is bounded above by
     one float32 rounding of ``⟨v, ẑ⟩``, amplified by ≈ ``e^{2t}/2`` in a cell near its hyperplane —
@@ -915,7 +769,7 @@ def _compute_mlr_pp_tangent(
 
     **Large arguments.** The argument ``A = sinh(T)·cosθ·cosh(d) - cosh(T)·sinh(d)`` (``d = 2√c·r``)
     grows like ``e^{T + |d|}/4``. A tangent input is unbounded, and at default init a 512-wide
-    N(0, 1) input to ``HypLinearPoincarePP`` already reaches ``T ≈ 64``: evaluated directly, the
+    N(0, 1) input to ``PoincarePPLinear`` already reaches ``T ≈ 64``: evaluated directly, the
     float32 ``sinh``/``cosh`` clip at 87.8 froze the radial gradient and their product overflowed
     once ``T + |d| ≳ 89``. Here each factor above the seam ``_MLR_PP_LOG_SEAM = 20`` is carried as
     ``e^{-m}·sinh``/``e^{-m}·cosh`` (:func:`_scaled_sinh_cosh`), so the computed ``Ã = e^{-m}·A`` is
@@ -937,18 +791,18 @@ def _compute_mlr_pp_tangent(
         z: Hyperplane tangent normals at origin, shape (out_dim, in_dim)
         r: Hyperplane translations, shape (out_dim, 1)
         c: Manifold curvature (positive)
-        min_enorm: Minimum norm to avoid division by zero
+        eps: Floor on ‖z‖ when normalizing z (avoids division by zero)
 
     Returns:
         MLR scores, shape (batch, out_dim)
 
     References:
-        Shimizu et al. "Hyperbolic neural networks++." arXiv:2006.08210 (2020).
+        Shimizu et al. "Hyperbolic neural networks++." ICLR 2021, arXiv:2006.08210.
     """
     seam = _mlr_pp_log_seam(v.dtype)
     sqrt_c = jnp.sqrt(c)
     sqrt_c2r_1P = 2 * sqrt_c * r.T  # (1, P) — r is (P, 1), .T broadcasts
-    z_norm_P1 = floor_at(safe_norm(z)[:, None], min_enorm)  # (P, 1), as in `_compute_mlr_pp`
+    z_norm_P1 = floor_at(safe_norm(z)[:, None], eps)  # (P, 1), as in `_compute_mlr_pp`
 
     # One reduction over the input gives ‖v‖ and ‖v‖²: `safe_norm`'s power-of-two rescale (`v` is a
     # tangent vector of unbounded magnitude, see `_expmap_0`) with its divisor D clamped below at 1, as
@@ -1012,7 +866,7 @@ def _compute_mlr_pp_tangent(
 
 
 # ---------------------------------------------------------------------------
-# Beta-concatenation (HNN++, Shimizu et al. 2020)
+# Beta-concatenation (HNN++, Shimizu et al. 2021)
 # ---------------------------------------------------------------------------
 
 
@@ -1050,7 +904,7 @@ def _beta_concat(points: Float[Array, "M n_i"], c: ScalarCurvature) -> Float[Arr
         Concatenated point on the Poincaré ball, shape (M * n_i,)
 
     References:
-        Shimizu et al. "Hyperbolic neural networks++." arXiv:2006.08210 (2020).
+        Shimizu et al. "Hyperbolic neural networks++." ICLR 2021, arXiv:2006.08210.
     """
     M, n_i = points.shape
     n = M * n_i  # concatenated dimension
@@ -1176,7 +1030,7 @@ def _busemann_tangent(v: Float[Array, "dim"], omega: Float[Array, "dim"], c: Sca
     ratio with the denominator in closed form: ``tanh(t)/‖v‖·v = √c·expmap_0(v)`` is smooth through
     the origin, and ``‖ω - tanh(t)·v̂‖ ≥ 1 - tanh(1) = 0.24`` bounds its rounding amplification.
     Both forms are exact identities, so the value and its derivative are continuous across the
-    seam. Measured through ``HypRegressionPoincareBusemann`` (float32 vs float64 on the same inputs
+    seam. Measured through ``PoincareBusemannMLR`` (float32 vs float64 on the same inputs
     and parameters, relative to the largest entry, c ∈ {0.3, 1}, random ``ω``): at t = 5 scores
     2.3e-4 → 2.4e-7 and input gradients 1.4e-3 → 2.1e-7; at t = 8 2.2e-1 → 2.0e-7 and 1.0 (no radial
     derivative) → 2.6e-7. For ``ω`` aligned with ``v̂`` the input and kernel gradients are off by 0.1
@@ -1216,23 +1070,25 @@ class Poincare(ManifoldBase):
 
     Args:
         dtype: Target JAX dtype for computations (default: jnp.float32)
-        c: Curvature value (default: 1.0). Must be positive.
 
     Examples:
         >>> import jax.numpy as jnp
-        >>> from hyperbolix.manifolds.poincare import Poincare, VERSION_MOBIUS_DIRECT
+        >>> from hyperbolix.manifolds.poincare import Poincare
         >>>
         >>> # Create manifold with float64 for better precision
         >>> manifold = Poincare(dtype=jnp.float64)
         >>>
-        >>> # Static curvature
-        >>> manifold = Poincare(c=0.1)
-        >>> c = manifold.c  # returns 0.1
+        >>> # The curvature is an argument of every operation, not a property of the manifold
+        >>> d = manifold.dist(jnp.array([0.1, 0.2]), jnp.array([0.3, 0.4]), 0.1)
     """
 
-    VERSION_MOBIUS_DIRECT = VERSION_MOBIUS_DIRECT
-    VERSION_MOBIUS = VERSION_MOBIUS
-    VERSION_METRIC_TENSOR = VERSION_METRIC_TENSOR
+    def origin(self, c: ScalarCurvature, *, dim: int) -> Float[Array, "dim"]:
+        """The origin, the zero vector of length ``dim``, in the manifold's dtype.
+
+        ``c`` does not move it; it is taken so that every model's ``origin`` has the same signature.
+        """
+        del c
+        return jnp.zeros(_point_dim(dim), dtype=self.dtype)
 
     def proj(self, x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
         """Project point onto Poincaré ball by clipping norm."""
@@ -1256,37 +1112,31 @@ class Poincare(ManifoldBase):
         """Möbius gyrovector addition x ⊕ y."""
         return _addition(self._cast(x), self._cast(y), self._cast_c(c), positive_c=True)
 
+    def gyro_difference(self, x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
+        """Möbius gyro-difference ``(⊖x) ⊕ y`` with ``⊖x = -x``: the point ``y`` seen from ``x`` moved to the origin.
+
+        ``addition`` at ``(-x, y)``. Its numerator is already regrouped in ``s = y - x``
+        (``B_x·s - c‖s‖²·x``, ``B_x = 1 - c‖x‖²``) and its denominator is ``B_x·B_y + c‖x - y‖²``,
+        so two close points give a small result without the ``1 - c⟨x, y⟩`` cancellation. Its norm is
+        ``tanh(√c·d(x, y)/2)/√c`` up to the ball chart's ceiling, a scaled distance ``√c·d(x, y)`` of about 12.65
+        in float32 and 27.73 in float64 at every ``c``: for a pair farther apart the result is a point capped at
+        that radius, so ``dist_0(gyro_difference(x, y)) < dist(x, y)``, and no error is raised.
+        """
+        return _addition(-self._cast(x), self._cast(y), self._cast_c(c), positive_c=True)
+
     def scalar_mul(self, r: float | Float[Array, ""], x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
         """Scalar multiplication r ⊗ x on Poincaré ball."""
         x = self._cast(x)
         r_cast = jnp.asarray(r, dtype=x.dtype)
         return _scalar_mul(r_cast, x, self._cast_c(c))  # type: ignore[arg-type]
 
-    def dist(
-        self,
-        x: Float[Array, "dim"],
-        y: Float[Array, "dim"],
-        c: ScalarCurvature,
-        version_idx: int = VERSION_MOBIUS_DIRECT,
-    ) -> Float[Array, ""]:
-        """Compute geodesic distance between Poincaré ball points."""
-        return _dist(self._cast(x), self._cast(y), self._cast_c(c), version_idx)
+    def dist(self, x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
+        """Geodesic distance ``2·arcsinh(√c‖x - y‖/√(B_x·B_y))/√c``, ``B_x = 1 - c‖x‖²``."""
+        return _dist(self._cast(x), self._cast(y), self._cast_c(c))
 
-    def dist_0(self, x: Float[Array, "dim"], c: ScalarCurvature, version_idx: int = VERSION_MOBIUS_DIRECT) -> Float[Array, ""]:
-        """Compute geodesic distance from Poincaré ball origin."""
-        return _dist_0(self._cast(x), self._cast_c(c), version_idx)
-
-    def apollonian_dist(self, x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
-        """Apollonian weak metric δ(x, y) — non-symmetric; symmetrizes to √c·dist(x, y).
-
-        .. warning::
-            Although ``δ`` is non-symmetric, its antisymmetric part is an exact **coboundary**
-            (``δ(x, y) - δ(y, x)`` is a difference of a per-point potential), so it carries
-            **no circulation** and is useless as a quasimetric energy. Do not reach for this
-            expecting genuine asymmetry — use a :meth:`busemann` coordinate fed to an external
-            quasimetric combinator (IQE/MRN) instead.
-        """
-        return _apollonian_dist(self._cast(x), self._cast(y), self._cast_c(c))
+    def dist_0(self, x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
+        """Geodesic distance from the origin, ``2·atanh(√c‖x‖)/√c``."""
+        return _dist_0(self._cast(x), self._cast_c(c))
 
     def expmap(self, v: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
         """Exponential map: map tangent vector v at point x to manifold."""
@@ -1363,10 +1213,11 @@ class Poincare(ManifoldBase):
         z: Float[Array, "out_dim in_dim"],
         r: Float[Array, "out_dim 1"],
         c: ScalarCurvature,
-        min_enorm: float = 1e-15,
+        *,
+        eps: float = 1e-15,
     ) -> Float[Array, "batch out_dim"]:
         """Compute HNN++ multinomial linear regression on the Poincare ball."""
-        return _compute_mlr_pp(self._cast(x), self._cast(z), self._cast(r), self._cast_c(c), min_enorm)
+        return _compute_mlr_pp(self._cast(x), self._cast(z), self._cast(r), self._cast_c(c), eps)
 
     def _compute_mlr_pp_tangent(
         self,
@@ -1374,13 +1225,14 @@ class Poincare(ManifoldBase):
         z: Float[Array, "out_dim in_dim"],
         r: Float[Array, "out_dim 1"],
         c: ScalarCurvature,
-        min_enorm: float = 1e-15,
+        *,
+        eps: float = 1e-15,
     ) -> Float[Array, "batch out_dim"]:
         """``compute_mlr_pp(expmap_0(v), z, r, c)`` from the tangent vector ``v``, without the ball point.
 
         Private: the tangent-input path of the HNN++ layers (see :func:`_compute_mlr_pp_tangent`).
         """
-        return _compute_mlr_pp_tangent(self._cast(v), self._cast(z), self._cast(r), self._cast_c(c), min_enorm)
+        return _compute_mlr_pp_tangent(self._cast(v), self._cast(z), self._cast(r), self._cast_c(c), eps)
 
     def beta_concat(self, points: Float[Array, "M n_i"], c: ScalarCurvature) -> Float[Array, "n"]:
         """Beta-concatenation of M equal-dimensional Poincaré ball points."""
@@ -1397,9 +1249,7 @@ class Poincare(ManifoldBase):
         See Also
         --------
         For an *asymmetric* quasimetric energy, compose this Busemann coordinate with an
-        external Euclidean quasimetric (e.g. IQE/MRN). Do **not** reach for
-        :meth:`apollonian_dist` expecting asymmetry — it is a coboundary (symmetrizes to
-        ``√c·dist``) and cannot deliver circulation.
+        external Euclidean quasimetric (e.g. IQE/MRN).
         """
         return _busemann(self._cast(x), self._cast(v), self._cast_c(c))
 

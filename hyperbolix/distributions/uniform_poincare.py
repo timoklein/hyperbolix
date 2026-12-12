@@ -21,12 +21,13 @@ Dimension key:
   T: total flattened points (rejection sampling, and log_prob's flattened leading axes)
 """
 
+import operator
+
 import jax
 import jax.numpy as jnp
 import numpy as np
 from jaxtyping import Array, Float, PRNGKeyArray
 
-from hyperbolix.manifolds import Manifold
 from hyperbolix.utils.math_utils import asinh as safe_asinh
 from hyperbolix.utils.math_utils import safe_normalize, safe_sqrt
 from hyperbolix.utils.math_utils import sinh as safe_sinh
@@ -85,8 +86,8 @@ _GL_WEIGHTS = (
 def _default_float_dtype() -> jnp.dtype:
     """JAX's current default float dtype — float64 when ``jax_enable_x64`` is set, else float32.
 
-    Used as the last fallback when neither an explicit ``dtype``, a ``center`` nor a
-    ``manifold_module`` says what precision the caller wants.
+    Used as the fallback when neither an explicit ``dtype`` nor a ``center`` says what precision the
+    caller wants.
     """
     return jnp.dtype(jnp.result_type(float))
 
@@ -112,7 +113,7 @@ _SHIFT_DECAY = 40.0
 # ---------------------------------------------------------------------------
 # Volume of geodesic ball
 # ---------------------------------------------------------------------------
-def volume(c: float, n: int, R: float, dtype=None) -> Float[Array, ""]:
+def volume(c: float, *, dim: int, radius: float, dtype=None) -> Float[Array, ""]:
     """Riemannian volume of a geodesic ball B^n_c(R) in n-dim hyperbolic space.
 
     Vol = ω_{n-1} / c^{(n-1)/2} · ∫₀ᴿ sinh^{n-1}(√c·r) dr
@@ -126,13 +127,15 @@ def volume(c: float, n: int, R: float, dtype=None) -> Float[Array, ""]:
 
     Args:
         c: Positive curvature parameter.
-        n: Ambient dimension of the Poincaré ball.
-        R: Geodesic radius of the ball (non-negative; a concrete negative ``R`` raises ``ValueError``).
+        dim: Dimension of the Poincaré ball.
+        radius: Geodesic radius of the ball (non-negative; a concrete negative value raises ``ValueError``).
         dtype: Working/output dtype. Default: JAX's default float dtype.
 
     Returns:
         Scalar volume, of dtype ``dtype``.
     """
+    # A Python int: a NumPy-integer dim made `(n - 1) * log_sinh` float64 under x64.
+    n, R = operator.index(dim), radius
     _check_radius(R)
     working_dtype = jnp.dtype(dtype) if dtype is not None else _default_float_dtype()
     return jnp.exp(_log_volume(c, n, R, working_dtype))
@@ -373,13 +376,13 @@ def _sample_radial(
 # ---------------------------------------------------------------------------
 def sample(
     key: PRNGKeyArray,
-    n: int,
     c: float,
-    R: float,
+    *,
+    dim: int,
+    radius: float,
     sample_shape: tuple[int, ...] = (),
     center: Float[Array, "n"] | None = None,
     dtype=None,
-    manifold_module: Manifold | None = None,
 ) -> Float[Array, "... n"]:
     """Sample uniformly from a geodesic ball in the Poincaré model.
 
@@ -394,14 +397,13 @@ def sample(
 
     Args:
         key: JAX PRNG key.
-        n: Dimension of the Poincaré ball.
         c: Positive curvature parameter.
-        R: Geodesic radius of the ball (non-negative; a concrete negative ``R`` raises ``ValueError``).
+        dim: Dimension of the Poincaré ball (keyword-only).
+        radius: Geodesic radius of the ball (keyword-only; non-negative, a concrete negative value raises
+            ``ValueError``).
         sample_shape: Batch shape of samples. Default: () → single sample.
         center: Center of the geodesic ball, shape (n,). Default: origin.
-        dtype: Output dtype. Default: inferred, in order of preference, from ``center``,
-            then ``manifold_module``, then JAX's default float dtype.
-        manifold_module: Optional Manifold instance. Default: Poincare(dtype).
+        dtype: Output dtype. Default: ``center``'s dtype, else JAX's default float dtype.
 
     Returns:
         Samples on the Poincaré ball, shape ``sample_shape + (n,)``.
@@ -412,31 +414,27 @@ def sample(
         >>> from hyperbolix.distributions import uniform_poincare
         >>>
         >>> key = jax.random.PRNGKey(0)
-        >>> x = uniform_poincare.sample(key, n=2, c=1.0, R=1.0, sample_shape=(100,))
+        >>> x = uniform_poincare.sample(key, 1.0, dim=2, radius=1.0, sample_shape=(100,))
         >>> x.shape
         (100, 2)
     """
     # Resolve the working dtype the same way the wrapped-normal siblings do: an explicit
     # ``dtype`` wins, otherwise it is inferred from the caller's own array (``center`` here,
-    # ``mu`` there). Only when the caller supplies neither does a default apply — the manifold's
-    # dtype if one was passed, else JAX's default float dtype. Hardcoding float64 here silently
-    # upcast float32 pipelines and warned whenever ``jax_enable_x64`` was off.
+    # ``mu`` there). Only when the caller supplies neither does JAX's default float dtype apply.
+    # Hardcoding float64 here silently upcast float32 pipelines and warned whenever
+    # ``jax_enable_x64`` was off.
+    n, R = dim, radius
     _check_radius(R)
     if dtype is not None:
         dtype = jnp.dtype(dtype)
     elif center is not None:
         dtype = jnp.dtype(center.dtype)
-    elif manifold_module is not None:
-        dtype = jnp.dtype(manifold_module.dtype)
     else:
         dtype = _default_float_dtype()
 
-    if manifold_module is not None:
-        manifold = manifold_module
-    else:
-        from ..manifolds.poincare import Poincare
+    from ..manifolds.poincare import Poincare
 
-        manifold = Poincare(dtype=dtype)
+    manifold = Poincare(dtype=dtype)
 
     k1, k2 = jax.random.split(key)
 
@@ -469,9 +467,9 @@ def sample(
 def log_prob(
     x: Float[Array, "... n"],
     c: float,
-    R: float,
+    *,
+    radius: float,
     center: Float[Array, "n"] | None = None,
-    manifold_module: Manifold | None = None,
 ) -> Float[Array, "..."]:
     """Log-probability of the Riemannian-uniform distribution on B(center, R).
 
@@ -480,21 +478,19 @@ def log_prob(
     Args:
         x: Point(s) on the Poincaré ball, shape (..., n).
         c: Positive curvature parameter.
-        R: Geodesic radius of the ball (non-negative; a concrete negative ``R`` raises ``ValueError``).
+        radius: Geodesic radius of the ball (keyword-only; non-negative, a concrete negative value raises
+            ``ValueError``).
         center: Center of the geodesic ball, shape (n,). Default: origin.
-        manifold_module: Optional Manifold instance. Default: Poincare(x.dtype).
 
     Returns:
-        Log-probability, shape (...), in the manifold's dtype (``x``'s dtype without ``manifold_module``).
+        Log-probability, shape (...), in ``x``'s dtype.
     """
+    R = radius
     _check_radius(R)
-    if manifold_module is not None:
-        manifold = manifold_module
-    else:
-        from ..manifolds.poincare import Poincare
+    from ..manifolds.poincare import Poincare
 
-        manifold = Poincare(dtype=x.dtype)
-    # The manifold's dtype decides (x's dtype by default): cast the points and the center at the boundary.
+    manifold = Poincare(dtype=x.dtype)
+    # x's dtype decides: cast the center at the boundary.
     dtype = manifold.dtype
     x = manifold._cast(x)
     if center is not None:

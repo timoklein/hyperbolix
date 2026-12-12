@@ -1,88 +1,110 @@
 # Attention & Transformer
 
-Three hyperbolic attention variants from the Hypformer paper (Yang et al. 2025,
-Section 4.3). All operate on hyperboloid points and support independent curvatures for
-input (`c_in`), attention computation (`c_attn`), and output (`c_out`), plus **causal
-(autoregressive) masking** via `causal=True`. `c_attn` and `c_out` default to `c_in`, so
-a call that passes only `c_in` keeps all three curvatures equal. For complexity/use-case trade-offs see
-the [NN Layers guide](../../user-guide/nn-layers.md#attention-normalization-positional-encoding).
+The three attention variants of Hypformer (Yang et al. 2024; its linear attention is Sec. 4.3)
+operate on ambient hyperboloid points, with `in_dim = d_in + 1` and `out_dim = d_out + 1`. Each
+takes three
+curvatures: `c` for the input, `c_attn` for the attention computation and `c_out` for the output.
+`c_attn` and `c_out` default to `c`, so a call that passes only `c` keeps all three equal. For
+when to use which variant, see the
+[NN Layers guide](../../user-guide/nn-layers.md#attention-normalization-positional-encoding).
 
-The supporting utilities (`spatial_to_hyperboloid`, `lorentz_midpoint`,
-`focus_transform`) are documented under [Primitives](primitives.md). The Hypformer
-transformation component `HTCLinear` (used for MLP sublayers) is on the
-[Linear](linear.md) page; HRC normalization is on the
+| Class | Attention | Cost in sequence length `N` |
+|---|---|---|
+| `HyperboloidLinearAttention` | focused linear attention | `O(N)` |
+| `HyperboloidSoftmaxAttention` | softmax over `<Q_s, K_s> / sqrt(D)`, with a spatial residual | `O(N²)` |
+| `HyperboloidFullAttention` | full Lorentzian attention | `O(N²)` |
+
+The supporting functions `spatial_to_hyperboloid`, `hyperboloid_midpoint` and `focus_transform`
+are documented under [Primitives](primitives.md). `HyperboloidHTCLinear`, used for the MLP
+sublayers, is on the [Linear](linear.md) page, and the HRC normalizations are on the
 [Normalization](normalization.md) page.
 
 ## Attention modules
 
-`HyperbolicFullAttention` aggregates each head's values with `lorentz_midpoint`. Since 1.7.0 its
-default is the single-GEMM centroid (`centroid_form="gemm"`), several times faster and leaner than
-the cancellation-free `"variance"` form, the default before; in float32 it loses accuracy once the
-values pass scaled radius about 6. Pass `centroid_form="variance"` for far values, together with
-`score_dtype`, or to reproduce 1.6.0's outputs bit for bit (see "Centroid form" in the class
-docstring and [the attention score floor](../../user-guide/numerical-stability.md#attention-score-floor)).
+`HyperboloidFullAttention` aggregates each head's values with `hyperboloid_midpoint`. Its
+default `centroid_form="gemm"` uses matrix products and less memory. `centroid_form="variance"`
+is the cancellation-free option for values past scaled radius about `6` in float32 (see
+"Centroid form" in the class docstring and
+[the attention score floor](../../user-guide/numerical-stability/limits-by-layer.md#attention)).
 
-::: hyperbolix.nn_layers.HyperbolicLinearAttention
+!!! note "Differs from the reference: linear and softmax attention"
+    `HyperboloidLinearAttention` has no focus temperature, because Hypformer's learnable `norm_scale` cancels in the kernel ratio; `eps=1e-6` restores Hypformer's ReLU floor.
+    The library fixes Hypformer's kernel-ratio denominator: an added `1e-6` shrinks a head whose features sit at their floor, so the library floors the denominator at `finfo.tiny` instead.
+    The spatial residual `nnx.Linear(D, D)` of `HyperboloidLinearAttention` keeps Flax's default init where Hypformer's keeps PyTorch's; `HyperboloidSoftmaxAttention` has the same residual, and Hypformer's code has no softmax variant.
+
+!!! note "Differs from the reference: full attention"
+    `HyperboloidFullAttention` keeps its temperature positive as `tau = exp(log_tau)`, initialized at Hypformer's `sqrt(out_dim - 1)`.
+    It omits Hypformer's score bias, which cancels in the softmax, and uses the constant `2/c` where Hypformer hard-codes the value `2` of `c = 1`.
+    It aggregates values with `centroid_form="gemm"`, flooring at `eps=1e-7` and rebuilding the time coordinate, and averages the heads with the `"variance"` midpoint.
+
+::: hyperbolix.nn.HyperboloidLinearAttention
     options:
       heading_level: 3
 
-::: hyperbolix.nn_layers.HyperbolicSoftmaxAttention
+::: hyperbolix.nn.HyperboloidSoftmaxAttention
     options:
       heading_level: 3
 
-::: hyperbolix.nn_layers.HyperbolicFullAttention
+::: hyperbolix.nn.HyperboloidFullAttention
     options:
       heading_level: 3
 
 ## Latent attention (HELM)
 
-`LorentzMLA` is the attention block of HELM (He et al. 2025): DeepSeek-style
-multi-head latent attention on the hyperboloid. Keys and values are decompressed from
-one low-rank latent point per token, queries and keys carry a decoupled
-[HOPE](positional-encoding.md)-rotated slice, and each head averages its values with
-the weighted Lorentzian centroid. It takes one model curvature `c` and supports
-causal, packed-sequence (`segment_ids`) and padding (`attention_mask`) masks. For
-bfloat16 training, `score_dtype=jnp.float32` forms the attention scores in float32 (see
-[the attention score floor](../../user-guide/numerical-stability.md#attention-score-floor)). The
-mixture-of-curvature feed-forward block that pairs with it is on the
+`HyperboloidMLA` is the attention block of HELM (He et al. 2025): DeepSeek-style multi-head
+latent attention on the hyperboloid. Keys and values are decompressed from one low-rank latent
+point per token. Queries and keys carry a decoupled slice rotated by [HOPE](positional-encoding.md).
+Each head averages its values with the weighted Lorentzian centroid. The layer takes one model
+curvature `c`, and supports causal, packed-sequence (`segment_ids`) and padding
+(`attention_mask`) masks.
+
+The two attention-score einsums run at `MATMUL_PRECISION` by default.
+`score_precision=jax.lax.Precision.DEFAULT` lowers the precision of the scores only; the centroid
+product stays at `HIGHEST`. For bfloat16 training, `score_dtype=jnp.float32` forms the attention
+scores in float32 (see
+[the attention score floor](../../user-guide/numerical-stability/limits-by-layer.md#attention)).
+The mixture-of-curvature feed-forward block that pairs with this layer is on the
 [Mixture of Curvature Experts](moe.md) page.
 
-::: hyperbolix.nn_layers.LorentzMLA
+!!! note "Differs from the reference"
+    `HyperboloidMLA` keeps its temperature positive as `tau = exp(log_tau)`, initialized at HELM's `sqrt(num_heads * qk_head_dim)`, and omits HELM's score bias, which cancels in the softmax.
+    It implements only HELM's direct-query path (`q_lora_rank = 0`) and has no YaRN `mscale`.
+    Each head averages its values with `centroid_form="gemm"`, flooring at `eps=1e-7` and rebuilding the time coordinate; `centroid_form="variance"` stays available for far values.
+
+::: hyperbolix.nn.HyperboloidMLA
     options:
       heading_level: 3
 
 ## Causal (autoregressive) masking
 
-All three variants support `causal=True`: position `n` attends only to positions
-`m ≤ n`, required for autoregressive tasks. Masking is JIT-compatible.
+All three Hypformer variants and `HyperboloidMLA` take `causal=True`: position `n` then attends
+only to positions `m ≤ n`, as autoregressive tasks require. The masks compile under `jax.jit`.
 
-!!! info "How causal masking is implemented"
-    - **`HyperbolicSoftmaxAttention`** / **`HyperbolicFullAttention`**: lower-triangular
-      mask on the score matrix before softmax, which sets the masked scores to the finite
-      value `-1e18` — O(N²) in both modes.
-    - **`HyperbolicLinearAttention`**: a cumulative-sum recurrence (`jax.lax.scan`,
-      Katharopoulos et al. 2020): `S_i = Σ_{j≤i} φ(K_j) V_jᵀ`, O(1) per step →
-      **O(N) total**, well-suited to long autoregressive sequences. Since 1.7.0 the running
-      sums are carried in at least float32 when the layer runs in bfloat16 or float16, so the
-      bfloat16 error no longer grows with the sequence (see the class docstring).
+`HyperboloidSoftmaxAttention` and `HyperboloidFullAttention` apply a lower-triangular mask to the
+score matrix before the softmax, which sets masked scores to the finite value `-1e18`; the cost
+stays `O(N²)`. `HyperboloidLinearAttention` runs a cumulative-sum recurrence in `jax.lax.scan`
+(Katharopoulos et al. 2020), `S_i = Σ_{j≤i} φ(K_j) V_jᵀ`, at `O(1)` per step and `O(N)` in
+total, which suits long autoregressive sequences. When the layer runs in bfloat16 or float16, the
+running sums are carried in at least float32, so that their rounding error does not grow with
+the sequence length.
 
 ## Example
 
 ```python
 import jax, jax.numpy as jnp
 from flax import nnx
-from hyperbolix.manifolds import Hyperboloid
-from hyperbolix.nn_layers import HyperbolicLinearAttention
+from hyperbolix.nn import HyperboloidLinearAttention
 
-hyperboloid = Hyperboloid()
 B, N, A_in, D_out = 4, 8, 9, 8  # 8-dim spatial + 1 time
 spatial = jax.random.normal(jax.random.PRNGKey(0), (B, N, A_in - 1)) * 0.1
 time = jnp.sqrt(jnp.sum(spatial**2, axis=-1, keepdims=True) + 1.0)
 x = jnp.concatenate([time, spatial], axis=-1)  # (B, N, A_in) on the hyperboloid
 
-attn = HyperbolicLinearAttention(in_features=A_in, out_features=D_out, num_heads=2, power=2.0, rngs=nnx.Rngs(0))
-y = attn(x, c_in=1.0, c_attn=1.0, c_out=1.0)          # bidirectional
-y_causal = attn(x, c_in=1.0, c_attn=1.0, c_out=1.0, causal=True)
+attn = HyperboloidLinearAttention(
+    in_dim=A_in, out_dim=D_out + 1, num_heads=2, power=2.0, rngs=nnx.Rngs(0)
+)
+y = attn(x, 1.0, c_attn=1.0, c_out=1.0, causal=False)  # bidirectional
+y_causal = attn(x, 1.0, c_attn=1.0, c_out=1.0, causal=True)
 print(y.shape)  # (4, 8, 9) — D_out spatial + 1 time
 ```
 

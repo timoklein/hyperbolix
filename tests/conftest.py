@@ -181,7 +181,8 @@ def on_gpu() -> bool:
 
     The few tests whose float32 bound or bit-equality check cannot hold on a GPU take a GPU bound or
     reference from this, each with the measured A100 value beside it; on CPU they check exactly what
-    they checked before. List and reasons: ``docs/user-guide/numerical-stability.md#gpu-test-suite``.
+    they checked before. List: ``grep -rn on_gpu tests/``; reasons:
+    ``DEVELOPER_GUIDE.md#running-the-test-suite-on-a-gpu``.
     """
     return jax.default_backend() == "gpu"
 
@@ -258,7 +259,7 @@ def manifold_and_c(request: pytest.FixtureRequest, dtype: jnp.dtype, seed_jax: i
 
 @pytest.fixture(scope="package")
 def poincare_and_c(dtype: jnp.dtype, seed_jax: int):
-    """(Poincare, c) for Poincaré-specific tests (Möbius gyration, Apollonian metric)."""
+    """(Poincare, c) for Poincaré-specific tests (Möbius gyration)."""
     return _make_manifold_and_c("poincare", dtype, seed_jax)
 
 

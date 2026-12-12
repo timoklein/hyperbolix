@@ -7,9 +7,10 @@ old file passed unchanged with a 2x-wrong Poincare distance: every assertion in 
 
 What each contract now checks:
 
-* jit   — the jitted call equals the eager call (exactly for ``dist``, to within a ULP for the
-          composite maps — see ULP_TOL), the distance equals an independent closed form, and a
-          second call with the same signature does not retrace (the trace counter of
+* jit   — the jitted call equals the eager call (``dist`` to within JIT_DIST_ULPS, the exp and log
+          maps to within ULP_TOL — XLA fusion inside jit can differ from eager op-by-op by an ulp or
+          two), the distance equals an independent closed form, and a second call with the same
+          signature does not retrace (the trace counter of
           ``_counted``); the old tests only called a jitted function twice with different values
           and asserted the two results differed.
 * vmap  — the batched call equals a Python loop over the eager call, element for element.
@@ -34,9 +35,9 @@ import pytest
 
 from hyperbolix.manifolds.euclidean import Euclidean
 from hyperbolix.manifolds.halfspace import HalfSpace
-from hyperbolix.manifolds.hyperboloid import VERSION_DEFAULT, Hyperboloid
+from hyperbolix.manifolds.hyperboloid import Hyperboloid
 from hyperbolix.manifolds.klein import Klein
-from hyperbolix.manifolds.poincare import VERSION_MOBIUS_DIRECT, Poincare
+from hyperbolix.manifolds.poincare import Poincare
 from hyperbolix.manifolds.proper_velocity import ProperVelocity
 from hyperbolix.manifolds.stereographic import Stereographic
 
@@ -98,7 +99,6 @@ class ManifoldCase(NamedTuple):
     name: str
     make: Callable[[jnp.dtype], object]
     c: float
-    version_idx: int | None
     x_raw: list[float]
     y_raw: list[float]
     x2_raw: list[float]
@@ -112,7 +112,6 @@ CASES = [
         name="Euclidean",
         make=lambda dtype: Euclidean(dtype=dtype),
         c=0.0,
-        version_idx=None,
         # d = √2 — the old Euclidean "no recompilation" test compared this to the equally
         # translation-invariant d([1,1],[2,2]) and so would have passed for any constant.
         x_raw=[0.0, 0.0],
@@ -126,7 +125,6 @@ CASES = [
         name="PoincareBall",
         make=lambda dtype: Poincare(dtype=dtype),
         c=1.0,
-        version_idx=VERSION_MOBIUS_DIRECT,
         x_raw=[0.1, 0.2],
         y_raw=[0.3, 0.4],
         x2_raw=[0.15, 0.25],
@@ -138,7 +136,6 @@ CASES = [
         name="Hyperboloid",
         make=lambda dtype: Hyperboloid(dtype=dtype),
         c=1.0,
-        version_idx=VERSION_DEFAULT,
         x_raw=[1.0, 0.1, 0.2],
         y_raw=[1.0, 0.3, 0.4],
         x2_raw=[1.0, 0.15, 0.25],
@@ -150,7 +147,6 @@ CASES = [
         name="ProperVelocity",
         make=lambda dtype: ProperVelocity(dtype=dtype),
         c=1.0,
-        version_idx=None,
         x_raw=[0.1, 0.2],
         y_raw=[0.3, 0.4],
         x2_raw=[0.15, 0.25],
@@ -162,7 +158,6 @@ CASES = [
         name="Klein",
         make=lambda dtype: Klein(dtype=dtype),
         c=1.0,
-        version_idx=None,
         x_raw=[0.1, 0.2],
         y_raw=[0.3, 0.4],
         x2_raw=[0.15, 0.25],
@@ -174,7 +169,6 @@ CASES = [
         name="HalfSpace",
         make=lambda dtype: HalfSpace(dtype=dtype),
         c=1.0,
-        version_idx=None,
         # Last coordinate is the height (> 0); o = (0, 1) at c = 1.
         x_raw=[0.1, 0.5],
         y_raw=[0.3, 0.9],
@@ -187,11 +181,10 @@ CASES = [
 
 CASE_IDS = [case.name for case in CASES]
 
-# jit-vs-eager is asserted at *zero* tolerance wherever that holds (it does for ``dist`` on all
-# six manifolds, and for every vmap-vs-loop comparison below). XLA is free to fuse and reorder
-# float operations inside a jitted trace, and for the composite exp/log maps that costs a single
-# ULP, so those two use ULP_TOL. Both bounds are many orders of magnitude tighter than any
-# semantic difference (a dropped factor, a wrong ``version_idx`` branch) could hide in.
+# XLA is free to fuse and reorder float operations inside a jitted trace, which can cost 1 ULP
+# against eager op-by-op execution, so the jitted exp and log maps are compared with ULP_TOL (the
+# jitted ``dist`` with the tighter JIT_DIST_ULPS below). Both bounds are many orders of magnitude
+# tighter than any semantic difference (a dropped factor, a wrong branch) could hide in.
 ULP_TOL = {"rtol": 1e-13, "atol": 1e-15}
 
 # Tolerance for "the float64 kernel on float32-rounded inputs matches it on exact inputs" in
@@ -211,10 +204,9 @@ def _prepare(case: ManifoldCase, dtype: jnp.dtype):
 
 
 def _dist_fn(case: ManifoldCase, manifold):
-    """``dist`` with the case's (static) ``version_idx`` bound, leaving ``(x, y, c)``."""
-    if case.version_idx is None:
-        return manifold.dist
-    return functools.partial(manifold.dist, version_idx=case.version_idx)
+    """The case's ``dist``, taking ``(x, y, c)``."""
+    del case
+    return manifold.dist
 
 
 def _counted(fn: Callable) -> tuple[Callable, list[int]]:
@@ -242,9 +234,22 @@ def _counted(fn: Callable) -> tuple[Callable, list[int]]:
 # ---------------------------------------------------------------------------
 # Contracts
 
+# ``dist`` under jit (and jit(vmap)) against eager (and vmap alone), in ulps of the eager value. ULP_TOL's
+# rtol=1e-13 is about 640 ulps of the Poincare distance here, so a jit-only change of up to ~640 ulps would pass
+# it. Measured largest distance over the six cases, jax 0.12.1: CPU 1 ulp, A100 2 ulps, both for the Poincare ball
+# only (its eager distance runs op by op since 2.0 dropped the constant-index ``lax.switch``); 0 for the other five
+# on both backends.
+JIT_DIST_ULPS = {False: 1, True: 2}
+
+
+def _assert_within_ulps(got, want, max_ulps: int) -> None:
+    """``|got - want| <= max_ulps`` ulps of ``want``, elementwise."""
+    got, want = np.asarray(got), np.asarray(want)
+    assert np.all(np.abs(got - want) <= max_ulps * np.spacing(np.abs(want))), (got, want, max_ulps)
+
 
 @pytest.mark.parametrize("case", CASES, ids=CASE_IDS)
-def test_jit_matches_eager_and_reuses_cache(case: ManifoldCase) -> None:
+def test_jit_matches_eager_and_reuses_cache(case: ManifoldCase, on_gpu: bool) -> None:
     """Jitted calls must equal eager calls, and must not recompile on the second call."""
     manifold, x, y, x2, y2, v = _prepare(case, jnp.float64)
     dist = _dist_fn(case, manifold)
@@ -254,11 +259,11 @@ def test_jit_matches_eager_and_reuses_cache(case: ManifoldCase) -> None:
 
     counted_dist, dist_traces = _counted(dist)
     dist_jit = jax.jit(counted_dist)
-    assert jnp.allclose(dist_jit(x, y, case.c), dist(x, y, case.c), rtol=0, atol=0)
+    _assert_within_ulps(dist_jit(x, y, case.c), dist(x, y, case.c), JIT_DIST_ULPS[on_gpu])
     assert len(dist_traces) == 1
 
     # Second call, same shapes/dtypes/static arguments: must reuse the existing trace.
-    assert jnp.allclose(dist_jit(x2, y2, case.c), dist(x2, y2, case.c), rtol=0, atol=0)
+    _assert_within_ulps(dist_jit(x2, y2, case.c), dist(x2, y2, case.c), JIT_DIST_ULPS[on_gpu])
     assert len(dist_traces) == 1
 
     expmap_jit = jax.jit(manifold.expmap)
@@ -269,7 +274,7 @@ def test_jit_matches_eager_and_reuses_cache(case: ManifoldCase) -> None:
 
 
 @pytest.mark.parametrize("case", CASES, ids=CASE_IDS)
-def test_vmap_matches_per_point_loop(case: ManifoldCase) -> None:
+def test_vmap_matches_per_point_loop(case: ManifoldCase, on_gpu: bool) -> None:
     """Batched calls must equal a Python loop over the single-point calls, element for element."""
     manifold, x, y, x2, y2, v = _prepare(case, jnp.float64)
     dist = _dist_fn(case, manifold)
@@ -289,9 +294,9 @@ def test_vmap_matches_per_point_loop(case: ManifoldCase) -> None:
     proj_batched = jax.vmap(manifold.proj, in_axes=(0, None))(x_batch, case.c)
     assert jnp.allclose(proj_batched, jnp.stack([manifold.proj(x, case.c), manifold.proj(x2, case.c)]), rtol=0, atol=0)
 
-    # vmap and jit compose without changing the result.
+    # vmap and jit compose without changing the result beyond XLA fusion rounding (JIT_DIST_ULPS).
     composed = jax.jit(lambda a, b: jax.vmap(dist, in_axes=(0, 0, None))(a, b, case.c))(x_batch, y_batch)
-    assert jnp.allclose(composed, dist_batched, rtol=0, atol=0)
+    _assert_within_ulps(composed, dist_batched, JIT_DIST_ULPS[on_gpu])
 
 
 @pytest.mark.parametrize("case", CASES, ids=CASE_IDS)
@@ -378,7 +383,7 @@ def test_dtype_policy_casts_inputs_to_manifold_dtype(case: ManifoldCase) -> None
 #
 # The documented contract is single-point + explicit ``jax.vmap``, but a number of call sites hand
 # these ops a ``(B, dim)`` array directly and rely on the last-axis reductions broadcasting --
-# ``tests/nn_layers/test_regression_layers.py::test_linear_then_regression_poincare`` is one, via
+# ``tests/nn/test_regression_layers.py::test_linear_then_regression_poincare`` is one, via
 # ``Poincare.proj``. Nothing pinned that, so the ``safe_norm`` sweep could turn a whole-array
 # reduction (a scalar, which broadcasts against anything) into a last-axis one (shape ``(B,)``,
 # which does not) and the breakage surfaced only in an unrelated layer test.
@@ -531,7 +536,7 @@ def _dtype_test_arguments(manifold, name: str, point_dtype: jnp.dtype) -> dict[s
         known["v"] = raw[3]  # tangent at the origin
     args = {}
     for param in inspect.signature(getattr(manifold, name)).parameters:
-        if param in ("c", "min_enorm", "atol", "version_idx"):
+        if param in ("c", "eps", "atol", "smoothed", "score_form"):
             continue  # defaults (``c`` is set by the caller)
         value = known[param]  # KeyError: a new argument name needs a rule above
         if isinstance(value, jax.Array) and jnp.issubdtype(value.dtype, jnp.inexact):

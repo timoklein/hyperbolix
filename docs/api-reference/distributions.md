@@ -4,11 +4,10 @@ Probability distributions on hyperbolic manifolds.
 
 ## Overview
 
-Hyperbolix provides wrapped normal distributions (Poincaré ball, hyperboloid) and a Riemannian-uniform distribution on a Poincaré geodesic ball, as plain functions. Uses include:
-
-- Variational Autoencoders (VAEs) with hyperbolic latent spaces
-- Bayesian neural networks on manifolds
-- Uncertainty quantification in hyperbolic embeddings
+Hyperbolix provides wrapped normal distributions on the Poincaré ball and the hyperboloid, and a
+uniform distribution on a geodesic ball of the Poincaré ball, as plain functions. Typical uses are
+hyperbolic latent spaces in variational autoencoders, Bayesian neural networks on manifolds, and
+uncertainty estimates for hyperbolic embeddings.
 
 ## Riemannian Uniform Distribution
 
@@ -19,12 +18,16 @@ Hyperbolix provides wrapped normal distributions (Poincaré ball, hyperboloid) a
       show_source: true
       heading_level: 4
 
-Samples uniformly with respect to the Riemannian volume measure within a geodesic ball $B(\text{center}, R)$ on the Poincaré ball. Uses geodesic polar decomposition: direction from $S^{n-1}$ (Muller method), radial component from $p(r) \propto \sinh^{n-1}(\sqrt{c}\,r)$.
+`uniform_poincare` samples uniformly with respect to the Riemannian volume within a geodesic
+ball $B(\text{center}, R)$ of the Poincaré ball. It draws in geodesic polar coordinates: the
+direction from $S^{n-1}$ by Muller's method, and the radius from
+$p(r) \propto \sinh^{n-1}(\sqrt{c}\,r)$. For $n = 2$ the radius has a closed form through
+$u = \cosh(\sqrt{c}\,r) - 1$. For $n \geq 3$ it is drawn by rejection sampling in a
+`jax.lax.while_loop`, which compiles under `jax.jit`; radii too small or too large for the loop
+are drawn in closed form. Use it for uniform priors in hyperbolic VAEs, or to spread test points
+evenly over a geodesic ball.
 
-- For $n=2$: closed-form radial sampling via $u = \cosh(\sqrt{c}\,r) - 1$
-- For $n \geq 3$: rejection sampling with `jax.lax.while_loop` (JIT-compatible); for radii too small or too large for the loop, the radius is drawn in closed form.
-
-**Usage:**
+#### Example
 
 ```python
 from hyperbolix.distributions import uniform_poincare
@@ -37,7 +40,7 @@ key = jax.random.PRNGKey(42)
 
 # Sample 100 points uniformly from geodesic ball B(origin, R=1.0) in 2D
 # (n is the manifold dimension; the sample count goes in sample_shape)
-samples = uniform_poincare.sample(key, n=2, c=1.0, R=1.0, sample_shape=(100,))
+samples = uniform_poincare.sample(key, 1.0, dim=2, radius=1.0, sample_shape=(100,))
 print(samples.shape)  # (100, 2)
 
 # All samples inside the geodesic ball
@@ -45,21 +48,28 @@ inside = jax.vmap(poincare.dist_0, in_axes=(0, None))(samples, 1.0) <= 1.0
 print(inside.all())  # True
 
 # Volume of geodesic ball (2D closed-form: 2π(cosh R - 1)/c)
-vol = uniform_poincare.volume(c=1.0, n=2, R=1.0)
+vol = uniform_poincare.volume(1.0, dim=2, radius=1.0)
 print(vol)  # ~3.412 = 2π(cosh 1 − 1)
 
 # Log probability (constant inside ball, -inf outside); batches natively over leading axes
-log_p = uniform_poincare.log_prob(samples, c=1.0, R=1.0)
+log_p = uniform_poincare.log_prob(samples, 1.0, radius=1.0)
 print(jnp.allclose(log_p, log_p[0]))  # True — uniform
 ```
 
-**Use cases**: uniform priors for hyperbolic VAEs, and test points spread evenly over a geodesic ball.
-
 ## Wrapped Normal Distribution
 
-The wrapped normal distribution extends the Gaussian distribution to hyperbolic manifolds by wrapping Euclidean Gaussians via the exponential map.
+The wrapped normal distribution carries a Euclidean Gaussian onto a hyperbolic manifold with the
+exponential map. `sample` and `log_prob` take the noise through one of two keyword arguments:
 
-`sample` and `log_prob` take the noise as one of two keywords. `scale=` takes standard deviations: a scalar, a vector `(n,)` of per-axis values, or `(B, n)` with one row per mean. `cov=` takes a full covariance, `(n, n)` or `(B, n, n)`. The older `sigma` argument still works until 2.0, with a `DeprecationWarning`, but it reads every 2-D array as a covariance, so a `(B, n)` batch of standard deviations passed as `sigma` is misread; use `scale=` for it.
+| Argument | Accepts |
+|---|---|
+| `scale=` | standard deviations: a scalar, a vector `(n,)` of per-axis values, or `(B, n)` with one row per mean |
+| `cov=` | a full covariance, `(n, n)` or `(B, n, n)` |
+
+!!! note "Differs from the reference"
+    `wrapped_normal_hyperboloid` follows Nagano et al. (2019), and `wrapped_normal_poincare` follows Mathieu et al. (2019).
+    HyperbolicCV's hyperboloid log-determinant lacks `√c` and is correct only at `c = 1`; the library fixes it with the curvature-general form `(n - 1)·log(sinh(√c·r)/(√c·r))`.
+    HyperbolicCV multiplies the covariance by `2.5/sqrt(dim)` above dimension 6, while the library uses `scale=` and `cov=` as given, so pass a pre-multiplied `cov=` to match it.
 
 ### Poincaré Wrapped Normal
 
@@ -96,9 +106,7 @@ std = 0.1
 
 # Sample
 key = jax.random.PRNGKey(42)
-samples = wrapped_normal_poincare.sample(
-    key, mean_proj, c=1.0, scale=std, sample_shape=(100,), manifold_module=poincare
-)
+samples = wrapped_normal_poincare.sample(key, mean_proj, 1.0, scale=std, sample_shape=(100,))
 print(samples.shape)  # (100, 2)
 
 # Samples lie on Poincaré ball
@@ -110,15 +118,19 @@ print(jnp.all(norms < 1.0 / jnp.sqrt(1.0)))  # True
 
 ```python
 # Compute log probability of samples (the 100 points broadcast against the one mean)
-log_probs = wrapped_normal_poincare.log_prob(samples, mean_proj, c=1.0, scale=std, manifold_module=poincare)
+log_probs = wrapped_normal_poincare.log_prob(samples, mean_proj, 1.0, scale=std)
 print(log_probs.shape)  # (100,)
 
 # Higher probability near mean
 point_near_mean = poincare.proj(jnp.array([0.21, 0.29]), c=1.0)
 point_far = poincare.proj(jnp.array([0.7, 0.7]), c=1.0)
 
-print(f"Log prob (near): {wrapped_normal_poincare.log_prob(point_near_mean, mean_proj, c=1.0, scale=std, manifold_module=poincare):.4f}")
-print(f"Log prob (far): {wrapped_normal_poincare.log_prob(point_far, mean_proj, c=1.0, scale=std, manifold_module=poincare):.4f}")
+print(
+    f"Log prob (near): {wrapped_normal_poincare.log_prob(point_near_mean, mean_proj, 1.0, scale=std):.4f}"
+)
+print(
+    f"Log prob (far): {wrapped_normal_poincare.log_prob(point_far, mean_proj, 1.0, scale=std):.4f}"
+)
 ```
 
 ### Hyperboloid Distribution
@@ -132,19 +144,14 @@ hyperboloid = Hyperboloid()
 
 # Mean on hyperboloid (ambient coordinates)
 mean_space = jnp.array([0.2, 0.3, -0.1])
-mean_ambient = jnp.concatenate([
-    jnp.array([jnp.sqrt(jnp.sum(mean_space**2) + 1.0)]),
-    mean_space
-])
+mean_ambient = jnp.concatenate([jnp.array([jnp.sqrt(jnp.sum(mean_space**2) + 1.0)]), mean_space])
 
 # Sample
 key = jax.random.PRNGKey(123)
-samples = wrapped_normal_hyperboloid.sample(
-    key, mean_ambient, c=1.0, scale=0.15, sample_shape=(50,), manifold_module=hyperboloid
-)
+samples = wrapped_normal_hyperboloid.sample(key, mean_ambient, 1.0, scale=0.15, sample_shape=(50,))
 
 # Compute log probabilities
-log_probs = wrapped_normal_hyperboloid.log_prob(samples, mean_ambient, c=1.0, scale=0.15, manifold_module=hyperboloid)
+log_probs = wrapped_normal_hyperboloid.log_prob(samples, mean_ambient, 1.0, scale=0.15)
 ```
 
 ## VAE Example
@@ -176,12 +183,16 @@ class HyperbolicVAE(nnx.Module):
     def __call__(self, x, key):
         h = jax.nn.relu(self.encoder(x))
         mean = jax.vmap(poincare.expmap_0, in_axes=(0, None))(self.mean_head(h), c)  # on the ball
-        std = jnp.exp(self.log_std_head(h))  # (B, latent_dim): per-axis standard deviations, one row per mean
-        z = wrapped_normal_poincare.sample(key, mean, c=c, scale=std)  # one draw per row: (B, latent_dim)
+        std = jnp.exp(
+            self.log_std_head(h)
+        )  # (B, latent_dim): per-axis standard deviations, one row per mean
+        z = wrapped_normal_poincare.sample(
+            key, mean, c, scale=std
+        )  # one draw per row: (B, latent_dim)
         recon = self.decoder(jax.vmap(poincare.logmap_0, in_axes=(0, None))(z, c))
         # One-sample Monte Carlo KL(q(z|x) || p(z)), prior = wrapped normal at the origin with scale 1
-        log_q = wrapped_normal_poincare.log_prob(z, mean, c=c, scale=std)  # (B,)
-        log_p = wrapped_normal_poincare.log_prob(z, jnp.zeros(z.shape[-1]), c=c, scale=1.0)  # (B,)
+        log_q = wrapped_normal_poincare.log_prob(z, mean, c, scale=std)  # (B,)
+        log_p = wrapped_normal_poincare.log_prob(z, jnp.zeros(z.shape[-1]), c, scale=1.0)  # (B,)
         return recon, log_q - log_p
 
 
@@ -226,8 +237,11 @@ where $n$ is the manifold dimension and $r$ the Riemannian norm of $v$.
 
 ## Numerical Considerations
 
-In float32, `log_prob` stays within ~1e-4 relative of float64 down to σ ≈ 1e-4; below that the
-float32 rounding of the stored sample is a noticeable fraction of σ, so use float64.
+In float32, at a very small `scale` or for a far mean, the rounding of the stored samples limits
+the accuracy of `log_prob` and of its gradient with respect to the mean. Take a sample at distance
+`0.5` from a far mean on the hyperboloid, displaced across the mean's ray: the float32 gradient
+has a relative error of about `5e-3` at scaled radius `a = 12` and `0.3` at `a = 16`. Use float64
+where you need more precision.
 
 !!! note "Curvature"
     For a fixed σ, the geodesic distance of a sample from μ has the same distribution for every

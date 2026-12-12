@@ -24,37 +24,21 @@ transform (the ball isometry mapping ``0`` to ``o``): ``x ⊕ y = exp_x(PT_{o→
 
 Numerics
 --------
-Every two-point quantity is built from ``w = y - x`` (exact by Sterbenz for close points) and
-the scaled chord ``r = (w/√x_n)/√y_n``, whose half-norm is ``sinh(√c·d/2)``. The divisions are
-sequential and ``x_n·y_n`` or ``x_n²`` is never formed, so ``r`` itself neither under- nor overflows
-for heights anywhere in the dtype's normal range. ``‖r‖²`` is a plain sum of squares, which sets the
-pairwise ceiling: it overflows once the chord passes ``‖r‖ ≈ √(max float)`` — ``1.8e19`` in float32,
-i.e. ``√c·d ≈ 88.7`` (float64: ``1.3e154``, ``√c·d ≈ 709.8``) — and past it ``dist`` returns ``inf``
-and ``logmap``, ``gyro_difference`` (and ``ptransp`` once ``‖w_s‖/(x_n + y_n)`` overflows its square)
-return inf/NaN, never a finite wrong value. Measured in float32 at ``c = 1`` against a 80-digit oracle
-evaluated at the stored inputs, ``dist``, ``logmap`` and ``ptransp`` have median relative error
-2-7e-8 at every radius up to 12 and separation down to 1e-5, and ``expmap`` stays within 3.7
-rounding floors over the oracle battery's step directions (float32, ``c ∈ {0.3, 1, 2.5}``).
+Every two-point quantity is built from ``w = y - x`` and the scaled chord
+``r = (w / √x_n) / √y_n``, whose half-norm is ``sinh(√c·d/2)``. The divisions are
+sequential so ``x_n · y_n`` and ``x_n²`` are never formed, avoiding overflow or
+underflow for heights across the dtype's normal range. ``‖r‖²`` overflows once
+``‖r‖ ≈ √(max float)`` (``√c·d ≈ 88.7`` in float32, ``≈ 709.8`` in float64), returning
+``inf``/``NaN`` rather than a wrong finite value.
 
-The literal forms of the reference implementation (HTorch) cancel. ``arcosh(1 + ‖w‖²/(2x_n y_n))``
-returns 0 (relative error 1.0) at float32 separation 1e-5 and 2-4e-2 at 1e-3 — XLA:CPU's ``jit``
-happens to rewrite it into an accurate form, XLA:GPU's does not. Its ``logmap``,
-``x_n(θ·coth θ - (θ/sinh θ)(x_n/y_n))``, has median relative error 2e-3 to 1.2e-2 at float32
-separation 1e-5 and is NaN at float64 separation 1e-9. Its ``expmap`` denominator
-``θ·coth θ - p_n`` cancels for near-vertical upward steps: at float32 ``θ = 10`` it is NaN for
-``φ ≤ 1e-4`` off vertical and 0.07 nats wrong at ``φ = 1e-2``. Its ``sqdist`` clamps ``d²`` at 50,
-and its ``ptransp``/``mobius_add`` are wrong at any precision (:func:`_ptransp`, :func:`_addition`).
+Unlike HTorch's literal formulas (which cancel for close pairs or near-vertical
+steps, clamp ``sqdist`` at 50, and use non-isometric ``ptransp``/``mobius_add``),
+these forms remain accurate across small separations and near-vertical geodesics.
 
-Storage floor: a stored point's own rounding, as a distance, is ``≈ 0.4·(eps/2)·cosh(√c·δ)/√c``
-with ``cosh(√c·δ) = ‖x‖/x_n`` and ``δ`` the distance to the vertical geodesic through ``o``. On that
-axis (``x_s = 0``) the floor stays at ``≈ 0.4·(eps/2)/√c`` for every height in the dtype's normal
-range, so storage has no radius ceiling along it (``dist_0``/``logmap_0`` at float32 heights
-``1.2e-38`` to ``1.7e38``: relative error ≤ 3.6e-8 at ``c = 1``, ≤ 1.3e-7 at ``c = 0.37``, measured). Two
-points on the axis are still limited by the pairwise ceiling above, and ``logmap`` forms
-``(x_n/y_n)·w_n`` and ``x_n·‖r_s‖²`` before scaling by ``θ/sinh θ``, so it returns a non-finite vector
-earlier, once ``x_n·e^{√c·d}`` passes max float (float32, ``c = 0.1``: ``logmap_0`` at the smallest
-normal height). Off the axis the floor grows as ``cosh(√c·δ)``, like the
-hyperboloid's ``eps·sinh(a)`` (float32 at ``√c·δ = 10``: ≈ 2.6e-4 nats).
+Along the vertical axis (``x_s = 0``), storage error stays constant across the normal
+height range, though ``logmap`` overflows earlier once ``x_n · e^{√c·d}`` exceeds max
+float. Off the axis, storage rounding grows as ``cosh(√c·δ)`` with distance ``δ`` from
+the vertical geodesic through ``o``.
 
 Dimension key:
     D: manifold dimension (``dim``); the height is the last coordinate
@@ -71,14 +55,9 @@ from jaxtyping import Array, Float
 
 from ..utils.math_utils import _cosh_sqrt, _sinhc, asinh, floor_at, safe_hypot, safe_sqrt
 from ..utils.precision import MATMUL_PRECISION
-from ._base import ManifoldBase
+from ._base import ManifoldBase, _point_dim
 from .hyperboloid import _asinhc
 from .protocol import ScalarCurvature
-
-# Version selection constant. HalfSpace has a single canonical implementation, kept for API
-# consistency with Poincare / Hyperboloid.
-VERSION_DEFAULT = 0
-
 
 # ---------------------------------------------------------------------------
 # Core helpers
@@ -406,7 +385,6 @@ class HalfSpace(ManifoldBase):
 
     Args:
         dtype: Target JAX dtype for computations (default: jnp.float32)
-        c: Curvature value (default: 1.0). Must be positive.
 
     Examples:
         >>> import jax
@@ -424,9 +402,11 @@ class HalfSpace(ManifoldBase):
         Yu & De Sa. HTorch (github.com/ydtydr/HTorch), ``manifolds/halfspace.py``.
     """
 
-    VERSION_DEFAULT = VERSION_DEFAULT
-
     # -- Projection ----------------------------------------------------------
+
+    def origin(self, c: ScalarCurvature, *, dim: int) -> Float[Array, "dim"]:
+        """The origin ``o = e_n/√c`` of length ``dim``, in the manifold's dtype."""
+        return _origin_like(jnp.zeros(_point_dim(dim), dtype=self.dtype), self._cast_c(c))
 
     def proj(self, x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
         """Floor the height at the dtype's smallest normal number; valid points never move."""
@@ -466,15 +446,12 @@ class HalfSpace(ManifoldBase):
         x: Float[Array, "dim"],
         y: Float[Array, "dim"],
         c: ScalarCurvature,
-        version_idx: int = VERSION_DEFAULT,
     ) -> Float[Array, ""]:
         """Geodesic distance ``(2/√c)·arsinh(‖r‖/2)`` (single implementation)."""
-        del version_idx  # only one implementation
         return _dist(self._cast(x), self._cast(y), self._cast_c(c))
 
-    def dist_0(self, x: Float[Array, "dim"], c: ScalarCurvature, version_idx: int = VERSION_DEFAULT) -> Float[Array, ""]:
+    def dist_0(self, x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
         """Geodesic distance from the origin ``o = e_n/√c``."""
-        del version_idx
         return _dist_0(self._cast(x), self._cast_c(c))
 
     # -- Exp / log maps ------------------------------------------------------

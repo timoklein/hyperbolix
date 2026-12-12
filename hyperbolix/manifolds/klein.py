@@ -43,17 +43,12 @@ from jaxtyping import Array, Float
 
 from ..utils.math_utils import _arsinhc, _origin_far_c, asinh, floor_at, safe_hypot_norm, safe_norm, safe_sqrt
 from ..utils.precision import MATMUL_PRECISION
-from ._base import ManifoldBase, default_atol
+from ._base import ManifoldBase, _point_dim, default_atol
 from ._gyrovector_core import _boundary_divisor_floor, _proj, _proj_batch
 from .hyperboloid import _asinhc
 from .poincare import _expmap_0 as _poincare_expmap_0
 from .poincare import _scalar_mul as _poincare_scalar_mul
 from .protocol import ScalarCurvature
-
-# Version selection constant. Klein has a single canonical implementation, kept for API
-# consistency with Poincare / Hyperboloid.
-VERSION_DEFAULT = 0
-
 
 # ---------------------------------------------------------------------------
 # Core helpers
@@ -225,9 +220,9 @@ def _expmap(v: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) 
     ``B`` are exact identities of the same function; the double ``where`` on θ and on ``θ - u`` (zero
     only at ``v = 0``) keeps the untaken branch finite in reverse mode.
 
-    The Zhang et al. (2026) reference implementation's ``_klein_expmap`` (sc-zyl/Klein_hml,
-    ``Hyperbolic/hmath.py``) omits the factor ``c`` in the denominator's second term (exact only
-    at ``c = 1``).
+    The reference implementation of Zhang et al. (2026) (sc-zyl/Klein_hml, ``Hyperbolic/hmath.py``,
+    ``_klein_expmap``) leaves out the factor ``c`` in the second term of the denominator; that is the
+    curvature -1 formula of Mao et al. (2024, Eq. 10), exact only at ``c = 1``.
 
     ``g_x‖v‖²`` overflows float32 past tangent coordinate ~1.8e19 (a diverging network); there
     ``θ = inf``, the denominator is taken as θ itself, and the result is the base point ``x``, as for
@@ -428,7 +423,6 @@ class Klein(ManifoldBase):
 
     Args:
         dtype: Target JAX dtype for computations (default: jnp.float32)
-        c: Curvature value (default: 1.0). Must be positive.
 
     Examples:
         >>> import jax
@@ -447,9 +441,15 @@ class Klein(ManifoldBase):
         Ungar. "A Gyrovector Space Approach to Hyperbolic Geometry." 2009.
     """
 
-    VERSION_DEFAULT = VERSION_DEFAULT
-
     # -- Projection ----------------------------------------------------------
+
+    def origin(self, c: ScalarCurvature, *, dim: int) -> Float[Array, "dim"]:
+        """The origin, the zero vector of length ``dim``, in the manifold's dtype.
+
+        ``c`` does not move it; it is taken so that every model's ``origin`` has the same signature.
+        """
+        del c
+        return jnp.zeros(_point_dim(dim), dtype=self.dtype)
 
     def proj(self, x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
         """Project a point onto the Klein ball by clipping its norm (same clamp as Poincaré)."""
@@ -491,15 +491,12 @@ class Klein(ManifoldBase):
         x: Float[Array, "dim"],
         y: Float[Array, "dim"],
         c: ScalarCurvature,
-        version_idx: int = VERSION_DEFAULT,
     ) -> Float[Array, ""]:
         """Geodesic distance ``arsinh(S)/√c`` between Klein points (single implementation)."""
-        del version_idx  # only one implementation
         return _dist(self._cast(x), self._cast(y), self._cast_c(c))
 
-    def dist_0(self, x: Float[Array, "dim"], c: ScalarCurvature, version_idx: int = VERSION_DEFAULT) -> Float[Array, ""]:
+    def dist_0(self, x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
         """Geodesic distance from the origin."""
-        del version_idx
         return _dist_0(self._cast(x), self._cast_c(c))
 
     # -- Exp / log maps ------------------------------------------------------

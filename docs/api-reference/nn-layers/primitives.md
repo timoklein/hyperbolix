@@ -1,101 +1,116 @@
 # Primitives & Helpers
 
-Cross-cutting functions that back the layers on the other pages — the Hyperboloid
-transformation/regularization components, point-assembly and concatenation helpers,
-midpoints, residuals, and the statistical reductions used by normalization. They are
-collected here (rather than scattered across consumer pages) so a given helper has one
-documented home.
+The functions on this page back the layers on the other pages: the HTC and HRC components of
+the Hyperboloid, helpers that assemble and concatenate points, midpoints, residuals, and the
+statistical reductions of the normalization layers. Each helper is documented here once, not on
+every page that uses it.
 
 ## HTC / HRC components
 
-The Hyperbolic Transformation Component (HTC) applies a Euclidean function to the
-**full** point; the Hyperbolic Regularization Component (HRC) applies it to the
-**space** components only, then reconstructs time. Both support curvature changes
-(`c_in → c_out`) and underpin `HTCLinear`, the `HRC*` norms, and `LorentzConv2D`.
-`htc(..., return_space=True)` (since 1.7.0) returns only the spatial part, bit for bit
-`htc(...)[..., 1:]`, without computing the time coordinate; `HTCLinear(return_space=True)` uses it,
-which saves the backward pass the time coordinate's zero cotangent.
+The Hyperbolic Transformation Component (HTC) applies a Euclidean function to the full point. The
+Hyperbolic Regularization Component (HRC) applies it to the spatial coordinates only and then
+rebuilds the time coordinate. Both can change the curvature from `c` to `c_out`. They underpin
+`HyperboloidHTCLinear`, the `HyperboloidHRC*` norms and `HyperboloidHRCConv2D`.
+`hyperboloid_htc(..., return_space=True)` returns only the spatial part, bit for bit
+`hyperboloid_htc(...)[..., 1:]`, without computing the time coordinate.
+`HyperboloidHTCLinear(return_space=True)` uses it to skip the time coordinate's zero cotangent in
+the backward pass.
 
-::: hyperbolix.nn_layers.htc
+::: hyperbolix.nn.hyperboloid_htc
     options:
       heading_level: 3
 
-::: hyperbolix.nn_layers.hrc
+::: hyperbolix.nn.hyperboloid_hrc
     options:
       heading_level: 3
 
 ## Point assembly & concatenation
 
-Helpers that build valid hyperboloid points from spatial/tangent data and extract
+These helpers build valid hyperboloid points from spatial or tangent data, and extract
 convolution patches. `busemann_fc_poincare_output` is the Poincaré counterpart of
-`sinh_lift_to_hyperboloid` — the same score → manifold-point output map, landing on the
-ball instead of the hyperboloid. `hcat_ambient_dim` gives the ambient width that HCat /
-LogCat produce over a receptive field, which is what you need to size the layer that
-consumes a concatenating conv.
+`sinh_lift_to_hyperboloid`. Both clip `sqrt(c)·u` to `±v_max` and let non-finite scores through
+as NaN. `busemann_fc_poincare_output` does not form `‖ω‖²` before it projects with
+`Poincare.proj`. `hcat_ambient_dim` gives the ambient width that HCat or LogCat produce over a
+receptive field, which sizes the layer after a concatenating convolution.
 
-::: hyperbolix.nn_layers.spatial_to_hyperboloid
+::: hyperbolix.nn.spatial_to_hyperboloid
     options:
       heading_level: 3
 
-::: hyperbolix.nn_layers.sinh_lift_to_hyperboloid
+::: hyperbolix.nn.sinh_lift_to_hyperboloid
     options:
       heading_level: 3
 
-::: hyperbolix.nn_layers.busemann_fc_poincare_output
+::: hyperbolix.nn.busemann_fc_poincare_output
     options:
       heading_level: 3
 
-::: hyperbolix.nn_layers.build_spacelike_V
+::: hyperbolix.nn.build_spacelike_V
     options:
       heading_level: 3
 
-::: hyperbolix.nn_layers.hcat_ambient_dim
+::: hyperbolix.nn.hcat_ambient_dim
     options:
       heading_level: 3
 
-::: hyperbolix.nn_layers.extract_patches
+::: hyperbolix.nn.extract_patches
     options:
       heading_level: 3
 
 ## Midpoints & residuals
 
-::: hyperbolix.nn_layers.lorentz_midpoint
+`hyperboloid_midpoint` defaults to the cancellation-free `"variance"` form.
+
+!!! note "Differs from the reference"
+    `hyperboloid_midpoint` floors `c|⟨h, h⟩|` at `eps=1e-7`, where Hypformer floors `-⟨ave, ave⟩` at `1e-8` and HELM at `1e-6` (float32) or `1e-8` (float64), and it rebuilds the time coordinate from the spatial part, so outputs stay on the sheet at large radius.
+    Where HELM's `LResNet` outputs `sqrt(c)·ave/denom` in every coordinate, `hyperboloid_residual` evaluates the normalizer with the cancellation-free haversine identity and rebuilds the time coordinate from the spatial part.
+    HELM takes `abs` with a `1e-4` floor and returns a finite but wrong point when a negative weight makes the combination spacelike, where `hyperboloid_residual` returns NaN; keep `w_y >= 0`.
+
+::: hyperbolix.nn.hyperboloid_midpoint
     options:
       heading_level: 3
 
-::: hyperbolix.nn_layers.lorentz_residual
+::: hyperbolix.nn.hyperboloid_residual
     options:
       heading_level: 3
 
-::: hyperbolix.nn_layers.lorentz_scale
+::: hyperbolix.nn.hyperboloid_scale
     options:
       heading_level: 3
 
 ## Attention focus transform
 
-::: hyperbolix.nn_layers.focus_transform
+`focus_transform` returns the input's dtype even when `temperature` has a different
+dtype, and gives the same float32 results with and without `jax_enable_x64`.
+
+::: hyperbolix.nn.focus_transform
     options:
       heading_level: 3
 
 ## Poincaré statistics & midpoints
 
-Reductions used by `PoincareBatchNorm2D` and the Poincaré VQ codebook. `frechet_variance`
-is manifold-agnostic (mean squared geodesic distance); `poincare_weighted_midpoint`
-is the GGBall weighted gyromidpoint (the Poincaré analog of `lorentz_midpoint`). Its default
-`form="variance"` is accurate far out and builds an `(N, M, C)` deviation tensor; the opt-in
-`form="gemm"` (since 1.7.0) needs only matrix products and is meant for clouds at moderate radius: past
-scaled radius about 8 its float32 tail error and its second derivatives in the points are worse
-(see [the batch mean](../../user-guide/numerical-stability.md#poincare-batchnorm-mean)).
+These reductions serve `PoincareBatchNorm2D` and the Poincaré VQ codebook. `frechet_variance`
+works on any manifold: it is the mean squared geodesic distance. `poincare_weighted_midpoint` is
+the weighted gyromidpoint of GGBall, the Poincaré analogue of `hyperboloid_midpoint`. Only a row
+of total weight exactly `0` maps to the origin. Rows with a tiny positive total weight get the
+midpoint to float32 accuracy down to a total weight of `1e-30`, in both forms; there is no `eps`
+keyword.
 
-::: hyperbolix.nn_layers.poincare_midpoint
+The default `centroid_form="variance"` is exact far out. It builds an `(N, M, C)` deviation
+tensor, in row blocks when the tensor is large. The opt-in `centroid_form="gemm"` uses matrix
+products only and is cheaper for clouds at moderate radius. Past scaled radius about `8`, its
+float32 tail error and its second derivatives in the points degrade (see
+[the batch mean](../../user-guide/numerical-stability/limits-by-layer.md#midpoints-residuals-and-batch-statistics)).
+
+::: hyperbolix.nn.poincare_midpoint
     options:
       heading_level: 3
 
-::: hyperbolix.nn_layers.poincare_weighted_midpoint
+::: hyperbolix.nn.poincare_weighted_midpoint
     options:
       heading_level: 3
 
-::: hyperbolix.nn_layers.frechet_variance
+::: hyperbolix.nn.frechet_variance
     options:
       heading_level: 3
 
@@ -103,7 +118,7 @@ scaled radius about 8 its float32 tail error and its second derivatives in the p
 
 ```python
 import jax, jax.numpy as jnp
-from hyperbolix.nn_layers import lorentz_residual
+from hyperbolix.nn import hyperboloid_residual
 from hyperbolix.manifolds import Hyperboloid
 
 hyperboloid, c, d = Hyperboloid(), 1.0, 6
@@ -111,6 +126,6 @@ x = jax.random.normal(jax.random.PRNGKey(0), (8, d + 1))
 y = jax.random.normal(jax.random.PRNGKey(1), (8, d + 1))
 x = jax.vmap(hyperboloid.proj, in_axes=(0, None))(x, c)
 y = jax.vmap(hyperboloid.proj, in_axes=(0, None))(y, c)
-result = lorentz_residual(x, y, w_y=0.3, c=c)  # weighted Lorentzian midpoint (skip connection)
+result = hyperboloid_residual(x, y, c, w_y=0.3)  # weighted Lorentzian midpoint (skip connection)
 print(result.shape)  # (8, 7)
 ```

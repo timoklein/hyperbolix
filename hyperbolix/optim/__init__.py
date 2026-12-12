@@ -15,12 +15,10 @@ Key Features:
 Example:
     >>> from flax import nnx
     >>> from hyperbolix.optim import riemannian_sgd
-    >>> from hyperbolix.nn_layers import HypLinearPoincare
-    >>> from hyperbolix.manifolds.poincare import Poincare
+    >>> from hyperbolix.nn import PoincareGaneaLinear
     >>>
     >>> # Create model with manifold parameters
-    >>> manifold = Poincare()
-    >>> layer = HypLinearPoincare(manifold, 10, 5, rngs=nnx.Rngs(0))
+    >>> layer = PoincareGaneaLinear(in_dim=10, out_dim=5, input_space="manifold", c=1.0, rngs=nnx.Rngs(0))
     >>>
     >>> # Create Riemannian optimizer
     >>> tx = riemannian_sgd(learning_rate=0.01, momentum=0.9)
@@ -28,17 +26,17 @@ Example:
 
 References:
     Bécigneul, Gary, and Octavian-Eugen Ganea. "Riemannian adaptive optimization methods."
-        arXiv preprint arXiv:1810.00760 (2018).
+        ICLR 2019, arXiv:1810.00760.
 """
 
+from ._riemannian_adam import RAdamState, riemannian_adam
+from ._riemannian_sgd import RSGDState, riemannian_sgd
 from .manifold_metadata import (
     ManifoldParam,
     get_manifold_info,
     has_manifold_params,
     mark_manifold_param,
 )
-from .riemannian_adam import RAdamState, riemannian_adam
-from .riemannian_sgd import RSGDState, riemannian_sgd
 
 __all__ = [
     "ManifoldParam",

@@ -46,32 +46,20 @@ class TestManifoldIsPlainClass:
 
 
 # ===========================================================================
-# 2. Static curvature on manifolds
+# 2. A manifold stores no curvature (every operation takes c)
 # ===========================================================================
 
 
-@pytest.mark.parametrize("make_manifold", HYPERBOLIC_MANIFOLDS, ids=["Poincare", "Hyperboloid", "PV"])
-class TestStaticCurvature:
-    def test_default_c_value(self, make_manifold):
-        m = make_manifold()
-        assert m.c == 1.0
+@pytest.mark.parametrize(
+    "make_manifold", [*HYPERBOLIC_MANIFOLDS, Euclidean], ids=["Poincare", "Hyperboloid", "PV", "Euclidean"]
+)
+class TestNoStoredCurvature:
+    def test_no_c_attribute(self, make_manifold):
+        assert not hasattr(make_manifold(), "c")
 
-    def test_custom_c_value(self, make_manifold):
-        m = make_manifold(c=0.5)
-        assert m.c == 0.5
-
-    def test_c_is_float(self, make_manifold):
-        m = make_manifold(c=2.0)
-        assert isinstance(m.c, float)
-
-
-class TestEuclidean:
-    def test_fixed_c_zero(self):
-        m = Euclidean()
-        assert m.c == 0.0
-
-    # ``test_not_nnx_module`` used to live here too, byte-identical to
-    # ``TestManifoldIsPlainClass::test_euclidean_not_nnx_module`` above; kept only once.
+    def test_constructor_rejects_c(self, make_manifold):
+        with pytest.raises(TypeError):
+            make_manifold(c=0.5)
 
 
 # ===========================================================================
@@ -307,7 +295,7 @@ class TestLearnableCurvatureClamping:
             assert float(c()) == float(jnp.float32(hi))
 
     def test_passing_the_public_auto_sentinel_equals_the_default(self):
-        """``hyperbolix.utils.AUTO`` is the default bound, so passing it explicitly (as ``LorentzMoE`` forwards it)
+        """``hyperbolix.utils.AUTO`` is the default bound, so passing it explicitly (as ``HyperboloidMoE`` forwards it)
         resolves exactly like omitting it. Its repr is the name users see in the rendered signature."""
         assert isinstance(AUTO, Auto)
         assert repr(AUTO) == "AUTO"
@@ -543,7 +531,7 @@ class TestLearnableCurvatureGradients:
 @pytest.mark.parametrize("make_manifold", HYPERBOLIC_MANIFOLDS, ids=["Poincare", "Hyperboloid", "PV"])
 class TestVmapCompatibility:
     def test_vmap_with_fixed_c(self, make_manifold):
-        m = make_manifold(c=0.5)
+        m = make_manifold()
         x = jnp.array([[0.1, 0.2], [0.05, 0.15]], dtype=jnp.float32)
         y = jnp.array([[0.3, 0.1], [0.2, 0.05]], dtype=jnp.float32)
 
@@ -551,18 +539,18 @@ class TestVmapCompatibility:
             x = jax.vmap(m.proj, in_axes=(0, None))(jnp.concatenate([jnp.ones((2, 1)), x], axis=-1), 0.5)
             y = jax.vmap(m.proj, in_axes=(0, None))(jnp.concatenate([jnp.ones((2, 1)), y], axis=-1), 0.5)
 
-        dists = jax.vmap(m.dist, in_axes=(0, 0, None))(x, y, m.c)
+        dists = jax.vmap(m.dist, in_axes=(0, 0, None))(x, y, 0.5)
         assert dists.shape == (2,)
         assert jnp.all(jnp.isfinite(dists))
 
     def test_vmap_expmap_0(self, make_manifold):
-        m = make_manifold(c=0.5)
+        m = make_manifold()
         if isinstance(m, Hyperboloid):
             v = jnp.array([[0.0, 0.1, 0.2], [0.0, 0.05, 0.15]], dtype=jnp.float32)
         else:
             v = jnp.array([[0.1, 0.2], [0.05, 0.15]], dtype=jnp.float32)
 
-        result = jax.vmap(m.expmap_0, in_axes=(0, None))(v, m.c)
+        result = jax.vmap(m.expmap_0, in_axes=(0, None))(v, 0.5)
         assert result.shape == v.shape
         assert jnp.all(jnp.isfinite(result))
 
@@ -578,16 +566,18 @@ PARAMETERIZATIONS = ["softplus", "log"]
 class TestTrainingIntegration:
     @pytest.mark.parametrize("parameterization", PARAMETERIZATIONS)
     def test_poincare_curvature_trains(self, parameterization):
-        from hyperbolix.nn_layers import HypLinearPoincarePP, HypRegressionPoincarePP
+        from hyperbolix.nn import PoincarePPLinear, PoincarePPMLR
 
-        manifold = Poincare(c=1.0)
+        manifold = Poincare()
 
         class Model(nnx.Module):
             def __init__(self, m, rngs: nnx.Rngs):
                 self.manifold = m
                 self.curvature = LearnableCurvature(init_c=1.0, parameterization=parameterization)
-                self.fc = HypLinearPoincarePP(m, 4, 3, rngs=rngs)
-                self.head = HypRegressionPoincarePP(m, 3, 2, rngs=rngs)
+                self.fc = PoincarePPLinear(
+                    in_dim=4, out_dim=3, rngs=rngs, input_space="manifold", init="fan_in", dtype=m.dtype
+                )
+                self.head = PoincarePPMLR(in_dim=3, out_dim=2, rngs=rngs, input_space="manifold", dtype=m.dtype)
 
             def __call__(self, x):
                 c = self.curvature()
@@ -617,16 +607,16 @@ class TestTrainingIntegration:
 
     @pytest.mark.parametrize("parameterization", PARAMETERIZATIONS)
     def test_hyperboloid_curvature_trains(self, parameterization):
-        from hyperbolix.nn_layers import FGGLinear, FGGLorentzMLR
+        from hyperbolix.nn import HyperboloidFGGLinear, HyperboloidFGGMLR
 
-        manifold = Hyperboloid(c=1.0)
+        manifold = Hyperboloid()
 
         class Model(nnx.Module):
             def __init__(self, m, rngs: nnx.Rngs):
                 self.manifold = m
                 self.curvature = LearnableCurvature(init_c=1.0, parameterization=parameterization)
-                self.fc = FGGLinear(5, 4, rngs=rngs, activation=jax.nn.relu)
-                self.head = FGGLorentzMLR(4, 3, rngs=rngs)
+                self.fc = HyperboloidFGGLinear(in_dim=5, out_dim=4, rngs=rngs, activation=jax.nn.relu, init_gain=1.0)
+                self.head = HyperboloidFGGMLR(in_dim=4, out_dim=3, rngs=rngs)
 
             def __call__(self, x):
                 c = self.curvature()
@@ -661,16 +651,16 @@ class TestTrainingIntegration:
 
     @pytest.mark.parametrize("parameterization", PARAMETERIZATIONS)
     def test_pv_curvature_trains(self, parameterization):
-        from hyperbolix.nn_layers import HypLinearPV, HypRegressionPV
+        from hyperbolix.nn import PVMLR, PVLinear
 
-        manifold = ProperVelocity(c=1.0)
+        manifold = ProperVelocity()
 
         class Model(nnx.Module):
             def __init__(self, m, rngs: nnx.Rngs):
                 self.manifold = m
                 self.curvature = LearnableCurvature(init_c=1.0, parameterization=parameterization)
-                self.fc = HypLinearPV(m, 4, 3, rngs=rngs)
-                self.head = HypRegressionPV(m, 3, 2, rngs=rngs)
+                self.fc = PVLinear(in_dim=4, out_dim=3, rngs=rngs, input_space="manifold", dtype=m.dtype)
+                self.head = PVMLR(in_dim=3, out_dim=2, rngs=rngs, input_space="manifold", dtype=m.dtype)
 
             def __call__(self, x):
                 c = self.curvature()
@@ -717,16 +707,20 @@ class TestScanCompatibility:
         LearnableCurvature instance lives once on the model so there is no
         shared-reference aliasing.
         """
-        from hyperbolix.nn_layers import HypLinearPoincarePP
+        from hyperbolix.nn import PoincarePPLinear
 
-        manifold = Poincare(c=0.1)
+        manifold = Poincare()
 
         class Model(nnx.Module):
             def __init__(self, rngs: nnx.Rngs):
                 self.manifold = manifold
                 self.curvature = LearnableCurvature(init_c=0.1, parameterization=parameterization)
-                self.l1 = HypLinearPoincarePP(manifold, 4, 4, rngs=nnx.Rngs(0))
-                self.l2 = HypLinearPoincarePP(manifold, 4, 4, rngs=nnx.Rngs(1))
+                self.l1 = PoincarePPLinear(
+                    in_dim=4, out_dim=4, rngs=nnx.Rngs(0), input_space="manifold", init="fan_in", dtype=manifold.dtype
+                )
+                self.l2 = PoincarePPLinear(
+                    in_dim=4, out_dim=4, rngs=nnx.Rngs(1), input_space="manifold", init="fan_in", dtype=manifold.dtype
+                )
 
             def __call__(self, x):
                 c = self.curvature()
@@ -892,3 +886,111 @@ class TestStereographicCurvatureTraining:
         assert all(jnp.isfinite(jnp.array(loss_val)) for loss_val in losses)
         assert c_before != c_after, "signed curvature did not update"
         assert jnp.isfinite(jnp.array(c_after))
+
+
+# ===========================================================================
+# Required arguments (2.0): a missing curvature or init_c raises TypeError
+# ===========================================================================
+
+
+def _package_modules() -> list[str]:
+    import pkgutil
+
+    import hyperbolix
+
+    return sorted(info.name for info in pkgutil.walk_packages(hyperbolix.__path__, "hyperbolix."))
+
+
+# The curvature of a call and its spellings in 1.7; none may have a default.
+_CURVATURE_NAMES = ("c", "init_c", "curvature", "c_in")
+# A second curvature of a call may default to ``None``, which means "the same as ``c``", and to nothing else.
+_SECOND_CURVATURE_NAMES = ("c_out", "c_attn", "c_expert")
+
+
+@pytest.mark.parametrize("module_name", _package_modules())
+def test_no_public_callable_gives_the_curvature_a_default(module_name: str):
+    """Signature sweep (spec rule 3) over every module of the package: no function, constructor, ``__call__``
+    or other public method defined there gives the curvature (``c``, ``init_c``, ``curvature``, ``c_in``) a
+    default. ``c_out``, ``c_attn`` and ``c_expert`` may default to ``None`` (= ``c``) only.
+    ``LearnableCurvature``'s clamp bounds keep their defaults: they are not the curvature."""
+    import importlib
+    import inspect
+
+    module = importlib.import_module(module_name)
+    offenders = []
+    for name, obj in vars(module).items():
+        if name.startswith("_") or getattr(obj, "__module__", None) != module_name:
+            continue
+        targets = [(name, obj)] if inspect.isfunction(obj) else []
+        if inspect.isclass(obj):
+            for member, fn in vars(obj).items():
+                if member.startswith("_") and member not in ("__init__", "__call__"):
+                    continue
+                if isinstance(fn, (staticmethod, classmethod)):
+                    fn = fn.__func__
+                if inspect.isfunction(fn):
+                    targets.append((f"{name}.{member}", fn))
+        for qual, fn in targets:
+            for p, param in inspect.signature(fn).parameters.items():
+                if param.default is inspect.Parameter.empty:
+                    continue
+                if p in _CURVATURE_NAMES or (p in _SECOND_CURVATURE_NAMES and param.default is not None):
+                    offenders.append(f"{qual}({p}={param.default!r})")
+    assert not offenders, offenders
+
+
+def test_the_curvature_sweep_reaches_layers_and_methods():
+    """The sweep above would see a leftover: it walks the layer modules and reads ``__call__``."""
+    modules = _package_modules()
+    assert "hyperbolix.nn.hyperboloid_linear" in modules
+    assert "hyperbolix.manifolds.hyperboloid" in modules
+    assert "hyperbolix.nn._helpers" in modules
+    assert len(modules) > 40
+
+
+def test_learnable_curvature_requires_init_c():
+    with pytest.raises(TypeError):
+        LearnableCurvature()  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        LearnableCurvature(parameterization="softplus")  # type: ignore[call-arg]
+
+
+def test_manifold_param_requires_manifold_and_c():
+    from hyperbolix.optim import ManifoldParam, mark_manifold_param
+
+    value = jnp.zeros((3,))
+    with pytest.raises(TypeError):
+        ManifoldParam(value, manifold=Poincare())  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        ManifoldParam(value, c=1.0)  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        ManifoldParam(value, manifold=Poincare(), curvature=1.0)  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        mark_manifold_param(nnx.Param(value), Poincare())  # type: ignore[call-arg]
+    param = ManifoldParam(value, manifold=Poincare(), c=0.5)
+    assert param.c == 0.5
+    assert mark_manifold_param(nnx.Param(value), Poincare(), c=0.5).c == 0.5
+
+
+def test_geometry_utilities_require_c_and_take_options_by_keyword():
+    from hyperbolix.decomposition import CoSNE, HoroPCA
+    from hyperbolix.utils.helpers import compute_hyperbolic_delta, compute_pairwise_distances, get_delta
+
+    points = jnp.zeros((4, 3)).at[:, 0].set(0.1 * jnp.arange(4))
+    with pytest.raises(TypeError):
+        compute_pairwise_distances(points, Poincare())  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        get_delta(points, Poincare())  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        get_delta(points, Poincare(), 1.0, 1500)  # type: ignore[misc]
+    with pytest.raises(TypeError):
+        compute_hyperbolic_delta(jnp.zeros((4, 4)), "average")  # type: ignore[misc]
+    assert compute_pairwise_distances(points, manifold=Poincare(), c=1.0).shape == (4, 4)
+    with pytest.raises(TypeError):
+        HoroPCA(Poincare())  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        HoroPCA(Poincare(), 2)  # type: ignore[misc]
+    with pytest.raises(TypeError):
+        CoSNE(Poincare(), 2)  # type: ignore[misc]
+    with pytest.raises(TypeError):
+        HoroPCA(Poincare(), n_components=2).fit(points, key=jax.random.PRNGKey(0))  # type: ignore[call-arg]

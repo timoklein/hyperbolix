@@ -283,7 +283,10 @@ def _mobius_denominator(
     r_y = floor_at(safe_sqrt(jnp.where(use_factored, y_sqnorm, jnp.ones_like(y_sqnorm))), MIN_NORM)
     signed_t = c_arr * (r_x * r_y)
     negative_gap = 1.0 + signed_t
-    negative_w_D = x_D / r_x - sign * (y_D / r_y)
+    # Scalar reciprocals rather than `x_D / r_x`: JAX 0.12's division VJP saves the vector quotient,
+    # raising Stereographic.addition backward temp memory 1.3-2.0x; multiplying by `1.0 / r_x` saves
+    # only the scalar.
+    negative_w_D = x_D * (1.0 / r_x) - sign * (y_D * (1.0 / r_y))
     # One reduction serves both forms: `‖w‖²` where the factored form is used, `⟨x,y⟩` elsewhere. A
     # separate `⟨x,y⟩` reduction would cost one more pass, and it changed how XLA fused the other
     # reductions, moving c > 0 `dist` values by an ulp. The `where` picks between the two products, not
@@ -373,7 +376,7 @@ def _addition(
     promises ``c > 0`` and is passed on to :func:`_mobius_denominator`.
 
     References:
-        Ungar. "A gyrovector space approach to hyperbolic geometry." 2022.
+        Ungar. "A gyrovector space approach to hyperbolic geometry." 2009.
     """
     x2 = jnp.dot(x, x, precision=MATMUL_PRECISION)
     y2 = jnp.dot(y, y, precision=MATMUL_PRECISION)
@@ -408,20 +411,18 @@ def _addition(
     t_xx = coef_g * coef_g * x2
     norm2 = t_ss + t_sx + t_xx
     # `terms` is both the rounding-error scale of that sum and, since |Σt| ≤ Σ|t|, an upper bound
-    # on ‖num‖². Two guards, in this order:
-    #   `lost`       norm2 has no significant bits left (or went negative). Fall back to `terms`:
-    #                over-clamping is safe, letting a row escape the ball is not.
-    #   `degenerate` terms == 0, i.e. num_D is identically zero (y = -x). The `where` must sit
-    #                *before* the sqrt — sqrt'(0) is infinite and would NaN the whole row's
-    #                gradient, which `_proj`'s `sqrt(‖·‖² + MIN_NORM²)` used to prevent.
+    # on ‖num‖². Where norm2 has no significant bits left (or went negative), `lost`, fall back to
+    # `terms`: over-clamping is safe, letting a row escape the ball is not. A row with num_D
+    # identically zero (y = -x) has terms == 0, so `lost` holds and `norm2_safe` is 0: `norm` is 0,
+    # the row is not clamped, and the infinite sqrt'(0) in `norm` reaches no derivative, because
+    # `norm` only feeds the test below and the clamp branch takes its own root.
     terms = jnp.abs(t_ss) + jnp.abs(t_sx) + jnp.abs(t_xx)
     mach_eps = jnp.finfo(num_D.dtype).eps
     lost = norm2 <= 16 * mach_eps * terms
-    degenerate = terms <= 0
-    norm2_safe = jnp.where(degenerate, jnp.ones_like(norm2), jnp.where(lost, terms, norm2))
+    norm2_safe = jnp.where(lost, terms, norm2)
     norm = jnp.sqrt(norm2_safe) / denom
     max_norm = _max_norm(num_D, c)
-    cond = jnp.logical_not(degenerate) & (norm > max_norm)
+    cond = norm > max_norm
     # The clamp branch divides by its own norm, from `norm2_safe` sanitised to 1 wherever the row is
     # not clamped (double `where`, as in :func:`_clamp_norm`, which does not fit here: its norm is a
     # floored root of the vector's own square, this one is `√norm2_safe/denom`). `norm` above only
@@ -431,14 +432,14 @@ def _addition(
     # `0·inf`. Where the row is clamped the two norms are the same number, so eager values are
     # unchanged bit for bit. Under `jit`, XLA:CPU fuses this clamp differently from 1.5.2's and 1 to
     # 10 of about 2400 capped rows in 4096 round differently, by at most 2 eps of the row's largest
-    # entry (expmap, addition, `HypLinearPoincare`); 1.5.2's own jitted values differ from eager in
+    # entry (expmap, addition, `PoincareGaneaLinear`); 1.5.2's own jitted values differ from eager in
     # most rows and change with the number of cores XLA:CPU splits a fusion over.
     # The floor at 0 never binds (a root is non-negative). It keeps XLA dividing by the root, as it
     # did by the tested norm's, instead of rewriting `max_norm·denom / sqrt(·)` into
     # `max_norm·denom·rsqrt(·)`, which rounds differently: without it about half the capped rows
     # moved by up to 3 eps. Testing the cap in squared form (`norm2_safe > (max_norm·denom)²`) would
     # save this second root but flips the decision for rows on the cap, whose gradients then change
-    # outright. The `HypLinearPoincare` forward at width 16 on tangent input takes about 1.17x as
+    # outright. The `PoincareGaneaLinear` forward at width 16 on tangent input takes about 1.17x as
     # long on a multi-core CPU as in 1.5.2, with or without this second root: XLA:CPU splits its
     # fusions over threads differently. On one core the two take the same time.
     root_clamped = floor_at(jnp.sqrt(jnp.where(cond, norm2_safe, jnp.ones_like(norm2_safe))), 0.0)
@@ -630,7 +631,7 @@ def _gyration(
     (see the implementation notes), which is the same function at every real ``c``.
 
     References:
-        Ungar. "A gyrovector space approach to hyperbolic geometry." 2022.
+        Ungar. "A gyrovector space approach to hyperbolic geometry." 2009.
     """
     x_sqnorm = jnp.dot(x, x, precision=MATMUL_PRECISION)  # scalar
     y_sqnorm = jnp.dot(y, y, precision=MATMUL_PRECISION)  # scalar

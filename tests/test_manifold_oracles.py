@@ -43,8 +43,8 @@ from hyperbolix.manifolds import hyperboloid as hyp_impl
 from hyperbolix.manifolds import isometry_mappings as iso
 from hyperbolix.manifolds._gyrovector_core import _conformal_factor, _conformal_factor_batch, _proj
 from hyperbolix.manifolds.hyperboloid import _compute_mlr, _compute_mlr_from_products, _polar_frame
-from hyperbolix.nn_layers.hyperboloid_core import sinh_lift_to_hyperboloid, spatial_to_hyperboloid
-from hyperbolix.utils.math_utils import MIN_NORM, clamp_to, floor_at
+from hyperbolix.nn.hyperboloid_core import sinh_lift_to_hyperboloid, spatial_to_hyperboloid
+from hyperbolix.utils.math_utils import MIN_NORM, clamp_to, floor_at, safe_norm
 from hyperbolix.utils.math_utils import sinh as safe_sinh
 from hyperbolix.utils.precision import MATMUL_PRECISION
 
@@ -69,7 +69,7 @@ CURVATURES = [0.3, 1.0, 2.5]
 # Both models put the hyperplane's closest point to the origin at the SAME place along the unit
 # normal ẑ, at PV/spatial coordinate ``sinh(√c·r)/√c``:
 #
-#   Hyperboloid (Bdeir et al. 2023): logit = ‖z‖·asinh(√c·alpha/‖z‖)/√c,
+#   Hyperboloid (Bdeir et al. 2024): logit = ‖z‖·asinh(√c·alpha/‖z‖)/√c,
 #       alpha = cosh(√c·r)·⟨x_s, z⟩ - x_t·sinh(√c·r)·‖z‖
 #   ProperVelocity (Chen et al. 2026 Thm 5.2): logit = (‖z‖/√c)·asinh(beta),
 #       beta = cosh(√c·r)·(√c/‖z‖)·⟨x, z⟩ - sinh(√c·r)·√(1 + c‖x‖²)
@@ -476,7 +476,7 @@ def test_sinh_lift_is_elementwise_sinh_over_sqrt_c_with_lorentz_time(c: float):
     v_max = 5.0
     spatial_BO = jnp.array([[0.3, -0.5, 0.1], [0.0, 0.2, -0.05]], dtype=F64)
 
-    lifted_BA = sinh_lift_to_hyperboloid(spatial_BO, c, v_max)
+    lifted_BA = sinh_lift_to_hyperboloid(spatial_BO, c, v_max=v_max)
 
     sqrt_c = np.sqrt(c)
     expected_spatial = np.sinh(sqrt_c * np.asarray(spatial_BO)) / sqrt_c
@@ -498,8 +498,8 @@ def test_sinh_lift_saturates_at_v_max(c: float):
     v_max = 5.0
     big_BO = jnp.array([[100.0, -200.0]], dtype=F64)
 
-    lifted_once = sinh_lift_to_hyperboloid(big_BO, c, v_max)
-    lifted_twice = sinh_lift_to_hyperboloid(2.0 * big_BO, c, v_max)
+    lifted_once = sinh_lift_to_hyperboloid(big_BO, c, v_max=v_max)
+    lifted_twice = sinh_lift_to_hyperboloid(2.0 * big_BO, c, v_max=v_max)
 
     assert np.allclose(np.asarray(lifted_once), np.asarray(lifted_twice), rtol=1e-14)
     saturated = np.sinh(v_max) / np.sqrt(c)
@@ -525,7 +525,7 @@ def _old_sinh_lift(spatial_BO, c: float, v_max: float, eps: float = 1e-7):
     sqrt_c = jnp.sqrt(c)
     sinh_arg_BO = clamp_to(sqrt_c * spatial_BO, -v_max, v_max)
     res_rem_BO = safe_sinh(sinh_arg_BO) / sqrt_c
-    return spatial_to_hyperboloid(res_rem_BO, c_in=c, c_out=c, eps=eps)
+    return spatial_to_hyperboloid(res_rem_BO, c, c_out=c, eps=eps)
 
 
 @pytest.mark.parametrize("seed", [0, 1, 2])
@@ -544,9 +544,9 @@ def test_sinh_lift_is_bit_identical_to_the_old_spelling_on_finite_scores(c: floa
     weight_BA = jax.random.normal(key_w, (6, 5), dtype=dtype)
 
     def contraction(lift):
-        return lambda s: jnp.sum(weight_BA * lift(s, c, v_max))
+        return lambda s: jnp.sum(weight_BA * lift(s, c, v_max=v_max))
 
-    new_BA = sinh_lift_to_hyperboloid(spatial_BO, c, v_max)
+    new_BA = sinh_lift_to_hyperboloid(spatial_BO, c, v_max=v_max)
     old_BA = _old_sinh_lift(spatial_BO, c, v_max)
     grad_new_BO = jax.grad(contraction(sinh_lift_to_hyperboloid))(spatial_BO)
     grad_old_BO = jax.grad(contraction(_old_sinh_lift))(spatial_BO)
@@ -571,8 +571,8 @@ def test_sinh_lift_passes_a_non_finite_score_through_instead_of_clipping_it(c: f
     good_O = jnp.array([0.4, -0.2, 0.7, 0.3], dtype=F64)
     bad_O = jnp.array([jnp.inf, -jnp.inf, jnp.nan, 0.3], dtype=F64)
 
-    lifted_BA = sinh_lift_to_hyperboloid(jnp.stack([good_O, bad_O]), c, v_max)
-    finite_only_BA = sinh_lift_to_hyperboloid(good_O[None, :], c, v_max)
+    lifted_BA = sinh_lift_to_hyperboloid(jnp.stack([good_O, bad_O]), c, v_max=v_max)
+    finite_only_BA = sinh_lift_to_hyperboloid(good_O[None, :], c, v_max=v_max)
 
     bad_A = np.asarray(lifted_BA[1])
     assert np.isposinf(bad_A[1]) and np.isneginf(bad_A[2]) and np.isnan(bad_A[3])
@@ -582,12 +582,12 @@ def test_sinh_lift_passes_a_non_finite_score_through_instead_of_clipping_it(c: f
     # Neighbouring row: untouched, bit for bit.
     assert np.asarray(lifted_BA[0]).tobytes() == np.asarray(finite_only_BA[0]).tobytes()
     # The finite column of the diverged row itself: also the value an all-finite call would give.
-    healthy_BA = sinh_lift_to_hyperboloid(bad_O.at[:3].set(good_O[:3])[None, :], c, v_max)
+    healthy_BA = sinh_lift_to_hyperboloid(bad_O.at[:3].set(good_O[:3])[None, :], c, v_max=v_max)
     assert np.asarray(lifted_BA[1, 4]).tobytes() == np.asarray(healthy_BA[0, 4]).tobytes()
 
 
 # =============================================================================================
-# M1-09 — beta-concatenation (HNN++, Shimizu et al. 2020)
+# M1-09 — beta-concatenation (HNN++, Shimizu et al. 2021)
 # =============================================================================================
 
 
@@ -667,7 +667,7 @@ def test_lorentz_boost_sends_mu_to_the_origin_without_projection(c: float):
 
     boosted_A = manifold.lorentz_boost(mu_A, c) @ mu_A
 
-    assert np.allclose(np.asarray(boosted_A), np.asarray(manifold.create_origin(c, 3)), rtol=1e-10, atol=1e-12)
+    assert np.allclose(np.asarray(boosted_A), np.asarray(manifold.origin(c, dim=4)), rtol=1e-10, atol=1e-12)
 
 
 @pytest.mark.parametrize("c", CURVATURES)
@@ -693,7 +693,7 @@ def test_lorentz_boost_of_the_origin_is_the_identity():
     manifold = Hyperboloid(dtype=F64)
     c = 1.3
 
-    boost_AA = manifold.lorentz_boost(manifold.create_origin(c, 3), c)
+    boost_AA = manifold.lorentz_boost(manifold.origin(c, dim=4), c)
 
     assert np.allclose(np.asarray(boost_AA), np.eye(4), rtol=1e-12, atol=1e-14)
 
@@ -1178,7 +1178,7 @@ def test_hyperboloid_tangent_norm_of_logmap_equals_dist(dtype, rtol: float, c: f
 
 @pytest.mark.parametrize(("dtype", "rtol"), _HYP_DTYPES, ids=_HYP_DTYPE_IDS)
 @pytest.mark.parametrize("c", CURVATURES)
-def test_hyperboloid_sqdist_matches_the_oracle_closed_form(dtype, rtol: float, c: float):
+def test_hyperboloid_lorentzian_sqdist_matches_the_oracle_closed_form(dtype, rtol: float, c: float):
     """``d_L² = (2/c)·(cosh(√c·d) - 1)`` with ``d`` from the Decimal oracle (Law et al. 2019).
 
     Restricted to ``√c·d < 30`` so the closed form itself does not overflow; the point is the
@@ -1192,7 +1192,7 @@ def test_hyperboloid_sqdist_matches_the_oracle_closed_form(dtype, rtol: float, c
         # 4·sinh²(θ/2)/c, not (2/c)(cosh θ - 1): the latter cancels for small θ (at θ = 1e-6 it
         # loses 12 digits) and would measure the reference's rounding, not the library's.
         expected = 4.0 * np.sinh(theta / 2.0) ** 2 / c
-        got = float(manifold.sqdist(case.x_A, case.y_A, c))
+        got = float(manifold.lorentzian_sqdist(case.x_A, case.y_A, c))
         # d_L² = 4·S²/c, so its relative error is twice that of S = sinh(θ/2). Converting the
         # distance tolerance into an S tolerance costs a factor C/S = coth(θ/2): the same input
         # resolution buys a much tighter distance than it does a squared Lorentzian distance.
@@ -1322,7 +1322,7 @@ def test_hyperboloid_dist_on_a_shared_ray_is_the_radius_difference(dtype, rtol: 
     # exact power of two apart, ``_polar_frame``'s two unit directions are bit-identical, so there is
     # no fake angle for sqrt(r_x·r_y) to amplify. If this ever fires, the pair is not collinear in
     # the dtype and the two value assertions below are measuring luck again.
-    assert float(_polar_frame(x_A, y_A, c).chord) == 0.0, "ray pair is not collinear in this dtype"
+    assert float(_polar_frame(x_A, y_A, c).chord_sq) == 0.0, "ray pair is not collinear in this dtype"
 
     same_ray = float(manifold.dist(x_A, y_A, c))
     assert same_ray == pytest.approx((b_stored - a_stored) / np.sqrt(c), rel=tol)
@@ -1375,7 +1375,7 @@ def test_hyperboloid_dist_and_logmap_to_the_origin_match_the_origin_variants(dty
     e1, _ = _hyperboloid_basis(4)
     manifold = Hyperboloid(dtype=dtype)
     x_A = _hyperboloid_point(a, c, e1, dtype)
-    origin_A = manifold.create_origin(c, 4)
+    origin_A = manifold.origin(c, dim=5)
 
     tight = max(rtol, 1e-6)
     pairwise_rel = max(tight, 20.0 * float(jnp.finfo(dtype).eps) / a)
@@ -1466,10 +1466,10 @@ def test_hyperboloid_dist_0_matches_the_arcsinh_closed_form_at_every_radius(dtyp
         x_A = _hyperboloid_point_at_spatial_radius(r, c, direction, dtype)
 
         expected = np.arcsinh(sqrt_c * r) / sqrt_c
-        assert float(manifold.dist_0(x_A, c, version_idx=0)) == pytest.approx(expected, rel=rtol), f"r={r}"
+        assert float(manifold.dist_0(x_A, c)) == pytest.approx(expected, rel=rtol), f"r={r}"
 
         expected_floored = np.arcsinh(np.hypot(sqrt_c * r, 20.0 * eps)) / sqrt_c
-        assert float(manifold.dist_0(x_A, c, version_idx=1)) == pytest.approx(expected_floored, rel=rtol), f"r={r}"
+        assert float(manifold.dist_0(x_A, c, smoothed=True)) == pytest.approx(expected_floored, rel=rtol), f"r={r}"
 
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64], ids=_HYP_DTYPE_IDS)
@@ -1534,6 +1534,7 @@ def test_hyperboloid_dist_is_exactly_zero_with_an_exactly_zero_gradient_at_coinc
     x_A = _hyperboloid_point(a, c, e1, dtype)
 
     assert float(manifold.dist(x_A, x_A, c)) == 0.0
+    assert float(manifold.lorentzian_sqdist(x_A, x_A, c)) == 0.0
     assert float(manifold.sqdist(x_A, x_A, c)) == 0.0
     grad = np.asarray(jax.grad(lambda p: manifold.dist(p, x_A, c))(x_A))
     assert np.all(grad == 0.0), grad
@@ -1552,7 +1553,7 @@ def test_hyperboloid_dist_gradient_at_the_origin_is_the_inward_unit_direction(dt
     """
     e1, _ = _hyperboloid_basis(4)
     manifold = Hyperboloid(dtype=dtype)
-    origin_A = manifold.create_origin(c, 4)
+    origin_A = manifold.origin(c, dim=5)
     y_A = _hyperboloid_point(2.0, c, e1, dtype)
 
     grad = np.asarray(jax.grad(lambda p: manifold.dist(p, y_A, c))(origin_A), dtype=np.float64)
@@ -1592,10 +1593,10 @@ def test_hyperboloid_gyro_bias_at_the_origin_has_a_nonzero_jacobian(dtype, c: fl
 
     # The companion guarantee: dist_0's own gradient at the origin must stay finite for both
     # arms (safe_norm / safe_hypot give an exactly-zero, hence finite, VJP there).
-    origin_A = manifold.create_origin(c, dim)
-    for version_idx in (0, 1):
-        g_A = jax.grad(lambda p, v=version_idx: manifold.dist_0(p, c, version_idx=v))(origin_A)
-        assert bool(jnp.all(jnp.isfinite(g_A))), f"non-finite dist_0 gradient at the origin, slot {version_idx}"
+    origin_A = manifold.origin(c, dim=dim + 1)
+    for smoothed in (False, True):
+        g_A = jax.grad(lambda p, s=smoothed: manifold.dist_0(p, c, smoothed=s))(origin_A)
+        assert bool(jnp.all(jnp.isfinite(g_A))), f"non-finite dist_0 gradient at the origin, smoothed={smoothed}"
 
 
 _EXPMAP_ORIGIN_JACOBIAN_ATOL = {jnp.float32: 1e-6, jnp.float64: 1e-12}
@@ -1621,7 +1622,7 @@ def test_hyperboloid_expmap_at_the_origin_has_the_identity_jacobian(dtype, c: fl
     jac_AA = np.asarray(jax.jacfwd(lambda v_A: manifold.expmap_0(v_A, c))(zero_A), dtype=np.float64)
     np.testing.assert_allclose(jac_AA, expected_AA, atol=atol)
 
-    origin_A = manifold.create_origin(c, dim)
+    origin_A = manifold.origin(c, dim=dim + 1)
     jac_at_origin_AA = np.asarray(jax.jacfwd(lambda v_A: manifold.expmap(v_A, origin_A, c))(zero_A), dtype=np.float64)
     np.testing.assert_allclose(jac_at_origin_AA, expected_AA, atol=atol)
 
@@ -1668,7 +1669,7 @@ def test_hyperboloid_pairwise_dist_to_the_origin_matches_dist_0_near_the_origin(
     direction = rng.normal(size=8)
     direction /= np.linalg.norm(direction)
     x_A = _hyperboloid_point_at_spatial_radius(r, c, direction, dtype)
-    origin_A = manifold.create_origin(c, 8)
+    origin_A = manifold.origin(c, dim=9)
 
     d = float(manifold.dist(x_A, origin_A, c))
     d_0 = float(manifold.dist_0(x_A, c))
@@ -1770,7 +1771,7 @@ def test_hyperboloid_dist_gradient_agrees_between_float32_and_float64(a: float):
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64], ids=_HYP_DTYPE_IDS)
 def test_hyperboloid_smoothened_arm_has_a_strictly_positive_floor(dtype):
-    """version_idx 1 never returns 0, and equals the plain arm everywhere above its floor.
+    """``smoothed=True`` never returns 0, and equals the plain arm everywhere above its floor.
 
     The floor is ``2·arcsinh(10·eps)/√c``: 2.4e-6 in float32, 4.4e-15 in float64. It is applied in
     quadrature (``hypot(S, ε)``), not through ``smooth_clamp_min``, whose ``log(2)/β`` softplus
@@ -1781,21 +1782,19 @@ def test_hyperboloid_smoothened_arm_has_a_strictly_positive_floor(dtype):
     c = 1.0
     x_A = _hyperboloid_point(2.0, c, e1, dtype)
 
-    floor = float(manifold.dist(x_A, x_A, c, version_idx=1))
+    floor = float(manifold.dist(x_A, x_A, c, smoothed=True))
     expected_floor = 2.0 * np.arcsinh(10.0 * float(jnp.finfo(dtype).eps))
     assert floor > 0.0
     assert floor == pytest.approx(expected_floor, rel=1e-5)
 
     y_A = _hyperboloid_point(2.0, c, np.cos(0.4) * e1 + np.sin(0.4) * e2, dtype)
-    assert float(manifold.dist(x_A, y_A, c, version_idx=1)) == pytest.approx(
-        float(manifold.dist(x_A, y_A, c, version_idx=0)), rel=1e-6
-    )
+    assert float(manifold.dist(x_A, y_A, c, smoothed=True)) == pytest.approx(float(manifold.dist(x_A, y_A, c)), rel=1e-6)
 
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64], ids=_HYP_DTYPE_IDS)
 @pytest.mark.parametrize("c", CURVATURES)
 def test_hyperboloid_dist_0_smoothened_arm_has_a_strictly_positive_floor(dtype, c: float):
-    """``dist_0(origin, version_idx=1)`` equals ``arcsinh(20·eps)/√c``, and slot 0 is exactly 0.
+    """``dist_0(origin, smoothed=True)`` equals ``arcsinh(20·eps)/√c``, and slot 0 is exactly 0.
 
     2.4e-6 (float32) / 4.4e-15 (float64) at ``c = 1`` — first-order the pairwise smoothened arm's
     ``2·arcsinh(10·eps)/√c``, so the two agree on what "never exactly zero" means. The old
@@ -1803,15 +1802,15 @@ def test_hyperboloid_dist_0_smoothened_arm_has_a_strictly_positive_floor(dtype, 
     radius of 0.1, in **both** dtypes.
     """
     manifold = Hyperboloid(dtype=dtype)
-    origin_A = manifold.create_origin(c, 8)
+    origin_A = manifold.origin(c, dim=9)
 
-    floor = float(manifold.dist_0(origin_A, c, version_idx=1))
+    floor = float(manifold.dist_0(origin_A, c, smoothed=True))
     expected_floor = float(np.arcsinh(20.0 * float(jnp.finfo(dtype).eps)) / np.sqrt(c))
     assert floor > 0.0
     assert floor == pytest.approx(expected_floor, rel=1e-6)
 
     # The plain arm has a hard zero at the origin (safe_norm returns exactly 0 there).
-    assert float(manifold.dist_0(origin_A, c, version_idx=0)) == 0.0
+    assert float(manifold.dist_0(origin_A, c)) == 0.0
 
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64], ids=_HYP_DTYPE_IDS)
@@ -1854,14 +1853,15 @@ def test_hyperboloid_dist_matches_the_oracle_at_tiny_curvature():
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64], ids=_HYP_DTYPE_IDS)
 def test_hyperboloid_dist_and_logmap_are_jit_and_vmap_clean(dtype):
-    """Jitted == eager for the new arms, and a vmapped call equals the Python loop to one ulp.
+    """Jitted and vmapped ``dist`` equal eager to two ulp for both arms.
 
-    ``version_idx`` is static, so the switch must be resolved at trace time; the frame is a
-    ``NamedTuple`` (a pytree), which is what keeps it traceable at all.
+    ``smoothed`` is a static Python bool resolved at trace time; the frame is a ``NamedTuple``
+    (a pytree), which is what keeps it traceable at all.
 
-    The vmapped ``dist`` is compared to one ulp, not bitwise: with jax 0.12 (not 0.9) the batched
-    float64 distance at radius 5 comes out one ulp above the eager one (``7.069482043668053``
-    against ``…052``; no NaN, no sign change), while jit stays bit-identical.
+    Both jitted and vmapped ``dist`` are compared to two ulp, not bitwise: without ``lax.switch``,
+    an eager call runs op-by-op while XLA fuses operations under ``jit`` and ``vmap``, which can
+    shift the result by a few ulp. Measured: jitted float64 ``dist`` of the pair at radius 0.5 is
+    2 ulp from eager on CPU (0 on an A100); float32 is at most 1 ulp off (A100, jitted, the same pair).
     """
     e1, e2 = _hyperboloid_basis(4)
     manifold = Hyperboloid(dtype=dtype)
@@ -1869,16 +1869,14 @@ def test_hyperboloid_dist_and_logmap_are_jit_and_vmap_clean(dtype):
     xs = jnp.stack([_hyperboloid_point(a, c, e1, dtype) for a in (0.5, 5.0, 12.0)])
     ys = jnp.stack([_hyperboloid_point(a + 0.3, c, np.cos(0.4) * e1 + np.sin(0.4) * e2, dtype) for a in (0.5, 5.0, 12.0)])
 
-    for version_idx in (0, 1):
-        eager = np.array([float(manifold.dist(x, y, c, version_idx=version_idx)) for x, y in zip(xs, ys, strict=True)])
-        jitted = jax.jit(manifold.dist, static_argnames=["version_idx"])
-        assert np.array_equal(
-            np.array([float(jitted(x, y, c, version_idx=version_idx)) for x, y in zip(xs, ys, strict=True)]), eager
-        )
-        batched = jax.vmap(manifold.dist, in_axes=(0, 0, None, None))(xs, ys, c, version_idx)
+    for smoothed in (False, True):
+        eager_np = np.asarray([manifold.dist(x, y, c, smoothed=smoothed) for x, y in zip(xs, ys, strict=True)])
+        jitted = jax.jit(manifold.dist, static_argnames=["smoothed"])
+        jitted_np = np.asarray([jitted(x, y, c, smoothed=smoothed) for x, y in zip(xs, ys, strict=True)])
+        assert np.all(np.abs(jitted_np - eager_np) <= 2 * np.spacing(np.abs(eager_np))), (jitted_np, eager_np)
+        batched = jax.vmap(lambda x, y, s=smoothed: manifold.dist(x, y, c, smoothed=s))(xs, ys)
         batched_np = np.asarray(batched)
-        eager_np = eager.astype(batched_np.dtype)
-        assert np.all(np.abs(batched_np - eager_np) <= np.spacing(np.abs(eager_np))), (batched_np, eager_np)
+        assert np.all(np.abs(batched_np - eager_np) <= 2 * np.spacing(np.abs(eager_np))), (batched_np, eager_np)
 
     logs_eager = np.stack([np.asarray(manifold.logmap(y, x, c)) for x, y in zip(xs, ys, strict=True)])
     logs_vmap = np.asarray(jax.vmap(manifold.logmap, in_axes=(0, 0, None))(ys, xs, c))
@@ -2262,7 +2260,7 @@ def test_hyperboloid_gyro_difference_equals_the_addition_of_the_gyro_inverse(c: 
     dim = 5
     d_D, _ = _boost_direction_pair("random", dim)
     x_A = _hyperboloid_point_from_spatial((np.sinh(3.0) / sqrt_c) * d_D, c, np.float64)
-    origin_A = manifold.create_origin(c, dim)
+    origin_A = manifold.origin(c, dim=dim + 1)
     neg_x_A = jnp.concatenate([x_A[:1], -x_A[1:]])
     for label, xx_A, yy_A, want_A in (
         ("y = x", x_A, x_A, origin_A),
@@ -2823,10 +2821,11 @@ def test_hyperboloid_expmap_lands_at_the_tangent_norm_in_float32_at_large_radius
 
 
 # ---------------------------------------------------------------------------------------------
-# Poincaré dist_0 slot 2 (VERSION_METRIC_TENSOR) at small radius.
+# Poincaré dist_0 at small radius.
 #
-# The arm used to evaluate ``acosh(1 + 2c‖x‖²/(1 - c‖x‖²))/√c``, whose whole radial signal sits in
-# a perturbation of a leading 1: ``math_utils.acosh``'s ``1 + 10·eps`` domain clamp flattened every
+# The removed metric-tensor slot (2.0 keeps one formula) used to evaluate
+# ``acosh(1 + 2c‖x‖²/(1 - c‖x‖²))/√c``, whose whole radial signal sits in a perturbation of a leading
+# 1: ``math_utils.acosh``'s ``1 + 10·eps`` domain clamp flattened every
 # float32 radius below ``sqrt(5·eps/c)`` ≈ 7.7e-4/√c onto the constant ``acosh(1 + 10·eps)/√c``
 # ≈ 1.5e-3/√c, and a second ``arg < 1 + MIN_NORM`` guard zeroed the band below
 # ``sqrt(MIN_NORM/2c)`` ≈ 2.2e-8/√c in float64.
@@ -2836,8 +2835,8 @@ def test_hyperboloid_expmap_lands_at_the_tangent_norm_in_float32_at_large_radius
 # floored band was exactly 0 instead of the analytic 2
 # (``logs/2026-09-03_poincare_origin_numerics/``).
 #
-# It is now the algebraically identical half-angle form ``2·arcsinh(√t)/√c``, ``t = c‖x‖²/(1-c‖x‖²)``,
-# whose argument is linear in r near the origin. Same function, so this is not a new version slot.
+# It became the algebraically identical half-angle form ``2·arcsinh(√t)/√c``, ``t = c‖x‖²/(1-c‖x‖²)``,
+# the same function as the default ``2·atanh(√c·r)/√c``, which the tests below hold to the oracle.
 # ---------------------------------------------------------------------------------------------
 
 # Radii spanning the two formerly-zeroed bands (1e-8 … 1e-3) and the working range up to 0.9/√c.
@@ -2861,12 +2860,11 @@ def _poincare_dist_0_decimal(r: float, c: float, prec: int = 60) -> float:
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64], ids=["f32", "f64"])
 @pytest.mark.parametrize("c", CURVATURES)
-def test_poincare_metric_tensor_dist_0_matches_the_decimal_oracle_near_the_origin(dtype, c: float):
-    """Slot 2 of ``Poincare.dist_0`` against a 60-digit ``decimal`` reference, r down to 1e-8.
+def test_poincare_dist_0_matches_the_decimal_oracle_near_the_origin(dtype, c: float):
+    """``Poincare.dist_0`` against a 60-digit ``decimal`` reference, r down to 1e-8.
 
     The reference is evaluated for the radius the *cast* point actually has, so the assertion
-    measures the formula and not the float32 rounding of the input coordinates. Slot 0 rides along
-    as an unchanged control: it was always accurate here, and it is what slot 2 must reproduce.
+    measures the formula and not the float32 rounding of the input coordinates.
     """
     manifold = Poincare(dtype=dtype)
     rtol = _POINCARE_DIST_0_RTOL[dtype]
@@ -2879,27 +2877,24 @@ def test_poincare_metric_tensor_dist_0_matches_the_decimal_oracle_near_the_origi
         r_cast = float(np.linalg.norm(np.asarray(x_D, dtype=np.float64)))
         expected = _poincare_dist_0_decimal(r_cast, c)
 
-        got_slot2 = float(manifold.dist_0(x_D, c, version_idx=2))
-        got_slot0 = float(manifold.dist_0(x_D, c, version_idx=0))
-        assert got_slot2 == pytest.approx(expected, rel=rtol), f"slot 2, r={r}"
-        assert got_slot0 == pytest.approx(expected, rel=rtol), f"slot 0, r={r}"
-        # The two arms are the same function; they must agree to rounding, not merely to tolerance.
-        assert got_slot2 == pytest.approx(got_slot0, rel=10.0 * float(jnp.finfo(dtype).eps)), f"r={r}"
+        got = float(manifold.dist_0(x_D, c))
+        assert got == pytest.approx(expected, rel=rtol), f"r={r}"
 
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64], ids=["f32", "f64"])
 @pytest.mark.parametrize("c", CURVATURES)
-def test_poincare_metric_tensor_dist_0_gradient_is_two_at_the_origin(dtype, c: float):
+def test_poincare_dist_0_gradient_is_two_at_the_origin(dtype, c: float):
     """``∂d₀/∂r → 2`` as r → 0, and the gradient stays finite at the exact origin.
 
     ``d₀ = 2·atanh(√c·r)/√c`` has ``dd₀/dr = 2/(1 - c·r²)``, i.e. exactly 2 at r = 0, so the
     gradient's magnitude is a direct read-out of the floor: the old arm returned **0** for every
-    float32 radius ≤ 1e-6 (and ≤ 1e-3 at c = 0.3), because the ``where``-guard and the ``acosh``
-    clamp both flatten the output there. At the exact origin the derivative does not exist; the
+    float32 radius ≤ 1e-6 (and ≤ 1e-3 at c = 0.3) in the removed metric-tensor slot, because the
+    ``where``-guard and the ``acosh`` clamp both flatten the output there. At the exact origin the
+    derivative does not exist; the
     library's convention (``safe_norm``) is the finite, direction-free 0.
     """
     manifold = Poincare(dtype=dtype)
-    grad_fn = jax.grad(lambda z: manifold.dist_0(z, c, version_idx=2))
+    grad_fn = jax.grad(lambda z: manifold.dist_0(z, c))
 
     direction = np.zeros(8)
     direction[0] = 1.0
@@ -2910,13 +2905,13 @@ def test_poincare_metric_tensor_dist_0_gradient_is_two_at_the_origin(dtype, c: f
 
     g0_D = np.asarray(grad_fn(jnp.zeros(8, dtype=dtype)), dtype=np.float64)
     assert np.all(np.isfinite(g0_D))
-    assert float(manifold.dist_0(jnp.zeros(8, dtype=dtype), c, version_idx=2)) == 0.0
+    assert float(manifold.dist_0(jnp.zeros(8, dtype=dtype), c)) == 0.0
 
 
 # ---------------------------------------------------------------------------------------------
-# Poincaré pairwise dist slot 2 (VERSION_METRIC_TENSOR) at small separation.
+# Poincaré pairwise dist at small separation.
 #
-# The pairwise twin of the dist_0 defect above, and the same fix. The arm evaluated
+# The pairwise twin of the dist_0 defect above, and the same fix. The removed metric-tensor slot evaluated
 # ``acosh(1 + 2t)/√c`` with ``t = c‖x - y‖²/((1 - c‖x‖²)(1 - c‖y‖²))``, so ``acosh``'s
 # ``1 + 10·eps`` clamp flattened every pair with ``t < 5·eps`` onto exactly zero and an
 # ``arg < 1 + MIN_NORM`` short-circuit zeroed a second band below ``t = MIN_NORM/2``. For two
@@ -2979,12 +2974,8 @@ def _poincare_nearby_pair(r: float, s: float, dtype, seed: int = 41) -> tuple[jn
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64], ids=["f32", "f64"])
 @pytest.mark.parametrize("c", CURVATURES)
 @pytest.mark.parametrize("r", _POINCARE_DIST_RADII)
-def test_poincare_metric_tensor_dist_matches_the_decimal_oracle_at_small_separation(dtype, c: float, r: float):
-    """Slot 2 of ``Poincare.dist`` against a 60-digit Möbius-route reference, separations to 1e-8.
-
-    Slot 0 rides along as an unchanged control: it was always accurate here, and it is what slot 2
-    must reproduce — the two are the same function.
-    """
+def test_poincare_dist_matches_the_decimal_oracle_at_small_separation(dtype, c: float, r: float):
+    """``Poincare.dist`` against a 60-digit Möbius-route reference, separations to 1e-8."""
     manifold = Poincare(dtype=dtype)
     rtol = _POINCARE_DIST_0_RTOL[dtype]
 
@@ -2992,28 +2983,25 @@ def test_poincare_metric_tensor_dist_matches_the_decimal_oracle_at_small_separat
         x_D, y_D = _poincare_nearby_pair(r, s, dtype)
         expected = _poincare_dist_decimal(np.asarray(x_D, dtype=np.float64), np.asarray(y_D, dtype=np.float64), c)
 
-        got_slot2 = float(manifold.dist(x_D, y_D, c, version_idx=2))
-        got_slot0 = float(manifold.dist(x_D, y_D, c, version_idx=0))
-        assert got_slot2 > 0.0, f"r={r} s={s}: the acosh floor used to return exactly 0 here"
-        assert got_slot2 == pytest.approx(expected, rel=rtol), f"slot 2, r={r} s={s}"
-        assert got_slot0 == pytest.approx(expected, rel=rtol), f"slot 0, r={r} s={s}"
-        assert got_slot2 == pytest.approx(got_slot0, rel=10.0 * float(jnp.finfo(dtype).eps)), f"r={r} s={s}"
+        got = float(manifold.dist(x_D, y_D, c))
+        assert got > 0.0, f"r={r} s={s}: the acosh floor used to return exactly 0 here"
+        assert got == pytest.approx(expected, rel=rtol), f"r={r} s={s}"
 
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64], ids=["f32", "f64"])
 @pytest.mark.parametrize("c", CURVATURES)
 @pytest.mark.parametrize("r", _POINCARE_DIST_RADII)
-def test_poincare_metric_tensor_dist_gradient_is_the_conformal_factor_at_small_separation(dtype, c: float, r: float):
+def test_poincare_dist_gradient_is_the_conformal_factor_at_small_separation(dtype, c: float, r: float):
     """``‖∂d(x,y)/∂y‖ → λ(y) = 2/(1 - c‖y‖²)`` as ``y → x``, and is exactly 0 at ``y == x``.
 
     The Riemannian unit-speed statement in Euclidean coordinates: the gradient magnitude of the
     geodesic distance is the conformal factor. It is a direct read-out of the floor — the old arm
     returned exactly **0** for every separation inside the `acosh` clamp, so a loss pulling two
-    nearby points apart through slot 2 received no gradient at all. At ``y == x`` the derivative
+    nearby points apart through the removed metric-tensor slot received no gradient at all. At ``y == x`` the derivative
     does not exist and the library's convention (`safe_norm`) is the finite, direction-free 0.
     """
     manifold = Poincare(dtype=dtype)
-    grad_fn = jax.grad(lambda b, a: manifold.dist(a, b, c, version_idx=2))
+    grad_fn = jax.grad(lambda b, a: manifold.dist(a, b, c))
 
     for s in _POINCARE_DIST_SEPARATIONS:
         x_D, y_D = _poincare_nearby_pair(r, s, dtype)
@@ -3024,7 +3012,7 @@ def test_poincare_metric_tensor_dist_gradient_is_the_conformal_factor_at_small_s
 
     # Coincident: exactly 0 distance, and a finite (zero) gradient rather than a NaN.
     x_D, _ = _poincare_nearby_pair(r, 0.0, dtype)
-    assert float(manifold.dist(x_D, x_D, c, version_idx=2)) == 0.0
+    assert float(manifold.dist(x_D, x_D, c)) == 0.0
     assert np.all(np.isfinite(np.asarray(grad_fn(x_D, x_D), dtype=np.float64)))
 
 
@@ -3054,7 +3042,7 @@ def test_poincare_metric_tensor_dist_gradient_is_the_conformal_factor_at_small_s
 # ``proj``/``proj_batch``/``dist_0``, and the layers built on ``spatial_to_hyperboloid``, return
 # ``inf`` with no NaN; the Poincaré/stereographic boundary clamp returns the origin, a finite point
 # (the pre-1.2.0 behaviour, documented in the changelog), and ``Poincare.expmap`` inherits that
-# clamp; ``FGGLinear`` returns non-finite values — NaN or ``inf``, depending on the input.
+# clamp; ``HyperboloidFGGLinear`` returns non-finite values — NaN or ``inf``, depending on the input.
 #
 # The extreme-radius oracles below therefore test the *algorithm*, not float32's range: the two
 # that can be stated exactly run in float64, and the one that cannot (``expmap_0`` past the
@@ -3098,7 +3086,7 @@ def test_poincare_dist_0_matches_the_analytic_form_at_a_tiny_radius(dtype, c: fl
 
 # Above spatial radius sqrt(1/(2*c*eps)) -- 3.7e3 at c = 0.3 in float32, 6.7e7 in float64 --
 # NO float of that dtype satisfies -x0² + ‖x_s‖² = -1/c: consecutive floats near x0 are 2·x0²·eps
-# apart in the squared domain, and 1/c is smaller than that gap. (`nn_layers/hyperboloid_core.py`
+# apart in the squared domain, and 1/c is smaller than that gap. (`nn/hyperboloid_core.py`
 # documents the same limit.) So the enormous-radius band is checked against the *time slot*,
 # x0 = sqrt(1/c + ‖x_s‖²), and the constraint itself at a radius the dtype can represent.
 _OVERFLOW_RADII = [5e19, 1e20]  # far past float32's 1.8e19; representable in float64
@@ -3252,7 +3240,7 @@ def _zero_gradient_cases() -> list[tuple[str, object, object]]:
     euc, poi, pv = Euclidean(dtype=F64), Poincare(dtype=F64), ProperVelocity(dtype=F64)
     hyp, ster = Hyperboloid(dtype=F64), Stereographic(dtype=F64)
     prod = ProductManifold((Poincare(dtype=F64), 3), (Euclidean(dtype=F64), 3), dtype=F64)
-    origin_A = hyp.create_origin(c, 3)
+    origin_A = hyp.origin(c, dim=4)
     return [
         ("euclidean.dist_0", lambda v: euc.dist_0(v, c), zeros_D),
         ("euclidean.dist(x, x)", lambda v: euc.dist(v, v, c), zeros_D),
@@ -4574,7 +4562,9 @@ def test_halfspace_dist_0_matches_the_decimal_oracle(dtype, c: float):
 def _gyro_difference_1_6(x_A, y_A, c, close_pairs: bool = False):
     """Hyperboloid ``gyro_difference`` as 1.6.0 spelled it (Cartesian boost near the origin, polar frame elsewhere),
     on the library's own primitives: the reference that pins the 1.7.0 rebuild on ``_gyro_difference_spatial``."""
-    use_cartesian = hyp_impl._pair_near_origin(x_A, y_A, c)
+    # 1.6's near test: either scaled spatial radius at most 1e-1, on `safe_norm`
+    sqrt_c = jnp.sqrt(jnp.asarray(c, dtype=x_A.dtype))
+    use_cartesian = sqrt_c * jnp.minimum(safe_norm(x_A[1:]), safe_norm(y_A[1:])) <= 1e-1
     origin_A = hyp_impl._create_origin(c, x_A.shape[0] - 1, dtype=x_A.dtype)
     cart_x_A = jnp.where(use_cartesian, x_A, origin_A)
     cart_y_A = jnp.where(use_cartesian, y_A, origin_A)
@@ -4592,7 +4582,7 @@ def _gyro_difference_1_6(x_A, y_A, c, close_pairs: bool = False):
         diff_radial = jnp.dot(diff_D, frame.x_hat_D, precision=MATMUL_PRECISION)
         perp_close_D = diff_D - diff_radial * frame.x_hat_D
         radial_close = (diff_radial - (2.0 * small_s**2) * frame.r_x) / floor_at(frame.sqrt_c * frame.x_time, MIN_NORM)
-        perp_D = jnp.where(close_pair & (frame.chord > 0), perp_close_D, perp_y_D)
+        perp_D = jnp.where(close_pair & (frame.chord_sq > 0), perp_close_D, perp_y_D)
         radial = jnp.where(close_pair, radial_close, radial_far)
         residue = jnp.dot(perp_D, frame.x_hat_D, precision=MATMUL_PRECISION)
         res_s_D = perp_D + (radial - residue) * frame.x_hat_D
@@ -4601,8 +4591,8 @@ def _gyro_difference_1_6(x_A, y_A, c, close_pairs: bool = False):
 
 
 def _gyro_difference_1_6_gaps(dtype, close_pairs: bool) -> dict[str, float]:
-    """Hyperboloid ``gyro_difference`` against :func:`_gyro_difference_1_6`: asserts bit-identity without jit, returns
-    the ``jit(vmap)`` gaps in eps of each pair's largest entry (value, and ``jacfwd`` in ``x, y``)."""
+    """Hyperboloid ``gyro_difference`` against :func:`_gyro_difference_1_6`: the gaps in eps of each pair's largest
+    entry, without jit (value) and under ``jit(vmap)`` (value, and ``jacfwd`` in ``x, y``)."""
     c, dim = 0.7, 6
     c_typed = jnp.asarray(c, dtype)
     gen = np.random.default_rng(12)
@@ -4629,11 +4619,12 @@ def _gyro_difference_1_6_gaps(dtype, close_pairs: bool) -> dict[str, float]:
     def old(x_A, y_A):
         return _gyro_difference_1_6(x_A, y_A, c_typed, close_pairs)
 
+    eps = float(jnp.finfo(dtype).eps)
+    gaps = {"eager": 0.0}
     with jax.disable_jit():
         for x_A, y_A in zip(xs, ys, strict=True):
-            assert np.asarray(new(x_A, y_A)).tobytes() == np.asarray(old(x_A, y_A)).tobytes()
-    eps = float(jnp.finfo(dtype).eps)
-    gaps = {}
+            g, w = np.asarray(new(x_A, y_A), np.float64), np.asarray(old(x_A, y_A), np.float64)
+            gaps["eager"] = max(gaps["eager"], float(np.max(np.abs(g - w)) / max(np.max(np.abs(w)), 1e-30)) / eps)
     for name, fn in (("value", lambda f: f), ("jacobian", lambda f: jax.jacfwd(f, argnums=(0, 1)))):
         got = jax.jit(jax.vmap(fn(new)))(x_NA, y_NA)
         want = jax.jit(jax.vmap(fn(old)))(x_NA, y_NA)
@@ -4649,10 +4640,13 @@ def _gyro_difference_1_6_gaps(dtype, close_pairs: bool) -> dict[str, float]:
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 def test_hyperboloid_gyro_difference_matches_the_1_6_spelling(dtype, close_pairs: bool) -> None:
     """The hyperboloid ``gyro_difference``, rebuilt in 1.7.0 on ``_gyro_difference_spatial`` (shared with PV), against
-    the 1.6.0 spelling above: bit-identical without jit, and under ``jit(vmap)`` within 5 eps of each pair's largest
-    entry in value and 10 eps in the ``jacfwd`` Jacobian in ``x, y`` (XLA fuses the two programs differently; measured
-    at most 1.5 / 2.0 eps, both dtypes; 1.6 itself gives 0). Pairs on both sides of the 1e-1 Cartesian threshold, close
-    pairs and coincident points."""
+    the 1.6.0 spelling above: without jit within 1 eps of each pair's largest entry, and under ``jit(vmap)`` within 5 eps
+    in value and 10 eps in the ``jacfwd`` Jacobian in ``x, y`` (XLA fuses the two programs differently). Measured
+    (2.0.0, second-derivative frame): without jit bit-identical except one float64 close-pairs pair, 2 ulp of the entry
+    = 0.57 eps of the pair's largest (the frame's ``S²`` is now its polynomial, 1.6 squared ``S``); under jit at most
+    0.57 eps in value and 5.3 eps in the Jacobian, both dtypes. Pairs on both sides of the 1e-1 Cartesian threshold,
+    close pairs and coincident points."""
     gaps = _gyro_difference_1_6_gaps(dtype, close_pairs)
+    assert gaps["eager"] <= 1.0, gaps
     assert gaps["value"] <= 5.0, gaps
     assert gaps["jacobian"] <= 10.0, gaps

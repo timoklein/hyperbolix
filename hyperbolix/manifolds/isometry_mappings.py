@@ -532,7 +532,7 @@ def hyperboloid_to_klein(
         k = x_s / (√c·x₀)
         where x = [x₀, x_s] on the hyperboloid (x₀ ≥ 1/√c)
 
-    ``hyperboloid_core.lorentz_scale`` writes the same map as ``φ_K(x) = x_s/x₀``:
+    ``hyperboloid_core.hyperboloid_scale`` writes the same map as ``φ_K(x) = x_s/x₀``:
     that is the unit-ball Klein coordinate ``√c·k``. Since ``√c·||k|| =
     ||x_s||/x₀ = tanh(a)`` at scaled radius ``a = √c·d(0, x)``, points beyond
     ``a ≈ 6.3`` (float32) / ``13.9`` (float64) at c = 1 land past the ``Klein.proj``
@@ -741,8 +741,8 @@ def poincare_to_halfspace(
     :func:`poincare_to_hyperboloid` floors ``1 - c·||y||²`` — half the analytic
     minimum on a ``Poincare.proj``-projected point, below the rounding band of a
     capped one — which keeps ``x_n > 0`` for an unprojected point outside the ball.
-    At the minimum itself the floor bound for 12-76 % of the capped points and
-    zeroed ``∂x_n/∂p = -2c·p/(√c·den) + …`` there (relative error 1.0).
+    A floor at the minimum itself would bind on many capped points and set
+    ``∂x_n/∂p = -2c·p/(√c·den) + …`` to zero there.
     The ball chart ends at the ``proj`` margin, scaled radius ``a ≈ 12.6``
     (float32) / ``27.7`` (float64) at every c; a point past it is wherever
     ``Poincare.proj`` put it, and its image is the half-space point at that
@@ -813,8 +813,8 @@ def halfspace_to_hyperboloid(
     :func:`klein_to_hyperboloid` do, so ``⟨X,X⟩_L = -1/c`` holds to one rounding of ``X₀``.
     ``X_n`` keeps ``c·x_n² - 1`` in the factored form ``(u_n - 1)(u_n + 1)``: the literal
     ``c·||x||² - 1`` rounds ``c·x_n²`` before subtracting and loses the relative accuracy of
-    ``X_n`` near the origin (float32, 1e-3/√c around it, c ∈ {1, 4}: median relative error 3.5e-8
-    against 1.6e-5 for the literal; at other ``c`` the rounding of ``√c`` bounds both). Where
+    ``X_n`` near the origin. The factored form keeps it when ``√c`` is exact
+    (``c`` a power of 4); at other ``c`` the rounding of ``√c`` limits both forms alike. Where
     ``c·||x||² ≈ 1`` away from the axis (the hemisphere that maps to ``X_n = 0``) the subtraction
     cancels in every spelling; the absolute error there is ``~eps·X₀``, the hyperboloid's own
     storage floor. ``||x_s||²/(2·x_n)`` carries no factor of
@@ -874,15 +874,10 @@ def hyperboloid_to_halfspace(
 
         Δ = (1/c + ||X_mid||²) / (X₀ + X_n),
 
-    and for ``X_n < 0`` the literal ``X₀ - X_n`` is a sum of positive values. This is the spelling
-    of ``hyperboloid._busemann_arg`` with ``v = e_n``: the numerator is built from the spatial
-    part, and the stored ``X₀`` enters only the denominator (and the ``X_n < 0`` branch). The unused
-    denominator is ``X₀ + where(X_n ≥ 0, X_n, 0)``, positive in both branches, so neither branch
-    produces a NaN cotangent under reverse mode. ``Δ`` is positive on the sheet, so no floor is
-    needed. The result is not projected. Measured in float32 against a 60-digit oracle, c ∈ {0.3,
-    1, 4, 10}: median relative error 5e-8 far up the axis (``√c·x_n`` up to 1e6) and ≤ 7e-8 in
-    every other family. The literal ``X₀ - X_n`` gives 0.2 far up the axis, first returns ``inf``
-    at ``√c·x_n ≈ 6e3``, and returns it for almost every point past 1e4.
+    and for ``X_n < 0`` the literal ``X₀ - X_n`` is a sum of positive values. This avoids
+    cancellation far up the vertical axis or out along the horosphere through the origin,
+    keeps both branches' reverse-mode derivatives finite, and requires no floor because
+    ``Δ > 0`` on the sheet. The result is not projected.
 
     Args:
         x: Point on the hyperboloid, shape (dim+1,). Should satisfy ⟨x,x⟩_L = -1/c.
@@ -935,10 +930,10 @@ def halfspace_to_klein(
     The half-space origin ``e_n/√c`` maps to the Klein origin, and the axis ``x_s = 0`` to the
     Klein diameter along ``e_n``: ``x_n → ∞`` reaches the north pole ``e_n/√c``, ``x_n → 0`` the
     south pole. The numerator ``c·||x||² - 1`` vanishes at the origin; it is evaluated as
-    ``c·||x_s||² + (√c·x_n - 1)(√c·x_n + 1)``, exact near the origin whenever ``√c·x_n`` is (c a
-    power of 4, c = 1 included: float32 relative error of ``k_n`` at ``√c·x_n = 1 + 1e-4`` is
-    0.2 eps against 840 eps for the literal ``c·||x||² - 1``). At other c the rounding of √c
-    limits both spellings alike, to a sub-eps absolute error on ``√c·k_n``.
+    ``c·||x_s||² + (√c·x_n - 1)(√c·x_n + 1)``, which keeps the relative accuracy of ``k_n`` near
+    the origin whenever ``√c·x_n`` is exact (``c`` a power of 4, ``c = 1`` included); the literal
+    ``c·||x||² - 1`` loses it. At other c the rounding of √c limits both forms alike, to a
+    sub-eps absolute error on ``√c·k_n``.
 
     The result is not projected. Since ``√c·||k|| = tanh(a)`` with ``a = √c·d(o, x)``, a point
     beyond scaled radius ≈ 6.3 (float32) / 13.9 (float64) at c = 1 lands past the ``Klein.proj``
@@ -1113,15 +1108,10 @@ def pv_to_halfspace(
         Δ = (1/c + ||u_s||²)/(X₀ + u_n) = (1/c)/s + (u_s/s)·u_s,   s = X₀ + u_n,
 
     while for ``u_n ≤ 0`` the literal form is a sum and is used as is. Each factor
-    ``u_s/s`` is at most 1 in magnitude and every term is non-negative, so the
-    ``||u_s||²`` that would overflow float32 past ``||u_s|| = 1.8e19`` is never formed;
-    ``X₀`` comes from ``safe_hypot_norm`` for the same reason. The result is finite
-    wherever it is representable. Measured in float32 far up the axis
-    (``u = (0.3, 0, u_n)``, ``c = 1``, against a 150-digit reference): the literal
-    ``X₀ - u_n`` gives ``x_n`` with relative error 7.9e-3 at ``u_n = 1e3``, 0.26 at
-    ``3e3``, and ``inf`` from ``u_n ≈ 4.1e3`` (scaled radius ≈ 9) on; this form stays
-    below 7e-8 out to ``u_n = 1e30``, and at ``||u_s|| = 3e19`` (where the literal form
-    returns ``x = 0``) within 5e-8.
+    ``u_s/s`` is at most 1 in magnitude and every term is non-negative, avoiding both
+    cancellation far up the vertical axis and intermediate overflow of ``||u_s||²``
+    (``X₀`` uses ``safe_hypot_norm`` for the same reason). The result is finite
+    wherever it is representable.
 
     Args:
         u: Point in PV space (unconstrained R^n), shape (dim,).
