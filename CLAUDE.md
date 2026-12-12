@@ -50,7 +50,7 @@ Standard inits (He, Xavier) are too large for most hyperbolic layers, and a too-
 - `HyperboloidFGGLinear`/`HyperboloidFGGConv2D`: `init="fan_out"`, `init_bias=0.0`, `init_gain=None`; the automatic gain is `1` without an activation and `√2` with `jax.nn.relu`, divided by the square root of the kernel area in the convolution (under `init="fan_out"` without weight norm, other activations require an explicit `init_gain`). Restore Klis et al. 2026 (BatchNorm regime) with `init="eye"` (linear) / `init="lorentz_kaiming"` (conv) and `init_bias=0.5`.
 - `HyperboloidHTCLinear`: fan-in uniform `U(-√(3/in_dim), √(3/in_dim))` (`init_scale=None`). `init_scale=0.02` restores the old fixed bound, which froze depth-≥2 stacks; `init_scale=2 * math.sqrt(3 / (in_dim + out_dim - 1))` restores Hypformer Xavier-uniform.
 - `HyperboloidILNNConv2D`: fan-out normal (`init_scale=None`, `std = √(1/out_spatial)`). `init_scale=0.02` restores Shi et al. 2026, which was tuned against the LogCat digamma sign bug and collapses to the origin now that the sign is fixed.
-- `HyperboloidFHCNNConv2D`: fan-in normal (`init="fan_in"`, the only scheme; replaces the old `U(-0.02, 0.02)` default and differs from Bdeir et al. 2023's `U(-s, s)` with `s = √(2/((C−1)·k²))`).
+- `HyperboloidFHCNNConv2D`: fan-in normal (`init="fan_in"`, the only scheme; replaces the old `U(-0.02, 0.02)` default and differs from Bdeir et al. 2024's `U(-s, s)` with `s = √(2/((C−1)·k²))`).
 - `HyperboloidPLFCLinear` and `PoincarePPLinear`: `init="row_norm"` (uniformly directed rows of norm `1` on Hyperboloid, `1/2` on Poincaré) to preserve `E[sinh²(√c·r)]`. `HyperboloidPLFCLinear(init="reference")` restores Shi et al. 2026 `std=0.02`; `PoincarePPLinear(init="fan_in", init_scale=(2 * in_dim * out_dim)**-0.5)` restores the van Spengler et al. 2023 random branch.
 - `HyperboloidFHCNNLinear`: `init=None` selects `"fan_out"` (`U(-√(3/(out_dim − 1)), √(3/(out_dim − 1)))`) when `normalize=False` and `"reference"` (`U(-0.02, 0.02)`) when `normalize=True` (`out_dim < 2` raises `ValueError`).
 
@@ -91,7 +91,7 @@ Pairwise ops hold to the scaled radius `a = √c·d` below (float32 / float64, `
 
 | Model | Good to `a` | Limit |
 |---|---|---|
-| Hyperboloid | no fixed radius: float32 error grows as `eps·sinh(a)` (median `dist` error over pairs at distance 1 whose points lie at the same radius: 5e-4 at 12, about 7e-2 at 16.6; pairs on one ray do better up to `a ≈ 14`) / much further | the storage floor `eps·sinh(a)/√c`, which reaches 1 at 16.6; computing the float32 time coordinate overflows past `a ≈ 45` |
+| Hyperboloid | no fixed radius: float32 error grows as `eps·sinh(a)` (median `dist` error over pairs at distance 1 whose points lie at the same radius: 4e-4 at 12, 3e-2 to 6e-2 at 16.6; a pair on one ray can do better, but on the A100 a coordinate-axis pair 3.2e-4 apart at `a = 12`, `c = 0.1` returns 0.015, inside that floor of 0.03) / much further | the storage floor `eps·sinh(a)/√c`, which reaches 1 at 16.6; computing the float32 time coordinate overflows past `a ≈ 45` |
 | Poincaré | 12.65 / 27.73, the same at every `c` (`proj`'s margin is relative) | the ball chart's ceiling; beyond it points cannot be distinguished from the boundary |
 | Klein | 6.32 / 13.86, at every `c` | half the Poincaré radius, and the floor `eps·cosh²(a)`. The maps into Klein don't project, so call `Klein.proj` after mapping far points in |
 | HalfSpace | `inf`/NaN past 88.7 / 709.8 | the floor `≈ 0.4·(eps/2)·cosh(√c·δ)/√c`, where `δ` is the distance to the vertical axis through `e_n/√c` |

@@ -33,7 +33,7 @@ Classes and functions that keep their 1.7 name still move from `hyperbolix.nn_la
 |---|---|---|
 | `Hyperboloid.create_origin` | `Hyperboloid.origin` | `dim` is now ambient (`+1`) and keyword-only; `origin(c, *, dim)` exists on every manifold |
 | `ProperVelocity.create_origin` | `ProperVelocity.origin` | `dim` is keyword-only |
-| `Hyperboloid.sqdist` | `Hyperboloid.lorentzian_sqdist` | `Hyperboloid.sqdist` now computes squared geodesic distance (`dist(x, y, c) ** 2`) |
+| `Hyperboloid.sqdist` | `Hyperboloid.lorentzian_sqdist` | `Hyperboloid.sqdist` now computes the squared geodesic distance `d(x, y)²` |
 
 ### Hyperboloid layers (`hyperbolix.nn`)
 
@@ -298,7 +298,9 @@ Each argument below is required in 2.0. Pass the 1.7 value listed in the right c
 | `HyperboloidFHCNNConv2D`, `HyperboloidFHNNConv2D`, `extract_patches` | `pad_mode="origin"` (same default as `HyperboloidFGGConv2D` and `HyperboloidILNNConv2D`) | Pass `pad_mode="edge"` |
 | `HyperboloidFHNNLinear`, `HyperboloidFHNNConv2D` | `deterministic=False` | Pass `deterministic=True` (or call `model.eval()`) |
 | `HyperboloidFHNNConv2D(activation=...)` | Runs the native convolution path and checks that `activation` is elementwise; raises `ValueError` otherwise | Pass an elementwise activation, or apply a non-elementwise function after the layer |
-| `Hyperboloid.sqdist` | Returns squared geodesic distance (`dist(x, y, c) ** 2`) | Call `Hyperboloid.lorentzian_sqdist(x, y, c)` for 1.7's squared Lorentzian distance |
+| `Hyperboloid.sqdist` | Returns the squared geodesic distance `d(x, y)²` | Call `Hyperboloid.lorentzian_sqdist(x, y, c)` for 1.7's squared Lorentzian distance |
+| `Hyperboloid.sqdist`, `Hyperboloid.lorentzian_sqdist` | At a coincident pair the Hessian is twice the metric; 1.7's `sqdist` had a zero Hessian there. `dist(x, y, c) ** 2` still has a zero Hessian there | No action needed; for second derivatives at coincident points use `sqdist`, not `dist(x, y, c) ** 2` |
+| `Hyperboloid.dist`, `Hyperboloid.sqdist`, `Hyperboloid.lorentzian_sqdist` | Rebuild each time coordinate from the spatial part: a finite stored time coordinate off the sheet no longer changes the result, and the gradient in it is 0 | Pass points on the sheet (`proj(x, c)`) to compare with 1.7 |
 | `ProductManifold` | A `Hyperboloid` factor with ambient `dim=1` raises `ValueError`; every factor must share the product's `dtype` | Use ambient `dim >= 2` for Hyperboloid factors and construct factors with the same `dtype` |
 | `HyperboloidEmbedding.__call__(ids, c)` | Scales the lookup table by `sqrt(c_table / c)`; a traced `c` (such as `LearnableCurvature`) receives a gradient even at `c == c_table` | Pass the table's Python float `emb.c` to return the stored rows unchanged with no gradient into `c` |
 | `wrapped_normal_*.log_prob` | Computes and returns in `z.dtype` (`mu`, `c`, and noise parameters cast to `z.dtype`) | Cast `z` to the desired compute dtype before calling |

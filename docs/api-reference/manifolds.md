@@ -198,9 +198,11 @@ and [Hyperboloid limits](../user-guide/numerical-stability/limits-by-manifold.md
     `sqdist`, `proj`, `expmap` and `logmap` use cancellation-free forms without the guards of HGCN (a cap `d² <= 50`, floors at `1 + eps`, `eps` and `min_norm`, a clamp at `max_norm = 1e6`), so small separations stay accurate and an overflow stays visible. `compute_mlr` uses `‖z‖` directly where HyperbolicCV computes `sqrt(‖w_s‖² - w_t²)`, which avoids a cancellation. `hcat` rebuilds the time coordinate from the concatenated spatial coordinates as `sqrt(1/c + Σ‖x_s‖²)`, where Bdeir et al. (2024) use `sqrt(Σ t_i² - (N - 1)/c)`; this removes a cancellation near the origin and changes the partial derivative in `c` at fixed inputs.
 
 `gyro_difference`, `ptransp` and `logmap` keep correct derivatives with respect to a point at
-the origin under ordinary automatic differentiation. `gyro_difference` and `ptransp` switch to
-Cartesian formulas when the scaled spatial radius of either point is at most 1e-1. `logmap`
-switches only for a point exactly at the origin. `busemann` has two branches, whose values and
+the origin under ordinary automatic differentiation. They switch to another formula when the
+scaled spatial radius of either point is at most 1e-1, and `logmap` also for two close points;
+the derivatives are correct on both sides of the switch. `dist`, `sqdist` and
+`lorentzian_sqdist` use one formula for every pair and compute it from the spatial parts of the
+two points: a stored time coordinate changes the result only when it is not finite. `busemann` has two branches, whose values and
 first derivatives along the sheet agree where the branches meet. See
 [Hyperboloid and proper velocity](../user-guide/numerical-stability/derivatives-and-curvature.md#hyperboloid-and-proper-velocity).
 
@@ -680,7 +682,7 @@ holds for every curvature `c`. `eps` is the machine epsilon of the dtype.
 
 | Model | float32 | float64 | What sets the limit |
 |---|---|---|---|
-| `Hyperboloid` | no fixed radius: a distance of 1 between two far points is off by about 7e-2 at `a = 16.6` (median, two points at the same radius in different directions); coordinates overflow at `a ≈ 45` | overflow at `a ≈ 356` | the rounding of the stored point, which grows as `eps · sinh(a) / √c` |
+| `Hyperboloid` | no fixed radius: a distance of 1 between two far points is off by a few percent at `a = 16.6` (median, two points at the same radius in different directions); coordinates overflow at `a ≈ 45` | overflow at `a ≈ 356` | the rounding of the stored point, which grows as `eps · sinh(a) / √c` |
 | `ProperVelocity` | as `Hyperboloid` | as `Hyperboloid` | its two-point operations are computed on the hyperboloid |
 | `Poincare` | `a = 12.65` | `a = 27.73` | beyond it a point cannot be told from the boundary |
 | `Klein` | `a = 6.32` | `a = 13.86` | half the radius of the Poincaré ball |

@@ -33,11 +33,10 @@ cancellation, also for two far points that lie close together.
 
 | Operation | What happens | From where | What to do |
 |---|---|---|---|
-| any operation on a stored point | The point itself is rounded when it is stored. A displacement below `eps · sinh(a) / √c` is lost, and no formula recovers it. | float32: a distance of 1 between two points at the same radius in different directions is off by a median 5e-4 at `a = 12` and about 7e-2 at `a = 16.6` | float64 for points this far out |
+| any operation on a stored point | The point itself is rounded when it is stored. A displacement below `eps · sinh(a) / √c` is lost, and no formula recovers it. | float32: a distance of 1 between two points at the same radius in different directions is off by a median 4e-4 at `a = 12` and a few percent at `a = 16.6` | float64 for points this far out |
 | your own formula with `minkowski_inner(x, y)` | It subtracts two huge numbers. Every digit of the result is noise. | `√c · (d(0,x) + d(0,y) − d(x,y))` above 15.9 (float32) or 36.0 (float64) | build it from `dist`, `logmap`, `ptransp`, `gyro_difference` or `busemann` |
 | `addition(neg(x), y)` for far `x ≈ y` | The error is `eps · cosh²(a) / √c`, however close the two points are. | float32: 0.9 to 2.6 at `a = 9` | `gyro_difference(x, y, c)` |
 | `tangent_proj`, `egrad2rgrad` on an arbitrary ambient vector | They lose digits at large radius. The lost digits were never in the vector, so no formula does better. | large `a` | pass a vector that is tangent already: the output of `logmap` or `ptransp` |
-| `dist`: gradient with respect to a far point | The value is right and the gradient is wrong, on CPU with jax 0.9; jax 0.12 does not show it. | float32, `c = 1`: off by 0.5 to 4 % at `a = 43`, wrong at 44 | keep points below `a ≈ 42`, or use float64 |
 | `busemann`: gradient at a far stored point | The value is right and the gradient underflows, on CPU with jax 0.9; jax 0.12 does not show it. | float32: `a ≈ 29.8` at `c = 1` | in the Busemann layers, pass tangent vectors (`input_space="tangent"`) |
 | `proj`, `dist_0` | The time coordinate, or the distance, becomes `inf`. | `a ≈ 45` (float32), 356 (float64) | a model that gets here has diverged: bound what feeds the layer |
 | `logmap_0` | The result becomes `inf`. | `a ≈ 89` (float32), 710 (float64) | as above |
