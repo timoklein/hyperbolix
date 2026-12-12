@@ -22,6 +22,13 @@ C_CURV = 0.7
 FORMS = ["variance", "gemm"]
 
 
+def _assert_within_ulp(got, want, ulps: int) -> None:
+    """``got`` and ``want`` differ by at most ``ulps`` units in the last place of ``want``, entry by entry."""
+    got, want = np.asarray(got), np.asarray(want)
+    excess = np.abs(got - want) / np.spacing(np.abs(want))
+    assert np.all(excess <= ulps), float(np.max(excess))
+
+
 def _points(dtype, num_points=6, dim=5, seed=0) -> jax.Array:
     """Ball points out to scaled radius ~2 (moderate, so float32 holds them to ~1e-7)."""
     rng = np.random.default_rng(seed)
@@ -63,7 +70,9 @@ def test_empty_row_still_maps_to_the_origin(dtype, form):
 
     Comparing against a same-shape 3-row batch with an ordinary 3rd row tests bit-exact row isolation under
     the same compiled kernel on both CPU and GPU (on GPU, XLA compiles different float32 ``"variance"``
-    reduction trees for ``N = 3`` vs ``N = 2``, differing by up to 4 ulp even for all-ordinary rows).
+    reduction trees for ``N = 3`` vs ``N = 2``, differing by up to 4 ulp even for all-ordinary rows). On CPU the
+    2-row batch alone is compared too, to 8 ulp: it is another compiled kernel, bit-equal on a Xeon Silver 4214R
+    and 1 to 2 ulp off in float32 on GitHub's x86-64 runners (first CI run of this file, 2026-12-12).
     """
     points_MC = _points(dtype)
     w_ord_NM = _unit_weights(3)
@@ -74,7 +83,7 @@ def test_empty_row_still_maps_to_the_origin(dtype, form):
     np.testing.assert_array_equal(np.asarray(mid_NC[:2]), np.asarray(ord_NC[:2]))
     if jax.default_backend() == "cpu":
         alone_NC = poincare_weighted_midpoint(points_MC, w_NM[:2], C_CURV, centroid_form=form)
-        np.testing.assert_array_equal(np.asarray(mid_NC[:2]), np.asarray(alone_NC))
+        _assert_within_ulp(mid_NC[:2], alone_NC, 8)
 
     def f(p, w):
         return jnp.sum(poincare_weighted_midpoint(p, w, C_CURV, centroid_form=form)[2])
@@ -149,7 +158,9 @@ def test_float32_tiny_total_weight_derivatives_match_float64(total_weight, form)
 @pytest.mark.parametrize("form", FORMS)
 def test_tiny_row_beside_ordinary_rows_leaves_them_bit_identical(form):
     """The rescale touches only the tiny row: the ordinary rows' values and derivatives keep the exact bits of
-    the same rows with an ordinary 3rd row (and, on CPU, computed alone as a 2-row batch)."""
+    the same rows with an ordinary 3rd row. On CPU they are also compared with the 2-row batch computed alone, at
+    rounding level: that is another compiled kernel, bit-equal on a Xeon Silver 4214R, with values 1 to 2 ulp off
+    on GitHub's x86-64 runners (bound 8 ulp). The gradient bound of 1e-5 is not measured there."""
     points_MC = _points(jnp.float32)
     w_NM = _unit_weights()
     ordinary_NM = jnp.asarray(w_NM, jnp.float32)
@@ -166,12 +177,13 @@ def test_tiny_row_beside_ordinary_rows_leaves_them_bit_identical(form):
     g_ordinary = jax.grad(f)(points_MC, ordinary_NM)
     np.testing.assert_array_equal(np.asarray(g_mixed), np.asarray(g_ordinary))
     if jax.default_backend() == "cpu":
-        np.testing.assert_array_equal(
-            np.asarray(poincare_weighted_midpoint(points_MC, mixed_NM, C_CURV, centroid_form=form)[:2]),
-            np.asarray(poincare_weighted_midpoint(points_MC, mixed_NM[:2], C_CURV, centroid_form=form)),
+        _assert_within_ulp(
+            poincare_weighted_midpoint(points_MC, mixed_NM, C_CURV, centroid_form=form)[:2],
+            poincare_weighted_midpoint(points_MC, mixed_NM[:2], C_CURV, centroid_form=form),
+            8,
         )
-        g_alone = jax.grad(f)(points_MC, mixed_NM[:2])
-        np.testing.assert_array_equal(np.asarray(g_mixed), np.asarray(g_alone))
+        g_alone = np.asarray(jax.grad(f)(points_MC, mixed_NM[:2]))
+        np.testing.assert_allclose(np.asarray(g_mixed), g_alone, rtol=1e-5, atol=1e-5 * float(np.max(np.abs(g_alone))))
 
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64], ids=["f32", "f64"])
