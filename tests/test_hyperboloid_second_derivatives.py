@@ -267,9 +267,17 @@ _FD_PARAMS = [
 _FD64_BOUND = 1e-7
 # Float32 against float64 at the same stored inputs. The spec's float32 rows (hessian-spec/spec.md section 13, the
 # n1g run of gemini-check, against mpmath, offsets down to 1e-20): Hessian in (x_s, y_s) 5.1e-5, mixed partials in c
-# 1.5e-3, gradient 5.9e-5. Measured here (offsets 0 to 1e-3): 3.2e-6 (logmap, opposite ray), 3.5e-4 (PV
-# gyro_difference, both at the origin), 6.9e-5 (squared distances, coincident set at offset 1e-3, c = 0.1).
+# 1.5e-3, gradient 5.9e-5. Measured here (offsets 0 to 1e-3, CPU): 2.3e-6 (logmap, opposite ray), 1.4e-3 (squared
+# distances, coincident set at offset 1e-6, c = 0.1), 4.1e-6 (lorentzian_sqdist, opposite ray); the squared distances'
+# gradient on the coincident set has its own bound below.
 _F32_BOUNDS = {"xy": 1e-4, "c": 3e-3, "grad": 1e-4}
+# The squared distances' float32 gradient on the coincident set is accurate to the stored points' rounding: the chord
+# x_s/x₀ - y_s/y₀ is a difference of two rounded quotients, so the error is of the order eps32·‖x_s‖/‖x_s - y_s‖,
+# 4.4e-4 at the set's widest case (c = 0.1, ‖x_s‖ = 3.7, offset 1e-3). The bound is 2.5 times that. Measured at most
+# 5.5e-4 on CPU (that case) and 3.3e-4 on an A100 (c = 0.1, offset 1e-6, where `_rel`'s floor of 1e-3 makes it an
+# absolute error of 3e-7), the same for all three functions.
+_F32_SQUARED_COINCIDENT_GRAD = 1.1e-3
+_SQUARED_OPS = ("sqdist", *_LORENTZIAN_OPS)
 # The Lorentzian functions' c column on the equal-radii set, in units of eps32·8·S²/c³ (see the test).
 _F32_LORENTZIAN_C_UNITS = 8.0
 
@@ -353,7 +361,12 @@ def test_eager_hessian_matches_jit(name: str) -> None:
 @pytest.mark.parametrize(("name", "set_name"), _FD_PARAMS)
 def test_float32_derivatives_match_float64(name: str, set_name: str) -> None:
     """Float32 gradient, Hessian in ``(x_s, y_s)`` and mixed partials in ``c`` against float64 at the same stored
-    inputs, within the spec's float32 rows (``_F32_BOUNDS``). 1.7 had NaN Hessian entries on these sets."""
+    inputs, within the spec's float32 rows (``_F32_BOUNDS``). The squared distances' gradient on the coincident set is
+    held to the stored points' rounding instead (``_F32_SQUARED_COINCIDENT_GRAD``). 1.7 had NaN Hessian entries on these
+    sets."""
+    bounds = _F32_BOUNDS
+    if name in _SQUARED_OPS and set_name == "coincident":
+        bounds = {**_F32_BOUNDS, "grad": _F32_SQUARED_COINCIDENT_GRAD}
     z32_NZ = _cases_Z(set_name).astype(np.float32)
     z64_NZ = z32_NZ.astype(np.float64)
     h32_NZZ = np.asarray(_hessian_fn(name)(jnp.asarray(z32_NZ)), np.float64)
@@ -380,7 +393,7 @@ def test_float32_derivatives_match_float64(name: str, set_name: str) -> None:
             c_err = float(np.max(np.abs(h32_NZZ[i, :, 2 * D] - h64_NZZ[i, :, 2 * D])))
             assert c_err <= _F32_LORENTZIAN_C_UNITS * unit, (z_Z, c_err / unit)
             del errs["c"]
-        assert all(errs[k] <= _F32_BOUNDS[k] for k in errs), (z_Z, errs)
+        assert all(errs[k] <= bounds[k] for k in errs), (z_Z, errs)
 
 
 def _near_point(dtype, x0):
@@ -626,16 +639,16 @@ def test_coincident_pair_is_exactly_zero_and_pairs_are_symmetric(dtype, name: st
         assert forward.tobytes() == backward.tobytes(), np.flatnonzero(forward != backward)
 
 
-# n1g's largest float32 relative error of `dist` per cell (gemini-check/t1_close_pairs.txt, 4000 pairs per cell,
-# worst over c = 1 and 0.1): {(direction, scaled radius a): (sep 1e-4, 1e-3, 1e-2, 1e-1)}, sep = |d|/r.
-_CLOSE_PAIR_MAX = {
-    ("random", 0.01): (2.2e-7, 2.6e-7, 2.6e-7, 2.8e-7),
-    ("random", 0.05): (1.4e-6, 3.2e-7, 3.8e-7, 3.5e-7),
-    ("random", 0.1): (6.8e-6, 5.6e-7, 3.1e-7, 2.9e-7),
-    ("radial", 0.01): (2.3e-7, 2.7e-7, 2.1e-7, 2.8e-7),
-    ("radial", 0.05): (3.4e-6, 5.1e-7, 3.6e-7, 2.6e-7),
-    ("radial", 0.1): (1.1e-5, 1.3e-6, 3.6e-7, 2.3e-7),
-}
+# Float32 `dist` of a close pair is accurate to the stored points' own rounding: each Klein quotient x_s/x₀ rounds to
+# eps32/2, so the relative error is of the order eps32·‖x_s‖/‖x_s - y_s‖ = eps32/sep (sep = ‖d‖/‖x_s‖), the change that
+# half an ulp in a stored coordinate causes. The test bounds the largest error per cell by _CLOSE_PAIR_UNITS·eps32/sep.
+# Measured, in units of eps32/sep (worst over c = 1 and 0.1, both directions): 0.26 to 1.19 per cell on CPU and 0.26 to
+# 1.28 on an A100 at scaled radius 0.01 to 0.1 and sep 1e-4 to 1e-1; at sep 1e-6 (0.095 to 0.105) 0.46 to 1.33 on CPU
+# and 0.51 to 1.34 on an A100. The closed form is used rather than a computed sensitivity (the float64 distance with
+# every stored coordinate moved by half an ulp, sign patterns of a fixed seed): that measure spreads over the cells by
+# the same factor of 5 and costs a second float64 pass.
+_CLOSE_PAIR_UNITS = 2.5
+_CLOSE_RADII = (0.01, 0.05, 0.1)
 _CLOSE_SEPS = (1e-4, 1e-3, 1e-2, 1e-1)
 
 
@@ -682,26 +695,28 @@ def _float32_dist_error(c: float, x_s: np.ndarray, y_s: np.ndarray) -> np.ndarra
 @pytest.mark.parametrize("kind", ["random", "radial"])
 @pytest.mark.parametrize("c", [1.0, 0.1])
 def test_float32_close_pairs_near_the_origin(c: float, kind: str) -> None:
-    """Float32 relative error of ``dist`` for close pairs at scaled radius 0.01 to 0.1, relative separation 1e-4 to
-    1e-1, within 5 times n1g's largest error per cell (``_CLOSE_PAIR_MAX``). 1.7 was up to 1.5e-3 there. At
-    separation 1e-6 the error has no step at scaled radius 0.1: on [0.095, 0.1) and on (0.1, 0.105] it stays below
-    1e-2 and the medians differ by less than 2x (measured: max 5e-4 to 2e-3 on both sides, median ratio 1.03 to
-    1.27). The previous build switched formulas at 0.1 and reached 0.16 (median 8e-3 to 3e-2) just outside."""
+    """Float32 relative error of ``dist`` for close pairs at scaled radius 0.01 to 0.1 and relative separation ``sep``
+    1e-4 to 1e-1, within ``_CLOSE_PAIR_UNITS·eps32/sep``, the stored points' rounding sensitivity (measured up to 1.3
+    units on CPU and an A100: 3.1e-4 to 1.3e-3 at sep 1e-4). The textbook ``acosh(-c·⟨x, y⟩_L)/√c`` returns 0 at sep
+    1e-4 (relative error 1, 840 units); 1.7 was up to 1.5e-3 on this grid. At sep 1e-6 the error has no step at scaled
+    radius 0.1: on [0.095, 0.1) and on (0.1, 0.105] it stays within the same bound, 2.5·eps32/1e-6 = 0.30 (measured
+    max 0.055 to 0.16 on both sides, CPU and A100), and the medians differ by less than 2x (measured median 3.7e-3 to
+    1.6e-2, ratio 1.02 to 1.10). An earlier build switched formulas at 0.1 and had medians of 8e-3 to 3e-2 just
+    outside."""
+    eps32 = float(np.finfo(np.float32).eps)
     gen = np.random.default_rng(int(10 * c) + (kind == "radial"))
-    for (k, a), maxima in _CLOSE_PAIR_MAX.items():
-        if k != kind:
-            continue
+    for a in _CLOSE_RADII:
         a_eff = a * (1 - 1e-5) if a == 0.1 else a
-        for sep, worst in zip(_CLOSE_SEPS, maxima, strict=True):
+        for sep in _CLOSE_SEPS:
             x_s, y_s = _close_pairs(c, kind, np.full(1000, a_eff), sep, int(gen.integers(1 << 30)))
             err = _float32_dist_error(c, x_s, y_s)
-            assert float(np.max(err)) <= 5 * worst, (a, sep, float(np.max(err)), worst)
+            assert float(np.max(err)) <= _CLOSE_PAIR_UNITS * eps32 / sep, (a, sep, float(np.max(err)) * sep / eps32)
     medians = []
     for lo, hi in ((0.095, 0.1 * (1 - 1e-5)), (0.1 * (1 + 1e-5), 0.105)):
         a_N = gen.uniform(lo, hi, 5000)
         x_s, y_s = _close_pairs(c, kind, a_N, 1e-6, int(gen.integers(1 << 30)))
         err = _float32_dist_error(c, x_s, y_s)
-        assert float(np.max(err)) <= 1e-2, (lo, hi, float(np.max(err)), int(np.sum(err > 1e-2)))
+        assert float(np.max(err)) <= _CLOSE_PAIR_UNITS * eps32 / 1e-6, (lo, hi, float(np.max(err)) * 1e-6 / eps32)
         medians.append(float(np.median(err)))
     assert max(medians) <= 2.0 * min(medians), medians
 

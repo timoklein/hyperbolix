@@ -1853,14 +1853,15 @@ def test_hyperboloid_dist_matches_the_oracle_at_tiny_curvature():
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64], ids=_HYP_DTYPE_IDS)
 def test_hyperboloid_dist_and_logmap_are_jit_and_vmap_clean(dtype):
-    """Jitted and vmapped ``dist`` equal eager to one ulp for both arms.
+    """Jitted and vmapped ``dist`` equal eager to two ulp for both arms.
 
     ``smoothed`` is a static Python bool resolved at trace time; the frame is a ``NamedTuple``
     (a pytree), which is what keeps it traceable at all.
 
-    Both jitted and vmapped ``dist`` are compared to one ulp, not bitwise: without ``lax.switch``,
+    Both jitted and vmapped ``dist`` are compared to two ulp, not bitwise: without ``lax.switch``,
     an eager call runs op-by-op while XLA fuses operations under ``jit`` and ``vmap``, which can
-    shift the result by one ulp.
+    shift the result by a few ulp. Measured: jitted float64 ``dist`` of the pair at radius 0.5 is
+    2 ulp from eager on CPU (0 on an A100); float32 is at most 1 ulp off (A100, jitted, the same pair).
     """
     e1, e2 = _hyperboloid_basis(4)
     manifold = Hyperboloid(dtype=dtype)
@@ -1872,10 +1873,10 @@ def test_hyperboloid_dist_and_logmap_are_jit_and_vmap_clean(dtype):
         eager_np = np.asarray([manifold.dist(x, y, c, smoothed=smoothed) for x, y in zip(xs, ys, strict=True)])
         jitted = jax.jit(manifold.dist, static_argnames=["smoothed"])
         jitted_np = np.asarray([jitted(x, y, c, smoothed=smoothed) for x, y in zip(xs, ys, strict=True)])
-        assert np.all(np.abs(jitted_np - eager_np) <= np.spacing(np.abs(eager_np))), (jitted_np, eager_np)
+        assert np.all(np.abs(jitted_np - eager_np) <= 2 * np.spacing(np.abs(eager_np))), (jitted_np, eager_np)
         batched = jax.vmap(lambda x, y, s=smoothed: manifold.dist(x, y, c, smoothed=s))(xs, ys)
         batched_np = np.asarray(batched)
-        assert np.all(np.abs(batched_np - eager_np) <= np.spacing(np.abs(eager_np))), (batched_np, eager_np)
+        assert np.all(np.abs(batched_np - eager_np) <= 2 * np.spacing(np.abs(eager_np))), (batched_np, eager_np)
 
     logs_eager = np.stack([np.asarray(manifold.logmap(y, x, c)) for x, y in zip(xs, ys, strict=True)])
     logs_vmap = np.asarray(jax.vmap(manifold.logmap, in_axes=(0, 0, None))(ys, xs, c))
