@@ -70,7 +70,7 @@ activations; its constructor raises `ValueError` for any other. See the
 
 | Layer | When to pick |
 |---|---|
-| `HyperboloidFHCNNMLR` | Default for hyperboloid classification — Lorentzian hyperplane MLR. |
+| `HyperboloidFHCNNMLR` | Default for hyperboloid classification — Lorentzian hyperplane MLR. For a bfloat16 head, or inputs at a large radius near hyperplanes with large offsets, pass `score_form="combined"` ([Hyperplane heads and layers](numerical-stability/limits-by-layer.md#hyperplane-heads-and-layers)). |
 | `HyperboloidFGGMLR` | FGG hyperplane MLR head (Klis et al. 2026); pair with `HyperboloidFGGLinear` / `HyperboloidFGGConv2D`. |
 | `PoincarePPMLR` | Default for Poincaré classification — HNN++ hyperplane MLR; supports `input_space="tangent"`. |
 | `PVMLR` | Proper-velocity classification head with small `std = 1e-2` init. |

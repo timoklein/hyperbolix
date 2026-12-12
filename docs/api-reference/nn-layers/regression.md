@@ -50,6 +50,17 @@ closed-form Busemann function (`Hyperboloid.busemann`, `Poincare.busemann`).
 FGG linear layers. `HyperboloidBusemannMLR` initializes `kernel` from a normal with std
 `(in_dim - 1)^-0.5`, sets `log_scale = log‖row‖`, and starts the bias at zero.
 
+`HyperboloidFHCNNMLR` takes `score_form`, a static choice of how its score is computed. The
+default, `"direct"`, is unchanged. Near a hyperplane its logit loses accuracy as `e^(a + |ρ|)`
+grows, with `a` the input's scaled radius and `ρ = √c · bias` the hyperplane's scaled offset.
+`"combined"` regroups the score so that the offset no longer multiplies this error. The gain
+grows with the offset: in float32 the largest logit error of an input near its hyperplane
+shrinks by a factor of 2 to 3 at `|ρ| = 1` and about a thousandfold at `|ρ| = 4`. Choose it for a
+float32 head whose inputs reach a large `a + |ρ|`, and for a bfloat16 head. As the head of a
+ResNet-18 it adds 1 to 3 % to a training step. A `"manifold"` input must lie on the hyperboloid
+of the `c` passed at call time. See
+[Hyperplane heads and layers](../../user-guide/numerical-stability/limits-by-layer.md#hyperplane-heads-and-layers).
+
 !!! note "Differs from the reference"
     `HyperboloidFHCNNMLR` draws its kernel from `N(0, (2·(in_dim - 1)·out_dim)^-1)` and its bias from `N(0, 0.01²)`, where Bdeir et al. draw both from `U(-1/sqrt(in_dim - 1), 1/sqrt(in_dim - 1))`.
     It uses `‖z‖` directly in place of Bdeir et al.'s `sqrt(‖w_s‖² - w_t²)`, which is equal and avoids a cancellation.

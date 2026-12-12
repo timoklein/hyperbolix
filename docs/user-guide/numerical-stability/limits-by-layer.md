@@ -39,10 +39,18 @@ below were measured on the hyperboloid head.
 
 | Operation | What happens | From where | What to do |
 |---|---|---|---|
-| logit of an input near a hyperplane | Off by the amount above. | 1e-3 at `a + |ρ| ≈ 10.4`; 1e-4 at 8.1, 1e-2 at 12.7 | keep `a + |ρ|` below the value for the accuracy you need: bound the radius of the trunk and weight-decay the head's bias; or a float64 head (last row) |
+| logit of an input near a hyperplane | Off by the amount above. | 1e-3 at `a + |ρ| ≈ 10.4`; 1e-4 at 8.1, 1e-2 at 12.7 | for `HyperboloidFHCNNMLR` and `Hyperboloid.compute_mlr`: `score_form="combined"` (third row). Otherwise keep `a + |ρ|` below the value for the accuracy you need: bound the radius of the trunk and weight-decay the head's bias; or a float64 head (last row) |
 | gradient of a logit with respect to the input | Its relative error is about `|tanh δ|` times the logit error, with `δ` the scaled signed distance to the hyperplane. Exactly on the hyperplane it is far smaller, so a check made only there understates it. | largest relative error 3.4e-3 to 6.6e-3 at offset 2, `a = 10` | as above |
+| `score_form="combined"` (`HyperboloidFHCNNMLR`, `Hyperboloid.compute_mlr`) | The score is regrouped so that the offset no longer multiplies the error of an input near its hyperplane. The gain grows with the offset: it is small up to `|ρ| ≈ 1`. The input must lie on the hyperboloid of the `c` passed at call time. The default, `"direct"`, is unchanged. | largest logit error near a hyperplane on an A100, `"direct"` against `"combined"`: float32 at `a = 10`, `ρ = 4`: 0.149 against below 1e-4; bfloat16 at `a = 4`, `ρ = 2`: 0.86 against 0.032 | use it for a float32 head whose inputs reach a large `a + |ρ|`, and for a bfloat16 head; it costs a few percent of a training step |
 | inputs far from every hyperplane | The `asinh` of the score compresses the error. | 99.9 % of logits within 1.1e-4 at every `a ≤ 14` and offset ≤ 8 | nothing |
 | a float64 head on a float32 trunk | The head computes in its `dtype`. The offset multiplies the rounding of a stored float32 time coordinate by `sinh |ρ|`, so rebuild the time coordinate in float64 from the spatial part. | at `a = 10`, `ρ = 2`, in 32 dimensions: largest error 2e-4 with the rebuilt time coordinate, against 8e-3 to 1.6e-2 in float32 | enable x64, build the head with `dtype=jnp.float64`, and pass it `spatial_to_hyperboloid(x[..., 1:].astype(jnp.float64), c)` |
+
+Only `HyperboloidFHCNNMLR` and `Hyperboloid.compute_mlr` take `score_form`. The stacked
+hyperplane layers `HyperboloidPLFCLinear` and `HyperboloidILNNConv2D` keep the direct form,
+because inside a stack the combined form costs several times as much. Their score error follows
+the law above: in float32 it reaches the values of the first row, and in bfloat16 it passes 0.1
+near `a + |ρ| ≈ 4` and 1 near `a + |ρ| ≈ 6`. To stay below these, bound the radius of what feeds
+them and weight-decay their bias.
 
 ## Tangent inputs and large scores on the Poincaré ball
 
