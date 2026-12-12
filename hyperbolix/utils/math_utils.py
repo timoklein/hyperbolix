@@ -1170,6 +1170,23 @@ def _arsinhc(z2: Float[Array, "..."], z: Float[Array, "..."] | None = None) -> F
     return _even_ratio("_arsinhc", z2, z, lambda z_far: asinh(z_far) / z_far)
 
 
+@_jit
+def _arsinhc_series(z2: Float[Array, "..."]) -> Float[Array, "..."]:
+    """The Maclaurin series of :func:`_arsinhc` in ``z2``, without its closed-form branch.
+
+    Same coefficients and term count as :func:`_arsinhc`, hence its value and derivatives wherever ``|z2| < 1/16``
+    (``_ORIGIN_SERIES_SEAM``), where :func:`_arsinhc` selects its series. For a caller whose argument is already
+    sanitised below the seam: ``_arsinhc`` would add its mask, root and closed form, which are dead there yet saved as
+    reverse-mode residuals (in a ``lax.scan`` each one is a stacked array, written by a kernel of its own).
+
+    ``_jit`` like :func:`_arsinhc`: the call boundary fixes the order in which reverse mode sums the cotangents of
+    ``z2`` from the Horner steps, so gradients are bit-identical to those through :func:`_arsinhc` (inlined, they
+    differed by up to thousands of ulp in float32 where the sum cancels).
+    """
+    coeffs = _EVEN_RATIO_COEFFS["_arsinhc"][: _series_terms("_arsinhc", float(jnp.finfo(z2.dtype).eps))]
+    return _horner(z2, coeffs)
+
+
 _RatioFn = Callable[..., Float[Array, "..."]]
 
 
