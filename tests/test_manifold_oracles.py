@@ -69,7 +69,7 @@ CURVATURES = [0.3, 1.0, 2.5]
 # Both models put the hyperplane's closest point to the origin at the SAME place along the unit
 # normal ẑ, at PV/spatial coordinate ``sinh(√c·r)/√c``:
 #
-#   Hyperboloid (Bdeir et al. 2023): logit = ‖z‖·asinh(√c·alpha/‖z‖)/√c,
+#   Hyperboloid (Bdeir et al. 2024): logit = ‖z‖·asinh(√c·alpha/‖z‖)/√c,
 #       alpha = cosh(√c·r)·⟨x_s, z⟩ - x_t·sinh(√c·r)·‖z‖
 #   ProperVelocity (Chen et al. 2026 Thm 5.2): logit = (‖z‖/√c)·asinh(beta),
 #       beta = cosh(√c·r)·(√c/‖z‖)·⟨x, z⟩ - sinh(√c·r)·√(1 + c‖x‖²)
@@ -587,7 +587,7 @@ def test_sinh_lift_passes_a_non_finite_score_through_instead_of_clipping_it(c: f
 
 
 # =============================================================================================
-# M1-09 — beta-concatenation (HNN++, Shimizu et al. 2020)
+# M1-09 — beta-concatenation (HNN++, Shimizu et al. 2021)
 # =============================================================================================
 
 

@@ -1,7 +1,7 @@
 """Tests for HyperboloidFHNNLinear (Chen et al. 2021 hyperboloid linear layer).
 
 Also home to the value oracle for the FHCNN pure function ``_fhcnn_forward``
-(Bdeir et al. 2023), whose ``normalize=True`` branch no conv layer reaches:
+(Bdeir et al. 2024), whose ``normalize=True`` branch no conv layer reaches:
 ``HyperboloidFHCNNConv2D`` always calls it with ``normalize=False``, and
 ``HyperboloidFHCNNLinear`` is the only public entry point into that branch.
 
@@ -50,7 +50,7 @@ def _fhnn_reference(x_BI, kernel_OI, bias_1O, scale, c, eps=1e-5):
 
 
 def _fhcnn_normalize_reference(x_BI, kernel_OI, bias_1O, scale, c):
-    """NumPy transcription of the FHCNN ``normalize=True`` forward (Bdeir et al. 2023).
+    """NumPy transcription of the FHCNN ``normalize=True`` forward (Bdeir et al. 2024).
 
     z   = W x + b
     s   = exp(scale) * sigmoid(z0)               (spatial-primary: norm is learned)
@@ -411,7 +411,7 @@ def test_fhnn_forward_matches_numpy_transcription(c):
 
 @pytest.mark.parametrize("c", [0.5, 1.0])
 def test_fhcnn_normalize_matches_numpy_transcription(c):
-    """FHCNN (``normalize=True``) equals the Bdeir et al. 2023 formulas in NumPy.
+    """FHCNN (``normalize=True``) equals the Bdeir et al. 2024 formulas in NumPy.
 
     This is the only public entry point into the ``normalize=True`` branch of
     ``_fhcnn_forward`` (``HyperboloidFHCNNConv2D`` hard-codes ``normalize=False``),

@@ -52,7 +52,7 @@ def _assert_signed_distance_semantics(logits_T, margins_T):
 
 @pytest.mark.parametrize("c", [0.5, 1.0])
 def test_hyp_regression_poincare_pp_decision_boundary(c):
-    """HNN++ head (Shimizu et al. 2020): signed-distance semantics of the logits."""
+    """HNN++ head (Shimizu et al. 2021): signed-distance semantics of the logits."""
     dtype = jnp.float64
     manifold = get_poincare(dtype)
     in_dim, out_dim = 3, 2

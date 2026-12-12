@@ -403,7 +403,7 @@ def test_hypconv_hyperboloid_1x1_matches_numpy_fhcnn(c):
     """A 1x1 conv is HCat(single point) = identity followed by the FHCNN linear map.
 
     Value oracle (audit A6-02): the whole pipeline is transcribed in NumPy from
-    Bdeir et al. 2023 --- ``z = W x + b``, spatial output ``z_s`` kept as is, time
+    Bdeir et al. 2024 --- ``z = W x + b``, spatial output ``z_s`` kept as is, time
     coordinate reconstructed as ``sqrt(||z_s||^2 + 1/c)``. A collapsed or negated
     spatial branch, or a mis-wired patch reshape, fails here.
     """
