@@ -3065,7 +3065,8 @@ class Hyperboloid(ManifoldBase):
           the offset does not add to the error of a far input near its hyperplane: it helps a head
           with large offsets. It uses
           the sheet constraint, so ``x`` must lie on the hyperboloid of curvature ``c``, and it
-          holds a (batch, out_dim, dim) array of differences.
+          evaluates batch·out_dim·dim differences elementwise, where the direct form is one
+          matrix product.
 
         The combined form gives the direct form's value for an ``x`` on the sheet of the ``c`` that
         is passed, and its derivatives for an ``x`` built from that ``c`` (by a layer that takes
