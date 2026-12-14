@@ -62,8 +62,8 @@ The four HCat and LogCat convolutions (`HyperboloidFHCNNConv2D`, `HyperboloidFHN
 `HyperboloidFGGConv2D`, `HyperboloidILNNConv2D`) pad a `padding="SAME"` border with the manifold
 origin (`pad_mode="origin"`, the default); `pad_mode="edge"` repeats the border pixels instead.
 All four compute the convolution without building patch tensors, except `HyperboloidFHNNConv2D`
-under active dropout. `HyperboloidFHNNConv2D` accepts only elementwise activations and raises
-`ValueError` for any other. See the
+under active dropout. `HyperboloidFHNNConv2D` accepts only elementwise activations; its
+constructor raises `ValueError` for any other. See the
 [convolutional API reference](../api-reference/nn-layers/convolutional.md#hyperboloid).
 
 ### Regression / classification head
@@ -124,8 +124,8 @@ reconstruction loss. `dtype` sets the compute and output dtype (default `None`: 
 | Learnable positional encoding (Hypformer) | `HyperboloidPositionalEncoding` |
 
 `HyperboloidFullAttention` and `HyperboloidMLA` aggregate values with the cheaper
-`centroid_form="gemm"` by default. For values far from the origin in float32, pass
-`centroid_form="variance"`, and `score_dtype` for the scores
+`centroid_form="gemm"` by default. When values pass scaled radius `a ≈ 6` in float32, pass
+`centroid_form="variance"`, and `score_dtype=jnp.float64` for the scores
 ([Attention](numerical-stability/limits-by-layer.md#attention)). The causal scan of
 `HyperboloidLinearAttention` accumulates in at least float32 under bfloat16 or float16.
 `HyperboloidMoE` balances its routing with `moe_sequence_balance_loss` and `update_bias`.
@@ -211,8 +211,8 @@ family has a default made for hyperbolic layers; keep it unless you have a reaso
 keeps `E[sinh²(√c·r)]` in unnormalized stacks; near the border of a small feature map, origin
 padding still shrinks the radius slowly. Any other activation raises `ValueError` under
 `init="fan_out"` without weight norm, unless you pass `init_gain` (`1.0` draws without a gain).
-Weight norm normalizes the gain away, and its default column norm halves the radius per layer
-under ReLU with `init_bias=0.0`; pass `init_kernel_scale=sqrt(2)` with ReLU, or `1.0` without an
+Weight norm normalizes `init_gain` and the `fan_out` scale away, and its default column norm
+shrinks the radius by about half per layer under ReLU with `init_bias=0.0`; pass `init_kernel_scale=sqrt(2)` with ReLU, or `1.0` without an
 activation.
 
 **Row-norm inits.** A ball row of norm `1/2` equals a hyperboloid hyperplane row of norm `1`
@@ -220,7 +220,7 @@ activation.
 `PoincarePPLinear` also takes `init="fan_in"` (`N(0, 1 / in_dim)`), and `PoincarePPConv2D` takes
 `"row_norm"` and `"fan_in"` (`std = 1 / sqrt(K² * in_channels)`). Larger inits lower the largest
 stable learning rate: an unnormalized `HyperboloidPLFCLinear` stack of depth 8 and width 256 can
-diverge at Adam `1e-3`.
+diverge at Adam `1e-3`, so use a smaller learning rate at large width and depth.
 
 **Radius growth.** `HyperboloidHTCLinear` (unit input gain) and `HyperboloidFHCNNLinear`'s
 `"fan_out"` keep unnormalized stacks from collapsing, but without an activation the distance from
@@ -246,7 +246,8 @@ one common radius.
     A too-small init does not produce NaNs; it freezes training. When a layer's
     gain `g ≈ σ_w · √fan_in` is below 1, a stack shrinks the variation of its input
     as `g^depth` until float32 rounds it away, and the gradients are near zero
-    from step 0. See
+    from step 0. Distance resolution is not the cause: near the origin,
+    `Hyperboloid.dist` resolves a spatial gap of `1e-6` in float32. See
     [Initialization and depth](numerical-stability/limits-by-layer.md#initialization-and-depth).
 
 ## The Euclidean ↔ hyperbolic boundary
