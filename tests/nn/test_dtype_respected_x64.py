@@ -1231,21 +1231,11 @@ def build():
         "PV": jnp.asarray(np.linspace(-0.8, 1.1, 8, dtype=np.float32).reshape(2, 4)),
     }
     for param_dtype in (jnp.float32, jnp.bfloat16):
-        # centered_score=True draws the kernel at the fan-out scale out_spatial ** -0.5 (a Python float).
-        for cls, kw in (
-            (HyperboloidBusemannLinear, {}),
-            (PoincareBusemannLinear, {}),
-            (HyperboloidBusemannMLR, {}),
-            (PoincareBusemannMLR, {}),
-            (PVLinear, {}),
-            (HyperboloidBusemannLinear, {"centered_score": True}),
-            (PoincareBusemannLinear, {"centered_score": True}),
-        ):
+        for cls in (HyperboloidBusemannLinear, PoincareBusemannLinear, HyperboloidBusemannMLR, PoincareBusemannMLR, PVLinear):
             x_BI = next(x for model, x in x_by_model.items() if cls.__name__.startswith(model)).astype(param_dtype)
             for sizes, (i, o) in (("numpy-int", (n(4), n(3))), ("python-int", (4, 3))):
-                layer = cls(in_dim=i, out_dim=o, rngs=r(), input_space="manifold", param_dtype=param_dtype, **kw)
-                tag = "[centered]" if kw else ""
-                name = f"{cls.__name__}{tag}-{jnp.dtype(param_dtype).name}-{sizes}-sizes"
+                layer = cls(in_dim=i, out_dim=o, rngs=r(), input_space="manifold", param_dtype=param_dtype)
+                name = f"{cls.__name__}-{jnp.dtype(param_dtype).name}-{sizes}-sizes"
                 for path, v in nnx.state(layer, nnx.Param).flat_state():
                     out[f"{name}/{'.'.join(map(str, path))}"] = v[...]
                 out[f"{name}/forward"] = layer(x_BI, 0.9)
@@ -1360,10 +1350,9 @@ def test_seeded_init_and_logcat_scale_same_with_and_without_x64(x64_build_in_fre
 
     Layers built with NumPy-integer sizes (``np.int64``) are in the build too: a scale formed from them was a
     NumPy float64, which promoted the float32 draw to float64 under x64, and a bfloat16 draw to float32 with x64
-    off as well. The Busemann layers (the two linear ones also with ``centered_score=True``, whose fan-out init has its
-    own scale) and ``PVLinear`` are built at float32 and bfloat16 parameters from NumPy-integer and from Python-int
-    sizes; in each process the two builds must agree bit for bit, in every parameter's dtype and values and in the
-    forward output's.
+    off as well. The Busemann layers and ``PVLinear`` are built at float32 and bfloat16 parameters from NumPy-integer
+    and from Python-int sizes; in each process the two builds must agree bit for bit, in every parameter's dtype and
+    values and in the forward output's.
     """
     reference = x64_build_in_fresh_process(_SEEDED_X64_BUILD, enable_x64=False)
     values = x64_build_in_fresh_process(_SEEDED_X64_BUILD, enable_x64=True)
@@ -1378,8 +1367,7 @@ def test_seeded_init_and_logcat_scale_same_with_and_without_x64(x64_build_in_fre
     assert not mismatched, f"differ between x64 on and off: {mismatched}"
     for enable_x64, build in ((False, reference), (True, values)):
         numpy_int_names = [name for name in build if "-numpy-int-sizes/" in name]
-        # 2 dtypes x (6 Busemann builds x 3 params + PV's 2 + 7 forwards); two Busemann builds are centered_score=True.
-        assert len(numpy_int_names) == 2 * (6 * 3 + 2 + 7)
+        assert len(numpy_int_names) == 2 * (4 * 3 + 2 + 5)  # 2 dtypes x (4 Busemann x 3 params + PV's 2 + 5 forwards)
         differ = [n for n in numpy_int_names if build[n] != build[n.replace("-numpy-int-", "-python-int-")]]
         assert not differ, f"NumPy-int and Python-int sizes differ (x64={enable_x64}): {differ}"
 

@@ -87,7 +87,6 @@ def _busemann_score(
     bias_K: Float[Array, "n_out"],
     c: float,
     input_space: str,
-    centered: bool = False,
 ) -> Float[Array, "batch n_out"]:
     """Per-output Busemann logit ``u_k(x) = -alpha_k·B^{v_k}(x) + b_k`` (Chen et al. 2026, Eq. 8).
 
@@ -115,10 +114,6 @@ def _busemann_score(
         ``"manifold"`` (default usage) or ``"tangent"`` — when ``"tangent"``, the input is
         scored where ``expmap_0`` places it, from the tangent vector itself
         (:meth:`Poincare._busemann_tangent`, :meth:`Hyperboloid._busemann_tangent`).
-    centered : bool
-        If True, ``B^{v_k}`` is replaced by ``B^{v_k}(x) - log(cosh a)/√c`` (``a = √c·d(0, x)``), the
-        Busemann function without its direction-independent part (``_centered_busemann`` and
-        ``_centered_busemann_tangent`` of either manifold). Static (default: False).
 
     Returns
     -------
@@ -139,8 +134,6 @@ def _busemann_score(
         # gradient through it degrades from t ≈ 40 (MLR head) or 43 (linear layer); see
         # `hyperboloid._busemann_tangent`.
         busemann = horo_manifold._busemann_tangent
-    if centered:
-        busemann = horo_manifold._centered_busemann_tangent if input_space == "tangent" else horo_manifold._centered_busemann
 
     work_dtype = x_BI.dtype
     kernel_KI = kernel_KI.astype(work_dtype)

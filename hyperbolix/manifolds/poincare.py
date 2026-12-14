@@ -1155,6 +1155,19 @@ def _beta_concat(points: Float[Array, "M n_i"], c: ScalarCurvature) -> Float[Arr
     return _expmap_0(v_N, c)  # (M*n_i,)
 
 
+def _zero_direction_deficit(v: Float[Array, "dim"]) -> Float[Array, ""]:
+    """``1 - ‖v‖²`` for the zero direction (value 1, derivative 0, second derivative ``-2I``), else 0.
+
+    ``safe_normalize`` returns an exact zero row for a dead kernel row. Added to a squared difference
+    ``‖v - y‖²``, the deficit turns it into ``1 + ‖y‖² - 2⟨v, y⟩`` exactly, which is what ``‖v - y‖²``
+    equals for a unit ``v``: the zero direction then gets the value and the derivatives of that
+    formula at ``v = 0``. :func:`_busemann` and :func:`_busemann_tangent_core` add it to their chord,
+    so a zero direction scores ``log(cosh a)/√c`` (``a`` the point's scaled radius), as
+    :func:`hyperboloid._busemann_arg` does. Every other ``v`` is taken as unit.
+    """
+    return jnp.where(jnp.all(v == 0), 1.0 - jnp.sum(v**2), jnp.zeros((), dtype=v.dtype))
+
+
 def _busemann(x: Float[Array, "dim"], v: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
     """Closed-form Poincaré Busemann function ``B^v(x)`` (point-to-horosphere coordinate).
 
@@ -1300,139 +1313,6 @@ def _busemann_tangent(v: Float[Array, "dim"], omega: Float[Array, "dim"], c: Sca
     v_norm = floor_at(safe_norm(v), MIN_NORM)
     # h = t: this `expmap_0` reaches scaled radius 2t, and `w` is then √c·expmap_0(v) for t ≤ 1.
     return _busemann_tangent_core(sqrt_c * v_norm, v_norm, v, omega) / sqrt_c
-
-
-# Scaled radius ``a`` at or below which the centered tangent score takes ``1 - tanh(a)·⟨ω, v̂⟩`` as
-# written (it is at least ``1 - tanh(0.1) ≈ 0.9`` there, so nothing cancels); above it, the chord form.
-_CENTERED_NEAR_ORIGIN = 0.1
-
-
-def _zero_direction_deficit(v: Float[Array, "dim"]) -> Float[Array, ""]:
-    """``1 - ‖v‖²`` for the zero direction (value 1, derivative 0, second derivative ``-2I``), else 0.
-
-    ``safe_normalize`` returns an exact zero row for a dead kernel row. Added to a chord
-    ``‖v - u‖²`` with a unit ``u``, the deficit turns it into ``2 - 2⟨v, u⟩`` exactly, so the centered
-    Busemann argument is then ``1 - T·⟨v, x̂⟩ = 1`` with the derivatives of that formula. Every other
-    ``v`` is taken as unit, as in :func:`hyperboloid._busemann_arg`.
-    """
-    return jnp.where(jnp.all(v == 0), 1.0 - jnp.sum(v**2), jnp.zeros((), dtype=v.dtype))
-
-
-def _centered_busemann(x: Float[Array, "dim"], v: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
-    """The Busemann function minus its direction-independent part, ``B^v(x) - log(cosh a)/√c``.
-
-    With ``a = √c·d(0, x)`` and ``x̂ = x/‖x‖``, ``√c·B^v(x) = log cosh a + log(1 - tanh(a)·⟨v, x̂⟩)``
-    for a unit ``v``; the first term is the same for every direction. In the ball
-    ``cosh a = (1 + c‖x‖²)/(1 - c‖x‖²)``, so the remaining term is :func:`_busemann`'s numerator
-    over ``1 + c‖x‖²`` instead of ``1 - c‖x‖²``::
-
-        B^v(x) - log(cosh a)/√c = (1/√c)·log(‖v - √c·x‖² / (1 + c·‖x‖²))
-
-    The numerator is summed from the difference, as in :func:`_busemann`, and the denominator is at
-    least 1, so the form has no cancellation, no floor and no branch: it never forms ``x̂``, is smooth
-    through the origin (value 0 there for unit ``v``) and does not read ``1 - c‖x‖²`` off the stored
-    point. Its argument lies in ``[1 - tanh a, 1 + tanh a]``.
-
-    A zero ``v`` (a dead kernel row after ``safe_normalize``) gets the deficit ``1 - ‖v‖²`` of
-    :func:`_zero_direction_deficit` in the numerator, so the value is ``log(1) = 0`` and the
-    derivatives are those of ``-log(1 - tanh(a)·⟨v, x̂⟩)/√c`` at ``v = 0``. (:func:`_busemann` adds the
-    same deficit and returns ``log(cosh a)/√c`` for a zero ``v``.) The denominator is summed like the
-    numerator, so the two cancel exactly for a zero ``v``.
-    A non-finite coordinate gives NaN or ``inf``.
-
-    Args:
-        x: Poincaré ball point, shape (dim,)
-        v: Unit ideal direction, or the zero vector, shape (dim,)
-        c: Curvature (positive)
-
-    Returns:
-        ``B^v(x) - log(cosh a)/√c``, scalar
-    """
-    sqrt_c = jnp.sqrt(c)
-    y = sqrt_c * x  # √c·x
-    num = jnp.sum((v - y) ** 2) + _zero_direction_deficit(v)
-    den = 1.0 + jnp.sum(y**2)
-    return jnp.log(num / den) / sqrt_c
-
-
-def _centered_busemann_tangent_core(
-    a: Float[Array, ""], v_norm: Float[Array, ""], v: Float[Array, "dim"], omega: Float[Array, "dim"]
-) -> Float[Array, ""]:
-    """``log(1 - tanh(a)·⟨ω, v̂⟩)`` for the point at scaled radius ``a`` in direction ``v̂ = v/v_norm``.
-
-    That is ``√c·B^ω - log cosh a``, the centered Busemann score scaled by ``√c``, shared by the two
-    tangent-input paths (:func:`_centered_busemann_tangent` here, with ``a = 2√c‖v‖``, and
-    ``hyperboloid._centered_busemann_tangent``, with ``a = √c‖v_s‖``). With ``T = tanh a`` the
-    argument is evaluated by the chord core :func:`~hyperbolix.manifolds._mlr_common._mlr_busemann_w_chord`::
-
-        a ≤ 0.1:  1 - ⟨ω, (T/v_norm)·v⟩
-        a > 0.1:  (1 - T) + T·(‖ω - v̂‖² + deficit)/2
-
-    The far form is a sum of two non-negative terms, with ``1 - T = 2e^{-2a}/(1 + e^{-2a})`` and
-    ``T = (1 - e^{-2a})/(1 + e^{-2a})`` formed without a subtraction that cancels: for the aligned
-    direction it is ``1 - T`` itself, exact out to where ``e^{-2a}`` underflows (``e^{-2a}``, not
-    ``2/(e^{2a} + 1)``: ``e^{2a}`` overflows in float32 past ``a ≈ 44``, and the derivative of the
-    quotient is then ``inf/inf``). The near form is the formula as written (at least
-    ``1 - tanh(0.1)``, so nothing cancels); ``(T/v_norm)·v`` is smooth through ``v = 0`` because ``a``
-    is a fixed multiple of the same floored ``v_norm``, so the derivative there is the analytic one,
-    which the far form's ``v̂`` would lose. The far form's unselected branch sees ``v̂ = 0`` (from
-    ``v/1``) on near rows and the near form is finite everywhere, so neither feeds the ``where`` an
-    infinite derivative. ``deficit`` is :func:`_zero_direction_deficit`: a zero ``ω`` scores
-    ``log(1) = 0`` on both sides of the seam. Only a row exactly on ``ω`` past the underflow of
-    ``e^{-2a}`` (float32: ``a ≈ 44``) returns ``-inf``, as in :func:`_busemann_tangent_core`.
-
-    Args:
-        a: The point's scaled radius, built from ``v_norm``
-        v_norm: ``‖v‖`` floored at ``MIN_NORM``
-        v: Direction vector (only ``v/v_norm`` enters), shape (dim,)
-        omega: Unit ideal direction, or the zero vector, shape (dim,)
-
-    Returns:
-        ``log(1 - tanh(a)·⟨ω, v̂⟩)``, scalar
-    """
-    near_11 = (a <= _CENTERED_NEAR_ORIGIN)[None, None]
-    # Near rows: q = T·⟨ω, v̂⟩ from the smooth T·v̂ (math_utils.tanh is exact at small a).
-    q = jnp.dot(omega, (tanh(a) / v_norm) * v, precision=MATMUL_PRECISION)
-    # Far rows: 1 - T and T from e^{-2a} ≤ 1, finite with finite derivatives for every a ≥ 0.
-    exp_m2a = jnp.exp(-2.0 * a)
-    gap = 2.0 * exp_m2a / (1.0 + exp_m2a)  # 1 - tanh a
-    radial = (1.0 - exp_m2a) / (1.0 + exp_m2a)  # tanh a (no cancellation for a > 0.1)
-    # Double where: near rows divide by 1, so no derivative of 1/v_norm reaches the unselected branch.
-    v_hat = jnp.where(near_11[0], jnp.zeros_like(v), v / jnp.where(near_11[0, 0], 1.0, v_norm))  # (dim,)
-    one_11 = jnp.ones_like(q)[None, None]
-    w_11 = _mlr_busemann_w_chord(
-        near_11,
-        one_11,
-        gap[None, None],
-        radial[None, None],
-        q[None, None],
-        one_11,
-        v_hat[None],
-        omega[None, None],
-        _zero_direction_deficit(omega)[None, None],
-    )
-    return jnp.log(w_11[0, 0])
-
-
-def _centered_busemann_tangent(v: Float[Array, "dim"], omega: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
-    """:func:`_centered_busemann` of ``x = expmap_0(v)``, evaluated on the tangent vector ``v`` itself.
-
-    With ``t = √c‖v‖`` the point sits at scaled radius ``a = 2t`` (the ball's origin metric is
-    ``4·I``), so the score is ``log(1 - tanh(2t)·⟨ω, v̂⟩)/√c``, evaluated by
-    :func:`_centered_busemann_tangent_core` without forming the ball point (whose float32 lift stops
-    at the ceiling ``t ≈ 6.32`` at ``c = 1``, see :func:`_busemann_tangent`).
-
-    Args:
-        v: Tangent vector at the origin, shape (dim,)
-        omega: Unit ideal direction, or the zero vector, shape (dim,)
-        c: Curvature (positive)
-
-    Returns:
-        ``B^omega(expmap_0(v)) - log(cosh 2t)/√c``, scalar
-    """
-    sqrt_c = jnp.sqrt(c)
-    v_norm = floor_at(safe_norm(v), MIN_NORM)
-    return _centered_busemann_tangent_core(2.0 * (sqrt_c * v_norm), v_norm, v, omega) / sqrt_c
 
 
 # ---------------------------------------------------------------------------
@@ -1690,20 +1570,3 @@ class Poincare(ManifoldBase):
         ``omega`` must be a unit direction or the zero vector.
         """
         return _busemann_tangent(self._cast(v), self._cast(omega), self._cast_c(c))
-
-    def _centered_busemann(self, x: Float[Array, "dim"], v: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
-        """``busemann(x, v, c) - log(cosh a)/√c``, ``a = √c·d(0, x)``: the direction-dependent part.
-
-        Private: the score of the Busemann linear layer with ``centered_score=True`` (see
-        :func:`_centered_busemann`). ``v`` must be a unit direction or the zero vector.
-        """
-        return _centered_busemann(self._cast(x), self._cast(v), self._cast_c(c))
-
-    def _centered_busemann_tangent(
-        self, v: Float[Array, "dim"], omega: Float[Array, "dim"], c: ScalarCurvature
-    ) -> Float[Array, ""]:
-        """``_centered_busemann(expmap_0(v), omega, c)`` from the tangent vector ``v``, without the ball point.
-
-        Private: the tangent-input path of ``centered_score=True`` (see :func:`_centered_busemann_tangent`).
-        """
-        return _centered_busemann_tangent(self._cast(v), self._cast(omega), self._cast_c(c))
