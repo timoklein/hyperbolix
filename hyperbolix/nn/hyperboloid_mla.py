@@ -1,10 +1,4 @@
-"""Hyperbolic multi-head latent attention (HMLA) from HELM.
-
-:class:`HyperboloidMLA` is the attention block of HELM (He et al. 2025): DeepSeek-style multi-head
-latent attention moved onto the hyperboloid. Keys and values are decompressed from one low-rank
-latent point per token, the queries and keys carry a decoupled HOPE-rotated slice, the score is
-the negative squared Lorentzian distance, and each head aggregates its values with the weighted
-Lorentzian centroid.
+"""Hyperbolic multi-head latent attention (HMLA), the attention block of HELM (He et al. 2025).
 
 Dimension key
 -------------
@@ -27,11 +21,6 @@ Y : latent plus shared rotated key, spatial (``R + P``)
 Z : latent point, ambient (``R + 1``)
 U : key/value decompression width per head, spatial (``N + V``)
 G : flattened key/value decompression (``H * U``)
-
-References
-----------
-He et al., "HELM: Hyperbolic Large Language Models via Mixture-of-Curvature Experts", 2025
-(arXiv:2505.24722).
 """
 
 import math
@@ -66,110 +55,50 @@ def _helm_xavier_bound(in_features: int, out_features: int) -> float:
 
 
 class HyperboloidMLA(nnx.Module):
-    """Hyperbolic multi-head latent attention (HMLA, HELM's ``LorentzMLA``).
+    """Hyperbolic multi-head latent attention (HMLA), HELM's ``LorentzMLA``.
 
-    Forward pass, for input points ``x`` on the hyperboloid ``<x, x>_L = -1/c``:
+    For points ``x`` on the hyperboloid ``<x, x>_L = -1/c``, each head scores its queries ``q``
+    against the keys ``k`` by the negative squared Lorentzian distance over a learned temperature
+    ``tau``,
 
-    1. ``q = wq(x)`` (spatial, ``H * K`` wide), split per head into ``q_nope`` (``N``) and
-       ``q_pe`` (``P``); ``q_pe`` is HOPE-rotated.
-    2. ``wkv_a(x)`` (spatial, ``R + P`` wide) is split into the latent ``(R,)`` and one ``k_pe``
-       ``(P,)`` per token, shared by all heads and HOPE-rotated.
-    3. The latent is RMS-normalized and given a time coordinate (``HyperboloidHRCRMSNorm``, spatial input),
-       then ``wkv_b`` decompresses it into ``k_nope`` (``N``) and the value space (``V``) per head.
-    4. ``q = [q_nope, q_pe]``, ``k = [k_nope, k_pe]`` and ``v`` get their time coordinates
-       rebuilt from the hyperboloid constraint (HELM's "Lorentz concatenation").
-    5. Scores ``(2/c + 2 <q, k>_L) / tau`` -- the negative squared Lorentzian distance divided
-       by one learnable temperature ``tau = exp(log_tau)`` shared by all heads; masked,
-       softmaxed in at least float32.
-    6. Each head takes the weighted Lorentzian centroid of its values (:func:`hyperboloid_midpoint`
-       with ``centroid_form``; the default ``"gemm"`` is HELM's ``lorentzian_centroid``, one
-       GEMM plus ``O(S)`` work per head), the per-head ambient points (time included) are
-       flattened to ``(H * W,)``, and ``wo`` maps them to the output point.
+        score(q, k) = (2/c + 2 <q, k>_L) / tau,
 
-    Only HELM's ``q_lora_rank = 0`` path (a direct query projection) is implemented; HELM's
-    YaRN ``mscale`` adjustment of ``tau`` for extended contexts and its (commented-out) KV cache
-    are not.
+    and returns, for each query, the weighted Lorentzian centroid (:func:`hyperboloid_midpoint`) of
+    its values under the softmax of the scores. ``wq`` projects ``x`` to the queries. ``wkv_a``
+    projects it to one low-rank latent per token and one rotated key slice shared by all heads;
+    ``kv_norm`` RMS-normalizes the latent into a point, which ``wkv_b`` decompresses into the keys
+    and values of every head. A slice of each query and key is rotated by HOPE. Queries, keys and
+    values are formed as spatial coordinates and get their time coordinate from the hyperboloid
+    constraint (HELM's "Lorentz concatenation"). ``wo`` maps the concatenated head outputs, time
+    coordinates included, to the output point.
 
-    Differences from the HELM code
-    ------------------------------
-    - **Temperature init.** HELM initializes ``tau = sqrt(H * L)`` (``L`` the ambient query/key
-      head width), ``sqrt(H)`` larger than the per-head ``sqrt(L)`` of standard scaled
-      dot-product attention, so its initial softmax is ``sqrt(H)`` times flatter. That is the
-      default here too; ``init_tau=math.sqrt(qk_nope_head_dim + qk_rope_head_dim)`` gives the
-      per-head scaling.
-    - **Temperature parameterization.** HELM learns ``tau`` itself (``self.softmax_scale``, a
-      raw parameter that its training script weight-decays toward 0). Nothing keeps that
-      ``tau`` positive: an optimizer step can drive it to 0 or below, and a negative ``tau``
-      flips the softmax so each query attends to its farthest keys. Here the parameter is
-      ``log_tau`` and ``tau = exp(log_tau)``, positive for any parameter value, with the same
-      ``tau`` at init. The gradient step is then relative to ``tau``, and weight decay on
-      ``log_tau`` pulls ``tau`` toward 1 rather than 0.
-    - **No score bias.** HELM adds one learnable scalar to every score
-      (``scores / self.softmax_scale + self.bias``). A constant shared by all keys of a row
-      cancels in the softmax, so that parameter changes nothing and its gradient is exactly zero;
-      it is omitted.
-    - **Library forms** replace HELM's clamps: the centroid is :func:`hyperboloid_midpoint`, whose
-      ``eps`` floor sits on ``c |<h, h>_L|`` rather than HELM's ``1e-8`` on ``|<h, h>_L|`` and
-      whose time coordinate is rebuilt from the spatial part; the other time coordinates come
-      from :func:`spatial_to_hyperboloid`.
-    - **Score and centroid GEMMs.** The two score GEMMs default to HIGHEST and can be lowered
-      with ``score_precision``. The centroid GEMM is always HIGHEST. HELM's code runs both at
-      the framework default.
+    The head widths count coordinates as HELM does: ``qk_nope_head_dim`` is spatial,
+    ``qk_rope_head_dim`` and ``v_head_dim`` are ambient, so a query or key head has
+    ``qk_nope_head_dim + qk_rope_head_dim`` ambient coordinates. HELM's curvature ``k``, with
+    ``<x, x>_L = -k``, is ``1/c`` here. Of HELM, only the direct query projection
+    (``q_lora_rank = 0``) is implemented, without YaRN's ``mscale`` and without a KV cache.
 
-    Conventions
-    -----------
-    - **Head dimensions** follow HELM: ``qk_nope_head_dim`` counts *spatial* coordinates, while
-      ``qk_rope_head_dim`` and ``v_head_dim`` count *ambient* coordinates (their spatial widths
-      are ``qk_rope_head_dim - 1`` and ``v_head_dim - 1``). A query/key head is therefore a point
-      with ``qk_nope_head_dim + qk_rope_head_dim`` ambient coordinates and a value head one with
-      ``v_head_dim``. ``dim`` is ambient.
-    - **Curvature**: HELM's manifold parameter ``k`` has ``<x, x>_L = -k``; hyperbolix's ``c`` has
-      ``<x, x>_L = -1/c``, so ``c = 1/k`` and HELM's score ``2k + 2<q, k>_L`` is
-      ``2/c + 2<q, k>_L`` here.
-
-    Float32 score floor
-    -------------------
-    The score is formed from GEMMs of the ambient coordinates, so it inherits the floor of
-    :class:`HyperboloidFullAttention`: ``<q, k>_L = -q_0 k_0 + <q_s, k_s>`` subtracts two
-    terms of size ``cosh(a_q) cosh(a_k) / c`` (``a = sqrt(c) d`` the scaled radius) to reach
-    an O(1) difference. The absolute error scales as ``eps cosh(a_q) cosh(a_k) / (c tau)``,
-    reaching O(1) near ``a ~ 8`` in float32 (and ~5.5 nats earlier in bfloat16). The weights
-    stay finite either way, just inaccurate. Keep the radius down, form the scores in float32
-    with ``score_dtype=jnp.float32`` (for a bfloat16 forward), or run the scores in float64
-    with ``score_dtype=jnp.float64``. The two score GEMMs are pinned to HIGHEST by default;
-    lowering ``score_precision`` to ``DEFAULT`` (TF32 on float32 GPU tensor cores) adds TF32
-    rounding on top of this cancellation.
-
-    Centroid form
-    -------------
-    ``centroid_form="gemm"`` (the default) normalizes ``h = sum_t w_t v_t`` by the literal
-    ``c (h_0^2 - ||h_s||^2)`` (floored at its exact lower bound): one GEMM and ``O(S T)``
-    memory per head, matching HELM's centroid. ``centroid_form="variance"`` uses the
-    cancellation-free direct variance of :func:`hyperboloid_midpoint`, which requires an
-    elementwise ``(B, H, S, T, v_head_dim - 1)`` intermediate (``O(S T D)`` work and memory)
-    and is therefore impractical at long sequence lengths.
-
-    The trade-off of ``"gemm"`` is cancellation in the normalizer, with relative error up to
-    ``eps cosh^2(a)`` at value radius ``a``. This depends on the values alone, not on the
-    scores: in float32 ``"gemm"`` loses accuracy once values lie beyond scaled radius
-    ``a ≈ 6``. For short sequences or far-out values, use ``centroid_form="variance"``. The
-    centroid GEMM ``h = sum_t w_t v_t`` is always HIGHEST regardless of ``score_precision``.
+    In float32 a score is off by about ``eps cosh(a_q) cosh(a_k) / (c tau)``, with ``a`` the scaled
+    radius ``sqrt(c) d(0, x)`` of a query or key, because ``<q, k>_L`` subtracts two terms of size
+    ``cosh(a_q) cosh(a_k) / c``. The error reaches O(1) near ``a = 8``, where the attention weights
+    are wrong but finite. ``score_dtype`` and ``centroid_form`` move this limit; see
+    ``docs/user-guide/numerical-stability/limits-by-layer.md#attention``.
 
     Parameters
     ----------
     dim : int
-        Model ambient dimension ``A`` (input and output points have ``dim`` coordinates).
+        Ambient width of the input and output points.
     num_heads : int
-        Number of attention heads ``H``.
+        Number of attention heads.
     kv_lora_rank : int
-        Spatial width ``R`` of the key/value latent.
+        Spatial width of the key/value latent.
     qk_nope_head_dim : int
-        Spatial width ``N`` of the non-rotated query/key slice per head (may be 0).
+        Spatial width of the unrotated query/key slice per head (may be 0).
     qk_rope_head_dim : int
-        Ambient width of the rotated slice; its spatial width ``qk_rope_head_dim - 1`` must be
-        even and positive.
+        Ambient width of the rotated query/key slice per head. Its spatial width
+        ``qk_rope_head_dim - 1`` must be even and positive, since HOPE rotates coordinate pairs.
     v_head_dim : int
-        Ambient width ``W`` of a value head (``>= 2``).
+        Ambient width of a value head (``>= 2``).
     rngs : nnx.Rngs
         Random number generators for parameter initialization.
     rope_base : float, optional
@@ -178,48 +107,40 @@ class HyperboloidMLA(nnx.Module):
         Epsilon inside the latent RMSNorm's ``sqrt(mean(x^2) + norm_eps)`` (default: 1e-8, HELM's
         ``LorentzRMSNorm``).
     init_tau : float or None, optional
-        Initial temperature ``tau`` (must be positive; stored as ``log(init_tau)``). ``None``
-        (the default) is HELM's ``sqrt(num_heads * (qk_nope_head_dim + qk_rope_head_dim))``;
-        see "Differences from the HELM code" for the per-head alternative.
+        Initial temperature, positive. ``None`` (the default) is HELM's
+        ``sqrt(num_heads * (qk_nope_head_dim + qk_rope_head_dim))``, which makes the initial softmax
+        ``sqrt(num_heads)`` times flatter than the per-head scaling of standard scaled dot-product
+        attention, ``init_tau=math.sqrt(qk_nope_head_dim + qk_rope_head_dim)``.
     init_scale : float or None, optional
-        Uniform init bound shared by all four projections. ``None`` (the default) gives each
-        projection HELM's reference init, Xavier-uniform with gain ``sqrt(2)``:
-        ``sqrt(12 / (in + out))`` with the projection's ambient input width ``in`` and spatial
-        output width ``out``. All biases start at 0.
+        Uniform init bound of all four projections. ``None`` (the default) gives each projection
+        HELM's Xavier-uniform init with gain ``sqrt(2)``, the bound ``sqrt(12 / (in + out))`` for
+        ambient input width ``in`` and spatial output width ``out``. Biases start at 0.
     eps : float, optional
-        Numerical floor for the time rebuilds and the centroid (default: 1e-7).
+        Floor in the time-coordinate rebuilds and the centroid (default: 1e-7).
     centroid_form : {"gemm", "variance"}, optional
-        ``centroid_form`` of the per-head :func:`hyperboloid_midpoint` (default: ``"gemm"``,
-        ``O(S T)`` memory, HELM's centroid); ``"variance"`` for short sequences or far-out
-        values. See "Centroid form".
+        How :func:`hyperboloid_midpoint` forms each head's centroid. ``"gemm"`` (the default,
+        HELM's centroid) takes one matrix product and ``O(S T)`` memory per head, but its normalizer
+        cancels, with relative error up to ``eps cosh^2(a)`` at value radius ``a``: in float32 it
+        loses accuracy once the values pass about ``a = 6``, however accurate the scores.
+        ``"variance"`` is cancellation-free but builds a ``(B, H, S, T, v_head_dim - 1)``
+        intermediate, too large for long sequences; use it for short sequences or far values.
     score_precision : jax.lax.PrecisionLike, optional
-        Precision of the two attention-score einsums only (default: ``MATMUL_PRECISION``, i.e.
-        ``jax.lax.Precision.HIGHEST``). The centroid GEMM inside :func:`hyperboloid_midpoint` stays
-        HIGHEST. The Q/K/V projections (``wq``, ``wkv_a``, ``wkv_b``) and ``wo`` follow JAX's
-        default regardless. ``jax.lax.Precision.DEFAULT`` (TF32 on float32 GPU tensor cores) is
-        faster when queries and keys stay below roughly scaled radius ``a = 4``; past that, keep
-        ``HIGHEST``. See "Float32 score floor".
+        Precision of the two score einsums (default: ``MATMUL_PRECISION``, i.e.
+        ``jax.lax.Precision.HIGHEST``; HELM's code runs them at the framework default).
+        ``jax.lax.Precision.DEFAULT`` (TF32 on float32 GPU tensor cores) is faster and adds TF32
+        rounding to the score's cancellation; use it only while queries and keys stay below about
+        ``a = 4``. The centroid product stays ``HIGHEST``, and the four projections follow JAX's
+        default precision.
     score_dtype : DTypeLike or None, optional
-        Dtype the attention scores are formed in (default: None, the working dtype). When set,
-        the spatial parts of the queries and keys are cast to it, both time coordinates are
-        rebuilt from them in it, and the two score einsums and the ``(2/c + 2 <q, k>_L) / tau``
-        arithmetic run in it (promoted to at least float32); the scores are then cast to the
-        softmax dtype (the working dtype promoted to at least float32) and the attention weights
-        to the working dtype, so the rest of the layer is unchanged. Meant for bfloat16 training:
-        a bfloat16 forward rounds the stored time coordinates and both einsum outputs to bfloat16
-        before ``-q_0 k_0 + <q_s, k_s>`` cancels, so a score is off by about
-        ``2^-8 cosh(a_q) cosh(a_k) / (c tau)``; with ``score_dtype=jnp.float32`` it is off by the
-        float32 rounding of the same terms, about ``2^16`` times less. ``jnp.float64`` (with
-        ``jax_enable_x64``) is the float64 island of :class:`HyperboloidFullAttention` for a
-        float32 forward. A ``score_dtype`` equal to the working dtype changes nothing; a narrower
-        one (``jnp.bfloat16`` for a float32 input) raises ``ValueError`` at call time.
-
-        It combines with ``score_precision``: ``score_dtype`` sets the dtype the two score
-        einsums run in, ``score_precision`` their precision in that dtype. With
-        ``score_dtype=jnp.float32`` and the default ``HIGHEST`` they are full float32 products;
-        with ``DEFAULT`` on Ampere/Hopper they run as TF32 (inputs rounded to 10 mantissa bits,
-        float32 accumulation), which still keeps the time coordinates and the einsum outputs out
-        of bfloat16 but adds TF32's own error (see ``score_precision``).
+        Dtype in which the time coordinates of the queries and keys are rebuilt from their spatial
+        parts and the two score einsums run (default: None, the working dtype). The rest of the
+        score arithmetic runs in this dtype promoted to at least float32, the softmax in the
+        working dtype promoted to at least float32, and the attention weights are cast back to the
+        working dtype, so the rest of the layer is unchanged. For a bfloat16 forward,
+        ``jnp.float32`` makes the score error about ``2^16`` times smaller; for a float32 forward,
+        ``jnp.float64`` (with ``jax_enable_x64``) forms float64 scores. A dtype narrower than the
+        input raises ``ValueError`` at call time. ``score_precision`` applies within this dtype:
+        float32 scores at ``DEFAULT`` run in TF32.
     dtype : DTypeLike or None, optional
         Compute and output dtype (the working dtype); ``None`` (the default) is the input's dtype.
     param_dtype : DTypeLike, optional
@@ -229,18 +150,20 @@ class HyperboloidMLA(nnx.Module):
     Attributes
     ----------
     wq : HyperboloidHTCLinear
-        ``dim -> num_heads * (N + P)`` spatial query projection.
+        Query projection.
     wkv_a : HyperboloidHTCLinear
-        ``dim -> R + P`` spatial latent and shared rotated-key projection.
+        Projection to the latent and the shared rotated key slice.
     kv_norm : HyperboloidHRCRMSNorm
-        RMSNorm of the ``R`` latent coordinates.
+        RMSNorm of the latent.
     wkv_b : HyperboloidHTCLinear
-        ``R + 1 -> num_heads * (N + V)`` spatial key/value decompression.
+        Decompression of the latent point into the keys and values of all heads.
     wo : HyperboloidHTCLinear
-        ``num_heads * v_head_dim -> dim`` output projection (``dim - 1`` spatial outputs).
+        Projection of the concatenated head outputs to the output point.
     log_tau : nnx.Param
-        Scalar log temperature, init ``log(init_tau)``; the score temperature (HELM's
-        ``softmax_scale``) is ``tau = exp(log_tau)``.
+        Scalar log temperature, ``tau = exp(log_tau)``, initialized at ``log(init_tau)``. HELM
+        learns ``tau`` itself (``softmax_scale``), which an update can drive to 0 or below, where
+        the softmax favors each query's farthest keys; ``exp`` keeps ``tau`` positive. Weight decay
+        on ``log_tau`` pulls ``tau`` toward 1, not toward 0.
 
     References
     ----------
@@ -375,10 +298,8 @@ class HyperboloidMLA(nnx.Module):
         qk_dtype = query_space_BSHK.dtype if self.score_dtype is None else self.score_dtype
         query_BSHL = spatial_to_hyperboloid(query_space_BSHK.astype(qk_dtype), c, eps=eps)  # (B, S, H, L)
         key_BTHL = spatial_to_hyperboloid(key_space_BTHK.astype(qk_dtype), c, eps=eps)  # (B, T, H, L)
-        # Negative squared Lorentzian distance 2/c + 2<q, k>_L.
-        # The two GEMMs cancel at large radius (class docstring, "Float32 score floor"), so they default
-        # to HIGHEST as in HyperboloidFullAttention; `score_precision` can lower these two only. The
-        # centroid GEMM in step 6 stays HIGHEST, and the projection GEMMs follow JAX's default.
+        # <q, k>_L. Its two terms cancel at large radius, so these GEMMs default to HIGHEST; they are
+        # the only ones `score_precision` lowers.
         lorentz_inner_BHST = -jnp.einsum(
             "bshl,bthl->bhst", query_BSHL[..., :1], key_BTHL[..., :1], precision=self.score_precision
         ) + jnp.einsum(
@@ -389,9 +310,9 @@ class HyperboloidMLA(nnx.Module):
         arith_dtype = jnp.promote_types(lorentz_inner_BHST.dtype, jnp.float32)
         lorentz_inner_BHST = lorentz_inner_BHST.astype(arith_dtype)
         inv_c = jnp.asarray(1.0, dtype=arith_dtype) / jnp.asarray(c, dtype=arith_dtype)
-        # tau = exp(log_tau) > 0 for any parameter value (HELM learns tau raw; class docstring).
         tau = jnp.exp(self.log_tau[...].astype(arith_dtype))
         # No score bias: HELM's `+ self.bias` is one scalar for every key and cancels in the softmax.
+        # Negative squared Lorentzian distance over tau.
         return (2.0 * inv_c + 2.0 * lorentz_inner_BHST) / tau  # (B, H, S, T)
 
     def __call__(
@@ -472,12 +393,10 @@ class HyperboloidMLA(nnx.Module):
         key_rope_BSP = hope_rotate_space(latent_rope_BSY[..., R:], positions, base=self.rope_base)  # (B, S, P), one per token
 
         # 3. Normalize the latent into a point, then decompress keys and values for all heads.
-        # The latent is normalized and given its time coordinate in the promotion of the working
-        # dtype and the RMSNorm scale's dtype, then cast back so a bfloat16 forward stays bfloat16
-        # (HELM's F.rms_norm keeps the input dtype). That is the dtype Flax's RMSNorm promoted to
-        # before the RMS norm cast its scale to the input's dtype, so every dtype combination gives
-        # the values of earlier releases: float32 for a bfloat16 forward with float32 parameters,
-        # bfloat16 for pure bfloat16, float64 for float64 parameters.
+        # The norm runs in the promotion of the working dtype and the scale's dtype (float32 for a
+        # bfloat16 forward with float32 parameters, float64 for float64 parameters), then casts back
+        # so a bfloat16 forward stays bfloat16, as HELM's F.rms_norm does. Changing this dtype
+        # changes the outputs of existing models.
         kv_norm_scale = self.kv_norm.rms.scale
         assert kv_norm_scale is not None  # HyperboloidHRCRMSNorm keeps nnx.RMSNorm's default use_scale=True
         norm_dtype = jnp.promote_types(work_dtype, kv_norm_scale[...].dtype)
