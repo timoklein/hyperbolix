@@ -60,7 +60,8 @@ class PoincarePPConv2D(nnx.Module):
         ``1/2 · eye(C_out, K²·C_in)``, where the 1/2 offsets the factor 2 in the HNN++ distance. It is
         not a channel identity: the patch vector is channel-major (entry ``c·K² + k`` is channel ``c``
         at offset ``k``), so output channel ``j`` reads input channel ``j // K²``, and for
-        ``C_out ≤ K²`` every output reads input channel 0. ``"row_norm"`` draws rows of norm 1/2 with
+        ``C_out ≤ K²`` every output reads input channel 0, so input channels 1 and up start with zero
+        weight; output channels ``j ≥ K²·C_in`` start all zero. ``"row_norm"`` draws rows of norm 1/2 with
         uniform directions (``PoincarePPLinear``'s default); ``"fan_in"`` draws normal weights of
         standard deviation ``1/sqrt(K²·C_in)``.
     init_scale : float or None

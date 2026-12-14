@@ -84,8 +84,8 @@ def poincare_weighted_midpoint(
         to their dtype.
     weights : Array, shape (N, M)
         Combination weights, one row per midpoint, typically non-negative. A row with any positive
-        mass gets its midpoint, down to a total weight of ``1e-30`` in float32; an all-zero row gives
-        the origin. In float32 the ``"gemm"`` form returns a wrong midpoint or NaN once ``D_n``
+        mass gets its midpoint, however small that mass (both forms tested down to ``1e-30`` in
+        float32); an all-zero row gives the origin. In float32 the ``"gemm"`` form returns a wrong midpoint or NaN once ``D_n``
         passes about ``1.8e19``, which points near the boundary reach at a smaller total weight.
     c : float
         Curvature (positive).
@@ -93,11 +93,12 @@ def poincare_weighted_midpoint(
         How ``S_n²`` is evaluated, a static choice. ``"variance"`` (the default) evaluates the
         second form, whose terms are non-negative: it is cancellation-free but builds an
         ``(N, M, C)`` intermediate, in row blocks above ``2^24`` elements (under ``vmap`` the memory
-        grows with the mapped size). ``"gemm"`` uses contractions only, faster and with little memory, but its
-        ``D_n² - c‖A_n‖²`` cancels at large radius (relative error ``~ eps · e^(2a) / 4`` for tight
-        groups at scaled radius ``a``); rows where it cancels are floored at ``D_n · Σ_m w_nm /
-        gamma_m``, which drops the spread term's derivatives. Keep ``"variance"`` for tight clusters
-        far from the origin and for second derivatives.
+        grows with the mapped size). ``"gemm"`` uses contractions only, faster and with little memory,
+        but its ``D_n² - c‖A_n‖²`` cancels at large radius (relative error ``~ eps · e^(2a) / 4`` for
+        tight groups at scaled radius ``a``); for non-negative weights, rows where it cancels are
+        floored at ``D_n · Σ_m w_nm / gamma_m``, which drops the spread term's derivatives.
+        ``"variance"`` holds while ``D_n`` is finite. Keep ``"variance"`` for tight clusters far from
+        the origin and for second derivatives.
 
     Returns
     -------

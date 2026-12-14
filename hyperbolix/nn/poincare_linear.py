@@ -259,8 +259,8 @@ class PoincarePPLinear(nnx.Module):
     For each output ``k`` the layer computes the multinomial linear regression score ``v_k`` of the
     input against hyperplane ``k`` (``kernel`` row ``z_k``, scalar ``bias``) and returns the ball
     point ``y = w / (1 + sqrt(1 + c‖w‖²))`` with ``w = sinh(√c·v)/√c``. A tangent input is scored as
-    the point ``expmap_0`` would place, computed from the tangent vector directly; on ball input
-    the scores saturate past the float32 ball ceiling.
+    the point ``expmap_0`` would place, computed from the tangent vector directly. A ball input past
+    the float32 ceiling (scaled radius 12.65) is stored at the ceiling, so its scores stop growing.
 
     Parameters
     ----------

@@ -45,6 +45,18 @@ class HyperboloidHRCDropout(nnx.Module):
     ----------
     dropout : nnx.Dropout
         Flax dropout layer.
+
+    Examples
+    --------
+    >>> import jax
+    >>> import jax.numpy as jnp
+    >>> from flax import nnx
+    >>> from hyperbolix.manifolds import Hyperboloid
+    >>> from hyperbolix.nn import HyperboloidHRCDropout
+    >>>
+    >>> x = jax.vmap(Hyperboloid().proj, in_axes=(0, None))(jnp.ones((4, 65)), 1.0)
+    >>> dropout = HyperboloidHRCDropout(rate=0.1, rngs=nnx.Rngs(dropout=42))
+    >>> y = dropout(x, 1.0, c_out=1.0, deterministic=False)
     """
 
     def __init__(
