@@ -130,8 +130,9 @@ def _busemann_score(
     if input_space == "tangent":
         # Scored without forming the point `expmap_0` would give: the float32 ball lift stops at
         # the ceiling t = √c‖x‖ ≈ 6.32 at c = 1 (see `poincare._busemann_tangent`); the float32
-        # hyperboloid lift overflows at t ≈ 45 (c = 1), and on CPU with jax 0.9.1 the score's
-        # gradient through it degrades from t ≈ 40 (see `hyperboloid._busemann_tangent`).
+        # hyperboloid lift overflows at t ≈ 45 (c = 1), and on CPU with jax 0.9.1 the score's input
+        # gradient through it degrades from t ≈ 40 (MLR head) or 43 (linear layer); see
+        # `hyperboloid._busemann_tangent`.
         busemann = horo_manifold._busemann_tangent
 
     work_dtype = x_BI.dtype

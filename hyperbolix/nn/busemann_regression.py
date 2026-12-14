@@ -41,7 +41,7 @@ class HyperboloidBusemannMLR(nnx.Module):
         ``"manifold"`` or ``"tangent"``: a tangent vector at the origin, ``(0, v_s)`` (the
         time slot is not read), scored where ``expmap_0`` would place it without forming the
         hyperboloid point, whose float32 lift overflows at ``√c‖v_s‖ ≈ 45`` (c = 1); on CPU
-        with jax 0.9.1 the gradients through it degrade from ``≈ 40``
+        with jax 0.9.1 the input gradient through it degrades from ``≈ 40``
         (``Hyperboloid._busemann_tangent``). Static for JIT.
     rngs : nnx.Rngs
         Random number generators for parameter initialization.

@@ -2718,13 +2718,15 @@ def _busemann_tangent(v: Float[Array, "dim_plus_1"], omega: Float[Array, "dim"],
     CPU and on an A100 with jax 0.12.1 and on an A100 with jax 0.9.1 (measured, through
     ``busemann(expmap_0(v))`` and through both Busemann layers). On CPU with jax 0.9.1 the input
     gradient passes 1e-5 at ``t ≈ 40`` to 41, reaches 3e-3 to 8e-3 at ``t = 42`` and 1.0 at 44 (cause
-    not isolated; the kernel gradients stay within 1e-6). The quotient form
+    not isolated; the kernel gradients stay within 2e-6, and through ``HyperboloidBusemannLinear``
+    the input gradient holds to ``t = 42``). The quotient form
     ``(1/c + ‖x_s - q·v‖²)/(x₀ + q)`` that :func:`_busemann_arg` used before broke much earlier: on
     CPU with jax 0.9.1, whose reverse rule for division multiplies the cotangent by the squared
     divisor, its backward pass flushed an ``~e^{-3t}`` intermediate to zero past ``t ≈ 29.4`` at
     ``c = 0.3`` and ``29.8`` at ``c = 1``, and the input and direction gradients of the Busemann
     layers were then off by 5e-2 to 1.07 relative to their largest entry with the scores still
-    right (on an A100 with jax 0.9.1 from ``t ≈ 35``; on CPU with jax 0.12.1 from 41 to 44.5,
+    right (through the MLR head the input gradient was already off by 3e-3 to 1e-2 at ``t = 28``;
+    on an A100 with jax 0.9.1 from ``t ≈ 35``; on CPU with jax 0.12.1 from 41 to 44.5,
     depending on the size of the incoming cotangent). Past ``t ≈ 45`` (``c = 1``) the lifted point
     itself overflows and the scores are NaN. The closed form here has neither limit. Its only
     non-finite case is a row exactly on ``ω`` (``‖ω - v̂‖ = 0``), which returns ``-inf`` once

@@ -347,15 +347,17 @@ def test_bmlr_hyperboloid_far_field_matches_float64():
 
 
 def test_bmlr_hyperboloid_aligned_far_point_float32_matches_float64():
-    """float32 logits within 3.5e-4 of float64 at a = 12 for directions aligned with the input to float32 rounding.
+    """float32 logits within 5e-4 of float64 at a = 12 for directions aligned with the input to float32 rounding.
 
     Input b sits at scaled radius 12 (c = 1, 64 spatial dims) along a random unit u_b, and kernel row b
     is u_b rounded to float32, so every target pair is aligned up to the rounding of the stored values:
     there ``x₀ - ⟨x_s, v⟩ ≈ 1/(2R) ≈ 6e-6`` while both terms are 8e4. The float64 reference is the same
     layer on the same float32 inputs and parameters. Largest logit error over the 128 x 128 pairs
-    (measured): the chord form 1.1e-4 on CPU and 9.3e-5 on an A100; the quotient form it replaced,
-    ``(1/c + ‖x_s - q·v‖²)/(x₀ + q)``, 1.2e-3 on CPU and 1.3e-3 on an A100
-    (``logs/2026-12-14_v2.0-finalize/10_busemann_default/regcell``, seed 0 of 8 there).
+    (measured, jax 0.12.1): the chord form 1.1e-4 on CPU and 9.3e-5 on an A100; the quotient form it
+    replaced, ``(1/c + ‖x_s - q·v‖²)/(x₀ + q)``, 1.2e-3 on CPU and 1.3e-3 on an A100
+    (``logs/2026-12-14_v2.0-finalize/10_busemann_default/regcell``, seed 0 of 8 there). On CPU with
+    jax 0.9.1 the chord form reads 2.9e-4 at this seed, which is why the bound is 5e-4 and not lower
+    (``13_busemann_release_audit/regression_cell.out`` in the same folder).
     """
     c, spatial, a, batch = 1.0, 64, 12.0, 128
     rng = np.random.default_rng([0, spatial, int(a)])
@@ -376,7 +378,7 @@ def test_bmlr_hyperboloid_aligned_far_point_float32_matches_float64():
     logits64_BK = logits(jnp.float64)
     assert np.allclose(np.diag(logits64_BK), a, atol=1e-3)  # the regime: aligned targets at a = 12
     err = float(np.max(np.abs(logits(jnp.float32) - logits64_BK)))
-    assert err < 3.5e-4, err
+    assert err < 5e-4, err
 
 
 def _np_bmlr_logits(s_D, kernel_KI, log_scale_K, bias_K, c):
