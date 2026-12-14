@@ -40,6 +40,7 @@ and nothing in float64.
 |---|---|---|---|
 | attention scores of `HyperboloidMLA` in bfloat16 | A score is off by up to a few times `2^-8 · cosh(a_q) · cosh(a_k) / (c · τ)`, with `a_q`, `a_k` the scaled radii of query and key and `τ` the temperature. | largest score error 2.4 at `a = 4` | `score_dtype=jnp.float32`: the time coordinates are rebuilt and the scores formed in float32, then the attention weights are cast back, so the rest of the layer stays bfloat16. The error drops to 4.9e-5. A `score_dtype` narrower than the input raises `ValueError`. |
 | logit of `HyperboloidFHCNNMLR` near a hyperplane in bfloat16 | The error of [Hyperplane heads and layers](limits-by-layer.md#hyperplane-heads-and-layers), with bfloat16's `eps`. | largest logit error passes 0.1 near `a + |ρ| ≈ 4` and 1 near 6 | `score_form="combined"`: at `a = 4`, `ρ = 2` the largest error falls from 0.86 to 0.032 |
+| Busemann score of `Hyperboloid.busemann` and of the hyperboloid Busemann layers with manifold input, for an input aligned with a class direction, in bfloat16 | The chord form of the Busemann argument loses more at exact alignment than the quotient form of 1.7 ([Busemann layers](limits-by-layer.md#busemann-layers)). | on an A100, width 512, exact alignment: largest error 0.31 against 1.7's 0.06 at `a = 6`, 2.2 against 0.18 at `a = 8` | |
 | the attention centroid in bfloat16 | Bfloat16's `eps` is 2^16 times float32's, and both centroid forms lose accuracy with it. | | |
 
 ## Float64 and the x64 mode

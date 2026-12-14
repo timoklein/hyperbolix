@@ -23,32 +23,38 @@ for bfloat16 training: see [Precision on GPUs](precision-on-gpus.md).
 
 ## Hyperplane heads and layers
 
-The MLR heads `HyperboloidFHCNNMLR`, `PVMLR` and `PoincarePPMLR` score an input by its signed
-distance to a hyperplane. The same expression sits in `HyperboloidPLFCLinear`,
-`HyperboloidILNNConv2D`, the Poincaré++ layers and the FGG product `x @ V`
-(`HyperboloidFGGLinear`, `HyperboloidFGGConv2D`, `HyperboloidFGGMLR`). A hyperplane far from the
-origin costs as many digits as an input far from the origin. Near a hyperplane the float32 logit
-is off by about
+The MLR heads `HyperboloidFHCNNMLR`, `HyperboloidFGGMLR`, `PVMLR`, `PoincarePPMLR` and
+`PoincareVQMLR` score an input by its signed distance to a hyperplane. The same expression sits
+in `HyperboloidPLFCLinear`, `HyperboloidILNNConv2D`, `PVLinear`, `PVConv2D`, the Poincaré++
+layers and the FGG product `x @ V` (`HyperboloidFGGLinear`, `HyperboloidFGGConv2D`,
+`HyperboloidFGGMLR`). A hyperplane far from the origin costs as many digits as an input far from
+the origin. Near a hyperplane the float32 error of `A`, the `asinh` argument of the score
+written for a unit normal, is about
 
 `eps · e^(a + |ρ|) / 4`,
 
-with `a` the input's scaled radius and `ρ` the hyperplane's scaled offset (`√c · r`; `2√c · r`
-for the Poincaré++ layers, `√c · b / ‖w‖` for the FGG product). The error is in units of signed
-distance for `c = 1` and a unit normal `z`; multiply it by `‖z‖ / √c` otherwise. The numbers
-below were measured on the hyperboloid head.
+with `a` the input's scaled radius and `ρ` the hyperplane's scaled offset: `√c · r` for the
+hyperboloid and PV heads, `2√c · r` for the Poincaré++ layers, and `−√c · b / ‖w‖` for the FGG
+product, whose hyperplane has its foot at scaled distance `ρ` along the kernel column `w`. The
+logit error is this error times `‖z‖ / √c` for the hyperboloid and PV heads, `2‖z‖ / √c` for the
+Poincaré++ heads and `‖w‖ / √c` for `HyperboloidFGGMLR`, with `z` the hyperplane's normal.
+`PoincareGaneaMLR` cancels in the same way: its float32 error near a hyperplane also grows with
+the hyperplane's distance from the origin. The numbers below were measured on the hyperboloid
+head, except where a row names another head.
 
 | Operation | What happens | From where | What to do |
 |---|---|---|---|
-| logit of an input near a hyperplane | Off by the amount above. | 1e-3 at `a + |ρ| ≈ 10.4`; 1e-4 at 8.1, 1e-2 at 12.7 | for `HyperboloidFHCNNMLR` and `Hyperboloid.compute_mlr`: `score_form="combined"` (third row). Otherwise keep `a + |ρ|` below the value for the accuracy you need: bound the radius of the trunk and weight-decay the head's bias; or a float64 head (last row) |
+| logit of an input near a hyperplane | Off by the amount above. | 1e-3 at `a + |ρ| ≈ 10.4`; 1e-4 at 8.1, 1e-2 at 12.7 | for the heads that take it: `score_form="combined"` (third row). Otherwise keep `a + |ρ|` below the value for the accuracy you need: bound the radius of the trunk and weight-decay the head's bias; or a float64 head (last row) |
 | gradient of a logit with respect to the input | Its relative error is about `|tanh δ|` times the logit error, with `δ` the scaled signed distance to the hyperplane. Exactly on the hyperplane it is far smaller, so a check made only there understates it. | largest relative error 3.4e-3 to 6.6e-3 at offset 2, `a = 10` | as above |
-| `score_form="combined"` (`HyperboloidFHCNNMLR`, `Hyperboloid.compute_mlr`) | The score is regrouped so that the offset no longer multiplies the error of an input near its hyperplane. The gain grows with the offset: it is small up to `|ρ| ≈ 1`. The input must lie on the hyperboloid of the `c` passed at call time. The default, `"direct"`, is unchanged. | largest logit error near a hyperplane on an A100, `"direct"` against `"combined"`: float32 at `a = 10`, `ρ = 4`: 0.149 against below 1e-4; bfloat16 at `a = 4`, `ρ = 2`: 0.86 against 0.032 | use it for a float32 head whose inputs reach a large `a + |ρ|`, and for a bfloat16 head; it costs a few percent of a training step |
+| `score_form="combined"` (`HyperboloidFHCNNMLR`, `HyperboloidFGGMLR`, `PVMLR`, `PoincarePPMLR`, `PoincareVQMLR`, and `Hyperboloid.compute_mlr`, `ProperVelocity.compute_mlr`, `Poincare.compute_mlr_pp`) | The score is regrouped so that the offset no longer multiplies the error of an input near its hyperplane. The gain grows with the offset: it is small up to `|ρ| ≈ 1`. A hyperboloid input must lie on the hyperboloid of the `c` passed at call time; a PV point is unconstrained. A Poincaré ball input still limits the gain: the conformal factor is read off the stored point, so the error keeps growing as `e^a`, as the direct form's does at offset 0. A tangent input to `PoincarePPMLR`, and the input of `PoincareVQMLR`, avoids that limit, because no ball point is formed. The default, `"direct"`, is unchanged. | largest logit error near a hyperplane on an A100, `"direct"` against `"combined"`, for `HyperboloidFHCNNMLR`: float32 at `a = 10`, `ρ = 4`: 0.149 against below 1e-4; bfloat16 at `a = 4`, `ρ = 2`: 0.86 against 0.032. Float32 at `a = 10`, `ρ = 4` for the other heads: TODO-AUDIT(largest float32 logit error on an A100, direct against combined, at a = 10 and ρ = 4, for HyperboloidFGGMLR, PVMLR, PoincarePPMLR with manifold input and PoincarePPMLR with tangent input) | use it for a float32 head whose inputs reach a large `a + |ρ|`, and for a bfloat16 `HyperboloidFHCNNMLR`. As a ResNet-18 head it costs a few percent of a training step for `HyperboloidFHCNNMLR`, and TODO-AUDIT(cost as a share of a ResNet-18 training step on an A100, per head: HyperboloidFGGMLR, PVMLR, PoincarePPMLR) for the other heads |
 | inputs far from every hyperplane | The `asinh` of the score compresses the error. | 99.9 % of logits within 1.1e-4 at every `a ≤ 14` and offset ≤ 8 | nothing |
 | a float64 head on a float32 trunk | The head computes in its `dtype`. The offset multiplies the rounding of a stored float32 time coordinate by `sinh |ρ|`, so rebuild the time coordinate in float64 from the spatial part. | at `a = 10`, `ρ = 2`, in 32 dimensions: largest error 2e-4 with the rebuilt time coordinate, against 8e-3 to 1.6e-2 in float32 | enable x64, build the head with `dtype=jnp.float64`, and pass it `spatial_to_hyperboloid(x[..., 1:].astype(jnp.float64), c)` |
 
-Only `HyperboloidFHCNNMLR` and `Hyperboloid.compute_mlr` take `score_form`. The stacked
-hyperplane layers `HyperboloidPLFCLinear` and `HyperboloidILNNConv2D` keep the direct form,
-because inside a stack the combined form costs several times as much. Their score error follows
-the law above: in float32 it reaches the values of the first row, and in bfloat16 it passes 0.1
+Only the heads and manifold methods of the third row take `score_form`. `PoincareGaneaMLR` does
+not, and the Busemann heads have no hyperplane offset to split off. The stacked hyperplane
+layers (`HyperboloidPLFCLinear`, `HyperboloidILNNConv2D`, the PV, FGG and Poincaré++ linear and
+convolution layers) keep the direct form, because inside a stack the combined form costs several
+times as much. Their score error follows the law above: in float32 it reaches the values of the first row, and in bfloat16 it passes 0.1
 near `a + |ρ| ≈ 4` and 1 near `a + |ρ| ≈ 6`. To stay below these, bound the radius of what feeds
 them and weight-decay their bias.
 
@@ -66,9 +72,19 @@ overflow of float32's `sinh`. A non-finite score gives a NaN output row.
 
 ## Busemann layers
 
+`Hyperboloid.busemann` and the hyperboloid Busemann layers with `input_space="manifold"` compute
+the argument `x₀ − ⟨x_s, ω⟩` of the Busemann log, with `ω` the unit class direction, in chord
+form: `1/(c(x₀ + R)) + (R/2)‖x̂ − ω‖²`, with `R = ‖x_s‖` and `x̂ = x_s / R`. Both terms are
+non-negative, so the sum does not cancel for a far input whose direction is close to `ω`, where
+the argument shrinks to about `e^(−a)/√c`. The form uses the sheet constraint
+`x₀² − ‖x_s‖² = 1/c`. A point near the origin (`√c · R ≤ 0.1`) takes the literal difference,
+which does not cancel there.
+
 | Operation | What happens | From where | What to do |
 |---|---|---|---|
-| `HyperboloidBusemannLinear`, `HyperboloidBusemannMLR` with `input_space="manifold"`: gradient at a far stored point | The scores stay right, but the float32 backward pass underflows on CPU with jax 0.9 (jax 0.12 does not show it): the gradients of scores with `⟨x_s, ω⟩ ≥ 0` are off by up to about 1 relative to their largest entry. The Poincaré Busemann layers never get there, because the ball caps a stored point at 12.65. | from `a ≈ 29.8` at `c = 1` (29.4 at `c = 0.3`) | `input_space="tangent"`, which scores without forming the point |
+| `HyperboloidBusemannLinear`, `HyperboloidBusemannMLR` with `input_space="manifold"`: gradient at a far point | With jax 0.12 the float32 gradient stays accurate, for random class directions, until the point itself overflows. With jax 0.9 on CPU the input gradient degrades earlier; the kernel gradients stay accurate. The Poincaré Busemann layers never get there, because the ball caps a stored point at 12.65. | jax 0.12.1 on CPU and on an A100: within 2e-6 of float64 up to the overflow, between `a = 45` and 46 at `c = 1` (44.5 at `c = 0.3`). jax 0.9.1 on CPU: the input gradient degrades from `a ≈ 40` through the MLR head and from 43 through the linear layer | with jax 0.9, `input_space="tangent"`, which scores without forming the point |
+| a far input whose direction is within a small angle of a class direction `ω` | In float32 the chord form loses less than the quotient form `(1/c + ‖x_s − q·ω‖²)/(x₀ + q)` of 1.7, with `q = ⟨x_s, ω⟩`, at exact and near-exact alignment. In bfloat16 at exact alignment it loses more. | float32 on an A100: the largest logit error is 2 to 17 times smaller than 1.7's at exact alignment and 2.2 to 9.6 times smaller at 1e-6 rad; from 1e-4 rad the two agree within 0.8 to 1.3 times. Bfloat16 on an A100, width 512, exact alignment: largest error 0.31 against 1.7's 0.06 at `a = 6`, 2.2 against 0.18 at `a = 8` | nothing in float32 |
+| `Hyperboloid.busemann` and the hyperboloid Busemann layers on a stored input that does not lie on the sheet of the call's `c` | The chord form uses the sheet constraint, so the gradient in the ambient input, and in `c`, differs from 1.7's by a multiple of the constraint's gradient. The gradient along the sheet is the same. | any input built with another `c`, or moved off the sheet | build inputs with the `c` of the call (`proj(x, c)`, `spatial_to_hyperboloid`) |
 | hyperboloid Busemann layers with a tangent input along a class direction `ω` | For random `ω` the outputs and gradients stay accurate. For `ω` within float32 rounding of the input's direction, the score depends on a misalignment times `sinh t`, which float32 cannot resolve. | within 1.2e-6 of float64 from `t = 1` to 50 for random `ω`; aligned `ω` at `t = 20`: `√c · B` off by 0.1 to 3 | nothing |
 | `Hyperboloid.busemann(x, v, c)` | `v` must be a unit vector. Near the origin the value is accurate to an absolute `eps`, not a relative one: at radius 1e-8 along `v`, float32 returns 0 where the exact value is −1e-8. The gradient stays right. | | normalize learned directions before the call |
 
