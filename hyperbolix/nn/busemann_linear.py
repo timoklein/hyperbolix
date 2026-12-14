@@ -60,11 +60,16 @@ class HyperboloidBusemannLinear(nnx.Module):
         Random number generators for parameter initialization.
     activation : Callable or None
         Optional Euclidean activation ``φ`` applied to the Busemann logits (default: None, identity).
-        Avoid ``relu`` when stacking several of these layers on high-dimensional input: at a
-        random weight-normalized direction init, the Busemann score is positive for all but a
-        narrow cone of directions, so ``relu`` can zero every output unit at once and collapse the
-        whole layer to the manifold origin — a fixed point that self-reinforces through later
-        layers. ``tanh`` avoids this by never fully zeroing the logit.
+        A stack of these layers needs a normalization layer between them. The init gives kernel
+        rows of norm ``(2·out_spatial)^{-0.5}`` (the reference's), so without one the stack
+        contracts to the manifold origin at init, whatever the activation: eight layers of 512
+        dimensions with ``tanh`` have scaled radius 0.87, 0.24, 0.022 and 6.9e-4 at the first four
+        layer inputs and 0 at the last, and the float32 gradient at the first layer is exactly
+        zero. With ``HyperboloidGyroBatchNorm`` and ``hyperboloid_tanh`` after each layer the
+        radius stays between 0.35 and 0.9 there. Avoid ``relu`` on the logits: at a random
+        weight-normalized direction init, the Busemann score is positive for all but a narrow cone
+        of directions, so ``relu`` can zero every output unit at once and collapse the whole layer
+        to the manifold origin — a fixed point that self-reinforces through later layers.
     v_max : float
         Output-side guard: ``√c·φ(u)`` is hard-clipped to ``±v_max`` before the sinh
         diffeomorphism (default: 10.0, the Shi et al. 2026 reference value).
@@ -169,9 +174,10 @@ class PoincareBusemannLinear(nnx.Module):
         Random number generators for parameter initialization.
     activation : Callable or None
         Optional Euclidean activation ``φ`` applied to the Busemann logits (default: None, identity).
-        Avoid ``relu`` when stacking several of these layers on high-dimensional input — same
-        origin-collapse risk as :class:`HyperboloidBusemannLinear` (see its ``activation`` doc);
-        ``tanh`` avoids it.
+        A stack of these layers without a normalization layer between them contracts to the origin
+        at init in the same way as one of :class:`HyperboloidBusemannLinear` (see its ``activation``
+        doc; measured for eight layers of 64 and 512 dimensions with ``tanh``). Avoid ``relu`` on
+        the logits, for the reason given there.
     v_max : float
         Output-side guard: ``√c·φ(u)`` is hard-clipped to ``±v_max`` before the sinh map
         (default: 10.0).
