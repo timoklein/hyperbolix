@@ -177,13 +177,29 @@ jobs:
             uv pip list | grep -iE '^(jax|jaxlib|flax|optax|jaxtyping|numpy|scipy|pytest|pytest-xdist) '
           fi
 
+      # The hosted runners are not one CPU model, and XLA compiles for the CPU it
+      # finds (bfloat16 in particular depends on AVX512-BF16 / AMX). Printed so that
+      # a failure that appears on some runners only names the hardware it ran on.
+      - name: Show the runner's CPU
+        run: |
+          grep -m1 'model name' /proc/cpuinfo || true
+          grep -m1 '^flags' /proc/cpuinfo | tr ' ' '\n' | grep -E '^(avx|amx|f16c|fma)' | sort -u | tr '\n' ' '
+          echo
+
       - name: Run tests
         # matrix.test-suite may be a space-separated list of multiple paths
         # (relative to tests/); prefix each one individually so only the
         # first file doesn't silently swallow "tests/".
+        #
+        # --capture=sys: pytest's default redirects file descriptor 2 into a
+        # temporary file, which is lost when the process is killed. A native abort
+        # inside XLA (a CHECK failure, an LLVM error) then leaves "Fatal Python
+        # error: Aborted" and no cause, as in the bfloat16 job of 2026-12-12. With
+        # sys-level capture Python output is still captured per test, and native
+        # stderr goes straight to the job log.
         run: |
           paths=""
           for f in ${{ matrix.test-suite }}; do
             paths="$paths tests/$f"
           done
-          uv run pytest $paths -v
+          uv run pytest $paths -v --capture=sys
