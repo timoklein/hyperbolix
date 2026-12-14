@@ -275,7 +275,8 @@ def _assert_v_max_safe(v_max: float) -> None:
     It cannot see the sum over the ``O`` outputs or ``c``, so the rebuilt time coordinate still
     overflows to ``inf`` once ``O·sinh²(v_max)/c`` exceeds the float32 maximum. A ``v_max <= 0`` would
     map every score to one constant. The comparison runs in plain Python, so layers can be built
-    inside ``jax.jit``; ``math.sinh(v_max)`` would raise ``OverflowError`` past ~710.
+    inside ``jax.jit``; ``math.sinh(v_max)`` would raise ``OverflowError`` past ~710. The Poincaré
+    Busemann output map does not square ``ω`` and cannot overflow for any ``O`` or ``c``.
     """
     if not v_max > 0.0:  # `not >` also rejects NaN
         raise ValueError(
@@ -820,7 +821,7 @@ class HyperboloidPLFCLinear(nnx.Module):
         Kernel init (default: ``"row_norm"``). ``"row_norm"``: rows of norm exactly 1 with uniform
         directions; while the clip is inactive the layer keeps ``E[c‖y_s‖²] = (d_out/d_in)·c‖x_s‖²``,
         so equal widths keep ``E[sinh²(√c·r)]`` of the input radius ``r``. It equals
-        ``PoincarePPLinear``'s default, rows of norm 1/2 on the ball. ``"reference"``: normal with
+        ``PoincarePPLinear``'s default (rows of norm 1/2 on the ball) in hyperboloid coordinates. ``"reference"``: normal with
         std 0.02 (Shi et al. 2026). The bias starts at zero.
     init_scale : float or None
         Overrides the scheme's scale: the row norm of ``"row_norm"`` (1.0) or the std of
@@ -929,8 +930,9 @@ class HyperboloidHTCLinear(nnx.Module):
     gain ``sqrt(2)``, made for its ReLU + LayerNorm regime; for bare ReLU stacks,
     ``init_scale=sqrt(6/in_dim)`` offsets the ReLU's variance halving. A fixed bound such as
     ``init_scale=0.02`` (the FHNN/FHCNN init) has a gain of about 0.09 at ``in_dim=65`` and freezes
-    stacks of depth 2 or more without a NaN. In deep stacks without normalization any gain above 1
-    compounds with depth, so monitor the radius.
+    stacks of depth 2 or more without a NaN. The default has been tested in shallow stacks (depth 2 or
+    less) behind a Euclidean trunk at ``c = 0.5``; in deep stacks without normalization, or at large
+    ``c``, any gain above 1 compounds with depth, so monitor the radius.
 
     Parameters
     ----------
@@ -1112,7 +1114,7 @@ class HyperboloidFGGLinear(nnx.Module):
         scheme, and under weight normalization, None is 1, so ``"eye"`` and ``"lorentz_kaiming"``
         draw the reference's weights.
     eps : float, optional
-        Floor under the squared column norms of ``U`` (default: 1e-7).
+        Added to the squared column norms of ``U``, in the norm and in the zero-column gate (default: 1e-7).
     dtype : DTypeLike or None
         Compute and output dtype; None (default) uses the input's dtype.
     param_dtype : DTypeLike

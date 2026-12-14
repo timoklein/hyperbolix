@@ -66,7 +66,7 @@ def build_spacelike_V(
     c : float
         Curvature (positive).
     eps : float, optional
-        Floor under the squared column norms (default: 1e-7).
+        Added to the squared column norms, in the norm and in the zero-column gate (default: 1e-7).
 
     Returns
     -------
@@ -333,8 +333,9 @@ def _lorentz_sqdist_polar(x_A: Float[Array, "... A"], p_A: Float[Array, "... A"]
     vectorized over broadcasting leading axes, so ``hyperboloid_residual`` gets a whole batch from one
     call, and an ``(M, M)`` pair table comes from ``x_A`` shaped ``(..., M, 1, A)`` against ``p_A``
     shaped ``(..., 1, M, A)``. It is bitwise ``_sqdist``: exactly 0 with a zero gradient on the
-    diagonal. Do not restore the literal ``-δ₀² + ||δ_s||²``: it subtracts two ``O(e^{2a})`` numbers
-    and is noise for a radial pair past ``a ≈ 8`` in float32.
+    diagonal, where its Hessian is twice the Minkowski metric of ``dx - dp``. One overflowed time
+    coordinate gives ``inf``, two give NaN. Do not restore the literal ``-δ₀² + ||δ_s||²``: it
+    subtracts two ``O(e^{2a})`` numbers and is noise for a radial pair past ``a ≈ 8`` in float32.
 
     Args:
         x_A: Hyperboloid point(s), shape (..., A), time coordinate first.
@@ -368,7 +369,9 @@ def hyperboloid_midpoint(
     a sum of non-negative terms for non-negative weights. It builds an ``(..., N, M, D)``
     intermediate. ``"gemm"`` evaluates ``c·(h_0^2 - ||h_s||^2)`` from ``h`` alone, one matrix product
     with no such intermediate, but with relative error ``eps·cosh^2(a)`` at scaled radius
-    ``a = sqrt(c)·d``; it is floored, value only, at its exact lower bound ``T·sum_m w_m/t_m``. Use
+    ``a = sqrt(c)·d``; for ``c > 0`` and non-negative weights it is floored, value only, at its exact
+    lower bound ``T·sum_m w_m/t_m``. Both forms take ``sqrt(max(|·|, eps))`` of the normalizer, and all
+    contractions run at HIGHEST precision. Use
     ``"gemm"`` for long sequences whose points stay inside ``a ≈ 6`` in float32, or in float64;
     otherwise, and for second derivatives through far points, use ``"variance"``.
 
