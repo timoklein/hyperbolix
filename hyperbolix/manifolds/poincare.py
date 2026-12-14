@@ -978,20 +978,20 @@ def _compute_mlr_pp_tangent_combined(
     ``sum = cosh T``, ``gap = e^{-T}``, ``radial = sinh T``, then :func:`_mlr_combined_arg`); its
     pairwise part is one (B, P, I) array of differences.
 
-    Measured on CPU (c = 1, width 512, 1,280 inputs within scaled distance 2 of a hyperplane, through
-    ``PoincarePPMLR(input_space="tangent")``; largest logit error against a long-double reference on the
-    stored values; direct → combined, with the storage floor, the largest logit change when every stored
-    array moves by half an ulp):
+    Measured on an A100 and on CPU (c = 1, width 512, 1,280 inputs within scaled distance 2 of a
+    hyperplane, through ``PoincarePPMLR(input_space="tangent")``; largest logit error against a long-double
+    reference on the stored values; direct → combined, with the storage floor, the largest logit change
+    when every stored array moves by half an ulp):
 
-    ====================  ==================  ===============
-    dtype, T, d           direct → combined   storage floor
-    ====================  ==================  ===============
-    float32, 10, 2        4.3e-2 → 1.5e-3     5.7e-4
-    float32, 10, 4        0.39 → 2.9e-4       2.2e-4
-    float32, 12, 4        2.5 → 1.6e-3        1.6e-3
-    bfloat16, 3, 2        0.43 → 2.7e-2       3.8e-2
-    bfloat16, 4, 2        1.6 → 5.3e-2        9.2e-2
-    ====================  ==================  ===============
+    ====================  ==================  ==================  ===============
+    dtype, T, d           A100                CPU                 storage floor
+    ====================  ==================  ==================  ===============
+    float32, 10, 2        1.1e-2 → 3.6e-4     4.3e-2 → 1.5e-3     5.7e-4
+    float32, 10, 4        0.14 → 7.6e-5       0.39 → 2.9e-4       2.2e-4
+    float32, 12, 4        0.85 → 6.6e-4       2.5 → 1.6e-3        1.6e-3
+    bfloat16, 3, 2        0.44 → 2.0e-2       0.43 → 2.7e-2       3.8e-2
+    bfloat16, 4, 2        0.87 → 3.9e-2       1.6 → 5.3e-2        9.2e-2
+    ====================  ==================  ==================  ===============
 
     At ``d = 0`` the two functions agree to rounding. The combined form stops where the stored input
     does: its error grows as ``eps·e^T``, about 1e-3 at ``T = 12`` in float32.
@@ -1501,10 +1501,10 @@ class Poincare(ManifoldBase):
         - ``"combined"``: :func:`_compute_mlr_pp_tangent_combined`, the argument regrouped so that the offset
           no longer multiplies the error. Nothing is read off a ball point, so unlike the ball-input
           combined form it reaches the storage floor of the stored ``v``, ``z`` and ``r``, whose error grows as
-          ``eps·e^T`` whatever the offset. Largest float32 logit error near a hyperplane on CPU (``c = 1``,
-          ``‖z‖`` from 0.25 to 0.75, width 512), direct → combined, with the storage floor: 0.39 → 2.9e-4
-          (floor 2.2e-4) at ``T = 10``, ``d = 4``; 2.5 → 1.6e-3 (floor 1.6e-3) at ``T = 12``, ``d = 4``; in
-          bfloat16, 0.43 → 2.7e-2 (floor 3.8e-2) at ``T = 3``, ``d = 2``. It evaluates one
+          ``eps·e^T`` whatever the offset. Largest float32 logit error near a hyperplane on an A100 (``c = 1``,
+          ``‖z‖`` from 0.25 to 0.75, width 512), direct → combined, with the storage floor: 0.14 → 7.6e-5
+          (floor 2.2e-4) at ``T = 10``, ``d = 4``; 0.85 → 6.6e-4 (floor 1.6e-3) at ``T = 12``, ``d = 4``; in
+          bfloat16, 0.44 → 2.0e-2 (floor 3.8e-2) at ``T = 3``, ``d = 2``. It evaluates one
           (batch, out_dim, in_dim) array of differences, where the direct form is one matrix product.
         """
         _check_mlr_score_form(score_form)

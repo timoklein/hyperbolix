@@ -258,15 +258,15 @@ class PoincarePPMLR(nnx.Module):
         ``"combined"`` regroups the argument so that a large offset ``|2√c·bias|`` does not multiply
         the float32 error of a far input near its hyperplane. It evaluates one
         (batch, out_dim, in_dim) array of differences, where the direct form is one matrix product.
-        Largest float32 logit error near a hyperplane on CPU (``c = 1``, width 512), direct →
+        Largest float32 logit error near a hyperplane on an A100 (``c = 1``, width 512), direct →
         combined, at scaled radius 10 and scaled offset ``2√c·bias = 4``:
 
         - ``input_space="manifold"`` (:meth:`~hyperbolix.manifolds.poincare.Poincare.compute_mlr_pp`):
-          0.29 → 6.9e-4. The ball chart still limits it: ``λ`` and ``1 - c‖x‖²`` are read off the stored
-          point, so at scaled radius 12 it is 5.4e-3.
-        - ``input_space="tangent"`` (``Poincare._compute_mlr_pp_tangent``): 0.39 → 2.9e-4, the storage
-          floor of the stored input and parameters (2.2e-4); at scaled radius 12, 1.6e-3 (floor 1.6e-3).
-          In bfloat16 at scaled radius 3, offset 2: 0.43 → 2.7e-2 (floor 3.8e-2).
+          0.14 → 6.3e-4. The ball chart still limits it: ``λ`` and ``1 - c‖x‖²`` are read off the stored
+          point, so at scaled radius 12 it is 5.5e-3.
+        - ``input_space="tangent"`` (``Poincare._compute_mlr_pp_tangent``): 0.14 → 7.6e-5, at the storage
+          floor of the stored input and parameters (2.2e-4); at scaled radius 12, 6.6e-4 (floor 1.6e-3).
+          In bfloat16 at scaled radius 3, offset 2: 0.44 → 2.0e-2 (floor 3.8e-2).
 
         An unknown value raises ``ValueError`` at construction. Static, like ``input_space``.
 
