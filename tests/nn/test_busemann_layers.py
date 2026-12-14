@@ -346,33 +346,177 @@ def test_bmlr_hyperboloid_far_field_matches_float64():
         assert _max_rel(g32, g64) < 2e-4  # measured 2.3e-5; old busemann 7.1e-2
 
 
-def test_busemann_row_with_infinite_time_coordinate_stays_non_finite():
+def test_bmlr_hyperboloid_aligned_far_point_float32_matches_float64():
+    """float32 logits within 3.5e-4 of float64 at a = 12 for directions aligned with the input to float32 rounding.
+
+    Input b sits at scaled radius 12 (c = 1, 64 spatial dims) along a random unit u_b, and kernel row b
+    is u_b rounded to float32, so every target pair is aligned up to the rounding of the stored values:
+    there ``x₀ - ⟨x_s, v⟩ ≈ 1/(2R) ≈ 6e-6`` while both terms are 8e4. The float64 reference is the same
+    layer on the same float32 inputs and parameters. Largest logit error over the 128 x 128 pairs
+    (measured): the chord form 1.1e-4 on CPU and 9.3e-5 on an A100; the quotient form it replaced,
+    ``(1/c + ‖x_s - q·v‖²)/(x₀ + q)``, 1.2e-3 on CPU and 1.3e-3 on an A100
+    (``logs/2026-12-14_v2.0-finalize/10_busemann_default/regcell``, seed 0 of 8 there).
+    """
+    c, spatial, a, batch = 1.0, 64, 12.0, 128
+    rng = np.random.default_rng([0, spatial, int(a)])
+    u_BI = rng.standard_normal((batch, spatial))
+    u_BI /= np.linalg.norm(u_BI, axis=-1, keepdims=True)
+    x_s_BI = (np.sinh(a) / np.sqrt(c) * u_BI).astype(np.float32)
+    x0_B1 = np.sqrt(1.0 / c + np.sum(x_s_BI.astype(np.float64) ** 2, -1, keepdims=True)).astype(np.float32)
+    x32_BAi = np.concatenate([x0_B1, x_s_BI], -1)
+
+    def logits(dtype):
+        layer = HyperboloidBusemannMLR(
+            in_dim=spatial + 1, out_dim=batch, rngs=nnx.Rngs(0), input_space="manifold", param_dtype=dtype, dtype=dtype
+        )
+        layer.kernel[...] = jnp.asarray(u_BI.astype(np.float32), dtype=dtype)
+        layer.log_scale[...] = jnp.zeros((batch,), dtype=dtype)
+        return np.asarray(layer(jnp.asarray(x32_BAi, dtype=dtype), c), dtype=np.float64)
+
+    logits64_BK = logits(jnp.float64)
+    assert np.allclose(np.diag(logits64_BK), a, atol=1e-3)  # the regime: aligned targets at a = 12
+    err = float(np.max(np.abs(logits(jnp.float32) - logits64_BK)))
+    assert err < 3.5e-4, err
+
+
+def _np_bmlr_logits(s_D, kernel_KI, log_scale_K, bias_K, c):
+    """The BMLR logits from the literal Busemann function, NumPy float64; a zero row scores ``log(√c·x₀)/√c``."""
+    x0 = np.sqrt(1.0 / c + np.dot(s_D, s_D))
+    norms_K = np.linalg.norm(kernel_KI, axis=-1)
+    v_KI = np.where(norms_K[:, None] > 0, kernel_KI / np.where(norms_K > 0, norms_K, 1.0)[:, None], 0.0)
+    busemann_K = np.log(np.sqrt(c) * (x0 - v_KI @ s_D)) / np.sqrt(c)
+    return -np.exp(log_scale_K) * busemann_K + bias_K
+
+
+@pytest.mark.parametrize("c", [0.3, 1.0])
+@pytest.mark.parametrize("radius", [0.0, 0.05, 2.0], ids=["origin", "near", "far"])
+def test_bmlr_hyperboloid_zero_kernel_row_value_and_derivatives_match_fd(c, radius):
+    """float64: a zero kernel row scores ``-alpha·log(√c·x₀)/√c + b``, with the derivatives of that.
+
+    ``safe_normalize`` turns a zero kernel row into a zero direction, and the Busemann argument
+    ``x₀ - ⟨x_s, v⟩`` is then ``x₀`` (the chord form adds the deficit ``1 - ‖v‖²`` for it). Logits,
+    the Jacobian in the input point (moved along the sheet), the derivative in ``c`` and the
+    ``log_scale`` gradient match central differences of a NumPy layer built on the literal formula,
+    at the origin, on the near-origin branch and on the chord branch. The kernel gradient of the zero
+    row is exactly zero (``safe_normalize``'s choice: the derivative of ``k/‖k‖`` does not exist at 0).
+    """
+    dtype, in_dim, h = jnp.float64, 4, 1e-6
+    layer = HyperboloidBusemannMLR(
+        in_dim=in_dim, out_dim=3, rngs=nnx.Rngs(0), input_space="manifold", param_dtype=dtype, dtype=dtype
+    )
+    kernel_KI = np.array([[0.0, 0.0, 0.0], [0.4, -1.2, 0.5], [-0.3, 0.2, 0.9]])
+    log_scale_K, bias_K = np.array([0.3, -0.2, 0.1]), np.array([0.25, -0.1, 0.05])
+    for name, value in (("kernel", kernel_KI), ("log_scale", log_scale_K), ("bias", bias_K)):
+        getattr(layer, name)[...] = jnp.asarray(value, dtype)
+    s_D = (radius / np.sqrt(c)) * np.array([0.48, -0.6, 0.64])
+
+    def logits_K(s_D, cc):
+        x_A = jnp.concatenate([jnp.sqrt(1.0 / cc + jnp.dot(s_D, s_D))[None], s_D])
+        return layer(x_A[None], cc)[0]
+
+    def np_logits_K(s_D, cc):
+        return _np_bmlr_logits(s_D, kernel_KI, log_scale_K, bias_K, cc)
+
+    x0 = np.sqrt(1.0 / c + np.dot(s_D, s_D))
+    got_K = np.asarray(logits_K(jnp.asarray(s_D), c))
+    np.testing.assert_allclose(got_K, np_logits_K(s_D, c), rtol=1e-13, atol=1e-14)
+    np.testing.assert_allclose(got_K[0], -np.exp(0.3) * np.log(np.sqrt(c) * x0) / np.sqrt(c) + 0.25, rtol=1e-14, atol=1e-15)
+
+    jac_KD = np.asarray(jax.jacobian(logits_K)(jnp.asarray(s_D), jnp.float64(c)))
+    fd_KD = np.stack([(np_logits_K(s_D + e, c) - np_logits_K(s_D - e, c)) / (2 * h) for e in h * np.eye(3)], -1)
+    np.testing.assert_allclose(jac_KD, fd_KD, rtol=1e-8, atol=1e-8)
+    dc_K = np.asarray(jax.jacobian(logits_K, argnums=1)(jnp.asarray(s_D), jnp.float64(c)))
+    np.testing.assert_allclose(dc_K, (np_logits_K(s_D, c + h) - np_logits_K(s_D, c - h)) / (2 * h), rtol=1e-8, atol=1e-8)
+
+    x_A = jnp.asarray(np.concatenate([[x0], s_D]))
+    grads = nnx.grad(lambda m: m(x_A[None], c)[0, 0])(layer)
+    assert np.all(np.asarray(grads.kernel[...])[0] == 0.0)
+    step_K = np.array([h, 0.0, 0.0])
+    fd_log_scale = (
+        _np_bmlr_logits(s_D, kernel_KI, log_scale_K + step_K, bias_K, c)[0]
+        - _np_bmlr_logits(s_D, kernel_KI, log_scale_K - step_K, bias_K, c)[0]
+    ) / (2 * h)
+    np.testing.assert_allclose(float(grads.log_scale[...][0]), fd_log_scale, rtol=1e-8, atol=1e-8)
+
+
+@pytest.mark.parametrize("c", [0.3, 1.0])
+@pytest.mark.parametrize("layer_cls", [HyperboloidBusemannMLR, HyperboloidBusemannLinear], ids=["bmlr", "bfc"])
+def test_hyperboloid_busemann_gradients_through_the_lifted_point_f32(layer_cls, c):
+    """float32 at t = √c‖v_s‖ ∈ {30, 39}, input ``expmap_0(v)``: outputs and gradients match float64 on the same inputs.
+
+    The manifold-input route behind the tangent-input layers' far-point test. With the quotient
+    form of the Busemann argument the float32 input and kernel gradients here were off by 0.65 to 0.9
+    relative to their largest entry from t = 29.5 on jax 0.9.1 (the backward pass of its division
+    flushed an ~e^{-3t} intermediate to zero); the chord form measured ≤ 1.1e-6 at both radii on jax
+    0.9.1 and 0.12.1 (``logs/2026-12-14_v2.0-finalize/10_busemann_default/limits_cpu``). On jax 0.12.1
+    the quotient form also passes here; it failed from t ≈ 41 to 42 instead. The directions are random.
+    """
+    batch, in_dim, out_dim = 32, 17, 12
+    layer32, layer64 = (
+        layer_cls(in_dim=in_dim, out_dim=out_dim, rngs=nnx.Rngs(0), input_space="manifold", param_dtype=dt, dtype=dt)
+        for dt in (jnp.float32, jnp.float64)
+    )
+    n_rows = layer32.bias[...].shape[0]
+    layer32.log_scale[...] = jnp.full((n_rows,), jnp.log(0.15), dtype=jnp.float32)
+    layer32.bias[...] = 0.3 * jax.random.normal(jax.random.PRNGKey(2), (n_rows,), dtype=jnp.float32)
+    _copy_params(layer64, layer32, jnp.float64)
+    w32_BO = jax.random.normal(jax.random.PRNGKey(1), (batch, out_dim), dtype=jnp.float32)
+
+    def lift_route(manifold):
+        return lambda model, v_BA: model(jax.vmap(manifold.expmap_0, in_axes=(0, None))(v_BA, c), c)
+
+    for t in (30.0, 39.0):
+        v32_BA = _ambient_tangent_rows(jax.random.PRNGKey(0), batch, in_dim, jnp.full((batch, 1), t), c).astype(jnp.float32)
+        y32, g32, params32 = _out_and_grads(lift_route(get_hyperboloid(jnp.float32)), layer32, v32_BA, w32_BO)
+        y64, g64, params64 = _out_and_grads(
+            lift_route(get_hyperboloid(jnp.float64)), layer64, v32_BA.astype(jnp.float64), w32_BO.astype(jnp.float64)
+        )
+        assert jnp.isfinite(y32).all() and jnp.isfinite(g32).all(), t
+        assert _max_rel(y32, y64) < 1e-5, (t, _max_rel(y32, y64))
+        assert _max_rel(g32[:, 1:], g64[:, 1:]) < 1e-5, (t, _max_rel(g32[:, 1:], g64[:, 1:]))
+        for p32, p64 in zip(params32, params64, strict=True):
+            assert _max_rel(p32, p64) < 1e-5, (t, _max_rel(p32, p64))
+
+
+@pytest.mark.parametrize("layer_cls", [HyperboloidBusemannLinear, HyperboloidBusemannMLR], ids=["bfc", "bmlr"])
+@pytest.mark.parametrize(
+    "bad_time, bad_spatial",
+    [(np.inf, 0.3), (np.nan, 0.3), (1.3, np.nan)],
+    ids=["inf-time", "nan-time", "nan-spatial"],
+)
+def test_busemann_row_with_non_finite_coordinate_stays_non_finite(layer_cls, bad_time, bad_spatial):
     """A diverged input row comes out non-finite, and leaves its batch neighbours bit-identical.
 
     ``HyperboloidBusemannLinear`` shares ``sinh_lift_to_hyperboloid`` with the PLFC layer, so it
     inherits the same contract: the ``±v_max`` clip guards finite scores only, and a Busemann logit
     that has already gone ``inf``/NaN is passed through rather than clipped to a plausible point.
+    An infinite time coordinate on a finite spatial part would make the first term of the chord form
+    ``1/(c(x₀ + R))`` zero, so the Busemann argument turns a non-finite time coordinate into NaN.
     """
     in_dim, out_dim, dtype = 5, 4, jnp.float32
-    layer = HyperboloidBusemannLinear(
+    kwargs = {"use_gyro_bias": True} if layer_cls is HyperboloidBusemannLinear else {}
+    layer = layer_cls(
         in_dim=in_dim,
         out_dim=out_dim,
         rngs=nnx.Rngs(0),
-        use_gyro_bias=True,
         param_dtype=dtype,
         input_space="manifold",
         dtype=get_hyperboloid(dtype).dtype,
+        **kwargs,
     )
-    layer.gyro_bias[...] = jnp.full_like(layer.gyro_bias[...], 0.1)  # zero-init would be a no-op
+    if layer_cls is HyperboloidBusemannLinear:
+        layer.gyro_bias[...] = jnp.full_like(layer.gyro_bias[...], 0.1)  # zero-init would be a no-op
 
     good_BAi = _make_hyperboloid_points(jax.random.PRNGKey(0), 4, in_dim, dtype)
-    bad_Ai = jnp.concatenate([jnp.array([jnp.inf], dtype=dtype), jnp.full((in_dim - 1,), 0.3, dtype=dtype)])
+    bad_Ai = jnp.asarray([bad_time, bad_spatial] + [0.3] * (in_dim - 2), dtype=dtype)
 
     y_BAo = layer(jnp.concatenate([good_BAi, bad_Ai[None, :]], axis=0), C)
-    good_only_BAo = layer(good_BAi, C)
+    # The same batch shape with a finite fifth row: one compiled program, so the comparison is bitwise
+    # (a 4-row batch is a different program, whose GEMMs may round differently on a GPU).
+    good_only_BAo = layer(jnp.concatenate([good_BAi, good_BAi[:1]], axis=0), C)
 
     assert not bool(jnp.isfinite(y_BAo[4]).any()), f"diverged row must stay loud, got {y_BAo[4]}"
-    assert np.asarray(y_BAo[:4]).tobytes() == np.asarray(good_only_BAo).tobytes()
+    assert np.asarray(y_BAo[:4]).tobytes() == np.asarray(good_only_BAo[:4]).tobytes()
 
 
 @pytest.mark.parametrize(
@@ -652,10 +796,13 @@ def test_hyperboloid_busemann_tangent_input_derivatives_at_origin_and_seam(layer
 def test_hyperboloid_busemann_tangent_input_far_point_f32(layer_cls, c):
     """float32 at t = √c‖v_s‖ ∈ {12, 20, 40, 50}: outputs and all gradients match float64 on the same inputs and parameters.
 
-    Through the lifted point the float32 gradients broke from t = 30: the backward pass of the
-    rationalized division in ``hyperboloid._busemann_arg`` flushed a ~e^{-3t} intermediate to zero,
-    so the input and kernel gradients were 5e-2 … 1.07 off relative to their largest entry while the
-    scores stayed right, and at t = 50 the lifted point overflowed and the outputs were NaN. Here every
+    Through the lifted point, with the quotient form that ``hyperboloid._busemann_arg`` used before
+    the chord form, the float32 gradients broke from t = 30 on CPU with jax 0.9.1: the backward pass
+    of its division flushed a ~e^{-3t} intermediate to zero, so the input and kernel gradients were
+    5e-2 … 1.07 off relative to their largest entry while the scores stayed right (the chord form
+    holds there to t ≈ 40, and to the overflow of the point on jax 0.12.1; see
+    ``test_hyperboloid_busemann_gradients_through_the_lifted_point_f32``). At t = 50 the lifted point
+    overflows and the outputs are NaN. Here every
     quantity is within 1.4e-6 (measured). The directions are random: an ω within float32 rounding of
     v̂ is ill-conditioned by either route (see ``Hyperboloid._busemann_tangent``). alpha = 0.15 keeps
     the BFC's √c·u below its v_max clip at t = 50.

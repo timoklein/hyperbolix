@@ -2505,7 +2505,8 @@ def _mlr_combined_hyperboloid_w(
     deficit)``. Near rows take ``x₀ - s·q`` and feed the unselected chord branch ``R = 1/√c`` and
     ``x̂ = 0``, finite at every curvature and every order. ``q = ⟨x_s, ẑ⟩``. An infinite or NaN time
     coordinate gives NaN (the ``where`` on ``x₀``; see :func:`_compute_mlr_combined`). Shared by the
-    FHCNN, Proper Velocity and FGG heads.
+    FHCNN, Proper Velocity and FGG heads, and, with one point and one direction at ``s = +1``, by the
+    Busemann argument :func:`_busemann_arg`.
 
     Dimension key:
         B: batch    P: hyperplanes (out_dim)    D: spatial dim
@@ -2604,42 +2605,55 @@ def _compute_mlr_combined(
 
 
 def _busemann_arg(x: Float[Array, "dim_plus_1"], v: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
-    """``x₀ - ⟨x_s, v⟩`` for unit ``v``, rationalized only where it can cancel.
+    """``x₀ - ⟨x_s, v⟩`` for unit ``v`` (or ``v = 0``), as two non-negative terms (the chord form).
 
     This is the argument of the Busemann log (:func:`_busemann`) and of the horospherical
     projection that reuses it. Written literally it is a difference of two ``O(sinh a)`` numbers
-    whose result is ``O(e^{-a})`` for the aligned direction. Let ``q = ⟨x_s, v⟩`` and
-    ``p = x_s - q v``. For ``q >= 0``, the sheet constraint and unit norm of ``v`` give::
+    whose result is ``O(e^{-a})`` for the aligned direction. With ``R = ‖x_s‖`` and ``x̂ = x_s/R``,
+    the sheet gives ``x₀ - R = 1/(c·(x₀ + R))`` and the unit norms give
+    ``R - ⟨x_s, v⟩ = (R/2)·‖x̂ - v‖²``, so::
 
-        x₀ - q = (1/c + ‖p‖²) / (x₀ + q).
+        x₀ - ⟨x_s, v⟩ = 1/(c·(x₀ + R)) + (R/2)·‖x̂ - v‖²,
 
-    The numerator and denominator are positive. For ``q < 0``, ``x₀ - q`` is already a sum of
-    positive values and is evaluated directly. The two expressions and their sheet derivatives agree
-    at ``q = 0``. The unused rationalized denominator is evaluated as ``x₀ + where(q >= 0, q, 0)``
-    so it remains positive in both branches during reverse-mode differentiation.
+    two non-negative terms whatever the sign of ``⟨x_s, v⟩``. It is the ``w`` of the combined MLR
+    score towards ``s·ẑ = v``, and is evaluated by the same code: the hyperboloid adapter
+    :func:`_mlr_combined_hyperboloid_w` (one point, one direction, ``s = +1``) of the chart-free core
+    :func:`~hyperbolix.manifolds._mlr_common._mlr_busemann_w_chord`. The chord is summed from the
+    difference ``x̂ - v``, never from the expanded ``2 - 2⟨x̂, v⟩``. A point with
+    ``√c·R ≤ _NEAR_ORIGIN`` takes ``x₀ - ⟨x_s, v⟩`` as written, which loses nothing there (the value
+    is at least ``0.9·x₀``); its unselected chord branch is fed ``R = 1/√c`` and ``x̂ = 0``, finite at
+    every order.
 
-    No floor is needed: the value is analytically positive, and a non-finite input stays loud. At the
-    origin ``q = 0`` and ``p = 0``, leaving ``1/(c*x₀) = 1/sqrt(c)`` and the correct sheet
-    derivative ``-v``.
+    A zero ``v`` (the row ``safe_normalize`` returns for a zero kernel row) is short on purpose: it
+    gets the core's ``deficit = 1 - ‖v‖²``, which makes ``‖x̂ - v‖² + deficit = 2 - 2⟨x̂, v⟩`` exactly,
+    so the value is ``x₀`` and the derivatives of every order are those of ``x₀ - ⟨x_s, v⟩``. Every
+    other ``v`` is taken as unit (``deficit = 0``): the chord then absorbs the rounding of ``‖v‖``
+    (see the core's docstring).
+
+    The form uses ``x₀² - ‖x_s‖² = 1/c``, so ``x`` must lie on the sheet of curvature ``c``. Its value
+    and its derivatives along the sheet are those of ``x₀ - ⟨x_s, v⟩``; the partial derivatives in
+    ``x₀`` alone, or in ``c`` at a fixed ambient ``x``, differ from them by a multiple of the
+    constraint's gradient on the far points (and jump at ``√c·R = _NEAR_ORIGIN``). An infinite or NaN
+    time coordinate gives NaN; every other non-finite input propagates through the arithmetic. No
+    floor (the divisor ``x₀ + R`` is at least ``1/√c``), plain autodiff.
 
     Args:
         x: Hyperboloid point, shape (dim+1,)
-        v: Unit ideal direction (spatial), shape (dim,)
+        v: Unit ideal direction (spatial), or the zero vector, shape (dim,)
         c: Curvature (positive)
 
     Returns:
         ``x₀ - ⟨x_s, v⟩``, scalar and non-negative
     """
     x_s_D = x[1:]
-    q = jnp.dot(x_s_D, v, precision=MATMUL_PRECISION)
-    p_D = x_s_D - q * v
-    nonnegative_q = q >= 0
-    # When q >= 0, rationalize only the cancelling component:
-    # x0 - q = (1/c + ||x_s - q*v||^2) / (x0 + q). The unused denominator stays positive at q < 0
-    # so both branches and their transposes remain finite under `where`.
-    denominator = x[0] + jnp.where(nonnegative_q, q, jnp.zeros_like(q))
-    rationalized = (1.0 / c + _sqnorm(p_D)) / denominator
-    return jnp.where(nonnegative_q, rationalized, x[0] - q)
+    q = jnp.dot(x_s_D, v, precision=MATMUL_PRECISION)  # read only on the near branch
+    # 1 - ‖v‖² for the zero direction (value 1, derivative 0, second derivative -2I), else 0.
+    deficit = jnp.where(jnp.all(v == 0), 1.0 - _sqnorm(v), jnp.zeros_like(q))
+    unit_11 = jnp.ones_like(q)[None, None]  # s = +1, one point, one direction
+    w_11 = _mlr_combined_hyperboloid_w(
+        x[None, :1], x_s_D[None], q[None, None], v[None], deficit[None, None], unit_11, jnp.sqrt(c), c
+    )
+    return w_11[0, 0]
 
 
 def _busemann(x: Float[Array, "dim_plus_1"], v: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
@@ -2654,13 +2668,15 @@ def _busemann(x: Float[Array, "dim_plus_1"], v: Float[Array, "dim"], c: ScalarCu
     with ``x_t = x[0]``, ``x_s = x[1:]``. The argument ``x_t - ⟨x_s, v⟩`` equals ``-⟨x, ω⟩_L``
     for the null lift ``ω = (1, v)`` and is strictly positive on the upper sheet
     (Cauchy-Schwarz: ``x_t = √(1/c + ‖x_s‖²) ≥ ‖x_s‖ ≥ ⟨x_s, v⟩``); it → 0 only as ``x``
-    runs off to the ideal point ``v``. :func:`_busemann_arg` rationalizes the difference when its
-    projection onto ``v`` is non-negative and uses the already-positive direct sum otherwise, so no
-    ``MIN_NORM`` floor is needed.
-    ``B^v(origin) = 0`` for unit ``v``.
+    runs off to the ideal point ``v``. :func:`_busemann_arg` evaluates it as the sum of two
+    non-negative terms ``1/(c·(x_t + R)) + (R/2)·‖x̂ - v‖²`` (``R = ‖x_s‖``, ``x̂ = x_s/R``; as
+    written within ``√c·R ≤ 0.1``), so no ``MIN_NORM`` floor is needed and a direction aligned with
+    ``x_s`` keeps its float32 accuracy far out. ``B^v(origin) = 0`` for unit ``v``.
 
     ``v`` is assumed unit-norm and is **not** normalized here — callers (the BMLR/BFC layers,
-    or a downstream horospherical projection) normalize their direction set to the sphere.
+    or a downstream horospherical projection) normalize their direction set to the sphere. The one
+    other direction accepted is the zero vector, which ``safe_normalize`` returns for a zero kernel
+    row: it gives ``B = log(√c·x_t)/√c``.
 
     Args:
         x: Hyperboloid point, shape (dim+1,)
@@ -2695,22 +2711,32 @@ def _busemann_tangent(v: Float[Array, "dim_plus_1"], omega: Float[Array, "dim"],
     seam are handled by the core, and in float64 ``√c·B`` agrees with ``busemann(expmap_0(v))`` to
     ≤ 1e-14 for a random ``ω`` (an ``ω`` close to ``v̂`` is ill-conditioned there too, see below).
 
-    In float32 that route's gradient broke first. The backward pass of the rationalized division in
-    :func:`_busemann_arg` (taken where ``q ≥ 0``) multiplies the cotangent ``1/arg`` (~``e^{-t}`` for a
-    generic ``ω``) by ``(x₀ + q)^{-2}`` (~``e^{-2t}``), and that product drops below float32's smallest
-    normal number past ``t ≈ 29.4`` at ``c = 0.3`` and ``29.8`` at ``c = 1`` (measured). XLA:CPU
-    flushes it to zero, so from ``t = 30`` the input and direction
-    gradients of the Busemann layers were off by 5e-2 to 1.07 relative to their largest entry, with
-    the scores still right. Past ``t ≈ 45`` (``c = 1``) the lifted point itself overflows and the
-    scores are NaN. The closed form has neither limit. Its only non-finite case is a row exactly on
-    ``ω`` (``‖ω - v̂‖ = 0``), which returns ``-inf`` once ``e^{-2t}`` leaves the float32 range: from
-    ``t ≈ 43.7`` where subnormals are flushed, 51.7 where they are kept.
+    In float32 the route through the lifted point now holds as far as the point does: with the
+    chord form of :func:`_busemann_arg` its gradient for a generic ``ω`` stays within 2e-6 of
+    float64 until the float32 point overflows (between ``t = 45`` and 46 at ``c = 1``, at 44.5 at
+    ``c = 0.3``), on
+    CPU and on an A100 with jax 0.12.1 and on an A100 with jax 0.9.1 (measured, through
+    ``busemann(expmap_0(v))`` and through both Busemann layers). On CPU with jax 0.9.1 the input
+    gradient passes 1e-5 at ``t ≈ 40`` to 41, reaches 3e-3 to 8e-3 at ``t = 42`` and 1.0 at 44 (cause
+    not isolated; the kernel gradients stay within 1e-6). The quotient form
+    ``(1/c + ‖x_s - q·v‖²)/(x₀ + q)`` that :func:`_busemann_arg` used before broke much earlier: on
+    CPU with jax 0.9.1, whose reverse rule for division multiplies the cotangent by the squared
+    divisor, its backward pass flushed an ``~e^{-3t}`` intermediate to zero past ``t ≈ 29.4`` at
+    ``c = 0.3`` and ``29.8`` at ``c = 1``, and the input and direction gradients of the Busemann
+    layers were then off by 5e-2 to 1.07 relative to their largest entry with the scores still
+    right (on an A100 with jax 0.9.1 from ``t ≈ 35``; on CPU with jax 0.12.1 from 41 to 44.5,
+    depending on the size of the incoming cotangent). Past ``t ≈ 45`` (``c = 1``) the lifted point
+    itself overflows and the scores are NaN. The closed form here has neither limit. Its only
+    non-finite case is a row exactly on ``ω`` (``‖ω - v̂‖ = 0``), which returns ``-inf`` once
+    ``e^{-2t}`` leaves the float32 range: from ``t ≈ 43.7`` where subnormals are flushed, 51.7
+    where they are kept.
 
     Neither route removes the conditioning of an ``ω`` close to ``v̂``. Its misalignment is read off
     float32 directions, and a direction error ``δ`` moves ``√c·B`` by up to ~``δ·sinh t``. For ``ω``
     and ``v̂`` that agree up to float32 rounding, the float32 ``√c·B`` sits 9e-5 to 1.2e-4 from
-    float64 at ``t = 12`` (the lift route 3e-4 to 5e-4) and 0.1 to 3 away at ``t = 20`` (median 0.8 over
-    32 draws; the lift route 0.2 to 4, median 1.5).
+    float64 at ``t = 12`` and 0.1 to 3 away at ``t = 20`` (median 0.8 over 32 draws). The lift route
+    with the chord form is no worse at ``t = 12`` (largest error over 32 draws 1.4e-4 for both routes
+    in a later probe, 3.5e-4 with the quotient form) and is 0.5 to 3.7 away at ``t = 20`` (median 1.2).
 
     ``ω`` must be unit, as for :func:`_busemann`. Both forms use ``‖ω‖ = 1``, so the ``ω``-gradient
     differs from the lift route's by a multiple of ``ω``, which the row normalization of the Busemann
