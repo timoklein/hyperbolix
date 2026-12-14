@@ -24,12 +24,12 @@ from .hyperboloid_linear import _cast_to_compute_dtype, _check_input_space, _lay
 
 
 class HyperboloidFHCNNMLR(nnx.Module):
-    """
-    Fully Hyperbolic Convolutional Neural Networks multinomial linear regression layer (Hyperboloid model).
+    """Multinomial linear regression head of HCNN (Bdeir et al. 2024) on the hyperboloid.
 
-    Computation steps:
-        0) Map a tangent input onto the manifold with ``expmap_0`` (``input_space="tangent"`` only)
-        1) Compute the multinomial linear regression score(s)
+    The score of ``x`` for hyperplane ``k`` is ``‖z_k‖·asinh(A)/√c`` with
+    ``A = √c·(cosh(rho)·⟨x_s, ẑ⟩ - sinh(rho)·x₀)``, the unit normal ``ẑ = z_k/‖z_k‖`` from the ``kernel``
+    row and the scaled offset ``rho = √c·bias_k`` (``Hyperboloid.compute_mlr``). A tangent input is
+    first mapped onto the hyperboloid with ``expmap_0``.
 
     Parameters
     ----------
@@ -38,20 +38,19 @@ class HyperboloidFHCNNMLR(nnx.Module):
     out_dim : int
         Number of outputs (one score per hyperplane).
     input_space : str
-        Type of the input tensor: ``"tangent"`` (a tangent vector at the origin, mapped onto the
-        hyperboloid with ``expmap_0``) or ``"manifold"`` (a hyperboloid point).
-        Note: This is a static configuration - changing it after initialization requires recompilation.
+        ``"tangent"`` (a tangent vector at the origin) or ``"manifold"`` (a hyperboloid point).
+        Static.
     rngs : nnx.Rngs
-        Random number generators for parameter initialization
+        Random number generators for parameter initialization.
     dtype : DTypeLike or None
         Compute and output dtype; None (default) uses the input's dtype.
     param_dtype : DTypeLike
         Storage dtype of the trainable parameters (default: jnp.float32).
     score_form : str
         How the score's ``asinh`` argument is evaluated: ``"direct"`` (default) or ``"combined"``, as
-        in :meth:`~hyperbolix.manifolds.hyperboloid.Hyperboloid.compute_mlr`. ``"combined"`` regroups
-        the argument so that a large offset ``|√c·bias|`` does not multiply the float32 error of a
-        far input near its hyperplane, as it does in the direct form. It evaluates one
+        in ``Hyperboloid.compute_mlr``. ``"combined"`` regroups the argument so that a large offset
+        ``|√c·bias|`` does not multiply the float32 error of a far input near its hyperplane, as it
+        does in the direct form. It evaluates one
         (batch, out_dim, in_dim - 1) array of differences, where the direct form is one matrix
         product. Its gradient can hold that array in memory: in float32 it is 0.52 GB at batch 256,
         1,000 classes and 512 spatial dimensions. ``"direct"`` is therefore the choice for many
@@ -60,17 +59,12 @@ class HyperboloidFHCNNMLR(nnx.Module):
 
     Notes
     -----
-    Score forms:
-        The combined form gives the direct form's value for an input on the sheet of the curvature
-        ``c`` passed at call time, and its derivatives for an input built with that ``c``
-        (``input_space="tangent"``, or a ``"manifold"`` input from a layer that takes ``c``). At a
-        fixed stored input the derivative in ``c`` differs from the direct form's, and the gradient
-        in the input differs from it by a multiple of the sheet's normal (in every coordinate, not
-        only the time coordinate).
-
-    JIT Compatibility:
-        This layer is designed to work with nnx.jit. The configuration parameters ``input_space``
-        and ``score_form`` are treated as static and will be baked into the compiled function.
+    The combined form gives the direct form's value for an input on the sheet of the ``c`` passed
+    at call time, and its derivatives for an input built with that ``c`` (``input_space="tangent"``,
+    or a ``"manifold"`` input from a layer that takes ``c``). At a fixed stored input the derivative
+    in ``c`` differs from the direct form's, and the gradient in the input differs from it by a
+    multiple of the sheet's normal. Accuracy of both forms:
+    ``docs/user-guide/numerical-stability/limits-by-layer.md#hyperplane-heads-and-layers``.
 
     References
     ----------
@@ -92,22 +86,17 @@ class HyperboloidFHCNNMLR(nnx.Module):
         _check_input_space(input_space)
         _check_mlr_score_form(score_form)
 
-        # Static configuration (treated as compile-time constants for JIT)
         self.in_dim = in_dim
         self.out_dim = out_dim
         self.input_space = input_space
         self.dtype = dtype
         self.score_form = score_form
 
-        # Trainable parameters
-        # kernel lies in the tangent space of the Hyperboloid origin, so the time coordinate along axis is zero
-        # and the true fan-in is the spatial dimension (in_dim - 1), not in_dim. Uses the same
-        # std = (2 * in_spatial * out_dim)^{-0.5} scaling as the library's Poincaré MLR heads; unscaled
-        # normal(0, 1) gives row norms ≈ sqrt(in_dim - 1), which overwhelms the MLR output scaling.
+        # The kernel is spatial (its time coordinate at the origin is 0), so the fan-in is in_dim - 1.
+        # std = (2 * in_spatial * out_dim)^{-0.5}, as in the Poincaré MLR heads.
         in_spatial = in_dim - 1
         std = (1.0 / jnp.sqrt(jnp.asarray(2.0 * in_spatial * out_dim, dtype=init_dtype(param_dtype)))).astype(param_dtype)
         self.kernel = nnx.Param(jax.random.normal(rngs.params(), (out_dim, in_spatial), dtype=param_dtype) * std)
-        # Scalar bias (initialized to small random values)
         self.bias = nnx.Param(jax.random.normal(rngs.params(), (out_dim, 1), dtype=param_dtype) * 0.01)
 
     def __call__(
@@ -115,8 +104,7 @@ class HyperboloidFHCNNMLR(nnx.Module):
         x: Float[Array, "batch in_dim"],
         c: float,
     ) -> Float[Array, "batch out_dim"]:
-        """
-        Forward pass through the hyperbolic regression layer.
+        """Multinomial linear regression scores.
 
         Parameters
         ----------
@@ -129,14 +117,12 @@ class HyperboloidFHCNNMLR(nnx.Module):
         Returns
         -------
         res : Array of shape (batch, out_dim)
-            Multinomial linear regression scores
+            Multinomial linear regression scores.
         """
         manifold = _layer_hyperboloid(self.dtype, x)
-        # Map to manifold if needed (static branch - JIT friendly)
         if self.input_space == "tangent":
             x = jax.vmap(manifold.expmap_0, in_axes=(0, None), out_axes=0)(x, c)
 
-        # Compute multinomial linear regression
         res = manifold.compute_mlr(
             x,
             self.kernel[...],
@@ -149,17 +135,14 @@ class HyperboloidFHCNNMLR(nnx.Module):
 
 
 class HyperboloidFGGMLR(nnx.Module):
-    """Fast and Geometrically Grounded Lorentz multinomial logistic regression.
+    """FGG Lorentz multinomial logistic regression head (Klis et al. 2026, Eq. 23).
 
-    Outputs Euclidean logits (signed scaled distances to hyperplanes) using the
-    FGG spacelike V construction. Unlike :class:`HyperboloidFHCNNMLR`, this layer
-    uses the distance-to-hyperplane formulation matching the reference fc_mlr
-    (``signed_dist2hyperplanes_scaled_angle``).
-
-    Forward pass (matching reference fc_mlr):
-        1. Build V_mink from (z, a)
-        2. mink = x @ V_mink   (Minkowski inner products)
-        3. logits = asinh(sqrt(c) * mink) / sqrt(c)   (signed scaled distances)
+    The logits are signed scaled distances to hyperplanes, ``asinh(√c·(x @ V))/√c``, with the
+    metric absorbed into the spacelike matrix ``V`` built from the kernel and bias, as in the
+    reference ``fc_mlr``. Column ``k`` of ``V`` is ``(-n·sinh(beta), w·cosh(beta))`` with ``w`` the
+    kernel column, ``n = √(‖w‖² + eps)``, ``beta = -√c·b·g/n`` (clamped to ±100) and
+    ``g = ‖w‖²/(‖w‖² + eps)``. The logit is therefore ``asinh(n·A)/√c`` with the hyperboloid MLR
+    argument ``A = √c·(cosh(beta)·q - sinh(beta)·x₀)``, ``q = ⟨x_s, w/n⟩``.
 
     Parameters
     ----------
@@ -170,12 +153,12 @@ class HyperboloidFGGMLR(nnx.Module):
     rngs : nnx.Rngs
         Random number generators for parameter initialization.
     init : str, optional
-        Weight initialization scheme for hyperplane normals: ``"mlr"``
-        (normal, std=sqrt(5/in_dim)) or ``"default"`` (uniform) (default: ``"mlr"``).
+        Init of the hyperplane normals: ``"mlr"``, normal with ``std = sqrt(5/in_dim)``, or
+        ``"default"``, uniform (default: ``"mlr"``).
     init_bias : float, optional
         Initial value for bias entries (default: 0.5).
     eps : float, optional
-        Numerical stability floor (default: 1e-7).
+        Regularizer in ``n = √(‖w‖² + eps)`` (default: 1e-7).
     dtype : DTypeLike or None
         Compute and output dtype; None (default) uses the input's dtype.
     param_dtype : DTypeLike
@@ -192,28 +175,15 @@ class HyperboloidFGGMLR(nnx.Module):
 
     Notes
     -----
-    Score forms:
-        Column ``k`` of ``V`` is ``(-n·sinh(beta), w·cosh(beta))`` with ``w`` the kernel column,
-        ``n = √(‖w‖² + eps)``, ``beta = -√c·b·g/n`` (clamped to ±100) and ``g = ‖w‖²/(‖w‖² + eps)``. The
-        logit is therefore ``asinh(n·A)/√c`` with the hyperboloid MLR argument
-        ``A = √c·(cosh(beta)·q - sinh(beta)·x₀)``, normal ``ẑ = w/n`` and ``q = ⟨x_s, ẑ⟩``. Near its
-        hyperplane a float32 logit of the direct form loses about ``eps·n·e^{a+|beta|}/4`` (``a`` the
-        scaled radius of ``x``; about 0.3 at ``a = 10``, ``beta = 4`` on an A100).
-
-        ``"combined"`` evaluates ``A`` as ``√c·(e^{-|beta|}·q - sinh(beta)·w)`` with the Busemann
-        argument ``w = x₀ - sign(beta)·q`` in chord form, as
-        :meth:`~hyperbolix.manifolds.hyperboloid.Hyperboloid.compute_mlr` does. ``ẑ = w/n`` has norm
-        ``√g < 1``, so the chord carries the deficit ``1 - g = eps/(‖w‖² + eps)``, formed in closed form
-        (left out, it moves the float64 logit of an input near the hyperplane by 1.5e-2 at ``a = 10``,
-        ``beta = 4``, ``‖w‖ = 1``). ``n``, ``beta``, ``ẑ``, the deficit and the offset factors are formed in the wider
-        of the parameter and input dtypes and rounded once, as ``V`` is for the direct form; the
-        product ``x_s @ ẑ`` stays at ``MATMUL_PRECISION``. The value is the direct form's for an
-        input on the sheet of the ``c`` passed at call time, and so are the derivatives for an
-        input built with that ``c``; at a fixed stored input the derivative in ``c`` and the gradient
-        in the input differ from the direct form's by a multiple of the sheet's normal, as for
-        :class:`HyperboloidFHCNNMLR`. An infinite or NaN time
-        coordinate gives NaN logits for its row. Past ``|beta| = 87.8`` (float32) both forms
-        compute with the clipped ``sinh`` of ``math_utils``.
+    Near its hyperplane a float32 logit of the direct form loses about ``eps·n·e^{a+|beta|}/4``
+    (``a`` the scaled radius of ``x``; about 0.3 at ``a = 10``, ``beta = 4`` on an A100). The
+    combined form evaluates ``A`` as ``√c·(e^{-|beta|}·q - sinh(beta)·w)`` with
+    ``w = x₀ - sign(beta)·q`` in chord form, as ``Hyperboloid.compute_mlr`` does; the normal
+    ``w/n`` has norm ``√g < 1``, so the chord carries the deficit ``1 - g = eps/(‖w‖² + eps)`` in
+    closed form. It has the direct form's value for an input on the sheet of the ``c`` passed at
+    call time, and its derivatives for an input built with that ``c``; at a fixed stored input the
+    derivative in ``c`` and the input gradient differ by a multiple of the sheet's normal, as for
+    ``HyperboloidFHCNNMLR``. An infinite or NaN time coordinate gives NaN logits for its row.
 
     References
     ----------
@@ -244,15 +214,13 @@ class HyperboloidFGGMLR(nnx.Module):
         self.dtype = dtype
         self.score_form = score_form
 
-        # Hyperplane normals (spatial) and bias offsets
-        # Reference computes std from ambient dimension (in_dim)
+        # The reference computes std from the ambient dimension.
         key = rngs.params()
         if init == "mlr":
             std = jnp.sqrt(jnp.asarray(5.0 / in_dim, dtype=init_dtype(param_dtype))).astype(param_dtype)
             self.kernel = nnx.Param(jax.random.normal(key, (in_spatial, out_dim), dtype=param_dtype) * std)
         else:  # default
-            # The bound in float32, or float64 for float64 parameters (`init_dtype`), not always
-            # float32: the same weights as before for every other `param_dtype`.
+            # The bound in `init_dtype(param_dtype)`, so a seed gives the same weights with and without x64.
             stdv = 1.0 / jnp.sqrt(jnp.asarray(in_dim, dtype=init_dtype(param_dtype)))
             self.kernel = nnx.Param(
                 jax.random.uniform(key, (in_spatial, out_dim), dtype=param_dtype, minval=-stdv, maxval=stdv)
@@ -280,28 +248,20 @@ class HyperboloidFGGMLR(nnx.Module):
         """
         x_BAi = _cast_to_compute_dtype(self.dtype, x)  # (B, Ai)
         c = jnp.asarray(c, dtype=x_BAi.dtype)  # the compute dtype decides, not a float64 `c`
-        # 1. Build V_mink from (z, a) in the wider of the parameter and input dtypes, then round it
-        # to the input dtype once (see `_fgg_linear_forward`); a no-op for equal dtypes.
+        # V in the wider of the parameter and input dtypes, rounded once to the input dtype.
         v_dtype = jnp.promote_types(self.kernel[...].dtype, x_BAi.dtype)
-        # Checked at every call, as the manifold methods of the other heads do: an attribute set to
-        # an unknown value after construction must not select the direct form silently.
+        # Checked at every call: an attribute set to an unknown value must not select "direct" silently.
         _check_mlr_score_form(self.score_form)
         if self.score_form == "combined":
             return self._combined_logits(x_BAi, c, v_dtype)
         V_AiK = build_spacelike_V(self.kernel[...].astype(v_dtype), self.bias[...].astype(v_dtype), c, eps=self.eps)  # (Ai, K)
         V_AiK = V_AiK.astype(x_BAi.dtype)
 
-        # 2. Minkowski inner products, pinned HIGHEST: the metric is absorbed into V, so the
-        # Lorentz cancellation happens inside one accumulation, and this is a decision quantity
-        # (the MLR logits) — TF32 would leave ~1e-3 of the pre-cancellation magnitude in the
-        # logit. The hidden FGG product (`_fgg_linear_forward`) is pinned for the same
-        # cancellation. Measured on the sibling HyperboloidFHCNNMLR head (the same pinned
-        # x @ V shape): its forward alone at B=1e7, 10 classes on an H100 is 2.6x (D=128) / 2.0x
-        # (D=32) of a TF32 head, and 1.05x on a whole training step. This layer's own share was
-        # not measured.
+        # Pinned HIGHEST: the metric is absorbed into V, so the Lorentz cancellation happens inside
+        # one accumulation, and TF32 would leave ~1e-3 of the pre-cancellation magnitude in the logit.
         mink_BK = jnp.matmul(x_BAi, V_AiK, precision=MATMUL_PRECISION)  # (B, K)
 
-        # 3. Signed scaled distances (matching reference fc_mlr: no norm scaling)
+        # Signed scaled distances, without norm scaling, as in the reference fc_mlr.
         sqrt_c = jnp.sqrt(c)
         logits_BK = asinh(sqrt_c * mink_BK) / sqrt_c  # (B, K)
 
