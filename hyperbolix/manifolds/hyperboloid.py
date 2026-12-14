@@ -77,6 +77,9 @@ from ..utils.math_utils import (
 )
 from ..utils.precision import MATMUL_PRECISION
 from ._base import ManifoldBase, _point_dim, default_atol
+from ._mlr_common import _MLR_SCORE_FORMS as _MLR_SCORE_FORMS  # re-exported: the layers import both from here
+from ._mlr_common import _check_mlr_score_form as _check_mlr_score_form
+from ._mlr_common import _mlr_busemann_w_chord, _mlr_combined_arg, _offset_sign
 from .poincare import _busemann_tangent_core
 from .protocol import ScalarCurvature
 
@@ -2346,13 +2349,8 @@ def _log_radius_concat(
 # ---------------------------------------------------------------------------
 
 
-_MLR_SCORE_FORMS = ("direct", "combined")
-
-
-def _check_mlr_score_form(score_form: str) -> None:
-    """Reject an unknown ``score_form``. See :meth:`Hyperboloid.compute_mlr`."""
-    if score_form not in _MLR_SCORE_FORMS:
-        raise ValueError(f"score_form must be one of {_MLR_SCORE_FORMS}, got {score_form!r}")
+# `_MLR_SCORE_FORMS`, `_check_mlr_score_form` and the combined form's core live in `_mlr_common`,
+# shared with the Poincaré heads (which cannot import this module).
 
 
 def _compute_mlr(
@@ -2490,30 +2488,35 @@ def _compute_mlr_from_products(
     return res_BP
 
 
-def _mlr_busemann_w(
+def _mlr_combined_hyperboloid_w(
     x0_B1: Float[Array, "batch 1"],
-    x_hat_BD: Float[Array, "batch dim"],
-    radius_far_B1: Float[Array, "batch 1"],
-    near_B1: Array,
-    c: ScalarCurvature,
+    x_s_BD: Float[Array, "batch dim"],
     q_BP: Float[Array, "batch out_dim"],
-    sign_1P: Float[Array, "1 out_dim"],
-    zh_1PD: Float[Array, "1 out_dim dim"],
+    zh_PD: Float[Array, "out_dim dim"],
     deficit_1P: Float[Array, "1 out_dim"],
+    sign_1P: Float[Array, "1 out_dim"],
+    sqrt_c: Float[Array, ""],
+    c: ScalarCurvature,
 ) -> Float[Array, "batch out_dim"]:
-    """``w = x₀ - s·q`` for every pair, without the subtraction on the far rows.
+    """The hyperboloid adapter of :func:`~hyperbolix.manifolds._mlr_common._mlr_busemann_w_chord`: ``w = x₀ - s·q``.
 
-    Far rows (``√c·R > _NEAR_ORIGIN``): ``w = 1/(c·(x₀ + R)) + (R/2)·(‖x̂ - s·ẑ‖² + deficit)``, two
-    non-negative terms, the chord ``‖x̂ - s·ẑ‖²`` summed from the per-pair difference (never from the
-    expanded ``2 - 2s⟨x̂, ẑ⟩``, which cancels). Near rows: ``x₀ - s·q`` as written.
+    With ``R = ‖x_s‖`` and ``x̂ = x_s/R``: ``sum = x₀``, ``radial = R``, and ``gap = x₀ - R = 1/(c·(x₀ + R))``
+    on the sheet, so a far row (``√c·R > _NEAR_ORIGIN``) gets ``w = 1/(c·(x₀ + R)) + (R/2)·(‖x̂ - s·ẑ‖² +
+    deficit)``. Near rows take ``x₀ - s·q`` and feed the unselected chord branch ``R = 1/√c`` and
+    ``x̂ = 0``, finite at every curvature and every order. ``q = ⟨x_s, ẑ⟩``. An infinite or NaN time
+    coordinate gives NaN (the ``where`` on ``x₀``; see :func:`_compute_mlr_combined`). Shared by the
+    FHCNN, Proper Velocity and FGG heads.
 
     Dimension key:
         B: batch    P: hyperplanes (out_dim)    D: spatial dim
     """
-    diff_BPD = x_hat_BD[:, None, :] - sign_1P[..., None] * zh_1PD  # x̂ - s·ẑ, (B, P, D)
-    chord_sq_BP = _sqnorm(diff_BPD) + deficit_1P
-    polar_BP = 1.0 / (c * (x0_B1 + radius_far_B1)) + 0.5 * radius_far_B1 * chord_sq_BP
-    return jnp.where(near_B1, x0_B1 - sign_1P * q_BP, polar_BP)
+    x0_w_B1 = jnp.where(jnp.isfinite(x0_B1), x0_B1, jnp.nan)  # see `_compute_mlr_combined`
+    radius_B1 = safe_norm(x_s_BD)[:, None]  # R
+    near_B1 = sqrt_c * radius_B1 <= _NEAR_ORIGIN  # False on NaN
+    radius_far_B1 = jnp.where(near_B1, 1.0 / sqrt_c, radius_B1)
+    x_hat_BD = jnp.where(near_B1, jnp.zeros_like(x_s_BD), x_s_BD / radius_far_B1)
+    gap_B1 = 1.0 / (c * (x0_w_B1 + radius_far_B1))  # x₀ - R on the sheet
+    return _mlr_busemann_w_chord(near_B1, x0_w_B1, gap_B1, radius_far_B1, q_BP, sign_1P, x_hat_BD, zh_PD[None], deficit_1P)
 
 
 def _compute_mlr_combined(
@@ -2546,7 +2549,8 @@ def _compute_mlr_combined(
 
         w = 1/(c·(x₀ + R)) + (R/2)·‖x̂ - s·ẑ‖²,
 
-    two non-negative terms for every pair whatever the sign of ``q`` (:func:`_mlr_busemann_w`). A row
+    two non-negative terms for every pair whatever the sign of ``q`` (:func:`_mlr_combined_hyperboloid_w`,
+    the hyperboloid adapter of the chart-independent core in ``_mlr_common``). A row
     with ``√c·R ≤ _NEAR_ORIGIN`` takes ``w = x₀ - s·q`` as written, which loses nothing there
     (``w ≥ 0.9·x₀``). ``q`` is the direct form's product divided by ``‖z‖``.
 
@@ -2589,17 +2593,11 @@ def _compute_mlr_combined(
     below_floor_P1 = arg.z_enorm_P1 < min_enorm
     zh_sq_P1 = jnp.sum(zh_PD * zh_PD, axis=-1, keepdims=True)
     deficit_1P = jnp.where(below_floor_P1, 1.0 - zh_sq_P1, jnp.zeros_like(zh_sq_P1)).T  # 1 - ‖ẑ‖², 0 above the floor
-    sign_1P = jnp.where(rho_1P < 0, -jnp.ones_like(rho_1P), jnp.ones_like(rho_1P))
+    sign_1P = _offset_sign(rho_1P)
     q_BP = zx_rem_BP / z_norm_1P  # ⟨x_s, ẑ⟩ from the pinned product
 
-    x0_w_B1 = jnp.where(jnp.isfinite(x0_B1), x0_B1, jnp.nan)  # see the docstring
-    radius_B1 = safe_norm(x_s_BD)[:, None]  # R
-    near_B1 = sqrt_c * radius_B1 <= _NEAR_ORIGIN  # False on NaN
-    radius_far_B1 = jnp.where(near_B1, 1.0 / sqrt_c, radius_B1)
-    x_hat_BD = jnp.where(near_B1, jnp.zeros_like(x_s_BD), x_s_BD / radius_far_B1)
-
-    w_BP = _mlr_busemann_w(x0_w_B1, x_hat_BD, radius_far_B1, near_B1, c, q_BP, sign_1P, zh_PD[None], deficit_1P)
-    asinh_arg_BP = sqrt_c * (jnp.exp(-(sign_1P * rho_1P)) * q_BP - sinh(rho_1P) * w_BP)
+    w_BP = _mlr_combined_hyperboloid_w(x0_B1, x_s_BD, q_BP, zh_PD, deficit_1P, sign_1P, sqrt_c, c)
+    asinh_arg_BP = sqrt_c * _mlr_combined_arg(q_BP, w_BP, jnp.exp(-(sign_1P * rho_1P)), sinh(rho_1P))
 
     # No clamp on the asinh argument, as in `_compute_mlr_from_products`.
     return z_norm_1P * (asinh(asinh_arg_BP) / sqrt_c)

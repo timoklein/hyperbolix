@@ -100,6 +100,7 @@ from ._gyrovector_core import (
     _proj,
     _proj_batch,
 )
+from ._mlr_common import _check_mlr_score_form, _mlr_busemann_w_chord, _mlr_combined_arg, _offset_sign
 from .protocol import ScalarCurvature
 
 
@@ -595,6 +596,7 @@ def _compute_mlr_pp(
     r: Float[Array, "out_dim 1"],
     c: ScalarCurvature,
     eps: float = 1e-15,
+    score_form: str = "direct",
 ) -> Float[Array, "batch out_dim"]:
     """Compute HNN++ multinomial linear regression on the Poincare ball.
 
@@ -604,6 +606,8 @@ def _compute_mlr_pp(
         r: Hyperplane translations, shape (out_dim, 1)
         c: Manifold curvature (positive)
         eps: Floor on ‖z‖ when normalizing z (avoids division by zero)
+        score_form: Static: ``"direct"`` (default) is the code below, ``"combined"`` is
+            :func:`_mlr_pp_combined_argument`. See :meth:`Poincare.compute_mlr_pp`.
 
     Returns:
         MLR scores, shape (batch, out_dim)
@@ -611,6 +615,7 @@ def _compute_mlr_pp(
     References:
         Shimizu et al. "Hyperbolic neural networks++." ICLR 2021, arXiv:2006.08210.
     """
+    _check_mlr_score_form(score_form)
     sqrt_c = jnp.sqrt(c)
     sqrt_c2r_1P = 2 * sqrt_c * r.T  # (1, P) — r is (P, 1), .T broadcasts
 
@@ -629,6 +634,9 @@ def _compute_mlr_pp(
     # argument as a difference of a radial and an angular term. Measured f32-vs-f64 relative
     # error of compute_mlr_pp on an A100: 3.8e-5 … 1.4e-4 under TF32, 6.0e-8 … 2.2e-7 here.
     z_unitx_BP = jnp.einsum("bi,oi->bo", x, z / z_norm_P1, precision=MATMUL_PRECISION)  # (B, P)
+    if score_form == "combined":
+        asinh_arg_BP = _mlr_pp_combined_argument(x, z, z_norm_P1, lam_B1, z_unitx_BP, sqrt_c, sqrt_c2r_1P, eps)
+        return 2 * z_norm_P1.T * (asinh(asinh_arg_BP) / sqrt_c)  # (B, P)
     asinh_arg_BP = sqrt_c * lam_B1 * z_unitx_BP * cosh(sqrt_c2r_1P) - (lam_B1 - 1) * sinh(sqrt_c2r_1P)  # (B, P)
 
     # No clamp on the asinh argument — same reason as in `manifolds/hyperboloid._compute_mlr`;
@@ -637,6 +645,76 @@ def _compute_mlr_pp(
     signed_dist2hyp_BP = asinh(asinh_arg_BP) / sqrt_c  # (B, P)
     res_BP = 2 * z_norm_P1.T * signed_dist2hyp_BP  # z_norm.T broadcasts (1, P) over (B, P)
     return res_BP
+
+
+# Rows of the combined PP score with `√c·‖x‖` at most this take `w = (λ - 1) - s·Q` as written
+# (`w ≥ 0.8·(λ - 1)` there, nothing cancels); see `_mlr_pp_combined_argument`.
+_MLR_PP_NEAR_ORIGIN = 0.1
+
+
+def _mlr_pp_combined_argument(
+    x: Float[Array, "batch in_dim"],
+    z: Float[Array, "out_dim in_dim"],
+    z_norm_P1: Float[Array, "out_dim 1"],
+    lam_B1: Float[Array, "batch 1"],
+    z_unitx_BP: Float[Array, "batch out_dim"],
+    sqrt_c: Float[Array, ""],
+    d_1P: Float[Array, "1 out_dim"],
+    eps: float,
+) -> Float[Array, "batch out_dim"]:
+    """The HNN++ ``asinh`` argument with the offset's exponential growth split off (``score_form="combined"``).
+
+    Dimension key:
+        B: batch    P: hyperplanes (out_dim)    D: dim
+
+    The direct form evaluates ``A = Q·cosh(d) - (λ - 1)·sinh(d)`` with ``Q = √c·λ·⟨x, ẑ⟩``,
+    ``ẑ = z/‖z‖``, the scaled offset ``d = 2√c·r`` and ``λ = 2/(1 - c‖x‖²)``. It is the hyperboloid
+    argument of the same point: with ``u = √c·‖x‖ = tanh(a/2)`` (``a`` the scaled radius),
+    ``λ - 1 = cosh a`` and ``λ·u = sinh a``. The chart-independent core in ``_mlr_common`` evaluates
+    it as ``e^{-|d|}·Q - sinh(d)·w`` with ``w = (λ - 1) - s·Q`` (``s = sign(d)``, ``+1`` at 0) in
+    chord form, fed
+
+        sum = λ - 1,    gap = λ·(1 - u)²/2,    radial = λ·u,    x̂ = x/‖x‖,
+
+    which holds because ``λ - 1 - λ·u = λ·(1 - u)²/2`` exactly when ``λ = 2/(1 - u²)``. So
+
+        w = (λ/2)·((1 - u)² + u·(‖x̂ - s·ẑ‖² + deficit)),
+
+    and both terms of ``A`` carry the same computed ``λ``, whose rounding then scales ``A`` instead
+    of being amplified by the cancellation.
+
+    Guards, each on a finite input, as in the hyperboloid combined form: ``‖z‖`` is floored at
+    ``eps`` as in the direct form, and the deficit ``1 - ‖ẑ‖²`` is added to the chord of a row below
+    that floor (``ẑ = z/eps``, short); ``|d|`` is ``s·d``; and rows with ``u ≤ _MLR_PP_NEAR_ORIGIN``
+    take ``w = (λ - 1) - s·Q`` as written, through a ``where`` whose unselected chord branch is fed
+    ``‖x‖ = 1/√c`` (``u = 1``) and ``x̂ = 0``. The two chord terms each have a kink at ``x = 0`` and
+    only their sum is smooth, so without that switch the second derivatives at the origin would be
+    wrong.
+
+    Domain: ``λ`` is ``_conformal_factor_batch``'s, the direct form's. Its floor on ``1 - c‖x‖²`` is
+    inactive for every point ``proj`` leaves unchanged (half the cap margin below it), so inside the
+    projected ball the form has the direct form's value and, since ``λ``, ``u`` and ``x̂`` are all
+    functions of ``x`` and ``c`` with no constraint between them, its derivatives in ``x``, ``z``,
+    ``r`` and ``c``. For a point outside the ball (``u ≥ 1``, never projected) the floor binds, the
+    identity above fails, and the two forms return different finite numbers, neither of them a
+    distance. A non-finite ``x`` gives a non-finite argument (``x̂ = inf/inf``).
+    """
+    zh_PD = z / z_norm_P1  # unit normals, ‖ẑ‖ < 1 on rows below the floor
+    below_floor_P1 = safe_norm(z)[:, None] < eps
+    zh_sq_P1 = jnp.sum(zh_PD * zh_PD, axis=-1, keepdims=True)
+    deficit_1P = jnp.where(below_floor_P1, 1.0 - zh_sq_P1, jnp.zeros_like(zh_sq_P1)).T  # 1 - ‖ẑ‖², 0 above the floor
+    sign_1P = _offset_sign(d_1P)
+    q_BP = sqrt_c * lam_B1 * z_unitx_BP  # Q = √c·λ·⟨x, ẑ⟩, the direct form's product
+
+    norm_B1 = safe_norm(x)[:, None]  # ‖x‖
+    near_B1 = sqrt_c * norm_B1 <= _MLR_PP_NEAR_ORIGIN  # False on NaN
+    norm_far_B1 = jnp.where(near_B1, 1.0 / sqrt_c, norm_B1)
+    u_far_B1 = sqrt_c * norm_far_B1  # u, and 1 on near rows
+    x_hat_BD = jnp.where(near_B1, jnp.zeros_like(x), x / norm_far_B1)
+    gap_B1 = 0.5 * lam_B1 * (1.0 - u_far_B1) ** 2  # (λ - 1) - λ·u
+    radial_B1 = lam_B1 * u_far_B1
+    w_BP = _mlr_busemann_w_chord(near_B1, lam_B1 - 1, gap_B1, radial_B1, q_BP, sign_1P, x_hat_BD, zh_PD[None], deficit_1P)
+    return _mlr_combined_arg(q_BP, w_BP, jnp.exp(-(sign_1P * d_1P)), sinh(d_1P))
 
 
 # Scaled-radius seam of `_compute_mlr_pp_tangent`. At or below it, a factor's sinh/cosh are taken as
@@ -1215,9 +1293,37 @@ class Poincare(ManifoldBase):
         c: ScalarCurvature,
         *,
         eps: float = 1e-15,
+        score_form: str = "direct",
     ) -> Float[Array, "batch out_dim"]:
-        """Compute HNN++ multinomial linear regression on the Poincare ball."""
-        return _compute_mlr_pp(self._cast(x), self._cast(z), self._cast(r), self._cast_c(c), eps)
+        """Compute HNN++ multinomial linear regression on the Poincare ball.
+
+        The score is ``2‖z‖·asinh(A)/√c`` with ``A = √c·λ·⟨x, ẑ⟩·cosh(d) - (λ - 1)·sinh(d)``,
+        ``ẑ = z/‖z‖``, ``λ = 2/(1 - c‖x‖²)`` and ``d = 2√c·r`` the scaled offset. ``score_form`` is a
+        static choice of how ``A`` is evaluated; any other value raises ``ValueError``:
+
+        - ``"direct"`` (default): the two products as written. Near its hyperplane a float32 score
+          loses about ``eps·e^{a+|d|}/4`` in ``A`` (``a`` the scaled radius of ``x``): at ``a = 10``,
+          ``d = 4`` up to 0.13 in the logit.
+        - ``"combined"``: ``A = e^{-|d|}·Q - sinh(d)·w`` with ``Q = √c·λ·⟨x, ẑ⟩`` and
+          ``w = (λ - 1) - sign(d)·Q`` formed without the subtraction, as
+          ``(λ/2)·((1 - u)² + u·‖x/‖x‖ - sign(d)·ẑ‖²)`` with ``u = √c‖x‖``
+          (:func:`_mlr_pp_combined_argument`). The offset no longer multiplies the error, but the
+          ball chart still limits it: ``λ`` and ``1 - u`` are read off the stored point, whose
+          ``1 - c‖x‖²`` is known only to about ``eps`` absolute, so ``A`` keeps a relative error of
+          about ``eps·λ/2 ≈ eps·e^a/4``, whatever the offset: in float32 on CPU at ``c = 1``,
+          ``‖z‖ = 1``, near the hyperplane, a logit error of 1.0e-3 at ``a = 10`` and 8e-3 at
+          ``a = 12`` (the direct form's error at offset 0; 0.15 and 1.2 for the direct form at
+          ``d = 4``), 3 to 14 times the error of the hyperboloid-coordinate heads' combined form.
+          Feed a far point to a hyperboloid or PV head for more. It evaluates batch·out_dim·dim
+          differences elementwise, where the direct form is one matrix product.
+
+        Inside the ball as ``proj`` leaves it, the two forms agree in value and in their
+        derivatives in ``x``, ``z``, ``r`` and ``c``; outside it they differ, and neither is a
+        distance. Past ``|d|`` of 87.8 (float32) both compute with the clipped ``sinh`` of
+        ``math_utils``. For tangent input see ``PoincarePPMLR``.
+        """
+        _check_mlr_score_form(score_form)
+        return _compute_mlr_pp(self._cast(x), self._cast(z), self._cast(r), self._cast_c(c), eps, score_form)
 
     def _compute_mlr_pp_tangent(
         self,

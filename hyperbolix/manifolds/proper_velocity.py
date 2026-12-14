@@ -65,7 +65,9 @@ from ..utils.math_utils import (
 )
 from ..utils.precision import MATMUL_PRECISION
 from ._base import ManifoldBase, _point_dim
+from ._mlr_common import _check_mlr_score_form
 from .hyperboloid import _addition as _hyperboloid_addition
+from .hyperboloid import _compute_mlr_combined as _hyperboloid_compute_mlr_combined
 from .hyperboloid import _dist_stable as _hyperboloid_dist
 from .hyperboloid import _expmap_spatial as _hyperboloid_expmap_spatial
 from .hyperboloid import _gyro_difference_spatial as _hyperboloid_gyro_difference_spatial
@@ -751,6 +753,7 @@ def _compute_mlr(
     r: Float[Array, "out_dim 1"],
     c: ScalarCurvature,
     min_enorm: float = 1e-15,
+    score_form: str = "direct",
 ) -> Float[Array, "batch out_dim"]:
     """PV multinomial logistic regression (paper Thm 5.2, Eq. 19 with K = -c).
 
@@ -771,10 +774,14 @@ def _compute_mlr(
         r: Per-class scalar offsets, shape (out_dim, 1).
         c: Curvature (positive).
         min_enorm: Multiplicative floor on ‖z‖ when normalizing z.
+        score_form: Static: ``"direct"`` (default) is the code below; ``"combined"`` is the
+            hyperboloid's combined form (:func:`~hyperbolix.manifolds.hyperboloid._compute_mlr_combined`)
+            on the lift ``(x₀, x)``, ``x₀ = √(1 + c‖x‖²)/√c``. See :meth:`ProperVelocity.compute_mlr`.
 
     Returns:
         MLR scores, shape (batch, out_dim).
     """
+    _check_mlr_score_form(score_form)
     sqrt_c = jnp.sqrt(c)
     sr_1P = sqrt_c * r.T  # (1, P)
 
@@ -792,6 +799,10 @@ def _compute_mlr(
     # Pinned HIGHEST: the MLR logits are a decision quantity, and this dot enters the asinh
     # argument as a difference of a radial and an angular term (see hyperbolix.utils.precision).
     xz_BP = jnp.einsum("bi,oi->bo", x, z, precision=MATMUL_PRECISION)  # (B, P)
+    if score_form == "combined":
+        # The PV score is the hyperboloid score of the lift (x₀, x): √c·x₀ = √(1 + c‖x‖²) is
+        # `beta_inv_x_B1`, and ⟨x, z⟩ is the hyperboloid's spatial product.
+        return _hyperboloid_compute_mlr_combined(beta_inv_x_B1 / sqrt_c, x, xz_BP, z, r, c, min_enorm)
 
     # Eq. 19 asinh argument, in (B, P).
     term_A_BP = cosh(sr_1P) * (sqrt_c / z_norm_P1.T) * xz_BP
@@ -987,6 +998,28 @@ class ProperVelocity(ManifoldBase):
         c: ScalarCurvature,
         *,
         eps: float = 1e-15,
+        score_form: str = "direct",
     ) -> Float[Array, "batch out_dim"]:
-        """PV multinomial logistic regression (paper Thm 5.2)."""
-        return _compute_mlr(self._cast(x), self._cast(z), self._cast(r), self._cast_c(c), eps)
+        """PV multinomial logistic regression (paper Thm 5.2).
+
+        The score is ``(‖z‖/√c)·asinh(A)`` with ``A = cosh(rho)·√c·q - sinh(rho)·√(1 + c‖x‖²)``,
+        ``rho = √c·r`` the scaled offset and ``q = ⟨x, z/‖z‖⟩``: the hyperboloid score of the lift
+        ``(x₀, x)``, ``x₀ = √(1/c + ‖x‖²)``. ``score_form`` is a static choice of how ``A`` is evaluated;
+        any other value raises ``ValueError``:
+
+        - ``"direct"`` (default): the two products as written. Near its hyperplane a float32 score
+          loses about ``eps·e^{a+|rho|}/4`` in ``A`` (``a`` the scaled radius of ``x``): at ``a = 10``,
+          ``rho = 4`` up to 0.15 in the logit.
+        - ``"combined"``: :meth:`Hyperboloid.compute_mlr`'s combined form on the lift, with ``x₀``
+          formed by ``safe_hypot_norm`` as in the direct form. Its two products are of size
+          ``e^{a-|rho|}``, so the offset no longer adds to the error; what is left is the rounding of
+          the stored ``x``. It evaluates batch·out_dim·dim differences elementwise, where the direct
+          form is one matrix product. PV points are unconstrained, so the lift is on the sheet by
+          construction, and value and derivatives (in ``x``, ``z``, ``r`` and ``c``) are the direct
+          form's.
+
+        Past a scaled offset ``|√c·r|`` of 87.8 (float32), both forms compute with the clipped ``sinh``
+        of ``math_utils``, as described at :meth:`Hyperboloid.compute_mlr`.
+        """
+        _check_mlr_score_form(score_form)
+        return _compute_mlr(self._cast(x), self._cast(z), self._cast(r), self._cast_c(c), eps, score_form)

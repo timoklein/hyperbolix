@@ -12,6 +12,7 @@ from flax import nnx
 from jax.typing import DTypeLike
 from jaxtyping import Array, Float
 
+from hyperbolix.manifolds._mlr_common import _check_mlr_score_form
 from hyperbolix.manifolds.poincare import Poincare
 
 from ..optim import ManifoldParam
@@ -252,12 +253,20 @@ class PoincarePPMLR(nnx.Module):
         Compute and output dtype (default: None, the input's dtype).
     param_dtype : DTypeLike
         Storage dtype of the trainable parameters (default: jnp.float32).
+    score_form : str
+        How the score's ``asinh`` argument is evaluated: ``"direct"`` (default) or ``"combined"``, as
+        in :meth:`~hyperbolix.manifolds.poincare.Poincare.compute_mlr_pp`. ``"combined"`` regroups
+        the argument so that a large offset ``|2√c·bias|`` does not multiply the float32 error of a
+        far input near its hyperplane; the ball chart still limits it (see there). It evaluates
+        batch·out_dim·in_dim differences elementwise, where the direct form is one matrix product.
+        Only with ``input_space="manifold"`` for now: with ``"tangent"`` it raises ``ValueError``.
+        Static, like ``input_space``.
 
     Notes
     -----
     JIT Compatibility:
-        This layer is designed to work with nnx.jit. The configuration parameter ``input_space``
-        is treated as static and will be baked into the compiled function.
+        This layer is designed to work with nnx.jit. The configuration parameters ``input_space``
+        and ``score_form`` are treated as static and will be baked into the compiled function.
 
     References
     ----------
@@ -274,15 +283,22 @@ class PoincarePPMLR(nnx.Module):
         rngs: nnx.Rngs,
         dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
+        score_form: str = "direct",
     ):
         if input_space not in ["tangent", "manifold"]:
             raise ValueError(f"input_space must be either 'tangent' or 'manifold', got '{input_space}'")
+        _check_mlr_score_form(score_form)
+        # TANGENT-COMBINED WIRING SITE: the combined form of the tangent-input score is not wired yet;
+        # this check is the one place to replace when it is.
+        if input_space == "tangent" and score_form == "combined":
+            raise ValueError('score_form="combined" is not available with input_space="tangent" yet')
 
         # Static configuration (treated as compile-time constants for JIT)
         self.in_dim = in_dim
         self.out_dim = out_dim
         self.input_space = input_space
         self.dtype = dtype
+        self.score_form = score_form
 
         # Trainable parameters
         # Tangent space weight: std = (2 * in_dim * out_dim)^{-0.5}; unscaled normal(0, 1) gives
@@ -318,4 +334,4 @@ class PoincarePPMLR(nnx.Module):
         # at c = 1.
         if self.input_space == "tangent":
             return manifold._compute_mlr_pp_tangent(x, self.kernel[...], self.bias[...], c)
-        return manifold.compute_mlr_pp(x, self.kernel[...], self.bias[...], c)
+        return manifold.compute_mlr_pp(x, self.kernel[...], self.bias[...], c, score_form=self.score_form)
