@@ -36,7 +36,7 @@ def _jit[**P, R](fun: Callable[P, R], **jit_kwargs) -> Callable[P, R]:
 
 
 # Canonical gradient-safety floor for norms and denominators, shared library-wide
-# (`manifolds/`, `nn_layers/`, `distributions/`, `decomposition/` all import this name).
+# (`manifolds/`, `nn/`, `distributions/`, `decomposition/` all import this name).
 # Two uses, both about derivatives rather than values:
 #   * `sqrt(sum(x**2) + MIN_NORM**2)` has a finite VJP at x = 0, unlike `linalg.norm`, whose
 #     VJP there is 0/0 = NaN.
@@ -50,33 +50,13 @@ MIN_NORM = 1e-15
 def floor_at(x: Float[Array, "..."], min_value: ArrayLike) -> Float[Array, "..."]:
     """``max(x, min_value)`` written as a ``where``, for floors on differentiated paths.
 
-    Same value as ``jnp.maximum(x, min_value)`` / ``jnp.clip(x, min_value, None)`` for **every**
-    input, NaN and ±inf included: ``NaN < min_value`` is false, so a NaN ``x`` is selected and
-    propagates exactly as ``maximum`` propagates it. The comparison direction is deliberately
-    ``<`` for that reason — ``where(x > min_value, x, min_value)`` would silently replace a NaN
-    with the floor.
+    Returns the same value as ``jnp.maximum(x, min_value)`` for every input, including
+    ``NaN`` and ``±inf`` (because ``NaN < min_value`` is False, a ``NaN`` passes through).
 
-    What changes is the **gradient**, and only on jax <= 0.11.1. There ``jnp.maximum``'s JVP is
-    the tie-breaking ``_balanced_eq``, ``g * [x == ans] / (1 + [min_value == ans])``: it tests the
-    *operand* ``x`` for **bit** equality with the *result* ``ans``. That is sound only while the
-    two are the same value in the compiled graph, and on XLA:GPU they need not be — the backward
-    fusion may **recompute** ``x`` (typically a reduction such as a norm) with a different emitter
-    than the forward copy, chosen per process by the fusion autotuner. The two copies then differ
-    by 1 ulp, ``[x == ans]`` is false, and the *whole* gradient branch through ``x`` is silently
-    zeroed — no NaN, no warning, bit-identical within a process, different across launches.
-    Measured on an A100 at ``manifolds/hyperboloid._compute_mlr``: 1.0e-2 relative gradient
-    error, firing in ~2 of 3 launches (see ``logs/2026-09-03_plfc_jit_grad/``). Reported as
-    jax-ml/jax#40564; fixed upstream by jax-ml/jax#40578 (merged 2026-09-09, first release after
-    0.11.1), which rewrites the rule as ``_balanced_cmp(x, min_value)`` — a comparison of the two
-    *operands*, i.e. the same predicate this helper uses.
-
-    ``where`` compares against the *constant*, which no 1-ulp disagreement can flip, on every jax
-    the library supports (``jax>=0.9``), and it lowers to the same compare-and-select the fixed
-    rule does, so there is nothing to gain by converting call sites back once the fix ships. The
-    only gradient differences against ``maximum`` sit on measure-zero inputs: at an exact tie
-    ``x == min_value`` ``maximum`` splits 0.5/0.5 while this routes the full cotangent to ``x``,
-    and on a NaN ``x`` ``maximum`` (fixed or not) returns gradient 0 while this passes the cotangent
-    through to the NaN.
+    Using ``jnp.where(x < min_value, min_value, x)`` compares ``x`` directly against
+    ``min_value`` rather than testing ``x == max(x, min_value)``, avoiding silent gradient
+    zeroing under XLA GPU recomputation on JAX ``<= 0.11.1``. At an exact tie
+    ``x == min_value``, the full cotangent routes to ``x`` (rather than splitting 0.5/0.5).
 
     Args:
         x: Input array of any shape
@@ -173,12 +153,6 @@ def smooth_clamp_min(x: Float[Array, "..."], min_value: float, smoothing_factor:
       ``log(1 + exp(-beta*d))/beta ~ exp(-beta*d)/beta`` with ``d = x - min_value``; at ``beta=50``
       that is below the float32 noise floor for ``d >~ 0.3``.
 
-    This replaces a ``jnp.where(x < min_value + eps, softplus_branch, x)`` gate. That gate was
-    discontinuous: ``sp(0) = log(2)/beta``, not 0, so the softplus branch did not glue onto the
-    identity branch at the switch point but jumped by ``log(2)/beta`` (0.0139 at the default
-    ``beta=50``). Composing the two gated one-sided clamps is what let the old ``smooth_clamp``
-    leave its own window.
-
     Args:
         x: Input array of any shape
         min_value: Minimum value to clamp to
@@ -242,20 +216,10 @@ def smooth_clamp(
       the two bounds; at ``beta=50`` that is below the float32 noise floor once ``x`` is ~0.3 from
       both.
 
-    The composition ``smooth_clamp_min(smooth_clamp_max(x))`` this replaces could return values
-    **outside** the window whenever ``w < log(2)/beta`` (0.0139 at the default ``beta=50``), because
-    each gated one-sided clamp displaced its boundary input by ``log(2)/beta`` rather than by ~0
-    (see :func:`smooth_clamp_min`). Concretely, window ``[0, 0.01]`` at ``beta=50`` returned 0.01386
-    for ``x = 0.0`` — 39% above ``max_value`` for an input that needed no clamping at all. Note that
-    a *composition* of gate-free one-sided clamps does not fix this: it still overshoots by
-    ``log(1 + exp(-beta*w))/beta``, which is of order the window itself in that regime. The
-    difference form above is the one that is provably bounded.
-
-    In floating point the strictness degrades only in the saturated tails, where the remainder terms
-    underflow to 0 and the output equals ``min_value``/``max_value`` exactly. That is an
-    *underflow* of ``exp(-beta*d)``, not an overflow: it happens past ``-log(smallest_subnormal)``,
-    measured at ``beta*d`` ~104 in float32 and ~745 in float64. Inclusion in
-    ``[min_value, max_value]`` always holds.
+    Using a difference of softplus terms guarantees the output stays inside ``[min_value, max_value]``
+    even for narrow windows ``w < log(2)/beta``, whereas composing two one-sided softplus clamps
+    overshoots the window. In floating point, the remainder terms underflow to 0 far outside the
+    window and the output equals the bound exactly.
 
     Args:
         x: Input array of any shape
@@ -337,8 +301,8 @@ def safe_norm(v: Float[Array, "... n"]) -> Float[Array, "..."]:
     Divides by the power of two just below ``max|v|`` (:func:`_pow2_divisor`) before squaring, so
     the sum of squares always sits in ``[1, 4n)`` no matter how large or small ``v`` is. The
     divisor being a power of two is what keeps this **bit-identical to** ``sqrt(sum(v**2))``
-    wherever that neither overflows nor underflows -- see :func:`_pow2_divisor`. That is what the library's older
-    ``sqrt(sum(v**2) + MIN_NORM**2)`` idiom cannot do, in *both* directions:
+    wherever that neither overflows nor underflows -- see :func:`_pow2_divisor`. The common
+    ``sqrt(sum(v**2) + MIN_NORM**2)`` idiom fails in both directions:
 
     * **Overflow**: ``sum(v**2)`` overflows float32 once ``|v| > 1.8e19`` — reached by the spatial
       part of a hyperboloid point at geodesic radius ~45 (``arcsinh(1.8e19) = 45.03`` at ``c = 1``;
@@ -418,8 +382,7 @@ def safe_hypot(p: Float[Array, "..."], q: Float[Array, "..."]) -> Float[Array, "
     (so ``safe_hypot(1e30, 1.0)`` is finite in float32 even though ``1e30**2`` is not), and
     non-finite inputs pass through as ``inf`` rather than NaN.
 
-    Used to build a hyperbolic ``sinh(θ/2)`` out of two non-negative contributions whose squares
-    routinely straddle the dtype's whole exponent range.
+    Use it where the squares of the two legs can span the dtype's whole exponent range.
 
     Args:
         p: First leg (any shape, broadcast against ``q``)
@@ -443,17 +406,16 @@ def safe_hypot_norm(v: Float[Array, "... n"], q: Float[Array, "..."]) -> Float[A
     Not ``safe_hypot(safe_norm(v), q)``. That spelling rounds ``‖v‖`` to the dtype and then squares
     it again, so the ``sum(v**2)`` it started from is not recoverable: ``r = round(sqrt(S))`` gives
     ``r² = S(1 + 2δ)``, an error of up to one ulp *of S*. This form keeps the sum of squares intact
-    and appends ``q²`` to it, exactly as the pre-``safe_norm`` idiom ``sqrt(sum(v**2) + q**2)`` did,
-    so it is bit-identical to that idiom wherever it neither overflows nor underflows — the same
+    and appends ``q²`` to it, exactly as the plain ``sqrt(sum(v**2) + q**2)`` does,
+    so it is bit-identical to that form wherever it neither overflows nor underflows — the same
     guarantee :func:`_pow2_divisor` gives :func:`safe_norm`, and for the same reason.
 
     That matters because the library's callers **recompute the same sum of squares** right after.
     The hyperboloid time slot is ``x₀ = sqrt(‖x_s‖² + 1/c)`` and its own constraint is
     ``-x₀² + ‖x_s‖² = -1/c``: when ``x₀`` is built from the same ``sum(x_s**2)`` the check forms,
     the rounding cancels and the residual is one rounding of ``x₀``; when it is built from a
-    re-squared ``‖x_s‖`` the two no longer cancel. At ``x₀ ≈ 34`` in float32 one ulp of ``x₀²`` is
-    1.2e-4, which is larger than the 1e-4 tolerance the manifold checks use
-    (``tests/nn_layers/test_hypformer.py::test_hrc_*_extreme_curvatures``).
+    re-squared ``‖x_s‖`` the two do not cancel. At ``x₀ ≈ 34`` in float32 one ulp of ``x₀²`` is
+    1.2e-4, already larger than a membership tolerance of 1e-4.
 
     Overflow-free in the same way as :func:`safe_norm`: nothing is squared before the exact
     power-of-two rescale, so a spatial part at float32 radius 1e20 still returns a finite ``x₀``.
@@ -489,8 +451,8 @@ def safe_sqrt(x: Float[Array, "..."]) -> Float[Array, "..."]:
     by the incoming cotangent — which for the usual ``v = 0`` case is exactly ``0``, giving
     ``0 * inf = NaN`` for the whole row.
 
-    The library's older answer was to add ``MIN_NORM**2`` under the ``sqrt``, which has the same
-    two defects :func:`safe_norm` documents: the ``1e-30`` floor dominates a genuinely small ``x``
+    Adding ``MIN_NORM**2`` under the ``sqrt`` instead has the same two defects
+    :func:`safe_norm` documents: the ``1e-30`` floor dominates a genuinely small ``x``
     (a form of ``1e-40`` comes back as ``1e-15``), and it does nothing about a large one.
 
     Same **double** ``where`` as :func:`safe_norm`: the first replaces the *argument* so the
@@ -645,15 +607,9 @@ def cosh(x: Float[Array, "..."]) -> Float[Array, "..."]:
     tiny nonzero value — acceptable, because that regime is already degenerate (the output is ~1e37)
     and you never want gradients pushing further into overflow.
 
-    XLA's CPU ``jnp.cosh`` is inaccurate: ~17 ulps off for ``|x|`` in ``[16, 512]`` and ~496 ulps for
-    ``[512, 710]`` (f64; the jump sits exactly at the power-of-two boundary 512 — NumPy's ``cosh`` is
-    ≤1.8 ulps throughout), and ~24.5 ulps in f32. The exp-form identity ``cosh(x) = 0.5*(exp(x) +
-    exp(-x))`` has no cancellation (both terms are positive) and measures ≤1.8 ulps f64 / ≤1.4 ulps
-    f32 against an extended-precision reference. But its *naive* autodiff derivative is ``0.5*(exp(x) - exp(-x))``, which
-    cancels near 0 (relative error ~eps/|x|) — the same failure mode the ``atanh`` rewrite above
-    avoids for its own function. ``_cosh_stable`` fixes this with a ``custom_jvp`` that routes
-    ``d/dx cosh`` to the accurate expm1-form ``sinh`` below (``0.5*(expm1(x) - expm1(-x))``) instead
-    of differentiating the exp-form value expression.
+    Evaluated as ``0.5 * (exp(x) + exp(-x))`` with a custom JVP routing the derivative to
+    the cancellation-free ``0.5 * (expm1(x) - expm1(-x))``, avoiding XLA CPU inaccuracies in
+    ``jnp.cosh`` while keeping the derivative accurate near zero.
 
     Args:
         x: Input array of any shape
@@ -686,17 +642,9 @@ def sinh(x: Float[Array, "..."]) -> Float[Array, "..."]:
     tiny nonzero value — acceptable, because that regime is already degenerate (the output is ~1e37)
     and you never want gradients pushing further into overflow.
 
-    XLA's CPU ``jnp.sinh`` is inaccurate the same way ``jnp.cosh`` is: ~17 ulps off for ``|x|`` in
-    ``[16, 512]`` and ~496 ulps for ``[512, 710]`` (f64, jump at the power-of-two boundary 512;
-    NumPy's ``sinh`` is ≤1.8 ulps throughout), and ~24.5 ulps in f32. The expm1-form identity
-    ``sinh(x) = 0.5*(expm1(x) - expm1(-x))`` is cancellation-free *everywhere*, including near 0 —
-    unlike the naive exp-form ``0.5*(exp(x) - exp(-x))``, the two ``expm1`` terms have opposite signs
-    (``expm1(x) >= 0`` and ``-expm1(-x) >= 0`` for ``x >= 0``, and symmetrically for ``x < 0``), so
-    the subtraction adds magnitudes instead of cancelling them. This measures ≤3.9 ulps f64 / ≤4.2
-    ulps f32 against an extended-precision reference, everywhere, and is faster than ``jnp.sinh``. Unlike ``cosh`` above,
-    ``sinh`` needs no ``custom_jvp``: its natural autodiff derivative is exactly the accurate exp-form
-    ``0.5*(exp(x) + exp(-x))`` (``_cosh_stable``'s value expression), which has no cancellation to
-    begin with.
+    Evaluated via the cancellation-free identity ``0.5 * (expm1(x) - expm1(-x))``, which avoids
+    XLA CPU inaccuracies in ``jnp.sinh`` and cancellation near zero; its autodiff derivative is
+    the accurate ``0.5 * (exp(x) + exp(-x))``.
 
     Args:
         x: Input array of any shape
@@ -729,29 +677,10 @@ def _asinh_stable_jvp(primals, tangents):
 def asinh(x: Float[Array, "..."]) -> Float[Array, "..."]:
     """Inverse hyperbolic sine with an overflow-free derivative. Domain=(-inf, inf).
 
-    Forward value is ``jnp.arcsinh`` unchanged — bit-identical, same op, no clamp, no domain
-    guard (``asinh`` has no domain boundary). Only the derivative differs.
-
-    JAX's JVP rule for ``asinh_p`` is ``g * rsqrt(x*x + 1)`` (``jax/_src/lax/lax.py``, ~:4746 in
-    0.11.1 and unchanged in the installed 0.9.1). It materializes ``x*x``, which overflows float32
-    for ``|x| > 1.84e19``: ``rsqrt(inf) = 0``, so the returned derivative is **exactly 0.0** while
-    the true value ``1/hypot(1, x) ≈ 1/|x|`` is an ordinary normal float down to ``|x| ≈ 8.5e37``.
-    Nothing warns — forward values stay correct and the gradient silently freezes. The library hits
-    this in ``manifolds/hyperboloid._compute_mlr``, whose score ``‖z‖·asinh(√c·alpha/‖z‖)/√c`` pushes
-    ``asinh`` argument past 1.8e19 whenever ``‖z‖`` collapses, freezing the MLR bias and its input
-    gradient (``logs/2026-09-11_plfc_residual_nan/``).
-
-    The ``custom_jvp`` above spells the same derivative as ``1/hypot(1, x)`` via :func:`safe_hypot`,
-    which rescales by an exact power of two instead of squaring, so no intermediate can overflow.
-    Identical to the builtin rule wherever the builtin is finite, correct where it is not, and
-    exactly ``1.0`` at ``x = 0``. The only remaining floor is the dtype's: above ``|x| ≈ 8.5e37`` in
-    float32 the true tangent is subnormal and XLA flushes it to zero — a representation limit, not
-    a cancellation.
-
-    **Removable.** This wrapper exists only to work around the upstream rule (bug report:
-    ``logs/2026-09-11_plfc_residual_nan/jax_issue_asinh_jvp.md``). Once JAX computes the ``asinh``
-    JVP without squaring its argument, ``_asinh_stable`` can be deleted and every call site can go
-    back to ``jnp.arcsinh``.
+    Forward value is ``jnp.arcsinh`` unchanged. A custom JVP evaluates the derivative as
+    ``1 / safe_hypot(1, x)`` instead of JAX's ``rsqrt(x * x + 1)``, avoiding overflow of
+    ``x * x`` (which silently zeroes the float32 derivative past ``|x| > 1.84e19`` while
+    ``1 / |x|`` is still normal down to ``|x| ≈ 8.5e37``).
 
     Args:
         x: Input array of any shape
@@ -786,16 +715,10 @@ def acosh(x: Float[Array, "..."]) -> Float[Array, "..."]:
     margin bounds the derivative at ~1/sqrt(2*margin) and keeps the forward
     error sqrt(2*margin) below test tolerances (f32: ~1.5e-3, f64: ~6.6e-8).
 
-    The forward value is ``jnp.acosh`` on the floored argument, unchanged. What ``_acosh_stable``
-    above changes is the derivative at the *other* end of the domain: JAX's JVP rule for ``acosh_p``
-    is ``g * rsqrt(x*x - 1)`` (``jax/_src/lax/lax.py``, ~:4753 in 0.11.1, unchanged in the installed
-    0.9.1), and ``x*x`` overflows float32 for ``x > 1.84e19``, making the derivative exactly ``0.0``
-    where the true ``1/(sqrt(x-1)·sqrt(x+1)) ≈ 1/x`` is still an ordinary float. The factored
-    spelling never materializes ``x²``. It agrees with the builtin rule to within a float32 ulp near
-    the boundary (measured at ``x = 1 + 1e-3``: 2.23545685e1 vs 2.23545704e1, true 2.23550917e1 —
-    both dominated by the float32 rounding of ``x`` itself) and is the only correct one at ``1e22``.
-    :func:`safe_sqrt` keeps the ``x = 1`` end free of the ``0 * inf = NaN`` the floor already guards
-    against. Same removability note as :func:`asinh`.
+    The forward value is ``jnp.acosh`` on the floored argument. A custom JVP evaluates the
+    derivative as ``1 / (safe_sqrt(x - 1) * safe_sqrt(x + 1))`` instead of JAX's
+    ``rsqrt(x * x - 1)``, avoiding overflow of ``x * x`` past ``x > 1.84e19`` in float32
+    while keeping ``x = 1`` free of ``0 * inf = NaN``.
 
     Args:
         x: Input array of any shape
@@ -835,29 +758,11 @@ def atanh(x: Float[Array, "..."]) -> Float[Array, "..."]:
     is coarsest) and bounds ``atanh'`` at ~1/(2*margin) instead of letting
     inputs ride the last representable value before the singularity.
 
-    XLA evaluates ``jnp.atanh`` as ``0.5*(log1p(x) - log1p(-x))``, and XLA's CPU float64
-    ``log1p`` is up to ~129 ulps off for arguments in ``[-0.53, -0.28]`` (NumPy's ``log1p`` is <1
-    ulp there) — ``jnp.atanh`` inherits ~129 ulp error for ``x`` in ~``[0.28, 0.53]``, peaking at
-    ``sqrt(2) - 1``. Float32 is unaffected. The single-log1p identity
-    ``atanh(|x|) = 0.5*log1p(2|x|/(1 - |x|))``, computed on ``|x|`` with the sign restored via
-    ``jnp.where``, keeps the ``log1p`` argument non-negative (outside the bad window) for either
-    sign of ``x``. The plain (non-odd) rewrite ``0.5*log1p(2x/(1-x))`` is wrong for negative ``x``
-    — its inner argument re-enters the bad ``log1p`` window and still errs by ~211 ulps; a
-    ``jnp.sign(x)*...`` spelling is also wrong (its product-rule gradient at ``x == 0`` collapses
-    to 0 instead of the analytic 1). This form measures at max 2.8 ulps (f64, both signs),
-    bit-identical to the builtin at the clip boundary, exact gradients, and ~1.7x faster than
-    ``jnp.atanh`` (one ``log1p`` instead of two). Upstream fixed the ``log1p`` hole in jax 0.11.1
-    (openxla/xla#46765, jax-ml/jax#39707), but the rewrite is kept: it costs nothing, and it is
-    what protects users still on jax <= 0.11.0.
-
-    Below ``|x| = 1/8`` **in float32** the ``log1p`` form is replaced by the odd Maclaurin series
-    ``x + x^3/3 + x^5/5 + x^7/7 + x^9/9`` (Horner in ``x**2``, evaluated on ``x`` itself so it is
-    odd by construction). The series is exact to float32 rounding there — the first dropped term
-    is ``x^11/11``, 1.1e-11 relative at ``x = 1/8`` against a float32 eps of 1.2e-7 — and it
-    removes the rounding that the division ``2|x|/(1 - |x|)`` costs the ``log1p`` form near zero.
-    Measured on 20k log-uniform float32 inputs in ``[1e-4, 0.125]``: max ulp 3 -> 1 (mean 0.48 ->
-    0.33) on XLA GPU, 2 -> 1 (mean 0.28 -> 0.33) on XLA CPU. float64 keeps the ``log1p`` form on
-    the whole domain: 1.1e-11 relative is ~5e4 float64 ulps, so the series is unusable there.
+    Evaluated as ``sign(x) * 0.5 * log1p(2|x| / (1 - |x|))`` (sign restored via ``jnp.where``
+    so the derivative at ``x = 0`` stays 1), keeping the ``log1p`` argument non-negative to avoid
+    XLA CPU float64 inaccuracies in ``log1p`` on negative arguments. In float32 and narrower
+    dtypes, inputs with ``|x| < 1/8`` use the odd Maclaurin polynomial through ``x**9`` for
+    higher accuracy near zero.
 
     Args:
         x: Input array of any shape
@@ -927,29 +832,11 @@ def tanh(x: Float[Array, "..."]) -> Float[Array, "..."]:
     philosophy of ``acosh``/``atanh`` above and the ``tanh(clamp)`` guard in the geoopt κ-stereographic
     reference.
 
-    Away from zero the value comes from the algebraic identity ``tanh(x) = expm1(2x)/(expm1(2x) +
-    2)`` rather than XLA's rational approximation to ``tanh``. Evaluated on ``|x|`` (sign restored
-    by ``jnp.where``, so the result is odd to the last bit), the form is cancellation-free —
-    numerator and denominator are both positive and the denominator never drops below 2 — and it
-    keeps the saturating tail accurate, where the whole signal lives in
-    ``1 - tanh(x) = 2/(expm1(2|x|) + 2)``. It is *worse* than the builtin near zero (where
-    ``expm1(2x) ≈ 2x`` and the division adds roundings the builtin does not pay), so it is used
-    only above a measured, precision-dependent seam: 1/8 in float32, 1/2 in float64 (see the
-    ``_TANH_EXPM1_SEAM_*`` comment above for the ulp table behind both). Measured on 20k
-    log-uniform float32 inputs, max ulp: ``[0.9, 7]`` 4 -> 2 on XLA GPU and 4 -> 1 on XLA CPU.
-
-    Below ``|x| = 1/8`` **in float32** neither kernel is used: the value comes from the odd
-    Maclaurin series ``x - x^3/3 + 2x^5/15 - 17x^7/315`` (Horner in ``x**2``, evaluated on
-    ``|x|`` so the sign restoration below keeps it odd to the last bit), mirroring ``atanh``'s
-    series branch above. The series is exact to float32 rounding on that range — the first
-    dropped term is ``62 x^9/2835``, 1.6e-10 absolute (1.3e-9 relative) at ``x = 1/8`` against a
-    float32 eps of 1.2e-7 — so it replaces XLA's 4 ulp rational approximation with a polynomial
-    whose only error is its own rounding, and unlike the ``expm1`` form it does not pay a
-    division near zero. Measured on 20k log-uniform float32 inputs in ``[1e-4, 0.125]``, max /
-    mean ulp: 4 / 0.96 -> 1 / 0.16 on XLA CPU and 4 / 0.87 -> 1 / 0.16 on XLA GPU (the
-    ``expm1`` form on that same range is 3 on GPU but **6** on CPU, which is why the seam does
-    not simply move down). float64 keeps XLA's ``tanh`` below its own 1/2 seam: 1.3e-9 relative
-    is ~6e6 float64 ulps, so the series is unusable there.
+    Above a precision-dependent seam (``1/8`` in float32 and narrower, ``1/2`` in float64),
+    evaluated via the cancellation-free identity ``expm1(2|x|) / (expm1(2|x|) + 2)`` (sign
+    restored via ``jnp.where`` so the function is odd and its derivative at ``0`` is 1). Below
+    the seam, float32 uses the odd Maclaurin polynomial through ``x**7`` and float64 uses
+    ``jnp.tanh``.
 
     Args:
         x: Input array of any shape
@@ -1281,6 +1168,29 @@ def _arsinhc(z2: Float[Array, "..."], z: Float[Array, "..."] | None = None) -> F
         ``arsinh(√z2)/√z2``, 1 at ``z2 = 0``
     """
     return _even_ratio("_arsinhc", z2, z, lambda z_far: asinh(z_far) / z_far)
+
+
+@_jit
+def _arsinhc_series(z2: Float[Array, "..."]) -> Float[Array, "..."]:
+    """The Maclaurin series of :func:`_arsinhc` in ``z2``, without its closed-form branch.
+
+    Same coefficients and term count as :func:`_arsinhc`. Valid only for ``|z2| < 1/16`` (``_ORIGIN_SERIES_SEAM``),
+    where :func:`_arsinhc` selects its series: above the seam the truncated series is wrong without any signal, so a
+    caller masks its argument first. Below the seam the value and the reverse-mode gradient are those of
+    :func:`_arsinhc` bit for bit (checked through ``Hyperboloid.sqdist`` on CPU), and forward-mode derivatives agree
+    to a few ulp.
+
+    For a caller whose argument is already below the seam it spares the mask, root and closed form, which
+    :func:`_arsinhc` computes for every element before it selects. Measured on an A100 (batch 2,048, width 64,
+    float32): an embedding training step with a ``sqdist`` loss takes 0.91 of the time it takes through
+    :func:`_arsinhc`, with or without the checkpoint around the caller.
+
+    ``_jit`` like :func:`_arsinhc`: the call boundary fixes the order in which reverse mode sums the cotangents of
+    ``z2`` from the Horner steps (inlined, the gradients differed by up to thousands of ulp in float32 where the sum
+    cancels).
+    """
+    coeffs = _EVEN_RATIO_COEFFS["_arsinhc"][: _series_terms("_arsinhc", float(jnp.finfo(z2.dtype).eps))]
+    return _horner(z2, coeffs)
 
 
 _RatioFn = Callable[..., Float[Array, "..."]]

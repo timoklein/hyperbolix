@@ -10,15 +10,15 @@ Example::
 
     from flax import nnx
     from hyperbolix import LearnableCurvature
-    from hyperbolix.nn_layers import FGGLinear
+    from hyperbolix.nn import HyperboloidFGGLinear
 
     class Model(nnx.Module):
         def __init__(self, rngs):
             self.curvature = LearnableCurvature(init_c=1.0)
-            self.fc = FGGLinear(33, 65, rngs=rngs)
+            self.fc = HyperboloidFGGLinear(in_dim=33, out_dim=65, rngs=rngs)
 
         def __call__(self, x):
-            return self.fc(x, c=self.curvature())
+            return self.fc(x, self.curvature())
 
 The raw parameter is Euclidean and updated by any ``nnx.Optimizer`` (no
 Riemannian optimizer required).
@@ -52,7 +52,7 @@ class Auto:
 
     ``AUTO`` means "resolve this clamp bound from the parameterization" (see
     :class:`LearnableCurvature`), as opposed to ``None``, which disables the bound. Layers that
-    build ``LearnableCurvature`` instances, such as :class:`~hyperbolix.nn_layers.LorentzMoE`,
+    build ``LearnableCurvature`` instances, such as :class:`~hyperbolix.nn.HyperboloidMoE`,
     take ``AUTO`` as their default too and forward it. Test for it with
     ``isinstance(bound, Auto)``.
     """
@@ -113,7 +113,7 @@ class LearnableCurvature(nnx.Module):
         c = self.curvature()  # positive jax.Array
 
     Args:
-        init_c: Initial curvature value. Must be positive for ``softplus``/``log``;
+        init_c: Initial curvature value (required). Must be positive for ``softplus``/``log``;
             any sign (including ``0.0``) for ``identity``. If clamp bounds are set,
             must also satisfy ``c_min <= init_c <= c_max``; it may sit on a bound.
         parameterization: Reparameterization scheme.
@@ -143,7 +143,7 @@ class LearnableCurvature(nnx.Module):
             float to override.
         c_max: Upper clamp applied to the recovered ``c``. The default,
             :data:`AUTO`, resolves to ``init_c * 10`` for ``softplus``/``log``
-            (``[0.1, 10]`` at the default ``init_c=1.0``), ``10.0`` for
+            (``[0.1, 10]`` at ``init_c=1.0``), ``10.0`` for
             ``identity``. Pass ``None`` to disable, or a float to override.
         param_dtype: Storage dtype of the raw parameter (default:
             ``jnp.float32``), pinned so it does not become float64 under
@@ -152,8 +152,7 @@ class LearnableCurvature(nnx.Module):
     Sharing note: Do **not** assign the same ``LearnableCurvature`` instance
     to multiple fields if you want independent learnable curvatures —
     instantiate one per location. Sharing creates a shared-reference
-    pattern in the NNX pytree that breaks ``nnx.scan`` / ``nnx.fori_loop``
-    (same root cause as the pre-refactor manifold bug).
+    pattern in the NNX pytree that breaks ``nnx.scan`` / ``nnx.fori_loop``.
 
     Clamp: the forward value is the recovered ``c`` clipped to
     ``[c_min, c_max]``. Strictly inside the interval the gradient is the full
@@ -169,12 +168,10 @@ class LearnableCurvature(nnx.Module):
     (plus the optimizer's decaying momentum). Coming back takes only the few steps
     that walk that overshoot back, each sized like an interior step at the bound,
     so no damping is needed. A ``c`` that sits on a bound for many steps is held
-    there by the loss; widen the bound if that is unwanted. The clamp sees each
-    call's gradient separately, so call the instance once per forward and reuse
-    ``c``: in a toy fit where two calls of one instance pulled opposite ways at
-    the floor, ``c`` hovered up to 0.21 % above it under Adam at ``1e-2`` (a
-    level reached after about 10,000 steps and then held; 0.15 % under SGD),
-    while one reused call held it on the floor.
+    there by the loss; widen the bound if that is unwanted. Because the clamp
+    evaluates each call's gradient separately, call the instance once per forward
+    pass and reuse ``c`` so opposing gradients from separate calls do not nudge
+    ``c`` off a bound.
 
     Forward mode: the clamp's backward is a custom VJP, so ``jax.jvp`` and
     ``jax.jacfwd`` through a clamped instance raise a ``TypeError``
@@ -192,11 +189,11 @@ class LearnableCurvature(nnx.Module):
 
     def __init__(
         self,
-        init_c: float = 1.0,
+        init_c: float,
         *,
         parameterization: Parameterization = "log",
-        c_min: float | None | Auto = AUTO,
-        c_max: float | None | Auto = AUTO,
+        c_min: float | Auto | None = AUTO,
+        c_max: float | Auto | None = AUTO,
         param_dtype: DTypeLike = jnp.float32,
     ):
         if parameterization not in ("softplus", "log", "identity"):

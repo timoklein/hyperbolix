@@ -127,7 +127,7 @@ def _leaf_infos(path_leaves: list) -> tuple[_LeafInfo | None, ...]:
         if not isinstance(leaf, ManifoldParam):
             infos.append(None)
             continue
-        curvature = leaf.curvature
+        curvature = leaf.c
         _check_curvature(curvature)
         if not isinstance(curvature, LearnableCurvature):
             infos.append(_LeafInfo(leaf.manifold, curvature, None, None))
@@ -141,7 +141,7 @@ def _leaf_infos(path_leaves: list) -> tuple[_LeafInfo | None, ...]:
                 "which leaves the tag pointing at the traced copy of the module). The optimizer evaluates c "
                 "from that parameter, before and after its own update of it, and cannot read it any other "
                 "way under jit: let the same optimizer update it (e.g. `nnx.Optimizer(model, tx, "
-                "wrt=nnx.Param)`), or give the ManifoldParam a fixed float curvature."
+                "wrt=nnx.Param)`), or give the ManifoldParam a fixed float c."
             )
         infos.append(_LeafInfo(leaf.manifold, None, index, curvature.eval_from_raw))
     return tuple(infos)
@@ -310,8 +310,8 @@ def _euclidean_pass(rule: _Rule, infos, grad_leaves, param_values, update_leaves
             continue
         moments = tuple(_unwrap(moment_leaves[k][i]) for k in range(rule.n_moments))
         param_update, new_moments = rule.euclidean_leaf_fn(grad_value, moments, lr, count_inc)
-        # Cast back to the storage dtypes, as the manifold branch does: under x64 the traced bias
-        # correction `1 - beta**count` is a float64 array and would promote a float32 leaf's update.
+        # Cast back to the storage dtypes, as the manifold branch does: a gradient in another dtype than
+        # the parameter (a float64 gradient of a float32 leaf, say) would otherwise promote the update.
         update_leaves[i] = param_update.astype(param_values[i].dtype)
         for k in range(rule.n_moments):
             moment_leaves[k][i] = new_moments[k].astype(moments[k].dtype)

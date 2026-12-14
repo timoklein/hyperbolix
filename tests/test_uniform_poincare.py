@@ -29,7 +29,7 @@ from hyperbolix.manifolds.poincare import Poincare
 def test_volume_n2_c1_exact():
     """n=2, c=1: exact formula Vol = 2π(cosh(R) - 1)."""
     R = 2.0
-    vol = uniform_poincare.volume(c=1.0, n=2, R=R)
+    vol = uniform_poincare.volume(1.0, dim=2, radius=R)
     expected = 2.0 * jnp.pi * (jnp.cosh(R) - 1.0)
     assert jnp.allclose(vol, expected, atol=1e-7), f"vol={vol}, expected={expected}"
 
@@ -45,13 +45,13 @@ def test_volume_n3_exact(c):
     R = 1.5
     sqrt_c = jnp.sqrt(jnp.float64(c))
     expected = jnp.pi / c**1.5 * (jnp.sinh(2.0 * sqrt_c * R) - 2.0 * sqrt_c * R)
-    vol = uniform_poincare.volume(c=c, n=3, R=R)
+    vol = uniform_poincare.volume(c, dim=3, radius=R)
     assert jnp.allclose(vol, expected, rtol=1e-9), f"vol={vol}, expected={expected}"
 
 
 def test_volume_monotone_in_R():
     """Volume increases with R."""
-    vols = [float(uniform_poincare.volume(c=1.0, n=3, R=r)) for r in [0.5, 1.0, 2.0, 4.0]]
+    vols = [float(uniform_poincare.volume(1.0, dim=3, radius=r)) for r in [0.5, 1.0, 2.0, 4.0]]
     for i in range(len(vols) - 1):
         assert vols[i] < vols[i + 1], f"Volume not monotone: {vols}"
 
@@ -68,77 +68,64 @@ def test_volume_monotone_in_R():
 
 def test_volume_dtype_follows_request(dtype):
     """``volume`` computes and returns at the requested dtype (default: JAX's default float)."""
-    vol = uniform_poincare.volume(c=1.0, n=3, R=1.5, dtype=dtype)
+    vol = uniform_poincare.volume(1.0, dim=3, radius=1.5, dtype=dtype)
     assert vol.dtype == dtype
 
     # Same number to float32 precision, whichever dtype the quadrature ran in.
-    vol_default = uniform_poincare.volume(c=1.0, n=3, R=1.5)
+    vol_default = uniform_poincare.volume(1.0, dim=3, radius=1.5)
     assert jnp.allclose(vol.astype(jnp.float64), vol_default.astype(jnp.float64), rtol=1e-6)
 
 
 def test_log_prob_dtype_follows_input(dtype):
     """``log_prob`` returns ``x.dtype`` — no silent float64 upcast from the volume quadrature."""
-    manifold = Poincare(dtype=dtype)
+    Poincare(dtype=dtype)
     x_D = jnp.zeros(3, dtype=dtype)
-    assert uniform_poincare.log_prob(x_D, c=1.0, R=1.5, manifold_module=manifold).dtype == dtype
+    assert uniform_poincare.log_prob(x_D, 1.0, radius=1.5).dtype == dtype
 
     # The -inf branch must not upcast either: ``jnp.where`` takes the wider of its two arms.
     outside_D = jnp.array([0.8, 0.0, 0.0], dtype=dtype)
-    lp_outside = uniform_poincare.log_prob(outside_D, c=1.0, R=0.5, manifold_module=manifold)
+    lp_outside = uniform_poincare.log_prob(outside_D, 1.0, radius=0.5)
     assert lp_outside.dtype == dtype
     assert lp_outside == -jnp.inf
 
-    # And without an explicit manifold_module, where the default Poincare(x.dtype) is built.
-    assert uniform_poincare.log_prob(x_D, c=1.0, R=1.5).dtype == dtype
 
+@pytest.mark.parametrize(("x_dtype", "center_dtype"), [(jnp.float32, jnp.float64), (jnp.float64, jnp.float32)])
+def test_log_prob_computes_in_x_dtype(x_dtype, center_dtype):
+    """``x``'s dtype decides: a ``center`` of the other dtype is cast to it, and the log-volume is computed in it.
 
-@pytest.mark.parametrize(("manifold_dtype", "x_dtype"), [(jnp.float32, jnp.float64), (jnp.float64, jnp.float32)])
-def test_log_prob_computes_in_the_manifold_dtype(manifold_dtype, x_dtype):
-    """With an explicit ``manifold_module`` the manifold's dtype decides, not ``x``'s.
-
-    A float32 manifold with float64 points returned a float64 log-probability, from a float64 log-volume; it now
-    casts ``x`` (and ``center``) at the boundary, as the wrapped normals' ``log_prob`` does.
+    The oracle is the same call with the center pre-cast to ``x``'s dtype, so a regression that computes in the
+    promoted dtype and casts only the result is caught by value, not only by dtype.
     """
-    manifold = Poincare(dtype=manifold_dtype)
     x_ND = jnp.array([[0.1, -0.2, 0.05], [0.0, 0.0, 0.0], [0.9, 0.0, 0.0]], dtype=x_dtype)
-    center_D = jnp.array([0.05, 0.0, 0.0], dtype=x_dtype)
-    expected_N = uniform_poincare.log_prob(x_ND.astype(manifold_dtype), c=1.0, R=1.5, manifold_module=manifold)
-    for center in (None, center_D):
-        lp_N = uniform_poincare.log_prob(x_ND, c=1.0, R=1.5, center=center, manifold_module=manifold)
-        assert lp_N.dtype == manifold_dtype
-        if center is None:
-            np.testing.assert_array_equal(np.asarray(lp_N), np.asarray(expected_N))
-        else:
-            assert np.all(np.isfinite(np.asarray(lp_N[:2]))) and lp_N[2] == -jnp.inf
+    center_D = jnp.array([0.05, 0.0, 0.0], dtype=center_dtype)
+    lp_N = uniform_poincare.log_prob(x_ND, 1.0, radius=1.5, center=center_D)
+    expected_N = uniform_poincare.log_prob(x_ND, 1.0, radius=1.5, center=center_D.astype(x_dtype))
+    assert lp_N.dtype == x_dtype
+    np.testing.assert_array_equal(np.asarray(lp_N), np.asarray(expected_N))
+    assert np.all(np.isfinite(np.asarray(lp_N[:2]))) and lp_N[2] == -jnp.inf
 
 
 def test_sample_dtype_follows_center(dtype):
     """With no explicit ``dtype``, ``sample`` infers it from ``center`` (mirrors ``mu`` upstream)."""
     key = jax.random.PRNGKey(3)
     center_D = jnp.array([0.2, -0.1], dtype=dtype)
-    samples_ND = uniform_poincare.sample(key, n=2, c=1.0, R=1.0, sample_shape=(8,), center=center_D)
+    samples_ND = uniform_poincare.sample(key, 1.0, dim=2, radius=1.0, sample_shape=(8,), center=center_D)
     assert samples_ND.dtype == dtype
 
 
-def test_sample_dtype_follows_manifold_module(dtype):
-    """With neither ``dtype`` nor ``center``, the manifold's dtype decides."""
+def test_sample_dtype_defaults_to_jax_default_float():
+    """With neither ``dtype`` nor ``center``, JAX's default float dtype decides (float64 here: x64 is on)."""
     key = jax.random.PRNGKey(4)
-    manifold = Poincare(dtype=dtype)
-    samples_ND = uniform_poincare.sample(key, n=3, c=1.0, R=1.0, sample_shape=(8,), manifold_module=manifold)
-    assert samples_ND.dtype == dtype
+    samples_ND = uniform_poincare.sample(key, 1.0, dim=3, radius=1.0, sample_shape=(8,))
+    assert samples_ND.dtype == jnp.result_type(float)
 
 
 def test_sample_explicit_dtype_overrides_center(dtype):
-    """An explicit ``dtype`` wins over the inferred one.
-
-    No ``manifold_module`` here on purpose: a manifold instance casts its own outputs to its
-    own dtype, so passing a conflicting one would test ``ManifoldBase._cast``, not the
-    resolution order under test.
-    """
+    """An explicit ``dtype`` wins over the inferred one."""
     key = jax.random.PRNGKey(5)
     other = jnp.float64 if dtype == jnp.float32 else jnp.float32
     center_D = jnp.array([0.2, -0.1], dtype=other)
-    samples_ND = uniform_poincare.sample(key, n=2, c=1.0, R=1.0, sample_shape=(8,), center=center_D, dtype=dtype)
+    samples_ND = uniform_poincare.sample(key, 1.0, dim=2, radius=1.0, sample_shape=(8,), center=center_D, dtype=dtype)
     assert samples_ND.dtype == dtype
 
 
@@ -149,7 +136,7 @@ def test_sample_explicit_dtype_overrides_center(dtype):
 def test_sample_shape(n, dtype):
     """Output shape matches sample_shape + (n,)."""
     key = jax.random.PRNGKey(42)
-    samples = uniform_poincare.sample(key, n=n, c=1.0, R=1.5, sample_shape=(50,), dtype=dtype)
+    samples = uniform_poincare.sample(key, 1.0, dim=n, radius=1.5, sample_shape=(50,), dtype=dtype)
     assert samples.shape == (50, n)
     assert samples.dtype == dtype
 
@@ -157,14 +144,14 @@ def test_sample_shape(n, dtype):
 def test_sample_single(dtype):
     """Single sample (no sample_shape) returns shape (n,); jit reproduces the eager draw."""
     key = jax.random.PRNGKey(0)
-    manifold = Poincare(dtype=dtype)
-    x = uniform_poincare.sample(key, n=3, c=1.0, R=1.0, dtype=dtype, manifold_module=manifold)
+    Poincare(dtype=dtype)
+    x = uniform_poincare.sample(key, 1.0, dim=3, radius=1.0, dtype=dtype)
     assert x.shape == (3,)
 
     # Folded in from the former standalone test_sample_jit, which only re-asserted the shape.
     @jax.jit
     def _sample(k):
-        return uniform_poincare.sample(k, n=3, c=1.0, R=1.0, dtype=dtype, manifold_module=manifold)
+        return uniform_poincare.sample(k, 1.0, dim=3, radius=1.0, dtype=dtype)
 
     assert jnp.allclose(_sample(key), x, atol=1e-6)
 
@@ -172,7 +159,7 @@ def test_sample_single(dtype):
 def test_sample_batch_shape(dtype):
     """Multi-dimensional sample_shape works."""
     key = jax.random.PRNGKey(1)
-    samples = uniform_poincare.sample(key, n=2, c=1.0, R=1.0, sample_shape=(4, 5), dtype=dtype)
+    samples = uniform_poincare.sample(key, 1.0, dim=2, radius=1.0, sample_shape=(4, 5), dtype=dtype)
     assert samples.shape == (4, 5, 2)
 
 
@@ -183,7 +170,7 @@ def test_samples_in_poincare_ball(dtype):
     """All samples satisfy ||x|| < 1/√c."""
     key = jax.random.PRNGKey(7)
     c = 0.5
-    samples = uniform_poincare.sample(key, n=3, c=c, R=2.0, sample_shape=(500,), dtype=dtype)
+    samples = uniform_poincare.sample(key, c, dim=3, radius=2.0, sample_shape=(500,), dtype=dtype)
     norms = jnp.sqrt(jnp.sum(samples**2, axis=-1))
     ball_radius = 1.0 / jnp.sqrt(c)
     assert jnp.all(norms < ball_radius), f"Max norm {jnp.max(norms)} >= ball radius {ball_radius}"
@@ -199,7 +186,7 @@ def test_samples_within_geodesic_ball(c, dtype):
     key = jax.random.PRNGKey(8)
     manifold = Poincare(dtype=dtype)
     R = 1.5
-    samples = uniform_poincare.sample(key, n=3, c=c, R=R, sample_shape=(500,), dtype=dtype, manifold_module=manifold)
+    samples = uniform_poincare.sample(key, c, dim=3, radius=R, sample_shape=(500,), dtype=dtype)
     assert samples.shape == (500, 3)
     dists = jax.vmap(lambda x: manifold.dist_0(x, c))(samples)
     # Allow small numerical tolerance
@@ -212,9 +199,7 @@ def test_samples_within_geodesic_ball_nonorigin_center(dtype):
     manifold = Poincare(dtype=dtype)
     c, R = 1.0, 1.0
     center = jnp.array([0.3, 0.1], dtype=dtype)
-    samples = uniform_poincare.sample(
-        key, n=2, c=c, R=R, sample_shape=(500,), center=center, dtype=dtype, manifold_module=manifold
-    )
+    samples = uniform_poincare.sample(key, c, dim=2, radius=R, sample_shape=(500,), center=center, dtype=dtype)
     dists = jax.vmap(lambda x: manifold.dist(x, center, c))(samples)
     assert jnp.all(dists <= R + 1e-5), f"Max dist {jnp.max(dists)} > R={R}"
 
@@ -229,7 +214,7 @@ def test_radial_cdf_n2(dtype, tolerance):
     c, R = 1.0, 2.0
     n_samples = 5000
 
-    samples = uniform_poincare.sample(key, n=2, c=c, R=R, sample_shape=(n_samples,), dtype=dtype, manifold_module=manifold)
+    samples = uniform_poincare.sample(key, c, dim=2, radius=R, sample_shape=(n_samples,), dtype=dtype)
     dists = jax.vmap(lambda x: manifold.dist_0(x, c))(samples)
 
     # Theoretical CDF: F(r) = (cosh(√c·r) - 1) / (cosh(√c·R) - 1)
@@ -252,10 +237,10 @@ def test_radial_cdf_n2(dtype, tolerance):
 def test_log_prob_constant_inside(dtype, tolerance):
     """log_prob is constant for all points inside the ball."""
     key = jax.random.PRNGKey(99)
-    manifold = Poincare(dtype=dtype)
+    Poincare(dtype=dtype)
     c, R = 1.0, 1.5
-    samples = uniform_poincare.sample(key, n=3, c=c, R=R, sample_shape=(100,), dtype=dtype, manifold_module=manifold)
-    lps = uniform_poincare.log_prob(samples, c=c, R=R, manifold_module=manifold)
+    samples = uniform_poincare.sample(key, c, dim=3, radius=R, sample_shape=(100,), dtype=dtype)
+    lps = uniform_poincare.log_prob(samples, c, radius=R)
     # All values should be identical
     atol, _ = tolerance
     assert jnp.allclose(lps, lps[0], atol=atol), f"log_prob not constant: std={jnp.std(lps)}"
@@ -264,16 +249,16 @@ def test_log_prob_constant_inside(dtype, tolerance):
 def test_log_prob_equals_neg_log_volume(dtype, tolerance):
     """log_prob inside ball equals -log(volume)."""
     atol, _ = tolerance
-    manifold = Poincare(dtype=dtype)
+    Poincare(dtype=dtype)
     c, R, n = 1.0, 1.5, 3
     x = jnp.zeros(n, dtype=dtype)  # Origin is inside the ball
-    lp = uniform_poincare.log_prob(x, c=c, R=R, manifold_module=manifold)
-    vol = uniform_poincare.volume(c=c, n=n, R=R)
+    lp = uniform_poincare.log_prob(x, c, radius=R)
+    vol = uniform_poincare.volume(c, dim=n, radius=R)
     expected = -jnp.log(vol)
     assert jnp.allclose(lp, expected, atol=atol), f"lp={lp}, expected={expected}"
 
     # Folded in from the former standalone test_log_prob_jit, which only asserted isfinite.
-    lp_jit = jax.jit(lambda xi: uniform_poincare.log_prob(xi, c=c, R=R, manifold_module=manifold))(x)
+    lp_jit = jax.jit(lambda xi: uniform_poincare.log_prob(xi, c, radius=R))(x)
     assert jnp.allclose(lp_jit, lp, atol=atol)
 
 
@@ -289,12 +274,14 @@ def test_log_prob_float32_tracks_float64_where_the_volume_overflows(n: int, c: f
     maximum at n = 11, R = 10 and the log-probability inside the ball came out ``-inf``
     (expected -93.80). Rows without overflow pin that the log-space form keeps their values.
     """
-    lp32 = uniform_poincare.log_prob(jnp.zeros(n, dtype=jnp.float32), c=c, R=R)
-    lp64 = uniform_poincare.log_prob(jnp.zeros(n, dtype=jnp.float64), c=c, R=R)
+    lp32 = uniform_poincare.log_prob(jnp.zeros(n, dtype=jnp.float32), c, radius=R)
+    lp64 = uniform_poincare.log_prob(jnp.zeros(n, dtype=jnp.float64), c, radius=R)
     assert lp32.dtype == jnp.float32
     np.testing.assert_allclose(float(lp32), float(lp64), rtol=1e-6)
     # float64 agrees with -log of the float64 volume (finite there for every row).
-    np.testing.assert_allclose(float(lp64), -float(jnp.log(uniform_poincare.volume(c, n, R, dtype=jnp.float64))), rtol=1e-13)
+    np.testing.assert_allclose(
+        float(lp64), -float(jnp.log(uniform_poincare.volume(c, dim=n, radius=R, dtype=jnp.float64))), rtol=1e-13
+    )
 
 
 @pytest.mark.parametrize("n", [1, 2, 5])
@@ -307,7 +294,9 @@ def test_log_volume_of_a_radius_zero_ball_is_neg_inf(n: int, dtype):
     log_vol = uniform_poincare._log_volume(1.0, n, 0.0, dtype)
     assert log_vol == -jnp.inf, f"expected -inf, got {log_vol}"
     # R > 0: the log-space form agrees with the log of the volume (for n = 1 that is log(2R)).
-    expected = np.log(2 * 0.7) if n == 1 else float(jnp.log(uniform_poincare.volume(4.0, n, 0.7, dtype=jnp.float64)))
+    expected = (
+        np.log(2 * 0.7) if n == 1 else float(jnp.log(uniform_poincare.volume(4.0, dim=n, radius=0.7, dtype=jnp.float64)))
+    )
     # float32: a 64-term logsumexp of float32 logs; 2.4e-6 off on an A100, below 1e-6 on CPU.
     rtol = 1e-5 if dtype == jnp.float32 else 1e-12
     np.testing.assert_allclose(float(uniform_poincare._log_volume(4.0, n, 0.7, dtype)), expected, rtol=rtol)
@@ -315,42 +304,42 @@ def test_log_volume_of_a_radius_zero_ball_is_neg_inf(n: int, dtype):
 
 def test_log_prob_neg_inf_outside(dtype):
     """log_prob is -inf for points outside the geodesic ball."""
-    manifold = Poincare(dtype=dtype)
+    Poincare(dtype=dtype)
     c, R = 1.0, 0.5
     # A point far from origin (but still in Poincaré ball)
     x = jnp.array([0.8, 0.0], dtype=dtype)
-    lp = uniform_poincare.log_prob(x, c=c, R=R, manifold_module=manifold)
+    lp = uniform_poincare.log_prob(x, c, radius=R)
     assert lp == -jnp.inf, f"Expected -inf, got {lp}"
 
 
 def test_log_prob_nonorigin_center(dtype, tolerance):
     """log_prob works with non-origin center."""
     atol, _ = tolerance
-    manifold = Poincare(dtype=dtype)
+    Poincare(dtype=dtype)
     c, R = 1.0, 1.0
     center = jnp.array([0.3, 0.0], dtype=dtype)
 
     # Center itself should be inside
-    lp_center = uniform_poincare.log_prob(center, c=c, R=R, center=center, manifold_module=manifold)
-    vol = uniform_poincare.volume(c=c, n=2, R=R)
+    lp_center = uniform_poincare.log_prob(center, c, radius=R, center=center)
+    vol = uniform_poincare.volume(c, dim=2, radius=R)
     assert jnp.allclose(lp_center, -jnp.log(vol), atol=atol)
 
     # A point far from center should be outside
     far_point = jnp.array([-0.8, 0.0], dtype=dtype)
-    lp_far = uniform_poincare.log_prob(far_point, c=c, R=R, center=center, manifold_module=manifold)
+    lp_far = uniform_poincare.log_prob(far_point, c, radius=R, center=center)
     assert lp_far == -jnp.inf
 
 
 def test_log_prob_batch(dtype, tolerance):
     """log_prob handles batched inputs."""
     atol, _ = tolerance
-    manifold = Poincare(dtype=dtype)
+    Poincare(dtype=dtype)
     c, R = 1.0, 1.5
     key = jax.random.PRNGKey(55)
-    samples = uniform_poincare.sample(key, n=2, c=c, R=R, sample_shape=(20,), dtype=dtype, manifold_module=manifold)
-    lps = uniform_poincare.log_prob(samples, c=c, R=R, manifold_module=manifold)
+    samples = uniform_poincare.sample(key, c, dim=2, radius=R, sample_shape=(20,), dtype=dtype)
+    lps = uniform_poincare.log_prob(samples, c, radius=R)
     assert lps.shape == (20,)
-    vol = uniform_poincare.volume(c=c, n=2, R=R, dtype=dtype)
+    vol = uniform_poincare.volume(c, dim=2, radius=R, dtype=dtype)
     expected = -jnp.log(vol)
     assert jnp.allclose(lps, expected, atol=atol)
 
@@ -365,30 +354,30 @@ def test_log_prob_arbitrary_leading_axes(sample_shape, dtype, tolerance):
     did handle, kept here so the flatten/reshape can't regress them.
     """
     atol, _ = tolerance
-    manifold = Poincare(dtype=dtype)
+    Poincare(dtype=dtype)
     c, R, n = 1.0, 1.5, 2
     key = jax.random.PRNGKey(56)
-    samples_SD = uniform_poincare.sample(key, n=n, c=c, R=R, sample_shape=sample_shape, dtype=dtype, manifold_module=manifold)
+    samples_SD = uniform_poincare.sample(key, c, dim=n, radius=R, sample_shape=sample_shape, dtype=dtype)
 
-    lps_S = uniform_poincare.log_prob(samples_SD, c=c, R=R, manifold_module=manifold)
+    lps_S = uniform_poincare.log_prob(samples_SD, c, radius=R)
     assert lps_S.shape == sample_shape
     assert lps_S.dtype == dtype
 
     # Same values as the flattened call, so the reshape is not scrambling the layout.
-    lps_flat_T = uniform_poincare.log_prob(samples_SD.reshape(-1, n), c=c, R=R, manifold_module=manifold)
+    lps_flat_T = uniform_poincare.log_prob(samples_SD.reshape(-1, n), c, radius=R)
     assert jnp.allclose(lps_S.reshape(-1), lps_flat_T, atol=atol)
 
 
 def test_log_prob_leading_axes_mixed_inside_outside(dtype):
     """A rank-3 input keeps the inside/-inf verdict aligned with each point's position."""
-    manifold = Poincare(dtype=dtype)
+    Poincare(dtype=dtype)
     c, R = 1.0, 0.5
     # (2, 2, 2): row 0 inside the ball around the origin, row 1 outside it.
     x_ABD = jnp.array(
         [[[0.0, 0.0], [0.05, 0.05]], [[0.8, 0.0], [0.0, -0.85]]],
         dtype=dtype,
     )
-    lps_AB = uniform_poincare.log_prob(x_ABD, c=c, R=R, manifold_module=manifold)
+    lps_AB = uniform_poincare.log_prob(x_ABD, c, radius=R)
     assert lps_AB.shape == (2, 2)
     assert bool(jnp.all(jnp.isfinite(lps_AB[0])))
     assert bool(jnp.all(lps_AB[1] == -jnp.inf))
@@ -436,9 +425,7 @@ def test_radial_law_matches_reference_cdf_rejection_branch(n: int, c: float, R: 
     test in the file (containment, shape, dtype, log_prob) stays green.
     """
     manifold = Poincare(dtype=_F64)
-    samples_ND = uniform_poincare.sample(
-        jax.random.PRNGKey(20), n=n, c=c, R=R, sample_shape=(_KS_N,), dtype=_F64, manifold_module=manifold
-    )
+    samples_ND = uniform_poincare.sample(jax.random.PRNGKey(20), c, dim=n, radius=R, sample_shape=(_KS_N,), dtype=_F64)
     radii_N = np.asarray(jax.vmap(lambda x_D: manifold.dist_0(x_D, c))(samples_ND))
     statistic = scipy.stats.kstest(radii_N, lambda r: _radial_cdf_reference(r, c, R, n)).statistic
     assert statistic < _KS_MAX_D, f"KS statistic {statistic:.4f} against p(r) ∝ sinh^{n - 1}(√c·r)"
@@ -457,14 +444,7 @@ def test_radial_law_around_nonorigin_center(n: int, c: float, R: float) -> None:
     manifold = Poincare(dtype=_F64)
     center_D = jnp.asarray([0.3, -0.15] + [0.1] * (n - 2), dtype=_F64) / np.sqrt(c)
     samples_ND = uniform_poincare.sample(
-        jax.random.PRNGKey(21),
-        n=n,
-        c=c,
-        R=R,
-        sample_shape=(_KS_N,),
-        center=center_D,
-        dtype=_F64,
-        manifold_module=manifold,
+        jax.random.PRNGKey(21), c, dim=n, radius=R, sample_shape=(_KS_N,), center=center_D, dtype=_F64
     )
 
     radii_N = np.asarray(jax.vmap(lambda x_D: manifold.dist(x_D, center_D, c))(samples_ND))
@@ -512,9 +492,7 @@ def test_rejection_sampler_terminates_in_high_dimension(n: int, R: float) -> Non
     c = 1.0
     n_samples = 256
     manifold = Poincare(dtype=_F64)
-    samples_ND = uniform_poincare.sample(
-        jax.random.PRNGKey(23), n=n, c=c, R=R, sample_shape=(n_samples,), dtype=_F64, manifold_module=manifold
-    )
+    samples_ND = uniform_poincare.sample(jax.random.PRNGKey(23), c, dim=n, radius=R, sample_shape=(n_samples,), dtype=_F64)
     assert samples_ND.shape == (n_samples, n)
     assert bool(jnp.isfinite(samples_ND).all())
 
@@ -546,7 +524,7 @@ def test_small_radius_float32_samples_stay_inside_and_follow_the_law(n: int) -> 
     c = 0.5
     R = float(1e-3 / np.sqrt(c))
     manifold = Poincare(dtype=_F64)
-    samples_ND = uniform_poincare.sample(jax.random.PRNGKey(24), n=n, c=c, R=R, sample_shape=(_KS_N,), dtype=jnp.float32)
+    samples_ND = uniform_poincare.sample(jax.random.PRNGKey(24), c, dim=n, radius=R, sample_shape=(_KS_N,), dtype=jnp.float32)
     radii_N = np.asarray(jax.vmap(lambda x_D: manifold.dist_0(x_D, c))(samples_ND.astype(_F64)))
     assert np.all(radii_N <= R * (1 + 4 * np.finfo(np.float32).eps)), f"max radius {radii_N.max() / R:.4f}·R"
     statistic = scipy.stats.kstest(radii_N, lambda r: _radial_cdf_reference(r, c, R, n)).statistic
@@ -571,7 +549,7 @@ def test_rejection_sampler_terminates_outside_its_float32_range(scaled_R: float)
     """
     c = 0.5
     R = float(scaled_R / np.sqrt(c))
-    samples_ND = uniform_poincare.sample(jax.random.PRNGKey(25), n=3, c=c, R=R, sample_shape=(64,), dtype=jnp.float32)
+    samples_ND = uniform_poincare.sample(jax.random.PRNGKey(25), c, dim=3, radius=R, sample_shape=(64,), dtype=jnp.float32)
     assert samples_ND.shape == (64, 3)
     assert bool(jnp.isfinite(samples_ND).all())
 
@@ -627,7 +605,7 @@ def test_n1_sample_is_uniform_in_geodesic_distance() -> None:
     """``sample`` for n = 1: the geodesic distance to the center is U(0, R), with both signs equally likely."""
     c, R = 0.5, 3.0
     manifold = Poincare(dtype=_F64)
-    samples_N1 = uniform_poincare.sample(jax.random.PRNGKey(31), n=1, c=c, R=R, sample_shape=(_KS_N,), dtype=_F64)
+    samples_N1 = uniform_poincare.sample(jax.random.PRNGKey(31), c, dim=1, radius=R, sample_shape=(_KS_N,), dtype=_F64)
     radii_N = np.asarray(jax.vmap(lambda x_D: manifold.dist_0(x_D, c))(samples_N1))
     statistic = scipy.stats.kstest(radii_N, scipy.stats.uniform(loc=0.0, scale=R).cdf).statistic
     assert statistic < _KS_MAX_D, f"KS statistic {statistic:.4f} against U(0, R)"
@@ -642,8 +620,8 @@ def test_volume_float32_tracks_float64_where_the_sphere_area_factor_overflows(n:
     on (n = 72: Γ(36) ≈ 1.0e40), although the volume itself is a normal float32 number. ``volume`` is now
     ``exp(_log_volume)``, whose float32 error grows like ``eps·|log volume|``.
     """
-    v32 = float(uniform_poincare.volume(1.0, n, R, dtype=jnp.float32))
-    v64 = float(uniform_poincare.volume(1.0, n, R, dtype=_F64))
+    v32 = float(uniform_poincare.volume(1.0, dim=n, radius=R, dtype=jnp.float32))
+    v64 = float(uniform_poincare.volume(1.0, dim=n, radius=R, dtype=_F64))
     assert np.finfo(np.float32).tiny < v64 < np.finfo(np.float32).max, "case is outside float32's normal range"
     np.testing.assert_allclose(v32, v64, rtol=2e-5)
 
@@ -692,11 +670,34 @@ def test_negative_radius_is_rejected() -> None:
     """A geodesic ball has R ≥ 0; ``volume``, ``sample`` and ``log_prob`` used to accept R < 0 (volume -5.1 at R = -1)."""
     x_D = jnp.zeros(3, dtype=_F64)
     with pytest.raises(ValueError, match="R must be"):
-        uniform_poincare.volume(1.0, 3, -1.0)
+        uniform_poincare.volume(1.0, dim=3, radius=-1.0)
     with pytest.raises(ValueError, match="R must be"):
-        uniform_poincare.sample(jax.random.PRNGKey(0), n=3, c=1.0, R=-1.0)
+        uniform_poincare.sample(jax.random.PRNGKey(0), 1.0, dim=3, radius=-1.0)
     with pytest.raises(ValueError, match="R must be"):
-        uniform_poincare.log_prob(x_D, c=1.0, R=jnp.asarray(-0.5, dtype=_F64))
+        uniform_poincare.log_prob(x_D, 1.0, radius=jnp.asarray(-0.5, dtype=_F64))
     # R = 0 stays valid (the radius-zero ball), and a traced R is not inspected.
-    assert float(uniform_poincare.volume(1.0, 3, 0.0)) == 0.0
-    assert jax.jit(lambda R: uniform_poincare.log_prob(x_D, c=1.0, R=R))(jnp.asarray(1.0, dtype=_F64)).shape == ()
+    assert float(uniform_poincare.volume(1.0, dim=3, radius=0.0)) == 0.0
+    assert jax.jit(lambda R: uniform_poincare.log_prob(x_D, 1.0, radius=R))(jnp.asarray(1.0, dtype=_F64)).shape == ()
+
+
+def test_c_dim_and_radius_are_required():
+    """2.0 signature: ``sample(key, c, *, dim, radius, ...)``, ``log_prob(x, c, *, radius, ...)``,
+    ``volume(c, *, dim, radius, ...)``; the 1.x names ``n`` and ``R`` are gone."""
+    key = jax.random.PRNGKey(0)
+    x_D = jnp.zeros(3)
+    with pytest.raises(TypeError):
+        uniform_poincare.sample(key, dim=3, radius=1.0)
+    with pytest.raises(TypeError):
+        uniform_poincare.sample(key, 1.0, radius=1.0)
+    with pytest.raises(TypeError):
+        uniform_poincare.sample(key, 1.0, dim=3)
+    with pytest.raises(TypeError):
+        uniform_poincare.sample(key, 3, 1.0, 1.0)
+    with pytest.raises(TypeError):
+        uniform_poincare.log_prob(x_D, 1.0)
+    with pytest.raises(TypeError):
+        uniform_poincare.log_prob(x_D, radius=1.0)
+    with pytest.raises(TypeError):
+        uniform_poincare.volume(1.0, dim=3)
+    with pytest.raises(TypeError):
+        uniform_poincare.volume(1.0, n=3, R=1.0)

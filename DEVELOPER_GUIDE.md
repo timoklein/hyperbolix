@@ -9,7 +9,7 @@ uv sync --locked --dev
 uv run pre-commit install
 ```
 
-Source is in `hyperbolix/` (`manifolds/`, `nn_layers/`, `optim/`,
+Source is in `hyperbolix/` (`manifolds/`, `nn/`, `optim/`,
 `decomposition/`, `distributions/`, `utils/`), tests in `tests/`, docs in `docs/`.
 Update dependencies with `uv lock --upgrade` (or `--upgrade-package jax`), then
 `uv sync --locked --dev`.
@@ -43,18 +43,39 @@ Pyright is configured in `pyproject.toml` (`[tool.pyright]`, `typeCheckingMode =
 uv run pytest -n auto
 
 # A directory, a file, one test
-uv run pytest tests/nn_layers/
-uv run pytest tests/nn_layers/test_hyperboloid_fgg.py
+uv run pytest tests/nn/
+uv run pytest tests/nn/test_hyperboloid_fgg.py
 uv run pytest tests/test_manifolds.py::test_dist_properties -v
 
-# Fast slice: dimension 2, float32 only (ids spell the dimension as a bare
-# number, e.g. [PoincareBall-c1-2-float32-10]; 134 of 650 tests in test_manifolds.py)
-uv run pytest -k "2-float32"
+# Fast slice: dimension 2, float32 only (ids read manifold-curvature-dtype-seed-dimension,
+# e.g. [PoincareBall-c1-float32-10-2]; 131 of 729 tests in test_manifolds.py)
+uv run pytest tests/test_manifolds.py -k "float32-10-2"
 ```
 
-Out of memory: use fewer xdist workers (`-n 4`) or the `-k "2-float32"` slice.
+Out of memory: use fewer xdist workers (`-n 4`) or the `-k "float32-10-2"` slice.
 Passes locally but fails in CI: check `uv lock --check` and `.python-version`
 (the Python version CI uses).
+
+### Running the test suite on a GPU
+
+The float32 bounds in the tests are measured on CPU, which CI uses. The suite passes on an A100
+too. A few tests cannot hold their CPU bound on a GPU: they take a GPU bound or reference from
+the session fixture `on_gpu` (`tests/conftest.py`, true when JAX's default backend is a GPU),
+and on CPU every test checks what it checked before. Each GPU bound covers the value measured
+on an A100 by a factor of about 1.5 to 2, and the test states both. `grep -rn on_gpu tests/`
+lists these tests. Two GPU processes can compile the same program differently under load; the
+user guide's page "Precision on GPUs" gives the XLA flag that makes the program independent of
+the load. A test that compares two compiled programs bit for bit can therefore fail on a busy GPU
+(two did, by 4 ulp and by 9.5e-7): rerun it with that flag, and if it then passes, give it an
+`on_gpu` bound.
+
+### The barriers in the Möbius `expmap`
+
+The Poincaré and stereographic `expmap` (`hyperbolix/manifolds/_gyrovector_core.py`) materialize
+both Gram-Schmidt passes with `jax.lax.optimization_barrier`, so that every consumer reads one
+copy. Without them an A100 recomputed a pass in each fusion, and tiny antiparallel steps from a
+base point at the cap left the ball by up to 16 %. Inside a larger jitted program the barriers
+change fusion, so results move at rounding level. Keep the barriers when editing `expmap`.
 
 ## CI
 
@@ -113,14 +134,14 @@ adding a neural network layer, and contributing documentation.
 1. **Implement the `Manifold` protocol** (`hyperbolix/manifolds/protocol.py`)
    on a new class. Required methods, all single-point `(dim,) → scalar` or
    `(dim,) → (dim,)`:
-    - `proj`, `dist`, `dist_0`
+    - `origin`, `proj`, `dist`, `dist_0`
     - `expmap`, `expmap_0`, `logmap`, `logmap_0`
-    - `addition`, `scalar_mul`, `retraction`
+    - `addition`, `gyro_difference`, `scalar_mul`, `retraction`
     - `ptransp`, `ptransp_0`
     - `tangent_inner`, `tangent_norm`, `tangent_proj`
     - `egrad2rgrad`, `is_in_manifold`, `is_in_tangent_space`
-    - a `dtype` attribute and `_cast` (inherit from `ManifoldBase` to get
-      these, the `c` property and the dtype casting)
+    - a `dtype` attribute, `_cast`, and `_cast_c` (inherit from `ManifoldBase` to get
+      these and the dtype casting)
 2. **Add to exports**: `hyperbolix/manifolds/__init__.py`.
 3. **Wire into tests**: extend `manifold_and_c` in `tests/conftest.py` so
    your manifold gets exercised by the shared test suite (parametrized over
@@ -131,38 +152,52 @@ adding a neural network layer, and contributing documentation.
     - API reference: add a `:::` autoreference block in
       `docs/api-reference/manifolds.md`.
     - User guide: add a row to the "Choosing a Manifold" decision table in
-      `docs/user-guide/manifolds.md` and to the convention cheat-sheet.
+      `docs/user-guide/manifolds.md` and update its
+      `Dimension and Curvature Conventions` section if needed.
 
-Manifolds themselves stay plain, immutable Python classes with a static `c`
-— don't add a `learnable=True` constructor flag or an `_c_raw` param to the
-manifold. Learnable curvature is a separate concern, handled by wrapping the
-manifold's `c` with a `hyperbolix.utils.curvature.LearnableCurvature`
-instance (an `nnx.Module`) on the *caller's* model and passing its output as
-`c` at call time; no changes to the manifold class are needed to support it.
+Manifolds themselves stay plain, immutable Python classes that store no
+curvature — don't add a `c` attribute, a `learnable=True` constructor flag, or
+a `_c_raw` parameter to a manifold. Every manifold method takes `c` at call
+time (including `Euclidean`). Learnable curvature is a separate concern: attach
+a `hyperbolix.utils.curvature.LearnableCurvature` instance (an `nnx.Module`) on
+the *caller's* model and pass its output as `c` at call time; no changes to the
+manifold class are needed to support it.
 
 ### Adding a New NN Layer
 
-1. **Pick the channel convention** matching the layer family (Hyperboloid
-   layers take ambient `d+1`; Poincaré / PV / normalization layers take
-   spatial `d`). See [Manifolds Guide §
-   Convention Cheat-Sheet](https://timoklein.github.io/hyperbolix/latest/user-guide/manifolds/#convention-cheat-sheet).
-2. **Use the family's init scale.** Standard He/Xavier is too large for
-   hyperbolic layers; reuse the convention of the closest family (fan-in-aware
-   uniform for HTC, norm-preserving fan-out normal for FGG — `reset_params=
-   "eye"`/`"lorentz_kaiming"` restores the older BatchNorm-regime reference —
-   fan-in-scaled normal for Poincaré PP, etc.). See
+1. **Follow the 2.0 dimension convention**: every dimension argument equals the
+   last axis of the tensor passed or returned — ambient `d + 1` (time
+   coordinate at index 0) for every `Hyperboloid` layer, normalization,
+   pooling, and positional encoding, and spatial `d` for all other models
+   (`Poincare`, `ProperVelocity`, `Klein`, `HalfSpace`, `Stereographic`,
+   `Euclidean`). See [Manifolds Guide § Dimension and Curvature
+   Conventions](https://timoklein.github.io/hyperbolix/latest/user-guide/manifolds/#dimension-and-curvature-conventions)
+   (`docs/user-guide/manifolds.md#dimension-and-curvature-conventions`).
+2. **Use the family's init scale.** Standard He/Xavier is too large for most
+   hyperbolic layers; reuse the convention of the closest family (fan-in
+   uniform for `HyperboloidHTCLinear`, norm-preserving fan-out normal with
+   `init="fan_out"` and automatic `init_gain=None` for FGG —
+   `init="eye"`/`"lorentz_kaiming"` restores the older BatchNorm-regime
+   reference — `init="row_norm"` for `PoincarePPLinear` and
+   `HyperboloidPLFCLinear`, etc.). See
    `docs/user-guide/nn-layers.md#initialization-scales`.
-3. **Layer constructor conventions**:
-    - Accept `manifold_module` (a `Manifold`-protocol instance), not raw
-      functions
-    - Accept `rngs: nnx.Rngs` keyword-only
-    - Name trainable params `kernel` and `bias`
-    - Accept `c` (or `c_in` / `c_out`) at **call time**, not in `__init__`
-4. **Add tests** under `tests/nn_layers/test_<your_layer>.py`, parametrized
+3. **Layer constructor and call conventions**:
+    - Make all constructor arguments keyword-only (`def __init__(self, *, ...)`)
+      and instantiate or call manifold helpers internally rather than accepting
+      a manifold object
+    - Accept `dtype: DTypeLike | None = None` (compute and output dtype; `None`
+      follows the input dtype), `param_dtype: DTypeLike = jnp.float32`, and
+      `rngs: nnx.Rngs`
+    - Name trainable params `kernel` and `bias`, and use the unified init
+      arguments (`init`, `init_scale`, `init_gain`, `init_bias`, `norm_eps`)
+    - Accept `c` at **call time**, never in `__init__` (except the `c` tag
+      forwarded to `ManifoldParam`), with call signature `(x, c, ...)` and all
+      post-`c` arguments (such as optional `c_out`) keyword-only
+4. **Add tests** under `tests/nn/test_<your_layer>.py`, parametrized
    over the standard fixtures (`seed_jax`, `dtype`, `manifold_and_c`).
    Include at minimum: forward shape, JIT compatibility, gradient finite-ness,
    and an init-distribution sanity check.
-5. **Export** from `hyperbolix/nn_layers/__init__.py` and add to its `__all__`.
+5. **Export** from `hyperbolix/nn/__init__.py` and add to its `__all__`.
 6. **Document it**:
     - API reference: add a `:::` autoreference to the relevant page under
       `docs/api-reference/nn-layers/` (e.g. `linear.md`, `convolutional.md`,

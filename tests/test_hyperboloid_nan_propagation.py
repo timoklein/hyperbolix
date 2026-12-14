@@ -63,3 +63,21 @@ def test_proper_velocity_logmap_0_and_dist_propagate_nan(dtype) -> None:
     y_D = jnp.asarray([0.3, -0.4], dtype=dtype)
     assert np.isnan(float(manifold.dist(jnp.asarray([jnp.nan, 0.0], dtype=dtype), y_D, 1.0)))
     assert np.all(np.isnan(np.asarray(manifold.logmap_0(y_D, jnp.nan))))
+
+
+@pytest.mark.parametrize("dtype", _DTYPES, ids=_IDS)
+def test_gyro_difference_with_overflowed_time_is_nonfinite(dtype) -> None:
+    """An overflowed time coordinate (x_0 = +inf) must stay non-finite in ``gyro_difference``,
+    including when either point's spatial part lies inside ``_NEAR_ORIGIN``."""
+    manifold = Hyperboloid(dtype=dtype)
+    origin_A = manifold.origin(1.0, dim=3)
+    near_A = manifold.expmap_0(jnp.asarray([0.0, 0.03, -0.04], dtype=dtype), 1.0)
+    far_A = manifold.expmap_0(jnp.asarray([0.0, 1.5, -1.2], dtype=dtype), 1.0)
+
+    for xs in ([0.0, 0.0], [0.03, -0.04], [1.5, -1.2]):
+        inf_A = jnp.asarray([jnp.inf, *xs], dtype=dtype)
+        for other_A in (origin_A, near_A, far_A):
+            res_xy = manifold.gyro_difference(inf_A, other_A, 1.0)
+            res_yx = manifold.gyro_difference(other_A, inf_A, 1.0)
+            assert not bool(jnp.all(jnp.isfinite(res_xy))), f"gyro_difference({inf_A}, {other_A}) = {res_xy}"
+            assert not bool(jnp.all(jnp.isfinite(res_yx))), f"gyro_difference({other_A}, {inf_A}) = {res_yx}"

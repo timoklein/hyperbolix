@@ -12,7 +12,7 @@ Use jax.vmap for batching and jax.jit for compilation:
 
     >>> import jax
     >>> import jax.numpy as jnp
-    >>> from hyperbolix.manifolds.hyperboloid import Hyperboloid, VERSION_DEFAULT
+    >>> from hyperbolix.manifolds.hyperboloid import Hyperboloid
     >>>
     >>> # Single point operations (points in ambient R^(dim+1))
     >>> x = jnp.array([1.0, 0.1, 0.2])  # Will be projected
@@ -20,38 +20,35 @@ Use jax.vmap for batching and jax.jit for compilation:
     >>> manifold = Hyperboloid(dtype=jnp.float32)
     >>> x = manifold.proj(x, c=1.0)
     >>> y = manifold.proj(y, c=1.0)
-    >>> distance = manifold.dist(x, y, c=1.0, version_idx=VERSION_DEFAULT)
+    >>> distance = manifold.dist(x, y, 1.0)
     >>>
     >>> # Batch operations with vmap
     >>> x_batch = jnp.array([[1.0, 0.1, 0.2], [1.0, 0.15, 0.25]])  # (batch, dim+1)
     >>> y_batch = jnp.array([[1.0, 0.3, 0.4], [1.0, 0.35, 0.45]])
-    >>> dist_batched = jax.vmap(manifold.dist, in_axes=(0, 0, None, None))
-    >>> distances = dist_batched(x_batch, y_batch, 1.0, VERSION_DEFAULT)
+    >>> dist_batched = jax.vmap(manifold.dist, in_axes=(0, 0, None))
+    >>> distances = dist_batched(x_batch, y_batch, 1.0)
     >>>
-    >>> # JIT compilation
-    >>> dist_jit = jax.jit(manifold.dist, static_argnames=['version_idx'])
-    >>> distance = dist_jit(x, y, c=1.0, version_idx=VERSION_DEFAULT)
+    >>> # JIT compilation; `smoothed` is a Python bool and stays static
+    >>> dist_jit = jax.jit(manifold.dist, static_argnames=['smoothed'])
+    >>> distance = dist_jit(x, y, 1.0, smoothed=True)
 
-Version Constants:
-    The same two slots select an arm of *both* the pairwise ``dist`` and the origin distance
-    ``dist_0``; the two are listed separately below because they are different implementations.
-    A ``version_idx`` outside {0, 1} raises ``ValueError``.
-
-    VERSION_DEFAULT (0):
+Distances:
+    ``smoothed=False`` (default):
         ``dist``: cancellation-free hyperbolic-haversine distance (hard floor at 0). Accurate at
         any representable radius — see the numerical-stability guide.
         ``dist_0``: ``arcsinh(√c·‖x_s‖)/√c``, read off the spatial part. Exact at every radius,
         no domain clamp, derivative bounded by 1.
-    VERSION_SMOOTHENED (1):
+    ``smoothed=True``:
         ``dist``: the same cancellation-free evaluation with a strictly-positive floor of
         ``2·arcsinh(10·eps)/√c`` applied in quadrature.
-        ``dist_0``: VERSION_DEFAULT with the spatial radius floored in quadrature, giving a floor
+        ``dist_0``: the default with the spatial radius floored in quadrature, giving a floor
         of ``arcsinh(20·eps)/√c`` — the same floor to first order.
 
 Note: Keep curvature parameter 'c' dynamic to support learnable curvature.
-Use version_idx as static argument for JIT (static_argnames=['version_idx']).
 """
 
+import functools
+import math
 from typing import NamedTuple
 
 import jax
@@ -63,8 +60,10 @@ from jaxtyping import Array, Float
 from ..utils.math_utils import (
     MIN_NORM,
     _arsinhc,
+    _arsinhc_series,
     _cosh_sqrt,
     _origin_series_mask,
+    _pow2_divisor,
     _safe_sq_norm_and_norm,
     _sinhc,
     asinh,
@@ -77,13 +76,9 @@ from ..utils.math_utils import (
     sinh,
 )
 from ..utils.precision import MATMUL_PRECISION
-from ._base import ManifoldBase, default_atol
+from ._base import ManifoldBase, _point_dim, default_atol
 from .poincare import _busemann_tangent_core
 from .protocol import ScalarCurvature
-
-# Version selection constants for _dist() and _dist_0()
-VERSION_DEFAULT = 0
-VERSION_SMOOTHENED = 1
 
 
 def _create_origin(c: ScalarCurvature, dim: int, dtype=jnp.float32) -> Float[Array, "dim_plus_1"]:
@@ -201,14 +196,6 @@ def _time_slot(x_spatial: Float[Array, "... n"], inv_c: Float[Array, "..."]) -> 
     of the same run are noisier, one round contaminated), and up to ~5 % at ``B = 4096, D = 32``,
     where the whole forward plus backward is under 0.1 ms.
 
-    Evidence (the ``logs/`` tree is gitignored and local):
-    ``logs/2026-09-04_safe_norm_hot_path_revert/vda/timing_D{32,128}/`` and
-    ``.../vda3/timing_D{32,128}/`` (the two H100 hosts),
-    ``.../kernels/branch_D{32,128}.json`` (before) and
-    ``.../kernels_final/branch_D{32,128}.json`` (after),
-    ``.../audit/gradient_fix_agent_report_c5eff23.md``, and
-    ``logs/2026-09-06_numerics_independent_review/timing/barrier/`` (the scalar-loss measurement).
-
     Args:
         x_spatial: Spatial part ``x_s``, reduced over the last axis
         inv_c: ``1/c``, broadcast against ``x_spatial.shape[:-1]``
@@ -301,7 +288,7 @@ def _proj_batch(x: Float[Array, "... dim_plus_1"], c: ScalarCurvature) -> Float[
 def _addition(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c: ScalarCurvature) -> Float[Array, "dim_plus_1"]:
     """Lorentz gyrovector addition ``x ⊕ y`` on the Hyperboloid.
 
-    Implements the gyroaddition of Chen et al. (2025b), adopted as the intrinsic Lorentz
+    Implements the gyroaddition of Chen et al. (2025), adopted as the intrinsic Lorentz
     addition by Shi et al. (2026), Eq. (1)::
 
         x ⊕ y = Exp_x( PT_{0→x}( Log_0(y) ) )
@@ -334,7 +321,6 @@ def _addition(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c: S
     with ``‖b‖ = 0.5`` is 9.7e-5 / 7.8e-4 / 8.0e-3 in geodesic error against the float64 result and
     its ``jax.grad`` w.r.t. ``b`` is within 1.4e-7 relative, where the previous spelling's gradient
     was off by 0.53 at ``a = 8`` and 1.9 at ``a = 10``.
-    (``logs/2026-09-08_hyperboloid_tangent_primitives/step1_equivalence.out``.)
 
     Calling :func:`_time_slot` directly rather than ``_proj(concatenate([0, s]))`` is a spelling
     choice with a measured GPU cost behind it, not a tidy-up. Under ``vmap`` + reverse-mode the
@@ -346,13 +332,10 @@ def _addition(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c: S
     against 88 µs for the same fusion rooted in a row reduction. Without the round trip the root is
     the ``f32[512]`` first stage of a flat sum and the kernel is fast again. Measured on an A100
     (jax 0.9.1, float32, ``c = 0.5``, ``B = 4096``, ``D = 64``, radius ~3) on
-    ``HypLinearHyperboloidPLFC(65, 65, use_gyro_bias=True)`` forward+backward: 2.41 ms -> 0.58 ms,
+    ``HyperboloidPLFCLinear(in_dim=65, out_dim=65, use_gyro_bias=True, ...)`` forward+backward: 2.41 ms -> 0.58 ms,
     against 0.61 ms for the pre-boost round-trip spelling; the forward is unchanged at ~0.21 ms.
     Bit-identical output and bit-identical ``∂L/∂gyro_bias`` (max relative deviation 0.0 on both),
-    so nothing numerical rides on it. Evidence (the ``logs/`` tree is gitignored and local):
-    ``logs/2026-09-08_hyperboloid_tangent_primitives/diag_plfc_ablations2_900f054.out`` (the
-    spelling battery), ``diag_plfc_kernels_{900f054,b586169}.out`` (the per-kernel profile that
-    attributes the cost) and ``diag_plfc_gpu_{900f054,b586169}.out``.
+    so nothing numerical rides on it.
 
     The one configuration no ambient spelling can serve is the **gyro-difference** ``(⊖x) ⊕ y``
     with ``y`` close to ``x``, where the boost's three ``O(e^{2a})`` terms cancel identically —
@@ -367,7 +350,7 @@ def _addition(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c: S
         Gyrovector sum x ⊕ y, shape (dim+1,)
 
     References:
-        Chen et al. "Hyperbolic neural networks: gyrovector operations on the Lorentz model." 2025b.
+        Chen et al. "Riemannian batch normalization: A gyro approach." arXiv:2509.07115v2, 2025, Eq. (26).
         Shi et al. "Intrinsic Lorentz Neural Network." ICLR 2026, Eq. (1).
     """
     res_s_D = _addition_spatial(x, y, c)
@@ -396,20 +379,11 @@ def _addition_spatial(
     return sqrt_c * y_A[0] * x_s_D + y_s_D + (c * xy / (1.0 + gamma)) * x_s_D
 
 
-def _pair_has_origin(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"]) -> Array:
-    """The polar directions are undefined exactly when either spatial endpoint is zero."""
-    return jnp.all(x[1:] == 0) | jnp.all(y[1:] == 0)
-
-
-def _pair_near_origin(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c: ScalarCurvature) -> Array:
-    """Use the regular chart where polar-direction derivatives amplify float32 rounding.
-
-    The scaled spatial radius is sqrt(c)*||x_s|| (not the geodesic radius).
-    A 1e-1 neighborhood protects small nonzero endpoints while retaining the polar
-    chart for close pairs at ordinary radii. Both endpoints need this protection.
-    """
-    sqrt_c = jnp.sqrt(jnp.asarray(c, dtype=x.dtype))
-    return sqrt_c * jnp.minimum(safe_norm(x[1:]), safe_norm(y[1:])) <= 1e-1
+# Scaled spatial radius √c·‖x_s‖ at or below which a point counts as near the origin. A pair with a near point
+# takes the displacement form of `_logmap_impl` and the Cartesian chart of `_gyro_difference_spatial`, and
+# `_polar_frame` gives its near point the divisor 1; a near base point takes the Cartesian chart of `_expmap_spatial` and
+# `_ptransp_spatial`.
+_NEAR_ORIGIN = 1e-1
 
 
 def _gyro_difference_spatial(
@@ -417,48 +391,51 @@ def _gyro_difference_spatial(
 ) -> Float[Array, "dim"]:
     """Spatial part of ``(⊖x) ⊕ y`` (see :func:`_gyro_difference`), without the time slot.
 
-    Near the origin (either scaled spatial radius at most 1e-1) the inverse boost in the Cartesian chart;
-    elsewhere the polar frame. Proper velocity calls this on lifted points. The time slot of a ``where``
+    Near the origin (either scaled spatial radius at most ``_NEAR_ORIGIN``) the inverse boost in the Cartesian
+    chart; elsewhere the polar frame. Proper velocity calls this on lifted points. The time slot of a ``where``
     over two on-sheet results is the time slot of the selected spatial part, so the hyperboloid wrapper
     computes the same operations in the same order as before the split.
 
     ``close_pairs`` (static) adds the coordinate-difference branch described in :func:`_gyro_difference`.
     """
-    use_cartesian = _pair_near_origin(x_A, y_A, c)
+    frame = _polar_frame(x_A, y_A, c)
+    # Use near_sel (pair_near & ~overflowed), not pair_near: an overflowed time coordinate
+    # (x_0 = inf) routed into _addition_spatial divides by (1 + inf) and silently returns a
+    # finite point instead of propagating non-finiteness through the far polar frame.
+    use_cartesian = frame.near_sel
     origin_A = _create_origin(c, x_A.shape[0] - 1, dtype=x_A.dtype)
     # Keep the unused ambient calculation finite for reverse mode at large radii.
     cart_x_A = jnp.where(use_cartesian, x_A, origin_A)
     cart_y_A = jnp.where(use_cartesian, y_A, origin_A)
     cartesian_s_D = _addition_spatial(cart_x_A.at[1:].multiply(-1), cart_y_A, c)
 
-    frame = _polar_frame(x_A, y_A, c)
     s_cos_phi, perp_y_D = _logmap_direction(frame)
     radial_far = (-2.0 / frame.sqrt_c) * frame.cosh_half * s_cos_phi
+    # x_dir_D is x̂ wherever the frame arm is selected (a far pair).
     if not close_pairs:
-        frame_s_D = radial_far * frame.x_hat_D + perp_y_D
+        frame_s_D = radial_far * frame.x_dir_D + perp_y_D
     else:
-        # Close pairs (S <= 0.5, the seam of `_logmap_frame`'s displacement spelling) keep the coordinate
-        # difference d = y_s - x_s explicit. The boost along x̂ leaves the part of y_s across x̂ unchanged,
-        # so perp_y = d - <d, x̂>·x̂, and the component along x̂ is (<d, x̂> - 2·S²·r_x)/(√c·x₀): the transport
-        # of `_logmap_frame`'s close-pair tangent d - 2·S²·x_s to the origin. Both round at eps·|d|, where
-        # `perp_y_D` and the radial gap behind `s_cos_phi` round at eps·r_y. S is sanitized before it is
-        # squared, as in `_logmap_frame`; √c·x₀ = cosh a >= 1 on the sheet, so its floor only guards a
-        # degenerate all-zero "point".
+        # Close pairs (S <= 0.5, the seam of `_logmap_impl`'s displacement form) keep the coordinate difference
+        # d = y_s - x_s explicit. The boost along x̂ leaves the part of y_s across x̂ unchanged, so
+        # perp_y = d - <d, x̂>·x̂, and the component along x̂ is (<d, x̂> - 2·S²·r_x)/(√c·x₀): the transport of the
+        # displacement-form tangent d - 2·S²·x_s to the origin. Both round at eps·|d|, where `perp_y_D` and the
+        # radial gap behind `s_cos_phi` round at eps·r_y. S² is the frame's polynomial, zero where unselected;
+        # √c·x₀ = cosh a >= 1 on the sheet, so its floor only guards a degenerate all-zero "point".
         close_pair = frame.sinh_half <= 0.5
-        small_s = jnp.where(close_pair, frame.sinh_half, 0.0)
+        s_sq_close = _sq_where(frame.sinh_half_sq, close_pair & ~use_cartesian)
         diff_D = y_A[1:] - x_A[1:]
-        diff_radial = jnp.dot(diff_D, frame.x_hat_D, precision=MATMUL_PRECISION)
-        perp_close_D = diff_D - diff_radial * frame.x_hat_D
-        radial_close = (diff_radial - (2.0 * small_s**2) * frame.r_x) / floor_at(frame.sqrt_c * frame.x_time, MIN_NORM)
+        diff_radial = jnp.dot(diff_D, frame.x_dir_D, precision=MATMUL_PRECISION)
+        perp_close_D = diff_D - diff_radial * frame.x_dir_D
+        radial_close = (diff_radial - (2.0 * s_sq_close) * frame.r_x_dir) / floor_at(frame.sqrt_c * frame.x_time, MIN_NORM)
 
-        # A pair whose two unit directions are bitwise equal (chord == 0) keeps `perp_y_D`, which is exactly
+        # A pair whose two unit directions are bitwise equal (chord² == 0) keeps `perp_y_D`, which is exactly
         # zero there; d - <d, x̂>·x̂ would leave eps·|d| of the cancelled radial part across x̂.
-        perp_D = jnp.where(close_pair & (frame.chord > 0), perp_close_D, perp_y_D)
+        perp_D = jnp.where(close_pair & (frame.chord_sq > 0), perp_close_D, perp_y_D)
         radial = jnp.where(close_pair, radial_close, radial_far)
         # Whatever of `perp_D` lies along x̂ is rounding, not signal (~eps·r_y in the unit-vector form):
         # measure it and take it out of the radial coefficient.
-        residue = jnp.dot(perp_D, frame.x_hat_D, precision=MATMUL_PRECISION)
-        frame_s_D = perp_D + (radial - residue) * frame.x_hat_D
+        residue = jnp.dot(perp_D, frame.x_dir_D, precision=MATMUL_PRECISION)
+        frame_s_D = perp_D + (radial - residue) * frame.x_dir_D
     return jnp.where(use_cartesian, cartesian_s_D, frame_s_D)
 
 
@@ -513,7 +490,6 @@ def _gyro_difference(
     input-limited everywhere. This table describes the polar frame only; inside the near-origin
     neighborhood below (scaled spatial radius ≤ 1e-1) the Cartesian chart is used instead, where
     accuracy is limited to one float32 ulp of the operand radius, not this relative floor.
-    (``logs/2026-09-08_hyperboloid_tangent_primitives/step2c_gyro_difference_accuracy.out``.)
 
     The general :func:`_addition` deliberately keeps the ambient boost: for the ordinary gyro-bias
     ``x ⊕ exp_0(b)``, whose result is as far out as its base point, the boost is the accurate
@@ -522,9 +498,9 @@ def _gyro_difference(
     **Close pairs can keep the coordinate difference** (``close_pairs=True``, a static flag that only
     ``wrapped_normal_hyperboloid.log_prob`` sets). It is off by default because of its cost where the
     primitive is stacked: the gyro batch norm layers measured 1.21x to 1.33x on forward plus backward
-    (CPU, ``logs/2026-10-07_wrapped-normal-far-mean/final/timing_gyrobn_stacked.out``); with the flag
+    (CPU); with the flag
     off the code is the one before this branch existed. With it on, for ``sinh(θ/2) <= 0.5`` (the seam
-    of :func:`_logmap_frame`'s displacement spelling) both parts are read off ``d = y_s - x_s``::
+    of :func:`_logmap_impl`'s displacement form) both parts are read off ``d = y_s - x_s``::
 
         s = (d - ⟨d, x̂⟩·x̂) + (⟨d, x̂⟩ - 2·S²·r_x)/(√c·x₀)·x̂
 
@@ -539,8 +515,6 @@ def _gyro_difference(
     1.6e-2 → 6.7e-5, and no pair worse than before. A pair whose two unit directions are bitwise
     equal keeps ``perp_y``, which is exactly zero there. The numbers in the two paragraphs above were
     measured before this branch existed.
-    (``logs/2026-10-07_wrapped-normal-far-mean/``: ``verify/probe_6d_mix_{main,new}.out``, and
-    ``probe_gyro_primitive_key_table.out`` for the radius bands up to 12.)
 
     When either scaled spatial radius is at most 1e-1, the inverse boost supplies well-conditioned
     Cartesian derivatives. Outside that neighborhood, the polar frame preserves precision near coincidence, including
@@ -551,7 +525,6 @@ def _gyro_difference(
     perpendicular operand pairs and the three degenerate cases: worst relative disagreement 2.3e-15
     on the committed oracle's scale, and against a ``np.longdouble`` reference the result was always
     inside the float64 representation floor of its own radius (worst 0.62x).
-    (``logs/2026-09-08_hyperboloid_tangent_primitives/step2c_gyro_difference_equivalence.out``.)
 
     Args:
         x: Hyperboloid point, shape (dim+1,) — the point subtracted
@@ -562,7 +535,7 @@ def _gyro_difference(
         Gyrovector difference ``(⊖x) ⊕ y``, shape (dim+1,)
 
     References:
-        Chen et al. "Hyperbolic neural networks: gyrovector operations on the Lorentz model." 2025b.
+        Chen et al. "Riemannian batch normalization: A gyro approach." arXiv:2509.07115v2, 2025, Eq. (26).
         Shi et al. "Intrinsic Lorentz Neural Network." ICLR 2026, Eq. (1).
     """
     res_s_D = _gyro_difference_spatial(x, y, c, close_pairs)
@@ -595,105 +568,311 @@ def _scalar_mul(r: float | Float[Array, ""], x: Float[Array, "dim_plus_1"], c: S
     return res
 
 
-class _PolarFrame(NamedTuple):
-    """Cancellation-free polar decomposition of a hyperboloid point pair (see :func:`_polar_frame`).
+def _divisor_floor(dtype) -> float:
+    """Smallest rescaling divisor of the frame's reductions: ``2**(minexp // 3)`` (2^-42 float32, 2^-340 float64).
 
-    Shared by ``_dist_stable``, ``_dist_stable_smoothened``, ``_sqdist`` and ``_logmap`` so the
-    distance and the log map cannot drift apart. ``NamedTuple`` is a pytree, so this is jit- and
-    vmap-clean and costs nothing at trace time.
+    With it ``lo**2`` stays far above the smallest normal number, so ``(sq*lo)*lo`` with ``sq = sum((v/lo)**2)``
+    is the polynomial ``sum(v**2)`` in value and in both derivatives, under forward and reverse mode: the second
+    derivative ``2/lo**2`` is finite, and a cotangent times ``lo**2`` is no subnormal. (With the floor at the
+    smallest normal number, the divisor of :func:`~hyperbolix.utils.math_utils.safe_norm`, a float32 Hessian
+    at a norm of 1e-20 was wrong by 0.4.) A vector whose largest entry is below ``floor * sqrt(tiny)``
+    (2.5e-32 float32, 1e-258 float64) loses its smallest squares; ``safe_norm`` does not.
+    """
+    return 2.0 ** (-((-jnp.finfo(dtype).minexp) // 3))
 
-    Dimension key:
-        D: spatial dim    A: ambient dim (= D + 1, time coordinate first)
+
+def _scaled_sq(v_D: Float[Array, "dim"]) -> tuple[Float[Array, ""], Float[Array, "dim"], Float[Array, ""]]:
+    """``(lo, u_D, sq)`` with ``u_D = v/lo``, ``sq = sum(u_D**2)`` and ``lo`` a constant power of two near ``max|v|``.
+
+    ``safe_norm``'s rescaled reduction with the divisor floored at :func:`_divisor_floor`. The norm is
+    ``lo*sqrt(sq)``, the polynomial ``sum(v**2)`` is ``(sq*lo)*lo``: a polynomial has the right second
+    derivative at the zero vector, where the square of a norm has a zero one.
+
+    ``lo`` is a constant for autodiff. The ``stop_gradient`` sits on the vector, before ``abs`` and ``max``, so
+    that no backward chain of either is traced.
+    """
+    scale = jnp.max(jnp.abs(jax.lax.stop_gradient(v_D)), axis=-1)
+    lo = jnp.maximum(_pow2_divisor(scale), jnp.asarray(_divisor_floor(v_D.dtype), dtype=v_D.dtype))
+    u_D = v_D / lo
+    return lo, u_D, jnp.sum(u_D**2, axis=-1)
+
+
+def _half_angle_scalars(
+    half_lo: Float[Array, ""], half_sq: Float[Array, ""]
+) -> tuple[Float[Array, ""], Float[Array, ""], Float[Array, ""], Float[Array, ""]]:
+    """``(S, S rescaled, S², C)`` from ``S² = half_sq·half_lo²``, ``half_lo`` a constant power of two near ``S``.
+
+    ``S = half_lo·√half_sq`` through a double ``where``: zero value and zero derivative where ``half_sq`` is 0 (a
+    coincident pair) or subnormal (flushed to 0 on CPU anyway). ``S² = (half_sq·half_lo)·half_lo`` is the polynomial.
+    ``C = hi·√(half_sq·(half_lo/hi)² + 1/hi²)``, ``hi = max(half_lo, 1)``, is ``√(1 + S²)`` in one expression for
+    small and large ``S`` that never takes ``√0``, so it is smooth on every pair.
+
+    The rescaled ``S`` takes its root of ``half_sq/k²`` in ``[1, 4)``, ``k = 2^⌊log2 √half_sq⌋`` (``k ≥ √tiny``
+    keeps ``k²`` normal; ``k = 1`` at 0, inf and NaN). Powers of two scale exactly, so its value and derivatives
+    equal those of ``S``, but the root's second derivative stays finite at a tiny ``half_sq``, where ``S``'s
+    overflows (a point within 1e-26 of a partner at the origin, float32). The arms that take ``arcsinh(S)`` in
+    closed form read it, and they are not selected there: an unselected arm multiplied the overflow by its zero
+    cotangent (NaN Hessian). ``dist`` reads ``S``: in its selected arm the rescaled root makes ``jacfwd(jacfwd)``
+    overflow up to 1e-19.
+    """
+    dtype = half_sq.dtype
+    one = jnp.ones((), dtype=dtype)
+    zero = jnp.zeros((), dtype=dtype)
+    root_floor = jnp.asarray(2.0 ** (jnp.finfo(dtype).minexp // 2), dtype=dtype)  # √(smallest normal)
+    # A coincident pair, or a subnormal `half_sq` (False on NaN). XLA:CPU flushes subnormal results to 0, XLA:GPU keeps
+    # them, and the root's second derivative at a subnormal overflows; below the smallest normal both backends give 0.
+    is_zero = half_sq < jnp.asarray(jnp.finfo(dtype).tiny, dtype=dtype)
+    safe_sq = jnp.where(is_zero, one, half_sq)
+    sinh_half = jnp.where(is_zero, zero, half_lo * jnp.sqrt(safe_sq))
+    root_k = jnp.maximum(_pow2_divisor(jax.lax.stop_gradient(jnp.sqrt(safe_sq))), root_floor)
+    sinh_half_rescaled = jnp.where(is_zero, zero, (half_lo * root_k) * jnp.sqrt(safe_sq / (root_k * root_k)))
+    sinh_half_sq = (half_sq * half_lo) * half_lo
+    half_hi = jnp.maximum(half_lo, one)
+    cosh_half = half_hi * jnp.sqrt(half_sq * (half_lo / half_hi) ** 2 + (one / half_hi) ** 2)
+    return sinh_half, sinh_half_rescaled, sinh_half_sq, cosh_half
+
+
+class _HalfAngle(NamedTuple):
+    """``S = sinh(θ/2)`` and ``C = cosh(θ/2)``, ``θ = √c·d(x, y)``, of a hyperboloid point pair (see :func:`_half_angle`).
+
+    Read by ``_dist_stable``, ``_dist_stable_smoothened``, ``_sqdist``, ``_dist_squared`` and the displacement arm of
+    ``_logmap_impl``. ``NamedTuple`` is a pytree, so this is jit- and vmap-clean and costs nothing at trace time.
     """
 
     sqrt_c: Float[Array, ""]
+    half_lo: Float[Array, ""]  # constant power of two near S
+    half_sq: Float[Array, ""]  # S²/half_lo², a polynomial in the coordinates and the per-pair scalars
+    sinh_half_sq: Float[Array, ""]  # S² = (half_sq·half_lo)·half_lo
+    sinh_half: Float[Array, ""]  # S; zero value and zero derivative at a coincident pair
+    sinh_half_rescaled: Float[Array, ""]  # S, with a second derivative that stays finite at a tiny S
+    cosh_half: Float[Array, ""]  # C = sqrt(1 + S²), smooth on every pair
+
+
+def _half_angle(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c: ScalarCurvature) -> _HalfAngle:
+    """``S = sinh(θ/2)``, ``θ = √c·d(x, y)``, of the pair ``(x, y)`` in one form for every pair, ``S²`` a polynomial.
+
+    Dimension key:
+        D: spatial dim
+
+    **The form.** On the sheet ``c·x₀² - c·‖x_s‖² = 1``::
+
+        S² = g² + k²·‖w‖²,   g = (x₀ - y₀)/(2·√x₀·√y₀),   k = √c·√x₀·√y₀/2,   w = x_s/x₀ - y_s/y₀
+
+    (``w`` is the chord of the two points in the Beltrami-Klein model, scaled by ``√c``). Both terms are
+    non-negative and nothing is a square root of a spatial norm, so ``S²`` is analytic at the origin, at a
+    coincident pair (where its Hessian is ``c/2`` times the Minkowski metric of ``dx - dy``) and on every ray.
+
+    **Time coordinates from the spatial parts.** Each point is read as ``u = x_s/lo`` and ``sq = ‖u‖²``
+    (:func:`_scaled_sq`, ``lo`` a constant power of two near ``max|x_s|``), and ``x₀ = √(1/c + ‖x_s‖²)`` enters
+    only as ``a = lo/x₀ = 1/√(sq + 1/(c·lo²))``, at most 1 (``√c·lo`` at the origin). So the result is that of the
+    projected points, smooth at the origin, and its gradient with respect to a stored time coordinate is 0. The
+    stored time coordinates are read only so that a non-finite one stays loud (below).
+
+    **The radial gap** is not a difference of time coordinates (it cancels for a close pair) but of the spatial
+    sums of squares, through ``x₀ - y₀ = (r_x² - r_y²)/(x₀ + y₀)``::
+
+        δ = 1/x₀ - 1/y₀ = t_y - t_x,   t_x = r_x²/(x₀·y₀·(x₀ + y₀)) = (sq_x·a_x²)/(1 + y₀/x₀) · (1/y₀)
+
+    every factor at most 1 (``1/y₀`` at most ``√c``), and ``g = -δ·√x₀·√y₀/2``. No factor overflows and no
+    divisor of a derivative exceeds ``1 + y₀/x₀``, for a partner up to the float32 coordinate limit.
+
+    **The chord** is the difference of two per-point arrays, ``w = x_s/x₀ - y_s/y₀`` with ``x_s/x₀ = u_x/√(sq_x +
+    1/(c·lo_x²))``, plain autodiff. Each quotient is one division: a product with a reciprocal would be contracted
+    with the subtraction into a fused multiply-add, which breaks ``w(y, x) == -w(x, y)`` and leaves a rounding residue
+    at ``x = y``, and on a coordinate axis ``m/√(m·m)`` is exactly 1 where ``(1/m)·m`` need not be. So ``S`` is bitwise
+    symmetric, a coincident pair gives ``w = 0`` exactly (value 0, gradient 0), and two points on one coordinate axis
+    give ``w = 0`` exactly once both quotients round to ±1, past a scaled radius of about 9 in float32. Each quotient
+    has norm ``tanh`` of the point's scaled radius, below 1, the derivatives are those of the plain expression at
+    every order, and the gradient is continuous everywhere. Under a vmap over all pairs of two point sets the
+    quotients stay one array per point, and only the per-pair difference is recomputed inside the reductions over
+    ``w``.
+
+    **Non-finite inputs.** A stored time coordinate that is ``±inf`` or NaN replaces ``g`` by ``±inf`` (exactly one
+    point infinitely far) or NaN (two, or a NaN), so ``S`` is not finite. A NaN spatial entry or ``c`` gives NaN.
+
+    **Accuracy.** Each quotient is rounded to ``eps/2`` relative, so a close pair is resolved to about
+    ``eps·r/‖x_s - y_s‖``, ``r`` the spatial norm: the stored points' own rounding, at every radius. The rounding of
+    ``w`` enters ``S`` multiplied by ``k ≈ e^((a+b)/2)/2`` (``a``, ``b`` the scaled radii), in quadrature with ``g``.
+    For two points on a generic ray, where ``S`` is ``|g|`` and ``w`` is a rounding residue, the float32 relative error
+    grows as ``(eps·e^a)²/(4·S²)``: for two points a unit apart (median / max, ``c = 1`` and 0.1) 4e-7 / 6e-6 at
+    ``a = 10``, 3e-6 / 4e-5 at 11, 2e-5 / 3e-4 at 12, 2e-4 / 2e-3 at 13, 1e-3 / 1e-2 at 14. On a coordinate axis the
+    error stays below 2e-7 from ``a = 6`` to 16. Past the float32 storage floor (``a ≈ 16.6``) the result is no
+    longer accurate for pairs on a generic ray.
+
+    **Limits.** The rebuilt time coordinate divides by ``c·lo²``, ``lo`` the power of two near a point's largest
+    spatial entry (at least ``2^-42`` float32, ``2^-340`` float64, and 1 at the exact origin), so under ``jit``
+    ``dist`` and its gradient are NaN once ``c·lo²`` falls below the smallest normal number (eagerly once its
+    reciprocal overflows, about 4 times lower). In float32 that is ``c`` below 2.2e-13 for a point whose largest
+    spatial entry is under 2.3e-13, below 1.8e-37 at spatial norm 0.8, and a subnormal ``c`` at the exact origin; in
+    float64, ``c`` below about 1e-103 for a point within ``2^-340`` of the origin. A spatial part whose largest entry
+    is below ``2.5e-32`` (float32, ``1e-258`` float64) loses its smallest squares (:func:`_divisor_floor`), and
+    ``dist`` against a point at the origin returns 0 with every derivative 0, the derivatives of the value returned.
+    The Hessian of ``dist`` against a point at the origin, whose true size is ``1/r``, overflows in its intermediates
+    under forward over reverse (``jax.hessian``) and forward over forward for a spatial part from about 3e-32 to
+    6e-26 (float32; 1e-256 to 7e-206 float64). Reverse over reverse is finite there.
+
+    Args:
+        x: Hyperboloid point, shape (dim+1,)
+        y: Hyperboloid point, shape (dim+1,)
+        c: Curvature (positive)
+
+    Returns:
+        The :class:`_HalfAngle` of the pair.
+    """
+    dtype = x.dtype
+    sg = jax.lax.stop_gradient
+    c = jnp.asarray(c, dtype=dtype)
+    sqrt_c = jnp.sqrt(c)
+    one = jnp.ones((), dtype=dtype)
+    x_time, y_time = x[0], y[0]
+
+    # u = x_s/lo, sq = ‖u‖², a = lo/x₀ with x₀ = √(1/c + ‖x_s‖²) rebuilt from sq. Not `rsqrt`: its derivative forms
+    # rsqrt(z)/z, subnormal in float32 near the origin (a ≈ √c·lo, lo down to 2^-42).
+    lo_x, u_x_D, sq_x = _scaled_sq(x[1:])
+    lo_y, u_y_D, sq_y = _scaled_sq(y[1:])
+    inv_c = one / c
+    root_x = jnp.sqrt(sq_x + inv_c / (lo_x * lo_x))  # x₀/lo
+    root_y = jnp.sqrt(sq_y + inv_c / (lo_y * lo_y))
+    a_x, a_y = one / root_x, one / root_y
+    x0, y0 = lo_x / a_x, lo_y / a_y
+    inv_x0, inv_y0 = a_x / lo_x, a_y / lo_y
+
+    # δ = 1/x₀ - 1/y₀ from the sums of squares (see the docstring). Each term ends in a division: a product would be
+    # contracted with the subtraction into a fused multiply-add, which leaves its rounding residue at x = y.
+    t_x = ((sq_x * a_x * a_x) * inv_y0) / (one + y0 * inv_x0)
+    t_y = ((sq_y * a_y * a_y) * inv_x0) / (one + x0 * inv_y0)
+    inv_gap = t_y - t_x
+
+    # w = x_s/x₀ - y_s/y₀, the difference of two per-point arrays. Each ends in a division: a product would be
+    # contracted with the subtraction into a fused multiply-add, which breaks w(y, x) == -w(x, y) and leaves a rounding
+    # residue at x = y.
+    klein_x_D = u_x_D / root_x
+    klein_y_D = u_y_D / root_y
+    w_D = klein_x_D - klein_y_D
+
+    # A coincident pair (bitwise-equal spatial parts) gets the gap and the chord exactly 0 in value, their derivatives
+    # unchanged (`v - sg(v)`). XLA:GPU lowers the same per-point expression differently by kernel context (an
+    # in-kernel `1/sqrt` becomes `rsqrt`, a loaded root is divided), so the two operands' chains need not agree there.
+    same = jnp.all(x[1:] == y[1:])  # False on NaN
+    inv_gap = jnp.where(same, inv_gap - sg(inv_gap), inv_gap)
+    w_D = jnp.where(same, w_D - sg(w_D), w_D)
+
+    # ‖w‖² = (sq_w·lo)·lo, `lo` the constant power of two near max|w|
+    floor = jnp.asarray(_divisor_floor(dtype), dtype=dtype)
+    lo, _, sq_w = _scaled_sq(w_D)
+
+    # S² = g² + (k·lo)²·sq_w, rescaled by the constant power of two `half_lo` near S. The gap's sign is not used.
+    root = jnp.sqrt(x0) * jnp.sqrt(y0)
+    loud = jnp.where(x_time < y_time, jnp.inf, jnp.where(x_time > y_time, -jnp.inf, jnp.nan))
+    gap = jnp.where(jnp.isfinite(x_time) & jnp.isfinite(y_time), (0.5 * root) * inv_gap, loud)
+    k_lo = ((0.5 * sqrt_c) * root) * lo
+    q_est = sg(k_lo * jnp.sqrt(sq_w))
+    half_lo = jnp.maximum(_pow2_divisor(jnp.maximum(q_est, jnp.abs(sg(gap)))), floor)
+    half_sq = (gap / half_lo) ** 2 + ((k_lo / half_lo) * sq_w) * (k_lo / half_lo)
+
+    sinh_half, sinh_half_rescaled, sinh_half_sq, cosh_half = _half_angle_scalars(half_lo, half_sq)
+    return _HalfAngle(
+        sqrt_c=sqrt_c,
+        half_lo=half_lo,
+        half_sq=half_sq,
+        sinh_half_sq=sinh_half_sq,
+        sinh_half=sinh_half,
+        sinh_half_rescaled=sinh_half_rescaled,
+        cosh_half=cosh_half,
+    )
+
+
+class _PolarFrame(NamedTuple):
+    """Polar decomposition of a hyperboloid point pair whose points are both away from the origin (see :func:`_polar_frame`).
+
+    Read by ``_logmap_direction``, the frame arm of ``_logmap_impl``, ``_gyro_difference_spatial`` and
+    ``_ptransp_spatial``. ``NamedTuple`` is a pytree, so this is jit- and vmap-clean and costs nothing at trace time.
+
+    Dimension key:
+        D: spatial dim
+    """
+
+    sqrt_c: Float[Array, ""]
+    # --- per point; `_ptransp_spatial` reads these, each only for a point outside the near region
     r_x: Float[Array, ""]  # ‖x_s‖ = sinh(a)/√c
-    r_y: Float[Array, ""]  # ‖y_s‖ = sinh(b)/√c
-    r_x_pos: Float[Array, ""]  # max(r_x, MIN_NORM) — see the floor note in _polar_frame
+    r_y: Float[Array, ""]
+    r_x_pos: Float[Array, ""]  # max(r_x, MIN_NORM)
     r_y_pos: Float[Array, ""]
     x_hat_D: Float[Array, "dim"]  # x_s / r_x_pos (zero vector at the origin)
     y_hat_D: Float[Array, "dim"]
-    x_time: Float[Array, ""]  # x₀ = cosh(a)/√c
-    sinh_half_gap: Float[Array, ""]  # P = sinh((a - b)/2)
-    q_angular: Float[Array, ""]  # q = ½·√c·√(r_x·r_y)·‖x̂ - ŷ‖
-    sinh_half: Float[Array, ""]  # S = sinh(θ/2) = hypot(P, q),  θ = √c·d(x, y)
-    cosh_half: Float[Array, ""]  # C = cosh(θ/2) = hypot(1, S)
-    chord: Float[Array, ""]  # ‖x̂ - ŷ‖ = 2·sin(ψ/2)
-    csum: Float[Array, ""]  # ‖x̂ + ŷ‖ = 2·cos(ψ/2)
+    x_time: Float[Array, ""]  # x₀ = cosh(a)/√c, the stored time coordinate
+    sinh_half_gap: Float[Array, ""]  # P = sinh((a - b)/2); ±inf or NaN for an overflowed time coordinate
+    # --- regions
+    pair_near: Array  # either scaled spatial radius at most _NEAR_ORIGIN
+    near_sel: Array  # pair_near and no overflowed time coordinate: every reader takes another form
+    # --- the unit vectors and their chord; divisor 1 for a near point where near_sel
+    x_dir_D: Float[Array, "dim"]  # x_s / r_x_dir
+    y_dir_D: Float[Array, "dim"]
+    w_D: Float[Array, "dim"]  # x̂ - ŷ
+    r_x_dir: Float[Array, ""]  # r_x_pos, or 1 where near_sel and x is near the origin
+    r_y_dir: Float[Array, ""]
+    q_scale: Float[Array, ""]  # k = √c·√r_x·√r_y/2
+    chord_sq: Float[Array, ""]  # ‖x̂ - ŷ‖² as a sum of squares
+    # --- S = sinh(θ/2) and C = cosh(θ/2), θ = √c·d(x, y)
+    sinh_half_sq: Float[Array, ""]  # S², a polynomial in the chord and P
+    sinh_half: Float[Array, ""]  # S; zero value and zero derivative at a coincident pair
+    sinh_half_rescaled: Float[Array, ""]  # S, with a second derivative that stays finite at a tiny S
+    cosh_half: Float[Array, ""]  # C = sqrt(1 + S²), smooth on every pair
 
 
 def _polar_frame(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c: ScalarCurvature) -> _PolarFrame:
-    """Hyperbolic haversine decomposition of the pair ``(x, y)``, free of catastrophic cancellation.
+    """Polar decomposition of the pair ``(x, y)`` for the maps: radial gap, unit directions, chord, ``S`` and ``C``.
 
-    **The problem.** Every ambient-chart formula built on ``⟨x, y⟩_L = -x₀y₀ + ⟨x_s, y_s⟩``
-    subtracts two positive numbers of size ``e^(a+b)/(4c)`` to obtain ``cosh(θ)/c``, where
-    ``a = √c·d₀(x)``, ``b = √c·d₀(y)`` and ``θ = √c·d(x, y)``. The surviving significand is
-    ``e^(a + b - θ)`` times smaller than the operands — twice the Gromov product — so *all*
-    precision is gone once ``a + b - θ`` exceeds ``ln(1/eps)``: 15.9 in float32, 36.0 in float64.
-    Measured: float32 ``dist`` returns 0.0015 for a true distance of 1.0 at radius 10.
+    Dimension key:
+        D: spatial dim
 
-    **The fix.** The hyperbolic law of cosines, rewritten in half-angle (haversine) form, is a sum
-    of two *non-negative* terms, so nothing cancels::
+    Notation: ``a = asinh(√c·r_x)`` and ``b`` the scaled radii (``sinh a = √c·r_x``, ``cosh a = √c·x₀``),
+    ``θ = √c·d(x, y)``, ``S = sinh(θ/2)``, ``C = cosh(θ/2)``, ``P = sinh((a - b)/2)``, ``x̂ = x_s/r_x``.
 
-        sinh²(θ/2) = sinh²((a - b)/2) + (c/4)·r_x·r_y·‖x̂_s - ŷ_s‖²
+    **The problem.** Every ambient-chart formula built on ``⟨x, y⟩_L = -x₀y₀ + ⟨x_s, y_s⟩`` subtracts two
+    positive numbers of size ``e^(a+b)/(4c)`` to obtain ``cosh(θ)/c``. The surviving significand is
+    ``e^(a + b - θ)`` times smaller than the operands (twice the Gromov product), so all precision is gone
+    once ``a + b - θ`` exceeds ``ln(1/eps)``: 15.9 in float32, 36.0 in float64.
 
-    with ``r_x = ‖x_s‖``, ``x̂_s = x_s/r_x``. It follows from ``cosh θ = cosh a cosh b -
-    sinh a sinh b cos ψ`` and ``‖x̂ - ŷ‖² = 2 - 2cos ψ`` via ``sinh²(t/2) = (cosh t - 1)/2``. Both
-    roots are then taken through the on-manifold identities ``sinh a = √c·r_x``, ``cosh a = √c·x₀``,
-    ``e^a = √c·(x₀ + r_x)``, which involve only additions of positive quantities:
+    **The decomposition** (both scaled spatial radii ``√c·r`` above ``_NEAR_ORIGIN``): the hyperbolic haversine
+    sum, two non-negative terms, from ``cosh θ = cosh a cosh b - sinh a sinh b cos ψ``::
 
-    * ``P := sinh((a - b)/2) = ½·(u_x - u_y)/(√u_x·√u_y)`` with ``u_x = x₀ + r_x``. The numerator
-      is **not** evaluated as written: it is built from the spatial radii alone, through the
-      on-sheet identity ``x₀ - y₀ = (r_x² - r_y²)/(x₀ + y₀)``, as
+        S² = P² + k²·‖x̂ - ŷ‖²,      k = √c·√r_x·√r_y/2
 
-          ``u_x - u_y = (r_x - r_y)·(1 + (r_x + r_y)/(x₀ + y₀))``.
+    The squared chord is a sum of squares, never the square of a norm: a norm has zero gradient and zero
+    Hessian at the zero vector, so its square has Hessian 0 where the true one is ``2·I``, on every pair whose
+    unit vectors are bitwise equal (``y = x``, ``y_s = 2^k·x_s``). The maps need the unit directions and ``P``
+    themselves, which is why they read this frame; the distances read :func:`_half_angle`, which needs neither.
 
-      Only the ``u_x``/``u_y`` *denominator* still reads ``x₀``. See the load-bearing list below.
-    * ``q := ½·√c·√r_x·√r_y·chord``, so that ``q² = (c/4)·r_x·r_y·chord²``.
-    * ``S := hypot(P, q) = sinh(θ/2)`` and ``C := hypot(1, S) = cosh(θ/2)``.
+    **A pair with a point near the origin** (``near_sel``) takes another form in every reader: the Cartesian chart
+    in ``_gyro_difference_spatial``, the displacement form in ``_logmap_impl``, the Cartesian or hybrid form in
+    ``_ptransp_spatial``. Its frame scalars are computed with the divisor 1 in place of the radius of a point near the
+    origin (a scalar select; a far partner keeps its own radius), so that the first and second derivatives through
+    the unselected arm stay finite at any radius.
 
-    **Operation orderings that are load-bearing** (each measured, do not "simplify"):
+    **What is computed.** Three rescaled reductions (:func:`_scaled_sq`): one per point (its norm) and one of
+    ``x̂ - ŷ``. Everything after the reductions is scalar (:func:`_half_angle_scalars`).
 
-    * ``√u_x`` and ``√u_y`` are taken *separately*. ``u_x·u_y = e^(a+b)/c``, so ``√(u_x·u_y)``
-      overflows float32 as soon as ``a + b > log(finfo.max) = 88.72`` (at ``c = 1``), while the
-      quotient itself is perfectly representable.
-    * ``√r_x·√r_y·chord``, never ``√(r_x·r_y)`` and never ``chord²·r_x·r_y``: both alternatives
-      square a spatial radius, which leaves float32 at radius ~45.
-    * every norm goes through :func:`~hyperbolix.utils.math_utils.safe_norm`, whose max-scaling is
-      what keeps a legitimate ``1e-34`` chord from being flushed to the ``MIN_NORM`` floor.
-    * ``(u_x - u_y)`` is a difference, not a quotient of exponentials: for ``a ≈ b`` (small
-      distances) the subtraction of nearby floats is exact (Sterbenz), whereas the algebraically
-      equal ``½·(√(u_x/u_y) - √(u_y/u_x))`` loses all significance there.
-    * that difference is taken between the **spatial radii**, ``(r_x - r_y)·(1 + (r_x + r_y)/(x₀ +
-      y₀))``, never between the ``u``'s directly. ``x₀ = cosh(a)/√c`` is stored with absolute error
-      ``~eps·x₀``, so ``(x₀ + r_x) - (y₀ + r_y)`` throws away ``eps·x₀`` of a difference that is only
-      ``O(r_x - r_y)`` — an ``O(eps/r)`` *relative* error on ``P`` near the origin. Measured float32
-      ``dist(origin, x)``: 4.6e-2 relative at ``r = 1e-6`` and 100% at 1e-8, versus ≤3.1e-7
-      everywhere (spatial radius 1e-8 to 1) with the identity above. The rewritten form subtracts only ``r_x`` and ``r_y``
-      (Sterbenz-exact when they are close) and multiplies by a bracket that is a ratio of sums of
-      positive numbers, running monotonically from 1 at the origin to 2 at large radius — so it can
-      neither cancel nor overflow. It is also *bitwise antisymmetric* under swapping ``x`` and
-      ``y``: ``r_x + r_y`` and ``x₀ + y₀`` are unchanged (float addition is commutative) and
-      ``r_y - r_x`` is the exact negation of ``r_x - r_y``, which is what keeps ``dist`` bitwise
-      symmetric.
-    * this makes the **spatial part the source of truth** for the radial gap, the same convention
-      :func:`_dist_0_stable` and :func:`_proj` already follow. An off-sheet input therefore gets the
-      gap of its :func:`_proj` projection rather than one read off its inconsistent ``x₀``, and a raw
-      ``jax.grad`` moves its radial support from the time slot to the spatial slot. The two differ by
-      a multiple of the constraint normal, so the Riemannian gradient after :func:`_egrad2rgrad` /
-      :func:`_tangent_proj` is unchanged: over 75 (curvature x radius x radius) cells the worst
-      old-vs-new relative disagreement is ≤3.6e-14 (float64) and 4.3e-7 median / 3.7e-5 worst
-      (float32), and in the three float32 cells above 1e-5 it is the *old* arm that moved — measured
-      against the same pair promoted to float64, the new gradient is within 1.1e-6 while the old one
-      carries the full 3.7e-5. Same on CPU and on an A100.
+    **Operation orderings of P that are load-bearing** (each measured):
 
-    **The MIN_NORM floor on the radii is deliberate and must stay a floor** (``maximum``), not a
-    ``where``-style exact-zero guard. At ``x`` exactly at the origin the two floors cancel *exactly*
-    in the gradient: ``q ∝ √(r_x_pos) = √MIN_NORM`` while ``∂chord/∂x_s ∝ 1/r_x_pos = 1/MIN_NORM``,
-    and the ``∂S/∂q = q/S`` factor restores the remaining ``√MIN_NORM``. The product is
-    floor-independent and yields the analytically correct ``∇_{x_s} d = -ŷ_s`` with ``|∇| = 1``.
-    Replacing the floor with an exact zero would make that gradient vanish and freeze every
-    origin-initialized parameter.
+    * ``P = ½·(u_x - u_y)/(√u_x·√u_y)`` with ``u_x = x₀ + r_x`` (``e^a = √c·u_x``), and ``√u_x``, ``√u_y``
+      taken separately: ``u_x·u_y = e^(a+b)/c`` overflows float32 once ``a + b > 88.72`` at ``c = 1``.
+    * The numerator is built from the spatial radii, ``u_x - u_y = (r_x - r_y)·(1 + (r_x + r_y)/(x₀ + y₀))``,
+      through the on-sheet identity ``x₀ - y₀ = (r_x² - r_y²)/(x₀ + y₀)``. ``x₀`` is stored with absolute
+      error ``eps·x₀``, so subtracting the ``u``'s directly loses ``O(eps/r)`` relative on ``P`` near the
+      origin; the radii subtract exactly (Sterbenz) when close, and the bracket runs from 1 to 2. It is also
+      bitwise antisymmetric under swapping ``x`` and ``y`` (``k`` is grouped ``√r_x·√r_y`` for the same reason).
+    * A point past the dtype's representable radius has ``x₀ = inf``. When exactly one point has overflowed,
+      ``P = ±inf``; when both have, ``P`` is NaN. The branch tests ``isinf`` on ``u_x``, ``u_y`` and both time
+      coordinates, so ``x₀ = -inf``, which the floor on ``u`` would turn into a finite value, is caught too, and a
+      NaN input stays NaN. Such a pair keeps this frame in ``_gyro_difference_spatial`` (``near_sel`` excludes it);
+      ``_logmap_impl`` and ``_ptransp_spatial`` select their form without testing for an overflowed coordinate.
+
+    ``r_x``, ``r_x_pos``, ``x_hat_D``, ``x_time`` and ``sinh_half_gap`` keep these operations because
+    :func:`_ptransp_spatial` reads them, also for a pair with a point near the origin. A spatial part whose largest
+    entry is below ``2.5e-32`` (float32, ``1e-258`` float64) loses its smallest squares (:func:`_divisor_floor`). A
+    radius below about 7e-23 (float32; 1e-179 float64) carries no derivative; only the frame scalars of a near pair
+    and the unselected regions of ``_ptransp_spatial`` read it.
 
     Args:
         x: Hyperboloid point, shape (dim+1,)
@@ -703,58 +882,68 @@ def _polar_frame(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c
     Returns:
         The shared :class:`_PolarFrame`.
     """
+    dtype = x.dtype
+    c = jnp.asarray(c, dtype=dtype)
     sqrt_c = jnp.sqrt(c)
     x_time, y_time = x[0], y[0]
     x_s_D, y_s_D = x[1:], y[1:]
+    one = jnp.ones((), dtype=dtype)
+    zero = jnp.zeros((), dtype=dtype)
+    # A point whose `sq` is below floor**1.5 has radius below floor**1.75 (2^-73.5 float32, 2^-595 float64): it is near
+    # the origin at every finite c. Its radius feeds only scalars that are not selected.
+    tiny_sq = _divisor_floor(dtype) ** 1.5
 
-    r_x = safe_norm(x_s_D)
-    r_y = safe_norm(y_s_D)
+    def radius(v_s_D):
+        lo, _, sq = _scaled_sq(v_s_D)
+        # The double `where` tests `sq` itself, not the zero vector: `sq` underflows to 0 below a largest entry of
+        # 2.5e-32 (float32). Below `tiny_sq` the root reads `sq` through `stop_gradient`: the second derivative of
+        # `sqrt(sq)` overflows there, and an unselected scalar turned it into a NaN derivative. Same value.
+        zero_sq = sq == 0.0
+        safe_sq = jnp.where(zero_sq, one, sq)
+        r = jnp.where(zero_sq, zero, lo * jnp.sqrt(jnp.where(sq < tiny_sq, jax.lax.stop_gradient(safe_sq), safe_sq)))
+        near = sqrt_c * jax.lax.stop_gradient(r) <= _NEAR_ORIGIN  # False on NaN
+        return r, near
+
+    r_x, x_near = radius(x_s_D)
+    r_y, y_near = radius(y_s_D)
+    pair_near = x_near | y_near
+
+    # --- radial gap, on the stored time coordinates -------------------------------------------------------
     r_x_pos = floor_at(r_x, MIN_NORM)
     r_y_pos = floor_at(r_y, MIN_NORM)
-    x_hat_D = x_s_D / r_x_pos
-    y_hat_D = y_s_D / r_y_pos
-
-    # e^a = √c·u_x, so P = sinh((a-b)/2) = (u_x - u_y)/(2·√u_x·√u_y) — the √c cancels.
-    # On the upper sheet u = x₀ + r_x >= x₀ >= 1/√c > 0, so the MIN_NORM floor is a no-op for every
-    # valid point; it only stops a fully degenerate input (an all-zero "point", x₀ = 0) from
-    # turning the quotient into 0/0 = NaN.
     u_x = floor_at(x_time + r_x, MIN_NORM)
     u_y = floor_at(y_time + r_y, MIN_NORM)
-    # The numerator ``u_x - u_y`` is *not* formed from the u's: on the sheet ``c·x₀² = 1 + c·r_x²``,
-    # so ``x₀ - y₀ = (r_x² - r_y²)/(x₀ + y₀)`` and therefore
-    #     u_x - u_y = (r_x - r_y) · (1 + (r_x + r_y)/(x₀ + y₀)).
-    # Only the spatial radii enter the subtraction — exact by Sterbenz when r_x ≈ r_y — while the
-    # bracket is a ratio of sums of positive numbers (1 at the origin, → 2 at large radius).
-    # Subtracting the u's directly would instead discard ``eps·x₀`` of a difference that is only
-    # O(r_x - r_y) near the origin; see the load-bearing list in the docstring for the measurements.
-    # ``x₀ + y₀ ≥ 2/√c > 0`` on the sheet, so this MIN_NORM floor, like the two above, only guards
-    # a fully degenerate all-zero "point".
     time_sum = floor_at(x_time + y_time, MIN_NORM)
     u_gap = (r_x - r_y) * (1.0 + (r_x + r_y) / time_sum)
-    # A point past the dtype's representable radius has x₀ = inf (the sqrt inside _proj
-    # overflowed), where the exact quotient is inf/inf = NaN. When exactly one point has overflowed
-    # return ±inf instead: the geodesic distance there really is infinite, and an inf stays visible
-    # downstream. When both have, their gap is unknown and the result is NaN (it was -inf, so
-    # dist(x, x) came back inf). The branch tests `isinf`, not `~isfinite`: a NaN input takes the
-    # quotient and stays NaN (the `~isfinite` test sent it to -inf, so dist([nan, 0, 0], o) was
-    # inf). Value- and gradient-identity whenever both are finite. The sign comes from comparing
-    # u_x and u_y rather than from ``u_gap``, which is NaN when both time coordinates have overflowed.
-    overflowed = jnp.isinf(u_x) | jnp.isinf(u_y)
+    # x₀ = -inf is tested on the time coordinates: the floor on u turns it into a finite MIN_NORM.
+    overflowed = jnp.isinf(u_x) | jnp.isinf(u_y) | jnp.isinf(x_time) | jnp.isinf(y_time)
     sinh_half_gap = jnp.where(
         overflowed,
         jnp.where(u_x > u_y, jnp.inf, jnp.where(u_x < u_y, -jnp.inf, jnp.nan)),
         0.5 * u_gap / (jnp.sqrt(u_x) * jnp.sqrt(u_y)),
     )
+    x_hat_D = x_s_D / r_x_pos
+    y_hat_D = y_s_D / r_y_pos
 
-    chord = safe_norm(x_hat_D - y_hat_D)  # 2·sin(ψ/2)
-    csum = safe_norm(x_hat_D + y_hat_D)  # 2·cos(ψ/2)
-    # Grouped so the two radii meet each other first: float multiplication is commutative but not
-    # associative, so ``(k·√r_x)·√r_y`` and ``(k·√r_y)·√r_x`` differ in the last ulp and ``dist``
-    # would stop being *bitwise* symmetric under swapping x and y.
-    q_angular = (0.5 * sqrt_c * chord) * (jnp.sqrt(r_x_pos) * jnp.sqrt(r_y_pos))
+    # --- unit vectors and chord; divisor 1 in a pair that every reader takes elsewhere ------------------------
+    near_sel = pair_near & ~overflowed
+    # Divisor 1 only for the point near the origin: a far partner keeps its own radius, or its unselected products
+    # reach ‖y_s‖³ and overflow float32 past scaled radius 30 (a NaN gradient through the select).
+    r_x_dir = jnp.where(near_sel & x_near, one, r_x_pos)
+    r_y_dir = jnp.where(near_sel & y_near, one, r_y_pos)
+    q_scale = (0.5 * sqrt_c) * (jnp.sqrt(r_x_dir) * jnp.sqrt(r_y_dir))
+    x_dir_D = x_s_D / r_x_dir
+    y_dir_D = y_s_D / r_y_dir
+    w_D = x_dir_D - y_dir_D
+    lo, _, sq_w = _scaled_sq(w_D)
+    chord_sq = (sq_w * lo) * lo  # unit vectors: between 0 and 4
 
-    sinh_half = safe_hypot(sinh_half_gap, q_angular)
-    cosh_half = safe_hypot(jnp.ones_like(sinh_half), sinh_half)
+    # S² = P² + k²·‖w‖², rescaled by the constant power of two `half_lo` near S
+    floor = jnp.asarray(_divisor_floor(dtype), dtype=dtype)
+    q_est = jax.lax.stop_gradient(q_scale * jnp.sqrt(chord_sq))
+    half_lo = jnp.maximum(_pow2_divisor(jnp.maximum(q_est, jnp.abs(jax.lax.stop_gradient(sinh_half_gap)))), floor)
+    half_sq = (sinh_half_gap / half_lo) ** 2 + ((q_scale / half_lo) * chord_sq) * (q_scale / half_lo)
+    sinh_half, sinh_half_rescaled, sinh_half_sq, cosh_half = _half_angle_scalars(half_lo, half_sq)
 
     return _PolarFrame(
         sqrt_c=sqrt_c,
@@ -766,61 +955,77 @@ def _polar_frame(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c
         y_hat_D=y_hat_D,
         x_time=x_time,
         sinh_half_gap=sinh_half_gap,
-        q_angular=q_angular,
+        pair_near=pair_near,
+        near_sel=near_sel,
+        x_dir_D=x_dir_D,
+        y_dir_D=y_dir_D,
+        w_D=w_D,
+        r_x_dir=r_x_dir,
+        r_y_dir=r_y_dir,
+        q_scale=q_scale,
+        chord_sq=chord_sq,
+        sinh_half_sq=sinh_half_sq,
         sinh_half=sinh_half,
+        sinh_half_rescaled=sinh_half_rescaled,
         cosh_half=cosh_half,
-        chord=chord,
-        csum=csum,
     )
 
 
-# Distance implementations for lax.switch
+def _sq_where(s_sq: Float[Array, ""], selected: Array) -> Float[Array, ""]:
+    """The polynomial ``S²`` where ``selected``, the constant 0 elsewhere (an overflowed value stays out)."""
+    return jnp.where(selected, s_sq, jnp.zeros_like(s_sq))
+
+
+# Distance implementations
 def _dist_stable(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c: ScalarCurvature) -> Float[Array, ""]:
-    """Cancellation-free geodesic distance, ``d = 2·arcsinh(sinh(θ/2))/√c`` (hyperbolic haversine).
+    """Cancellation-free geodesic distance, ``d = 2·arcsinh(S)/√c`` with ``S = sinh(θ/2)`` of :func:`_half_angle`.
 
-    Reads ``S = sinh(θ/2)`` off the :func:`_polar_frame` decomposition, which builds it as a sum of
-    non-negative terms instead of subtracting the two large halves of ``⟨x, y⟩_L``. No ``acosh``,
-    no domain clamp, and no ``where(x == y, ...)`` coincidence guard: ``x == y`` gives ``P = 0`` and
-    ``chord = 0`` exactly, hence ``S = 0``, ``d = 0`` and an exactly-zero gradient by construction.
+    No ``acosh``, no domain clamp and no resolution floor: ``arcsinh`` is exact near 0, where the ``acosh``
+    form's ``1 + 10·eps`` clamp made every distance below ~1.5e-3 (float32) unrepresentable. ``asinh`` is the
+    overflow-safe wrapper of ``hyperbolix.utils.math_utils`` (derivative ``1/hypot(1, S)``).
 
-    It also removes the float32 resolution floor the ``acosh`` form imposed: ``acosh``'s
-    ``1 + 10·eps`` domain clamp made every distance below ~1.5e-3 unrepresentable, whereas
-    ``arcsinh`` is exact near 0.
-
-    Since commit 91d3231 this calls the overflow-safe ``asinh`` wrapper from
-    ``hyperbolix.utils.math_utils`` rather than ``jnp.arcsinh`` directly — the forward value is
-    bit-identical (measured ≤2.5 ulp in both dtypes) and the derivative is the equivalent
-    overflow-free ``1/hypot(1, S)``, so no further ``custom_jvp`` is needed in this path.
+    At a coincident pair ``w = 0`` exactly, hence ``S = 0``, ``d = 0``, and gradient 0 and Hessian 0.
+    ``d`` is not differentiable there (a cone), and 0 is the finite, direction-free choice. Consequently
+    ``dist(x, y)**2`` has Hessian 0 at ``y = x``, where the true one is twice the metric: for second
+    derivatives of a squared distance use :func:`_dist_squared` (``Hyperboloid.sqdist``).
     """
-    frame = _polar_frame(x, y, c)
-    return 2.0 * asinh(frame.sinh_half) / frame.sqrt_c
+    half = _half_angle(x, y, c)
+    return 2.0 * asinh(half.sinh_half) / half.sqrt_c
 
 
 def _dist_stable_smoothened(
     x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c: ScalarCurvature
 ) -> Float[Array, ""]:
-    """:func:`_dist_stable` with a strictly-positive floor: ``S`` is replaced by ``hypot(S, ε)``.
+    """:func:`_dist_stable` with a strictly positive floor: ``S`` is replaced by ``√(S² + ε²)``, ``ε = 10·eps``.
 
-    ``ε = 10·eps`` puts the floor at ``2·arcsinh(ε)/√c`` ≈ 2.4e-6 (float32) / 4.4e-15 (float64),
-    which is the smoothened arm's contract: a distance that is never exactly zero, with gradients
-    that stay finite through coincidence. Because ``hypot`` is smooth and the floor enters in
-    quadrature, the perturbation is ``O(ε²/S)`` — invisible at any distance above the floor.
+    The floor ``2·arcsinh(ε)/√c`` is ≈ 2.4e-6 (float32) / 4.4e-15 (float64): a distance that is never exactly
+    zero, smooth through a coincident pair. In quadrature the perturbation is ``O(ε²/S)``, invisible above the
+    floor. ``S²`` enters as the polynomial of :func:`_half_angle`, rescaled by ``m = max(half_lo, 2^⌊log2 ε⌋)``
+    (``half_lo`` is that function's power-of-two scale of ``S``) so no square under- or overflows.
 
-    ``smooth_clamp_min`` is deliberately *not* used here (the old approach). Its softplus
-    remainder adds ``log(2)/β = 0.0139`` at the clamp point and never fully decays, so it would
-    shift **every** distance in the working range by ~0.028 rather than only lifting zero.
+    ``smooth_clamp_min`` is deliberately not used: its softplus remainder adds ``log(2)/β = 0.0139`` at the
+    clamp point and never decays, so it would shift every distance by ~0.028.
     """
-    frame = _polar_frame(x, y, c)
-    eps = 10.0 * float(jnp.finfo(x.dtype).eps)
-    sinh_half_floored = safe_hypot(frame.sinh_half, jnp.asarray(eps, dtype=x.dtype))
-    return 2.0 * asinh(sinh_half_floored) / frame.sqrt_c
+    half = _half_angle(x, y, c)
+    eps_py = 10.0 * float(jnp.finfo(x.dtype).eps)
+    eps = jnp.asarray(eps_py, dtype=x.dtype)
+    m = jnp.maximum(half.half_lo, jnp.asarray(2.0 ** math.floor(math.log2(eps_py)), dtype=x.dtype))
+    sinh_half_floored = m * jnp.sqrt(half.half_sq * (half.half_lo / m) ** 2 + (eps / m) ** 2)
+    return 2.0 * asinh(sinh_half_floored) / half.sqrt_c
+
+
+def _validate_smoothed(smoothed: bool) -> bool:
+    """Check that ``smoothed`` is a static Python bool (a traced value or int raises)."""
+    if not isinstance(smoothed, bool):
+        raise TypeError(f"smoothed must be a Python bool (static under jit), got {type(smoothed).__name__}")
+    return smoothed
 
 
 def _dist(
     x: Float[Array, "dim_plus_1"],
     y: Float[Array, "dim_plus_1"],
     c: ScalarCurvature,
-    version_idx: int = VERSION_DEFAULT,
+    smoothed: bool = False,
 ) -> Float[Array, ""]:
     """Compute geodesic distance between hyperboloid points.
 
@@ -828,9 +1033,8 @@ def _dist(
         x: Hyperboloid point, shape (dim+1,)
         y: Hyperboloid point, shape (dim+1,)
         c: Curvature (positive)
-        version_idx: Distance version index (use VERSION_* constants). A static Python ``int``
-            outside {0, 1} raises ``ValueError``; a *traced* index keeps ``lax.switch``'s clamping
-            behaviour (it is silently pinned into range) because it cannot be checked at trace time.
+        smoothed: Static Python bool. ``True`` selects :func:`_dist_stable_smoothened` (a strictly
+            positive floor), ``False`` :func:`_dist_stable`. A traced value raises at trace time.
 
     Returns:
         Geodesic distance d(x, y), scalar
@@ -838,11 +1042,9 @@ def _dist(
     References:
         Nickel & Kiela. "Poincaré embeddings for learning hierarchical representations." NeurIPS 2017.
     """
-    # `lax.switch` clamps an out-of-range index instead of raising, so a stale `version_idx=2`
-    # would silently select the smoothened arm. `version_idx` is a static Python int under JIT.
-    if isinstance(version_idx, int) and not 0 <= version_idx <= 1:
-        raise ValueError(f"version_idx must be VERSION_DEFAULT (0) or VERSION_SMOOTHENED (1), got {version_idx}")
-    return lax.switch(version_idx, [_dist_stable, _dist_stable_smoothened], x, y, c)
+    if _validate_smoothed(smoothed):
+        return _dist_stable_smoothened(x, y, c)
+    return _dist_stable(x, y, c)
 
 
 def _sqdist(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c: ScalarCurvature) -> Float[Array, ""]:
@@ -852,15 +1054,16 @@ def _sqdist(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c: Sca
 
         d_L²(x, y) = -2/c - 2 * ⟨x, y⟩_L
 
-    evaluated **cancellation-free** as ``d_L² = (4/c)·sinh²(θ/2) = 4·S²/c`` off the
-    :func:`_polar_frame` decomposition (``S = sinh(θ/2)``, ``θ = √c·d(x, y)``). The two expressions
+    evaluated **cancellation-free** as ``d_L² = (4/c)·sinh²(θ/2) = 4·S²/c`` with ``S = sinh(θ/2)``,
+    ``θ = √c·d(x, y)``, of :func:`_half_angle`. The two expressions
     are algebraically identical on the manifold, but the literal one subtracts two positive numbers
     of size ``e^(a+b)/(2c)`` to obtain a result of size ``e^θ/c`` and so loses all precision past
-    the ``ln(1/eps)`` Gromov-product threshold described in :func:`_polar_frame`. The haversine form
-    is a sum of non-negative terms, which also makes the old ``clip(min=0)`` unnecessary: the result
-    is non-negative by construction and exactly 0 at ``x == y``.
+    the ``ln(1/eps)`` Gromov-product threshold described in :func:`_polar_frame`. ``S²`` is a
+    polynomial, not the square of a norm, so the result is non-negative by construction, exactly 0 at
+    ``x == y``, and its Hessian is right there (twice the Minkowski metric of ``dx - dy``) and on every ray.
 
-    This is **not** the square of the geodesic distance :func:`_dist`. Since ⟨x,x⟩_L = ⟨y,y⟩_L =
+    This is **not** the square of the geodesic distance :func:`_dist` (that is :func:`_dist_squared`,
+    ``Hyperboloid.sqdist``). Since ⟨x,x⟩_L = ⟨y,y⟩_L =
     -1/c on the manifold, the two are related by a monotone closed form:
 
         d_L²(x, y) = (2/c) * (cosh(√c * d(x, y)) - 1) = (4/c) * sinh²(√c * d(x, y) / 2)
@@ -869,10 +1072,9 @@ def _sqdist(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c: Sca
     distance d(x, y). That makes it a drop-in dissimilarity wherever a *monotone* distance proxy
     suffices (contrastive / commitment / k-NN / attention scores).
 
-    Unlike :func:`_dist` it needs no ``acosh`` (no domain clamp, no infinite-gradient knee at
-    x == y) and no coincidence reduction -- it is a single Minkowski inner product, which is both
-    faster and numerically cleaner. The trade-off: it is not a true metric (no triangle
-    inequality); use :func:`_dist` when the geodesic length itself is required.
+    Unlike :func:`_dist` it is smooth at ``x == y`` (no infinite-gradient knee). The trade-off: it is
+    not a true metric (no triangle inequality); use :func:`_dist` when the geodesic length itself is
+    required.
 
     Args:
         x: Hyperboloid point, shape (dim+1,)
@@ -886,11 +1088,65 @@ def _sqdist(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c: Sca
         Law et al. "Lorentzian Distance Learning for Hyperbolic Representations." ICML 2019.
     """
     # d_L² = ||x - y||²_L = (4/c)·sinh²(θ/2). Non-negative by construction — no clip needed.
-    frame = _polar_frame(x, y, c)
-    return 4.0 * frame.sinh_half**2 / c
+    half = _half_angle(x, y, c)
+    return 4.0 * half.sinh_half_sq / jnp.asarray(c, dtype=x.dtype)
 
 
-# Distance from origin implementations for lax.switch
+def _dist_squared(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c: ScalarCurvature) -> Float[Array, ""]:
+    """Squared geodesic distance ``d(x, y)² = (4/c)·arcsinh(S)²``, ``S = sinh(θ/2)`` of :func:`_half_angle`.
+
+    ``d²`` is smooth at a coincident pair (its Hessian there is twice the metric) although ``d`` is not, and
+    no autodiff of ``dist(x, y)**2`` can return that Hessian: it is ``2·d·H(d) + 2·∇d ∇dᵀ`` with ``d = 0`` and
+    the zero gradient :func:`_dist_stable` returns there. Below the series seam (``S² < 1/16``) it is therefore
+    ``S²·asinhc(S)²`` with ``S²`` the polynomial of :func:`_half_angle` and ``asinhc(S) = arcsinh(S)/S`` the
+    Maclaurin series in ``S²`` (:func:`~hyperbolix.utils.math_utils._arsinhc`), so the value is exactly 0 at
+    ``x == y`` and every derivative is right on every pair, at the origin and on every ray. Above the seam it is
+    ``arcsinh(S)²``, whose derivatives are those of :func:`_dist_stable`: ``S²`` and ``1/S²`` leave the float32
+    range before ``d²`` does (``S² > 8.5e37`` once ``θ > 88.7``), and a ``c`` partial or a cotangent formed through
+    them would overflow. The two arms are selected by a double ``where``, so the unselected one gets a safe
+    argument. The factor ``4/c`` comes last: ``(4/c)·S²`` alone overflows float32 where ``d²`` is about 7,900
+    (``θ = 88.7`` at ``c = 1``).
+    Everything after :func:`_half_angle` is scalar and is recomputed in the backward pass, not saved
+    (:func:`_dist_squared_tail`).
+
+    Args:
+        x: Hyperboloid point, shape (dim+1,)
+        y: Hyperboloid point, shape (dim+1,)
+        c: Curvature (positive)
+
+    Returns:
+        Squared geodesic distance ``d(x, y)²``, scalar
+    """
+    half = _half_angle(x, y, c)
+    return _dist_squared_tail(half.half_lo, half.half_sq, jnp.asarray(c, dtype=x.dtype))
+
+
+@functools.partial(jax.checkpoint, prevent_cse=False)
+def _dist_squared_tail(half_lo: Float[Array, ""], half_sq: Float[Array, ""], c: Float[Array, ""]) -> Float[Array, ""]:
+    """The scalar part of :func:`_dist_squared` from ``(half_lo, half_sq, c)``, recomputed in the backward pass.
+
+    The checkpoint saves only the three inputs. Without it reverse mode saves about 30 per-pair values more (the
+    series terms, both arms, their masks), and a gradient taken through a ``lax.scan`` stacks every saved value over
+    the iterations. Measured on an A100 (batch 2,048, float32, one gradient through 64 chained calls, with respect
+    to both points): with the checkpoint the gradient takes 0.72 (width 64) and 0.81 (width 512) of the time it takes
+    without. A training step that calls the function once gains nothing from the checkpoint; its gain comes from
+    :func:`~hyperbolix.utils.math_utils._arsinhc_series`. No ``optimization_barrier``, since ``prevent_cse`` is off.
+
+    Against the tail evaluated inline through ``_arsinhc``, values and reverse-mode gradients are the same bit for
+    bit on CPU (120,000 pairs per dtype). Forward-mode first derivatives differ by a few ulp (largest seen: 13 in
+    float32, 3 in float64), which comes from the series helper, and second derivatives differ at rounding level.
+    """
+    _, sinh_half_rescaled, s_sq, _ = _half_angle_scalars(half_lo, half_sq)
+    series = _origin_series_mask(s_sq)  # False on NaN: a NaN pair takes the closed form and stays NaN
+    zero = jnp.zeros_like(s_sq)
+    s_sq_near = jnp.where(series, s_sq, zero)
+    ratio = _arsinhc_series(s_sq_near)  # its argument is below the seam
+    near = (s_sq_near * ratio) * ratio
+    far = asinh(jnp.where(series, jnp.ones_like(s_sq), sinh_half_rescaled)) ** 2
+    return (4.0 / c) * jnp.where(series, near, far)
+
+
+# Distance from origin implementations
 def _dist_0_stable(x: Float[Array, "dim_plus_1"], c: ScalarCurvature) -> Float[Array, ""]:
     """Geodesic radius read off the *spatial* part: ``d₀ = arcsinh(√c·‖x_s‖)/√c``.
 
@@ -903,7 +1159,7 @@ def _dist_0_stable(x: Float[Array, "dim_plus_1"], c: ScalarCurvature) -> Float[A
     this):
     1.5e3 → 2.5e-9 at ``r = 1e-6``, 5.4e-1 → 9.8e-8 at 1e-3, 5.0e-4 → 2.7e-8 at 1e-2, 3.5e-6 →
     1.8e-8 at 0.1 (the ``eps/(2·c·d²)`` term), and ≤7.1e-8 → ≤5.2e-8 over ``r ∈ [1, 40]``
-    (``logs/2026-09-02_submission-numerics/probe_hyperboloid_origin.py``, A100, jax 0.9.1).
+    (A100, jax 0.9.1).
 
     ``arcsinh`` needs no domain clamp (its argument is a norm, so the whole real half-line is
     valid) and its derivative ``1/sqrt(1 + u²)`` is bounded by 1 everywhere, so the singularity
@@ -943,10 +1199,10 @@ def _dist_0_stable_smoothened(x: Float[Array, "dim_plus_1"], c: ScalarCurvature)
     return asinh(radius_floored) / sqrt_c
 
 
-def _dist_0(x: Float[Array, "dim_plus_1"], c: ScalarCurvature, version_idx: int = VERSION_DEFAULT) -> Float[Array, ""]:
+def _dist_0(x: Float[Array, "dim_plus_1"], c: ScalarCurvature, smoothed: bool = False) -> Float[Array, ""]:
     """Compute geodesic distance from hyperboloid origin.
 
-    Both slots read the geodesic radius off the **spatial** part ``x_s`` and ignore ``x₀``; an
+    Both arms read the geodesic radius off the **spatial** part ``x_s`` and ignore ``x₀``; an
     off-sheet input therefore gets the radius of its :func:`_proj` projection. A raw
     ``jax.grad(dist_0)`` consequently has its support on ``x_s`` rather than on ``x₀``; the two
     differ by a multiple of the constraint normal, so after :func:`_egrad2rgrad` /
@@ -955,8 +1211,7 @@ def _dist_0(x: Float[Array, "dim_plus_1"], c: ScalarCurvature, version_idx: int 
     Args:
         x: Hyperboloid point, shape (dim+1,)
         c: Curvature (positive)
-        version_idx: Distance version index (use VERSION_* constants); see :func:`_dist` for the
-            static-vs-traced range-check behaviour.
+        smoothed: Static Python bool; ``True`` selects :func:`_dist_0_stable_smoothened`.
 
     Returns:
         Geodesic distance d(origin, x), scalar
@@ -964,16 +1219,9 @@ def _dist_0(x: Float[Array, "dim_plus_1"], c: ScalarCurvature, version_idx: int 
     References:
         Nickel & Kiela. "Poincaré embeddings for learning hierarchical representations." NeurIPS 2017.
     """
-    # `lax.switch` clamps an out-of-range index instead of raising, so a stale `version_idx=2`
-    # would silently select the smoothened arm. `version_idx` is a static Python int under JIT.
-    if isinstance(version_idx, int) and not 0 <= version_idx <= 1:
-        raise ValueError(f"version_idx must be VERSION_DEFAULT (0) or VERSION_SMOOTHENED (1), got {version_idx}")
-    return lax.switch(version_idx, [_dist_0_stable, _dist_0_stable_smoothened], x, c)
-
-
-# The scaled spatial radius sqrt(c)*||x_s|| up to which `_expmap_spatial` and `_ptransp_spatial` take
-# the Cartesian chart for a base point: the threshold of `_pair_near_origin`.
-_NEAR_ORIGIN = 1e-1
+    if _validate_smoothed(smoothed):
+        return _dist_0_stable_smoothened(x, c)
+    return _dist_0_stable(x, c)
 
 
 def _expmap_spatial(v_s_D: Float[Array, "dim"], x_A: Float[Array, "dim_plus_1"], c: ScalarCurvature) -> Float[Array, "dim"]:
@@ -1038,8 +1286,7 @@ def _expmap(v: Float[Array, "dim_plus_1"], x: Float[Array, "dim_plus_1"], c: Sca
     The geodesic length is a sum of two non-negative terms (see :func:`_expmap_spatial`). The literal
     ``sqrt(⟨v, v⟩_L)`` subtracts two numbers of size ``(cosh(a)·‖v‖)²``: measured in float32 at ``c = 1``
     on the exact unit radial tangent scaled to Riemannian norm 1e-3, it returns 8.457e-4 at ``a = 8`` and
-    **exactly 0** from ``a = 11`` on, where the map silently degenerates into ``x + v``
-    (``logs/2026-09-08_hyperboloid_tangent_primitives/``).
+    **exactly 0** from ``a = 11`` on, where the map silently degenerates into ``x + v``.
 
     Since 1.7.0, ``θ²`` enters as a polynomial in ``v`` into the smooth ``cosh(√·)`` and ``sinh(√·)/√·``,
     instead of the floored norm ``θ`` dividing ``sinh(θ)·v``. Values move by rounding; the second
@@ -1047,8 +1294,7 @@ def _expmap(v: Float[Array, "dim_plus_1"], x: Float[Array, "dim_plus_1"], c: Sca
     every base point) and wrong in float64 (relative error 1.0 at ``v = 0`` to 1e-15 away from the origin),
     and at an exactly radial tangent of any length, whose component across ``x̂`` is exactly 0 in floating
     point (1.6.0 took ``safe_norm`` of it; relative error 0.3 to 1.0, both dtypes), are finite and right
-    in both dtypes (``logs/2026-12-04_v1.7/polar-spec-hyp/spec.md`` section 3.1,
-    ``derivs_expmap_cartesian_only.txt``). The Jacobian at ``x`` = origin, ``v = 0`` is the identity for
+    in both dtypes. The Jacobian at ``x`` = origin, ``v = 0`` is the identity for
     every ``c``, pinned by ``tests/test_manifold_oracles.py::
     test_hyperboloid_expmap_at_the_origin_has_the_identity_jacobian``.
 
@@ -1161,47 +1407,34 @@ def _asinhc(s: Float[Array, "..."]) -> Float[Array, "..."]:
 
 
 def _logmap_direction(frame: _PolarFrame) -> tuple[Float[Array, ""], Float[Array, "dim"]]:
-    """``(S·cos φ, perp_y)`` — the *unnormalized* geodesic direction data from ``x`` toward ``y``.
+    """``(S·cos φ, perp_y)``: the *unnormalized* geodesic direction data from ``x`` toward ``y``, for a far pair.
 
     Dimension key:
         D: spatial dim
 
-    ``φ`` is the angle between the geodesic ``x → y`` and the *inward* radial direction ``e_rad``
-    of :func:`_logmap`, and ``ψ`` the angle between the two spatial directions ``x̂_s`` and ``ŷ_s``.
-    Writing ``A := S·C·cos φ`` for the law of cosines in half-angle form, the two returns are
+    ``φ`` is the angle between the geodesic ``x → y`` and the *inward* radial direction ``e_rad`` of
+    :func:`_logmap_impl`, and ``ψ`` the angle between ``x̂_s`` and ``ŷ_s``. Writing ``A := S·C·cos φ`` for the
+    law of cosines in half-angle form, the two returns are
 
-    * ``A/C = S·cos φ``, with ``P``, ``q``, ``S = sinh(θ/2)`` and ``C = cosh(θ/2)`` read off
-      :func:`_polar_frame`. Since ``A = P·cosh((a - b)/2) + q²·coth a``, this is
-      ``P·(hypot(1, P)/C) + q·(q/C)·(x₀/r_x)`` — the same product of individually bounded ratios the
-      previous ``cos φ`` used, minus its ``1/S`` factors.
-    * ``perp_y := y_s - ⟨x̂_s, y_s⟩·x̂_s``, the component of ``y_s`` orthogonal to ``x̂_s``, whose
-      norm is ``r_y·sin ψ``.
+    * ``A/C = S·cos φ``. Since ``A = P·cosh((a - b)/2) + q²·coth a`` with ``q² = k²·‖x̂ - ŷ‖²``, this is
+      ``P·(hypot(1, P)/C) + ((k/C)·‖x̂ - ŷ‖²)·k·(x₀/r_x)``: every ratio is formed before the product (``k/C``
+      is at most ``1/‖x̂ - ŷ‖``), so no factor exceeds the result's scale.
+    * ``perp_y := y_s - ⟨x̂_s, y_s⟩·x̂_s``, the component of ``y_s`` orthogonal to ``x̂_s`` (norm ``r_y·sin ψ``).
 
     Every consumer's own prefactor cancels the remaining ``S``, so neither return needs one (see
-    :func:`_logmap`, :func:`_gyro_difference`). By the hyperbolic law of sines
-    ``sin φ/sinh b = sin ψ/sinh θ``, so the angular leg of the frame is::
+    :func:`_logmap_impl`, :func:`_gyro_difference`). By the hyperbolic law of sines the angular leg of the
+    frame is ``sin φ · n̂ = (√c/(2·S·C))·perp_y``.
 
-        sin φ · n̂ = (√c·r_y/(2·S·C))·(ŷ_s - cos ψ·x̂_s) = (√c/(2·S·C))·perp_y
+    **Why nothing is normalized.** A normalized ``n̂ = normalize(ŷ_s - ⟨x̂_s, ŷ_s⟩·x̂_s)`` has an arbitrary
+    derivative on a pair that shares a ray (``ψ = 0`` or ``π``, ``y = x`` included), and it left an ``O(1)``
+    error in the gradient of every consumer while the forward value stayed correct. ``perp_y`` is smooth
+    everywhere, and it is spelled in the orthogonal basis ``ŷ_s - x̂_s``, ``x̂_s + ŷ_s``::
 
-    **Why nothing is normalized.** The previous spelling returned ``(cos φ, sin φ, n̂)`` with
-    ``n̂ = normalize(ŷ_s - ⟨x̂_s, ŷ_s⟩·x̂_s)``. On a pair that shares a ray (``ψ = 0`` or ``π``,
-    ``y = x`` included) that argument is zero up to rounding, so the normalization's derivative is
-    arbitrary — ``O(1/‖·‖)`` on a direction that is pure rounding — and multiplied by a ``sin φ``
-    that is itself only ``O(rounding)`` rather than exactly 0, it left an ``O(1)`` error in the
-    *gradient* of every consumer while the forward value stayed correct. Returning the
-    unnormalized ``perp_y`` removes the ratio: the map from ``(x, y)`` to ``perp_y`` is smooth
-    everywhere, including on the whole collinear set.
+        ŷ_s - cos ψ·x̂_s = (‖x̂ + ŷ‖²/4)·(ŷ_s - x̂_s) + (‖x̂ - ŷ‖²/4)·(x̂_s + ŷ_s)
 
-    ``perp_y`` is **not** spelled ``r_y·(ŷ_s - ⟨x̂_s, ŷ_s⟩·x̂_s)``. ``ŷ_s - x̂_s`` and ``x̂_s + ŷ_s``
-    are orthogonal (both operands are unit), and in that basis::
-
-        ŷ_s - cos ψ·x̂_s = (csum²/4)·(ŷ_s - x̂_s) + (chord²/4)·(x̂_s + ŷ_s)
-
-    is a **non-negative** combination of two orthogonal vectors, so it cannot cancel: one rounding
-    of relative accuracy at every ``ψ``, where the dot-product form loses ``eps/sin ψ``. Both
-    degenerate rays come out exactly zero, because ``ŷ_s - x̂_s`` and ``chord`` vanish together at
-    ``ψ = 0`` and ``x̂_s + ŷ_s`` and ``csum`` at ``ψ = π``. With ``P = 0`` and ``q = 0`` making
-    ``S·cos φ`` exactly zero as well, ``log_x(x)`` is then exactly the zero vector.
+    a non-negative combination of two orthogonal vectors, which cannot cancel; both degenerate rays come out
+    exactly zero. Both squared norms are sums of squares (never squares of norms), so the Hessian is right on
+    the rays too.
 
     Args:
         frame: The shared :func:`_polar_frame` decomposition of the pair ``(x, y)``
@@ -1209,108 +1442,56 @@ def _logmap_direction(frame: _PolarFrame) -> tuple[Float[Array, ""], Float[Array
     Returns:
         ``(S·cos φ, perp_y)``, the second of shape ``(dim,)``
     """
-    # A/C = S·cos φ. Every ratio is formed before the multiplication, never `q²` first: at large
-    # radius q alone is ~1e18 in float32, while q/C <= 1 and the surviving q is bounded by S. It
-    # also keeps the ratios *correlated*: past float32 radius ~9 the frame's q, S and C agree to
-    # below one ulp, so `q/C` and `hypot(1,P)/C` round to exactly 1 and cos φ carries no error of
-    # its own. `x₀/r_x = coth a` is the one unbounded factor, and it meets `q·(q/C) = O(r_x)`.
     cos_phi_gap = safe_hypot(jnp.ones_like(frame.sinh_half_gap), frame.sinh_half_gap) / frame.cosh_half
-    s_cos_phi = frame.sinh_half_gap * cos_phi_gap + frame.q_angular * (frame.q_angular / frame.cosh_half) * (
-        frame.x_time / frame.r_x_pos
-    )
-
-    # perp_y = r_y·[(csum²/4)·(ŷ_s - x̂_s) + (chord²/4)·(x̂_s + ŷ_s)], the cancellation-free form:
-    # `chord` and `csum` are the frame's own norms of exactly these two orthogonal vectors, so a
-    # ray-degenerate pair zeroes a whole term instead of cancelling one against the other.
-    diff_D = frame.y_hat_D - frame.x_hat_D
-    sum_D = frame.x_hat_D + frame.y_hat_D
-    perp_y_D = frame.r_y_pos * ((0.25 * frame.csum * frame.csum) * diff_D + (0.25 * frame.chord * frame.chord) * sum_D)
+    # q²/C as ((k/C)·chord²)·k: k/C <= 1/chord, so no factor exceeds the result's own scale.
+    q_sq_over_cosh = ((frame.q_scale / frame.cosh_half) * frame.chord_sq) * frame.q_scale
+    s_cos_phi = frame.sinh_half_gap * cos_phi_gap + q_sq_over_cosh * (frame.x_time / frame.r_x_dir)
+    sum_D = frame.x_dir_D + frame.y_dir_D
+    csum_sq = _sqnorm(sum_D)  # ‖x̂ + ŷ‖² as a plain sum of squares
+    # w = x̂ - ŷ, so -(csum²/4)·w = (csum²/4)·(ŷ - x̂)
+    perp_y_D = frame.r_y_dir * ((0.25 * frame.chord_sq) * sum_D - (0.25 * csum_sq) * frame.w_D)
     return s_cos_phi, perp_y_D
 
 
-def _logmap_frame(
+def _logmap_impl(
     y: Float[Array, "dim_plus_1"], x: Float[Array, "dim_plus_1"], c: ScalarCurvature
 ) -> Float[Array, "dim_plus_1"]:
     """Logarithmic map: map point y to tangent space at **x** (the second argument is the base point).
 
-    Built in an orthonormal geodesic frame at ``x`` instead of from ``y + c·⟨x, y⟩_L·x``. The
-    textbook direction vector is a difference of two ambient vectors of size ``e^(a+b)``, so it
-    inherits the ``_minkowski_inner`` cancellation described in :func:`_polar_frame` twice over
-    (once in the inner product, once in the normalization) and returns NaN from radius ~10 in
-    float32 / ~20 in float64.
+    Built on :func:`_half_angle` and :func:`_polar_frame` instead of from ``y + c·⟨x, y⟩_L·x``, whose direction
+    vector is a difference of two ambient vectors of size ``e^(a+b)`` and returns NaN from radius ~10 in float32 /
+    ~20 in float64. Two regions, chosen per pair:
 
-    The frame is exactly tangent and exactly orthonormal *analytically*::
+    **Displacement form**, for a close pair (``S <= 0.5``) or a pair with either point near the origin::
 
-        e_rad = -√c·(r_x, x₀·x̂_s)         unit, Minkowski-orthogonal to x, pointing at the origin
-        e_ang = (0, n̂),  n̂ the unit angular direction at x in the plane of the geodesic
-        log_x(y) = d·(cos φ · e_rad + sin φ · e_ang)
+        u_s = (asinhc(S)/C)·((y_s - x_s) - 2·S²·x_s),      u_0 = ⟨x_s/x₀, u_s⟩
 
-    (``⟨e_rad, e_rad⟩_L = c·(x₀² - r_x²) = 1`` and ``⟨e_rad, x⟩_L = 0`` are exact identities on the
-    manifold.) The angle ``φ`` between the geodesic and the inward radial direction comes from
+    with ``S``, ``C`` and the polynomial ``S²`` of :func:`_half_angle` and ``asinhc(S) = arcsinh(S)/S`` evaluated
+    as a function of ``S²`` (:func:`~hyperbolix.utils.math_utils._arsinhc`), so the map is analytic in the
+    coordinates: its Jacobian at a coincident pair is exactly the identity, and every derivative is right at the
+    origin and on every ray. The time component comes from tangency. Near the origin ``2·S²·x_s`` is at most a
+    tenth of the result. The region includes a far base point with a mapped point near the origin. Its values
+    there match the frame form's to rounding, but its backward pass runs through ``S²`` and has less headroom: in
+    float32 the gradient of ``sum(log_x(y)**2)``, whose cotangent is the result itself, is non-finite from a base
+    point at scaled radius 28 (``c = 0.1``) to 30 (``c = 4``), past the storage floor at 16.6; with a unit
+    cotangent it stays finite to the storage limit.
 
-        cos φ·sinh θ = 2P·cosh((a - b)/2) + 2q²·coth a,   sin φ·sinh θ = sin ψ·sinh b
+    **Frame form** elsewhere (both points far from the origin, ``S > 0.5`` by the frame's ``S``), in an
+    orthonormal geodesic frame at ``x`` that is exactly tangent analytically::
 
-    **Neither is formed as a ratio to a length.** With ``sinh θ = 2·S·C``, ``S·cos φ`` and
-    ``perp_y := y_s - ⟨x̂_s, y_s⟩·x̂_s`` — both returned by :func:`_logmap_direction`, neither
-    divided by ``S`` nor by ``‖perp_y‖`` — the whole map is
+        e_rad = -√c·(r_x, x₀·x̂_s)        unit, Minkowski-orthogonal to x, pointing at the origin
+        log_x(y) = asinhc(S)·(2/√c)·(S·cos φ)·e_rad + (asinhc(S)/C)·(0, perp_y)
 
-        log_x(y) = asinhc(S)·(2/√c)·(S·cos φ)·e_rad + (asinhc(S)/C)·(0, perp_y),
+    with ``S·cos φ`` and ``perp_y`` from :func:`_logmap_direction`, and ``S``, ``C`` from the same
+    :func:`_polar_frame`, so that the direction it combines and the length it multiplies come from one
+    computation. ``d = 2·arcsinh(S)/√c`` supplies one
+    ``1/S`` and the law of sines the other, so neither is divided out; both coefficients are bounded
+    (``asinhc(S)·S·cos φ = (θ/2)·cos φ``, ``asinhc(S)/C ≤ 1``), so no intermediate exceeds the result's scale.
 
-    ``asinhc(S) = arcsinh(S)/S`` (:func:`_asinhc`). This is the same vector: ``d = 2·arcsinh(S)/√c``
-    supplies one ``1/S`` and the law of sines supplies the other, ``sin φ·n̂ = (√c/(2·S·C))·perp_y``.
-    Both coefficients are bounded — ``asinhc(S)·(S·cos φ) = arcsinh(S)·cos φ = (θ/2)·cos φ`` and
-    ``asinhc(S)/C ≤ 1`` — so no intermediate exceeds the result's own scale.
-
-    Removing the two ratios is what fixes the **gradient** on the collinear set; see
-    :func:`_logmap_direction` for what the ``normalize(ŷ_s - ⟨x̂_s, ŷ_s⟩·x̂_s)`` it replaced did to
-    it. The forward value is unchanged to 4.7e-16 relative over dims 2/5/64,
-    ``c ∈ {0.1, 0.5, 1, 3}``, random / parallel / anti-parallel / perpendicular / coincident pairs at
-    ``a ≤ 6`` in float64, and in float32 at ``a ∈ {9, 12}`` the worst deviation from the float64
-    result over that grid is 1.7e-7 against 2.3e-7 for the previous spelling
-    (``logs/2026-09-08_hyperboloid_tangent_primitives/step2e_equivalence.out``).
-
-    The result is **not** passed through :func:`_tangent_proj`, because it does not need to be: the
-    frame is tangent by construction, with a measured relative residual
-    ``|⟨u, x⟩_L|/(‖u‖∞·‖x‖∞)`` of ≤2.3e-7 (float32) / ≤2.9e-16 (float64) — at the rounding floor of
-    the ambient chart; the un-normalized frame moves that residual by at most 1.02x (2.31e-6 vs
-    2.34e-6 float32 and 6.90e-16 vs 7.28e-16 float64 on step2e's wider ``a ≤ 6`` grid). Projecting
-    would replace it with the accuracy of a ``⟨x, u⟩_L`` formed
-    from the two large ambient vectors, which is worse conditioned than the vector it is meant to
-    correct. For the same reason ``‖log_x(y)‖_x = d(x, y)`` holds by construction: ``d`` is taken
-    from the same frame.
-
-    At either exact origin the polar direction is undefined. :func:`_logmap` selects the equivalent
-    regular Cartesian formula there, for both values and derivatives.
-
-    For close pairs (``S <= 0.5``), the same frame supplies the separation for the equivalent
-    spatial displacement ``asinhc(S)/sqrt(1+S²) * ((y_s-x_s) - 2S²*x_s)``. Keeping ``y_s-x_s``
-    explicit preserves the exact signed identity Jacobians at coincidence. The time component
-    is reconstructed from tangency; larger separations retain the bounded frame coefficients.
-
-    A base point within scaled spatial radius ``√c·‖x_s‖ <= 1e-1`` (the threshold of
-    :func:`_pair_near_origin`, applied to the base point alone) takes the displacement spelling at
-    every separation. The frame assembly is value-exact there but not derivative-exact: its radial
-    and its angular leg each depend on ``x̂_s = x_s/‖x_s‖``, whose derivative is ``O(1/‖x_s‖)``,
-    and only their sum is smooth in ``x_s``. The base-point Jacobian is then a sum of three pieces
-    of size ``d/‖x_s‖`` that cancel to ``O(1)``, a float32 relative error of about 1 to 5 times
-    ``eps/(√c·‖x_s‖)``: measured medians of 3e-4 to 5e-4 at ``√c·‖x_s‖ = 3e-4`` and 3e-2 to 8e-2 at
-    3e-6 (``c = 0.1``, ``D`` = 8 and 64, ``θ = 3``, 16 pairs), and above 1 at 1e-7, with a forward
-    value and a mapped-point Jacobian that stay at rounding level. The displacement spelling reads
-    ``x̂_s`` only through the scalar ``S``, and ``2S²·x_s`` is at most a tenth of the result this
-    close to the origin: with it the base-point Jacobian is within 1e-6 for scaled radii from 1e-1
-    down to 1e-7 and ``θ`` up to 38 (largest measured 8.6e-7). Outside the neighborhood the frame's
-    base-point Jacobian is within 9e-6 (largest just outside, with a median of 1.6e-6 there, falling
-    like ``1/‖x_s‖`` to 1e-6 at scaled radius 1). The mapped point needs no such switch: its
-    Jacobian is at rounding level at every small radius from ``MIN_NORM`` up.
-
-    Below ``MIN_NORM`` (a nonzero ``‖x_s‖ < 1e-15``) the floored radius leaves ``x̂_s`` shorter than
-    a unit vector. The displacement spelling still returns the right value there (the frame assembly
-    was off by half for a far pair), but the Jacobian with respect to the sub-floor point is wrong in
-    either spelling: 7 % to 90 % off for a base point here, up to 1.4 for a mapped point. Only the
-    exact origin has its own chart (:func:`_logmap_impl`).
-    (``logs/2026-10-07_logmap-base-point-jacobian/``: ``issue_repro/old_main.out``,
-    ``verify/seam_summary.out``, ``audit/big_in_summary.out``, ``audit/big_out_at_1001.out``,
-    ``spellings.out``.)
+    The result is not passed through :func:`_tangent_proj`: it is tangent by construction (relative residual
+    ``|⟨u, x⟩_L|/(‖u‖∞·‖x‖∞)`` at the rounding floor of the ambient chart). ``‖log_x(y)‖_x = d(x, y)`` holds
+    to rounding: in the displacement form both read :func:`_half_angle`, in the frame form ``d`` is the frame's
+    ``S`` (equal to :func:`_half_angle`'s to rounding).
 
     Args:
         y: Hyperboloid point to map, shape (dim+1,)
@@ -1324,70 +1505,36 @@ def _logmap_frame(
         Ganea et al. "Hyperbolic neural networks." NeurIPS 2018.
     """
     frame = _polar_frame(x, y, c)
-    s_cos_phi, perp_y_D = _logmap_direction(frame)
-    asinhc_s = _asinhc(frame.sinh_half)
+    half = _half_angle(x, y, c)
+    x_s_D, y_s_D = x[1:], y[1:]
+    use_displacement = (frame.sinh_half <= 0.5) | frame.pair_near
+    s_sq_disp = _sq_where(half.sinh_half_sq, use_displacement)
+    # asinh(S)/S and C once for both arms, on scalars selected per arm: the displacement arm reads the half-angle,
+    # the frame arm the frame. The series argument is S² where the displacement arm is selected and the constant 1
+    # elsewhere (S > 0.5 there, so the closed form on the frame's S is taken).
+    series_arg = jnp.where(use_displacement, s_sq_disp, jnp.ones_like(s_sq_disp))
+    asinhc_s = _arsinhc(series_arg, jnp.where(use_displacement, half.sinh_half_rescaled, frame.sinh_half_rescaled))
+    scale = asinhc_s / jnp.where(use_displacement, half.cosh_half, frame.cosh_half)
 
-    # Inward unit radial direction, exactly tangent at x.
-    e_rad_A = -frame.sqrt_c * jnp.concatenate([frame.r_x[None], frame.x_time * frame.x_hat_D])
-    # perp_y is orthogonal to x̂_s analytically, so this leg is tangent at x for the same reason the
-    # normalized one was; unlike n̂ it is never rescaled by an O(rounding) length.
-    perp_A = jnp.concatenate([jnp.zeros(1, dtype=x.dtype), perp_y_D])
-
-    # d·cos φ = asinhc(S)·(2/√c)·(S·cos φ), grouped so that `asinhc(S)·S·cos φ = arcsinh(S)·cos φ` —
-    # a quantity bounded by θ/2 — is formed before it meets e_rad's O(cosh a) entries.
-    radial_coeff = (asinhc_s * (2.0 / frame.sqrt_c)) * s_cos_phi
-    # d·sin φ·n̂ = (asinhc(S)/C)·perp_y, both factors bounded by 1.
-    res = radial_coeff * e_rad_A + (asinhc_s / frame.cosh_half) * perp_A
-    # For close pairs, keep the displacement explicit: at coincidence its spatial Jacobian
-    # is exactly the identity. S comes from the stable frame, never an ambient inner product.
-    # A base point near the origin takes the same spelling at every separation: the two legs
-    # above each carry x̂'s O(1/‖x_s‖) derivative and only their sum is smooth in x_s, which costs
-    # the base-point Jacobian eps/(√c·‖x_s‖), while 2*S**2*x is at most a tenth of the result
-    # there. Everywhere else this spelling is restricted to small separation so 2*S**2*x cannot
-    # overflow or cancel at large separation. Sanitize the inactive coefficient before squaring
-    # it under vmap.
-    base_near_origin = frame.sqrt_c * frame.r_x <= 1e-1  # the threshold of `_pair_near_origin`
-    use_displacement = (frame.sinh_half <= 0.5) | base_near_origin
-    small_s = jnp.where(use_displacement, frame.sinh_half, 0.0)
-    close_scale = _asinhc(small_s) / jnp.sqrt(1.0 + small_s**2)
-    close_s_D = close_scale * ((y[1:] - x[1:]) - (2.0 * small_s**2) * x[1:])
-    close_time = jnp.dot(x[1:] / x[0], close_s_D, precision=MATMUL_PRECISION)
-    close_A = jnp.concatenate([close_time[None], close_s_D])
-    return jnp.where(use_displacement, close_A, res)
-
-
-def _logmap_impl(
-    y: Float[Array, "dim_plus_1"], x: Float[Array, "dim_plus_1"], c: ScalarCurvature
-) -> Float[Array, "dim_plus_1"]:
-    """Logarithmic map with a regular Cartesian chart at either exact origin.
-
-    Unlike :func:`_gyro_difference` and :func:`_ptransp`, this stays on the exact-origin switch
-    rather than the 1e-1 scaled-radius neighborhood, because :func:`_logmap_frame` covers that
-    neighborhood itself: for a base point inside it, and for any close pair, it takes the
-    displacement spelling, whose gradients are at rounding level at every small radius from
-    ``MIN_NORM`` up (float32 base-point Jacobian within 1e-6 of the exact one from scaled radius
-    1e-1 down to 1e-7, and within 7e-7 at ``‖x_s‖ = 1.1e-15``).
-    That does not hold for the frame assembly, which loses ``eps/(√c·‖x_s‖)`` in the base-point
-    Jacobian there; see :func:`_logmap_frame`. Widening this switch would buy nothing.
-    """
-    use_cartesian = _pair_has_origin(x, y)
-    # Keep inactive Cartesian coefficients finite: reverse mode must not multiply zero by overflow.
-    origin = _create_origin(c, x.shape[0] - 1, dtype=x.dtype)
-    cartesian_y = jnp.where(use_cartesian, y, origin)
-    cartesian_x = jnp.where(use_cartesian, x, origin)
-    alpha = c * (cartesian_x[0] * cartesian_y[0] - jnp.dot(cartesian_x[1:], cartesian_y[1:], precision=MATMUL_PRECISION))
-    # The regular chart avoids differentiating a polar direction at zero, including in Hessians.
-    sinh_half_sq = floor_at(0.5 * (alpha - 1.0), 0.0)
-    scale = _asinhc(safe_sqrt(sinh_half_sq)) / jnp.sqrt(1.0 + sinh_half_sq)
-    u_s_D = scale * (cartesian_y[1:] - alpha * cartesian_x[1:])
+    disp_s_D = scale * ((y_s_D - x_s_D) - (2.0 * s_sq_disp) * x_s_D)
     # Divide first: the unscaled dot product can overflow even when the tangent is representable.
-    u0 = jnp.dot(cartesian_x[1:] / cartesian_x[0], u_s_D, precision=MATMUL_PRECISION)
-    cartesian = jnp.concatenate([u0[None], u_s_D])
-    return jnp.where(use_cartesian, cartesian, _logmap_frame(y, x, c))
+    disp_time = jnp.dot(x_s_D / x[0], disp_s_D, precision=MATMUL_PRECISION)
+    disp_A = jnp.concatenate([disp_time[None], disp_s_D])
+
+    s_cos_phi, perp_y_D = _logmap_direction(frame)
+    # Inward unit radial direction, exactly tangent at x (r_x_dir = r_x_pos, x_dir_D = x̂ wherever this arm is selected).
+    e_rad_A = -frame.sqrt_c * jnp.concatenate([frame.r_x_dir[None], frame.x_time * frame.x_dir_D])
+    # perp_y is orthogonal to x̂_s analytically, so this leg is tangent at x.
+    perp_A = jnp.concatenate([jnp.zeros(1, dtype=x.dtype), perp_y_D])
+    # d·cos φ = asinhc(S)·(2/√c)·(S·cos φ), grouped so that the bounded arcsinh(S)·cos φ is formed before it
+    # meets e_rad's O(cosh a) entries.
+    radial_coeff = (asinhc_s * (2.0 / frame.sqrt_c)) * s_cos_phi
+    frame_A = radial_coeff * e_rad_A + scale * perp_A
+    return jnp.where(use_displacement, disp_A, frame_A)
 
 
 def _logmap(y: Float[Array, "dim_plus_1"], x: Float[Array, "dim_plus_1"], c: ScalarCurvature) -> Float[Array, "dim_plus_1"]:
-    """Logarithmic map with ordinary autodiff through its selected coordinate chart."""
+    """Logarithmic map with ordinary autodiff through its selected region (:func:`_logmap_impl`)."""
     return _logmap_impl(y, x, c)
 
 
@@ -1402,8 +1549,6 @@ def _logmap_0(y: Float[Array, "dim_plus_1"], c: ScalarCurvature) -> Float[Array,
     clamp) and one ~1500 times too large at 1e-6 (the floored 1.5e-3 divided by 1e-6). The ratio
     ``arcsinh(u)/u`` is evaluated as :func:`~hyperbolix.utils.math_utils._arsinhc` of ``u²``, whose
     series below ``u² = 1/16`` is never 0/0 and is smooth in every derivative at the origin.
-
-    ``version_idx`` is intentionally not threaded through: there is nothing to switch on any more.
 
     The result is **not** passed through :func:`_tangent_proj`, because it is tangent by
     construction: at the origin the tangent space *is* the ``v₀ = 0`` hyperplane, and this returns
@@ -1499,7 +1644,7 @@ def _ptransp_spatial(
     selected scalar coefficients, so only one ``(dim,)`` assembly is differentiated.
 
     Three regions for the scalars ``scale``, ``scale_perp``, ``rad_rem`` and ``C²``, with the threshold
-    ``√c·r <= 0.1`` of :func:`_pair_near_origin`:
+    ``√c·r <= 0.1`` (``_NEAR_ORIGIN``):
 
     1. ``√c·r_x <= 0.1``: the Cartesian closed form, the operations of 1.6.0's Cartesian chart. Nothing
        cancels when ``x`` is near the origin, whatever ``y`` is, and no ``x̂`` is differentiated there.
@@ -1513,8 +1658,8 @@ def _ptransp_spatial(
            S·cos φ/C = (g·√(1 + g²) + q²·x₀/r_x)/C²
            scale_perp = (c/2)·⟨perp, perp_y⟩/C²,   scale = -(S·cos φ/C)·rho/x₀ + scale_perp
 
-       with ``perp_y`` the spelling of :func:`_logmap_direction`. The frame's ``chord``, ``q_angular``,
-       ``sinh_half`` and ``cosh_half`` are norms, and a squared norm ``safe_norm(p)**2`` has a zero Hessian
+       with ``perp_y`` the spelling of :func:`_logmap_direction`. 1.6.0's transport took the chord, ``q``,
+       ``S`` and ``C`` as norms, and a squared norm ``safe_norm(p)**2`` has a zero Hessian
        at ``p = 0`` where the true one is ``2·I``: built on them, 1.6.0's transport had wrong second
        derivatives at a pair on one ray, ``y = x`` included (relative error 0.3 to 0.4, both dtypes).
 
@@ -1574,9 +1719,8 @@ def _ptransp_spatial(
     hyb_rad_rem = rho_over_time * (0.5 * (frame.x_time + hyb_y_time) / hyb_cosh_half_sq)
 
     # --- region 3 scalars: both far --------------------------------------------------------------
-    # The frame's scalars, rebuilt from sums of squares. `frame.chord`/`frame.q_angular` are norms:
-    # their squares have a zero Hessian where the true one is 2*I, at a pair on one ray (y = x
-    # included), and `_logmap_direction` / `frame.cosh_half` inherit that. Here C**2 = 1 + g**2 + q**2
+    # The frame's scalars, rebuilt from sums of squares (a squared norm has a zero Hessian where the
+    # true one is 2*I, at a pair on one ray, y = x included). Here C**2 = 1 + g**2 + q**2
     # and S*cos(phi)*C = g*sqrt(1 + g**2) + q**2*x0/r_x are polynomial in `chord_sq`.
     gap = frame.sinh_half_gap  # g = sinh((a - b)/2), cancellation-free
     diff_D = frame.y_hat_D - x_hat_D
@@ -1650,8 +1794,6 @@ def _ptransp(
     working precision removes. The time slot's tangency residual ``|w₀ - ⟨y_s, w_s⟩/y₀|/‖w_s‖``, which
     1.6.0 carried through the closed form (0.54 at ``a = 16``), is at most 1.7e-7. Every second
     derivative is finite and right, at ``y = x`` and on ``x``'s ray included.
-    (``logs/2026-12-04_v1.7/polar-spec-hyp/``: ``spec.md`` sections 2 and 7, ``oracle_ptransp.txt``,
-    ``derivs_ptransp.txt``, ``seams.txt``.)
 
     Args:
         v: Tangent vector at x, shape (dim+1,); the time slot is ignored
@@ -1741,8 +1883,9 @@ def _tangent_at_origin_cartesian(
     divides by ``‖x_s‖``: its two terms each change with ``x̂_s`` at a rate ``1/‖x_s‖`` and only their
     sum is smooth in ``x_s``, so the gradient of the split form with respect to a near-origin base
     point carries an absolute error of about ``eps/(√c·‖x_s‖)`` times its natural scale
-    ``√c·‖u‖·‖v‖``, while the true gradient there is ``O(‖x_s‖)``. :func:`_expmap` reads its geodesic
-    length from :func:`_tangent_norm`, so its base-point Jacobian lost the same factor. Measured in
+    ``√c·‖u‖·‖v‖``, while the true gradient there is ``O(‖x_s‖)``. :func:`_expmap_spatial` forms its
+    squared geodesic length from the same two arms; with the split alone, ``expmap``'s base-point
+    Jacobian lost the same factor. Measured in
     float32 against float64 on the same inputs (``D`` = 8 and 64, ``c`` = 0.1 and 1, steps of scaled
     length 0.3 to 10, 16 pairs, largest relative error): the Jacobian of ``expmap`` with respect to the
     base point was off by 7e-4 at scaled radius 1e-3, 4e-2 at 1e-5 and 4 at 1e-7, and is within about
@@ -1750,9 +1893,6 @@ def _tangent_at_origin_cartesian(
     length 10). Just outside the neighborhood the split's error is 4e-6 for ``expmap`` and falls
     like ``1/‖x_s‖``. The raw gradient with respect to the ambient point differs between the two arms
     along the sheet's normal, which the lift or ``egrad2rgrad`` removes.
-    (``logs/2026-10-07_logmap-base-point-jacobian/``: ``siblings/screen_fix.json`` before,
-    ``siblings/screen_port2.json`` after, ``siblings/sample_check.out`` and ``sample_check_port.out``
-    for the wrapped normal's ``sample``, ``expmap_port/verify/`` for the edge cases.)
 
     This form has no ``‖x_s‖`` in a denominator. Its subtraction removes at most ``(√c·‖x_s‖)²/2`` of
     ``v_s``, 0.5 % inside the neighborhood; at large radius it would cancel like the literal
@@ -1824,7 +1964,7 @@ def _tangent_inner(
     polar = jnp.dot(perp_u_D, perp_v_D, precision=MATMUL_PRECISION) + (radial_u / time_scale) * (radial_v / time_scale)
     # A base point near the origin takes the Cartesian chart, for the derivative with respect to x:
     # see `_tangent_at_origin_cartesian`.
-    near_origin = sqrt_c * safe_norm(x_s_D) <= 1e-1  # the threshold of `_pair_near_origin`
+    near_origin = sqrt_c * safe_norm(x_s_D) <= _NEAR_ORIGIN
     cartesian = jnp.dot(
         _tangent_at_origin_cartesian(u[1:], x, near_origin, c),
         _tangent_at_origin_cartesian(v[1:], x, near_origin, c),
@@ -1883,7 +2023,7 @@ def _tangent_norm(v: Float[Array, "dim_plus_1"], x: Float[Array, "dim_plus_1"], 
     # A base point near the origin takes the Cartesian chart, for the derivative with respect to x:
     # see `_tangent_at_origin_cartesian`. `safe_norm` keeps the exact zero and the zero gradient at
     # v = 0.
-    near_origin = sqrt_c * safe_norm(x[1:]) <= 1e-1  # the threshold of `_pair_near_origin`
+    near_origin = sqrt_c * safe_norm(x[1:]) <= _NEAR_ORIGIN
     cartesian = safe_norm(_tangent_at_origin_cartesian(v[1:], x, near_origin, c))
     return jnp.where(near_origin, cartesian, polar)
 
@@ -1938,8 +2078,7 @@ def _tangent_proj(
     it has no significant bits left at geodesic radius ``a ≈ 9`` (float32) / ``19`` (float64), and
     once it collapses the projection is a division by (the floor under) zero. Measured: with the
     previous spelling the chain ``egrad2rgrad → expmap → ptransp`` returns NaN at ``a = 10`` in
-    float32, where the new one preserves the transport isometry to 1.3e-6
-    (``logs/2026-09-08_hyperboloid_tangent_primitives/step1_equivalence.out``). Renormalising ``x``
+    float32, where the new one preserves the transport isometry to 1.3e-6. Renormalising ``x``
     by that same measured norm first cannot help — it is the division that fails, not the scale.
 
     One ``_minkowski_inner`` remains, on ``⟨x, v⟩_L``. That one cancels too, but only down to the
@@ -2049,7 +2188,7 @@ def _is_in_tangent_space(
 
 def _hcat(
     points: Float[Array, "N n"],
-    c: ScalarCurvature = 1.0,
+    c: ScalarCurvature,
 ) -> Float[Array, "dN_plus_1"]:
     """Lorentz direct concatenation for Hyperboloid points.
 
@@ -2061,7 +2200,7 @@ def _hcat(
     y = [sqrt(1/c + ‖y_s‖²), y_s],   y_s = [x_1[1:], ..., x_N[1:]]
 
     where x_i[1:] are the space components. On the sheet ``1/c + ‖y_s‖² = Σ x_i[0]² - (N-1)/c``,
-    the time coordinate of Qu & Zou (2022) and Bdeir et al. (2023).
+    the time coordinate of Qu & Zou (2022) and Bdeir et al. (2024).
 
     Args:
         points: N points in (d+1)-dimensional ambient space, shape (N, d+1).
@@ -2074,9 +2213,11 @@ def _hcat(
         - Space coordinates: concatenation of all input space components
 
     References:
-        Qu, M., & Zou, J. (2022). Hyperbolic Hierarchical Knowledge Graph Embeddings for Link Prediction.
+        Qu, E., & Zou, D. (2022). Lorentzian Fully Hyperbolic Generative Adversarial Network.
+            arXiv:2201.12825 (later versions titled "Autoencoding Hyperbolic Representation for
+            Adversarial Generation").
         Ahmad Bdeir, et al. "Fully hyperbolic convolutional neural networks for computer vision."
-            arXiv preprint arXiv:2303.15919 (2023).
+            ICLR 2024 (arXiv:2303.15919).
 
     Notes:
         The output satisfies the Lorentz constraint for the (dN)-dimensional manifold by
@@ -2119,11 +2260,11 @@ def _hcat(
 
 def _log_radius_concat(
     points: Float[Array, "N n"],
-    c: ScalarCurvature = 1.0,
+    c: ScalarCurvature,
 ) -> Float[Array, "dN_plus_1"]:
     """Log-radius-preserving concatenation of N Hyperboloid points.
 
-    A hyperboloid analog of the Poincaré β-concatenation (Shimizu et al. 2020), introduced by
+    A hyperboloid analog of the Poincaré β-concatenation (Shimizu et al. 2021), introduced by
     Shi et al. (2026, Sec. 4.3). Naively stacking the spatial parts of N blocks (as ``_hcat``
     does) biases the expected spatial radius upward with the post-concat dimension: for
     Gaussian spatial parts ``‖v‖² ~ χ²_k``, so ``E[log‖v‖] = ½·(ψ(k/2) + log 2)`` grows with
@@ -2147,7 +2288,7 @@ def _log_radius_concat(
     radius 5, ``c = 1``). So this keeps the reference spelling, which reads only the ``N`` time
     coordinates: rebuilding the time from the flattened scaled space part with ``_time_slot`` gave
     the same LogCat outputs bit for bit and cost 1.3x the patch-based ILNN conv forward of
-    hyperbolix 1.6.0 (float32, CPU). ``HypConv2DHyperboloidILNN`` now forms this same time formula
+    hyperbolix 1.6.0 (float32, CPU). ``HyperboloidILNNConv2D`` now forms this same time formula
     as a window sum over ``t_i^2 - 1/c`` (``_ilnn_conv_forward``).
 
     When ``N = 1`` the scale is ``1`` and this reduces exactly to ``_hcat``.
@@ -2157,7 +2298,7 @@ def _log_radius_concat(
        implementation and hyperbolix ≤ 0.11 had the two arguments the other way round, which
        amplifies the spatial radius by ≈ √N per concatenation — worse than plain ``_hcat``,
        which it was meant to correct. Fixed 2026-07-31; see
-       ``HypConv2DHyperboloidILNN.kernel_init_std`` for the coupled init change.
+       ``HyperboloidILNNConv2D.init_scale`` for the coupled init change.
 
     Args:
         points: N points in (d+1)-dimensional ambient space, shape (N, d+1).
@@ -2205,12 +2346,22 @@ def _log_radius_concat(
 # ---------------------------------------------------------------------------
 
 
+_MLR_SCORE_FORMS = ("direct", "combined")
+
+
+def _check_mlr_score_form(score_form: str) -> None:
+    """Reject an unknown ``score_form``. See :meth:`Hyperboloid.compute_mlr`."""
+    if score_form not in _MLR_SCORE_FORMS:
+        raise ValueError(f"score_form must be one of {_MLR_SCORE_FORMS}, got {score_form!r}")
+
+
 def _compute_mlr(
     x: Float[Array, "batch in_dim"],
     z: Float[Array, "out_dim in_dim_minus_1"],
     r: Float[Array, "out_dim 1"],
     c: ScalarCurvature,
     min_enorm: float = 1e-15,
+    score_form: str = "direct",
 ) -> Float[Array, "batch out_dim"]:
     """Compute FHCNN multinomial linear regression on the hyperboloid.
 
@@ -2220,14 +2371,18 @@ def _compute_mlr(
         r: Hyperplane translations, shape (out_dim, 1)
         c: Manifold curvature (positive)
         min_enorm: Minimum norm to avoid division by zero
+        score_form: Static choice of how the ``asinh`` argument is evaluated; see
+            :meth:`Hyperboloid.compute_mlr`. ``"direct"`` (default) is the code below,
+            ``"combined"`` is :func:`_compute_mlr_combined`.
 
     Returns:
         MLR scores, shape (batch, out_dim)
 
     References:
-        Ahmad Bdeir et al. "Fully hyperbolic convolutional neural networks."
-            arXiv:2303.15919 (2023).
+        Ahmad Bdeir, et al. "Fully hyperbolic convolutional neural networks for computer vision."
+            ICLR 2024 (arXiv:2303.15919).
     """
+    _check_mlr_score_form(score_form)
     x0_B1 = x[:, 0:1]  # time coordinate
     x_rem_BD = x[:, 1:]  # space coordinates, D = in_dim-1
     # Pinned HIGHEST: this feeds the alpha_BP difference in `_compute_mlr_from_products`, and the
@@ -2235,37 +2390,34 @@ def _compute_mlr(
     # _compute_mlr goes from 1.5e-4 (TF32, the XLA:GPU default on Ampere/Hopper) to 2.7e-7 relative
     # vs a float64 reference.
     zx_rem_BP = jnp.einsum("bi,oi->bo", x_rem_BD, z, precision=MATMUL_PRECISION)
+    if score_form == "combined":
+        return _compute_mlr_combined(x0_B1, x_rem_BD, zx_rem_BP, z, r, c, min_enorm)
     return _compute_mlr_from_products(x0_B1, zx_rem_BP, z, r, c, min_enorm)
 
 
-def _compute_mlr_from_products(
+class _MLRDirectArgument(NamedTuple):
+    """The direct form's ``asinh`` argument and the per-hyperplane quantities it is built from.
+
+    Dimension key:
+        B: batch    P: hyperplanes (out_dim)
+    """
+
+    sqrt_c: Float[Array, ""]
+    sqrt_cr_1P: Float[Array, "1 out_dim"]  # scaled offsets rho
+    z_enorm_P1: Float[Array, "out_dim 1"]  # ‖z‖, not floored
+    z_norm_1P: Float[Array, "1 out_dim"]  # ‖z‖ floored at min_enorm
+    asinh_arg_BP: Float[Array, "batch out_dim"]
+
+
+def _mlr_direct_argument(
     x0_B1: Float[Array, "batch 1"],
     zx_rem_BP: Float[Array, "batch out_dim"],
     z: Float[Array, "out_dim in_dim_minus_1"],
     r: Float[Array, "out_dim 1"],
     c: ScalarCurvature,
-    min_enorm: float = 1e-15,
-) -> Float[Array, "batch out_dim"]:
-    """:func:`_compute_mlr` from the time coordinate and the spatial product, op for op.
-
-    :func:`_compute_mlr` forms ``zx_rem_BP = x[:, 1:] @ z.T`` and calls this, so its value and
-    derivatives are unchanged. A caller that already holds the two quantities without the points
-    themselves calls it directly: ``HypConv2DHyperboloidILNN`` computes the LogCat time coordinate
-    of every patch with a window sum and the spatial product with a convolution, never building
-    the LogCat point. Such a caller must form ``zx_rem_BP`` at ``MATMUL_PRECISION``, as
-    :func:`_compute_mlr` does.
-
-    Args:
-        x0_B1: Time coordinates of the points, shape (batch, 1).
-        zx_rem_BP: ``⟨x_s, z_p⟩`` for every point and hyperplane, shape (batch, out_dim).
-        z: Hyperplane tangent normals at origin (time coord omitted), shape (out_dim, in_dim-1).
-        r: Hyperplane translations, shape (out_dim, 1).
-        c: Manifold curvature (positive).
-        min_enorm: Minimum norm to avoid division by zero.
-
-    Returns:
-        MLR scores, shape (batch, out_dim).
-    """
+    min_enorm: float,
+) -> _MLRDirectArgument:
+    """``A = √c·(cosh(rho)·⟨x_s, z⟩ - sinh(rho)·x₀·‖z‖)/‖z‖`` as the direct form evaluates it, op for op."""
     sqrt_c = jnp.sqrt(c)
     sqrt_cr_1P = sqrt_c * r.T  # r:(P,1) → r.T:(1,P)
     # `safe_norm`, not `jnp.linalg.norm`: an all-zero hyperplane normal (one dead output channel,
@@ -2294,17 +2446,163 @@ def _compute_mlr_from_products(
     z_norm_1P = floor_at(z_enorm_P1, min_enorm).T  # (1,P)
     alpha_BP = -x0_B1 * sinh(sqrt_cr_1P) * z_norm_1P + cosh(sqrt_cr_1P) * zx_rem_BP
     asinh_arg_BP = sqrt_c * alpha_BP / z_norm_1P
+    return _MLRDirectArgument(sqrt_c, sqrt_cr_1P, z_enorm_P1, z_norm_1P, asinh_arg_BP)
 
+
+def _compute_mlr_from_products(
+    x0_B1: Float[Array, "batch 1"],
+    zx_rem_BP: Float[Array, "batch out_dim"],
+    z: Float[Array, "out_dim in_dim_minus_1"],
+    r: Float[Array, "out_dim 1"],
+    c: ScalarCurvature,
+    min_enorm: float = 1e-15,
+) -> Float[Array, "batch out_dim"]:
+    """:func:`_compute_mlr` from the time coordinate and the spatial product, op for op.
+
+    :func:`_compute_mlr` forms ``zx_rem_BP = x[:, 1:] @ z.T`` and calls this, so its value and
+    derivatives are unchanged. A caller that already holds the two quantities without the points
+    themselves calls it directly: ``HyperboloidILNNConv2D`` computes the LogCat time coordinate
+    of every patch with a window sum and the spatial product with a convolution, never building
+    the LogCat point. Such a caller must form ``zx_rem_BP`` at ``MATMUL_PRECISION``, as
+    :func:`_compute_mlr` does.
+
+    Args:
+        x0_B1: Time coordinates of the points, shape (batch, 1).
+        zx_rem_BP: ``⟨x_s, z_p⟩`` for every point and hyperplane, shape (batch, out_dim).
+        z: Hyperplane tangent normals at origin (time coord omitted), shape (out_dim, in_dim-1).
+        r: Hyperplane translations, shape (out_dim, 1).
+        c: Manifold curvature (positive).
+        min_enorm: Minimum norm to avoid division by zero.
+
+    Returns:
+        MLR scores, shape (batch, out_dim).
+    """
+    arg = _mlr_direct_argument(x0_B1, zx_rem_BP, z, r, c, min_enorm)
     # No clamp on the asinh argument: `asinh` is defined on all of R with derivative
     # `1/√(1+x²) ≤ 1`, and the only infinite argument comes from a point that has already
     # overflowed the float32 manifold — the retired `smooth_clamp` to ±log(2/eps) turned that
     # into a finite, plausible logit and hid the divergence. Its bound was dtype-dependent, so
     # at c = 1, radius 5, default init the float32 logits sat 9.4e-2 (D = 128) / 1.8e-1
     # (D = 32) from the float64 ones relative to the largest logit, and every clamped cell had
-    # an exactly-zero input gradient. logs/2026-09-04_safe_norm_hot_path_revert/precision/mlr_clamp
-    signed_dist2hyp_BP = asinh(asinh_arg_BP) / sqrt_c
-    res_BP = z_norm_1P * signed_dist2hyp_BP
+    # an exactly-zero input gradient.
+    signed_dist2hyp_BP = asinh(arg.asinh_arg_BP) / arg.sqrt_c
+    res_BP = arg.z_norm_1P * signed_dist2hyp_BP
     return res_BP
+
+
+def _mlr_busemann_w(
+    x0_B1: Float[Array, "batch 1"],
+    x_hat_BD: Float[Array, "batch dim"],
+    radius_far_B1: Float[Array, "batch 1"],
+    near_B1: Array,
+    c: ScalarCurvature,
+    q_BP: Float[Array, "batch out_dim"],
+    sign_1P: Float[Array, "1 out_dim"],
+    zh_1PD: Float[Array, "1 out_dim dim"],
+    deficit_1P: Float[Array, "1 out_dim"],
+) -> Float[Array, "batch out_dim"]:
+    """``w = x₀ - s·q`` for every pair, without the subtraction on the far rows.
+
+    Far rows (``√c·R > _NEAR_ORIGIN``): ``w = 1/(c·(x₀ + R)) + (R/2)·(‖x̂ - s·ẑ‖² + deficit)``, two
+    non-negative terms, the chord ``‖x̂ - s·ẑ‖²`` summed from the per-pair difference (never from the
+    expanded ``2 - 2s⟨x̂, ẑ⟩``, which cancels). Near rows: ``x₀ - s·q`` as written.
+
+    Dimension key:
+        B: batch    P: hyperplanes (out_dim)    D: spatial dim
+    """
+    diff_BPD = x_hat_BD[:, None, :] - sign_1P[..., None] * zh_1PD  # x̂ - s·ẑ, (B, P, D)
+    chord_sq_BP = _sqnorm(diff_BPD) + deficit_1P
+    polar_BP = 1.0 / (c * (x0_B1 + radius_far_B1)) + 0.5 * radius_far_B1 * chord_sq_BP
+    return jnp.where(near_B1, x0_B1 - sign_1P * q_BP, polar_BP)
+
+
+def _compute_mlr_combined(
+    x0_B1: Float[Array, "batch 1"],
+    x_s_BD: Float[Array, "batch dim"],
+    zx_rem_BP: Float[Array, "batch out_dim"],
+    z: Float[Array, "out_dim dim"],
+    r: Float[Array, "out_dim 1"],
+    c: ScalarCurvature,
+    min_enorm: float,
+) -> Float[Array, "batch out_dim"]:
+    """The FHCNN MLR score with the offset's exponential growth split off (``score_form="combined"``).
+
+    Dimension key:
+        B: batch    P: hyperplanes (out_dim)    D: spatial dim
+
+    With the unit normal ``ẑ = z/‖z‖``, the scaled offset ``rho = √c·r``, ``q = ⟨x_s, ẑ⟩`` and
+    ``s = sign(rho)`` (``+1`` at ``rho = 0``), the direct form evaluates
+
+        A = √c·(cosh(rho)·q - sinh(rho)·x₀),        score = ‖z‖·asinh(A)/√c.
+
+    Near the hyperplane ``A`` is O(1) while both products are about ``e^{a+|rho|}/4`` (``a`` the scaled
+    radius of ``x``). ``cosh rho = e^{-|rho|} + sinh|rho|`` regroups the same number as
+
+        A = √c·(e^{-|rho|}·q - sinh(rho)·w),        w = x₀ - s·q,
+
+    whose two products are about ``e^{a-|rho|}·tanh|rho|/2`` there, provided ``w`` (the Busemann
+    argument of ``x`` towards ``s·ẑ``) is not formed by that subtraction. With ``R = ‖x_s‖`` and
+    ``x̂ = x_s/R``, ``x₀ - R = 1/(c·(x₀ + R))`` on the sheet and ``R - s·q = (R/2)·‖x̂ - s·ẑ‖²``, so
+
+        w = 1/(c·(x₀ + R)) + (R/2)·‖x̂ - s·ẑ‖²,
+
+    two non-negative terms for every pair whatever the sign of ``q`` (:func:`_mlr_busemann_w`). A row
+    with ``√c·R ≤ _NEAR_ORIGIN`` takes ``w = x₀ - s·q`` as written, which loses nothing there
+    (``w ≥ 0.9·x₀``). ``q`` is the direct form's product divided by ``‖z‖``.
+
+    The form uses ``x₀² - ‖x_s‖² = 1/c``, so ``x`` must lie on the sheet of curvature ``c``. Its value
+    and its derivatives along the sheet are those of the direct form; the partial derivatives in
+    ``x₀`` alone, or in ``c`` at a fixed ambient ``x``, differ from them by a multiple of the
+    constraint's gradient on the far rows (and so jump at ``√c·R = _NEAR_ORIGIN``), which cancels for
+    any ``x`` that upstream code keeps on the sheet.
+
+    Every pair is evaluated in this form, with one (B, P, D) array of differences. Plain autodiff
+    throughout.
+
+    Guards, each on a finite input:
+
+    * ``‖z‖`` is ``safe_norm`` floored at ``min_enorm``, as in the direct form. For a row with
+      ``‖z‖ < min_enorm`` that leaves ``‖ẑ‖ < 1`` (``ẑ = 0`` for a zero row), and the chord identity
+      needs a unit ``ẑ``: the deficit ``1 - ‖ẑ‖²`` is added to the chord there, which makes
+      ``chord + deficit = 2 - 2s·⟨x̂, ẑ⟩`` exactly and the row's value and derivatives of every order
+      those of the direct form (``ẑ = z/min_enorm`` is linear in ``z`` there).
+    * ``|rho|`` is ``s·rho`` with ``s = +1`` at ``rho = 0``, not ``abs``: ``abs`` has derivative 0 at 0,
+      which would drop the ``-s·q`` that cancels the ``s·q`` inside ``w`` in ``∂A/∂rho``.
+    * The per-row ``where`` on ``√c·R ≤ _NEAR_ORIGIN``. The two terms of the polar ``w`` each have a
+      kink in ``R`` at ``x_s = 0``, and only their sum is smooth: sharing one floored ``R`` between
+      the unit vector and the chord prefactor gives the right value and first derivative there,
+      but a Hessian in ``x_s`` of ``I/MIN_NORM``. For the near rows the unselected polar branch is
+      fed ``R = 1/√c`` and ``x̂ = 0``, finite at every curvature and every order.
+
+    An infinite or NaN time coordinate gives NaN scores for its row (the ``where`` on ``x₀``):
+    otherwise ``x₀ = ±inf`` on a finite spatial part would divide the radial term to zero and
+    return a finite score. Every other non-finite input propagates through the arithmetic. Past a
+    scaled offset ``|rho|`` of 87.8 (float32; 702.7 in float64) both forms compute with the clipped
+    ``sinh`` of ``math_utils`` and return the score of the clipped offset, until the product of that
+    ``sinh`` with ``x₀`` (here with ``w``) overflows; the score is then ``inf`` or NaN. That is outside
+    every trained range, and no check is added to the transcendentals.
+    """
+    arg = _mlr_direct_argument(x0_B1, zx_rem_BP, z, r, c, min_enorm)
+    sqrt_c, rho_1P, z_norm_1P = arg.sqrt_c, arg.sqrt_cr_1P, arg.z_norm_1P
+
+    zh_PD = z / z_norm_1P.T  # unit normals, ‖ẑ‖ < 1 on rows below the floor
+    below_floor_P1 = arg.z_enorm_P1 < min_enorm
+    zh_sq_P1 = jnp.sum(zh_PD * zh_PD, axis=-1, keepdims=True)
+    deficit_1P = jnp.where(below_floor_P1, 1.0 - zh_sq_P1, jnp.zeros_like(zh_sq_P1)).T  # 1 - ‖ẑ‖², 0 above the floor
+    sign_1P = jnp.where(rho_1P < 0, -jnp.ones_like(rho_1P), jnp.ones_like(rho_1P))
+    q_BP = zx_rem_BP / z_norm_1P  # ⟨x_s, ẑ⟩ from the pinned product
+
+    x0_w_B1 = jnp.where(jnp.isfinite(x0_B1), x0_B1, jnp.nan)  # see the docstring
+    radius_B1 = safe_norm(x_s_BD)[:, None]  # R
+    near_B1 = sqrt_c * radius_B1 <= _NEAR_ORIGIN  # False on NaN
+    radius_far_B1 = jnp.where(near_B1, 1.0 / sqrt_c, radius_B1)
+    x_hat_BD = jnp.where(near_B1, jnp.zeros_like(x_s_BD), x_s_BD / radius_far_B1)
+
+    w_BP = _mlr_busemann_w(x0_w_B1, x_hat_BD, radius_far_B1, near_B1, c, q_BP, sign_1P, zh_PD[None], deficit_1P)
+    asinh_arg_BP = sqrt_c * (jnp.exp(-(sign_1P * rho_1P)) * q_BP - sinh(rho_1P) * w_BP)
+
+    # No clamp on the asinh argument, as in `_compute_mlr_from_products`.
+    return z_norm_1P * (asinh(asinh_arg_BP) / sqrt_c)
 
 
 def _busemann_arg(x: Float[Array, "dim_plus_1"], v: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
@@ -2502,26 +2800,28 @@ class Hyperboloid(ManifoldBase):
 
     Args:
         dtype: Target JAX dtype for computations (default: jnp.float32)
-        c: Curvature value (default: 1.0). Must be positive.
 
     Examples:
         >>> import jax.numpy as jnp
-        >>> from hyperbolix.manifolds.hyperboloid import Hyperboloid, VERSION_DEFAULT
+        >>> from hyperbolix.manifolds.hyperboloid import Hyperboloid
         >>>
         >>> # Create manifold with float64 for better precision
         >>> manifold = Hyperboloid(dtype=jnp.float64)
         >>>
-        >>> # Custom curvature
-        >>> manifold = Hyperboloid(c=0.5)
-        >>> c = manifold.c  # returns 0.5
+        >>> # The curvature is an argument of every operation, not a property of the manifold
+        >>> o = manifold.origin(0.5, dim=3)
     """
 
-    VERSION_DEFAULT = VERSION_DEFAULT
-    VERSION_SMOOTHENED = VERSION_SMOOTHENED
+    _MIN_POINT_DIM = 2  # the time coordinate and at least one spatial coordinate
 
-    def create_origin(self, c: ScalarCurvature, dim: int) -> Float[Array, "dim_plus_1"]:
-        """Create hyperboloid origin [1/√c, 0, ..., 0]."""
-        return _create_origin(self._cast_c(c), dim, self.dtype)
+    def origin(self, c: ScalarCurvature, *, dim: int) -> Float[Array, "dim"]:
+        """The hyperboloid origin ``[1/√c, 0, ..., 0]`` of ambient length ``dim`` (time coordinate included).
+
+        ``dim`` is the length of the returned point, ``spatial + 1``: ``origin(c, dim=3)`` is a point of the
+        2-dimensional hyperboloid in R^3. The smallest is ``dim=2``, a point of the hyperbolic line; ``dim=1``
+        (a time coordinate alone) raises ``ValueError``.
+        """
+        return _create_origin(self._cast_c(c), _point_dim(dim, self._MIN_POINT_DIM) - 1, self.dtype)
 
     def minkowski_inner(self, x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"]) -> Float[Array, ""]:
         """Compute Minkowski inner product ⟨x, y⟩_L = -x₀y₀ + ⟨x_rest, y_rest⟩.
@@ -2533,10 +2833,10 @@ class Hyperboloid(ManifoldBase):
         ``egrad2rgrad``, where no more accurate formula exists, and in the layers that form
         ``<x, y>_L`` through a matrix product (attention scores, the MLR heads, the FGG product
         ``x @ V``), which carry this error at large radius
-        (``docs/user-guide/numerical-stability.md#hyperboloid-known-limitations``). Do not
+        (``docs/user-guide/numerical-stability/limits-by-layer.md``). Do not
         use it to recover ``⟨x, x⟩_L = -1/c``, to check manifold membership, or to form distances —
         use ``dist``/``sqdist``/``tangent_inner``/``is_in_manifold``, which are cancellation-free
-        (see ``docs/user-guide/numerical-stability.md``).
+        (see ``docs/user-guide/numerical-stability/index.md``).
         """
         return _minkowski_inner(self._cast(x), self._cast(y))
 
@@ -2553,7 +2853,7 @@ class Hyperboloid(ManifoldBase):
     ) -> Float[Array, "dim_plus_1"]:
         """Lorentz gyrovector addition ``x ⊕ y = Exp_x(PT_{0→x}(Log_0(y)))``.
 
-        The intrinsic Lorentz addition of Chen et al. (2025b) / Shi et al. (2026, Eq. 1).
+        The intrinsic Lorentz addition of Chen et al. (2025) / Shi et al. (2026, Eq. 1).
         Forms a gyrocommutative gyrogroup with identity = origin and inverse
         ``⊖x = (-1) ⊙ x = [x₀, -x_s]``; matches Poincaré Möbius addition under the
         stereographic isometry. ``scalar_mul`` provides the companion gyro scaling (Eq. 2).
@@ -2584,14 +2884,22 @@ class Hyperboloid(ManifoldBase):
         x: Float[Array, "dim_plus_1"],
         y: Float[Array, "dim_plus_1"],
         c: ScalarCurvature,
-        version_idx: int = VERSION_DEFAULT,
+        *,
+        smoothed: bool = False,
     ) -> Float[Array, ""]:
-        """Compute geodesic distance between hyperboloid points."""
-        return _dist(self._cast(x), self._cast(y), self._cast_c(c), version_idx)
+        """Geodesic distance between hyperboloid points.
 
-    def dist_0(
-        self, x: Float[Array, "dim_plus_1"], c: ScalarCurvature, version_idx: int = VERSION_DEFAULT
-    ) -> Float[Array, ""]:
+        ``smoothed=True`` adds a strictly positive floor ``2·arcsinh(10·eps)/√c`` in quadrature, so the
+        gradient at coincident points is defined (used by ``HoroPCA``). It is a Python bool and stays
+        static under JIT; a traced value raises.
+
+        At a coincident pair ``dist`` is not differentiable and returns 0 with gradient 0, so
+        ``dist(x, y)**2`` has Hessian 0 there, where the true one is twice the metric: use :meth:`sqdist`
+        for the squared distance.
+        """
+        return _dist(self._cast(x), self._cast(y), self._cast_c(c), smoothed)
+
+    def dist_0(self, x: Float[Array, "dim_plus_1"], c: ScalarCurvature, *, smoothed: bool = False) -> Float[Array, ""]:
         """Geodesic distance from the origin, ``arcsinh(√c·‖x_s‖)/√c``.
 
         Read off the **spatial** part; ``x₀`` is ignored, so an off-sheet input gets the radius of
@@ -2600,21 +2908,36 @@ class Hyperboloid(ManifoldBase):
         differ by a multiple of the constraint normal, so the Riemannian gradient after
         :meth:`egrad2rgrad` / :meth:`tangent_proj` is identical and optimizers are unaffected.
 
+        ``smoothed=True`` floors the spatial radius in quadrature (floor ``arcsinh(20·eps)/√c``).
         """
-        return _dist_0(self._cast(x), self._cast_c(c), version_idx)
+        return _dist_0(self._cast(x), self._cast_c(c), smoothed)
 
     def sqdist(self, x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c: ScalarCurvature) -> Float[Array, ""]:
+        """Squared geodesic distance ``d(x, y)²``.
+
+        Twice differentiable on every pair: at a coincident pair its Hessian is twice the metric, where
+        ``dist(x, y)**2`` has Hessian 0. Use it for losses and second-order methods on squared distances.
+        Evaluated as ``(4/c)·arcsinh(S)²`` with ``S = sinh(√c·d/2)`` from :func:`_half_angle`
+        (:func:`_dist_squared`). For the squared Lorentzian dissimilarity ``-2/c - 2⟨x, y⟩_L``,
+        see :meth:`lorentzian_sqdist`.
+        """
+        return _dist_squared(self._cast(x), self._cast(y), self._cast_c(c))
+
+    def lorentzian_sqdist(
+        self, x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c: ScalarCurvature
+    ) -> Float[Array, ""]:
         """Squared Lorentzian distance ``d_L²(x, y) = -2/c - 2⟨x,y⟩_L`` (Law et al. 2019).
 
-        That is the mathematical definition; it is now evaluated cancellation-free as
-        ``d_L² = 4·sinh²(√c·d(x,y)/2)/c`` off the :func:`_polar_frame` decomposition instead of the
-        literal ``-2/c - 2⟨x,y⟩_L`` subtraction, which loses precision the same way the old
-        ``acosh`` form did (see :func:`_sqdist`'s docstring for the full derivation).
+        That is the mathematical definition; it is evaluated cancellation-free as
+        ``d_L² = 4·sinh²(√c·d(x,y)/2)/c`` with ``sinh²(√c·d/2)`` from :func:`_half_angle` instead of the
+        literal ``-2/c - 2⟨x,y⟩_L`` subtraction, whose two terms cancel for close pairs, as do the two
+        terms of ``⟨x,y⟩_L`` at large radius
+        (see :func:`_sqdist`'s docstring for the full derivation).
 
         A fast, ``acosh``-free dissimilarity that is monotone in the geodesic :meth:`dist`
-        (``d_L² = (2/c)(cosh(√c·d) - 1)``) but is **not** the squared geodesic distance and **not**
-        a true metric. Prefer it where a smooth monotone distance proxy suffices (contrastive /
-        commitment / attention scores); use :meth:`dist` when the geodesic length is required.
+        (``d_L² = (2/c)(cosh(√c·d) - 1)``) but is **not** the squared geodesic distance (that is
+        :meth:`sqdist`) and **not** a true metric. Prefer it where a smooth monotone distance proxy
+        suffices (contrastive / commitment / attention scores).
         """
         return _sqdist(self._cast(x), self._cast(y), self._cast_c(c))
 
@@ -2698,7 +3021,7 @@ class Hyperboloid(ManifoldBase):
     def hcat(
         self,
         points: Float[Array, "N n"],
-        c: ScalarCurvature = 1.0,
+        c: ScalarCurvature,
     ) -> Float[Array, "dN_plus_1"]:
         """Hyperbolic concatenation of N points into one point."""
         return _hcat(self._cast(points), self._cast_c(c))
@@ -2706,7 +3029,7 @@ class Hyperboloid(ManifoldBase):
     def log_radius_concat(
         self,
         points: Float[Array, "N n"],
-        c: ScalarCurvature = 1.0,
+        c: ScalarCurvature,
     ) -> Float[Array, "dN_plus_1"]:
         """Log-radius-preserving concatenation of N points (Shi et al. 2026, Sec. 4.3).
 
@@ -2727,10 +3050,40 @@ class Hyperboloid(ManifoldBase):
         z: Float[Array, "out_dim in_dim_minus_1"],
         r: Float[Array, "out_dim 1"],
         c: ScalarCurvature,
-        min_enorm: float = 1e-15,
+        *,
+        eps: float = 1e-15,
+        score_form: str = "direct",
     ) -> Float[Array, "batch out_dim"]:
-        """Compute multinomial linear regression on hyperboloid."""
-        return _compute_mlr(self._cast(x), self._cast(z), self._cast(r), self._cast_c(c), min_enorm)
+        """Compute multinomial linear regression on hyperboloid.
+
+        ``score_form`` is a static choice of how the score's ``asinh`` argument
+        ``A = √c·(cosh(rho)·q - sinh(rho)·x₀)`` is evaluated, with ``rho = √c·r`` the scaled offset and
+        ``q = ⟨x_s, z/‖z‖⟩``; any other value raises ``ValueError``:
+
+        - ``"direct"`` (default): the two products as written. Near its hyperplane a float32 score
+          loses accuracy as ``e^{a+|rho|}`` grows (``a`` the scaled radius of ``x``).
+        - ``"combined"``: ``A = √c·(e^{-|rho|}·q - sinh(rho)·w)`` with ``w = x₀ - sign(rho)·q`` formed
+          without the subtraction, as ``1/(c·(x₀ + R)) + (R/2)·‖x_s/R - sign(rho)·z/‖z‖‖²`` with
+          ``R = ‖x_s‖``. Its two products are of size ``e^{a-|rho|}``, so, unlike in the direct form,
+          the offset does not add to the error of a far input near its hyperplane: it helps a head
+          with large offsets. It uses
+          the sheet constraint, so ``x`` must lie on the hyperboloid of curvature ``c``, and it
+          evaluates batch·out_dim·dim differences elementwise, where the direct form is one
+          matrix product.
+
+        The combined form gives the direct form's value for an ``x`` on the sheet of the ``c`` that
+        is passed, and its derivatives for an ``x`` built from that ``c`` (by a layer that takes
+        ``c``, or from ``x_s`` with ``x₀ = √(1/c + ‖x_s‖²)``). At a fixed stored ``x`` the derivative
+        in ``c`` differs from the direct form's, and the gradient in ``x`` differs from it by a
+        multiple of the sheet's normal (in every coordinate, not only ``x₀``).
+
+        In float32, past a scaled offset ``|√c·r|`` of 87.8, both forms compute with the clipped
+        ``sinh`` of ``math_utils`` and return the score of the clipped offset, until the product of
+        that ``sinh`` with ``x₀`` (in the combined form with ``w``, at most ``2·x₀``) overflows; the
+        score is then ``inf`` or NaN. That is outside every trained range, and no check is added.
+        """
+        _check_mlr_score_form(score_form)
+        return _compute_mlr(self._cast(x), self._cast(z), self._cast(r), self._cast_c(c), eps, score_form)
 
     def busemann(self, x: Float[Array, "dim_plus_1"], v: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
         """Closed-form Lorentz Busemann function ``B^v(x) = (1/√c)·log(√c·(x_t - ⟨x_s, v⟩))``.
@@ -2743,9 +3096,7 @@ class Hyperboloid(ManifoldBase):
         See Also
         --------
         For an *asymmetric* quasimetric energy, compose this Busemann coordinate with an
-        external Euclidean quasimetric (e.g. IQE/MRN). Do **not** reach for
-        :meth:`Poincare.apollonian_dist` expecting asymmetry — it is a coboundary
-        (symmetrizes to ``√c·dist``) and cannot deliver circulation.
+        external Euclidean quasimetric (e.g. IQE/MRN).
         """
         return _busemann(self._cast(x), self._cast(v), self._cast_c(c))
 

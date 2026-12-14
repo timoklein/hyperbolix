@@ -1,5 +1,7 @@
 """Shared base class and constraint-tolerance convention for manifold implementations."""
 
+import operator
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -41,27 +43,29 @@ def default_atol(dtype: DTypeLike) -> float:
     return float(jnp.finfo(dtype).eps) ** 0.5
 
 
+def _point_dim(dim: int, minimum: int = 1) -> int:
+    """Validate the length of a point passed to ``origin``: a Python integer of at least ``minimum``."""
+    dim = operator.index(dim)
+    if dim < minimum:
+        raise ValueError(f"dim (the length of the returned point) must be at least {minimum}, got {dim}")
+    return dim
+
+
 class ManifoldBase:
-    """Base class providing shared __init__, _cast, and static curvature.
+    """Base class providing the shared ``__init__``, ``_cast`` and ``_cast_c``.
+
+    A manifold stores no curvature: every operation takes ``c`` at call time.
 
     Args:
         dtype: Target JAX dtype for computations (default: jnp.float32)
-        c: Curvature value (default: 1.0).
     """
 
-    def __init__(
-        self,
-        dtype: jnp.dtype = jnp.float32,
-        *,
-        c: float = 1.0,
-    ) -> None:
-        self.dtype = dtype
-        self._c_val = c
+    # The shortest point the model has: 1 for a chart of R^n (the 1-dimensional model is a line),
+    # 2 on the hyperboloid, whose point carries the time coordinate in addition to the spatial ones.
+    _MIN_POINT_DIM: int = 1
 
-    @property
-    def c(self) -> float:
-        """Current curvature value."""
-        return self._c_val
+    def __init__(self, dtype: DTypeLike = jnp.float32) -> None:
+        self.dtype = dtype
 
     def _cast(self, x: Array) -> Array:
         """Cast a floating-point array to the target dtype.

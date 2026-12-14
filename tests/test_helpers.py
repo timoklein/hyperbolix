@@ -63,11 +63,10 @@ def test_distmat_contract(hyperboloid, poincare, manifold_name: str):
     (audit A3-06, mutation M5).
     """
     manifold = hyperboloid if manifold_name == "hyperboloid" else poincare
-    version_idx = manifold.VERSION_DEFAULT if manifold_name == "hyperboloid" else manifold.VERSION_MOBIUS_DIRECT
     n_points = 10
     points = _sample_points(manifold, n_points, dim=5)
 
-    distmat = compute_pairwise_distances(points, manifold, c=1.0, version_idx=version_idx)
+    distmat = compute_pairwise_distances(points, manifold, c=1.0)
 
     assert distmat.shape == (n_points, n_points)
     assert jnp.allclose(distmat, distmat.T, rtol=1e-5)
@@ -75,13 +74,13 @@ def test_distmat_contract(hyperboloid, poincare, manifold_name: str):
     assert jnp.all(distmat >= 0.0)
     # Value oracle: entry (i, j) is the geodesic distance between points i and j.
     for i, j in ((0, 1), (3, 7)):
-        assert jnp.allclose(distmat[i, j], manifold.dist(points[i], points[j], 1.0, version_idx), rtol=1e-6)
+        assert jnp.allclose(distmat[i, j], manifold.dist(points[i], points[j], 1.0), rtol=1e-6)
 
 
 # ---------------------------------------------------------------------------------------------
 # Manifold coverage of the two public helpers (audit C2)
 #
-# Both helpers forward ``version_idx`` positionally to ``manifold.dist``. Only Poincare,
+# Both helpers used to forward ``version_idx`` positionally to ``manifold.dist``. Only Poincare,
 # Hyperboloid and ProperVelocity used to accept it, so
 # ``compute_pairwise_distances(pts, Euclidean(), 0.0)`` raised
 # ``TypeError: dist() takes from 3 to 4 positional arguments but 5 were given`` — the same for
@@ -91,7 +90,7 @@ def test_distmat_contract(hyperboloid, poincare, manifold_name: str):
 
 
 def _manifold_case(name: str, n_points: int = 12, seed: int = 3):
-    """``(manifold, c, points, version_idx)`` for each of the eight manifolds.
+    """``(manifold, c, points)`` for each of the eight manifolds.
 
     Curvature is a per-factor tuple for ``ProductManifold`` and signed for ``Stereographic``,
     so the case table also covers the two non-scalar/non-positive curvature shapes the helpers
@@ -102,26 +101,26 @@ def _manifold_case(name: str, n_points: int = 12, seed: int = 3):
 
     if name == "euclidean":
         pts = jnp.asarray(gen.normal(0.0, 1.0, size=(n_points, dim)), dtype=jnp.float64)
-        return Euclidean(dtype=jnp.float64), 0.0, pts, 0
+        return Euclidean(dtype=jnp.float64), 0.0, pts
 
     if name == "poincare":
         manifold = Poincare(dtype=jnp.float64)
         raw = jnp.asarray(0.3 * gen.normal(0.0, 1.0, size=(n_points, dim)), dtype=jnp.float64)
-        return manifold, 1.0, jax.vmap(manifold.proj, in_axes=(0, None))(raw, 1.0), manifold.VERSION_MOBIUS_DIRECT
+        return manifold, 1.0, jax.vmap(manifold.proj, in_axes=(0, None))(raw, 1.0)
 
     if name == "hyperboloid":
         manifold = Hyperboloid(dtype=jnp.float64)
         raw = jnp.asarray(gen.normal(0.0, 1.0, size=(n_points, dim + 1)), dtype=jnp.float64)
-        return manifold, 1.0, jax.vmap(manifold.proj, in_axes=(0, None))(raw, 1.0), manifold.VERSION_DEFAULT
+        return manifold, 1.0, jax.vmap(manifold.proj, in_axes=(0, None))(raw, 1.0)
 
     if name == "proper_velocity":
         pts = jnp.asarray(gen.normal(0.0, 1.0, size=(n_points, dim)), dtype=jnp.float64)
-        return ProperVelocity(dtype=jnp.float64), 1.0, pts, 0
+        return ProperVelocity(dtype=jnp.float64), 1.0, pts
 
     if name == "klein":
         manifold = Klein(dtype=jnp.float64)
         raw = jnp.asarray(0.3 * gen.normal(0.0, 1.0, size=(n_points, dim)), dtype=jnp.float64)
-        return manifold, 1.0, jax.vmap(manifold.proj, in_axes=(0, None))(raw, 1.0), manifold.VERSION_DEFAULT
+        return manifold, 1.0, jax.vmap(manifold.proj, in_axes=(0, None))(raw, 1.0)
 
     if name == "halfspace":
         # Built in NumPy: horizontal part 0.3·N(0, 1), height exp(0.3·N(0, 1)) > 0 in the last slot.
@@ -129,17 +128,17 @@ def _manifold_case(name: str, n_points: int = 12, seed: int = 3):
         horizontal = 0.3 * gen.normal(0.0, 1.0, size=(n_points, dim - 1))
         height = np.exp(0.3 * gen.normal(0.0, 1.0, size=(n_points, 1)))
         pts = jnp.asarray(np.concatenate([horizontal, height], axis=-1), dtype=jnp.float64)
-        return manifold, 1.0, pts, manifold.VERSION_DEFAULT
+        return manifold, 1.0, pts
 
     if name == "stereographic_hyperbolic":
         manifold = Stereographic(dtype=jnp.float64)
         raw = jnp.asarray(0.3 * gen.normal(0.0, 1.0, size=(n_points, dim)), dtype=jnp.float64)
-        return manifold, 1.0, jax.vmap(manifold.proj, in_axes=(0, None))(raw, 1.0), 0
+        return manifold, 1.0, jax.vmap(manifold.proj, in_axes=(0, None))(raw, 1.0)
 
     if name == "stereographic_spherical":
         manifold = Stereographic(dtype=jnp.float64)
         raw = jnp.asarray(0.3 * gen.normal(0.0, 1.0, size=(n_points, dim)), dtype=jnp.float64)
-        return manifold, -1.0, jax.vmap(manifold.proj, in_axes=(0, None))(raw, -1.0), 0
+        return manifold, -1.0, jax.vmap(manifold.proj, in_axes=(0, None))(raw, -1.0)
 
     if name == "product":
         ball, sheet = Poincare(dtype=jnp.float64), Hyperboloid(dtype=jnp.float64)
@@ -151,7 +150,7 @@ def _manifold_case(name: str, n_points: int = 12, seed: int = 3):
         sheet_pts = jax.vmap(sheet.proj, in_axes=(0, None))(
             jnp.asarray(gen.normal(0.0, 1.0, size=(n_points, 3)), dtype=jnp.float64), cs[1]
         )
-        return manifold, cs, jnp.concatenate([ball_pts, sheet_pts], axis=-1), 0
+        return manifold, cs, jnp.concatenate([ball_pts, sheet_pts], axis=-1)
 
     raise ValueError(f"unknown case {name!r}")
 
@@ -175,12 +174,12 @@ def test_compute_pairwise_distances_works_on_every_manifold(case: str):
 
     The value oracle (an off-diagonal entry against a direct ``manifold.dist`` call) is what
     makes this more than a smoke test: three of these cases used to raise ``TypeError`` outright,
-    and an accept-and-ignore ``version_idx`` added carelessly could just as easily have silenced
+    and an accept-and-ignore distance-slot argument added carelessly could just as easily have silenced
     the error by returning something that is not the geodesic distance.
     """
-    manifold, c, points, version_idx = _manifold_case(case)
+    manifold, c, points = _manifold_case(case)
 
-    distmat = compute_pairwise_distances(points, manifold, c, version_idx)
+    distmat = compute_pairwise_distances(points, manifold, c)
 
     assert distmat.shape == (points.shape[0], points.shape[0])
     assert jnp.all(jnp.isfinite(distmat))
@@ -197,58 +196,15 @@ def test_get_delta_works_on_every_manifold(case: str):
     Rebuilds the distance matrix through the sibling helper rather than asserting only
     finiteness, so the two helpers are pinned to the same manifold dispatch.
     """
-    manifold, c, points, version_idx = _manifold_case(case)
+    manifold, c, points = _manifold_case(case)
 
-    delta, diam, rel_delta = get_delta(points, manifold, c, version_idx)
-    distmat = compute_pairwise_distances(points, manifold, c, version_idx)
+    delta, diam, rel_delta = get_delta(points, manifold, c)
+    distmat = compute_pairwise_distances(points, manifold, c)
 
     assert float(diam) > 0.0
     assert jnp.allclose(diam, jnp.max(distmat), rtol=1e-12)
     assert jnp.allclose(delta, compute_hyperbolic_delta(distmat, version="average"), rtol=1e-9, atol=1e-12)
     assert jnp.allclose(rel_delta, delta / diam, rtol=1e-9)
-
-
-@pytest.mark.parametrize("case", ["euclidean", "stereographic_hyperbolic", "product"])
-def test_version_idx_is_accepted_and_ignored_by_the_single_implementation_manifolds(case: str):
-    """Manifolds with one distance implementation return the same matrix for any ``version_idx``.
-
-    Pins the documented contract rather than just the absence of a ``TypeError``: these three
-    accept the argument for protocol uniformity and must not let it select anything.
-    """
-    manifold, c, points, _ = _manifold_case(case)
-
-    base = compute_pairwise_distances(points, manifold, c, 0)
-
-    for version_idx in (1, 2, 7):
-        assert jnp.allclose(compute_pairwise_distances(points, manifold, c, version_idx), base, rtol=0, atol=0)
-
-
-@pytest.mark.parametrize("version_idx", [0, 1])
-def test_hyperboloid_versions(hyperboloid, version_idx: int):
-    """Test that different distance versions work."""
-    key = jax.random.PRNGKey(42)
-    n_points, dim = 5, 5
-    points = jax.random.normal(key, (n_points, dim + 1))
-    points = jax.vmap(hyperboloid.proj, in_axes=(0, None))(points, 1.0)
-
-    distmat = compute_pairwise_distances(points, hyperboloid, c=1.0, version_idx=version_idx)
-
-    assert distmat.shape == (n_points, n_points)
-    assert jnp.all(distmat >= 0.0)
-
-
-@pytest.mark.parametrize("version_idx", [0, 1, 2])
-def test_poincare_versions(poincare, version_idx: int):
-    """Test that different Poincaré distance versions work."""
-    key = jax.random.PRNGKey(42)
-    n_points, dim = 5, 5
-    points = jax.random.normal(key, (n_points, dim)) * 0.3
-    points = jax.vmap(poincare.proj, in_axes=(0, None))(points, 1.0)
-
-    distmat = compute_pairwise_distances(points, poincare, c=1.0, version_idx=version_idx)
-
-    assert distmat.shape == (n_points, n_points)
-    assert jnp.all(distmat >= 0.0)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -308,7 +264,7 @@ def test_get_delta_reports_nonzero_delta_on_real_hyperbolic_points(hyperboloid):
     guard against that regression coming back through ``get_delta``.
     """
     points = _sample_points(hyperboloid, n_points=30, dim=5)
-    kwargs = dict(c=1.0, version_idx=hyperboloid.VERSION_DEFAULT)
+    kwargs = dict(c=1.0)
 
     delta_avg, diam, rel_delta = get_delta(points, hyperboloid, version="average", **kwargs)
     delta_max, _, _ = get_delta(points, hyperboloid, version="smallest", **kwargs)
@@ -355,7 +311,7 @@ def test_real_hyperbolic_points(hyperboloid):
     points = jax.random.normal(key, (n_points, dim + 1))
     points = jax.vmap(hyperboloid.proj, in_axes=(0, None))(points, 1.0)
 
-    distmat = compute_pairwise_distances(points, hyperboloid, c=1.0, version_idx=hyperboloid.VERSION_DEFAULT)
+    distmat = compute_pairwise_distances(points, hyperboloid, c=1.0)
     delta = compute_hyperbolic_delta(distmat, version="average")
 
     assert delta >= 0.0
@@ -369,7 +325,7 @@ def test_output_tuple(hyperboloid):
     points = jax.random.normal(key, (n_points, dim + 1))
     points = jax.vmap(hyperboloid.proj, in_axes=(0, None))(points, 1.0)
 
-    delta, diam, rel_delta = get_delta(points, hyperboloid, c=1.0, version_idx=hyperboloid.VERSION_DEFAULT)
+    delta, diam, rel_delta = get_delta(points, hyperboloid, c=1.0)
 
     assert isinstance(delta, jax.Array)
     assert isinstance(diam, jax.Array)
@@ -386,7 +342,7 @@ def test_positive_values(hyperboloid):
     points = jax.random.normal(key, (n_points, dim + 1))
     points = jax.vmap(hyperboloid.proj, in_axes=(0, None))(points, 1.0)
 
-    delta, diam, rel_delta = get_delta(points, hyperboloid, c=1.0, version_idx=hyperboloid.VERSION_DEFAULT)
+    delta, diam, rel_delta = get_delta(points, hyperboloid, c=1.0)
 
     assert delta >= 0.0
     assert diam > 0.0
@@ -403,9 +359,9 @@ def test_get_delta_composes_delta_and_diameter_of_the_distance_matrix(hyperboloi
     the note above ``test_output_shape``.
     """
     points = _sample_points(hyperboloid, n_points=50, dim=5)
-    distmat = compute_pairwise_distances(points, hyperboloid, c=1.0, version_idx=hyperboloid.VERSION_DEFAULT)
+    distmat = compute_pairwise_distances(points, hyperboloid, c=1.0)
 
-    delta, diam, rel_delta = get_delta(points, hyperboloid, c=1.0, version_idx=hyperboloid.VERSION_DEFAULT)
+    delta, diam, rel_delta = get_delta(points, hyperboloid, c=1.0)
 
     assert jnp.allclose(diam, jnp.max(distmat), rtol=1e-6)
     assert jnp.allclose(delta, compute_hyperbolic_delta(distmat, version="average"), rtol=1e-6, atol=1e-9)
@@ -428,7 +384,7 @@ def test_subsampling(hyperboloid):
     O(n^2) scan implementation this call must complete and return finite values.
     """
     points = _sample_points(hyperboloid, n_points=2000, dim=5)
-    kwargs = dict(c=1.0, version_idx=hyperboloid.VERSION_DEFAULT)
+    kwargs = dict(c=1.0)
 
     delta_a, diam_a, rel_a = get_delta(points, hyperboloid, sample_size=100, key=jax.random.PRNGKey(0), **kwargs)
     delta_b, diam_b, rel_b = get_delta(points, hyperboloid, sample_size=100, key=jax.random.PRNGKey(1), **kwargs)
@@ -449,7 +405,7 @@ def test_no_subsampling(hyperboloid):
     anyway (with a stale or partial index set) would change the numbers, not their finiteness.
     """
     points = _sample_points(hyperboloid, n_points=50, dim=5)
-    kwargs = dict(c=1.0, version_idx=hyperboloid.VERSION_DEFAULT)
+    kwargs = dict(c=1.0)
 
     gated = get_delta(points, hyperboloid, sample_size=1500, key=None, **kwargs)
     plain = get_delta(points, hyperboloid, **kwargs)
@@ -470,7 +426,6 @@ def test_requires_key_for_subsampling(hyperboloid):
             points,
             hyperboloid,
             c=1.0,
-            version_idx=hyperboloid.VERSION_DEFAULT,
             sample_size=100,
             key=None,
         )
@@ -484,7 +439,7 @@ def test_delta_versions(hyperboloid, version: str):
     points = jax.random.normal(key, (n_points, dim + 1))
     points = jax.vmap(hyperboloid.proj, in_axes=(0, None))(points, 1.0)
 
-    delta, diam, rel_delta = get_delta(points, hyperboloid, c=1.0, version_idx=hyperboloid.VERSION_DEFAULT, version=version)
+    delta, diam, rel_delta = get_delta(points, hyperboloid, c=1.0, version=version)
 
     assert jnp.isfinite(delta)
     assert jnp.isfinite(diam)
@@ -498,7 +453,7 @@ def test_poincare_ball(poincare):
     points = jax.random.normal(key, (n_points, dim)) * 0.3
     points = jax.vmap(poincare.proj, in_axes=(0, None))(points, 1.0)
 
-    delta, diam, rel_delta = get_delta(points, poincare, c=1.0, version_idx=poincare.VERSION_MOBIUS_DIRECT)
+    delta, diam, rel_delta = get_delta(points, poincare, c=1.0)
 
     assert delta >= 0.0
     assert diam > 0.0

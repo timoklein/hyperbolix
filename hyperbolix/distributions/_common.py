@@ -5,44 +5,31 @@ Dimension key:
 """
 
 import math
-import warnings
 
 import jax
 import jax.numpy as jnp
 from jax.scipy.stats import multivariate_normal
 from jaxtyping import Array, Float, PRNGKeyArray
 
-_SIGMA_DEPRECATION = (
-    "`sigma` is deprecated and will be removed in hyperbolix 2.0. Pass `scale=` (standard deviations, shape () or "
-    "(..., n); a (B, n) array gives each mean its own) or `cov=` (a full covariance, shape (..., n, n)) instead. "
-    "`sigma` keeps its meaning until then: a scalar or 1-D array is a standard deviation, any 2-D array a covariance."
-)
 
-
-def check_noise_arguments[C](fn_name: str, sigma, scale, cov, c: C | None) -> C:
+def check_noise_arguments[C](fn_name: str, scale, cov, c: C | None) -> C:
     """Validate the noise parameterization of a wrapped-normal ``sample``/``log_prob`` call.
 
-    Exactly one of ``sigma`` (deprecated), ``scale`` and ``cov`` must be given, and ``c`` is required (it has a
-    ``None`` default only so that ``sigma`` before it can be left out). ``sigma`` emits a ``DeprecationWarning``
-    attributed to the caller of ``fn_name``.
+    Exactly one of ``scale`` and ``cov`` must be given, and ``c`` is required.
 
     Returns:
         ``c``, known to be set.
 
     Raises:
-        TypeError: If ``c`` is missing, or not exactly one of ``sigma``/``scale``/``cov`` is given.
+        TypeError: If ``c`` is missing, or not exactly one of ``scale``/``cov`` is given.
     """
     if c is None:
         raise TypeError(f"{fn_name}() missing required argument: 'c'")
-    given = [name for name, value in (("sigma", sigma), ("scale", scale), ("cov", cov)) if value is not None]
+    given = [name for name, value in (("scale", scale), ("cov", cov)) if value is not None]
     if len(given) != 1:
         raise TypeError(
-            f"{fn_name}() takes exactly one of sigma (deprecated), scale= or cov=, got "
-            f"{' and '.join(given) if given else 'none of them'}"
+            f"{fn_name}() takes exactly one of scale= or cov=, got {' and '.join(given) if given else 'none of them'}"
         )
-    if sigma is not None:
-        # stacklevel 3: warn -> check_noise_arguments -> sample/log_prob -> the caller's line.
-        warnings.warn(_SIGMA_DEPRECATION, DeprecationWarning, stacklevel=3)
     return c
 
 
@@ -123,8 +110,7 @@ def sigma_to_cov(
         ValueError: If sigma dimensions don't match expected dimension n
 
     A stack of covariances ``(..., n, n)`` passes through unchanged. ``log_prob`` broadcasts it
-    against the batch (one covariance per mean); sampling takes one covariance only and rejects
-    a stack in :func:`sample_gaussian`.
+    against the batch (one covariance per mean).
     """
     sigma_arr = jnp.asarray(sigma, dtype=dtype)
 
@@ -138,38 +124,6 @@ def sigma_to_cov(
         if sigma_arr.shape[-2:] != (n, n):
             raise ValueError(f"Covariance matrix must be ({n}, {n}), got {sigma_arr.shape}")
         return sigma_arr
-
-
-def sample_gaussian(
-    key: PRNGKeyArray,
-    cov: Float[Array, "n n"],
-    sample_shape: tuple[int, ...] = (),
-    dtype=None,
-) -> Float[Array, "..."]:
-    """Sample from zero-mean multivariate normal with given covariance.
-
-    Args:
-        key: JAX random key
-        cov: Covariance matrix, shape (n, n)
-        sample_shape: Shape of samples to draw, prepended to output
-        dtype: Output dtype
-
-    Returns:
-        Samples from N(0, cov), shape sample_shape + (n,)
-
-    Raises:
-        ValueError: If ``cov`` is a stack of covariances. The dimension is read off its first
-            axis, so a stack would otherwise fail inside ``jax.random.multivariate_normal`` with
-            a message about mismatched shapes.
-    """
-    if cov.ndim != 2:
-        raise ValueError(
-            f"sampling takes one covariance (a scalar, a vector of length n or an (n, n) matrix), got a stack of "
-            f"shape {cov.shape}; draw per covariance with jax.vmap, or pass sample_shape for more samples"
-        )
-    n = cov.shape[0]
-    mean_D = jnp.zeros(n, dtype=dtype or cov.dtype)
-    return jax.random.multivariate_normal(key, mean_D, cov, shape=sample_shape, dtype=dtype)
 
 
 def gaussian_log_prob(
@@ -199,7 +153,6 @@ def gaussian_log_prob(
 
 def sample_tangent_noise(
     key: PRNGKeyArray,
-    sigma: Float[Array, "..."] | float | None,
     scale: Float[Array, "..."] | float | None,
     cov: Float[Array, "... n n"] | None,
     n: int,
@@ -207,14 +160,13 @@ def sample_tangent_noise(
     mu_batch_shape: tuple[int, ...],
     dtype,
 ) -> tuple[Float[Array, "..."], tuple[int, ...]]:
-    """Draw the origin-tangent noise of a wrapped normal from whichever of sigma/scale/cov was given.
+    """Draw the origin-tangent noise of a wrapped normal from whichever of scale/cov was given.
 
     The batch axes of ``scale`` (all but its last) or of ``cov`` (all but its last two) broadcast against the
-    means' batch axes ``mu_batch_shape``; ``sigma`` takes one covariance only (:func:`sample_gaussian`).
+    means' batch axes ``mu_batch_shape``.
 
     Args:
         key: JAX random key.
-        sigma: Deprecated parameterization (see :func:`sigma_to_cov`), or None.
         scale: Standard deviations (see :func:`scale_to_std`), or None.
         cov: Covariance ``(..., n, n)``, or None.
         n: Spatial dimension.
@@ -224,9 +176,7 @@ def sample_tangent_noise(
 
     Returns:
         ``(v, batch_shape)``: noise of shape ``(*S, *batch_shape, n)`` and the batch shape ``B`` the means must be
-        broadcast to. A scalar or ``(n,)`` scale and an ``(n, n)`` covariance give the same draws as the
-        equivalent ``sigma`` (the diagonal case multiplies the same normal draws by the standard deviations, which
-        is what the Cholesky factor of a diagonal covariance does).
+        broadcast to.
     """
     if scale is not None:
         std = scale_to_std(scale, n, dtype)
@@ -235,32 +185,25 @@ def sample_tangent_noise(
         )
         noise_SBD = jax.random.normal(key, (*sample_shape, *batch_shape, n), dtype=dtype)
         return std * noise_SBD, batch_shape
-    if cov is not None:
-        cov_BDD = check_cov(cov, n, dtype)
-        batch_shape = tuple(jnp.broadcast_shapes(tuple(mu_batch_shape), cov_BDD.shape[:-2]))
-        mean_D = jnp.zeros(n, dtype=dtype)
-        noise_SBD = jax.random.multivariate_normal(key, mean_D, cov_BDD, shape=(*sample_shape, *batch_shape), dtype=dtype)
-        return noise_SBD, batch_shape
-    cov_DD = sigma_to_cov(sigma, n, dtype)  # type: ignore[arg-type]  # check_noise_arguments: sigma is set here
-    noise_SBD = sample_gaussian(key, cov_DD, sample_shape=(*sample_shape, *mu_batch_shape), dtype=dtype)
-    return noise_SBD, tuple(mu_batch_shape)
+    cov_BDD = check_cov(cov, n, dtype)  # type: ignore[arg-type]  # check_noise_arguments: cov is set here
+    batch_shape = tuple(jnp.broadcast_shapes(tuple(mu_batch_shape), cov_BDD.shape[:-2]))
+    mean_D = jnp.zeros(n, dtype=dtype)
+    noise_SBD = jax.random.multivariate_normal(key, mean_D, cov_BDD, shape=(*sample_shape, *batch_shape), dtype=dtype)
+    return noise_SBD, batch_shape
 
 
 def tangent_noise_log_prob(
     v: Float[Array, "... n"],
-    sigma: Float[Array, "..."] | float | None,
     scale: Float[Array, "..."] | float | None,
     cov: Float[Array, "... n n"] | None,
     n: int,
     dtype,
 ) -> Float[Array, "..."]:
-    """Log-density of the origin-tangent noise ``v`` under whichever of sigma/scale/cov was given.
+    """Log-density of the origin-tangent noise ``v`` under whichever of scale/cov was given.
 
-    ``scale`` takes the O(n) diagonal form (:func:`diagonal_gaussian_log_prob`); ``cov`` and ``sigma`` the
-    Cholesky-based :func:`gaussian_log_prob`. Batch axes broadcast against ``v``'s.
+    ``scale`` takes the O(n) diagonal form (:func:`diagonal_gaussian_log_prob`); ``cov`` the Cholesky-based
+    :func:`gaussian_log_prob`. Batch axes broadcast against ``v``'s.
     """
     if scale is not None:
         return diagonal_gaussian_log_prob(v, scale_to_std(scale, n, dtype))
-    if cov is not None:
-        return gaussian_log_prob(v, check_cov(cov, n, dtype), n, dtype)
-    return gaussian_log_prob(v, sigma, n, dtype)  # type: ignore[arg-type]  # check_noise_arguments: sigma is set here
+    return gaussian_log_prob(v, check_cov(cov, n, dtype), n, dtype)  # type: ignore[arg-type]  # cov is set here

@@ -25,7 +25,7 @@ import sys
 import hyperbolix
 
 # Every subpackage under ``hyperbolix/`` that ships an ``__init__.py``.
-SUBPACKAGES = ("decomposition", "distributions", "manifolds", "nn_layers", "optim", "utils")
+SUBPACKAGES = ("decomposition", "distributions", "manifolds", "nn", "optim", "utils")
 
 # The one non-subpackage name the root deliberately re-exports.
 ROOT_SYMBOLS = ("LearnableCurvature",)
@@ -54,20 +54,47 @@ def test_root_all_lists_exactly_the_six_subpackages_and_no_layers() -> None:
     for name in hyperbolix.__all__:
         assert hasattr(hyperbolix, name), name
 
-    # No layer leaked in via a bare ``from .nn_layers import X``.
-    layer_names = set(hyperbolix.nn_layers.__all__)
+    # No layer leaked in via a bare ``from .nn import X``.
+    layer_names = set(hyperbolix.nn.__all__)
     assert not (set(hyperbolix.__all__) & layer_names)
     assert not hasattr(hyperbolix, "PoincareBatchNorm2D")
 
 
 def test_optim_exports_the_optimizer_state_types() -> None:
     """The optimizer state types documented on the Optimizers API page are exported from ``optim``."""
-    from hyperbolix.optim.riemannian_adam import RAdamState
-    from hyperbolix.optim.riemannian_sgd import RSGDState
+    from hyperbolix.optim import RAdamState, RSGDState
 
     assert {"RAdamState", "RSGDState"} <= set(hyperbolix.optim.__all__)
     assert hyperbolix.optim.RAdamState is RAdamState
     assert hyperbolix.optim.RSGDState is RSGDState
+    # The submodules do not share their names with the optimizer functions the package exports.
+    assert callable(hyperbolix.optim.riemannian_adam) and callable(hyperbolix.optim.riemannian_sgd)
+
+
+def test_nn_all_lists_every_public_layer_and_function_once() -> None:
+    """``hyperbolix.nn.__all__`` is complete: every public class and function defined in a public module of
+    ``hyperbolix/nn/`` is listed, each entry resolves to the object of that name, and none is listed twice."""
+    import importlib
+    import inspect
+    import pkgutil
+
+    import hyperbolix.nn
+
+    exported = hyperbolix.nn.__all__
+    assert len(exported) == len(set(exported)), "duplicate entry in hyperbolix.nn.__all__"
+    for name in exported:
+        assert hasattr(hyperbolix.nn, name), name
+    missing = []
+    for info in pkgutil.iter_modules(hyperbolix.nn.__path__, "hyperbolix.nn."):
+        if info.name.rsplit(".", 1)[-1].startswith("_"):
+            continue
+        module = importlib.import_module(info.name)
+        for name, obj in vars(module).items():
+            defined_here = getattr(obj, "__module__", None) == info.name
+            if not name.startswith("_") and defined_here and (inspect.isclass(obj) or inspect.isfunction(obj)):
+                if name not in exported or getattr(hyperbolix.nn, name) is not obj:
+                    missing.append(f"{info.name}.{name}")
+    assert not missing, missing
 
 
 def test_version_matches_installed_metadata() -> None:

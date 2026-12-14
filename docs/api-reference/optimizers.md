@@ -4,16 +4,29 @@ Riemannian optimization algorithms for training neural networks with hyperbolic 
 
 ## Overview
 
-Hyperbolix provides two Riemannian optimizers for manifold-valued parameters:
+`hyperbolix.optim` has two public Riemannian optimizers; the submodules that implement them are
+private.
 
-- **Riemannian SGD (RSGD)**: Stochastic gradient descent with momentum
-- **Riemannian Adam**: Adaptive learning rates with moment transport
+| Function | Update |
+|---|---|
+| `riemannian_sgd` | stochastic gradient descent with momentum |
+| `riemannian_adam` | Adam, with the moments transported along the manifold; its float32 updates are the same with and without `jax_enable_x64` |
 
-Both are Optax `GradientTransformation`s that work with `nnx.Optimizer`. They
-detect manifold-valued parameters (tagged with `ManifoldParam`) and give every
-other parameter a Euclidean update, so one optimizer covers a mixed model. Most
-layers keep all their weights Euclidean and need neither; see the
+Both return Optax `GradientTransformation` objects that work with `nnx.Optimizer`. They
+detect manifold-valued parameters (tagged with `ManifoldParam`) and give every other
+parameter a Euclidean update, so one optimizer covers a mixed model. Most layers keep
+all their weights Euclidean and need neither; see the
 [Riemannian Optimizers guide](../user-guide/optimizers.md) for when you do.
+
+In optax versions that have the `accumulator_dtype` argument, `optax.MultiSteps` accumulates
+gradients in float32 by default (optax 0.2.9 has the argument, optax 0.2.6 does not). Float64
+training with a Riemannian optimizer under `MultiSteps` then needs
+`accumulator_dtype=jnp.float64`.
+
+!!! note "Differs from the reference"
+    geoopt's `RiemannianSGD` and `RiemannianAdam` move with `proj(x + u)` on the Poincaré ball, which `use_expmap=False` restores, and with the exponential map on geoopt's `Lorentz`, which the default `use_expmap=True` already matches.
+    Momentum buffers start at zero, where geoopt seeds the buffer with the first Euclidean gradient.
+    `weight_decay`, `dampening`, `nesterov` and `amsgrad` are not offered, and `stabilize` is not needed because each step ends on the manifold.
 
 ## Riemannian SGD
 
@@ -28,25 +41,16 @@ layers keep all their weights Euclidean and need neither; see the
 import jax.numpy as jnp
 from flax import nnx
 from hyperbolix.optim import riemannian_sgd
-from hyperbolix.nn_layers import HypLinearPoincare
-from hyperbolix.manifolds import Poincare
-
-poincare = Poincare()
+from hyperbolix.nn import PoincareGaneaLinear
 
 # Create model with hyperbolic parameters
-model = HypLinearPoincare(
-    manifold_module=poincare,
-    in_dim=32,
-    out_dim=16,
-    rngs=nnx.Rngs(0)
+model = PoincareGaneaLinear(
+    in_dim=32, out_dim=16, rngs=nnx.Rngs(0), input_space="manifold", c=1.0
 )
 
 # Create Riemannian SGD optimizer
-optimizer = nnx.Optimizer(
-    model,
-    riemannian_sgd(learning_rate=0.01, momentum=0.9),
-    wrt=nnx.Param
-)
+optimizer = nnx.Optimizer(model, riemannian_sgd(learning_rate=0.01, momentum=0.9), wrt=nnx.Param)
+
 
 # Training step (use nnx.jit, not jax.jit, if you compile it:
 # a jax.jit step drops the in-place parameter and optimizer updates)
@@ -96,7 +100,7 @@ they convert the gradient to a Riemannian one, move along the manifold and
 transport the momentum or moments; every plain `nnx.Param` gets the Euclidean
 update. Riemannian math runs in the manifold's dtype; updates and moments keep
 each parameter's storage dtype (see
-[Storage vs. Compute Dtype](../user-guide/numerical-stability.md#storage-vs-compute-dtype)).
+[Storage vs. Compute Dtype](../user-guide/numerical-stability/precision-on-gpus.md#float64-and-the-x64-mode)).
 
 ::: hyperbolix.optim.manifold_metadata
     options:
@@ -121,12 +125,14 @@ opt = riemannian_adam(learning_rate=0.001, use_expmap=False)  # retraction
 
 ## Mixed Optimization
 
-On a model that mixes `nnx.Linear` layers with `HypLinearPoincare`,
-`riemannian_adam` will:
+On a model that mixes `nnx.Linear` layers with `PoincareGaneaLinear`, `riemannian_adam` updates
+each parameter as follows:
 
-- Apply standard Adam updates to the `nnx.Linear` parameters
-- Apply Riemannian Adam updates to `HypLinearPoincare.bias` (a `ManifoldParam`)
-- Apply Euclidean Adam updates to `HypLinearPoincare.kernel` (a plain `nnx.Param`)
+| Parameter | Kind | Update |
+|---|---|---|
+| `nnx.Linear` kernel and bias | `nnx.Param` | Euclidean Adam |
+| `PoincareGaneaLinear.kernel` | `nnx.Param` | Euclidean Adam |
+| `PoincareGaneaLinear.bias` | `ManifoldParam` | Riemannian Adam |
 
 The [user guide](../user-guide/optimizers.md#the-legacy-ganea-exception) covers these
 layers and tagging your own manifold-valued parameters.

@@ -974,7 +974,7 @@ def test_riemannian_adam_on_stereographic_embedding(c_val):
     param = mark_manifold_param(
         nnx.Param(jnp.array([0.1, -0.1], dtype=jnp.float32)),
         manifold=manifold,
-        curvature=c_val,
+        c=c_val,
     )
     tx = riemannian_adam(learning_rate=0.05)
     opt_state = tx.init(param)

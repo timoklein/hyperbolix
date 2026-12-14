@@ -1028,20 +1028,11 @@ def test_jit_vmap_matches_eager(manifold, points, c, tolerance):
         np.testing.assert_allclose(compiled, eager, atol=atol, rtol=rtol, err_msg=name)
 
 
-def test_version_idx_accepted_and_ignored(manifold, points, c):
-    x, y, _ = _split3(points)
-    x0, y0 = x[0], y[0]
-    assert manifold.VERSION_DEFAULT == 0
-    assert jnp.array_equal(manifold.dist(x0, y0, c, version_idx=0), manifold.dist(x0, y0, c))
-    assert jnp.array_equal(manifold.dist(x0, y0, c, version_idx=3), manifold.dist(x0, y0, c))
-    assert jnp.array_equal(manifold.dist_0(x0, c, version_idx=1), manifold.dist_0(x0, c))
-
-
 def test_klein_as_product_factor(c, dtype, tolerance):
     atol, rtol = tolerance
     product = ProductManifold((Klein(dtype=dtype), 3), (Poincare(dtype=dtype), 2), (Euclidean(dtype=dtype), 2), dtype=dtype)
     cs = (c, 1.0, 0.0)
-    origin = product.origin(cs)
+    origin = product.origin(cs, dim=product.total_dim)
     assert jnp.array_equal(origin, jnp.zeros(7, dtype))
     v = jnp.asarray([0.4, -0.2, 0.1, 0.3, 0.2, 1.0, -2.0], dtype=dtype)
     x = product.expmap_0(v, cs)

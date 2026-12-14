@@ -49,19 +49,15 @@ class Manifold(Protocol):
     the manifold as ``ProductManifold``, not as ``Manifold``.
 
     The method signatures use the *minimal common interface* so that
-    manifold-specific optional parameters do not break compatibility. Two such
-    parameters are nevertheless uniform across every implementation, and are
-    part of the protocol:
-
-    * ``dist`` / ``dist_0`` take a trailing ``version_idx: int``. Manifolds with
-      a single distance implementation accept and ignore it (documented on each),
-      so a generic caller can always forward one.
-    * ``is_in_manifold`` / ``is_in_tangent_space`` take a trailing
-      ``atol: float | None = None``, resolved through
-      :func:`~hyperbolix.manifolds._base.default_atol` when ``None``. No
-      implementation floors, clamps, or silently drops an explicit value;
-      unconstrained manifolds (Euclidean, ProperVelocity) document that a
-      finiteness test has no tolerance to apply.
+    manifold-specific optional parameters (``Hyperboloid.dist``'s keyword-only
+    ``smoothed``) do not break compatibility. One optional parameter is
+    nevertheless uniform across every implementation, and is part of the
+    protocol: ``is_in_manifold`` / ``is_in_tangent_space`` take a trailing
+    ``atol: float | None = None``, resolved through
+    :func:`~hyperbolix.manifolds._base.default_atol` when ``None``. No
+    implementation floors, clamps, or silently drops an explicit value;
+    unconstrained manifolds (Euclidean, ProperVelocity) document that a
+    finiteness test has no tolerance to apply.
     """
 
     dtype: Any
@@ -69,15 +65,17 @@ class Manifold(Protocol):
     def _cast(self, x: Array) -> Array: ...
 
     # -- Geometry --------------------------------------------------------
+    def origin(self, c: ScalarCurvature, *, dim: int) -> Float[Array, ...]: ...
+
     def proj(self, x: Float[Array, ...], c: ScalarCurvature) -> Float[Array, ...]: ...
 
-    def dist(
-        self, x: Float[Array, ...], y: Float[Array, ...], c: ScalarCurvature, version_idx: int = ...
-    ) -> Float[Array, ""]: ...
+    def dist(self, x: Float[Array, ...], y: Float[Array, ...], c: ScalarCurvature) -> Float[Array, ""]: ...
 
-    def dist_0(self, x: Float[Array, ...], c: ScalarCurvature, version_idx: int = ...) -> Float[Array, ""]: ...
+    def dist_0(self, x: Float[Array, ...], c: ScalarCurvature) -> Float[Array, ""]: ...
 
     def addition(self, x: Float[Array, ...], y: Float[Array, ...], c: ScalarCurvature) -> Float[Array, ...]: ...
+
+    def gyro_difference(self, x: Float[Array, ...], y: Float[Array, ...], c: ScalarCurvature) -> Float[Array, ...]: ...
 
     def scalar_mul(self, r: float | Float[Array, ""], x: Float[Array, ...], c: ScalarCurvature) -> Float[Array, ...]: ...
 

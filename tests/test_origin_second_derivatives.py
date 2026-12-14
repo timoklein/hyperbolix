@@ -3,7 +3,7 @@
 ``expmap_0``, ``logmap_0`` and ``scalar_mul`` of Poincare, Klein, ProperVelocity, Hyperboloid and
 Stereographic, differentiated in the point, the scalar ``r`` and the curvature ``c`` (first
 derivatives, the mixed ``∂²/∂c∂p``, ``∂²/∂p²``, ``∂²/∂c²``) at the exact origin, at ``r = 0``, at
-small radii and through ``hyp_relu``-zeroed rows. The oracle is central finite differences
+small radii and through ``hyperboloid_relu``-zeroed rows. The oracle is central finite differences
 (Richardson-extrapolated) of an independent float64 NumPy closed form, never the library itself.
 
 Before the smooth ratios of ``math_utils`` (``_tanhc``, ``_arsinhc``, ...), the origin maps divided by
@@ -28,7 +28,7 @@ import numpy as np
 import pytest
 
 import hyperbolix as hj
-from hyperbolix.nn_layers import hyp_relu
+from hyperbolix.nn import hyperboloid_relu
 
 _DIR_D = np.array([0.48, -0.6, 0.64])  # unit direction of the small-radius points
 _W_D = np.array([0.3, -0.7, 0.5])  # weights of the scalar loss <w, f(p)>
@@ -349,12 +349,12 @@ def test_scalar_mul_with_a_huge_scalar_matches_float64(model) -> None:
 
 
 def _relu_rows_loss(dtype) -> Callable:
-    """``L(x_BA, c) = Σ_B <w, log_0(hyp_relu(x_B))>`` on the hyperboloid; spatial parts are given, lifted at c."""
+    """``L(x_BA, c) = Σ_B <w, log_0(hyperboloid_relu(x_B))>`` on the hyperboloid; spatial parts are given, lifted at c."""
     manifold = hj.manifolds.Hyperboloid(dtype=dtype)
 
     def loss(s_BD, c):
         x_BA = jnp.concatenate([jnp.sqrt(1.0 / c + jnp.sum(s_BD * s_BD, axis=-1, keepdims=True)), s_BD], axis=-1)
-        y_BA = hyp_relu(x_BA, c)
+        y_BA = hyperboloid_relu(x_BA, c)
         v_BA = jax.vmap(manifold.logmap_0, in_axes=(0, None))(y_BA, c)
         return jnp.sum(v_BA[:, 1:] @ jnp.asarray(_W_D, dtype=dtype))
 
@@ -370,8 +370,8 @@ def _relu_rows_reference(s_BD: np.ndarray, c: float) -> float:
 
 @pytest.mark.parametrize("dtype", _DTYPES, ids=_DTYPE_IDS)
 @pytest.mark.parametrize("c", [1.0, 0.1])
-def test_hyp_relu_zeroed_rows_into_logmap_0_have_finite_correct_curvature_derivatives(c, dtype) -> None:
-    """A row that ``hyp_relu`` zeroes is the exact origin; ∂L/∂c, ∂²L/∂c² and ∂²L/∂c∂x stay right.
+def test_hyperboloid_relu_zeroed_rows_into_logmap_0_have_finite_correct_curvature_derivatives(c, dtype) -> None:
+    """A row that ``hyperboloid_relu`` zeroes is the exact origin; ∂L/∂c, ∂²L/∂c² and ∂²L/∂c∂x stay right.
 
     The second row is all negative (zeroed), the third mixed. Before the fix float32 gave NaN ∂²L/∂c².
     """
