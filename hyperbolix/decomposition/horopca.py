@@ -311,9 +311,10 @@ class HoroPCA:
     data; ``transform`` maps points to their ``K``-dimensional embedding in the input's model:
     Poincaré ``(N, D)`` input to ``(N, K)`` ball coordinates, hyperboloid ``(N, A)`` input to
     ``(N, K+1)`` hyperboloid points, and ProperVelocity, Klein and HalfSpace ``(N, D)`` input to
-    ``(N, K)`` points of the same model. The input is projected onto its model before it is mapped
-    onto the hyperboloid. Variance here is the mean squared pairwise geodesic distance, the quantity
-    the objective maximizes, not the scatter about the mean.
+    ``(N, K)`` points of the same model. Input in every model but ProperVelocity (all of ℝᴰ) is
+    projected onto its model before it is mapped onto the hyperboloid. Variance here is the mean
+    squared pairwise geodesic distance, the quantity the objective maximizes, not the scatter about
+    the mean.
 
     Parameters
     ----------
@@ -351,9 +352,10 @@ class HoroPCA:
     losses_ : Array
         Loss trace, shape ``(S,)``.
     total_variance_ : Array
-        Mean squared pairwise distance of the centered points.
+        Mean squared pairwise (default) distance of the input points, after centering when
+        ``center_data`` is True.
     explained_variance_ : Array
-        Mean squared pairwise distance of the projections.
+        Mean squared pairwise (default) distance of the projections.
     explained_variance_ratio_ : Array
         ``explained_variance_ / total_variance_``.
     """

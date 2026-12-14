@@ -427,10 +427,11 @@ class CoSNE:
     Fits a low-dimensional Poincaré ball embedding that preserves pairwise similarities (the KL term)
     and each point's distance to the origin (the magnitude term). Poincaré ``(N, D)`` input embeds to
     ``(N, K)`` ball coordinates, hyperboloid ``(N, A)`` input to ``(N, K+1)`` hyperboloid points, and
-    ProperVelocity, Klein and HalfSpace ``(N, D)`` input to ``(N, K)`` points of the same model; the
-    input is projected onto its model first. It is non-parametric, so it has ``fit`` and
-    ``fit_transform`` but no ``transform``. Every step forms dense ``O(N²)`` matrices, so budget memory
-    beyond a few thousand points; fitting is most reliable in float64.
+    ProperVelocity, Klein and HalfSpace ``(N, D)`` input to ``(N, K)`` points of the same model.
+    Input in every model but ProperVelocity (all of ℝᴰ) is projected onto its model first. It is
+    non-parametric, so it has ``fit`` and ``fit_transform`` but no ``transform``. Every step forms
+    dense ``O(N²)`` matrices, so budget memory beyond a few thousand points; fitting is most reliable
+    in float64.
 
     Parameters
     ----------

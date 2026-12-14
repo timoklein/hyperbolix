@@ -248,8 +248,9 @@ def _sample_radial_rejection(
     ``(u·(u+2) / (u_max·(u_max+2)))^{(n-2)/2}``, in a ``jax.lax.while_loop`` so that it compiles.
     Where ``u_max`` is not a normal float or ``u_max·(u_max+2)`` overflows, the loop could never
     accept a draw, so the radius comes from the flat limit or the exponential tail of ``p(r)``, both
-    exact at the working precision. Just above the flat range the loop's draws flush to 0: at
-    ``√c·R = 1e-18`` (float32, ``n = 3``) every radius below ``0.153·R`` comes out as 0.
+    exact at the working precision. The loop itself is exact only above the range where its draws
+    flush to 0: at ``√c·R = 1e-18`` (float32, ``n = 3``) every radius below ``0.153·R`` comes out as
+    exactly 0.
     """
     sqrt_c = jnp.sqrt(jnp.asarray(c, dtype=dtype))  # cast first, as in `_sample_radial_n2`
     # Half-angle form, as in `_sample_radial_n2`: the literal cosh(√c·R) - 1 rounds to 0 in float32 below

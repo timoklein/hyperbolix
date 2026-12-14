@@ -40,7 +40,7 @@ class Auto:
 
 
 AUTO = Auto()
-"""Default ``c_min``/``c_max`` of :class:`LearnableCurvature`: resolve the bound from the parameterization."""
+"""Default ``c_min``/``c_max`` of ``LearnableCurvature``: resolve the bound from the parameterization."""
 
 # Default clamp bounds: a decade either side of init_c for softplus/log (PhyCLIP's range), and the symmetric
 # cap [-10, 10] for the signed identity, which includes 0 so that flat and spherical curvature stay reachable.
@@ -110,8 +110,8 @@ class LearnableCurvature(nnx.Module):
         Upper clamp bound. ``AUTO`` (the default) is ``init_c * 10`` for ``"log"`` and
         ``"softplus"`` and ``10.0`` for ``"identity"``; ``None`` disables the bound.
     param_dtype : DTypeLike, optional
-        Storage dtype of ``raw`` (default: ``jnp.float32``), fixed so that it stays float32 under
-        ``jax_enable_x64``.
+        Storage dtype of ``raw`` (default: ``jnp.float32``), set explicitly so that ``raw`` does not
+        become float64 under a global ``jax_enable_x64``.
     """
 
     def __init__(

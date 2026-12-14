@@ -1,7 +1,7 @@
 """Matmul precision for float32 dot products that compute manifold geometry.
 
-``MATMUL_PRECISION`` (``jax.lax.Precision.HIGHEST``) is pinned on the dot products whose results
-cancel: the vector reductions of the manifolds and of HoroPCA, the Lorentz and Poincaré
+``MATMUL_PRECISION`` (``jax.lax.Precision.HIGHEST``) is pinned only on the dot products whose
+results cancel: the vector reductions of the manifolds and of HoroPCA, the Lorentz and Poincaré
 midpoints, the patch extraction of the Poincaré and proper-velocity convolutions (a 0/1
 convolution that TF32 would round), the attention score and aggregation einsums, the
 point-to-hyperplane products of the MLR heads and of the layers built on them, and the FGG
@@ -10,7 +10,7 @@ product ``x @ V``, where ``V`` absorbs the Minkowski metric. TF32 keeps a 10-bit
 except through ``HyperboloidMLA(score_precision=...)`` for its two score einsums.
 
 The other weight GEMMs pass no ``precision`` and follow ``jax_default_matmul_precision``, which
-is TF32 on float32 GPU tensor cores. For deep or gradient-sensitive stacks set it to
+defaults to TF32 on float32 GPU tensor cores. For deep or gradient-sensitive stacks set it to
 ``"highest"``, for the whole program with
 ``jax.config.update("jax_default_matmul_precision", "highest")`` or for one block with
 ``with jax.default_matmul_precision("highest"):``. ``HIGHEST`` changes nothing on CPU or in

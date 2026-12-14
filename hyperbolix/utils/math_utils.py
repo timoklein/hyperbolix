@@ -59,7 +59,8 @@ def floor_at(x: Float[Array, "..."], min_value: ArrayLike) -> Float[Array, "..."
 def cap_at(x: Float[Array, "..."], max_value: ArrayLike) -> Float[Array, "..."]:
     """``min(x, max_value)`` written as a ``where``; the mirror of ``floor_at``.
 
-    A NaN passes through, and the gradient is safe on JAX ``<= 0.11.1``, as for ``floor_at``.
+    A NaN passes through. On JAX ``<= 0.11.1``, ``jnp.minimum``'s gradient carries the same hazard
+    as ``jnp.maximum``'s (see ``floor_at``); this spelling avoids it.
 
     Parameters
     ----------
@@ -80,7 +81,8 @@ def clamp_to(x: Float[Array, "..."], min_value: ArrayLike, max_value: ArrayLike)
     """``jnp.clip(x, min_value, max_value)`` written as two ``where`` calls; see ``floor_at``.
 
     Composed in ``clip``'s order, ``min(max(x, lo), hi)``, so it agrees with ``jnp.clip`` bit for
-    bit, also for ``lo > hi`` (both return ``hi``).
+    bit, also for ``lo > hi`` (both return ``hi``). ``jnp.clip`` is ``minimum(maximum(...))``
+    underneath, so it carries the gradient hazard on JAX ``<= 0.11.1`` that ``floor_at`` describes.
 
     Parameters
     ----------
@@ -106,7 +108,8 @@ def _softplus_tail(u: Float[Array, "..."], smoothing_factor: float) -> Float[Arr
     ``sp(u) = max(u, 0) + _softplus_tail(u)`` is exact, and ``0 < tail <= log(2)/beta`` for every
     ``u``. The smooth clamps add these bounded remainders to an exact hard clip instead of
     evaluating ``sp``: the literal ``min + sp(x - min) - sp(x - max)`` subtracts two large, nearly
-    equal numbers once ``x >> max`` and leaves a narrow window. Do not restore the literal form.
+    equal numbers once ``x >> max``, and its rounding error can exceed the width of a narrow window,
+    so the result can fall outside ``[min, max]``. Do not restore the literal form.
 
     ``-|u|`` is spelled ``minimum(u, -u)``: JAX splits ``minimum``'s derivative evenly at ``u = 0``,
     so the clamp's derivative at its bound is the analytic ``sigmoid(0) = 1/2``. With ``-abs(u)``
@@ -473,9 +476,10 @@ def capped_exp(x: Float[Array, "..."]) -> Float[Array, "..."]:
     The cap is about 87.8 in float32 and 702.7 in float64. Capping the argument rather than the
     output keeps ``inf`` out of the forward pass and the VJP. Below the cap the value and gradient
     equal ``jnp.exp``'s bit for bit. Above it the gradient is exactly 0, so a parameter past the cap
-    gets no signal to come back and the divergence is hidden. The library's layers therefore use
-    plain ``jnp.exp``, so that a runaway scale shows up as a NaN loss; ``LearnableCurvature``'s
-    ``"log"`` parameterization caps its exponent the same way.
+    gets no signal to come back and the divergence is hidden. ``LearnableCurvature``'s ``"log"``
+    parameterization caps its exponent the same way. The library's layers do not use
+    ``capped_exp``: their scale parameters go through plain ``jnp.exp``, so a runaway scale
+    overflows to ``inf`` and shows up as a NaN loss.
 
     Parameters
     ----------
@@ -649,10 +653,10 @@ def atanh(x: Float[Array, "..."]) -> Float[Array, "..."]:
 
     ``eps`` is the dtype's machine epsilon. The margin keeps the clamped value representable away
     from ±1, where the float grid is coarsest, and bounds ``atanh'`` at about ``1/(2·margin)``. The
-    value is ``sign(x)·log1p(2|x|/(1 - |x|))/2``, which keeps the ``log1p`` argument non-negative,
-    where XLA's float64 ``log1p`` is accurate; the sign is restored with a ``where``, so the
-    derivative at 0 is 1. In float32 and narrower dtypes, ``|x| < 1/8`` uses the odd Maclaurin
-    polynomial through ``x**9``.
+    value is ``sign(x)·log1p(2|x|/(1 - |x|))/2``, which keeps the ``log1p`` argument non-negative
+    and so avoids the inaccuracy of XLA's CPU float64 ``log1p`` on negative arguments; the sign is
+    restored with a ``where``, so the derivative at 0 is 1. In float32 and narrower dtypes,
+    ``|x| < 1/8`` uses the odd Maclaurin polynomial through ``x**9``.
 
     Parameters
     ----------
@@ -1026,9 +1030,10 @@ def _arsinhc_series(z2: Float[Array, "..."]) -> Float[Array, "..."]:
 
     Same coefficients and term count as ``_arsinhc``, and valid only for ``|z2| < 1/16``: above the
     seam the truncated series is wrong without any signal, so a caller masks its argument first.
-    Below the seam the value and the reverse-mode gradient are ``_arsinhc``'s bit for bit, and
-    forward-mode derivatives agree to a few ulp. It spares a caller whose argument is already below
-    the seam the mask, root and closed form that ``_arsinhc`` computes for every element.
+    Below the seam the value and the reverse-mode gradient are ``_arsinhc``'s bit for bit (checked
+    through ``Hyperboloid.sqdist`` on CPU), and forward-mode derivatives agree to a few ulp. It
+    spares a caller whose argument is already below the seam the mask, root and closed form that
+    ``_arsinhc`` computes for every element.
 
     Jitted like ``_arsinhc``: the call boundary fixes the order in which reverse mode sums the
     cotangents of ``z2`` from the Horner steps. Inlined, the float32 gradients differed by up to

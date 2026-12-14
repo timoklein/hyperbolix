@@ -15,8 +15,8 @@ def compute_pairwise_distances(
     """Pairwise geodesic distance matrix of a point set.
 
     Computed with two nested ``vmap`` calls in one pass, without chunking, so the full
-    ``(n_points, n_points)`` matrix is held in memory; subsample point sets of several thousand
-    points first.
+    ``(n_points, n_points)`` matrix is held in memory; for more than 5,000 to 10,000 points,
+    depending on available memory, subsample first.
 
     Parameters
     ----------
