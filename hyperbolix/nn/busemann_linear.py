@@ -70,11 +70,13 @@ class HyperboloidBusemannLinear(nnx.Module):
         radius by about that factor (30 times at 512 dimensions, 12 times at 64): eight layers of
         512 dimensions have scaled radius 0.87, 0.24, 0.022 and 6.9e-4 at the first four layer
         inputs and 0 at the last in float32, and the first layer's gradient vanishes (about 1e-13
-        for a linear readout). No init scale alone avoids this: every logit carries the same
-        direction-independent term ``alpha·log(cosh a)/√c``, which grows quadratically with the
-        input's scaled radius ``a`` near the origin, so a stack contracts to the origin below one
-        scale and runs off to large radii above it. ``centered_score=True`` removes that term
-        (see there). Two other remedies were measured with the default score. A normalization layer
+        for a linear readout). No init scale alone gives a stack that keeps its inputs apart:
+        every logit carries the same direction-independent term ``alpha·log(cosh a)/√c``, which
+        grows quadratically with the input's scaled radius ``a`` near the origin. Below a critical
+        scale a stack contracts to the origin; above it every input is driven to one common radius
+        and the distances between inputs collapse; near the critical scale the outcome depends on
+        the input's radius and on the depth. ``centered_score=True`` removes that term (see
+        there). Two other remedies were measured with the default score. A normalization layer
         between the layers: ``HyperboloidGyroBatchNorm`` followed by ``hyperboloid_tanh`` keeps the radius
         between 0.34 and 0.98 and the first layer's kernel gradient at 0.1 to 0.2, although the
         distance between two inputs still shrinks 13 to 23 times over the eight layers. Or an
@@ -101,10 +103,11 @@ class HyperboloidBusemannLinear(nnx.Module):
         (fan-out) instead of ``N(0, 1/(2·in_spatial·out_spatial))``, with ``alpha = ‖kernel_row‖``
         and a zero bias as before, so ``alpha ≈ √(in_spatial/out_spatial)``. The activation, the
         output map, ``v_max``, the gyro bias and ``input_space`` are unchanged. This is not the
-        layer of Chen et al. 2026. It exists because an unnormalized stack of the default layer
-        has no stable radius (see ``activation``): the removed term is the same for every output,
-        so it adds about ``alpha·√K·a²/2`` to the norm of the K logits and the radius of a stack
-        follows ``a → κ·a²``, while the remaining term is at most ``-log(1 - tanh a)/√c`` in size,
+        layer of Chen et al. 2026. It exists because no init scale makes an unnormalized stack of
+        the default layer keep its inputs apart (see ``activation``): the removed term is the same
+        for every output, so it carries nothing about the input's direction, and near the origin it
+        adds about ``alpha·√K·a²/2`` to the norm of the K logits, so that the radius of a stack
+        follows ``a → κ·a²`` there. The remaining term is at most ``-log(1 - tanh a)/√c`` in size,
         which grows linearly in ``a``. At the fan-out init the radius of such a stack then decays
         only slowly with depth. Static for JIT (default: False).
     dtype : DTypeLike or None
@@ -212,8 +215,9 @@ class PoincareBusemannLinear(nnx.Module):
         Optional Euclidean activation ``φ`` applied to the Busemann logits (default: None, identity).
         A stack of these layers without a normalization layer between them contracts to the origin
         at init in the same way as one of :class:`HyperboloidBusemannLinear` (see its ``activation``
-        doc; measured for eight layers of 64 and 512 dimensions with ``tanh``), and for the same
-        reason no init scale alone avoids it; ``centered_score=True`` removes the cause (see there).
+        doc; measured for eight layers of 64 and 512 dimensions with ``tanh``), and no init scale
+        alone repairs it for every input radius and depth; ``centered_score=True`` removes the
+        cause (see there).
         Avoid ``relu`` on the logits, for the reason given there.
     v_max : float
         Output-side guard: ``√c·φ(u)`` is hard-clipped to ``±v_max`` before the sinh map
@@ -233,8 +237,9 @@ class PoincareBusemannLinear(nnx.Module):
         option also selects the kernel init: ``N(0, 1/out_spatial)`` (fan-out) instead of
         ``N(0, 1/(2·in_spatial·out_spatial))``, so ``alpha ≈ √(in_spatial/out_spatial)``. The
         activation, the output map, ``v_max``, the gyro bias and ``input_space`` are unchanged. This
-        is not the layer of Chen et al. 2026; it exists because an unnormalized stack of the default
-        layer has no stable radius (see ``activation`` and :class:`HyperboloidBusemannLinear`).
+        is not the layer of Chen et al. 2026; it exists because no init scale makes an unnormalized
+        stack of the default layer keep its inputs apart (see ``activation`` and
+        :class:`HyperboloidBusemannLinear`).
         Static for JIT (default: False).
     dtype : DTypeLike or None
         Compute and output dtype (default: None, the input's dtype).
