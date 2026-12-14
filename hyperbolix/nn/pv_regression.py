@@ -51,9 +51,12 @@ class PVMLR(nnx.Module):
         How the score's ``asinh`` argument is evaluated: ``"direct"`` (default) or ``"combined"``, as
         in :meth:`~hyperbolix.manifolds.proper_velocity.ProperVelocity.compute_mlr`. ``"combined"``
         regroups the argument so that a large offset ``|√c·bias|`` does not multiply the float32
-        error of a far input near its hyperplane, as it does in the direct form; it evaluates
-        batch·out_dim·in_dim differences elementwise, where the direct form is one matrix product.
-        With ``input_space="tangent"`` it scores the point ``expmap_0`` returns, as the direct form
+        error of a far input near its hyperplane, as it does in the direct form. It evaluates one
+        (batch, out_dim, in_dim) array of differences, where the direct form is one matrix product,
+        and its gradient can hold that array in memory: in float32 it is 0.52 GB at batch 256, 1,000
+        classes and dimension 512. ``"direct"`` is therefore the choice for many classes or a large
+        batch, and ``"combined"`` for inputs far from the origin near a hyperplane with a large
+        offset. With ``input_space="tangent"`` it scores the point ``expmap_0`` returns, as the direct form
         does. Static, like ``input_space``.
 
     Notes

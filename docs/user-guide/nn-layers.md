@@ -83,6 +83,14 @@ ball input the error still grows with the input's radius; `input_space="tangent"
 `PoincareGaneaMLR` and the Busemann heads have no `score_form`
 ([Regression & MLR](../api-reference/nn-layers/regression.md#score-form)).
 
+The combined form costs memory. Where the direct form computes one matrix product of the inputs
+with the hyperplane normals, the combined form evaluates the difference of every input direction
+from every normal, an array of shape (batch, classes, dim), and its gradient can hold that array
+in memory. In float32 it takes 0.52 GB for a batch of 256 at 1,000 classes and dimension 512, and
+4.3 GB for a `PoincareVQMLR` over 16,384 spatial tokens with 1,024 codes of dimension 64. The
+default `"direct"` is therefore the choice for many classes and for large token grids, and
+`"combined"` for a head whose inputs lie far from the origin near a hyperplane with a large offset.
+
 ### Vector quantization (Poincaré)
 
 | Layer | When to pick |

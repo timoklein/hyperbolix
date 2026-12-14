@@ -51,10 +51,12 @@ class HyperboloidFHCNNMLR(nnx.Module):
         How the score's ``asinh`` argument is evaluated: ``"direct"`` (default) or ``"combined"``, as
         in :meth:`~hyperbolix.manifolds.hyperboloid.Hyperboloid.compute_mlr`. ``"combined"`` regroups
         the argument so that a large offset ``|√c·bias|`` does not multiply the float32 error of a
-        far input near its hyperplane, as it does in the direct form; it evaluates
-        batch·out_dim·(in_dim - 1) differences elementwise, where the direct form is one matrix
-        product.
-        Static, like ``input_space``.
+        far input near its hyperplane, as it does in the direct form. It evaluates one
+        (batch, out_dim, in_dim - 1) array of differences, where the direct form is one matrix
+        product. Its gradient can hold that array in memory: in float32 it is 0.52 GB at batch 256,
+        1,000 classes and 512 spatial dimensions. ``"direct"`` is therefore the choice for many
+        classes or a large batch, and ``"combined"`` for inputs far from the origin near a hyperplane
+        with a large offset. Static, like ``input_space``.
 
     Notes
     -----
@@ -181,7 +183,12 @@ class HyperboloidFGGMLR(nnx.Module):
         are cast to the compute dtype.
     score_form : str
         How the logit's ``asinh`` argument is evaluated: ``"direct"`` (default), the product
-        ``x @ V`` above, or ``"combined"``. Static. Any other value raises ``ValueError``.
+        ``x @ V`` above, or ``"combined"`` (see Notes). The combined form evaluates one
+        (batch, out_dim, in_dim - 1) array of differences, and its gradient can hold that array in
+        memory: in float32 it is 0.52 GB at batch 256, 1,000 classes and 512 spatial dimensions.
+        ``"direct"`` is therefore the choice for many classes or a large batch, and ``"combined"`` for
+        inputs far from the origin near a hyperplane with a large offset. Static. Any other value
+        raises ``ValueError``.
 
     Notes
     -----
@@ -204,8 +211,7 @@ class HyperboloidFGGMLR(nnx.Module):
         input on the sheet of the ``c`` passed at call time, and so are the derivatives for an
         input built with that ``c``; at a fixed stored input the derivative in ``c`` and the gradient
         in the input differ from the direct form's by a multiple of the sheet's normal, as for
-        :class:`HyperboloidFHCNNMLR`. It evaluates batch·out_dim·(in_dim - 1) differences
-        elementwise, where the direct form is one matrix product. An infinite or NaN time
+        :class:`HyperboloidFHCNNMLR`. An infinite or NaN time
         coordinate gives NaN logits for its row. Past ``|beta| = 87.8`` (float32) both forms
         compute with the clipped ``sinh`` of ``math_utils``.
 

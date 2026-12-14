@@ -257,7 +257,11 @@ class PoincarePPMLR(nnx.Module):
         How the score's ``asinh`` argument is evaluated: ``"direct"`` (default) or ``"combined"``.
         ``"combined"`` regroups the argument so that a large offset ``|2√c·bias|`` does not multiply
         the float32 error of a far input near its hyperplane. It evaluates one
-        (batch, out_dim, in_dim) array of differences, where the direct form is one matrix product.
+        (batch, out_dim, in_dim) array of differences, where the direct form is one matrix product,
+        and its gradient can hold that array in memory: in float32 it is 0.52 GB at batch 256, 1,000
+        classes and dimension 512. ``"direct"`` is therefore the choice for many classes or a large
+        batch, and ``"combined"`` for inputs far from the origin near a hyperplane with a large
+        offset.
         Largest float32 logit error near a hyperplane on an A100 (``c = 1``, width 512), direct →
         combined, at scaled radius 10 and scaled offset ``2√c·bias = 4``:
 
