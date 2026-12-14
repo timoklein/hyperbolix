@@ -42,6 +42,7 @@ and nothing in float64.
 | logit of `HyperboloidFHCNNMLR` near a hyperplane in bfloat16 | The error of [Hyperplane heads and layers](limits-by-layer.md#hyperplane-heads-and-layers), with bfloat16's `eps`. | largest logit error passes 0.1 near `a + |ρ| ≈ 4` and 1 near 6 | `score_form="combined"`: at `a = 4`, `ρ = 2` the largest error falls from 0.86 to 0.032 |
 | Busemann score of `Hyperboloid.busemann` and of the hyperboloid Busemann layers with manifold input, for an input aligned with a class direction, in bfloat16 | The chord form of the Busemann argument loses more at exact alignment than the quotient form of 1.7 ([Busemann layers](limits-by-layer.md#busemann-layers)). | on an A100, width 512, exact alignment: largest error 0.31 against 1.7's 0.06 at `a = 6`, 2.2 against 0.18 at `a = 8` | |
 | the attention centroid in bfloat16 | Bfloat16's `eps` is 2^16 times float32's, and both centroid forms lose accuracy with it. | | |
+| eager gradient of `HyperboloidGyroBatchNorm`, `HyperboloidGyroRMSNorm`, `PVGyroBatchNorm` or `PVGyroRMSNorm` in bfloat16, on a CPU with AVX2 and without AVX-512 | The process aborts while XLA compiles a bfloat16 `pad` (LLVM: `Cannot select: v8bf16 = X86ISD::VBROADCAST`). The fault is in the CPU backend of jaxlib 0.12.1, not in the layer. GPUs and CPUs with AVX-512 are not affected. | every size | Set `XLA_FLAGS=--xla_cpu_max_isa=AVX` before JAX starts. |
 
 ## Float64 and the x64 mode
 

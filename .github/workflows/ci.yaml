@@ -198,6 +198,15 @@ jobs:
         # sys-level capture Python output is still captured per test, and native
         # stderr goes straight to the job log.
         run: |
+          # jaxlib 0.12.1's CPU backend aborts when it compiles one bfloat16 `pad` kernel for a CPU
+          # with AVX2 and without AVX-512 (LLVM: "Cannot select: v8bf16 = X86ISD::VBROADCAST"; a bug
+          # in the backend, see "Known limitations" of 2.0.0 in docs/changelog.md). About a third
+          # of the hosted runners are such CPUs (AMD EPYC 7763). On those, XLA generates AVX code
+          # for the bfloat16 layer file, which compiles; runners with AVX-512 run it unchanged.
+          if [[ "${{ matrix.test-suite }}" == *nn/test_bfloat16_layers.py* ]] && ! grep -q avx512f /proc/cpuinfo; then
+            export XLA_FLAGS=--xla_cpu_max_isa=AVX
+            echo "XLA_FLAGS=$XLA_FLAGS (CPU without AVX-512)"
+          fi
           paths=""
           for f in ${{ matrix.test-suite }}; do
             paths="$paths tests/$f"

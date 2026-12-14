@@ -54,6 +54,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `HyperboloidHRCBatchNorm` no longer triggers JAX's dtype warning for float64 input on float32 running statistics.
 - The Busemann layers and `PVLinear` draw a float32 kernel under `jax_enable_x64` when their sizes are NumPy integers. 1.7 drew a float64 kernel.
 
+### Known limitations
+
+- On a CPU with AVX2 and without AVX-512, jaxlib 0.12.1 aborts when it compiles a bfloat16 `pad`, which the eager gradient of `HyperboloidGyroBatchNorm`, `HyperboloidGyroRMSNorm`, `PVGyroBatchNorm` and `PVGyroRMSNorm` reaches. `XLA_FLAGS=--xla_cpu_max_isa=AVX` avoids it; CI sets the flag for the bfloat16 layer tests on such runners.
+
 ### Documentation
 - The numerical-stability guide is split into six pages, starting at [Numerical stability](user-guide/numerical-stability/index.md).
 - Every API page states how a layer differs from its reference implementation, checked against the reference code where a public copy exists.
