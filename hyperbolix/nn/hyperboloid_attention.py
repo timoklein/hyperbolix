@@ -1,12 +1,7 @@
-"""Hyperbolic attention layers for the hyperboloid manifold.
+"""Hyperbolic attention on the hyperboloid: Hypformer's linear, softmax and full attention.
 
-Implements three attention variants from the Hypformer paper (Yang et al. 2024,
-Section 4.3), with the full and linear variants cross-referenced against the
-official PyTorch implementation (which does not include the softmax variant):
-
-- **HyperboloidLinearAttention** — O(N) linear attention with focus function
-- **HyperboloidSoftmaxAttention** — O(N²) spatial softmax attention
-- **HyperboloidFullAttention** — O(N²) Lorentzian similarity + midpoint aggregation
+The linear and full variants follow Hypformer's official PyTorch code; the code has no softmax
+variant.
 
 Dimension key
 -------------
@@ -39,9 +34,8 @@ from ._helpers import _cast_params_to_input_dtype, init_dtype
 from .hyperboloid_core import hyperboloid_midpoint, spatial_to_hyperboloid
 from .hyperboloid_linear import HyperboloidHTCLinear
 
-# Masked-score fill of HyperboloidSoftmaxAttention and HyperboloidFullAttention, the value HyperboloidMLA
-# uses. Finite, so a fully masked row softmaxes to a finite uniform row instead of NaN; it is
-# written in the (at least float32) score dtype, where it is representable.
+# Masked-score fill, the value HyperboloidMLA uses. Finite, so a fully masked row softmaxes to a
+# finite uniform row instead of NaN; written in the (at least float32) score dtype, where it is representable.
 _MASK_FILL = -1e18
 
 
@@ -57,24 +51,21 @@ def focus_transform(
     power: float,
     eps: float = 1e-7,
 ) -> Float[Array, "... D"]:
-    """Norm-preserving focus function (Eq 19, Hypformer).
+    """Norm-preserving focus function of Hypformer (Eq. 19).
 
-    Applies temperature-scaled ReLU followed by element-wise power sharpening
-    while preserving the original norm.
-
-    Up to the ``eps`` floors, the output is ``phi(x) / (|t| + eps)`` with ``phi`` independent
-    of the temperature ``t``. In a linear-attention kernel ratio, where the query and key
-    features both carry the factor, it cancels; :class:`HyperboloidLinearAttention`
-    therefore has no temperature parameter and passes ``t = 1``.
+    Computes ``s^p * ||s|| / ||s^p||`` with ``s = (relu(x) + eps) / (|t| + eps)``, the power taken
+    elementwise and both norms ``sqrt(sum(.^2) + eps)``: the output keeps the norm of ``s`` and,
+    for ``p > 1``, concentrates its mass on the largest coordinates. Up to the ``eps`` floors it
+    is ``phi(x) / (|t| + eps)`` with ``phi`` independent of the temperature ``t``, so ``t`` cancels
+    in a linear-attention kernel ratio; ``HyperboloidLinearAttention`` therefore passes ``t = 1``.
 
     Parameters
     ----------
     x : Array, shape (..., D)
         Input spatial features.
     temperature : scalar Array
-        Temperature ``t``; the features are divided by ``|t| + eps``, formed in float32 (float64 for a
-        float64 ``x``) and rounded to ``x``'s dtype, so the result has ``x``'s dtype and does not depend
-        on ``jax_enable_x64``.
+        Temperature ``t``. ``|t| + eps`` is formed in float32 (float64 for a float64 ``x``) and
+        rounded to ``x``'s dtype, so the result does not depend on ``jax_enable_x64``.
     power : float
         Sharpening exponent (``p > 1`` concentrates mass).
     eps : float, optional
@@ -86,17 +77,16 @@ def focus_transform(
         Focus-transformed features with ``||output|| ≈ ||relu(x)/|t|||``.
     """
     x_D = x
-    # Temperature-scaled ReLU. `|t| + eps` is formed on an array of init_dtype(x.dtype) and cast to x's
-    # dtype: as a JAX op on a Python-float temperature it ran in float64 under x64 and changed float32 results.
+    # `|t| + eps` on an array of init_dtype(x.dtype), cast to x's dtype: a JAX op on a Python-float
+    # temperature would run in float64 under x64 and change float32 results.
     denom = (jnp.abs(jnp.asarray(temperature, dtype=init_dtype(x_D.dtype))) + eps).astype(x_D.dtype)  # scalar
     scaled_relu_D = (jax.nn.relu(x_D) + eps) / denom  # (..., D)
 
-    # Element-wise power sharpening
     sharpened_D = scaled_relu_D**power  # (..., D)
 
-    # Norm-preserving rescaling. `safe_hypot_norm(., sqrt(eps))` **is** `sqrt(sum(.**2) + eps)`,
-    # bit for bit, but nothing is squared unscaled, so a large activation cannot overflow the
-    # reduction. The `eps` floor itself is deliberate and unchanged: `norm_sharpened` is a divisor.
+    # `safe_hypot_norm(., sqrt(eps))` is `sqrt(sum(.**2) + eps)` bit for bit, but squares nothing
+    # unscaled, so a large activation cannot overflow the reduction. Keep the `eps` floor:
+    # `norm_sharpened` is a divisor.
     sqrt_eps = jnp.sqrt(jnp.asarray(eps, dtype=x_D.dtype))
     norm_scaled = safe_hypot_norm(scaled_relu_D, sqrt_eps)[..., None]  # (..., 1)
     norm_sharpened = safe_hypot_norm(sharpened_D, sqrt_eps)[..., None]  # (..., 1)
@@ -126,10 +116,10 @@ def _kernel_ratio(numerator_D: Float[Array, "... D"], denominator: Float[Array, 
 
 
 class _HyperboloidAttentionBase(nnx.Module):
-    """Shared base for all hyperbolic attention variants.
+    """Shared base of the Hypformer attention variants: per-head projections and ``__call__``.
 
-    Handles per-head query/key/value projection via :class:`HyperboloidHTCLinear` and
-    provides the ``__call__`` → ``_attend`` dispatch pattern.
+    Projects the input to per-head queries, keys and values with ``HyperboloidHTCLinear`` and
+    hands them to the subclass's ``_attend``.
 
     Parameters
     ----------
@@ -140,8 +130,8 @@ class _HyperboloidAttentionBase(nnx.Module):
     num_heads : int
         Number of attention heads.
     init_scale : float or None
-        Uniform init bound forwarded to the :class:`HyperboloidHTCLinear` projections;
-        ``None`` resolves to their fan-in-aware default ``sqrt(3 / in_dim)`` (default: None).
+        Uniform init bound of the ``HyperboloidHTCLinear`` projections; ``None`` (the default) is
+        their fan-in default ``sqrt(3 / in_dim)``.
     eps : float
         Numerical stability floor (default: 1e-7).
     dtype : DTypeLike or None
@@ -285,33 +275,21 @@ class _HyperboloidAttentionBase(nnx.Module):
 
 
 class HyperboloidLinearAttention(_HyperboloidAttentionBase):
-    """Hyperbolic linear attention with focus function (Eq 14-19).
+    """Hypformer's hyperbolic linear attention with the focus function (Eq. 14-19), ``O(N)`` in length.
 
-    The paper's main contribution: O(N) attention using the kernel trick in the
-    spatial domain of the hyperboloid.  Focus function φ sharpens query and key.
+    Each head works on the spatial parts of its queries, keys and values. With ``φ`` the focus
+    function (``focus_transform``) applied to queries and keys, the head output is the kernel ratio
+    ``φ(Q) (φ(K)^T V) / φ(Q) (φ(K)^T 1)``, or with ``causal=True`` its prefix-sum form. A spatial
+    residual ``ψ(V)`` (one ``nnx.Linear`` shared by the heads) is added, the heads are averaged,
+    and the spatial part is scaled to curvature ``c_out`` and given its time coordinate (Eq. 18).
 
-    Differences from Hypformer
-    --------------------------
-    - **No focus temperature.** Hypformer learns a temperature ``t`` inside the focus
-      function. :func:`focus_transform` is homogeneous of degree 1 in ``1/(|t| + eps)``,
-      so ``φ(Q)`` and ``φ(K)`` both scale by it, and the output
-      ``φ(Q)(φ(K)^T V) / φ(Q)(φ(K)^T 1)`` sees ``t`` only through the ``eps`` floors
-      inside :func:`focus_transform`, in both the bidirectional and causal forms.
-      The parameter is omitted and the layer uses fixed ``t = 1``.
-    - **No additive ``eps`` on the kernel-ratio denominator.** Hypformer divides by
-      ``den + 1e-6``. ``φ`` is strictly positive, so ``den > 0``, but a query whose spatial
-      part is ``≤ 0`` on a head has ``φ(Q) ≈ eps^power`` and a tiny denominator, where an
-      additive ``eps`` zeroes that head instead of returning its attention average. The layer
-      divides by ``den`` floored at the smallest normal number of the working dtype promoted
-      to at least float32, which acts only on an underflowed denominator.
-
-    Half precision
-    --------------
-    With ``causal=True``, the running sums ``S_i = sum_{j<=i} phi(K_j) V_j^T`` and
-    ``z_i = sum_{j<=i} phi(K_j)`` are accumulated and contracted with the queries in the
-    working dtype promoted to at least float32, then cast back to the working dtype.
-    This avoids compounding rounding error along the sequence in bfloat16/float16 while
-    leaving float32 and float64 unchanged.
+    Two differences from Hypformer. The focus temperature is omitted: it scales ``φ(Q)`` and
+    ``φ(K)`` alike and cancels in the ratio up to the ``eps`` floors, so the layer uses ``t = 1``.
+    The denominator is floored at the smallest normal number (of at least float32) instead of
+    getting Hypformer's additive ``1e-6``, which zeroes a head whose query has a spatial part
+    ``≤ 0`` instead of returning its attention average. With ``causal=True`` in bfloat16 or
+    float16, the running sums are carried in at least float32, so their rounding error does not
+    grow along the sequence.
 
     Parameters
     ----------
@@ -324,8 +302,8 @@ class HyperboloidLinearAttention(_HyperboloidAttentionBase):
     power : float
         Focus function sharpening exponent (default: 2.0).
     init_scale : float or None
-        Uniform init bound forwarded to the :class:`HyperboloidHTCLinear` projections;
-        ``None`` resolves to their fan-in-aware default ``sqrt(3 / in_dim)`` (default: None).
+        Uniform init bound of the ``HyperboloidHTCLinear`` projections; ``None`` (the default) is
+        their fan-in default ``sqrt(3 / in_dim)``.
     eps : float
         Numerical stability floor (default: 1e-7).
     dtype : DTypeLike or None
@@ -362,11 +340,9 @@ class HyperboloidLinearAttention(_HyperboloidAttentionBase):
         )
         self.power = power
         # No temperature parameter: it cancels in the kernel ratio (class docstring).
-        # Spatial residual projection ψ: D → D (shared across heads). Its output is added to the
-        # attention aggregate, so it is pinned HIGHEST like the aggregate: measured, leaving it at
-        # the TF32 default reddens the eager-vs-jit and causal shape-invariance GPU tests even
-        # when every attention einsum is already pinned (see hyperbolix.utils.precision). Its
-        # parameters are cast to the input dtype at use, so they don't promote a bfloat16 input.
+        # Spatial residual ψ: D → D, shared by the heads. Pinned HIGHEST like the aggregate it is added
+        # to: at TF32 the GPU eager-vs-jit and causal shape-invariance tests fail even with every
+        # attention einsum pinned. Parameters cast to the input dtype, so a bfloat16 input stays bfloat16.
         self.residual_proj = nnx.Linear(
             out_dim - 1,  # spatial
             out_dim - 1,
@@ -379,7 +355,7 @@ class HyperboloidLinearAttention(_HyperboloidAttentionBase):
     def _attend(self, query_BNHA, key_BNHA, value_BNHA, c_attn, c_out, causal):
         eps = self.eps
 
-        # 1. Strip spatial, apply focus to query and key (not value)
+        # 1. Spatial parts; focus on query and key, not value.
         query_spatial_BNHD = query_BNHA[..., 1:]  # (B, N, H, D)
         key_spatial_BNHD = key_BNHA[..., 1:]
         value_spatial_BNHD = value_BNHA[..., 1:]
@@ -403,11 +379,9 @@ class HyperboloidLinearAttention(_HyperboloidAttentionBase):
             B_size = focused_key_BNHD.shape[0]
             H = focused_key_BNHD.shape[2]
 
-            # The running sums S and z accumulate in the working dtype promoted to at least float32: a
-            # bfloat16/float16 carry rounds the whole prefix sum at every step, and that error grows with
-            # the sequence (class docstring). Each step's key and value, and the queries that contract the
-            # stored sums, are cast up; the ratio is cast back to the working dtype. For float32 and
-            # float64 every cast is a no-op.
+            # S and z accumulate in at least float32: a bfloat16/float16 carry rounds the whole prefix sum
+            # at every step, and that error grows with the sequence. Keys, values and queries are cast up,
+            # the ratio back to the working dtype; for float32 and float64 every cast is a no-op.
             work_dtype = focused_key_BNHD.dtype
             carry_dtype = jnp.promote_types(work_dtype, jnp.float32)
             fq_NBHD, fk_NBHD, fv_NBHD = (t.astype(carry_dtype) for t in (fq_NBHD, fk_NBHD, fv_NBHD))
@@ -415,9 +389,8 @@ class HyperboloidLinearAttention(_HyperboloidAttentionBase):
             def scan_step(carry, inputs):
                 S_BHDE, z_BHD = carry
                 k_BHD, v_BHD = inputs
-                # Attention geometry, pinned HIGHEST: this outer product accumulates across the
-                # whole prefix, so a TF32 rounding of each term compounds along the scan and the
-                # numerator/denominator ratio below inherits it (see hyperbolix.utils.precision).
+                # Pinned HIGHEST: the outer product accumulates over the prefix, so a TF32 rounding of
+                # each term compounds along the scan into the ratio below.
                 S_BHDE = S_BHDE + jnp.einsum("bhd,bhe->bhde", k_BHD, v_BHD, precision=MATMUL_PRECISION)
                 z_BHD = z_BHD + k_BHD
                 return (S_BHDE, z_BHD), (S_BHDE, z_BHD)
@@ -426,18 +399,16 @@ class HyperboloidLinearAttention(_HyperboloidAttentionBase):
             init_z = jnp.zeros((B_size, H, D), dtype=carry_dtype)
             _, (S_cum_NBHDE, z_cum_NBHD) = jax.lax.scan(scan_step, (init_S, init_z), (fk_NBHD, fv_NBHD))
 
-            # output_n = Q_n @ S_n / (Q_n @ z_n); attention geometry, pinned HIGHEST — the
-            # causal-mask properties the tests assert (no future leakage, first token attends to
-            # itself alone) are exact identities that TF32 breaks.
+            # output_n = Q_n @ S_n / (Q_n @ z_n), pinned HIGHEST: no future leakage and a first token
+            # attending to itself alone are exact identities that TF32 breaks.
             num_NBHD = jnp.einsum("nbhd,nbhde->nbhe", fq_NBHD, S_cum_NBHDE, precision=MATMUL_PRECISION)  # (N, B, H, D)
             den_NBH1 = jnp.einsum("nbhd,nbhd->nbh", fq_NBHD, z_cum_NBHD, precision=MATMUL_PRECISION)[..., None]  # (N, B, H, 1)
             ratio_NBHD = _kernel_ratio(num_NBHD, den_NBH1).astype(work_dtype)  # (N, B, H, D)
             output_spatial_BNHD = jnp.transpose(ratio_NBHD, (1, 0, 2, 3))  # (B, N, H, D)
         else:
             # 2. Bidirectional linear attention via kernel trick: φ(Q)(φ(K)^T V) / φ(Q)(φ(K)^T 1)
-            # All three are attention geometry, pinned HIGHEST: the kernel trick replaces an
-            # explicit normalized attention matrix with a numerator/denominator ratio, so a TF32
-            # error on either sum shows up undamped in the output (see hyperbolix.utils.precision).
+            # All three pinned HIGHEST: without a normalized attention matrix, a TF32 error on either
+            # sum shows up undamped in the ratio.
             key_value_product_BHDE = jnp.einsum(
                 "bnhd,bnhe->bhde", focused_key_BNHD, value_spatial_BNHD, precision=MATMUL_PRECISION
             )  # (B, H, D, D)
@@ -467,15 +438,13 @@ class HyperboloidLinearAttention(_HyperboloidAttentionBase):
 
 
 class HyperboloidSoftmaxAttention(_HyperboloidAttentionBase):
-    """Hyperbolic softmax attention in the spatial domain.
+    """Softmax attention on the spatial parts of hyperboloid points, ``O(N^2)`` in length.
 
-    Standard scaled dot-product attention applied to spatial components of
-    query, key, value, followed by the same HRC pipeline (residual + time
-    calibration) as the linear variant.
-
-    The scores are scaled, masked and softmaxed in at least float32, and the weights
-    are cast back to the working dtype, so bfloat16/float16 inputs get a float32
-    softmax; float32 and float64 inputs are unaffected.
+    Each head computes ``softmax(Q_s K_s^T / sqrt(D)) V_s`` on the spatial parts of its queries,
+    keys and values; as in ``HyperboloidLinearAttention``, the residual ``ψ(V_s)`` is added, the
+    heads are averaged and the result is mapped to curvature ``c_out``. Hypformer's code has no
+    softmax variant. The scores are scaled, masked and softmaxed in at least float32, and the
+    weights are cast back to the working dtype.
 
     Parameters
     ----------
@@ -486,8 +455,8 @@ class HyperboloidSoftmaxAttention(_HyperboloidAttentionBase):
     num_heads : int
         Number of attention heads.
     init_scale : float or None
-        Uniform init bound forwarded to the :class:`HyperboloidHTCLinear` projections;
-        ``None`` resolves to their fan-in-aware default ``sqrt(3 / in_dim)`` (default: None).
+        Uniform init bound of the ``HyperboloidHTCLinear`` projections; ``None`` (the default) is
+        their fan-in default ``sqrt(3 / in_dim)``.
     eps : float
         Numerical stability floor (default: 1e-7).
     dtype : DTypeLike or None
@@ -521,11 +490,9 @@ class HyperboloidSoftmaxAttention(_HyperboloidAttentionBase):
             dtype=dtype,
             param_dtype=param_dtype,
         )
-        # Spatial residual projection ψ: D → D (shared across heads). Its output is added to the
-        # attention aggregate, so it is pinned HIGHEST like the aggregate: measured, leaving it at
-        # the TF32 default reddens the eager-vs-jit and causal shape-invariance GPU tests even
-        # when every attention einsum is already pinned (see hyperbolix.utils.precision). Its
-        # parameters are cast to the input dtype at use, so they don't promote a bfloat16 input.
+        # Spatial residual ψ: D → D, shared by the heads. Pinned HIGHEST like the aggregate it is added
+        # to: at TF32 the GPU eager-vs-jit and causal shape-invariance tests fail even with every
+        # attention einsum pinned. Parameters cast to the input dtype, so a bfloat16 input stays bfloat16.
         self.residual_proj = nnx.Linear(
             out_dim - 1,  # spatial
             out_dim - 1,
@@ -544,13 +511,11 @@ class HyperboloidSoftmaxAttention(_HyperboloidAttentionBase):
         """Masked scores ``<Q_s, K_s> / sqrt(D)``, in the working dtype promoted to at least float32.
 
         The dot product runs in the working dtype; the ``1/sqrt(D)`` scale and the causal mask
-        run in the promoted dtype, as in :class:`HyperboloidFullAttention`. For float32 and
-        float64 inputs that is the working dtype throughout.
+        run in the promoted dtype.
         """
         head_dim = query_spatial_BNHD.shape[-1]
-        # Both einsums of this layer are attention geometry, pinned HIGHEST: the scores go through
-        # a softmax, which turns a TF32 ~1e-3 absolute score error into a visibly wrong weight
-        # distribution, and the masked-position identities the causal tests assert are exact.
+        # Both einsums of this layer pinned HIGHEST: the softmax turns a TF32 score error of ~1e-3
+        # into visibly wrong weights, and the masked-position identities must be exact.
         dots_BNHM = jnp.einsum(
             "bnhd,bmhd->bnhm", query_spatial_BNHD, key_spatial_BNHD, precision=MATMUL_PRECISION
         )  # (B, N, H, M)
@@ -569,7 +534,7 @@ class HyperboloidSoftmaxAttention(_HyperboloidAttentionBase):
         key_spatial_BNHD: Float[Array, "B N H D"],
         causal: bool,
     ) -> Float[Array, "B N H M"]:
-        """Softmax weights of :meth:`_attention_scores`, computed in at least float32 and cast to the working dtype."""
+        """Softmax weights of ``_attention_scores``, computed in at least float32 and cast to the working dtype."""
         work_dtype = query_spatial_BNHD.dtype
         scores_BNHM = self._attention_scores(query_spatial_BNHD, key_spatial_BNHD, causal)
         return jax.nn.softmax(scores_BNHM, axis=-1).astype(work_dtype)  # (B, N, H, M)
@@ -602,69 +567,30 @@ class HyperboloidSoftmaxAttention(_HyperboloidAttentionBase):
 
 
 class HyperboloidFullAttention(_HyperboloidAttentionBase):
-    """Full Lorentzian attention with midpoint aggregation.
+    """Hypformer's full Lorentzian attention: Lorentzian scores, midpoint aggregation, ``O(N^2)``.
 
-    Uses the Lorentzian inner product for similarity and weighted Lorentzian
-    midpoint for aggregation — operating on full hyperboloid points throughout.
+    Each head scores a query ``Q`` against a key ``K`` by the negative squared Lorentzian distance
+    over a learnable temperature ``tau`` shared by all heads,
 
-    The score of query ``Q`` and key ``K`` is ``(2/c + 2<Q,K>_L) / tau``, which is
-    ``-d_L^2(Q, K) / tau`` with ``d_L^2 = -2/c - 2<Q,K>_L`` the squared Lorentzian
-    distance. ``tau = exp(log_tau)`` is one learnable temperature shared by all heads.
-    The scores are masked and softmaxed in at least float32, and the weights are cast
-    back to the working dtype.
+        score(Q, K) = (2/c + 2 <Q, K>_L) / tau = -d_L^2(Q, K) / tau,
 
-    Differences from Hypformer
-    --------------------------
-    - **Temperature parameterization.** Hypformer divides by a raw learnable ``scale``.
-      Nothing keeps it positive: an optimizer step can drive it to 0 or below, and a
-      negative value flips the softmax so each query attends to its farthest keys. Here
-      the parameter is ``log_tau`` and ``tau = exp(log_tau)`` is positive for any
-      parameter value. The init is Hypformer's, ``tau = sqrt(out_dim - 1)`` (the
-      square root of the per-head spatial width), unless ``init_tau`` is given.
-    - **No score bias.** Hypformer adds one learnable scalar to every score. A constant
-      shared by all keys of a row cancels in the softmax, so that parameter changes
-      nothing and its gradient is exactly zero; it is omitted.
-    - **Curvature constant.** Hypformer writes ``2 + 2<Q,K>_L``, the ``c = 1`` form;
-      here it is ``2/c``. The constant cancels in the softmax as well, so the weights
-      are the same, but the score is the scaled negative squared distance for any ``c``.
+    and aggregates its values with the weighted Lorentzian midpoint (``hyperboloid_midpoint``)
+    under the softmax of the scores. The heads are averaged with the ``"variance"`` midpoint, whose
+    ``(B, N, H, D)`` intermediate is the size of the input, and the result is mapped to curvature
+    ``c_out``. Scores are masked and softmaxed in at least float32, and the weights are cast back
+    to the working dtype.
 
-    Float32 score floor
-    -------------------
-    The score contains ``<Q,K>_L = -Q_0 K_0 + <Q_s, K_s>``, a difference of two
-    Minkowski terms each of size ``cosh(a_q) cosh(a_k) / c`` — writing
-    ``a = sqrt(c) d`` for the geodesic radius of a point in nats — whose O(1)
-    difference is the only part the softmax sees. Any matrix product of ambient
-    coordinates returns the Gram matrix to absolute ``eps``, so the absolute error
-    on one score scales as::
+    Three differences from Hypformer. The temperature is ``tau = exp(log_tau)``, positive for any
+    parameter value, where Hypformer's raw learnable scale can reach 0 or below and make each query
+    attend to its farthest keys. Hypformer's score bias, one scalar for every key, cancels in the
+    softmax and is omitted. The constant is ``2/c`` where Hypformer writes the ``c = 1`` value 2;
+    the weights are the same, but the score is the scaled negative squared distance for any ``c``.
 
-        eps * cosh(a_q) * cosh(a_k) / (c * tau)
-
-    In float32, from ``a ≈ 8`` onward the error overtakes the score spread the
-    softmax resolves, so the weights become inaccurate while staying finite.
-    Three remedies, cheapest first: keep the radius down (for example with
-    :class:`HyperboloidGyroRMSNorm`), use a smaller ``c``, or pass
-    ``score_dtype=jnp.float64`` (with ``jax_enable_x64``) to run the score
-    computation in float64. That island casts only the spatial parts of the
-    queries and keys and rebuilds both time coordinates in float64; the value
-    aggregation stays in the working dtype and follows ``centroid_form``.
-
-    Centroid form
-    -------------
-    Each head aggregates its values with :func:`hyperboloid_midpoint` using
-    ``centroid_form``. ``"gemm"`` (the default) normalizes ``h = sum_m w_m v_m``
-    by ``c (h_0^2 - ||h_s||^2)`` floored at its exact lower bound: one GEMM plus
-    ``O(N)`` work per head. ``"variance"`` is the cancellation-free direct
-    variance, which stays accurate for far values at the cost of an elementwise
-    ``(B, H, N, M, D)`` intermediate (``O(N M D)`` work and memory).
-
-    The trade-off of ``"gemm"`` is cancellation in the normalizer, with relative
-    error up to ``eps cosh^2(a)`` at value radius ``a``; this depends on the
-    values' radius alone, not on the scores. Pass ``centroid_form="variance"``
-    when values go past ``a ≈ 6`` in float32 (paired with ``score_dtype`` when
-    queries and keys are also far out).
-
-    The average over heads always uses the ``"variance"`` form because its
-    ``(B, N, H, D)`` intermediate is the same size as the layer's input.
+    In float32 a score is off by about ``eps cosh(a_q) cosh(a_k) / (c tau)``, with ``a`` the scaled
+    radius ``sqrt(c) d(0, x)`` of a query or key, because ``<Q, K>_L`` subtracts two terms of size
+    ``cosh(a_q) cosh(a_k) / c``. From ``a ≈ 8`` the weights are wrong but finite. Keep the radius
+    down (``HyperboloidGyroRMSNorm``), use a smaller ``c``, or pass ``score_dtype=jnp.float64``; see
+    ``docs/user-guide/numerical-stability/limits-by-layer.md#attention``.
 
     Parameters
     ----------
@@ -675,8 +601,8 @@ class HyperboloidFullAttention(_HyperboloidAttentionBase):
     num_heads : int
         Number of attention heads.
     init_scale : float or None
-        Uniform init bound forwarded to the :class:`HyperboloidHTCLinear` projections;
-        ``None`` resolves to their fan-in-aware default ``sqrt(3 / in_dim)`` (default: None).
+        Uniform init bound of the ``HyperboloidHTCLinear`` projections; ``None`` (the default) is
+        their fan-in default ``sqrt(3 / in_dim)``.
     eps : float
         Numerical stability floor (default: 1e-7).
     dtype : DTypeLike or None
@@ -685,32 +611,23 @@ class HyperboloidFullAttention(_HyperboloidAttentionBase):
     param_dtype : DTypeLike
         Storage dtype of the trainable parameters (default: jnp.float32).
     score_dtype : DTypeLike or None
-        When set, the spatial parts of the queries and keys are cast to this dtype, both
-        time coordinates are rebuilt from them in this dtype at the attention curvature,
-        and the Lorentzian similarity and the ``(2/c + 2<Q,K>_L) / tau`` score are
-        computed in it; the scores are then cast to the softmax dtype (the working dtype,
-        promoted to at least float32) before the softmax. With ``jnp.float64`` (requiring
-        ``jax.config.update("jax_enable_x64", True)``), this runs the scores in float64
-        to avoid the float32 score cancellation at large radius. The island covers the
-        scores only, not the value aggregation: at large radius pair it with
-        ``centroid_form="variance"``. ``None`` (the default) computes the similarity in
-        the working dtype and the rest of the score in at least float32.
+        Dtype in which both time coordinates are rebuilt from the spatial parts of the queries and
+        keys, at the attention curvature, and the scores are computed; they are then cast to the
+        softmax dtype. ``None`` (the default) computes the similarity in the working dtype and the
+        rest of the score in at least float32. ``jnp.float64`` (with ``jax_enable_x64``) removes the
+        float32 score cancellation but not the value aggregation's: pair it with
+        ``centroid_form="variance"`` at large radius.
     centroid_form : {"variance", "gemm"}
-        ``centroid_form`` of the per-head :func:`hyperboloid_midpoint` that aggregates the values
-        (default: ``"gemm"``, cheaper in memory and compute; ``"variance"`` is cancellation-free
-        and stays accurate for far values); see "Centroid form".
+        How ``hyperboloid_midpoint`` aggregates each head's values (default: ``"gemm"``). ``"gemm"``
+        normalizes ``h = sum_m w_m v_m`` by ``c (h_0^2 - ||h_s||^2)``, one matrix product per head,
+        with relative error up to ``eps cosh^2(a)`` at value radius ``a``, whatever the scores.
+        ``"variance"`` is cancellation-free and builds a ``(B, H, N, M, D)`` intermediate; use it
+        when values pass ``a ≈ 6`` in float32.
     init_tau : float or None
-        Initial score temperature ``tau`` (must be positive; stored as
-        ``log(init_tau)``). ``None`` (the default) uses Hypformer's
-        ``sqrt(out_dim - 1)``.
+        Initial temperature, positive, stored as ``log_tau = log(init_tau)``. ``None`` (the
+        default) uses Hypformer's ``sqrt(out_dim - 1)``.
     rngs : nnx.Rngs
         Random number generators.
-
-    Attributes
-    ----------
-    log_tau : nnx.Param
-        Scalar log temperature, init ``log(init_tau)``; the score temperature is
-        ``tau = exp(log_tau)``.
     """
 
     def __init__(
@@ -745,7 +662,7 @@ class HyperboloidFullAttention(_HyperboloidAttentionBase):
         )
         self.score_dtype = score_dtype
         self.centroid_form: Literal["variance", "gemm"] = centroid_form
-        # tau = exp(log_tau) > 0 for any parameter value (Hypformer learns a raw scale; class docstring).
+        # tau = exp(log_tau) > 0 for any parameter value (class docstring).
         self.log_tau = nnx.Param(jnp.asarray(math.log(tau), dtype=param_dtype))
 
     def _attention_scores(
@@ -757,14 +674,11 @@ class HyperboloidFullAttention(_HyperboloidAttentionBase):
     ) -> Float[Array, "B N H M"]:
         """Masked scores ``(2/c + 2<Q,K>_L) / tau``, the negative squared distance over ``tau``.
 
-        Carries the float32 score floor documented on the class: the absolute error on
-        a score is ``eps * cosh(a_q) * cosh(a_k) / (c * tau)``, which crosses the
-        softmax's resolution around a geodesic radius of ``sqrt(c) d ≈ 8``. With
-        ``self.score_dtype`` set, the time coordinates are rebuilt in that dtype from the
-        cast spatial parts, and the two einsums and the constant / ``tau`` /
-        causal-mask arithmetic run in that dtype; with ``score_dtype=None`` the einsums
-        run in the working dtype and the arithmetic after them in at least float32. The
-        scores are returned in that arithmetic dtype.
+        With ``self.score_dtype`` set, the time coordinates are rebuilt in that dtype from the
+        cast spatial parts, and the two einsums and the constant, ``tau`` and causal-mask
+        arithmetic run in it; with ``score_dtype=None`` the einsums run in the working dtype and
+        the arithmetic after them in at least float32. The scores are returned in that
+        arithmetic dtype.
         """
         score_dtype = self.score_dtype
         if score_dtype is not None:
@@ -775,17 +689,13 @@ class HyperboloidFullAttention(_HyperboloidAttentionBase):
             query_BNHA = spatial_to_hyperboloid(query_BNHA[..., 1:].astype(score_dtype), c, eps=self.eps)  # (B, N, H, A)
             key_BNHA = spatial_to_hyperboloid(key_BNHA[..., 1:].astype(score_dtype), c, eps=self.eps)  # (B, M, H, A)
 
-        # Pairwise Lorentzian similarity: <Q,K>_L = -Q_0 K_0 + Q_s · K_s
-        # This is the exact cancellation `_polar_frame` was written to avoid, with both halves
-        # produced by a matmul — under TF32 the subtraction would amplify a ~1e-3 relative input
-        # error instead of float32's ~1e-7. Both dots are therefore pinned HIGHEST: this is the
-        # site that rewards it most (see hyperbolix.utils.precision).
+        # <Q,K>_L = -Q_0 K_0 + Q_s · K_s. Both halves come from a matmul and cancel, so TF32 would leave
+        # a ~1e-3 relative input error in the difference instead of float32's ~1e-7: pinned HIGHEST.
         lorentz_inner_BNHM = -jnp.einsum(
             "bnha,bmha->bnhm", query_BNHA[..., 0:1], key_BNHA[..., 0:1], precision=MATMUL_PRECISION
         ) + jnp.einsum("bnhd,bmhd->bnhm", query_BNHA[..., 1:], key_BNHA[..., 1:], precision=MATMUL_PRECISION)  # (B, N, H, M)
-        # Constant, temperature and mask run in at least float32, as in HyperboloidMLA; this changes
-        # only bfloat16/float16 inputs, and the float64 island stays float64. The scalar parameter
-        # is cast to this dtype so its storage dtype (param_dtype) does not drag the scores along.
+        # Constant, temperature and mask in at least float32 (float64 scores stay float64). The scalar
+        # parameter is cast to this dtype, so its storage dtype does not drag the scores along.
         arith_dtype = jnp.promote_types(lorentz_inner_BNHM.dtype, jnp.float32)
         lorentz_inner_BNHM = lorentz_inner_BNHM.astype(arith_dtype)
         inv_c = jnp.asarray(1.0, dtype=arith_dtype) / jnp.asarray(c, dtype=arith_dtype)
@@ -805,11 +715,10 @@ class HyperboloidFullAttention(_HyperboloidAttentionBase):
         c: float,
         causal: bool,
     ) -> Float[Array, "B N H M"]:
-        """Softmax weights of :meth:`_attention_scores`, in the working dtype.
+        """Softmax weights of ``_attention_scores``, in the working dtype.
 
-        The softmax runs in the working dtype promoted to at least float32 (the float64
-        island's scores are cast down to it first), and the weights are cast back to the
-        working dtype. For float32 and float64 inputs that is the working dtype throughout.
+        The softmax runs in the working dtype promoted to at least float32 (float64 scores are cast
+        down to it first), and the weights are cast back to the working dtype.
         """
         work_dtype = query_BNHA.dtype
         softmax_dtype = jnp.promote_types(work_dtype, jnp.float32)
@@ -833,7 +742,7 @@ class HyperboloidFullAttention(_HyperboloidAttentionBase):
 
         # 3. Average heads via Lorentzian midpoint (uniform weights). Always the variance form: its
         #    (B, N, 1, H, D) intermediate is the size of the input, and the GEMM form would cancel
-        #    when the H head aggregates of a token lie close together (class docstring).
+        #    when the H head aggregates of a token lie close together.
         uniform_BN1H = jnp.ones((B, N, 1, H), dtype=midpoint_BNHA.dtype) / H
         averaged_BN1A = hyperboloid_midpoint(midpoint_BNHA, uniform_BN1H, c_attn, eps=eps)  # (B, N, 1, A)
         output_BNA = averaged_BN1A.squeeze(axis=2)  # (B, N, A)
