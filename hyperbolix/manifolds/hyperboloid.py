@@ -2393,29 +2393,26 @@ def _compute_mlr(
     return _compute_mlr_from_products(x0_B1, zx_rem_BP, z, r, c, min_enorm)
 
 
-class _MLRDirectArgument(NamedTuple):
-    """The direct form's ``asinh`` argument and the per-hyperplane quantities it is built from.
+class _MLRRowTerms(NamedTuple):
+    """The per-hyperplane quantities that the direct and the combined form share.
 
     Dimension key:
-        B: batch    P: hyperplanes (out_dim)
+        P: hyperplanes (out_dim)
     """
 
     sqrt_c: Float[Array, ""]
     sqrt_cr_1P: Float[Array, "1 out_dim"]  # scaled offsets rho
     z_enorm_P1: Float[Array, "out_dim 1"]  # ‖z‖, not floored
     z_norm_1P: Float[Array, "1 out_dim"]  # ‖z‖ floored at min_enorm
-    asinh_arg_BP: Float[Array, "batch out_dim"]
 
 
-def _mlr_direct_argument(
-    x0_B1: Float[Array, "batch 1"],
-    zx_rem_BP: Float[Array, "batch out_dim"],
+def _mlr_row_terms(
     z: Float[Array, "out_dim in_dim_minus_1"],
     r: Float[Array, "out_dim 1"],
     c: ScalarCurvature,
     min_enorm: float,
-) -> _MLRDirectArgument:
-    """``A = √c·(cosh(rho)·⟨x_s, z⟩ - sinh(rho)·x₀·‖z‖)/‖z‖`` as the direct form evaluates it, op for op."""
+) -> _MLRRowTerms:
+    """``√c``, the scaled offsets ``rho = √c·r`` and ``‖z‖`` (raw and floored), as both MLR forms compute them."""
     sqrt_c = jnp.sqrt(c)
     sqrt_cr_1P = sqrt_c * r.T  # r:(P,1) → r.T:(1,P)
     # `safe_norm`, not `jnp.linalg.norm`: an all-zero hyperplane normal (one dead output channel,
@@ -2442,9 +2439,35 @@ def _mlr_direct_argument(
     # stays because the library supports `jax>=0.9`; the fixed `maximum` would be no cheaper.
     z_enorm_P1 = safe_norm(z)[:, None]  # (P,1)
     z_norm_1P = floor_at(z_enorm_P1, min_enorm).T  # (1,P)
+    return _MLRRowTerms(sqrt_c, sqrt_cr_1P, z_enorm_P1, z_norm_1P)
+
+
+class _MLRDirectArgument(NamedTuple):
+    """The direct form's ``asinh`` argument and the per-hyperplane quantities it is built from.
+
+    Dimension key:
+        B: batch    P: hyperplanes (out_dim)
+    """
+
+    sqrt_c: Float[Array, ""]
+    sqrt_cr_1P: Float[Array, "1 out_dim"]  # scaled offsets rho
+    z_norm_1P: Float[Array, "1 out_dim"]  # ‖z‖ floored at min_enorm
+    asinh_arg_BP: Float[Array, "batch out_dim"]
+
+
+def _mlr_direct_argument(
+    x0_B1: Float[Array, "batch 1"],
+    zx_rem_BP: Float[Array, "batch out_dim"],
+    z: Float[Array, "out_dim in_dim_minus_1"],
+    r: Float[Array, "out_dim 1"],
+    c: ScalarCurvature,
+    min_enorm: float,
+) -> _MLRDirectArgument:
+    """``A = √c·(cosh(rho)·⟨x_s, z⟩ - sinh(rho)·x₀·‖z‖)/‖z‖`` as the direct form evaluates it, op for op."""
+    sqrt_c, sqrt_cr_1P, _, z_norm_1P = _mlr_row_terms(z, r, c, min_enorm)
     alpha_BP = -x0_B1 * sinh(sqrt_cr_1P) * z_norm_1P + cosh(sqrt_cr_1P) * zx_rem_BP
     asinh_arg_BP = sqrt_c * alpha_BP / z_norm_1P
-    return _MLRDirectArgument(sqrt_c, sqrt_cr_1P, z_enorm_P1, z_norm_1P, asinh_arg_BP)
+    return _MLRDirectArgument(sqrt_c, sqrt_cr_1P, z_norm_1P, asinh_arg_BP)
 
 
 def _compute_mlr_from_products(
@@ -2587,11 +2610,10 @@ def _compute_mlr_combined(
     ``sinh`` with ``x₀`` (here with ``w``) overflows; the score is then ``inf`` or NaN. That is outside
     every trained range, and no check is added to the transcendentals.
     """
-    arg = _mlr_direct_argument(x0_B1, zx_rem_BP, z, r, c, min_enorm)
-    sqrt_c, rho_1P, z_norm_1P = arg.sqrt_c, arg.sqrt_cr_1P, arg.z_norm_1P
+    sqrt_c, rho_1P, z_enorm_P1, z_norm_1P = _mlr_row_terms(z, r, c, min_enorm)
 
     zh_PD = z / z_norm_1P.T  # unit normals, ‖ẑ‖ < 1 on rows below the floor
-    below_floor_P1 = arg.z_enorm_P1 < min_enorm
+    below_floor_P1 = z_enorm_P1 < min_enorm
     zh_sq_P1 = jnp.sum(zh_PD * zh_PD, axis=-1, keepdims=True)
     deficit_1P = jnp.where(below_floor_P1, 1.0 - zh_sq_P1, jnp.zeros_like(zh_sq_P1)).T  # 1 - ‖ẑ‖², 0 above the floor
     sign_1P = _offset_sign(rho_1P)
