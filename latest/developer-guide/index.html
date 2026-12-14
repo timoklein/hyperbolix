@@ -18,14 +18,14 @@
         <link rel="prev" href="../api-reference/utils/">
       
       
-        <link rel="next" href="../changelog/">
+        <link rel="next" href="../migration-2.0/">
       
       
         
       
       
       <link rel="icon" href="../assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.4">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
     
     
       
@@ -33,10 +33,10 @@
       
     
     
-      <link rel="stylesheet" href="../assets/stylesheets/main.484c7ddc.min.css">
+      <link rel="stylesheet" href="../assets/stylesheets/main.57a0d79d.min.css">
       
         
-        <link rel="stylesheet" href="../assets/stylesheets/palette.ab4e12ef.min.css">
+        <link rel="stylesheet" href="../assets/stylesheets/palette.fb2fffe2.min.css">
       
       
 
@@ -334,6 +334,25 @@
   
   
     <li class="md-tabs__item">
+      <a href="../migration-2.0/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Migration to 2.0
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
       <a href="../changelog/" class="md-tabs__link">
         
   
@@ -618,9 +637,27 @@
   
   
   
-    <li class="md-nav__item">
-      <a href="../user-guide/numerical-stability/" class="md-nav__link">
+    
+    
+    
+    
+      
+      
         
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_3_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_3_5" id="__nav_3_5_label" tabindex="0">
+            
   
   
   <span class="md-ellipsis">
@@ -634,7 +671,191 @@
   
   
 
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_3_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Numerical Stability
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../user-guide/numerical-stability/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
       </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../user-guide/numerical-stability/troubleshooting/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Troubleshooting
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../user-guide/numerical-stability/limits-by-manifold/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Limits by Manifold
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../user-guide/numerical-stability/limits-by-layer/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Limits by Layer
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../user-guide/numerical-stability/precision-on-gpus/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Precision on GPUs
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../user-guide/numerical-stability/derivatives-and-curvature/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Derivatives and Curvature
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
     </li>
   
 
@@ -1360,6 +1581,34 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Checks &amp; tests">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#running-the-test-suite-on-a-gpu" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Running the test suite on a GPU
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#the-barriers-in-the-mobius-expmap" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The barriers in the Möbius expmap
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -1449,6 +1698,33 @@
   
   
     <li class="md-nav__item">
+      <a href="../migration-2.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Migration to 2.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../changelog/" class="md-nav__link">
         
   
@@ -1514,6 +1790,34 @@
       
     </span>
   </a>
+  
+    <nav class="md-nav" aria-label="Checks &amp; tests">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#running-the-test-suite-on-a-gpu" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Running the test suite on a GPU
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#the-barriers-in-the-mobius-expmap" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The barriers in the Möbius expmap
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
   
 </li>
       
@@ -1616,7 +1920,7 @@
 </span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>uv<span class="w"> </span>sync<span class="w"> </span>--locked<span class="w"> </span>--dev
 </span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>uv<span class="w"> </span>run<span class="w"> </span>pre-commit<span class="w"> </span>install
 </span></code></pre></div>
-<p>Source is in <code>hyperbolix/</code> (<code>manifolds/</code>, <code>nn_layers/</code>, <code>optim/</code>,
+<p>Source is in <code>hyperbolix/</code> (<code>manifolds/</code>, <code>nn/</code>, <code>optim/</code>,
 <code>decomposition/</code>, <code>distributions/</code>, <code>utils/</code>), tests in <code>tests/</code>, docs in <code>docs/</code>.
 Update dependencies with <code>uv lock --upgrade</code> (or <code>--upgrade-package jax</code>), then
 <code>uv sync --locked --dev</code>.</p>
@@ -1642,17 +1946,34 @@ the underlying problem.</p>
 </span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>uv<span class="w"> </span>run<span class="w"> </span>pytest<span class="w"> </span>-n<span class="w"> </span>auto
 </span><span id="__span-2-3"><a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a>
 </span><span id="__span-2-4"><a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a><span class="c1"># A directory, a file, one test</span>
-</span><span id="__span-2-5"><a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a>uv<span class="w"> </span>run<span class="w"> </span>pytest<span class="w"> </span>tests/nn_layers/
-</span><span id="__span-2-6"><a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a>uv<span class="w"> </span>run<span class="w"> </span>pytest<span class="w"> </span>tests/nn_layers/test_hyperboloid_fgg.py
+</span><span id="__span-2-5"><a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a>uv<span class="w"> </span>run<span class="w"> </span>pytest<span class="w"> </span>tests/nn/
+</span><span id="__span-2-6"><a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a>uv<span class="w"> </span>run<span class="w"> </span>pytest<span class="w"> </span>tests/nn/test_hyperboloid_fgg.py
 </span><span id="__span-2-7"><a id="__codelineno-2-7" name="__codelineno-2-7" href="#__codelineno-2-7"></a>uv<span class="w"> </span>run<span class="w"> </span>pytest<span class="w"> </span>tests/test_manifolds.py::test_dist_properties<span class="w"> </span>-v
 </span><span id="__span-2-8"><a id="__codelineno-2-8" name="__codelineno-2-8" href="#__codelineno-2-8"></a>
-</span><span id="__span-2-9"><a id="__codelineno-2-9" name="__codelineno-2-9" href="#__codelineno-2-9"></a><span class="c1"># Fast slice: dimension 2, float32 only (ids spell the dimension as a bare</span>
-</span><span id="__span-2-10"><a id="__codelineno-2-10" name="__codelineno-2-10" href="#__codelineno-2-10"></a><span class="c1"># number, e.g. [PoincareBall-c1-2-float32-10]; 134 of 650 tests in test_manifolds.py)</span>
-</span><span id="__span-2-11"><a id="__codelineno-2-11" name="__codelineno-2-11" href="#__codelineno-2-11"></a>uv<span class="w"> </span>run<span class="w"> </span>pytest<span class="w"> </span>-k<span class="w"> </span><span class="s2">&quot;2-float32&quot;</span>
+</span><span id="__span-2-9"><a id="__codelineno-2-9" name="__codelineno-2-9" href="#__codelineno-2-9"></a><span class="c1"># Fast slice: dimension 2, float32 only (ids read manifold-curvature-dtype-seed-dimension,</span>
+</span><span id="__span-2-10"><a id="__codelineno-2-10" name="__codelineno-2-10" href="#__codelineno-2-10"></a><span class="c1"># e.g. [PoincareBall-c1-float32-10-2]; 131 of 729 tests in test_manifolds.py)</span>
+</span><span id="__span-2-11"><a id="__codelineno-2-11" name="__codelineno-2-11" href="#__codelineno-2-11"></a>uv<span class="w"> </span>run<span class="w"> </span>pytest<span class="w"> </span>tests/test_manifolds.py<span class="w"> </span>-k<span class="w"> </span><span class="s2">"float32-10-2"</span>
 </span></code></pre></div>
-<p>Out of memory: use fewer xdist workers (<code>-n 4</code>) or the <code>-k "2-float32"</code> slice.
+<p>Out of memory: use fewer xdist workers (<code>-n 4</code>) or the <code>-k "float32-10-2"</code> slice.
 Passes locally but fails in CI: check <code>uv lock --check</code> and <code>.python-version</code>
 (the Python version CI uses).</p>
+<h3 id="running-the-test-suite-on-a-gpu">Running the test suite on a GPU<a class="headerlink" href="#running-the-test-suite-on-a-gpu" title="Permanent link">&para;</a></h3>
+<p>The float32 bounds in the tests are measured on CPU, which CI uses. The suite passes on an A100
+too. A few tests cannot hold their CPU bound on a GPU: they take a GPU bound or reference from
+the session fixture <code>on_gpu</code> (<code>tests/conftest.py</code>, true when JAX's default backend is a GPU),
+and on CPU every test checks what it checked before. Each GPU bound covers the value measured
+on an A100 by a factor of about 1.5 to 2, and the test states both. <code>grep -rn on_gpu tests/</code>
+lists these tests. Two GPU processes can compile the same program differently under load; the
+user guide's page "Precision on GPUs" gives the XLA flag that makes the program independent of
+the load. A test that compares two compiled programs bit for bit can therefore fail on a busy GPU
+(two did, by 4 ulp and by 9.5e-7): rerun it with that flag, and if it then passes, give it an
+<code>on_gpu</code> bound.</p>
+<h3 id="the-barriers-in-the-mobius-expmap">The barriers in the Möbius <code>expmap</code><a class="headerlink" href="#the-barriers-in-the-mobius-expmap" title="Permanent link">&para;</a></h3>
+<p>The Poincaré and stereographic <code>expmap</code> (<code>hyperbolix/manifolds/_gyrovector_core.py</code>) materialize
+both Gram-Schmidt passes with <code>jax.lax.optimization_barrier</code>, so that every consumer reads one
+copy. Without them an A100 recomputed a pass in each fusion, and tiny antiparallel steps from a
+base point at the cap left the ball by up to 16 %. Inside a larger jitted program the barriers
+change fusion, so results move at rounding level. Keep the barriers when editing <code>expmap</code>.</p>
 <h2 id="ci">CI<a class="headerlink" href="#ci" title="Permanent link">&para;</a></h2>
 <p>CI (<code>.github/workflows/ci.yaml</code>) runs on pushes to <code>main</code> and on pull requests:
 Lint (Ruff lint and format check), Type Check (Pyright) and Test (pytest,
@@ -1741,14 +2062,14 @@ adding a neural network layer, and contributing documentation.</p>
 <li><strong>Implement the <code>Manifold</code> protocol</strong> (<code>hyperbolix/manifolds/protocol.py</code>)
    on a new class. Required methods, all single-point <code>(dim,) → scalar</code> or
    <code>(dim,) → (dim,)</code>:<ul>
-<li><code>proj</code>, <code>dist</code>, <code>dist_0</code></li>
+<li><code>origin</code>, <code>proj</code>, <code>dist</code>, <code>dist_0</code></li>
 <li><code>expmap</code>, <code>expmap_0</code>, <code>logmap</code>, <code>logmap_0</code></li>
-<li><code>addition</code>, <code>scalar_mul</code>, <code>retraction</code></li>
+<li><code>addition</code>, <code>gyro_difference</code>, <code>scalar_mul</code>, <code>retraction</code></li>
 <li><code>ptransp</code>, <code>ptransp_0</code></li>
 <li><code>tangent_inner</code>, <code>tangent_norm</code>, <code>tangent_proj</code></li>
 <li><code>egrad2rgrad</code>, <code>is_in_manifold</code>, <code>is_in_tangent_space</code></li>
-<li>a <code>dtype</code> attribute and <code>_cast</code> (inherit from <code>ManifoldBase</code> to get
-  these, the <code>c</code> property and the dtype casting)</li>
+<li>a <code>dtype</code> attribute, <code>_cast</code>, and <code>_cast_c</code> (inherit from <code>ManifoldBase</code> to get
+  these and the dtype casting)</li>
 </ul>
 </li>
 <li><strong>Add to exports</strong>: <code>hyperbolix/manifolds/__init__.py</code>.</li>
@@ -1761,41 +2082,55 @@ adding a neural network layer, and contributing documentation.</p>
 <li>API reference: add a <code>:::</code> autoreference block in
   <code>docs/api-reference/manifolds.md</code>.</li>
 <li>User guide: add a row to the "Choosing a Manifold" decision table in
-  <code>docs/user-guide/manifolds.md</code> and to the convention cheat-sheet.</li>
+  <code>docs/user-guide/manifolds.md</code> and update its
+  <code>Dimension and Curvature Conventions</code> section if needed.</li>
 </ul>
 </li>
 </ol>
-<p>Manifolds themselves stay plain, immutable Python classes with a static <code>c</code>
-— don't add a <code>learnable=True</code> constructor flag or an <code>_c_raw</code> param to the
-manifold. Learnable curvature is a separate concern, handled by wrapping the
-manifold's <code>c</code> with a <code>hyperbolix.utils.curvature.LearnableCurvature</code>
-instance (an <code>nnx.Module</code>) on the <em>caller's</em> model and passing its output as
-<code>c</code> at call time; no changes to the manifold class are needed to support it.</p>
+<p>Manifolds themselves stay plain, immutable Python classes that store no
+curvature — don't add a <code>c</code> attribute, a <code>learnable=True</code> constructor flag, or
+a <code>_c_raw</code> parameter to a manifold. Every manifold method takes <code>c</code> at call
+time (including <code>Euclidean</code>). Learnable curvature is a separate concern: attach
+a <code>hyperbolix.utils.curvature.LearnableCurvature</code> instance (an <code>nnx.Module</code>) on
+the <em>caller's</em> model and pass its output as <code>c</code> at call time; no changes to the
+manifold class are needed to support it.</p>
 <h3 id="adding-a-new-nn-layer">Adding a New NN Layer<a class="headerlink" href="#adding-a-new-nn-layer" title="Permanent link">&para;</a></h3>
 <ol>
-<li><strong>Pick the channel convention</strong> matching the layer family (Hyperboloid
-   layers take ambient <code>d+1</code>; Poincaré / PV / normalization layers take
-   spatial <code>d</code>). See <a href="https://timoklein.github.io/hyperbolix/latest/user-guide/manifolds/#convention-cheat-sheet">Manifolds Guide §
-   Convention Cheat-Sheet</a>.</li>
-<li><strong>Use the family's init scale.</strong> Standard He/Xavier is too large for
-   hyperbolic layers; reuse the convention of the closest family (fan-in-aware
-   uniform for HTC, norm-preserving fan-out normal for FGG — <code>reset_params=
-   "eye"</code>/<code>"lorentz_kaiming"</code> restores the older BatchNorm-regime reference —
-   fan-in-scaled normal for Poincaré PP, etc.). See
+<li><strong>Follow the 2.0 dimension convention</strong>: every dimension argument equals the
+   last axis of the tensor passed or returned — ambient <code>d + 1</code> (time
+   coordinate at index 0) for every <code>Hyperboloid</code> layer, normalization,
+   pooling, and positional encoding, and spatial <code>d</code> for all other models
+   (<code>Poincare</code>, <code>ProperVelocity</code>, <code>Klein</code>, <code>HalfSpace</code>, <code>Stereographic</code>,
+   <code>Euclidean</code>). See <a href="https://timoklein.github.io/hyperbolix/latest/user-guide/manifolds/#dimension-and-curvature-conventions">Manifolds Guide § Dimension and Curvature
+   Conventions</a>
+   (<code>docs/user-guide/manifolds.md#dimension-and-curvature-conventions</code>).</li>
+<li><strong>Use the family's init scale.</strong> Standard He/Xavier is too large for most
+   hyperbolic layers; reuse the convention of the closest family (fan-in
+   uniform for <code>HyperboloidHTCLinear</code>, norm-preserving fan-out normal with
+   <code>init="fan_out"</code> and automatic <code>init_gain=None</code> for FGG —
+   <code>init="eye"</code>/<code>"lorentz_kaiming"</code> restores the older BatchNorm-regime
+   reference — <code>init="row_norm"</code> for <code>PoincarePPLinear</code> and
+   <code>HyperboloidPLFCLinear</code>, etc.). See
    <code>docs/user-guide/nn-layers.md#initialization-scales</code>.</li>
-<li><strong>Layer constructor conventions</strong>:<ul>
-<li>Accept <code>manifold_module</code> (a <code>Manifold</code>-protocol instance), not raw
-  functions</li>
-<li>Accept <code>rngs: nnx.Rngs</code> keyword-only</li>
-<li>Name trainable params <code>kernel</code> and <code>bias</code></li>
-<li>Accept <code>c</code> (or <code>c_in</code> / <code>c_out</code>) at <strong>call time</strong>, not in <code>__init__</code></li>
+<li><strong>Layer constructor and call conventions</strong>:<ul>
+<li>Make all constructor arguments keyword-only (<code>def __init__(self, *, ...)</code>)
+  and instantiate or call manifold helpers internally rather than accepting
+  a manifold object</li>
+<li>Accept <code>dtype: DTypeLike | None = None</code> (compute and output dtype; <code>None</code>
+  follows the input dtype), <code>param_dtype: DTypeLike = jnp.float32</code>, and
+  <code>rngs: nnx.Rngs</code></li>
+<li>Name trainable params <code>kernel</code> and <code>bias</code>, and use the unified init
+  arguments (<code>init</code>, <code>init_scale</code>, <code>init_gain</code>, <code>init_bias</code>, <code>norm_eps</code>)</li>
+<li>Accept <code>c</code> at <strong>call time</strong>, never in <code>__init__</code> (except the <code>c</code> tag
+  forwarded to <code>ManifoldParam</code>), with call signature <code>(x, c, ...)</code> and all
+  post-<code>c</code> arguments (such as optional <code>c_out</code>) keyword-only</li>
 </ul>
 </li>
-<li><strong>Add tests</strong> under <code>tests/nn_layers/test_&lt;your_layer&gt;.py</code>, parametrized
+<li><strong>Add tests</strong> under <code>tests/nn/test_&lt;your_layer&gt;.py</code>, parametrized
    over the standard fixtures (<code>seed_jax</code>, <code>dtype</code>, <code>manifold_and_c</code>).
    Include at minimum: forward shape, JIT compatibility, gradient finite-ness,
    and an init-distribution sanity check.</li>
-<li><strong>Export</strong> from <code>hyperbolix/nn_layers/__init__.py</code> and add to its <code>__all__</code>.</li>
+<li><strong>Export</strong> from <code>hyperbolix/nn/__init__.py</code> and add to its <code>__all__</code>.</li>
 <li><strong>Document it</strong>:<ul>
 <li>API reference: add a <code>:::</code> autoreference to the relevant page under
   <code>docs/api-reference/nn-layers/</code> (e.g. <code>linear.md</code>, <code>convolutional.md</code>,
@@ -1913,10 +2248,10 @@ instance (an <code>nnx.Module</code>) on the <em>caller's</em> model and passing
     
       
       
-      <script id="__config" type="application/json">{"annotate": null, "base": "..", "features": ["navigation.instant", "navigation.tracking", "navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "search.suggest", "search.highlight", "content.code.copy", "content.code.annotate", "content.tabs.link"], "search": "../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": {"provider": "mike"}}</script>
+      <script id="__config" type="application/json">{"annotate": null, "base": "..", "features": ["navigation.instant", "navigation.tracking", "navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "search.suggest", "search.highlight", "content.code.copy", "content.code.annotate", "content.tabs.link"], "search": "../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": {"provider": "mike"}}</script>
     
     
-      <script src="../assets/javascripts/bundle.79ae519e.min.js"></script>
+      <script src="../assets/javascripts/bundle.a5f9d56c.min.js"></script>
       
         <script src="../javascripts/mathjax.js"></script>
       

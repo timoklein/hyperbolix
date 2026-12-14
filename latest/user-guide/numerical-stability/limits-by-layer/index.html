@@ -1,0 +1,2386 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Hyperbolic Deep Learning in JAX">
+      
+      
+        <meta name="author" content="Timo Klein, Thomas Lang">
+      
+      
+        <link rel="canonical" href="https://timoklein.github.io/hyperbolix/latest/user-guide/numerical-stability/limits-by-layer/">
+      
+      
+        <link rel="prev" href="../limits-by-manifold/">
+      
+      
+        <link rel="next" href="../precision-on-gpus/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+    
+    
+      
+        <title>Limits by Layer - Hyperbolix</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../../assets/stylesheets/main.57a0d79d.min.css">
+      
+        
+        <link rel="stylesheet" href="../../../assets/stylesheets/palette.fb2fffe2.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../../../assets/_mkdocstrings.css">
+    
+      <link rel="stylesheet" href="../../../stylesheets/extra.css">
+    
+    <script>__md_scope=new URL("../../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#limits-by-layer" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+      <div data-md-color-scheme="default" data-md-component="outdated" hidden>
+        
+      </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../../.." title="Hyperbolix" class="md-header__button md-logo" aria-label="Hyperbolix" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Hyperbolix
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Limits by Layer
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/timoklein/hyperbolix" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    hyperbolix
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../.." class="md-tabs__link">
+        
+  
+  
+    
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../../getting-started/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Getting Started
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+    
+  
+  
+    
+    
+      <li class="md-tabs__item md-tabs__item--active">
+        <a href="../../manifolds/" class="md-tabs__link">
+          
+  
+  
+  User Guide
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../../api-reference/manifolds/" class="md-tabs__link">
+          
+  
+  
+  API Reference
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../../developer-guide/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Developer Guide
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../../migration-2.0/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Migration to 2.0
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../../changelog/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Changelog
+
+      </a>
+    </li>
+  
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../../.." title="Hyperbolix" class="md-nav__button md-logo" aria-label="Hyperbolix" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    Hyperbolix
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/timoklein/hyperbolix" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    hyperbolix
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../getting-started/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Getting Started
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    User Guide
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    User Guide
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../manifolds/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Manifolds
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../nn-layers/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Neural Network Layers
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../optimizers/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Riemannian Optimizers
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../batching-jit/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Batching & JIT
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+          
+          
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3_5" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_3_5" id="__nav_3_5_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Numerical Stability
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_3_5_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_3_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Numerical Stability
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../troubleshooting/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Troubleshooting
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../limits-by-manifold/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Limits by Manifold
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Limits by Layer
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Limits by Layer
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#attention" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Attention
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#hyperplane-heads-and-layers" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Hyperplane heads and layers
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#tangent-inputs-and-large-scores-on-the-poincare-ball" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Tangent inputs and large scores on the Poincaré ball
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#busemann-layers" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Busemann layers
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#ganea-head" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Ganea head
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#midpoints-residuals-and-batch-statistics" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Midpoints, residuals and batch statistics
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#convolutions-and-flattening" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Convolutions and flattening
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#wrapped-normal-and-horopca" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Wrapped normal and HoroPCA
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#inputs-past-the-float32-coordinate-limit" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Inputs past the float32 coordinate limit
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#initialization-and-depth" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Initialization and depth
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../precision-on-gpus/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Precision on GPUs
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../derivatives-and-curvature/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Derivatives and Curvature
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../training-workflows/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Training Workflows
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_4" >
+        
+          
+          <label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    API Reference
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_4">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    API Reference
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../api-reference/manifolds/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Manifolds
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_4_2" >
+        
+          
+          <label class="md-nav__link" for="__nav_4_2" id="__nav_4_2_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Neural Network Layers
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_4_2_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_4_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Neural Network Layers
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../api-reference/nn-layers/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../api-reference/nn-layers/linear/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Linear
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../api-reference/nn-layers/convolutional/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Convolutional
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../api-reference/nn-layers/normalization/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Normalization
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../api-reference/nn-layers/attention/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Attention & Transformer
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../api-reference/nn-layers/regression/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Regression & MLR
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../api-reference/nn-layers/activations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Activations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../api-reference/nn-layers/positional-encoding/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Positional Encoding
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../api-reference/nn-layers/embedding/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Embedding
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../api-reference/nn-layers/moe/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Mixture of Curvature Experts
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../api-reference/nn-layers/vector-quantization/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Vector Quantization
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../api-reference/nn-layers/primitives/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Primitives & Helpers
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../api-reference/optimizers/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Optimizers
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../api-reference/distributions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Distributions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../api-reference/decomposition/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Decomposition
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../api-reference/utils/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Utilities
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../developer-guide/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Developer Guide
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../migration-2.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Migration to 2.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Changelog
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#attention" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Attention
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#hyperplane-heads-and-layers" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Hyperplane heads and layers
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#tangent-inputs-and-large-scores-on-the-poincare-ball" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Tangent inputs and large scores on the Poincaré ball
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#busemann-layers" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Busemann layers
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#ganea-head" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Ganea head
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#midpoints-residuals-and-batch-statistics" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Midpoints, residuals and batch statistics
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#convolutions-and-flattening" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Convolutions and flattening
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#wrapped-normal-and-horopca" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Wrapped normal and HoroPCA
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#inputs-past-the-float32-coordinate-limit" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Inputs past the float32 coordinate limit
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#initialization-and-depth" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Initialization and depth
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="limits-by-layer">Limits by layer<a class="headerlink" href="#limits-by-layer" title="Permanent link">&para;</a></h1>
+<p>A layer inherits the limits of the manifold it computes on (<a href="../limits-by-manifold/">Limits by manifold</a>).
+This page lists the limits a layer adds: a quantity it forms that cancels in float32, a sum
+that overflows, and the options that move the limit. Radii are scaled radii <code>a = √c · d(0, x)</code>,
+as on the other pages.</p>
+<h2 id="attention">Attention<a class="headerlink" href="#attention" title="Permanent link">&para;</a></h2>
+<p>Queries, keys and values lie on the hyperboloid at scaled radius <code>a</code>. The score of a query and a
+key comes from a matrix product of Minkowski terms of size <code>cosh(a_q) · cosh(a_k) / c</code>, and no
+spelling of that product avoids the cancellation. The absolute error of one score is about
+<code>eps · cosh(a_q) · cosh(a_k) / (c · τ)</code>, with <code>τ</code> the temperature.</p>
+<table>
+<thead>
+<tr>
+<th>Operation</th>
+<th>What happens</th>
+<th>From where</th>
+<th>What to do</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>scores of <code>HyperboloidFullAttention</code> and <code>HyperboloidMLA</code></td>
+<td>With the default temperature the score error exceeds the spread that softmax must resolve. The attention weights come out wrong while staying finite.</td>
+<td>float32, from <code>a ≈ 8</code>; score error 0.26 at <code>a = 8</code> (<code>c = 1</code>, <code>τ = 1</code>)</td>
+<td>cheapest first: a <code>HyperboloidGyroRMSNorm</code> in front of the layer, or a smaller <code>c</code>; otherwise <code>score_dtype=jnp.float64</code></td>
+</tr>
+<tr>
+<td><code>score_dtype=jnp.float64</code></td>
+<td>The scores are computed in float64 from the spatial parts, with both time coordinates rebuilt there, and cast back before the softmax. What remains is the rounding of the stored spatial parts. The value centroid is not covered. Without <code>jax_enable_x64</code> the cast returns float32 with a JAX warning.</td>
+<td>largest attention-weight error at <code>a = 8</code>: 0.21 by default, 3.4e-5 with float64 scores</td>
+<td>enable x64, and pair it with <code>centroid_form="variance"</code></td>
+</tr>
+<tr>
+<td>value centroid, <code>centroid_form="gemm"</code> (the default of both layers)</td>
+<td>One matrix product, the cheaper form. Its error grows as <code>eps · cosh²(a)</code>, so in float32 it loses the centroid once the values pass <code>a ≈ 6</code>, even when the scores are accurate. A floor at an exact lower bound removes the rows whose normalizer rounds to zero or below, for non-negative weights and <code>c &gt; 0</code> only; the other rows keep the error.</td>
+<td>median output error at <code>a = 10</code>: 0.18, against at most 1.1e-6 for <code>"variance"</code></td>
+<td><code>centroid_form="variance"</code> when the values pass <code>a ≈ 6</code> in float32; it is more exact and costs more compute and compile time</td>
+</tr>
+</tbody>
+</table>
+<p><code>HyperboloidMLA</code> also has <code>score_precision</code> for the score products on GPUs, and <code>score_dtype</code>
+for bfloat16 training: see <a href="../precision-on-gpus/">Precision on GPUs</a>.</p>
+<h2 id="hyperplane-heads-and-layers">Hyperplane heads and layers<a class="headerlink" href="#hyperplane-heads-and-layers" title="Permanent link">&para;</a></h2>
+<p>The MLR heads <code>HyperboloidFHCNNMLR</code>, <code>PVMLR</code> and <code>PoincarePPMLR</code> score an input by its signed
+distance to a hyperplane. The same expression sits in <code>HyperboloidPLFCLinear</code>,
+<code>HyperboloidILNNConv2D</code>, the Poincaré++ layers and the FGG product <code>x @ V</code>
+(<code>HyperboloidFGGLinear</code>, <code>HyperboloidFGGConv2D</code>, <code>HyperboloidFGGMLR</code>). A hyperplane far from the
+origin costs as many digits as an input far from the origin. Near a hyperplane the float32 logit
+is off by about</p>
+<p><code>eps · e^(a + |ρ|) / 4</code>,</p>
+<p>with <code>a</code> the input's scaled radius and <code>ρ</code> the hyperplane's scaled offset (<code>√c · r</code>; <code>2√c · r</code>
+for the Poincaré++ layers, <code>√c · b / ‖w‖</code> for the FGG product). The error is in units of signed
+distance for <code>c = 1</code> and a unit normal <code>z</code>; multiply it by <code>‖z‖ / √c</code> otherwise. The numbers
+below were measured on the hyperboloid head.</p>
+<table>
+<thead>
+<tr>
+<th>Operation</th>
+<th>What happens</th>
+<th>From where</th>
+<th>What to do</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>logit of an input near a hyperplane</td>
+<td>Off by the amount above.</td>
+<td>1e-3 at <code>a + |ρ| ≈ 10.4</code>; 1e-4 at 8.1, 1e-2 at 12.7</td>
+<td>for <code>HyperboloidFHCNNMLR</code> and <code>Hyperboloid.compute_mlr</code>: <code>score_form="combined"</code> (third row). Otherwise keep <code>a + |ρ|</code> below the value for the accuracy you need: bound the radius of the trunk and weight-decay the head's bias; or a float64 head (last row)</td>
+</tr>
+<tr>
+<td>gradient of a logit with respect to the input</td>
+<td>Its relative error is about <code>|tanh δ|</code> times the logit error, with <code>δ</code> the scaled signed distance to the hyperplane. Exactly on the hyperplane it is far smaller, so a check made only there understates it.</td>
+<td>largest relative error 3.4e-3 to 6.6e-3 at offset 2, <code>a = 10</code></td>
+<td>as above</td>
+</tr>
+<tr>
+<td><code>score_form="combined"</code> (<code>HyperboloidFHCNNMLR</code>, <code>Hyperboloid.compute_mlr</code>)</td>
+<td>The score is regrouped so that the offset no longer multiplies the error of an input near its hyperplane. The gain grows with the offset: it is small up to <code>|ρ| ≈ 1</code>. The input must lie on the hyperboloid of the <code>c</code> passed at call time. The default, <code>"direct"</code>, is unchanged.</td>
+<td>largest logit error near a hyperplane on an A100, <code>"direct"</code> against <code>"combined"</code>: float32 at <code>a = 10</code>, <code>ρ = 4</code>: 0.149 against below 1e-4; bfloat16 at <code>a = 4</code>, <code>ρ = 2</code>: 0.86 against 0.032</td>
+<td>use it for a float32 head whose inputs reach a large <code>a + |ρ|</code>, and for a bfloat16 head; it costs a few percent of a training step</td>
+</tr>
+<tr>
+<td>inputs far from every hyperplane</td>
+<td>The <code>asinh</code> of the score compresses the error.</td>
+<td>99.9 % of logits within 1.1e-4 at every <code>a ≤ 14</code> and offset ≤ 8</td>
+<td>nothing</td>
+</tr>
+<tr>
+<td>a float64 head on a float32 trunk</td>
+<td>The head computes in its <code>dtype</code>. The offset multiplies the rounding of a stored float32 time coordinate by <code>sinh |ρ|</code>, so rebuild the time coordinate in float64 from the spatial part.</td>
+<td>at <code>a = 10</code>, <code>ρ = 2</code>, in 32 dimensions: largest error 2e-4 with the rebuilt time coordinate, against 8e-3 to 1.6e-2 in float32</td>
+<td>enable x64, build the head with <code>dtype=jnp.float64</code>, and pass it <code>spatial_to_hyperboloid(x[..., 1:].astype(jnp.float64), c)</code></td>
+</tr>
+</tbody>
+</table>
+<p>Only <code>HyperboloidFHCNNMLR</code> and <code>Hyperboloid.compute_mlr</code> take <code>score_form</code>. The stacked
+hyperplane layers <code>HyperboloidPLFCLinear</code> and <code>HyperboloidILNNConv2D</code> keep the direct form,
+because inside a stack the combined form costs several times as much. Their score error follows
+the law above: in float32 it reaches the values of the first row, and in bfloat16 it passes 0.1
+near <code>a + |ρ| ≈ 4</code> and 1 near <code>a + |ρ| ≈ 6</code>. To stay below these, bound the radius of what feeds
+them and weight-decay their bias.</p>
+<h2 id="tangent-inputs-and-large-scores-on-the-poincare-ball">Tangent inputs and large scores on the Poincaré ball<a class="headerlink" href="#tangent-inputs-and-large-scores-on-the-poincare-ball" title="Permanent link">&para;</a></h2>
+<p>The Poincaré++ layers (<code>PoincarePPLinear</code>, <code>PoincarePPMLR</code>, <code>PoincarePPConv2D</code>, <code>PoincareVQMLR</code>)
+compute each large factor of the score in log space, so scores stay accurate far past the
+overflow of float32's <code>sinh</code>. A non-finite score gives a NaN output row.</p>
+<table>
+<thead>
+<tr>
+<th>Operation</th>
+<th>What happens</th>
+<th>From where</th>
+<th>What to do</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>tangent inputs: <code>PoincarePPMLR</code>, <code>PoincarePPLinear</code> and the four Busemann layers with <code>input_space="tangent"</code>, and <code>PoincarePPConv2D</code></td>
+<td>These layers score the tangent vector in closed form and never form the ball point, so the ball's ceiling does not bind them: past it the scores keep growing, and the convolution's tangent output is not capped. <code>PoincarePPLinear</code> returns a ball point, so its output still stops at the ceiling.</td>
+<td>ceiling in tangent norm <code>t = √c · ‖v‖ ≈ 6.32</code> (float32); at <code>t = 8</code>, float32 matches float64 to about 1e-5 (<code>PoincarePPMLR</code>) and below 5e-7 (<code>PoincarePPConv2D</code>, <code>PoincareBusemannMLR</code>)</td>
+<td>feed tangent vectors when the inputs may pass the ceiling</td>
+</tr>
+<tr>
+<td>large scores of wide layers</td>
+<td>What is left is the float32 rounding of the input's projection on the normal.</td>
+<td>width 2,048: median error 4e-8 and 99th percentile 2.5e-7 of the largest score; up to 3e-3 for an input almost on a hyperplane</td>
+<td>nothing</td>
+</tr>
+<tr>
+<td>an input exactly on a hyperplane, far out</td>
+<td>The score is not 0 but off by about <code>eps · e^m</code>, with <code>m = max(T − 20, 0) + max(|d| − 20, 0)</code>, <code>T</code> the input's scaled radius and <code>d</code> the hyperplane's scaled offset. For <code>m &gt; m_0</code> it equals <code>2‖z‖ · (m − m_0) / √c</code>, about the score of an input one rounding step from the hyperplane.</td>
+<td>8e-4 at <code>m = 10</code>, 0.3 at <code>m = 15</code> (<code>‖z‖ = c = 1</code>); <code>m_0</code> = 16.6 (float32), 36.7 (float64)</td>
+<td>nothing</td>
+</tr>
+</tbody>
+</table>
+<h2 id="busemann-layers">Busemann layers<a class="headerlink" href="#busemann-layers" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Operation</th>
+<th>What happens</th>
+<th>From where</th>
+<th>What to do</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>HyperboloidBusemannLinear</code>, <code>HyperboloidBusemannMLR</code> with <code>input_space="manifold"</code>: gradient at a far stored point</td>
+<td>The scores stay right, but the float32 backward pass underflows on CPU with jax 0.9 (jax 0.12 does not show it): the gradients of scores with <code>⟨x_s, ω⟩ ≥ 0</code> are off by up to about 1 relative to their largest entry. The Poincaré Busemann layers never get there, because the ball caps a stored point at 12.65.</td>
+<td>from <code>a ≈ 29.8</code> at <code>c = 1</code> (29.4 at <code>c = 0.3</code>)</td>
+<td><code>input_space="tangent"</code>, which scores without forming the point</td>
+</tr>
+<tr>
+<td>hyperboloid Busemann layers with a tangent input along a class direction <code>ω</code></td>
+<td>For random <code>ω</code> the outputs and gradients stay accurate. For <code>ω</code> within float32 rounding of the input's direction, the score depends on a misalignment times <code>sinh t</code>, which float32 cannot resolve.</td>
+<td>within 1.2e-6 of float64 from <code>t = 1</code> to 50 for random <code>ω</code>; aligned <code>ω</code> at <code>t = 20</code>: <code>√c · B</code> off by 0.1 to 3</td>
+<td>nothing</td>
+</tr>
+<tr>
+<td><code>Hyperboloid.busemann(x, v, c)</code></td>
+<td><code>v</code> must be a unit vector. Near the origin the value is accurate to an absolute <code>eps</code>, not a relative one: at radius 1e-8 along <code>v</code>, float32 returns 0 where the exact value is −1e-8. The gradient stays right.</td>
+<td></td>
+<td>normalize learned directions before the call</td>
+</tr>
+</tbody>
+</table>
+<h2 id="ganea-head">Ganea head<a class="headerlink" href="#ganea-head" title="Permanent link">&para;</a></h2>
+<p><code>PoincareGaneaMLR</code> forms its score from two pinned matrix products. An exactly zero kernel row
+scores 0 and keeps its gradient, so a zero-initialized or pruned row can still train.</p>
+<table>
+<thead>
+<tr>
+<th>Operation</th>
+<th>What happens</th>
+<th>From where</th>
+<th>What to do</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>inputs close to a far class base point <code>p</code></td>
+<td>A small factor near the base point cancels, so the float32 error grows as <code>eps · λ_p²</code>, with <code>λ_p</code> the conformal factor at <code>p</code>. With <code>p</code> at 7.5 the error is as large as the scores.</td>
+<td>inputs at distance 0.1 from <code>p</code>: score error 7e-3 of their largest score with <code>p</code> at 5, 1.1 with <code>p</code> at 7.5; input gradient off by 8e-2 of its largest entry at 7.5</td>
+<td>float64, which is unaffected</td>
+</tr>
+</tbody>
+</table>
+<h2 id="midpoints-residuals-and-batch-statistics">Midpoints, residuals and batch statistics<a class="headerlink" href="#midpoints-residuals-and-batch-statistics" title="Permanent link">&para;</a></h2>
+<p><code>hyperboloid_residual</code> and <code>hyperboloid_midpoint(centroid_form="variance")</code> avoid the literal
+Minkowski cancellation. They sit behind <code>HyperboloidResidual</code>, <code>HyperboloidPositionalEncoding</code>,
+the head averaging of <code>HyperboloidFullAttention</code>, the batch mean of <code>HyperboloidGyroBatchNorm</code>
+and <code>PVGyroBatchNorm</code>, the hyperboloid Fréchet mean and the centroid of <code>HyperboloidMoE</code>.</p>
+<table>
+<thead>
+<tr>
+<th>Operation</th>
+<th>What happens</th>
+<th>From where</th>
+<th>What to do</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>hyperboloid_residual</code>, <code>hyperboloid_midpoint(centroid_form="variance")</code>, two points in one direction</td>
+<td>The limit that remains is the difference <code>x − y</code> itself, which float32 rounds away for two points sharing a direction at very large radius.</td>
+<td>spatial norm 1e4 (<code>c = 0.1</code>, <code>x ≈ y</code>): about 2e-5 on the value, 6e-4 on the gradient</td>
+<td>float64 for such points</td>
+</tr>
+<tr>
+<td><code>hyperboloid_residual</code> with a negative weight</td>
+<td>If the combination becomes spacelike, the result is NaN rather than a wrong point.</td>
+<td></td>
+<td>use non-negative weights</td>
+</tr>
+<tr>
+<td><code>poincare_weighted_midpoint</code>, and the batch mean of <code>PoincareBatchNorm2D</code></td>
+<td>The mean is the Lorentz centroid of the lifted points, in a form with only non-negative terms: it has no Klein ceiling and the right radial derivative. A row of total weight exactly 0 returns the origin; a tiny positive total weight still gives the midpoint.</td>
+<td>float32: a 64-point cluster at <code>a = 7</code> lies 1.3e-4 from the float64 mean (1.0e-3 at <code>a = 9</code>); total weights down to 1e-30</td>
+<td>nothing</td>
+</tr>
+<tr>
+<td><code>poincare_weighted_midpoint(centroid_form=...)</code></td>
+<td><code>"variance"</code> (the default) builds an <code>(N, M, C)</code> tensor for <code>N</code> weight rows over <code>M</code> points of dimension <code>C</code>, in row blocks above 2^24 elements, and is accurate. <code>"gemm"</code> builds none, but its normalizer cancels far out; its floor repairs the median error, not the tail. No library layer calls the midpoint with more than one weight row.</td>
+<td>largest error at <code>a = 10</code>: 2.2e-3 for <code>"variance"</code>, 1.8 for <code>"gemm"</code></td>
+<td><code>"variance"</code> (roughly 3–7× slower than <code>"gemm"</code>) for tight groups past <code>a ≈ 8</code>, and wherever second derivatives in the points matter</td>
+</tr>
+<tr>
+<td><code>poincare_weighted_midpoint</code> and the nearest-code search of <code>PoincareVQEmbedding</code> under <code>jax.vmap</code></td>
+<td>Both choose their block size per call, and <code>vmap</code> runs the block of every mapped instance in the same step, so temporary memory grows with the mapped size. The code search is one dense computation up to 2^28 query-code pairs (1 GiB in float32) and runs in row blocks above.</td>
+<td></td>
+<td>budget temporary memory by the mapped size</td>
+</tr>
+<tr>
+<td><code>HyperboloidGyroBatchNorm</code>, <code>PVGyroBatchNorm</code></td>
+<td>Both centre the batch with <code>gyro_difference</code> and read the variance and the rescaled radius from the spatial part of the centred point, with no trailing <code>proj</code>. Points whose time coordinate was built at another curvature than the call's <code>c</code> therefore give a different variance.</td>
+<td>32 points at <code>a = 9</code>: output error 4e-3</td>
+<td>pass points that lie on the sheet of the call's <code>c</code></td>
+</tr>
+</tbody>
+</table>
+<h2 id="convolutions-and-flattening">Convolutions and flattening<a class="headerlink" href="#convolutions-and-flattening" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Operation</th>
+<th>What happens</th>
+<th>From where</th>
+<th>What to do</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>flattening a hyperboloid feature map</td>
+<td><code>reshape</code> treats the <code>H' · W'</code> time coordinates as features, which is wrong. <code>Hyperboloid.hcat</code> stays on the manifold but inflates the radius by about <code>√(H' · W')</code>. <code>hyperboloid_flatten2d</code> reshapes the grid and applies LogCat (<code>Hyperboloid.log_radius_concat</code>), which shrinks each of the <code>N</code> blocks by about <code>1/√N</code> before it rebuilds the time coordinate.</td>
+<td>every flatten</td>
+<td><code>hyperboloid_flatten2d</code></td>
+</tr>
+<tr>
+<td>width after <code>hyperboloid_flatten2d</code> and <code>hyperboloid_avg_pool2d</code></td>
+<td>Flattening grows the ambient dimension from <code>A</code> per pixel to <code>H' · W' · (A − 1) + 1</code>: <code>in_dim = 129</code> for a 4 × 4 map of ambient dimension 9. Average pooling keeps <code>A</code> but discards the spatial layout.</td>
+<td></td>
+<td>size the head for the flattened width</td>
+</tr>
+<tr>
+<td><code>Hyperboloid.hcat</code>, <code>Hyperboloid.log_radius_concat</code></td>
+<td>Both rebuild the time coordinate from the concatenated spatial part, as <code>proj</code> does. The spelling of Qu &amp; Zou (2022) and Bdeir et al. (2024) has the same value but cancels near the origin.</td>
+<td><code>hcat</code> within about 1 <code>eps</code> (3 <code>eps</code> for wide blocks far out); <code>log_radius_concat</code> at most 2.2 <code>eps</code> for up to 64 blocks of up to 16 coordinates</td>
+<td>nothing</td>
+</tr>
+<tr>
+<td><code>HyperboloidFHCNNConv2D</code>, <code>HyperboloidFHNNConv2D</code> (dropout inactive), <code>HyperboloidFGGConv2D</code>, <code>HyperboloidILNNConv2D</code></td>
+<td>They compute the time coordinate of each patch from window sums of squared spatial norms instead of building patches. The values equal the patch formulation's up to rounding relative to the largest entry; small entries can differ more. A non-finite input time coordinate still makes every output that reads it NaN. In bfloat16 and float16 the window sums run in float32 and are rounded once. The activation of <code>HyperboloidFHNNConv2D</code> must act elementwise; the constructor raises <code>ValueError</code> otherwise.</td>
+<td>outputs within 5e-7, gradients within 4.1e-6 of the largest entry; small entries up to 2.4e-3 (outputs) and 0.25 (gradients)</td>
+<td>nothing</td>
+</tr>
+</tbody>
+</table>
+<h2 id="wrapped-normal-and-horopca">Wrapped normal and HoroPCA<a class="headerlink" href="#wrapped-normal-and-horopca" title="Permanent link">&para;</a></h2>
+<p><code>horo_projection</code> preserves every Busemann coordinate, so it has the accuracy of <code>busemann</code>.
+<code>HoroPCA</code> centres its data with <code>gyro_difference</code>: at <code>a = 8</code> the largest error of the centred
+points is 3.7e-4.</p>
+<table>
+<thead>
+<tr>
+<th>Operation</th>
+<th>What happens</th>
+<th>From where</th>
+<th>What to do</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>wrapped_normal_hyperboloid.log_prob</code>, gradient with respect to a far mean</td>
+<td>The value holds. The gradient with respect to the mean is limited by the float32 storage of the two points, so float64 arithmetic on the same stored points does no better. With the sample at scaled radius 1 the ambient gradient stays accurate; converting it to a Riemannian gradient at the far mean loses all digits past the storage floor.</td>
+<td>sample 0.5 from the mean, displaced across the mean's ray: gradient off by about 5e-3 at <code>a = 12</code>, 0.3 at 16, 1 at 20</td>
+<td>none in float32: the stored points set the error</td>
+</tr>
+<tr>
+<td>the same, near the float32 coordinate limit</td>
+<td>At <code>a = 44</code> the value is still right, but with jax 0.9 the ambient gradient is off by a factor of about 45; jax 0.12 does not show it. Past the limit, <code>expmap_0</code> gives the mean an infinite time coordinate and the result is NaN.</td>
+<td><code>a ≈ 44</code> (float32, <code>c = 1</code>)</td>
+<td>keep the mean well inside the limit: with the sample at scaled radius 1, the ambient gradient stays within about 1e-5 of float64 through <code>a = 40</code></td>
+</tr>
+</tbody>
+</table>
+<h2 id="inputs-past-the-float32-coordinate-limit">Inputs past the float32 coordinate limit<a class="headerlink" href="#inputs-past-the-float32-coordinate-limit" title="Permanent link">&para;</a></h2>
+<p>A float32 coordinate cannot pass 1.84e19, because its square overflows; on the hyperboloid this
+is <code>a ≈ 45</code> at <code>c = 1</code>. Only a model that has already diverged gets there. Most layers then
+return NaN, which is the intended signal. The sites below return a finite value instead, so a
+sudden collapse of a layer's output to the origin, to zero or to its bias means divergence.</p>
+<table>
+<thead>
+<tr>
+<th>Operation</th>
+<th>What happens</th>
+<th>From where</th>
+<th>What to do</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>HyperboloidPLFCLinear</code>, <code>HyperboloidILNNConv2D</code>, <code>HyperboloidBusemannLinear</code></td>
+<td>They pass the infinite time coordinate on: the loss is NaN at the minibatch where it happens.</td>
+<td>a spatial part past 1.84e19</td>
+<td>bound the radius of what feeds the layer; monitor <code>dist_0</code> at its input</td>
+</tr>
+<tr>
+<td><code>spatial_to_hyperboloid</code> (in <code>HyperboloidHTCLinear</code>), <code>HyperboloidFHCNNLinear</code></td>
+<td>The time coordinate is <code>inf</code>, with no NaN. <code>HyperboloidFGGLinear</code> gives a NaN or <code>inf</code> output.</td>
+<td>a coordinate past 1.84e19</td>
+<td>as above</td>
+</tr>
+<tr>
+<td><code>Poincare.expmap(v, x, c)</code></td>
+<td>It returns a finite point: the capped Möbius double of the base point, or the origin when the base point is the origin.</td>
+<td><code>‖v‖ &gt; 1.84e19</code></td>
+<td>the model has diverged: bound what feeds the operation</td>
+</tr>
+<tr>
+<td><code>HyperPPFeatureScaling</code></td>
+<td>The mean of squares in its RMS norm overflows; the row becomes zero, the origin after <code>expmap_0</code>.</td>
+<td>a row with <code>‖x‖ &gt; 1.84e19</code></td>
+<td>as above</td>
+</tr>
+<tr>
+<td><code>HyperboloidHRCBatchNorm</code>, training mode</td>
+<td>A feature whose batch sum of squares overflows equals its bias in every row, and its running variance becomes <code>inf</code> for good, so evaluation mode does the same. This starts below the coordinate limit.</td>
+<td><code>1.84e19 / √N</code> for <code>N</code> rows: 1.15e18 at <code>N = 256</code></td>
+<td>as above; a running variance stuck at <code>inf</code> is the sign</td>
+</tr>
+<tr>
+<td><code>HyperboloidHRCLayerNorm</code>, <code>HyperboloidHRCRMSNorm</code></td>
+<td>They read only the spatial part, so the infinite time coordinate is dropped; the mean of squares then overflows and the row becomes the bias or the origin.</td>
+<td><code>‖x_s‖ &gt; 1.84e19</code></td>
+<td>as above</td>
+</tr>
+<tr>
+<td><code>hyperboloid_residual</code> with <code>w_y ≤ 1</code></td>
+<td>The term <code>4h²/c</code> in its normalizer, <code>h = sinh(√c · d(x, y) / 2)</code>, overflows and the output is the origin, for example for two points at spatial radius 1.5e19, 120° apart.</td>
+<td><code>h &gt; √(min(c, 1) · FLT_MAX) / 2</code>, with <code>FLT_MAX</code> the largest float32: 9.2e18 at <code>c = 1</code></td>
+<td>as above</td>
+</tr>
+<tr>
+<td><code>hyperboloid_midpoint</code> with <code>c &gt; 1</code></td>
+<td>The normalizer of a widely spread cloud overflows and the output is the origin. For <code>c ≤ 1</code> this lies past the coordinate limit.</td>
+<td>time coordinates of about <code>1.84e19 / √c</code></td>
+<td>as above</td>
+</tr>
+<tr>
+<td><code>HyperboloidFHCNNLinear(normalize=True)</code></td>
+<td>The output gets spatial part 0 and a finite time coordinate: a finite point off the hyperboloid, whose spatial part gets a zero gradient.</td>
+<td>output spatial norm past 1.84e19</td>
+<td>as above</td>
+</tr>
+</tbody>
+</table>
+<h2 id="initialization-and-depth">Initialization and depth<a class="headerlink" href="#initialization-and-depth" title="Permanent link">&para;</a></h2>
+<p>A too-small init fails silently. The input-Jacobian gain of one layer is about
+<code>g ≈ σ_w · √fan_in</code> for weights of standard deviation <code>σ_w</code>, and a stack of <code>L</code> layers
+multiplies it to <code>g^L</code>. With <code>g &lt; 1</code> the input variation shrinks geometrically until float32
+rounds it away: the gradients are about 0 from the first step, with no NaN. The distance is not
+the cause, since near the origin <code>Hyperboloid.dist</code> resolves a spatial gap of 1e-6 in float32. A too-large init
+is loud: NaN within a few steps.</p>
+<p>A fixed init scale therefore assumes a width. <code>U(−0.02, 0.02)</code> gives <code>g ≈ 0.09</code> at fan-in 65 and
+reaches <code>g ≈ 1</code> only near fan-in 7,500. Layers followed by a LayerNorm or BatchNorm tolerate
+<code>g &gt; 1</code>; unnormalized stacks, common in reinforcement learning, do not. Standard Euclidean inits
+(He, Xavier) are too large for most hyperbolic layers. Most defaults scale with fan-in or
+fan-out. <code>HyperboloidFHNNLinear</code> and <code>HyperboloidFHNNConv2D</code> keep their paper's fixed
+<code>U(−0.02, 0.02)</code>: they set the radius of their output with a sigmoid and rescale the spatial part
+to match, so the size of the kernel does not set the size of the output.
+<a href="../../nn-layers/#initialization-scales">Initialization scales</a> lists the
+defaults, with the <code>init</code> or <code>init_scale</code> value that restores each paper's init, where one exists.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+  <script>var tabs=__md_get("__tabs");if(Array.isArray(tabs))e:for(var set of document.querySelectorAll(".tabbed-set")){var labels=set.querySelector(".tabbed-labels");for(var tab of tabs)for(var label of labels.getElementsByTagName("label"))if(label.innerText.trim()===tab){var input=document.getElementById(label.htmlFor);input.checked=!0;continue e}}</script>
+
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+        
+<div class="md-social">
+  
+    
+    
+    
+    
+      
+      
+    
+    <a href="https://github.com/timoklein/hyperbolix" target="_blank" rel="noopener" title="github.com" class="md-social__link">
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M173.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6m-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3m44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9M252.8 8C114.1 8 8 113.3 8 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C436.2 457.8 504 362.9 504 252 504 113.3 391.5 8 252.8 8M105.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1m-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7m32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1m-11.4-14.7c-1.6 1-1.6 3.6 0 5.9s4.3 3.3 5.6 2.3c1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2"/></svg>
+    </a>
+  
+    
+    
+    
+    
+      
+      
+    
+    <a href="https://pypi.org/project/hyperbolix/" target="_blank" rel="noopener" title="pypi.org" class="md-social__link">
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.8 200.5c-7.7-30.9-22.3-54.2-53.4-54.2h-40.1v47.4c0 36.8-31.2 67.8-66.8 67.8H172.7c-29.2 0-53.4 25-53.4 54.3v101.8c0 29 25.2 46 53.4 54.3 33.8 9.9 66.3 11.7 106.8 0 26.9-7.8 53.4-23.5 53.4-54.3v-40.7H226.2v-13.6h160.2c31.1 0 42.6-21.7 53.4-54.2 11.2-33.5 10.7-65.7 0-108.6M286.2 444.7a20.4 20.4 0 1 1 0-40.7 20.4 20.4 0 1 1 0 40.7M167.8 248.1h106.8c29.7 0 53.4-24.5 53.4-54.3V91.9c0-29-24.4-50.7-53.4-55.6-35.8-5.9-74.7-5.6-106.8.1-45.2 8-53.4 24.7-53.4 55.6v40.7h106.9v13.6h-147c-31.1 0-58.3 18.7-66.8 54.2-9.8 40.7-10.2 66.1 0 108.6 7.6 31.6 25.7 54.2 56.8 54.2H101v-48.8c0-35.3 30.5-66.4 66.8-66.4m-6.6-183.4a20.4 20.4 0 1 1 0 40.8 20.4 20.4 0 1 1 0-40.8"/></svg>
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../../..", "features": ["navigation.instant", "navigation.tracking", "navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "search.suggest", "search.highlight", "content.code.copy", "content.code.annotate", "content.tabs.link"], "search": "../../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": {"provider": "mike"}}</script>
+    
+    
+      <script src="../../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+        <script src="../../../javascripts/mathjax.js"></script>
+      
+        <script src="../../../javascripts/mathjax/tex-mml-chtml.js"></script>
+      
+    
+  </body>
+</html>

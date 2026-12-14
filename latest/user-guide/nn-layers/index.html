@@ -25,7 +25,7 @@
       
       
       <link rel="icon" href="../../assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.4">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
     
     
       
@@ -33,10 +33,10 @@
       
     
     
-      <link rel="stylesheet" href="../../assets/stylesheets/main.484c7ddc.min.css">
+      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
       
         
-        <link rel="stylesheet" href="../../assets/stylesheets/palette.ab4e12ef.min.css">
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.fb2fffe2.min.css">
       
       
 
@@ -84,7 +84,7 @@
     <div data-md-component="skip">
       
         
-        <a href="#neural-network-layers-user-guide" class="md-skip">
+        <a href="#neural-network-layers" class="md-skip">
           Skip to content
         </a>
       
@@ -322,6 +322,25 @@
     
   
   Developer Guide
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../migration-2.0/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Migration to 2.0
 
       </a>
     </li>
@@ -601,19 +620,19 @@
   <a href="#choosing-a-layer" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Choosing a Layer
+        Choosing a layer
       
     </span>
   </a>
   
-    <nav class="md-nav" aria-label="Choosing a Layer">
+    <nav class="md-nav" aria-label="Choosing a layer">
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
   <a href="#linear-fully-connected" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Linear / Fully Connected
+        Linear / fully connected
       
     </span>
   </a>
@@ -635,7 +654,7 @@
   <a href="#regression-classification-head" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Regression / Classification Head
+        Regression / classification head
       
     </span>
   </a>
@@ -646,7 +665,7 @@
   <a href="#vector-quantization-poincare" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Vector Quantization (Poincaré)
+        Vector quantization (Poincaré)
       
     </span>
   </a>
@@ -657,7 +676,7 @@
   <a href="#attention-normalization-positional-encoding" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Attention, Normalization, Positional Encoding
+        Attention, normalization, positional encoding
       
     </span>
   </a>
@@ -673,7 +692,7 @@
   <a href="#layer-families-at-a-glance" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Layer Families at a Glance
+        Layer families at a glance
       
     </span>
   </a>
@@ -684,7 +703,7 @@
   <a href="#channel-conventions" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Channel Conventions
+        Channel conventions
       
     </span>
   </a>
@@ -695,7 +714,7 @@
   <a href="#initialization-scales" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Initialization Scales
+        Initialization scales
       
     </span>
   </a>
@@ -706,19 +725,19 @@
   <a href="#the-euclidean-hyperbolic-boundary" class="md-nav__link">
     <span class="md-ellipsis">
       
-        The Euclidean ↔ Hyperbolic Boundary
+        The Euclidean ↔ hyperbolic boundary
       
     </span>
   </a>
   
-    <nav class="md-nav" aria-label="The Euclidean ↔ Hyperbolic Boundary">
+    <nav class="md-nav" aria-label="The Euclidean ↔ hyperbolic boundary">
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#proper-velocity-when-to-use-expmap_0-and-when-not-to" class="md-nav__link">
+  <a href="#proper-velocity-when-to-use-expmap_0" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Proper Velocity: when to use expmap_0 (and when not to)
+        Proper Velocity: when to use expmap_0
       
     </span>
   </a>
@@ -734,12 +753,12 @@
   <a href="#composition-patterns" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Composition Patterns
+        Composition patterns
       
     </span>
   </a>
   
-    <nav class="md-nav" aria-label="Composition Patterns">
+    <nav class="md-nav" aria-label="Composition patterns">
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
@@ -795,19 +814,19 @@
   <a href="#common-pitfalls" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Common Pitfalls
+        Common pitfalls
       
     </span>
   </a>
   
-    <nav class="md-nav" aria-label="Common Pitfalls">
+    <nav class="md-nav" aria-label="Common pitfalls">
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#1-wrong-channel-count-ambient-vs-spatial" class="md-nav__link">
+  <a href="#wrong-channel-count-ambient-vs-spatial" class="md-nav__link">
     <span class="md-ellipsis">
       
-        1. Wrong channel count (ambient vs. spatial)
+        Wrong channel count (ambient vs. spatial)
       
     </span>
   </a>
@@ -815,10 +834,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#2-leaving-version_idx-dynamic-under-jit" class="md-nav__link">
+  <a href="#a-traced-smoothed-flag-under-jit" class="md-nav__link">
     <span class="md-ellipsis">
       
-        2. Leaving version_idx dynamic under JIT
+        A traced smoothed flag under JIT
       
     </span>
   </a>
@@ -826,10 +845,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#3-using-a-euclidean-dropout-layernorm-on-hyperboloid-points" class="md-nav__link">
+  <a href="#euclidean-dropout-or-layernorm-on-hyperboloid-points" class="md-nav__link">
     <span class="md-ellipsis">
       
-        3. Using a Euclidean Dropout / LayerNorm on hyperboloid points
+        Euclidean Dropout or LayerNorm on hyperboloid points
       
     </span>
   </a>
@@ -837,10 +856,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#4-forgetting-to-project-the-input" class="md-nav__link">
+  <a href="#hand-built-inputs-that-are-not-projected" class="md-nav__link">
     <span class="md-ellipsis">
       
-        4. Forgetting to project the input
+        Hand-built inputs that are not projected
       
     </span>
   </a>
@@ -856,7 +875,7 @@
   <a href="#see-also" class="md-nav__link">
     <span class="md-ellipsis">
       
-        See Also
+        See also
       
     </span>
   </a>
@@ -934,9 +953,30 @@
   
   
   
-    <li class="md-nav__item">
-      <a href="../numerical-stability/" class="md-nav__link">
+    
+    
+    
+    
+      
+      
         
+          
+          
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_3_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_3_5" id="__nav_3_5_label" tabindex="">
+            
   
   
   <span class="md-ellipsis">
@@ -950,7 +990,191 @@
   
   
 
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_3_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Numerical Stability
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../numerical-stability/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
       </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../numerical-stability/troubleshooting/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Troubleshooting
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../numerical-stability/limits-by-manifold/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Limits by Manifold
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../numerical-stability/limits-by-layer/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Limits by Layer
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../numerical-stability/precision-on-gpus/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Precision on GPUs
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../numerical-stability/derivatives-and-curvature/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Derivatives and Curvature
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
     </li>
   
 
@@ -1624,6 +1848,33 @@
   
   
     <li class="md-nav__item">
+      <a href="../../migration-2.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Migration to 2.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../changelog/" class="md-nav__link">
         
   
@@ -1674,19 +1925,19 @@
   <a href="#choosing-a-layer" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Choosing a Layer
+        Choosing a layer
       
     </span>
   </a>
   
-    <nav class="md-nav" aria-label="Choosing a Layer">
+    <nav class="md-nav" aria-label="Choosing a layer">
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
   <a href="#linear-fully-connected" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Linear / Fully Connected
+        Linear / fully connected
       
     </span>
   </a>
@@ -1708,7 +1959,7 @@
   <a href="#regression-classification-head" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Regression / Classification Head
+        Regression / classification head
       
     </span>
   </a>
@@ -1719,7 +1970,7 @@
   <a href="#vector-quantization-poincare" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Vector Quantization (Poincaré)
+        Vector quantization (Poincaré)
       
     </span>
   </a>
@@ -1730,7 +1981,7 @@
   <a href="#attention-normalization-positional-encoding" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Attention, Normalization, Positional Encoding
+        Attention, normalization, positional encoding
       
     </span>
   </a>
@@ -1746,7 +1997,7 @@
   <a href="#layer-families-at-a-glance" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Layer Families at a Glance
+        Layer families at a glance
       
     </span>
   </a>
@@ -1757,7 +2008,7 @@
   <a href="#channel-conventions" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Channel Conventions
+        Channel conventions
       
     </span>
   </a>
@@ -1768,7 +2019,7 @@
   <a href="#initialization-scales" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Initialization Scales
+        Initialization scales
       
     </span>
   </a>
@@ -1779,19 +2030,19 @@
   <a href="#the-euclidean-hyperbolic-boundary" class="md-nav__link">
     <span class="md-ellipsis">
       
-        The Euclidean ↔ Hyperbolic Boundary
+        The Euclidean ↔ hyperbolic boundary
       
     </span>
   </a>
   
-    <nav class="md-nav" aria-label="The Euclidean ↔ Hyperbolic Boundary">
+    <nav class="md-nav" aria-label="The Euclidean ↔ hyperbolic boundary">
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#proper-velocity-when-to-use-expmap_0-and-when-not-to" class="md-nav__link">
+  <a href="#proper-velocity-when-to-use-expmap_0" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Proper Velocity: when to use expmap_0 (and when not to)
+        Proper Velocity: when to use expmap_0
       
     </span>
   </a>
@@ -1807,12 +2058,12 @@
   <a href="#composition-patterns" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Composition Patterns
+        Composition patterns
       
     </span>
   </a>
   
-    <nav class="md-nav" aria-label="Composition Patterns">
+    <nav class="md-nav" aria-label="Composition patterns">
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
@@ -1868,19 +2119,19 @@
   <a href="#common-pitfalls" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Common Pitfalls
+        Common pitfalls
       
     </span>
   </a>
   
-    <nav class="md-nav" aria-label="Common Pitfalls">
+    <nav class="md-nav" aria-label="Common pitfalls">
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#1-wrong-channel-count-ambient-vs-spatial" class="md-nav__link">
+  <a href="#wrong-channel-count-ambient-vs-spatial" class="md-nav__link">
     <span class="md-ellipsis">
       
-        1. Wrong channel count (ambient vs. spatial)
+        Wrong channel count (ambient vs. spatial)
       
     </span>
   </a>
@@ -1888,10 +2139,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#2-leaving-version_idx-dynamic-under-jit" class="md-nav__link">
+  <a href="#a-traced-smoothed-flag-under-jit" class="md-nav__link">
     <span class="md-ellipsis">
       
-        2. Leaving version_idx dynamic under JIT
+        A traced smoothed flag under JIT
       
     </span>
   </a>
@@ -1899,10 +2150,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#3-using-a-euclidean-dropout-layernorm-on-hyperboloid-points" class="md-nav__link">
+  <a href="#euclidean-dropout-or-layernorm-on-hyperboloid-points" class="md-nav__link">
     <span class="md-ellipsis">
       
-        3. Using a Euclidean Dropout / LayerNorm on hyperboloid points
+        Euclidean Dropout or LayerNorm on hyperboloid points
       
     </span>
   </a>
@@ -1910,10 +2161,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#4-forgetting-to-project-the-input" class="md-nav__link">
+  <a href="#hand-built-inputs-that-are-not-projected" class="md-nav__link">
     <span class="md-ellipsis">
       
-        4. Forgetting to project the input
+        Hand-built inputs that are not projected
       
     </span>
   </a>
@@ -1929,7 +2180,7 @@
   <a href="#see-also" class="md-nav__link">
     <span class="md-ellipsis">
       
-        See Also
+        See also
       
     </span>
   </a>
@@ -1956,12 +2207,11 @@
   
 
 
-<h1 id="neural-network-layers-user-guide">Neural Network Layers User Guide<a class="headerlink" href="#neural-network-layers-user-guide" title="Permanent link">&para;</a></h1>
-<p>Synthesis content for building hyperbolic networks — choosing among the 40+
-layers, the boundary between Euclidean and hyperbolic computation, and the
-composition patterns that aren't obvious from any single layer's docstring.</p>
-<p>For per-layer signatures, init defaults, and call semantics, see the
-<a href="../../api-reference/nn-layers/">NN Layers API reference</a>.</p>
+<h1 id="neural-network-layers">Neural network layers<a class="headerlink" href="#neural-network-layers" title="Permanent link">&para;</a></h1>
+<p>This page helps you choose a layer, cross between Euclidean and hyperbolic representations,
+initialize layers and compose them into networks. The
+<a href="../../api-reference/nn-layers/">NN Layers API reference</a> lists every constructor and call
+signature.</p>
 <p>The code examples on this page assume these imports:</p>
 <div class="language-python highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="kn">import</span><span class="w"> </span><span class="nn">jax</span>
 </span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="kn">import</span><span class="w"> </span><span class="nn">jax.numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">jnp</span>
@@ -1969,24 +2219,23 @@ composition patterns that aren't obvious from any single layer's docstring.</p>
 </span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>
 </span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a><span class="kn">from</span><span class="w"> </span><span class="nn">hyperbolix</span><span class="w"> </span><span class="kn">import</span> <span class="n">LearnableCurvature</span>
 </span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a><span class="kn">from</span><span class="w"> </span><span class="nn">hyperbolix.manifolds</span><span class="w"> </span><span class="kn">import</span> <span class="n">Hyperboloid</span><span class="p">,</span> <span class="n">Poincare</span>
-</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a><span class="kn">from</span><span class="w"> </span><span class="nn">hyperbolix.nn_layers</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
-</span><span id="__span-0-8"><a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a>    <span class="n">FGGLinear</span><span class="p">,</span>
-</span><span id="__span-0-9"><a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a>    <span class="n">HRCLayerNorm</span><span class="p">,</span>
-</span><span id="__span-0-10"><a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a>    <span class="n">HTCLinear</span><span class="p">,</span>
-</span><span id="__span-0-11"><a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a>    <span class="n">HyperbolicSoftmaxAttention</span><span class="p">,</span>
-</span><span id="__span-0-12"><a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a>    <span class="n">HyperPPFeatureScaling</span><span class="p">,</span>
-</span><span id="__span-0-13"><a id="__codelineno-0-13" name="__codelineno-0-13" href="#__codelineno-0-13"></a>    <span class="n">HypRegressionHyperboloid</span><span class="p">,</span>
-</span><span id="__span-0-14"><a id="__codelineno-0-14" name="__codelineno-0-14" href="#__codelineno-0-14"></a>    <span class="n">HypRegressionPoincarePP</span><span class="p">,</span>
-</span><span id="__span-0-15"><a id="__codelineno-0-15" name="__codelineno-0-15" href="#__codelineno-0-15"></a>    <span class="n">lorentz_residual</span><span class="p">,</span>
+</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a><span class="kn">from</span><span class="w"> </span><span class="nn">hyperbolix.nn</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+</span><span id="__span-0-8"><a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a>    <span class="n">HyperboloidFGGLinear</span><span class="p">,</span>
+</span><span id="__span-0-9"><a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a>    <span class="n">HyperboloidFHCNNMLR</span><span class="p">,</span>
+</span><span id="__span-0-10"><a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a>    <span class="n">HyperboloidHRCLayerNorm</span><span class="p">,</span>
+</span><span id="__span-0-11"><a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a>    <span class="n">HyperboloidHTCLinear</span><span class="p">,</span>
+</span><span id="__span-0-12"><a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a>    <span class="n">HyperboloidSoftmaxAttention</span><span class="p">,</span>
+</span><span id="__span-0-13"><a id="__codelineno-0-13" name="__codelineno-0-13" href="#__codelineno-0-13"></a>    <span class="n">HyperPPFeatureScaling</span><span class="p">,</span>
+</span><span id="__span-0-14"><a id="__codelineno-0-14" name="__codelineno-0-14" href="#__codelineno-0-14"></a>    <span class="n">PoincarePPMLR</span><span class="p">,</span>
+</span><span id="__span-0-15"><a id="__codelineno-0-15" name="__codelineno-0-15" href="#__codelineno-0-15"></a>    <span class="n">hyperboloid_residual</span><span class="p">,</span>
 </span><span id="__span-0-16"><a id="__codelineno-0-16" name="__codelineno-0-16" href="#__codelineno-0-16"></a><span class="p">)</span>
 </span><span id="__span-0-17"><a id="__codelineno-0-17" name="__codelineno-0-17" href="#__codelineno-0-17"></a>
 </span><span id="__span-0-18"><a id="__codelineno-0-18" name="__codelineno-0-18" href="#__codelineno-0-18"></a><span class="n">rngs</span> <span class="o">=</span> <span class="n">nnx</span><span class="o">.</span><span class="n">Rngs</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span>
 </span></code></pre></div>
-<h2 id="choosing-a-layer">Choosing a Layer<a class="headerlink" href="#choosing-a-layer" title="Permanent link">&para;</a></h2>
-<p>Three axes matter, in this order: <strong>which manifold</strong>, <strong>fully-hyperbolic vs.
-hybrid</strong>, and <strong>which speed/expressiveness trade-off</strong> within that family. The
-tables below collapse this into per-task decisions.</p>
-<h3 id="linear-fully-connected">Linear / Fully Connected<a class="headerlink" href="#linear-fully-connected" title="Permanent link">&para;</a></h3>
+<h2 id="choosing-a-layer">Choosing a layer<a class="headerlink" href="#choosing-a-layer" title="Permanent link">&para;</a></h2>
+<p>Choose in three steps: pick the manifold, decide whether the network is fully hyperbolic or
+hybrid, and pick a layer family on that manifold.</p>
+<h3 id="linear-fully-connected">Linear / fully connected<a class="headerlink" href="#linear-fully-connected" title="Permanent link">&para;</a></h3>
 <table>
 <thead>
 <tr>
@@ -1997,44 +2246,44 @@ tables below collapse this into per-task decisions.</p>
 </thead>
 <tbody>
 <tr>
-<td><code>HTCLinear</code></td>
+<td><code>HyperboloidHTCLinear</code></td>
 <td>Hyperboloid</td>
-<td><strong>Default</strong> for hyperboloid FC — simple, robust, just works. Also supports cross-curvature (<code>c_in != c_out</code>) for Hypformer blocks; <code>c_out</code> defaults to <code>c_in</code>. <code>return_space=True</code> returns the spatial part only, without computing the time coordinate</td>
+<td>Default for hyperboloid fully connected layers; simple, robust, and supports cross-curvature maps (<code>c_out != c</code>, defaulting to <code>c</code>). <code>return_space=True</code> returns only the spatial part without computing the time coordinate.</td>
 </tr>
 <tr>
-<td><code>FGGLinear</code></td>
+<td><code>HyperboloidFGGLinear</code></td>
 <td>Hyperboloid</td>
-<td>Advanced — ~3× faster than the FHNN layer in Klis et al., but init-sensitive. Defaults to the norm-preserving <code>fan_out</code> init (<code>init_bias=0.0</code>), which suits unnormalized stacks feeding a bounded projection; pass <code>reset_params="eye", init_bias=0.5</code> for the reference (BatchNorm-regime) init. Use once you have a working HTC baseline</td>
+<td>Single spacelike matrix product <code>x @ V</code> with an optional Euclidean activation (Klis et al. 2026); more sensitive to initialization than <code>HyperboloidHTCLinear</code>. Defaults to norm-preserving <code>init="fan_out"</code> (<code>init_bias=0.0</code>); pass <code>init="eye", init_bias=0.5</code> for the reference BatchNorm-regime init.</td>
 </tr>
 <tr>
-<td><code>HypLinearHyperboloidPLFC</code></td>
+<td><code>HyperboloidPLFCLinear</code></td>
 <td>Hyperboloid</td>
-<td>Deep hyperboloid networks — point-to-hyperplane Lorentz FC (PLFC, Shi et al. 2026), the Lorentz analog of the HNN++ formulation. Optional intrinsic gyro-bias via <code>use_gyro_bias=True</code></td>
+<td>Point-to-hyperplane Lorentz FC (Shi et al. 2026), the hyperboloid analog of HNN++; optional intrinsic gyro-bias via <code>use_gyro_bias=True</code>.</td>
 </tr>
 <tr>
-<td><code>HypLinearPoincarePP</code></td>
+<td><code>PoincarePPLinear</code></td>
 <td>Poincaré</td>
-<td><strong>Default</strong> for Poincaré FC — Euclidean-parameterized weights, works with <code>optax.adam</code></td>
+<td>Default for Poincaré FC — Euclidean weights that work with <code>optax.adam</code>, and closed-form tangent scoring with <code>input_space="tangent"</code>.</td>
 </tr>
 <tr>
-<td><code>HypLinearPoincare</code></td>
+<td><code>PoincareGaneaLinear</code></td>
 <td>Poincaré</td>
-<td>Legacy Ganea 2018 — manifold-valued bias, requires <code>riemannian_adam</code>. Prefer <code>PP</code></td>
+<td>Legacy Ganea et al. (2018) layer with a manifold-valued bias requiring <code>riemannian_adam</code>; prefer <code>PoincarePPLinear</code>.</td>
 </tr>
 <tr>
-<td><code>HypLinearPV</code></td>
+<td><code>PVLinear</code></td>
 <td>Proper Velocity</td>
-<td>PV networks — Euclidean weights, He init</td>
+<td>Proper-velocity networks on unconstrained <span class="arithmatex">\(\mathbb{R}^n\)</span> with Euclidean weights and He init.</td>
 </tr>
 <tr>
-<td><code>HypLinearPoincareBusemann</code> / <code>HypLinearHyperboloidBusemann</code></td>
+<td><code>PoincareBusemannLinear</code> / <code>HyperboloidBusemannLinear</code></td>
 <td>Poincaré / Hyperboloid</td>
-<td>Busemann FC (Chen, Schölkopf &amp; Sebe 2026) — point-to-horosphere scores; the Poincaré one takes <code>input_space="tangent"</code></td>
+<td>Busemann FC (Chen, Schölkopf &amp; Sebe 2026) using point-to-horosphere scores; both support <code>input_space="tangent"</code> to score tangent vectors directly.</td>
 </tr>
 <tr>
-<td><code>HypLinearHyperboloidFHNN</code> / <code>HypLinearHyperboloidFHCNN</code></td>
+<td><code>HyperboloidFHNNLinear</code> / <code>HyperboloidFHCNNLinear</code></td>
 <td>Hyperboloid</td>
-<td>Reproducing Chen et al. 2022 / Bdeir et al. 2023</td>
+<td>Reproducing Chen et al. (2022) or Bdeir et al. (2024).</td>
 </tr>
 </tbody>
 </table>
@@ -2049,53 +2298,50 @@ tables below collapse this into per-task decisions.</p>
 </thead>
 <tbody>
 <tr>
-<td><code>HypConv2DHyperboloid</code></td>
+<td><code>HyperboloidFHCNNConv2D</code></td>
 <td>Hyperboloid</td>
-<td><strong>Default</strong> for hyperboloid conv — well-established HCat formulation, robust across configurations</td>
+<td>Default for hyperboloid convolutions — HCat formulation (Bdeir et al. 2024) with a fan-in init that keeps the spatial spread.</td>
 </tr>
 <tr>
-<td><code>HypConv2DHyperboloidILNN</code></td>
+<td><code>HyperboloidILNNConv2D</code></td>
 <td>Hyperboloid</td>
-<td>Intrinsic Lorentz conv (Shi et al. 2026) — log-radius-preserving concatenation (LogCat) + PLFC channel mixing, origin padding, optional gyro-bias</td>
+<td>Intrinsic Lorentz convolution (Shi et al. 2026) — log-radius-preserving concatenation (LogCat) plus PLFC channel mixing and optional gyro-bias.</td>
 </tr>
 <tr>
-<td><code>HypConv2DHyperboloidFHNN</code></td>
+<td><code>HyperboloidFHNNConv2D</code></td>
 <td>Hyperboloid</td>
-<td>HCat conv following the FHNN paper formulation; reach for it when reproducing that paper</td>
+<td>HCat convolution following the FHNN formulation (Chen et al. 2022).</td>
 </tr>
 <tr>
-<td><code>FGGConv2D</code></td>
+<td><code>HyperboloidFGGConv2D</code></td>
 <td>Hyperboloid</td>
-<td>Advanced — HCat expressiveness with FGG's speed, but inherits FGG's init sensitivity</td>
+<td>HCat expressiveness with the FGG spacelike product; shares <code>HyperboloidFGGLinear</code>'s initialization options and sensitivity.</td>
 </tr>
 <tr>
-<td><code>HypConv2DPoincare</code></td>
+<td><code>PoincarePPConv2D</code></td>
 <td>Poincaré</td>
-<td>Standard for Poincaré CNNs (no faster variant exists)</td>
+<td>Standard HNN++ Poincaré 2D convolution (van Spengler et al. 2023); requires <code>input_space</code> and always returns tangent vectors.</td>
 </tr>
 <tr>
-<td><code>HypConv2DPV</code></td>
+<td><code>PVConv2D</code></td>
 <td>Proper Velocity</td>
-<td>PV CNNs — raw Euclidean patch concatenation, no β-scaling</td>
+<td>Proper-velocity 2D convolution with direct patch concatenation and no <span class="arithmatex">\(\beta\)</span>-scaling.</td>
 </tr>
 <tr>
-<td><code>LorentzConv2D</code></td>
+<td><code>HyperboloidHRCConv2D</code></td>
 <td>Hyperboloid</td>
-<td>Legacy / benchmarking only — HRC-based hack kept for comparing against older code. Not recommended for new work</td>
+<td>Legacy HRC convolution kept for baseline comparisons; not recommended for new models.</td>
 </tr>
 </tbody>
 </table>
-<p>With <code>padding="SAME"</code>, <code>HypConv2DHyperboloid</code> and <code>HypConv2DHyperboloidFHNN</code> replicate the border
-pixels by default (<code>pad_mode="edge"</code>, the behaviour of earlier releases). <code>pad_mode="origin"</code> fills
-the border with the manifold origin instead, as <code>HypConv2DHyperboloidILNN</code> and <code>FGGConv2D</code> do.
-Version 2.0 makes <code>"origin"</code> the default; pass <code>pad_mode="edge"</code> to keep the current behaviour then.</p>
-<p>Since 1.7.0 the four hyperboloid HCat/LogCat convolutions (<code>HypConv2DHyperboloid</code>,
-<code>HypConv2DHyperboloidFHNN</code>, <code>HypConv2DHyperboloidILNN</code>, <code>FGGConv2D</code>) run as a convolution of the
-spatial coordinates plus a window-summed time coordinate and no longer build the patch tensor, with
-values equal to the patch computation's to rounding. <code>HypConv2DHyperboloidFHNN</code> with an <code>activation</code>
-or active dropout keeps the patches. See the
-<a href="../../api-reference/nn-layers/convolutional/#hyperboloid">convolutional API page</a>.</p>
-<h3 id="regression-classification-head">Regression / Classification Head<a class="headerlink" href="#regression-classification-head" title="Permanent link">&para;</a></h3>
+<p>The four HCat and LogCat convolutions are <code>HyperboloidFHCNNConv2D</code>, <code>HyperboloidFHNNConv2D</code>,
+<code>HyperboloidFGGConv2D</code> and <code>HyperboloidILNNConv2D</code>. With <code>padding="SAME"</code> they pad the border
+with the manifold origin (<code>pad_mode="origin"</code>, the default); pass <code>pad_mode="edge"</code> to repeat the
+border pixels instead. All four compute the convolution without building patch tensors, except
+<code>HyperboloidFHNNConv2D</code> under active dropout. <code>HyperboloidFHNNConv2D</code> accepts only elementwise
+activations; its constructor raises <code>ValueError</code> for any other. See the
+<a href="../../api-reference/nn-layers/convolutional/#hyperboloid">convolutional API reference</a>.</p>
+<h3 id="regression-classification-head">Regression / classification head<a class="headerlink" href="#regression-classification-head" title="Permanent link">&para;</a></h3>
 <table>
 <thead>
 <tr>
@@ -2105,32 +2351,32 @@ or active dropout keeps the patches. See the
 </thead>
 <tbody>
 <tr>
-<td><code>HypRegressionHyperboloid</code></td>
-<td><strong>Default</strong> for hyperboloid classification — well-established MLR over Lorentzian hyperplanes, just works</td>
+<td><code>HyperboloidFHCNNMLR</code></td>
+<td>Default for hyperboloid classification — Lorentzian hyperplane MLR. For a bfloat16 head, or inputs at a large radius near hyperplanes with large offsets, pass <code>score_form="combined"</code> (<a href="../numerical-stability/limits-by-layer/#hyperplane-heads-and-layers">Hyperplane heads and layers</a>).</td>
 </tr>
 <tr>
-<td><code>FGGLorentzMLR</code></td>
-<td>FGG-style MLR head — pair with FGG linear stack if you've already adopted the FGG family</td>
+<td><code>HyperboloidFGGMLR</code></td>
+<td>FGG hyperplane MLR head (Klis et al. 2026); pair with <code>HyperboloidFGGLinear</code> / <code>HyperboloidFGGConv2D</code>.</td>
 </tr>
 <tr>
-<td><code>HypRegressionPoincarePP</code></td>
-<td><strong>Default</strong> for Poincaré classification — HNN++ formulation</td>
+<td><code>PoincarePPMLR</code></td>
+<td>Default for Poincaré classification — HNN++ hyperplane MLR; supports <code>input_space="tangent"</code>.</td>
 </tr>
 <tr>
-<td><code>HypRegressionPV</code></td>
-<td>PV classification head — small <code>std=1e-2</code> init</td>
+<td><code>PVMLR</code></td>
+<td>Proper-velocity classification head with small <code>std = 1e-2</code> init.</td>
 </tr>
 <tr>
-<td><code>HypRegressionPoincare</code></td>
-<td>Legacy Ganea — prefer <code>PP</code></td>
+<td><code>PoincareGaneaMLR</code></td>
+<td>Legacy Ganea head with a manifold-valued bias requiring <code>riemannian_adam</code>; prefer <code>PoincarePPMLR</code>.</td>
 </tr>
 <tr>
-<td><code>HypRegressionPoincareBusemann</code> / <code>HypRegressionHyperboloidBusemann</code></td>
-<td>Busemann (point-to-horosphere) heads</td>
+<td><code>PoincareBusemannMLR</code> / <code>HyperboloidBusemannMLR</code></td>
+<td>Busemann point-to-horosphere heads; support <code>input_space="tangent"</code>.</td>
 </tr>
 </tbody>
 </table>
-<h3 id="vector-quantization-poincare">Vector Quantization (Poincaré)<a class="headerlink" href="#vector-quantization-poincare" title="Permanent link">&para;</a></h3>
+<h3 id="vector-quantization-poincare">Vector quantization (Poincaré)<a class="headerlink" href="#vector-quantization-poincare" title="Permanent link">&para;</a></h3>
 <table>
 <thead>
 <tr>
@@ -2140,17 +2386,20 @@ or active dropout keeps the patches. See the
 </thead>
 <tbody>
 <tr>
-<td><code>HypVQEmbeddingPoincare</code></td>
-<td>Explicit on-ball codebook with a geometric <strong>EMA</strong> update (GGBall, Bu et al. 2026). No Riemannian optimizer — the codebook is a buffer moved by <code>ema_update</code> (called after <code>optimizer.update</code>); only the commitment loss trains the encoder. Optional dead-code revival</td>
+<td><code>PoincareVQEmbedding</code></td>
+<td>Explicit on-ball codebook updated by geometric EMA (<code>ema_update</code>, called after <code>optimizer.update</code>); no Riemannian optimizer needed, optional dead-code revival.</td>
 </tr>
 <tr>
-<td><code>HypVQMLRPoincare</code></td>
-<td>Codebook-free — quantization as Poincaré-MLR classification with Gumbel-Softmax. Plain <code>optax.adam</code>, reconstruction-only loss, deterministic argmax at eval (<code>model.eval()</code>). Scores the tangent input in closed form, so it is not bound by the ball's float32 ceiling. The Gumbel noise comes from the <code>rngs</code> stream <code>default</code>, else <code>gumbel</code>, else the first other stream (<code>params</code> last)</td>
+<td><code>PoincareVQMLR</code></td>
+<td>Codebook-free quantization via <code>PoincarePPMLR</code> logits and Gumbel-Softmax with plain <code>optax.adam</code>, deterministic argmax at eval (<code>model.eval()</code>), and closed-form tangent scoring.</td>
 </tr>
 </tbody>
 </table>
-<p>Both are quantizer <em>bottlenecks</em>: feed them encoder tangent features, add <code>output.loss</code> to your reconstruction loss, and decode <code>output.quantized</code> (returned as float32). See the <a href="../../api-reference/nn-layers/vector-quantization/">VQ API reference</a>.</p>
-<h3 id="attention-normalization-positional-encoding">Attention, Normalization, Positional Encoding<a class="headerlink" href="#attention-normalization-positional-encoding" title="Permanent link">&para;</a></h3>
+<p>Both quantizers take tangent features from the encoder. Add their <code>output.loss</code> to your
+reconstruction loss. <code>output.quantized</code> comes in the layer's <code>dtype</code>, which sets both the compute
+and the output dtype; the default <code>None</code> uses the input's dtype. See the
+<a href="../../api-reference/nn-layers/vector-quantization/">vector quantization API reference</a>.</p>
+<h3 id="attention-normalization-positional-encoding">Attention, normalization, positional encoding<a class="headerlink" href="#attention-normalization-positional-encoding" title="Permanent link">&para;</a></h3>
 <table>
 <thead>
 <tr>
@@ -2160,75 +2409,79 @@ or active dropout keeps the patches. See the
 </thead>
 <tbody>
 <tr>
-<td>Long sequences, linear-complexity attention</td>
-<td><code>HyperbolicLinearAttention</code> (O(N)). Its causal scan sums in at least float32 when the layer runs in bfloat16/float16</td>
+<td>Linear-complexity attention (<span class="arithmatex">\(O(N)\)</span>)</td>
+<td><code>HyperboloidLinearAttention</code>; its causal scan accumulates in at least float32 when running in bfloat16 or float16.</td>
 </tr>
 <tr>
-<td>Most geometrically faithful attention</td>
-<td><code>HyperbolicFullAttention</code> (O(N²)). Aggregates values with the single-GEMM centroid by default since 1.7.0 (<code>centroid_form="gemm"</code>); pass <code>"variance"</code> for values far from the origin (float32 median output error 2.1e-2 at scaled radius 8 with <code>"gemm"</code>), together with <code>score_dtype</code>, or for 1.6.0's outputs bit for bit (<a href="../numerical-stability/#attention-score-floor">numerical stability</a>)</td>
+<td>Full Lorentzian attention (<span class="arithmatex">\(O(N^2)\)</span>)</td>
+<td><code>HyperboloidFullAttention</code>; aggregates values with <code>centroid_form="gemm"</code> by default (cheaper) and offers <code>centroid_form="variance"</code> plus <code>score_dtype=jnp.float64</code> when values pass scaled radius <code>a ≈ 6</code> in float32 (<a href="../numerical-stability/limits-by-layer/#attention">Attention</a>).</td>
 </tr>
 <tr>
-<td>Softmax attention with hyperbolic queries/keys</td>
-<td><code>HyperbolicSoftmaxAttention</code></td>
+<td>Spatial softmax attention</td>
+<td><code>HyperboloidSoftmaxAttention</code>.</td>
 </tr>
 <tr>
-<td>Language-model attention: low-rank latent keys/values, decoupled HOPE slice, causal/segment/padding masks (HELM)</td>
-<td><code>LorentzMLA</code>. Aggregates values with the single-GEMM centroid by default (<code>centroid_form="gemm"</code>, as HELM does); pass <code>"variance"</code> for short sequences or values far from the origin (<a href="../numerical-stability/#attention-score-floor">numerical stability</a>)</td>
+<td>Multi-head latent attention with decoupled HOPE (HELM)</td>
+<td><code>HyperboloidMLA</code>; defaults to <code>centroid_form="gemm"</code>, with <code>centroid_form="variance"</code> and <code>score_dtype</code> available for far values (<a href="../numerical-stability/limits-by-layer/#attention">Attention</a>).</td>
 </tr>
 <tr>
-<td>Feed-forward block of a language model: top-k mixture of experts, one curvature per expert (HELM-MiCE)</td>
-<td><code>LorentzMoE</code> (with <code>LorentzMoEGate</code>, <code>LorentzSwiGLU</code>); balance with <code>moe_sequence_balance_loss</code> and <code>update_bias</code></td>
+<td>Mixture-of-curvature experts (HELM-MiCE)</td>
+<td><code>HyperboloidMoE</code> (with <code>HyperboloidMoEGate</code> and <code>HyperboloidSwiGLU</code>); balance routing with <code>moe_sequence_balance_loss</code> and <code>update_bias</code>.</td>
 </tr>
 <tr>
 <td>Token embedding on the hyperboloid</td>
-<td><code>LorentzEmbedding</code> — a <code>ManifoldParam</code> table trained with <code>riemannian_adam</code> (<code>parameterization="manifold"</code>), or a Euclidean spatial table (<code>"spatial"</code>); <code>c_out</code> maps the output onto another sheet</td>
+<td><code>HyperboloidEmbedding</code> — a <code>ManifoldParam</code> table trained with <code>riemannian_adam</code> (<code>parameterization="manifold"</code>) or a Euclidean spatial table (<code>parameterization="spatial"</code>). Calling <code>emb(ids, c)</code> scales stored rows by <code>sqrt(c_table / c)</code>, so a traced <code>c</code> (such as <code>LearnableCurvature</code>) receives a gradient through the embedding.</td>
 </tr>
 <tr>
 <td>Normalization between hyperboloid layers</td>
-<td><code>HRCLayerNorm</code>, <code>HRCRMSNorm</code>, <code>HRCBatchNorm</code></td>
+<td><code>HyperboloidHRCLayerNorm</code>, <code>HyperboloidHRCRMSNorm</code>, <code>HyperboloidHRCBatchNorm</code>, <code>HyperboloidFGGBatchNorm</code>.</td>
 </tr>
 <tr>
 <td>Normalization between Poincaré conv layers</td>
-<td><code>PoincareBatchNorm2D</code></td>
+<td><code>PoincareBatchNorm2D</code>.</td>
 </tr>
 <tr>
-<td>Intrinsic batch norm (Hyperboloid, PV)</td>
-<td><code>HyperboloidGyroBatchNorm</code>, <code>ProperVelocityGyroBatchNorm</code></td>
+<td>Intrinsic batch normalization (Hyperboloid, PV)</td>
+<td><code>HyperboloidGyroBatchNorm</code>, <code>PVGyroBatchNorm</code>.</td>
 </tr>
 <tr>
-<td>Per-sample radial norm (batch-free, RL)</td>
-<td><code>HyperboloidGyroRMSNorm</code>, <code>ProperVelocityGyroRMSNorm</code>, <code>PoincareGyroRMSNorm</code></td>
+<td>Per-sample radial normalization (batch-free, RL)</td>
+<td><code>HyperboloidGyroRMSNorm</code>, <code>PVGyroRMSNorm</code>, <code>PoincareGyroRMSNorm</code>.</td>
 </tr>
 <tr>
 <td>Dropout on hyperboloid features</td>
-<td><code>HRCDropout</code></td>
+<td><code>HyperboloidHRCDropout</code>.</td>
 </tr>
 <tr>
 <td>Residual connection (hyperboloid)</td>
-<td><code>LorentzResidual</code> / <code>lorentz_residual</code></td>
+<td><code>HyperboloidResidual</code> / <code>hyperboloid_residual</code>.</td>
 </tr>
 <tr>
 <td>Rotary positional encoding (hyperbolic)</td>
-<td><code>HyperbolicRoPE</code> / <code>hope</code></td>
+<td><code>HyperboloidRoPE</code> / <code>hope</code>.</td>
 </tr>
 <tr>
-<td>Learnable positional encoding (Hypformer-style)</td>
-<td><code>HypformerPositionalEncoding</code></td>
+<td>Learnable positional encoding (Hypformer)</td>
+<td><code>HyperboloidPositionalEncoding</code>.</td>
 </tr>
 </tbody>
 </table>
+<p>The five batch-normalization layers are <code>HyperboloidHRCBatchNorm</code>, <code>HyperboloidFGGBatchNorm</code>,
+<code>HyperboloidGyroBatchNorm</code>, <code>PVGyroBatchNorm</code> and <code>PoincareBatchNorm2D</code>. All default to
+<code>use_running_average=False</code>, which <code>model.eval()</code> and <code>model.train()</code> toggle. To freeze the
+running statistics during training, call them with <code>update_running_stats=False</code> (the default is
+<code>True</code>).</p>
 <div class="admonition tip">
-<p class="admonition-title">Single best default</p>
-<p>For a new hyperbolic classifier:
-<code>HTCLinear</code> → <code>HRCLayerNorm</code> → <code>HTCLinear</code> → <code>HypRegressionHyperboloid</code> on
-Hyperboloid at <code>c=1.0</code>. The HTC/HRC family is the most robust starting
-point — simple, well-tuned defaults, and converges across a wide range of
-configurations. Move to FGG only if you need the speedup and are willing
-to babysit the init.</p>
+<p class="admonition-title">Recommended starting stack</p>
+<p>For a new hyperbolic classifier, start with
+<code>HyperboloidHTCLinear</code> → <code>HyperboloidHRCLayerNorm</code> → <code>HyperboloidHTCLinear</code>
+→ <code>HyperboloidFHCNNMLR</code> on <code>Hyperboloid()</code>, with a curvature <code>c</code> between
+0.1 and 1.0 (tuned as a hyperparameter or learned with <code>LearnableCurvature</code>).
+The HTC/HRC family has forgiving defaults and converges across a wide range
+of setups.</p>
 </div>
-<h2 id="layer-families-at-a-glance">Layer Families at a Glance<a class="headerlink" href="#layer-families-at-a-glance" title="Permanent link">&para;</a></h2>
-<p>The families differ in what space the <em>weights</em> live in, which controls
-optimizer choice:</p>
+<h2 id="layer-families-at-a-glance">Layer families at a glance<a class="headerlink" href="#layer-families-at-a-glance" title="Permanent link">&para;</a></h2>
+<p>The families differ in the space their weights live in, and that space decides the optimizer:</p>
 <table>
 <thead>
 <tr>
@@ -2241,167 +2494,217 @@ optimizer choice:</p>
 </thead>
 <tbody>
 <tr>
-<td><strong>HRC / HTC</strong> (Hypformer)</td>
+<td>HRC / HTC (Hypformer)</td>
 <td>Euclidean</td>
 <td><code>optax.adam</code></td>
-<td><code>HTCLinear</code>, <code>HRC*</code>, normalization</td>
-<td><strong>Robust starting family</strong></td>
+<td><code>HyperboloidHTCLinear</code>, <code>HyperboloidHRCLayerNorm</code></td>
+<td>Robust starting family</td>
 </tr>
 <tr>
-<td><strong>HCat</strong> (Bdeir 2023)</td>
+<td>HCat (Bdeir et al. 2024)</td>
 <td>Euclidean</td>
 <td><code>optax.adam</code></td>
-<td><code>HypConv2DHyperboloid*</code></td>
-<td><strong>Robust conv family</strong></td>
+<td><code>HyperboloidFHCNNConv2D</code>, <code>HyperboloidFHCNNMLR</code></td>
+<td>Standard hyperboloid conv family</td>
 </tr>
 <tr>
-<td><strong>HNN++</strong> (Shimizu 2020 / van Spengler 2023)</td>
+<td>HNN++ / ILNN (Shimizu et al. 2021; Shi et al. 2026)</td>
 <td>Euclidean</td>
 <td><code>optax.adam</code></td>
-<td>Poincaré <code>*PP</code> layers; <code>HypLinearHyperboloidPLFC</code> is the hyperboloid analog</td>
-<td>Standard for Poincaré</td>
+<td><code>PoincarePPLinear</code>, <code>PoincarePPConv2D</code>, <code>HyperboloidPLFCLinear</code>, <code>HyperboloidILNNConv2D</code></td>
+<td>Standard for Poincaré and intrinsic Lorentz nets</td>
 </tr>
 <tr>
-<td><strong>PV</strong> (Chen et al. 2026)</td>
+<td>PV (Chen et al. 2026)</td>
 <td>Euclidean</td>
 <td><code>optax.adam</code></td>
-<td><code>HypLinearPV</code>, <code>HypConv2DPV</code></td>
-<td>Use when you want PV's unconstrained <span class="arithmatex">\(\mathbb{R}^n\)</span></td>
+<td><code>PVLinear</code>, <code>PVConv2D</code>, <code>PVMLR</code></td>
+<td>Unconstrained <span class="arithmatex">\(\mathbb{R}^n\)</span> hyperbolic layers</td>
 </tr>
 <tr>
-<td><strong>FGG</strong> (Klis et al. 2026)</td>
+<td>FGG (Klis et al. 2026)</td>
 <td>Euclidean</td>
 <td><code>optax.adam</code></td>
-<td><code>FGGLinear</code>, <code>FGGConv2D</code>, <code>FGGLorentzMLR</code></td>
-<td>Advanced — fast, but init-sensitive</td>
+<td><code>HyperboloidFGGLinear</code>, <code>HyperboloidFGGConv2D</code>, <code>HyperboloidFGGMLR</code></td>
+<td>Single-GEMM Lorentz family; init-sensitive</td>
 </tr>
 <tr>
-<td><strong>Ganea (legacy)</strong></td>
+<td>Ganea (legacy)</td>
 <td>Bias on Poincaré, kernel Euclidean</td>
 <td><code>riemannian_adam</code></td>
-<td><code>HypLinearPoincare</code>, <code>HypRegressionPoincare</code></td>
-<td>Legacy — prefer <code>PP</code></td>
+<td><code>PoincareGaneaLinear</code>, <code>PoincareGaneaMLR</code></td>
+<td>Legacy — prefer <code>PoincarePPLinear</code> / <code>PoincarePPMLR</code></td>
 </tr>
 </tbody>
 </table>
-<p><strong>Bottom line:</strong> every layer keeps its kernel Euclidean, so plain <code>optax.adam</code>
-works for all of them except two cases. The legacy Ganea layers have a
-manifold-valued bias; prefer their <code>PP</code> equivalents. <code>LorentzEmbedding</code> with its
-default <code>parameterization="manifold"</code> stores its table on the hyperboloid; train
-it with <code>riemannian_adam</code> or pass <code>parameterization="spatial"</code>. See the
+<p>Every layer keeps its kernel Euclidean, so <code>optax.adam</code> works for all of them
+except two cases: the legacy Ganea layers (<code>PoincareGaneaLinear</code>,
+<code>PoincareGaneaMLR</code>), which store a manifold-valued bias, and
+<code>HyperboloidEmbedding</code> with its default <code>parameterization="manifold"</code>, which
+stores its table on the hyperboloid. See the
 <a href="../optimizers/">Riemannian Optimizers guide</a>.</p>
-<h2 id="channel-conventions">Channel Conventions<a class="headerlink" href="#channel-conventions" title="Permanent link">&para;</a></h2>
-<p>The single most common bug in layer construction is passing the wrong channel
-count — ambient (d+1) vs. spatial (d). The full table lives in the
-<a href="../manifolds/#convention-cheat-sheet">Manifolds guide</a>; the short form:</p>
-<ul>
-<li><strong>Hyperboloid layers</strong> (<code>FGGLinear</code>, <code>LorentzConv2D</code>, <code>HTCLinear</code>, <code>HypLinearHyperboloid*</code>) take <strong>ambient (d+1)</strong> for their input channel arg. Exception: <code>out_features</code> of <code>HTCLinear</code>, the three attention layers and <code>HypformerPositionalEncoding</code> is <strong>spatial (d)</strong> — their output is <code>out_features + 1</code> ambient.</li>
-<li><strong>HRC normalization</strong> (<code>HRCLayerNorm</code>, <code>HRCBatchNorm</code>, etc.) takes <strong>spatial (d)</strong>.</li>
-<li><strong>Poincaré and PV layers</strong> take <strong>spatial (d)</strong> (no time component).</li>
-</ul>
-<p>Example: a hyperboloid network with 32 latent spatial dims:</p>
-<div class="language-python highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="n">manifold</span> <span class="o">=</span> <span class="n">Hyperboloid</span><span class="p">(</span><span class="n">c</span><span class="o">=</span><span class="mf">1.0</span><span class="p">)</span>
-</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="n">fc1</span> <span class="o">=</span> <span class="n">FGGLinear</span><span class="p">(</span><span class="n">in_features</span><span class="o">=</span><span class="mi">33</span><span class="p">,</span> <span class="n">out_features</span><span class="o">=</span><span class="mi">33</span><span class="p">,</span> <span class="n">rngs</span><span class="o">=</span><span class="n">rngs</span><span class="p">)</span>   <span class="c1"># ambient</span>
-</span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a><span class="n">norm</span> <span class="o">=</span> <span class="n">HRCLayerNorm</span><span class="p">(</span><span class="n">num_features</span><span class="o">=</span><span class="mi">32</span><span class="p">,</span> <span class="n">rngs</span><span class="o">=</span><span class="n">rngs</span><span class="p">)</span>               <span class="c1"># spatial</span>
-</span><span id="__span-1-4"><a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a><span class="n">fc2</span> <span class="o">=</span> <span class="n">FGGLinear</span><span class="p">(</span><span class="n">in_features</span><span class="o">=</span><span class="mi">33</span><span class="p">,</span> <span class="n">out_features</span><span class="o">=</span><span class="mi">33</span><span class="p">,</span> <span class="n">rngs</span><span class="o">=</span><span class="n">rngs</span><span class="p">)</span>   <span class="c1"># ambient</span>
+<h2 id="channel-conventions">Channel conventions<a class="headerlink" href="#channel-conventions" title="Permanent link">&para;</a></h2>
+<p>Every dimension argument equals the last axis of the tensor you pass or receive (see
+<a href="../manifolds/#dimension-and-curvature-conventions">Dimension and curvature conventions</a>). Every
+<code>Hyperboloid</code> layer, normalization, attention layer, embedding and positional encoding takes the
+ambient dimension <code>d + 1</code>, with the time coordinate first; no layer takes a spatial tensor. Poincaré
+and PV layers take the spatial dimension <code>d</code>, with no time coordinate.</p>
+<p>A hyperboloid network with 32 spatial dimensions therefore has width 33:</p>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="n">fc1</span> <span class="o">=</span> <span class="n">HyperboloidFGGLinear</span><span class="p">(</span><span class="n">in_dim</span><span class="o">=</span><span class="mi">33</span><span class="p">,</span> <span class="n">out_dim</span><span class="o">=</span><span class="mi">33</span><span class="p">,</span> <span class="n">rngs</span><span class="o">=</span><span class="n">rngs</span><span class="p">)</span>
+</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="n">norm</span> <span class="o">=</span> <span class="n">HyperboloidHRCLayerNorm</span><span class="p">(</span><span class="n">dim</span><span class="o">=</span><span class="mi">33</span><span class="p">,</span> <span class="n">rngs</span><span class="o">=</span><span class="n">rngs</span><span class="p">)</span>
+</span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a><span class="n">fc2</span> <span class="o">=</span> <span class="n">HyperboloidFGGLinear</span><span class="p">(</span><span class="n">in_dim</span><span class="o">=</span><span class="mi">33</span><span class="p">,</span> <span class="n">out_dim</span><span class="o">=</span><span class="mi">33</span><span class="p">,</span> <span class="n">rngs</span><span class="o">=</span><span class="n">rngs</span><span class="p">)</span>
 </span></code></pre></div>
-<h2 id="initialization-scales">Initialization Scales<a class="headerlink" href="#initialization-scales" title="Permanent link">&para;</a></h2>
-<p>Standard Euclidean inits (He, Xavier) are <strong>too large for Poincaré and hyperboloid layers</strong>:
-they push the first-layer output toward the Poincaré boundary or far up the
-hyperboloid, where distances and gradients explode; the defaults below hold the
-per-layer gain near 1 instead. Each family ships with a
-hyperbolic-aware default — keep it unless you have a reason to change it.</p>
+<h2 id="initialization-scales">Initialization scales<a class="headerlink" href="#initialization-scales" title="Permanent link">&para;</a></h2>
+<p>Standard Euclidean initializations (He, Xavier) are too large for most Poincaré and hyperboloid
+layers. They push the first layer's outputs toward the Poincaré boundary or far up the
+hyperboloid, where distances and gradients explode. Each layer family has a default made for
+hyperbolic layers; keep it unless you have a specific reason to change it.</p>
+<p>Layers with initialization controls share three argument names for the kernel. <code>init</code> picks the
+scheme, and <code>init_gain</code> multiplies the random draws (FGG layers only). <code>init_scale</code> sets one
+number for the kernel or codebook, and its meaning depends on the layer:</p>
 <table>
 <thead>
 <tr>
-<th>Family</th>
-<th>Default init</th>
-<th>Rationale</th>
+<th><code>init_scale</code> is</th>
+<th>On</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td><code>FGGLinear</code> / <code>FGGConv2D</code></td>
-<td><code>fan_out</code>, <code>std=sqrt(1/out_spatial)</code>, bias <code>0.0</code>, <code>gain=1.0</code></td>
-<td>Norm-preserving (<code>‖z‖ ≈ gain·‖x_spatial‖</code>) so deep <em>unnormalized</em> stacks don't saturate a bounded projection — a deliberate deviation from the Klis et al. BatchNorm-regime reference. Restore the reference with <code>reset_params="eye"</code>/<code>"lorentz_kaiming"</code> + <code>init_bias=0.5</code></td>
+<td>the uniform bound</td>
+<td><code>HyperboloidHTCLinear</code>, the three attention layers of Hypformer, <code>HyperboloidPositionalEncoding</code>, <code>HyperboloidMLA</code>, <code>HyperboloidMoE</code> and <code>HyperboloidSwiGLU</code></td>
 </tr>
 <tr>
-<td><code>FGGLinear</code> / <code>FGGConv2D</code> with <code>use_weight_norm=True</code></td>
-<td>Column norm <code>softplus(kernel_scale)</code>, <code>kernel_scale = sqrt(1/(in+out))</code> (about 0.7)</td>
-<td><code>gain</code> and the <code>fan_out</code> scale are normalized away; each output column's norm is <code>softplus(kernel_scale)</code>. <code>init_kernel_scale=s</code> sets the column norm to <code>s</code> at init</td>
+<td>the standard deviation</td>
+<td><code>HyperboloidILNNConv2D</code>, <code>PVLinear</code>, <code>PVConv2D</code>, <code>PoincareVQEmbedding</code>, and the <code>"fan_in"</code> and <code>"reference"</code> schemes</td>
 </tr>
 <tr>
-<td><code>HypConv2DHyperboloidILNN</code></td>
-<td>Fan-out normal <code>std=sqrt(1/out_spatial)</code> (<code>kernel_init_std=None</code>)</td>
-<td>Norm-preserving: the PLFC chain linearizes to <code>y_spatial ≈ W @ u_spatial</code> near the origin, and the fixed LogCat hands over the per-pixel spatial radius, so this holds gain ≈ 1. <code>kernel_init_std=0.02</code> restores the Shi et al. 2026 regime bit-for-bit</td>
+<td>the target row norm</td>
+<td><code>PoincarePPLinear</code>, <code>PoincarePPConv2D</code> and <code>HyperboloidPLFCLinear</code> under <code>init="row_norm"</code></td>
 </tr>
 <tr>
-<td><code>HypConv2DHyperboloid</code></td>
-<td>Fan-in normal <code>std=sqrt(1/((C-1)·k² + 1))</code>, bias <code>0</code> (<code>reset_params="fan_in"</code>); <code>(C-1)·k² + 1</code> is the ambient dimension of the HCat output for <code>C</code> input channels and kernel size <code>k</code></td>
-<td>Keeps the spread of the spatial coordinates: it changes by a factor of 0.98 to 1.09 per layer, while the mean distance from the origin grows by 1.04 to 1.22 per layer (16 channels, 3×3 kernels, <code>c = 1</code>). <code>reset_params="uniform"</code> restores the previous default <code>U(-0.02, 0.02)</code>, which shrank the spread by a factor of 0.13 to 0.14 per layer. The Bdeir et al. 2023 reference conv instead draws kernel and bias from <code>U(-s, s)</code> with <code>s = sqrt(2/((C-1)·k²))</code></td>
+<td>the diagonal entry</td>
+<td><code>PoincarePPConv2D</code> under <code>init="identity"</code></td>
+</tr>
+</tbody>
+</table>
+<p><code>HyperboloidFHCNNLinear</code>, <code>HyperboloidFHNNLinear</code> and <code>HyperboloidFHNNConv2D</code> set their sigmoid
+<code>scale</code> parameter (default <code>2.3</code>) with <code>init_sigmoid_scale</code>.</p>
+<table>
+<thead>
+<tr>
+<th>Layer</th>
+<th>Default init</th>
+<th>Notes and reference switch</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>HyperboloidFGGLinear</code> / <code>HyperboloidFGGConv2D</code></td>
+<td><code>init="fan_out"</code>, normal <code>std = init_gain / sqrt(out_spatial)</code>, <code>init_bias=0.0</code>, <code>init_gain=None</code></td>
+<td><code>init_gain=None</code> selects <code>1</code> without an activation and <code>sqrt(2)</code> for <code>jax.nn.relu</code>; <code>HyperboloidFGGConv2D</code> divides both by the square root of the kernel area. This keeps <code>E[sinh²(√c·r)]</code> in unnormalized stacks of either layer; in the convolution it holds in the interior of the feature map, and because border windows contain origin padding, the radius shrinks slowly on small maps. <code>init_gain=1.0</code> draws without a gain. Under <code>init="fan_out"</code> without weight norm, any other activation raises <code>ValueError</code> unless <code>init_gain</code> is passed. Restore Klis et al. (2026) with <code>init="eye"</code> (linear) or <code>init="lorentz_kaiming"</code> (conv) and <code>init_bias=0.5</code>.</td>
 </tr>
 <tr>
-<td><code>HypLinearHyperboloidPLFC</code></td>
-<td>Small normal <code>std=0.02</code>, gyro-bias zeros (Shi et al. 2026 PLFC reference init)</td>
-<td><code>kernel_init_std=1.0</code> recovers the old HNN++-style init (Shimizu et al. 2020)</td>
+<td><code>HyperboloidFGGLinear</code> / <code>HyperboloidFGGConv2D</code> (<code>use_weight_norm=True</code>)</td>
+<td>Column norm <code>softplus(sqrt(1 / (in + out)))</code>, about <code>0.7</code> for wide layers</td>
+<td><code>init_gain</code> and the <code>fan_out</code> scale are normalized away; pass <code>init_kernel_scale=s</code> to set the initial column norm to <code>s</code>. With the default <code>init_bias=0.0</code>, the default column norm shrinks the radius by about half per layer under ReLU: pass <code>init_kernel_scale=sqrt(2)</code> with ReLU, or <code>1.0</code> without an activation, to keep it.</td>
 </tr>
 <tr>
-<td><code>HypLinearPoincare</code> / <code>HypLinearPoincarePP</code></td>
-<td>Fan-in normal <code>std=1/sqrt(in_dim)</code></td>
-<td>Keeps row norms small so outputs stay away from the boundary</td>
+<td><code>HyperboloidFGGMLR</code></td>
+<td><code>init="mlr"</code>, normal <code>std = sqrt(5 / in_dim)</code>, <code>init_bias=0.5</code></td>
+<td>Matches Klis et al. (2026) Eq. 23.</td>
 </tr>
 <tr>
-<td><code>HypRegressionPoincare</code> / <code>HypRegressionPoincarePP</code></td>
-<td>Scaled normal <code>std=(2·in·out)^{-0.5}</code> (van Spengler 2023)</td>
-<td>Sibling-scaled: an unscaled <code>N(0,1)</code> kernel gives row norms ≈ <code>sqrt(in_dim)</code>, which overwhelms the MLR output scaling</td>
+<td><code>PoincarePPLinear</code></td>
+<td><code>init="row_norm"</code>, rows of norm <code>1/2</code> with uniform directions, bias <code>0</code></td>
+<td>A ball row of norm <code>1/2</code> equals a hyperboloid hyperplane row of norm <code>1</code> (conformal factor 2 at the origin) and keeps <code>E[sinh²(√c·r)]</code> for equal widths. <code>init="fan_in"</code> draws <code>N(0, 1 / in_dim)</code>; <code>init="fan_in", init_scale=(2 * in_dim * out_dim)**-0.5</code> restores the random branch of van Spengler et al. (2023).</td>
 </tr>
 <tr>
-<td><code>HypRegressionHyperboloid</code></td>
-<td>Scaled normal <code>std=(2·in_spatial·out)^{-0.5}</code> with <code>in_spatial = in_dim - 1</code>, bias <code>N(0, 0.01²)</code></td>
-<td>The same scaling as the Poincaré MLR heads (van Spengler 2023), with the fan-in counted over the spatial dimensions, because the kernel lies in the tangent space at the origin</td>
+<td><code>PoincarePPConv2D</code></td>
+<td><code>init="identity"</code> (<code>0.5 * eye(out_channels, K² * in_channels)</code>), bias <code>0</code></td>
+<td>Matches van Spengler et al. (2023); not a channel identity because patches are channel-major. Also accepts <code>init="row_norm"</code> (row norm <code>1/2</code>) and <code>init="fan_in"</code> (<code>std = 1 / sqrt(K² * in_channels)</code>).</td>
 </tr>
 <tr>
-<td><code>HTCLinear</code></td>
-<td>Fan-in uniform <code>U(-√(3/in), √(3/in))</code></td>
-<td>Norm-preserving (per-layer gain ≈ 1). The old <code>U(-0.02, 0.02)</code> froze depth-≥2 stacks (<code>init_bound=0.02</code> restores it). The Hypformer reference bound <code>2√(3/(in+out))</code> assumes ReLU + LayerNorm between layers; pass it as <code>init_bound</code> to recover</td>
+<td><code>HyperboloidPLFCLinear</code></td>
+<td><code>init="row_norm"</code>, rows of norm <code>1</code> with uniform directions, bias <code>0</code></td>
+<td>Keeps <code>E[sinh²(√c·r)]</code> for equal widths; <code>init="reference"</code> restores the Shi et al. (2026) normal <code>std = 0.02</code>, which shrinks the radius at every layer. Larger inits lower the largest stable learning rate: an unnormalized stack of depth 8 and width 256 can diverge at Adam <code>1e-3</code>, so use a smaller learning rate at large width and depth.</td>
 </tr>
 <tr>
-<td><code>HypLinearHyperboloidFHCNN</code></td>
-<td>Small uniform <code>U(-0.02, 0.02)</code></td>
-<td>Keeps points near the apex <code>[1/sqrt(c), 0, …]</code> initially (matches the Bdeir et al. 2023 reference)</td>
+<td><code>HyperboloidILNNConv2D</code></td>
+<td>Fan-out normal <code>std = sqrt(1 / out_spatial)</code> (<code>init_scale=None</code>), bias <code>0</code></td>
+<td>Norm-preserving with the fixed LogCat; <code>init_scale=0.02</code> restores the Shi et al. (2026) scale.</td>
 </tr>
 <tr>
-<td><code>HypLinear*PV</code></td>
-<td>He init</td>
-<td>PV is unconstrained <span class="arithmatex">\(\mathbb{R}^n\)</span>; standard scales work</td>
+<td><code>HyperboloidFHCNNLinear</code></td>
+<td><code>init=None</code> → <code>"fan_out"</code> (<code>U(-sqrt(3 / (out_dim - 1)), sqrt(3 / (out_dim - 1)))</code>) when <code>normalize=False</code>, <code>"reference"</code> (<code>U(-0.02, 0.02)</code>) when <code>normalize=True</code>; bias <code>0</code></td>
+<td><code>"fan_out"</code> keeps unnormalized stacks from collapsing toward the origin, but in a plain stack the distance from the origin grows by about 0.4 per layer. <code>"reference"</code> matches Bdeir et al. (2024). <code>out_dim &lt; 2</code> raises <code>ValueError</code>. <code>init_sigmoid_scale</code> (default <code>2.3</code>) sets the sigmoid <code>scale</code> parameter.</td>
 </tr>
 <tr>
-<td><code>HypRegressionPV</code></td>
-<td><code>std=1e-2</code></td>
-<td>MLR head: small scores at init</td>
+<td><code>HyperboloidFHNNLinear</code> / <code>HyperboloidFHNNConv2D</code></td>
+<td><code>U(-0.02, 0.02)</code> with the time column zeroed, bias <code>0</code></td>
+<td>Follows the Chen et al. (2022) translation code; <code>init_sigmoid_scale</code> (default <code>2.3</code>) sets the learnable sigmoid <code>scale</code>.</td>
+</tr>
+<tr>
+<td><code>HyperboloidFHCNNConv2D</code></td>
+<td><code>init="fan_in"</code>, normal <code>std = sqrt(1 / ((C - 1) · k_h · k_w + 1))</code>, bias <code>0</code></td>
+<td>Keeps spatial spread near 1 per layer; differs from Bdeir et al. (2024)'s <code>U(-s, s)</code> with <code>s = sqrt(2 / ((C - 1) · k_h · k_w))</code>.</td>
+</tr>
+<tr>
+<td><code>HyperboloidHTCLinear</code></td>
+<td>Fan-in uniform <code>U(-sqrt(3 / in_dim), sqrt(3 / in_dim))</code> (<code>init_scale=None</code>), bias <code>0</code></td>
+<td>Unit input gain: keeps the spread of the spatial coordinates, but without an activation the distance from the origin still grows by about 0.4 per layer. Pass <code>init_scale=2 * math.sqrt(3 / (in_dim + out_dim - 1))</code> to restore the Hypformer Xavier-uniform gain-<code>sqrt(2)</code> bound.</td>
+</tr>
+<tr>
+<td><code>PoincareGaneaLinear</code></td>
+<td>Normal <code>std = 1 / sqrt(in_dim)</code>, <code>ManifoldParam</code> bias <code>N(0, 0.01²)</code></td>
+<td>Keeps initial outputs away from the ball boundary.</td>
+</tr>
+<tr>
+<td><code>PoincareGaneaMLR</code> / <code>PoincarePPMLR</code></td>
+<td>Normal <code>std = (2 · in_dim · out_dim)^{-0.5}</code>, bias <code>N(0, 0.01²)</code></td>
+<td>Prevents initial row norms from growing as <code>sqrt(in_dim)</code> and saturating logits.</td>
+</tr>
+<tr>
+<td><code>HyperboloidFHCNNMLR</code></td>
+<td>Normal <code>std = (2 · (in_dim - 1) · out_dim)^{-0.5}</code>, bias <code>N(0, 0.01²)</code></td>
+<td>Same scaling over spatial fan-in <code>in_dim - 1</code>; differs from Bdeir et al. (2024)'s <code>U(-1 / sqrt(in_dim - 1), 1 / sqrt(in_dim - 1))</code>.</td>
+</tr>
+<tr>
+<td><code>HyperboloidBusemannLinear</code> / <code>PoincareBusemannLinear</code></td>
+<td>Weight-norm normal <code>std = (2 · in_spatial · out_spatial)^{-0.5}</code>, bias <code>0</code></td>
+<td><code>HyperboloidBusemannMLR</code> and <code>PoincareBusemannMLR</code> use <code>std = in_spatial^{-0.5}</code>, bias <code>0</code>.</td>
+</tr>
+<tr>
+<td><code>PVLinear</code> / <code>PVConv2D</code></td>
+<td>He normal <code>std = sqrt(2 / fan_in)</code> (<code>init_scale=None</code>), bias <code>U(-1e-3, 1e-3)</code></td>
+<td>Proper velocity is unconstrained <span class="arithmatex">\(\mathbb{R}^n\)</span>; <code>init_scale=1e-2</code> restores the Chen et al. (2026) MLR scale.</td>
+</tr>
+<tr>
+<td><code>PVMLR</code></td>
+<td>Normal <code>std = 1e-2</code>, bias <code>U(-1e-3, 1e-3)</code></td>
+<td>Small initial logits matching Chen et al. (2026).</td>
 </tr>
 </tbody>
 </table>
 <div class="admonition warning">
-<p class="admonition-title">Don't override init with He/Xavier on hyperbolic layers</p>
-<p>If you wrap a hyperbolic layer in code that re-initializes its parameters
-with a default Flax init, the first-layer outputs can land far from the
-origin and training diverges. Tune the init with the layer's own arguments
-(<code>kernel_init_std</code>, <code>init_bound</code>, <code>reset_params</code>, <code>init_bias</code>, <code>init_kernel_scale</code>).</p>
+<p class="admonition-title">Do not override init with He or Xavier on hyperbolic layers</p>
+<p>Re-initializing a hyperbolic layer with a default Euclidean Flax init can
+place first-layer outputs far from the origin and cause immediate
+divergence. Tune initialization with the layer's own arguments (<code>init</code>,
+<code>init_scale</code>, <code>init_gain</code>, <code>init_bias</code>, <code>init_kernel_scale</code>).</p>
 </div>
 <div class="admonition warning">
-<p class="admonition-title">Too small is as fatal as too large — and quieter</p>
-<p>A too-small init doesn't NaN; it <em>freezes</em>. If a layer's per-layer gain
-<code>std·√fan_in</code> is below 1, stacking compounds the contraction as
-<code>gain^depth</code>, and pairwise output distances fall below the float32
-resolution of the distance computation: the stack becomes a constant map
-with ≈0 gradients from step 0, and training silently never starts. See
-the <a href="../numerical-stability/#init-scale-vs-depth">numerical stability guide</a>
-for the mechanism.</p>
+<p class="admonition-title">Too small is as fatal as too large, and quieter</p>
+<p>A too-small init does not produce NaNs; it freezes training. When a layer's
+gain <code>g ≈ σ_w · √fan_in</code> is below 1, a stack shrinks the variation of its input
+as <code>g^depth</code> until float32 rounds it away, and the gradients are near zero
+from step 0. Distance resolution is not the cause: near the origin,
+<code>Hyperboloid.dist</code> resolves a spatial gap of <code>1e-6</code> in float32. See
+<a href="../numerical-stability/limits-by-layer/#initialization-and-depth">Initialization and depth</a>.</p>
 </div>
-<h2 id="the-euclidean-hyperbolic-boundary">The Euclidean ↔ Hyperbolic Boundary<a class="headerlink" href="#the-euclidean-hyperbolic-boundary" title="Permanent link">&para;</a></h2>
-<p>Most networks aren't <em>fully</em> hyperbolic. The question is <strong>where you cross the
-boundary</strong> between Euclidean and hyperbolic computation:</p>
+<h2 id="the-euclidean-hyperbolic-boundary">The Euclidean ↔ hyperbolic boundary<a class="headerlink" href="#the-euclidean-hyperbolic-boundary" title="Permanent link">&para;</a></h2>
+<p>Most networks are not fully hyperbolic, so you choose where they cross between Euclidean and
+hyperbolic representations:</p>
 <table>
 <thead>
 <tr>
@@ -2412,45 +2715,42 @@ boundary</strong> between Euclidean and hyperbolic computation:</p>
 </thead>
 <tbody>
 <tr>
-<td><strong>Fully hyperbolic</strong></td>
-<td>Inputs are already on-manifold (e.g. embedding table on Poincaré)</td>
-<td>Knowledge graph embeddings, hierarchy learning</td>
+<td>Fully hyperbolic</td>
+<td>Inputs already lie on the manifold (e.g. <code>HyperboloidEmbedding</code> or a ball table)</td>
+<td>Knowledge-graph embeddings, hierarchy learning, hyperbolic LMs</td>
 </tr>
 <tr>
-<td><strong>Hyperbolic head</strong></td>
-<td>After a Euclidean backbone (CNN/Transformer) → <code>expmap_0</code> or constraint projection → hyperbolic classifier; a Poincaré PP or Busemann head takes the features directly with <code>input_space="tangent"</code> (<a href="#pattern-2-hybrid-cnn-backbone-poincare-head">Pattern 2</a>)</td>
-<td>ImageNet-scale CNNs with hyperbolic MLR (van Spengler 2023)</td>
+<td>Hyperbolic head</td>
+<td>Euclidean backbone → <code>expmap_0</code> or <code>spatial_to_hyperboloid</code> → hyperbolic head; Poincaré PP and Busemann heads accept Euclidean features directly with <code>input_space="tangent"</code> (<a href="#pattern-2-hybrid-cnn-backbone-poincare-head">Pattern 2</a>)</td>
+<td>Image classification with a hyperbolic MLR head</td>
 </tr>
 <tr>
-<td><strong>Hyperbolic backbone</strong></td>
-<td>At input via <code>expmap_0</code> per-pixel, then fully-hyperbolic through to a Euclidean logits layer</td>
-<td>FullyHyperbolicCNN on MNIST</td>
+<td>Hyperbolic backbone</td>
+<td>Input mapped per pixel via <code>expmap_0</code> or <code>spatial_to_hyperboloid</code>, then hyperbolic convs to an MLR head</td>
+<td>Fully hyperbolic CNNs</td>
 </tr>
 <tr>
-<td><strong>Hybrid (sandwiched)</strong></td>
-<td>Euclidean stem → small Euclidean embed → <code>expmap_0</code> → hyperbolic block → <code>logmap_0</code> → Euclidean head</td>
-<td>When you want hyperbolic geometry only mid-network</td>
+<td>Hybrid (sandwiched)</td>
+<td>Euclidean stem → <code>expmap_0</code> → hyperbolic block → <code>logmap_0</code> → Euclidean head</td>
+<td>Inserting a hyperbolic block inside a Euclidean architecture</td>
 </tr>
 </tbody>
 </table>
-<p>The boundary lift itself is covered in the
-<a href="../manifolds/#going-euclidean-manifold">Manifolds guide</a> (Pattern A vs B).
-For the hybrid case on Hyperboloid, <code>HyperPPFeatureScaling</code> is the canonical
-recipe to prepare Euclidean features before <code>expmap_0</code>:</p>
-<div class="language-python highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="kn">from</span><span class="w"> </span><span class="nn">hyperbolix.nn_layers</span><span class="w"> </span><span class="kn">import</span> <span class="n">HyperPPFeatureScaling</span>
-</span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>
-</span><span id="__span-2-3"><a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a><span class="n">hyperboloid</span><span class="p">,</span> <span class="n">c</span><span class="p">,</span> <span class="n">feature_dim</span> <span class="o">=</span> <span class="n">Hyperboloid</span><span class="p">(),</span> <span class="mf">1.0</span><span class="p">,</span> <span class="mi">16</span>
-</span><span id="__span-2-4"><a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a><span class="n">x_euclidean</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">random</span><span class="o">.</span><span class="n">normal</span><span class="p">(</span><span class="n">jax</span><span class="o">.</span><span class="n">random</span><span class="o">.</span><span class="n">PRNGKey</span><span class="p">(</span><span class="mi">0</span><span class="p">),</span> <span class="p">(</span><span class="mi">4</span><span class="p">,</span> <span class="n">feature_dim</span><span class="p">))</span>  <span class="c1"># backbone output</span>
-</span><span id="__span-2-5"><a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a>
-</span><span id="__span-2-6"><a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a><span class="n">scale</span> <span class="o">=</span> <span class="n">HyperPPFeatureScaling</span><span class="p">(</span><span class="n">dim</span><span class="o">=</span><span class="n">feature_dim</span><span class="p">,</span> <span class="n">rngs</span><span class="o">=</span><span class="n">rngs</span><span class="p">)</span>
-</span><span id="__span-2-7"><a id="__codelineno-2-7" name="__codelineno-2-7" href="#__codelineno-2-7"></a><span class="n">x_euclidean</span> <span class="o">=</span> <span class="n">scale</span><span class="p">(</span><span class="n">x_euclidean</span><span class="p">,</span> <span class="n">c</span><span class="p">)</span>            <span class="c1"># RMSNorm + activation + dim scaling</span>
-</span><span id="__span-2-8"><a id="__codelineno-2-8" name="__codelineno-2-8" href="#__codelineno-2-8"></a><span class="n">x_manifold</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">vmap</span><span class="p">(</span><span class="k">lambda</span> <span class="n">v</span><span class="p">:</span> <span class="n">hyperboloid</span><span class="o">.</span><span class="n">expmap_0</span><span class="p">(</span>
-</span><span id="__span-2-9"><a id="__codelineno-2-9" name="__codelineno-2-9" href="#__codelineno-2-9"></a>    <span class="n">jnp</span><span class="o">.</span><span class="n">concatenate</span><span class="p">([</span><span class="n">jnp</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="mi">1</span><span class="p">),</span> <span class="n">v</span><span class="p">]),</span> <span class="n">c</span>
-</span><span id="__span-2-10"><a id="__codelineno-2-10" name="__codelineno-2-10" href="#__codelineno-2-10"></a><span class="p">))(</span><span class="n">x_euclidean</span><span class="p">)</span>
+<p>For the lift itself, see
+<a href="../manifolds/#going-euclidean-manifold">Going Euclidean → manifold</a>. On the hyperboloid,
+<code>HyperPPFeatureScaling</code> prepares Euclidean features before <code>expmap_0</code>:</p>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="n">hyperboloid</span><span class="p">,</span> <span class="n">c</span><span class="p">,</span> <span class="n">feature_dim</span> <span class="o">=</span> <span class="n">Hyperboloid</span><span class="p">(),</span> <span class="mf">1.0</span><span class="p">,</span> <span class="mi">16</span>
+</span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a><span class="n">x_euclidean</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">random</span><span class="o">.</span><span class="n">normal</span><span class="p">(</span><span class="n">jax</span><span class="o">.</span><span class="n">random</span><span class="o">.</span><span class="n">PRNGKey</span><span class="p">(</span><span class="mi">0</span><span class="p">),</span> <span class="p">(</span><span class="mi">4</span><span class="p">,</span> <span class="n">feature_dim</span><span class="p">))</span>
+</span><span id="__span-2-3"><a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a>
+</span><span id="__span-2-4"><a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a><span class="n">scale</span> <span class="o">=</span> <span class="n">HyperPPFeatureScaling</span><span class="p">(</span><span class="n">dim</span><span class="o">=</span><span class="n">feature_dim</span><span class="p">,</span> <span class="n">rngs</span><span class="o">=</span><span class="n">rngs</span><span class="p">)</span>
+</span><span id="__span-2-5"><a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a><span class="n">x_euclidean</span> <span class="o">=</span> <span class="n">scale</span><span class="p">(</span><span class="n">x_euclidean</span><span class="p">,</span> <span class="n">c</span><span class="p">)</span>  <span class="c1"># RMSNorm + activation + dim scaling</span>
+</span><span id="__span-2-6"><a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a><span class="n">x_manifold</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">vmap</span><span class="p">(</span>
+</span><span id="__span-2-7"><a id="__codelineno-2-7" name="__codelineno-2-7" href="#__codelineno-2-7"></a>    <span class="k">lambda</span> <span class="n">v</span><span class="p">:</span> <span class="n">hyperboloid</span><span class="o">.</span><span class="n">expmap_0</span><span class="p">(</span><span class="n">hyperboloid</span><span class="o">.</span><span class="n">embed_spatial_0</span><span class="p">(</span><span class="n">v</span><span class="p">),</span> <span class="n">c</span><span class="p">)</span>
+</span><span id="__span-2-8"><a id="__codelineno-2-8" name="__codelineno-2-8" href="#__codelineno-2-8"></a><span class="p">)(</span><span class="n">x_euclidean</span><span class="p">)</span>
 </span></code></pre></div>
-<h3 id="proper-velocity-when-to-use-expmap_0-and-when-not-to">Proper Velocity: when to use <code>expmap_0</code> (and when not to)<a class="headerlink" href="#proper-velocity-when-to-use-expmap_0-and-when-not-to" title="Permanent link">&para;</a></h3>
-<p>PV points live in unconstrained <span class="arithmatex">\(\mathbb{R}^n\)</span>, so <code>expmap_0</code> is a
-once-per-network entry, not a per-layer adapter:</p>
+<h3 id="proper-velocity-when-to-use-expmap_0">Proper Velocity: when to use <code>expmap_0</code><a class="headerlink" href="#proper-velocity-when-to-use-expmap_0" title="Permanent link">&para;</a></h3>
+<p><code>ProperVelocity</code> points live in unconstrained <span class="arithmatex">\(\mathbb{R}^n\)</span>, so <code>expmap_0</code> is applied at most
+once per network, not between layers:</p>
 <table>
 <thead>
 <tr>
@@ -2461,171 +2761,181 @@ once-per-network entry, not a per-layer adapter:</p>
 </thead>
 <tbody>
 <tr>
-<td><strong>Fully hyperbolic PV</strong> (PV layers all the way through)</td>
-<td>✅ <strong>Yes</strong>, once at the beginning</td>
-<td>Establishes the proper-velocity coordinate frame; downstream PV layers assume their inputs were lifted from Euclidean tangent vectors</td>
+<td>Fully hyperbolic PV</td>
+<td>Yes, once at the beginning (or pass <code>input_space="tangent"</code> to the first PV layer)</td>
+<td>Maps Euclidean tangent vectors into the proper-velocity frame</td>
 </tr>
 <tr>
-<td><strong>Hybrid PV</strong> (Euclidean backbone → PV head, or Euclidean ↔ PV alternating)</td>
-<td>❌ <strong>No</strong> — pass Euclidean features directly to PV layers</td>
-<td>PV layers accept any point of <span class="arithmatex">\(\mathbb{R}^n\)</span>, so Euclidean features are valid inputs; an <code>expmap_0</code> is not needed</td>
+<td>Hybrid PV (Euclidean backbone → PV head)</td>
+<td>No — pass Euclidean features with <code>input_space="manifold"</code></td>
+<td>Every vector in <span class="arithmatex">\(\mathbb{R}^n\)</span> is already a valid PV point</td>
 </tr>
 </tbody>
 </table>
-<h2 id="composition-patterns">Composition Patterns<a class="headerlink" href="#composition-patterns" title="Permanent link">&para;</a></h2>
+<h2 id="composition-patterns">Composition patterns<a class="headerlink" href="#composition-patterns" title="Permanent link">&para;</a></h2>
 <h3 id="pattern-1-htc-hyperboloid-classifier-recommended-starter">Pattern 1: HTC hyperboloid classifier (recommended starter)<a class="headerlink" href="#pattern-1-htc-hyperboloid-classifier-recommended-starter" title="Permanent link">&para;</a></h3>
-<p>The HTC/HRC family is the most robust default — well-established, forgiving of
-init, and converges across a wide range of configurations.</p>
 <div class="language-python highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="k">class</span><span class="w"> </span><span class="nc">HTCClassifier</span><span class="p">(</span><span class="n">nnx</span><span class="o">.</span><span class="n">Module</span><span class="p">):</span>
 </span><span id="__span-3-2"><a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">in_dim</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span> <span class="n">hidden</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span> <span class="n">num_classes</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">rngs</span><span class="p">:</span> <span class="n">nnx</span><span class="o">.</span><span class="n">Rngs</span><span class="p">):</span>
-</span><span id="__span-3-3"><a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a>        <span class="c1"># in_dim is AMBIENT (d+1); hidden is SPATIAL — HTCLinear.out_features</span>
-</span><span id="__span-3-4"><a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a>        <span class="c1"># is the one exception to &quot;Hyperboloid layers take ambient&quot; (see</span>
-</span><span id="__span-3-5"><a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a>        <span class="c1"># Channel Conventions above), so its output is ambient (hidden + 1)</span>
-</span><span id="__span-3-6"><a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">manifold</span> <span class="o">=</span> <span class="n">Hyperboloid</span><span class="p">(</span><span class="n">c</span><span class="o">=</span><span class="mf">1.0</span><span class="p">)</span>
-</span><span id="__span-3-7"><a id="__codelineno-3-7" name="__codelineno-3-7" href="#__codelineno-3-7"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">fc1</span> <span class="o">=</span> <span class="n">HTCLinear</span><span class="p">(</span><span class="n">in_features</span><span class="o">=</span><span class="n">in_dim</span><span class="p">,</span> <span class="n">out_features</span><span class="o">=</span><span class="n">hidden</span><span class="p">,</span> <span class="n">rngs</span><span class="o">=</span><span class="n">rngs</span><span class="p">)</span>
-</span><span id="__span-3-8"><a id="__codelineno-3-8" name="__codelineno-3-8" href="#__codelineno-3-8"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">norm</span> <span class="o">=</span> <span class="n">HRCLayerNorm</span><span class="p">(</span><span class="n">num_features</span><span class="o">=</span><span class="n">hidden</span><span class="p">,</span> <span class="n">rngs</span><span class="o">=</span><span class="n">rngs</span><span class="p">)</span>  <span class="c1"># SPATIAL</span>
-</span><span id="__span-3-9"><a id="__codelineno-3-9" name="__codelineno-3-9" href="#__codelineno-3-9"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">fc2</span> <span class="o">=</span> <span class="n">HTCLinear</span><span class="p">(</span><span class="n">in_features</span><span class="o">=</span><span class="n">hidden</span> <span class="o">+</span> <span class="mi">1</span><span class="p">,</span> <span class="n">out_features</span><span class="o">=</span><span class="n">hidden</span><span class="p">,</span> <span class="n">rngs</span><span class="o">=</span><span class="n">rngs</span><span class="p">)</span>
-</span><span id="__span-3-10"><a id="__codelineno-3-10" name="__codelineno-3-10" href="#__codelineno-3-10"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">head</span> <span class="o">=</span> <span class="n">HypRegressionHyperboloid</span><span class="p">(</span>
-</span><span id="__span-3-11"><a id="__codelineno-3-11" name="__codelineno-3-11" href="#__codelineno-3-11"></a>            <span class="n">manifold_module</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">manifold</span><span class="p">,</span>
-</span><span id="__span-3-12"><a id="__codelineno-3-12" name="__codelineno-3-12" href="#__codelineno-3-12"></a>            <span class="n">in_dim</span><span class="o">=</span><span class="n">hidden</span> <span class="o">+</span> <span class="mi">1</span><span class="p">,</span> <span class="n">out_dim</span><span class="o">=</span><span class="n">num_classes</span><span class="p">,</span> <span class="n">rngs</span><span class="o">=</span><span class="n">rngs</span><span class="p">,</span>
-</span><span id="__span-3-13"><a id="__codelineno-3-13" name="__codelineno-3-13" href="#__codelineno-3-13"></a>        <span class="p">)</span>
-</span><span id="__span-3-14"><a id="__codelineno-3-14" name="__codelineno-3-14" href="#__codelineno-3-14"></a>
-</span><span id="__span-3-15"><a id="__codelineno-3-15" name="__codelineno-3-15" href="#__codelineno-3-15"></a>    <span class="k">def</span><span class="w"> </span><span class="fm">__call__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">x_BAi</span><span class="p">:</span> <span class="n">jax</span><span class="o">.</span><span class="n">Array</span><span class="p">,</span> <span class="n">c</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">1.0</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">jax</span><span class="o">.</span><span class="n">Array</span><span class="p">:</span>
-</span><span id="__span-3-16"><a id="__codelineno-3-16" name="__codelineno-3-16" href="#__codelineno-3-16"></a>        <span class="n">h</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">fc1</span><span class="p">(</span><span class="n">x_BAi</span><span class="p">,</span> <span class="n">c</span><span class="p">)</span>
-</span><span id="__span-3-17"><a id="__codelineno-3-17" name="__codelineno-3-17" href="#__codelineno-3-17"></a>        <span class="n">h</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">norm</span><span class="p">(</span><span class="n">h</span><span class="p">,</span> <span class="n">c</span><span class="p">)</span>
-</span><span id="__span-3-18"><a id="__codelineno-3-18" name="__codelineno-3-18" href="#__codelineno-3-18"></a>        <span class="n">h</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">fc2</span><span class="p">(</span><span class="n">h</span><span class="p">,</span> <span class="n">c</span><span class="p">)</span>
-</span><span id="__span-3-19"><a id="__codelineno-3-19" name="__codelineno-3-19" href="#__codelineno-3-19"></a>        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">head</span><span class="p">(</span><span class="n">h</span><span class="p">,</span> <span class="n">c</span><span class="p">)</span>  <span class="c1"># (B, num_classes) Euclidean logits</span>
+</span><span id="__span-3-3"><a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a>        <span class="c1"># Every hyperboloid width is ambient (d + 1); hidden is the spatial latent size</span>
+</span><span id="__span-3-4"><a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">fc1</span> <span class="o">=</span> <span class="n">HyperboloidHTCLinear</span><span class="p">(</span><span class="n">in_dim</span><span class="o">=</span><span class="n">in_dim</span><span class="p">,</span> <span class="n">out_dim</span><span class="o">=</span><span class="n">hidden</span> <span class="o">+</span> <span class="mi">1</span><span class="p">,</span> <span class="n">rngs</span><span class="o">=</span><span class="n">rngs</span><span class="p">)</span>
+</span><span id="__span-3-5"><a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">norm</span> <span class="o">=</span> <span class="n">HyperboloidHRCLayerNorm</span><span class="p">(</span><span class="n">dim</span><span class="o">=</span><span class="n">hidden</span> <span class="o">+</span> <span class="mi">1</span><span class="p">,</span> <span class="n">rngs</span><span class="o">=</span><span class="n">rngs</span><span class="p">)</span>
+</span><span id="__span-3-6"><a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">fc2</span> <span class="o">=</span> <span class="n">HyperboloidHTCLinear</span><span class="p">(</span><span class="n">in_dim</span><span class="o">=</span><span class="n">hidden</span> <span class="o">+</span> <span class="mi">1</span><span class="p">,</span> <span class="n">out_dim</span><span class="o">=</span><span class="n">hidden</span> <span class="o">+</span> <span class="mi">1</span><span class="p">,</span> <span class="n">rngs</span><span class="o">=</span><span class="n">rngs</span><span class="p">)</span>
+</span><span id="__span-3-7"><a id="__codelineno-3-7" name="__codelineno-3-7" href="#__codelineno-3-7"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">head</span> <span class="o">=</span> <span class="n">HyperboloidFHCNNMLR</span><span class="p">(</span>
+</span><span id="__span-3-8"><a id="__codelineno-3-8" name="__codelineno-3-8" href="#__codelineno-3-8"></a>            <span class="n">in_dim</span><span class="o">=</span><span class="n">hidden</span> <span class="o">+</span> <span class="mi">1</span><span class="p">,</span>
+</span><span id="__span-3-9"><a id="__codelineno-3-9" name="__codelineno-3-9" href="#__codelineno-3-9"></a>            <span class="n">out_dim</span><span class="o">=</span><span class="n">num_classes</span><span class="p">,</span>
+</span><span id="__span-3-10"><a id="__codelineno-3-10" name="__codelineno-3-10" href="#__codelineno-3-10"></a>            <span class="n">input_space</span><span class="o">=</span><span class="s2">"manifold"</span><span class="p">,</span>
+</span><span id="__span-3-11"><a id="__codelineno-3-11" name="__codelineno-3-11" href="#__codelineno-3-11"></a>            <span class="n">rngs</span><span class="o">=</span><span class="n">rngs</span><span class="p">,</span>
+</span><span id="__span-3-12"><a id="__codelineno-3-12" name="__codelineno-3-12" href="#__codelineno-3-12"></a>        <span class="p">)</span>
+</span><span id="__span-3-13"><a id="__codelineno-3-13" name="__codelineno-3-13" href="#__codelineno-3-13"></a>
+</span><span id="__span-3-14"><a id="__codelineno-3-14" name="__codelineno-3-14" href="#__codelineno-3-14"></a>    <span class="k">def</span><span class="w"> </span><span class="fm">__call__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">x_BAi</span><span class="p">:</span> <span class="n">jax</span><span class="o">.</span><span class="n">Array</span><span class="p">,</span> <span class="n">c</span><span class="p">:</span> <span class="nb">float</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">jax</span><span class="o">.</span><span class="n">Array</span><span class="p">:</span>
+</span><span id="__span-3-15"><a id="__codelineno-3-15" name="__codelineno-3-15" href="#__codelineno-3-15"></a>        <span class="n">h</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">fc1</span><span class="p">(</span><span class="n">x_BAi</span><span class="p">,</span> <span class="n">c</span><span class="p">)</span>
+</span><span id="__span-3-16"><a id="__codelineno-3-16" name="__codelineno-3-16" href="#__codelineno-3-16"></a>        <span class="n">h</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">norm</span><span class="p">(</span><span class="n">h</span><span class="p">,</span> <span class="n">c</span><span class="p">)</span>
+</span><span id="__span-3-17"><a id="__codelineno-3-17" name="__codelineno-3-17" href="#__codelineno-3-17"></a>        <span class="n">h</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">fc2</span><span class="p">(</span><span class="n">h</span><span class="p">,</span> <span class="n">c</span><span class="p">)</span>
+</span><span id="__span-3-18"><a id="__codelineno-3-18" name="__codelineno-3-18" href="#__codelineno-3-18"></a>        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">head</span><span class="p">(</span><span class="n">h</span><span class="p">,</span> <span class="n">c</span><span class="p">)</span>  <span class="c1"># (B, num_classes) Euclidean logits</span>
+</span><span id="__span-3-19"><a id="__codelineno-3-19" name="__codelineno-3-19" href="#__codelineno-3-19"></a>
 </span><span id="__span-3-20"><a id="__codelineno-3-20" name="__codelineno-3-20" href="#__codelineno-3-20"></a>
-</span><span id="__span-3-21"><a id="__codelineno-3-21" name="__codelineno-3-21" href="#__codelineno-3-21"></a>
-</span><span id="__span-3-22"><a id="__codelineno-3-22" name="__codelineno-3-22" href="#__codelineno-3-22"></a><span class="n">model</span> <span class="o">=</span> <span class="n">HTCClassifier</span><span class="p">(</span><span class="n">in_dim</span><span class="o">=</span><span class="mi">33</span><span class="p">,</span> <span class="n">hidden</span><span class="o">=</span><span class="mi">32</span><span class="p">,</span> <span class="n">num_classes</span><span class="o">=</span><span class="mi">10</span><span class="p">,</span> <span class="n">rngs</span><span class="o">=</span><span class="n">rngs</span><span class="p">)</span>
-</span><span id="__span-3-23"><a id="__codelineno-3-23" name="__codelineno-3-23" href="#__codelineno-3-23"></a><span class="n">x_BAi</span> <span class="o">=</span> <span class="n">Hyperboloid</span><span class="p">()</span><span class="o">.</span><span class="n">proj_batch</span><span class="p">(</span><span class="n">jnp</span><span class="o">.</span><span class="n">ones</span><span class="p">((</span><span class="mi">4</span><span class="p">,</span> <span class="mi">33</span><span class="p">)),</span> <span class="mf">1.0</span><span class="p">)</span>  <span class="c1"># (4, 33) points</span>
-</span><span id="__span-3-24"><a id="__codelineno-3-24" name="__codelineno-3-24" href="#__codelineno-3-24"></a><span class="n">logits</span> <span class="o">=</span> <span class="n">model</span><span class="p">(</span><span class="n">x_BAi</span><span class="p">)</span>                                     <span class="c1"># (4, 10)</span>
+</span><span id="__span-3-21"><a id="__codelineno-3-21" name="__codelineno-3-21" href="#__codelineno-3-21"></a><span class="n">model</span> <span class="o">=</span> <span class="n">HTCClassifier</span><span class="p">(</span><span class="n">in_dim</span><span class="o">=</span><span class="mi">33</span><span class="p">,</span> <span class="n">hidden</span><span class="o">=</span><span class="mi">32</span><span class="p">,</span> <span class="n">num_classes</span><span class="o">=</span><span class="mi">10</span><span class="p">,</span> <span class="n">rngs</span><span class="o">=</span><span class="n">rngs</span><span class="p">)</span>
+</span><span id="__span-3-22"><a id="__codelineno-3-22" name="__codelineno-3-22" href="#__codelineno-3-22"></a><span class="n">x_BAi</span> <span class="o">=</span> <span class="n">Hyperboloid</span><span class="p">()</span><span class="o">.</span><span class="n">proj_batch</span><span class="p">(</span><span class="n">jnp</span><span class="o">.</span><span class="n">ones</span><span class="p">((</span><span class="mi">4</span><span class="p">,</span> <span class="mi">33</span><span class="p">)),</span> <span class="mf">1.0</span><span class="p">)</span>  <span class="c1"># (4, 33) ambient points</span>
+</span><span id="__span-3-23"><a id="__codelineno-3-23" name="__codelineno-3-23" href="#__codelineno-3-23"></a><span class="n">logits</span> <span class="o">=</span> <span class="n">model</span><span class="p">(</span><span class="n">x_BAi</span><span class="p">,</span> <span class="mf">1.0</span><span class="p">)</span>  <span class="c1"># (4, 10)</span>
 </span></code></pre></div>
 <h3 id="pattern-2-hybrid-cnn-backbone-poincare-head">Pattern 2: Hybrid CNN backbone + Poincaré head<a class="headerlink" href="#pattern-2-hybrid-cnn-backbone-poincare-head" title="Permanent link">&para;</a></h3>
-<p>Pass the Euclidean features to the head as they are, with <code>input_space="tangent"</code>, instead of
-lifting them with <code>expmap_0</code> first. The head then scores the point <code>expmap_0</code> would give, in closed
-form, without storing that point. A lifted float32 point stops at the ball's ceiling: a longer
-feature vector is scored as if it sat on the ceiling, with a zero radial gradient. The tangent path
-stays accurate past it; at <span class="arithmatex">\(\sqrt{c}\,\lVert v\rVert = 8\)</span> the float32 error of the scores drops from
-2.0e-1 to 1.5e-6 (see
-<a href="../numerical-stability/#poincare-tangent-input">Tangent Inputs to the HNN++ and Busemann Layers</a>).
-<code>HypLinearPoincarePP</code>, <code>HypRegressionPoincareBusemann</code> and <code>HypLinearPoincareBusemann</code> take the same
-flag. Keep the default <code>input_space="manifold"</code> when the input is already a ball point, such as the
-output of an earlier Poincaré layer. <code>HypConv2DPoincare</code> already defaults to <code>input_space="tangent"</code>
-and always returns tangent vectors, so a stack of these convs takes the tangent path without
-setting the flag.</p>
-<div class="language-python highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="kn">from</span><span class="w"> </span><span class="nn">hyperbolix</span><span class="w"> </span><span class="kn">import</span> <span class="n">LearnableCurvature</span>
-</span><span id="__span-4-2"><a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>
-</span><span id="__span-4-3"><a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a><span class="k">class</span><span class="w"> </span><span class="nc">HybridCNN</span><span class="p">(</span><span class="n">nnx</span><span class="o">.</span><span class="n">Module</span><span class="p">):</span>
-</span><span id="__span-4-4"><a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a>    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">num_classes</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">rngs</span><span class="p">:</span> <span class="n">nnx</span><span class="o">.</span><span class="n">Rngs</span><span class="p">):</span>
-</span><span id="__span-4-5"><a id="__codelineno-4-5" name="__codelineno-4-5" href="#__codelineno-4-5"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">stem</span> <span class="o">=</span> <span class="n">nnx</span><span class="o">.</span><span class="n">Conv</span><span class="p">(</span><span class="mi">3</span><span class="p">,</span> <span class="mi">64</span><span class="p">,</span> <span class="n">kernel_size</span><span class="o">=</span><span class="p">(</span><span class="mi">3</span><span class="p">,</span> <span class="mi">3</span><span class="p">),</span> <span class="n">rngs</span><span class="o">=</span><span class="n">rngs</span><span class="p">)</span>  <span class="c1"># Euclidean</span>
-</span><span id="__span-4-6"><a id="__codelineno-4-6" name="__codelineno-4-6" href="#__codelineno-4-6"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">pool</span> <span class="o">=</span> <span class="k">lambda</span> <span class="n">x</span><span class="p">:</span> <span class="n">jnp</span><span class="o">.</span><span class="n">mean</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">axis</span><span class="o">=</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">))</span>               <span class="c1"># GAP</span>
-</span><span id="__span-4-7"><a id="__codelineno-4-7" name="__codelineno-4-7" href="#__codelineno-4-7"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">poincare</span> <span class="o">=</span> <span class="n">Poincare</span><span class="p">(</span><span class="n">c</span><span class="o">=</span><span class="mf">0.1</span><span class="p">)</span>
-</span><span id="__span-4-8"><a id="__codelineno-4-8" name="__codelineno-4-8" href="#__codelineno-4-8"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">curvature</span> <span class="o">=</span> <span class="n">LearnableCurvature</span><span class="p">(</span><span class="n">init_c</span><span class="o">=</span><span class="mf">0.1</span><span class="p">)</span>              <span class="c1"># per van Spengler</span>
-</span><span id="__span-4-9"><a id="__codelineno-4-9" name="__codelineno-4-9" href="#__codelineno-4-9"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">head</span> <span class="o">=</span> <span class="n">HypRegressionPoincarePP</span><span class="p">(</span>
-</span><span id="__span-4-10"><a id="__codelineno-4-10" name="__codelineno-4-10" href="#__codelineno-4-10"></a>            <span class="n">manifold_module</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">poincare</span><span class="p">,</span>
-</span><span id="__span-4-11"><a id="__codelineno-4-11" name="__codelineno-4-11" href="#__codelineno-4-11"></a>            <span class="n">in_dim</span><span class="o">=</span><span class="mi">64</span><span class="p">,</span> <span class="n">out_dim</span><span class="o">=</span><span class="n">num_classes</span><span class="p">,</span> <span class="n">rngs</span><span class="o">=</span><span class="n">rngs</span><span class="p">,</span>
-</span><span id="__span-4-12"><a id="__codelineno-4-12" name="__codelineno-4-12" href="#__codelineno-4-12"></a>            <span class="n">input_space</span><span class="o">=</span><span class="s2">&quot;tangent&quot;</span><span class="p">,</span>  <span class="c1"># takes the Euclidean features, no expmap_0</span>
-</span><span id="__span-4-13"><a id="__codelineno-4-13" name="__codelineno-4-13" href="#__codelineno-4-13"></a>        <span class="p">)</span>
-</span><span id="__span-4-14"><a id="__codelineno-4-14" name="__codelineno-4-14" href="#__codelineno-4-14"></a>
-</span><span id="__span-4-15"><a id="__codelineno-4-15" name="__codelineno-4-15" href="#__codelineno-4-15"></a>    <span class="k">def</span><span class="w"> </span><span class="fm">__call__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">images</span><span class="p">:</span> <span class="n">jax</span><span class="o">.</span><span class="n">Array</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">jax</span><span class="o">.</span><span class="n">Array</span><span class="p">:</span>
-</span><span id="__span-4-16"><a id="__codelineno-4-16" name="__codelineno-4-16" href="#__codelineno-4-16"></a>        <span class="n">c</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">curvature</span><span class="p">()</span>
-</span><span id="__span-4-17"><a id="__codelineno-4-17" name="__codelineno-4-17" href="#__codelineno-4-17"></a>        <span class="n">features</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">pool</span><span class="p">(</span><span class="n">jax</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">relu</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">stem</span><span class="p">(</span><span class="n">images</span><span class="p">)))</span>  <span class="c1"># (B, 64) Euclidean</span>
-</span><span id="__span-4-18"><a id="__codelineno-4-18" name="__codelineno-4-18" href="#__codelineno-4-18"></a>        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">head</span><span class="p">(</span><span class="n">features</span><span class="p">,</span> <span class="n">c</span><span class="p">)</span>                          <span class="c1"># (B, num_classes) logits</span>
-</span><span id="__span-4-19"><a id="__codelineno-4-19" name="__codelineno-4-19" href="#__codelineno-4-19"></a>
-</span><span id="__span-4-20"><a id="__codelineno-4-20" name="__codelineno-4-20" href="#__codelineno-4-20"></a>
-</span><span id="__span-4-21"><a id="__codelineno-4-21" name="__codelineno-4-21" href="#__codelineno-4-21"></a><span class="n">model</span> <span class="o">=</span> <span class="n">HybridCNN</span><span class="p">(</span><span class="n">num_classes</span><span class="o">=</span><span class="mi">10</span><span class="p">,</span> <span class="n">rngs</span><span class="o">=</span><span class="n">rngs</span><span class="p">)</span>
-</span><span id="__span-4-22"><a id="__codelineno-4-22" name="__codelineno-4-22" href="#__codelineno-4-22"></a><span class="n">logits</span> <span class="o">=</span> <span class="n">model</span><span class="p">(</span><span class="n">jnp</span><span class="o">.</span><span class="n">ones</span><span class="p">((</span><span class="mi">2</span><span class="p">,</span> <span class="mi">8</span><span class="p">,</span> <span class="mi">8</span><span class="p">,</span> <span class="mi">3</span><span class="p">)))</span>  <span class="c1"># (2, 10)</span>
+<p>Pass the Euclidean features to the head with <code>input_space="tangent"</code>, instead of lifting them
+with <code>expmap_0</code> first. The head then scores the point that <code>expmap_0</code> would produce in closed
+form, without storing a ball point. It therefore does not stop at the float32 ball ceiling,
+which lies at tangent norm <code>t = √c · ‖v‖ ≈ 6.32</code>. At <code>t = 8</code>, float32 matches float64 to about
+<code>1e-5</code> for <code>PoincarePPMLR</code>, and below <code>5e-7</code> for <code>PoincarePPConv2D</code> and <code>PoincareBusemannMLR</code>
+(see
+<a href="../numerical-stability/limits-by-layer/#tangent-inputs-and-large-scores-on-the-poincare-ball">Tangent inputs and large scores on the Poincaré ball</a>).</p>
+<p><code>PoincarePPLinear</code>, <code>PoincareBusemannMLR</code>, <code>PoincareBusemannLinear</code> and <code>PoincarePPConv2D</code> take
+the same <code>input_space</code> argument; pass <code>input_space="manifold"</code> when the input is already a ball
+point. <code>PoincarePPConv2D</code> always returns tangent vectors, so every layer of a stack of Poincaré
+convolutions takes <code>input_space="tangent"</code>.</p>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="k">class</span><span class="w"> </span><span class="nc">HybridCNN</span><span class="p">(</span><span class="n">nnx</span><span class="o">.</span><span class="n">Module</span><span class="p">):</span>
+</span><span id="__span-4-2"><a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">num_classes</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">rngs</span><span class="p">:</span> <span class="n">nnx</span><span class="o">.</span><span class="n">Rngs</span><span class="p">):</span>
+</span><span id="__span-4-3"><a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">stem</span> <span class="o">=</span> <span class="n">nnx</span><span class="o">.</span><span class="n">Conv</span><span class="p">(</span><span class="mi">3</span><span class="p">,</span> <span class="mi">64</span><span class="p">,</span> <span class="n">kernel_size</span><span class="o">=</span><span class="p">(</span><span class="mi">3</span><span class="p">,</span> <span class="mi">3</span><span class="p">),</span> <span class="n">rngs</span><span class="o">=</span><span class="n">rngs</span><span class="p">)</span>  <span class="c1"># Euclidean</span>
+</span><span id="__span-4-4"><a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">pool</span> <span class="o">=</span> <span class="k">lambda</span> <span class="n">x</span><span class="p">:</span> <span class="n">jnp</span><span class="o">.</span><span class="n">mean</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">axis</span><span class="o">=</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">))</span>  <span class="c1"># GAP</span>
+</span><span id="__span-4-5"><a id="__codelineno-4-5" name="__codelineno-4-5" href="#__codelineno-4-5"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">curvature</span> <span class="o">=</span> <span class="n">LearnableCurvature</span><span class="p">(</span><span class="n">init_c</span><span class="o">=</span><span class="mf">0.1</span><span class="p">)</span>
+</span><span id="__span-4-6"><a id="__codelineno-4-6" name="__codelineno-4-6" href="#__codelineno-4-6"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">head</span> <span class="o">=</span> <span class="n">PoincarePPMLR</span><span class="p">(</span>
+</span><span id="__span-4-7"><a id="__codelineno-4-7" name="__codelineno-4-7" href="#__codelineno-4-7"></a>            <span class="n">in_dim</span><span class="o">=</span><span class="mi">64</span><span class="p">,</span>
+</span><span id="__span-4-8"><a id="__codelineno-4-8" name="__codelineno-4-8" href="#__codelineno-4-8"></a>            <span class="n">out_dim</span><span class="o">=</span><span class="n">num_classes</span><span class="p">,</span>
+</span><span id="__span-4-9"><a id="__codelineno-4-9" name="__codelineno-4-9" href="#__codelineno-4-9"></a>            <span class="n">input_space</span><span class="o">=</span><span class="s2">"tangent"</span><span class="p">,</span>  <span class="c1"># takes Euclidean features directly, no expmap_0</span>
+</span><span id="__span-4-10"><a id="__codelineno-4-10" name="__codelineno-4-10" href="#__codelineno-4-10"></a>            <span class="n">rngs</span><span class="o">=</span><span class="n">rngs</span><span class="p">,</span>
+</span><span id="__span-4-11"><a id="__codelineno-4-11" name="__codelineno-4-11" href="#__codelineno-4-11"></a>        <span class="p">)</span>
+</span><span id="__span-4-12"><a id="__codelineno-4-12" name="__codelineno-4-12" href="#__codelineno-4-12"></a>
+</span><span id="__span-4-13"><a id="__codelineno-4-13" name="__codelineno-4-13" href="#__codelineno-4-13"></a>    <span class="k">def</span><span class="w"> </span><span class="fm">__call__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">images</span><span class="p">:</span> <span class="n">jax</span><span class="o">.</span><span class="n">Array</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">jax</span><span class="o">.</span><span class="n">Array</span><span class="p">:</span>
+</span><span id="__span-4-14"><a id="__codelineno-4-14" name="__codelineno-4-14" href="#__codelineno-4-14"></a>        <span class="n">c</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">curvature</span><span class="p">()</span>
+</span><span id="__span-4-15"><a id="__codelineno-4-15" name="__codelineno-4-15" href="#__codelineno-4-15"></a>        <span class="n">features</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">pool</span><span class="p">(</span><span class="n">jax</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">relu</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">stem</span><span class="p">(</span><span class="n">images</span><span class="p">)))</span>  <span class="c1"># (B, 64) Euclidean</span>
+</span><span id="__span-4-16"><a id="__codelineno-4-16" name="__codelineno-4-16" href="#__codelineno-4-16"></a>        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">head</span><span class="p">(</span><span class="n">features</span><span class="p">,</span> <span class="n">c</span><span class="p">)</span>  <span class="c1"># (B, num_classes) logits</span>
+</span><span id="__span-4-17"><a id="__codelineno-4-17" name="__codelineno-4-17" href="#__codelineno-4-17"></a>
+</span><span id="__span-4-18"><a id="__codelineno-4-18" name="__codelineno-4-18" href="#__codelineno-4-18"></a>
+</span><span id="__span-4-19"><a id="__codelineno-4-19" name="__codelineno-4-19" href="#__codelineno-4-19"></a><span class="n">model</span> <span class="o">=</span> <span class="n">HybridCNN</span><span class="p">(</span><span class="n">num_classes</span><span class="o">=</span><span class="mi">10</span><span class="p">,</span> <span class="n">rngs</span><span class="o">=</span><span class="n">rngs</span><span class="p">)</span>
+</span><span id="__span-4-20"><a id="__codelineno-4-20" name="__codelineno-4-20" href="#__codelineno-4-20"></a><span class="n">logits</span> <span class="o">=</span> <span class="n">model</span><span class="p">(</span><span class="n">jnp</span><span class="o">.</span><span class="n">ones</span><span class="p">((</span><span class="mi">2</span><span class="p">,</span> <span class="mi">8</span><span class="p">,</span> <span class="mi">8</span><span class="p">,</span> <span class="mi">3</span><span class="p">)))</span>  <span class="c1"># (2, 10)</span>
 </span></code></pre></div>
 <h3 id="pattern-3-hyperbolic-transformer-block">Pattern 3: Hyperbolic transformer block<a class="headerlink" href="#pattern-3-hyperbolic-transformer-block" title="Permanent link">&para;</a></h3>
 <div class="language-python highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="k">class</span><span class="w"> </span><span class="nc">HypTransformerBlock</span><span class="p">(</span><span class="n">nnx</span><span class="o">.</span><span class="n">Module</span><span class="p">):</span>
 </span><span id="__span-5-2"><a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a>    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">dim_ambient</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span> <span class="n">n_heads</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">rngs</span><span class="p">:</span> <span class="n">nnx</span><span class="o">.</span><span class="n">Rngs</span><span class="p">):</span>
 </span><span id="__span-5-3"><a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a>        <span class="n">d_spatial</span> <span class="o">=</span> <span class="n">dim_ambient</span> <span class="o">-</span> <span class="mi">1</span>
-</span><span id="__span-5-4"><a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">attn_norm</span> <span class="o">=</span> <span class="n">HRCLayerNorm</span><span class="p">(</span><span class="n">num_features</span><span class="o">=</span><span class="n">d_spatial</span><span class="p">,</span> <span class="n">rngs</span><span class="o">=</span><span class="n">rngs</span><span class="p">)</span>
-</span><span id="__span-5-5"><a id="__codelineno-5-5" name="__codelineno-5-5" href="#__codelineno-5-5"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">attn</span> <span class="o">=</span> <span class="n">HyperbolicSoftmaxAttention</span><span class="p">(</span>
-</span><span id="__span-5-6"><a id="__codelineno-5-6" name="__codelineno-5-6" href="#__codelineno-5-6"></a>            <span class="n">in_features</span><span class="o">=</span><span class="n">dim_ambient</span><span class="p">,</span> <span class="n">out_features</span><span class="o">=</span><span class="n">d_spatial</span><span class="p">,</span> <span class="n">num_heads</span><span class="o">=</span><span class="n">n_heads</span><span class="p">,</span> <span class="n">rngs</span><span class="o">=</span><span class="n">rngs</span><span class="p">,</span>
+</span><span id="__span-5-4"><a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">attn_norm</span> <span class="o">=</span> <span class="n">HyperboloidHRCLayerNorm</span><span class="p">(</span><span class="n">dim</span><span class="o">=</span><span class="n">dim_ambient</span><span class="p">,</span> <span class="n">rngs</span><span class="o">=</span><span class="n">rngs</span><span class="p">)</span>
+</span><span id="__span-5-5"><a id="__codelineno-5-5" name="__codelineno-5-5" href="#__codelineno-5-5"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">attn</span> <span class="o">=</span> <span class="n">HyperboloidSoftmaxAttention</span><span class="p">(</span>
+</span><span id="__span-5-6"><a id="__codelineno-5-6" name="__codelineno-5-6" href="#__codelineno-5-6"></a>            <span class="n">in_dim</span><span class="o">=</span><span class="n">dim_ambient</span><span class="p">,</span> <span class="n">out_dim</span><span class="o">=</span><span class="n">dim_ambient</span><span class="p">,</span> <span class="n">num_heads</span><span class="o">=</span><span class="n">n_heads</span><span class="p">,</span> <span class="n">rngs</span><span class="o">=</span><span class="n">rngs</span>
 </span><span id="__span-5-7"><a id="__codelineno-5-7" name="__codelineno-5-7" href="#__codelineno-5-7"></a>        <span class="p">)</span>
-</span><span id="__span-5-8"><a id="__codelineno-5-8" name="__codelineno-5-8" href="#__codelineno-5-8"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">mlp_norm</span> <span class="o">=</span> <span class="n">HRCLayerNorm</span><span class="p">(</span><span class="n">num_features</span><span class="o">=</span><span class="n">d_spatial</span><span class="p">,</span> <span class="n">rngs</span><span class="o">=</span><span class="n">rngs</span><span class="p">)</span>
-</span><span id="__span-5-9"><a id="__codelineno-5-9" name="__codelineno-5-9" href="#__codelineno-5-9"></a>        <span class="c1"># HTCLinear.out_features is spatial: mlp_in returns 4 * d_spatial + 1 ambient</span>
-</span><span id="__span-5-10"><a id="__codelineno-5-10" name="__codelineno-5-10" href="#__codelineno-5-10"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">mlp_in</span> <span class="o">=</span> <span class="n">HTCLinear</span><span class="p">(</span><span class="n">in_features</span><span class="o">=</span><span class="n">dim_ambient</span><span class="p">,</span>
-</span><span id="__span-5-11"><a id="__codelineno-5-11" name="__codelineno-5-11" href="#__codelineno-5-11"></a>                                <span class="n">out_features</span><span class="o">=</span><span class="mi">4</span> <span class="o">*</span> <span class="n">d_spatial</span><span class="p">,</span> <span class="n">rngs</span><span class="o">=</span><span class="n">rngs</span><span class="p">)</span>
-</span><span id="__span-5-12"><a id="__codelineno-5-12" name="__codelineno-5-12" href="#__codelineno-5-12"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">mlp_out</span> <span class="o">=</span> <span class="n">HTCLinear</span><span class="p">(</span><span class="n">in_features</span><span class="o">=</span><span class="mi">4</span> <span class="o">*</span> <span class="n">d_spatial</span> <span class="o">+</span> <span class="mi">1</span><span class="p">,</span>
-</span><span id="__span-5-13"><a id="__codelineno-5-13" name="__codelineno-5-13" href="#__codelineno-5-13"></a>                                 <span class="n">out_features</span><span class="o">=</span><span class="n">d_spatial</span><span class="p">,</span> <span class="n">rngs</span><span class="o">=</span><span class="n">rngs</span><span class="p">)</span>
-</span><span id="__span-5-14"><a id="__codelineno-5-14" name="__codelineno-5-14" href="#__codelineno-5-14"></a>
-</span><span id="__span-5-15"><a id="__codelineno-5-15" name="__codelineno-5-15" href="#__codelineno-5-15"></a>    <span class="k">def</span><span class="w"> </span><span class="fm">__call__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">x_BLAi</span><span class="p">:</span> <span class="n">jax</span><span class="o">.</span><span class="n">Array</span><span class="p">,</span> <span class="n">c</span><span class="p">:</span> <span class="nb">float</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">jax</span><span class="o">.</span><span class="n">Array</span><span class="p">:</span>
-</span><span id="__span-5-16"><a id="__codelineno-5-16" name="__codelineno-5-16" href="#__codelineno-5-16"></a>        <span class="n">h</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">attn</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">attn_norm</span><span class="p">(</span><span class="n">x_BLAi</span><span class="p">,</span> <span class="n">c</span><span class="p">),</span> <span class="n">c</span><span class="p">)</span>
-</span><span id="__span-5-17"><a id="__codelineno-5-17" name="__codelineno-5-17" href="#__codelineno-5-17"></a>        <span class="n">x_BLAi</span> <span class="o">=</span> <span class="n">lorentz_residual</span><span class="p">(</span><span class="n">x_BLAi</span><span class="p">,</span> <span class="n">h</span><span class="p">,</span> <span class="n">w_y</span><span class="o">=</span><span class="mf">1.0</span><span class="p">,</span> <span class="n">c</span><span class="o">=</span><span class="n">c</span><span class="p">)</span>  <span class="c1"># weighted Lorentzian midpoint</span>
-</span><span id="__span-5-18"><a id="__codelineno-5-18" name="__codelineno-5-18" href="#__codelineno-5-18"></a>        <span class="n">h</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">mlp_out</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">mlp_in</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">mlp_norm</span><span class="p">(</span><span class="n">x_BLAi</span><span class="p">,</span> <span class="n">c</span><span class="p">),</span> <span class="n">c</span><span class="p">),</span> <span class="n">c</span><span class="p">)</span>
-</span><span id="__span-5-19"><a id="__codelineno-5-19" name="__codelineno-5-19" href="#__codelineno-5-19"></a>        <span class="k">return</span> <span class="n">lorentz_residual</span><span class="p">(</span><span class="n">x_BLAi</span><span class="p">,</span> <span class="n">h</span><span class="p">,</span> <span class="n">w_y</span><span class="o">=</span><span class="mf">1.0</span><span class="p">,</span> <span class="n">c</span><span class="o">=</span><span class="n">c</span><span class="p">)</span>
+</span><span id="__span-5-8"><a id="__codelineno-5-8" name="__codelineno-5-8" href="#__codelineno-5-8"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">mlp_norm</span> <span class="o">=</span> <span class="n">HyperboloidHRCLayerNorm</span><span class="p">(</span><span class="n">dim</span><span class="o">=</span><span class="n">dim_ambient</span><span class="p">,</span> <span class="n">rngs</span><span class="o">=</span><span class="n">rngs</span><span class="p">)</span>
+</span><span id="__span-5-9"><a id="__codelineno-5-9" name="__codelineno-5-9" href="#__codelineno-5-9"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">mlp_in</span> <span class="o">=</span> <span class="n">HyperboloidHTCLinear</span><span class="p">(</span><span class="n">in_dim</span><span class="o">=</span><span class="n">dim_ambient</span><span class="p">,</span> <span class="n">out_dim</span><span class="o">=</span><span class="mi">4</span> <span class="o">*</span> <span class="n">d_spatial</span> <span class="o">+</span> <span class="mi">1</span><span class="p">,</span> <span class="n">rngs</span><span class="o">=</span><span class="n">rngs</span><span class="p">)</span>
+</span><span id="__span-5-10"><a id="__codelineno-5-10" name="__codelineno-5-10" href="#__codelineno-5-10"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">mlp_out</span> <span class="o">=</span> <span class="n">HyperboloidHTCLinear</span><span class="p">(</span>
+</span><span id="__span-5-11"><a id="__codelineno-5-11" name="__codelineno-5-11" href="#__codelineno-5-11"></a>            <span class="n">in_dim</span><span class="o">=</span><span class="mi">4</span> <span class="o">*</span> <span class="n">d_spatial</span> <span class="o">+</span> <span class="mi">1</span><span class="p">,</span> <span class="n">out_dim</span><span class="o">=</span><span class="n">dim_ambient</span><span class="p">,</span> <span class="n">rngs</span><span class="o">=</span><span class="n">rngs</span>
+</span><span id="__span-5-12"><a id="__codelineno-5-12" name="__codelineno-5-12" href="#__codelineno-5-12"></a>        <span class="p">)</span>
+</span><span id="__span-5-13"><a id="__codelineno-5-13" name="__codelineno-5-13" href="#__codelineno-5-13"></a>
+</span><span id="__span-5-14"><a id="__codelineno-5-14" name="__codelineno-5-14" href="#__codelineno-5-14"></a>    <span class="k">def</span><span class="w"> </span><span class="fm">__call__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">x_BLAi</span><span class="p">:</span> <span class="n">jax</span><span class="o">.</span><span class="n">Array</span><span class="p">,</span> <span class="n">c</span><span class="p">:</span> <span class="nb">float</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">jax</span><span class="o">.</span><span class="n">Array</span><span class="p">:</span>
+</span><span id="__span-5-15"><a id="__codelineno-5-15" name="__codelineno-5-15" href="#__codelineno-5-15"></a>        <span class="n">h</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">attn</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">attn_norm</span><span class="p">(</span><span class="n">x_BLAi</span><span class="p">,</span> <span class="n">c</span><span class="p">),</span> <span class="n">c</span><span class="p">,</span> <span class="n">causal</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
+</span><span id="__span-5-16"><a id="__codelineno-5-16" name="__codelineno-5-16" href="#__codelineno-5-16"></a>        <span class="n">x_BLAi</span> <span class="o">=</span> <span class="n">hyperboloid_residual</span><span class="p">(</span><span class="n">x_BLAi</span><span class="p">,</span> <span class="n">h</span><span class="p">,</span> <span class="n">c</span><span class="p">,</span> <span class="n">w_y</span><span class="o">=</span><span class="mf">1.0</span><span class="p">)</span>
+</span><span id="__span-5-17"><a id="__codelineno-5-17" name="__codelineno-5-17" href="#__codelineno-5-17"></a>        <span class="n">h</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">mlp_out</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">mlp_in</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">mlp_norm</span><span class="p">(</span><span class="n">x_BLAi</span><span class="p">,</span> <span class="n">c</span><span class="p">),</span> <span class="n">c</span><span class="p">),</span> <span class="n">c</span><span class="p">)</span>
+</span><span id="__span-5-18"><a id="__codelineno-5-18" name="__codelineno-5-18" href="#__codelineno-5-18"></a>        <span class="k">return</span> <span class="n">hyperboloid_residual</span><span class="p">(</span><span class="n">x_BLAi</span><span class="p">,</span> <span class="n">h</span><span class="p">,</span> <span class="n">c</span><span class="p">,</span> <span class="n">w_y</span><span class="o">=</span><span class="mf">1.0</span><span class="p">)</span>
+</span><span id="__span-5-19"><a id="__codelineno-5-19" name="__codelineno-5-19" href="#__codelineno-5-19"></a>
 </span><span id="__span-5-20"><a id="__codelineno-5-20" name="__codelineno-5-20" href="#__codelineno-5-20"></a>
-</span><span id="__span-5-21"><a id="__codelineno-5-21" name="__codelineno-5-21" href="#__codelineno-5-21"></a>
-</span><span id="__span-5-22"><a id="__codelineno-5-22" name="__codelineno-5-22" href="#__codelineno-5-22"></a><span class="n">block</span> <span class="o">=</span> <span class="n">HypTransformerBlock</span><span class="p">(</span><span class="n">dim_ambient</span><span class="o">=</span><span class="mi">9</span><span class="p">,</span> <span class="n">n_heads</span><span class="o">=</span><span class="mi">2</span><span class="p">,</span> <span class="n">rngs</span><span class="o">=</span><span class="n">rngs</span><span class="p">)</span>
-</span><span id="__span-5-23"><a id="__codelineno-5-23" name="__codelineno-5-23" href="#__codelineno-5-23"></a><span class="n">x_BLAi</span> <span class="o">=</span> <span class="n">Hyperboloid</span><span class="p">()</span><span class="o">.</span><span class="n">proj_batch</span><span class="p">(</span><span class="n">jnp</span><span class="o">.</span><span class="n">ones</span><span class="p">((</span><span class="mi">2</span><span class="p">,</span> <span class="mi">5</span><span class="p">,</span> <span class="mi">9</span><span class="p">)),</span> <span class="mf">1.0</span><span class="p">)</span>  <span class="c1"># (B=2, L=5, A=9) points</span>
-</span><span id="__span-5-24"><a id="__codelineno-5-24" name="__codelineno-5-24" href="#__codelineno-5-24"></a><span class="n">y_BLAi</span> <span class="o">=</span> <span class="n">block</span><span class="p">(</span><span class="n">x_BLAi</span><span class="p">,</span> <span class="n">c</span><span class="o">=</span><span class="mf">1.0</span><span class="p">)</span>                                  <span class="c1"># (2, 5, 9)</span>
+</span><span id="__span-5-21"><a id="__codelineno-5-21" name="__codelineno-5-21" href="#__codelineno-5-21"></a><span class="n">block</span> <span class="o">=</span> <span class="n">HypTransformerBlock</span><span class="p">(</span><span class="n">dim_ambient</span><span class="o">=</span><span class="mi">9</span><span class="p">,</span> <span class="n">n_heads</span><span class="o">=</span><span class="mi">2</span><span class="p">,</span> <span class="n">rngs</span><span class="o">=</span><span class="n">rngs</span><span class="p">)</span>
+</span><span id="__span-5-22"><a id="__codelineno-5-22" name="__codelineno-5-22" href="#__codelineno-5-22"></a><span class="n">x_BLAi</span> <span class="o">=</span> <span class="n">Hyperboloid</span><span class="p">()</span><span class="o">.</span><span class="n">proj_batch</span><span class="p">(</span><span class="n">jnp</span><span class="o">.</span><span class="n">ones</span><span class="p">((</span><span class="mi">2</span><span class="p">,</span> <span class="mi">5</span><span class="p">,</span> <span class="mi">9</span><span class="p">)),</span> <span class="mf">1.0</span><span class="p">)</span>  <span class="c1"># (B=2, L=5, A=9)</span>
+</span><span id="__span-5-23"><a id="__codelineno-5-23" name="__codelineno-5-23" href="#__codelineno-5-23"></a><span class="n">y_BLAi</span> <span class="o">=</span> <span class="n">block</span><span class="p">(</span><span class="n">x_BLAi</span><span class="p">,</span> <span class="mf">1.0</span><span class="p">)</span>  <span class="c1"># (2, 5, 9)</span>
 </span></code></pre></div>
 <h3 id="pattern-3b-helm-style-decoder-block">Pattern 3b: HELM-style decoder block<a class="headerlink" href="#pattern-3b-helm-style-decoder-block" title="Permanent link">&para;</a></h3>
-<p>The block of HELM (He et al. 2025): pre-norm, latent attention, a mixture of curvature experts, and a
-Lorentzian residual after each. <code>hidden</code> is ambient, <code>x_BSA</code> has shape <code>(B, S, hidden)</code>.</p>
+<p>The decoder block of HELM (He et al. 2025) pairs pre-norm, <code>HyperboloidMLA</code>,
+<code>HyperboloidMoE</code>, and <code>HyperboloidResidual</code>. Here <code>hidden</code> is ambient and
+<code>x_BSA</code> has shape <code>(B, S, hidden)</code>:</p>
 <div class="language-python highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="kn">import</span><span class="w"> </span><span class="nn">math</span>
-</span><span id="__span-6-2"><a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a><span class="kn">from</span><span class="w"> </span><span class="nn">hyperbolix.nn_layers</span><span class="w"> </span><span class="kn">import</span> <span class="n">HRCRMSNorm</span><span class="p">,</span> <span class="n">LorentzMLA</span><span class="p">,</span> <span class="n">LorentzMoE</span><span class="p">,</span> <span class="n">LorentzResidual</span>
-</span><span id="__span-6-3"><a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a>
-</span><span id="__span-6-4"><a id="__codelineno-6-4" name="__codelineno-6-4" href="#__codelineno-6-4"></a><span class="k">class</span><span class="w"> </span><span class="nc">HELMBlock</span><span class="p">(</span><span class="n">nnx</span><span class="o">.</span><span class="n">Module</span><span class="p">):</span>
-</span><span id="__span-6-5"><a id="__codelineno-6-5" name="__codelineno-6-5" href="#__codelineno-6-5"></a>    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">hidden</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">rngs</span><span class="p">:</span> <span class="n">nnx</span><span class="o">.</span><span class="n">Rngs</span><span class="p">):</span>
-</span><span id="__span-6-6"><a id="__codelineno-6-6" name="__codelineno-6-6" href="#__codelineno-6-6"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">attn_norm</span> <span class="o">=</span> <span class="n">HRCRMSNorm</span><span class="p">(</span><span class="n">hidden</span> <span class="o">-</span> <span class="mi">1</span><span class="p">,</span> <span class="n">rngs</span><span class="o">=</span><span class="n">rngs</span><span class="p">)</span>              <span class="c1"># SPATIAL</span>
-</span><span id="__span-6-7"><a id="__codelineno-6-7" name="__codelineno-6-7" href="#__codelineno-6-7"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">attn</span> <span class="o">=</span> <span class="n">LorentzMLA</span><span class="p">(</span>
-</span><span id="__span-6-8"><a id="__codelineno-6-8" name="__codelineno-6-8" href="#__codelineno-6-8"></a>            <span class="n">hidden</span><span class="p">,</span> <span class="n">num_heads</span><span class="o">=</span><span class="mi">8</span><span class="p">,</span> <span class="n">kv_lora_rank</span><span class="o">=</span><span class="mi">64</span><span class="p">,</span> <span class="n">qk_nope_head_dim</span><span class="o">=</span><span class="mi">32</span><span class="p">,</span>
-</span><span id="__span-6-9"><a id="__codelineno-6-9" name="__codelineno-6-9" href="#__codelineno-6-9"></a>            <span class="n">qk_rope_head_dim</span><span class="o">=</span><span class="mi">17</span><span class="p">,</span> <span class="n">v_head_dim</span><span class="o">=</span><span class="mi">33</span><span class="p">,</span> <span class="n">rngs</span><span class="o">=</span><span class="n">rngs</span><span class="p">,</span>              <span class="c1"># rope/v dims are AMBIENT</span>
-</span><span id="__span-6-10"><a id="__codelineno-6-10" name="__codelineno-6-10" href="#__codelineno-6-10"></a>        <span class="p">)</span>
-</span><span id="__span-6-11"><a id="__codelineno-6-11" name="__codelineno-6-11" href="#__codelineno-6-11"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">moe_norm</span> <span class="o">=</span> <span class="n">HRCRMSNorm</span><span class="p">(</span><span class="n">hidden</span> <span class="o">-</span> <span class="mi">1</span><span class="p">,</span> <span class="n">rngs</span><span class="o">=</span><span class="n">rngs</span><span class="p">)</span>
-</span><span id="__span-6-12"><a id="__codelineno-6-12" name="__codelineno-6-12" href="#__codelineno-6-12"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">moe</span> <span class="o">=</span> <span class="n">LorentzMoE</span><span class="p">(</span><span class="n">hidden</span><span class="p">,</span> <span class="n">inter_dim</span><span class="o">=</span><span class="mi">512</span><span class="p">,</span> <span class="n">num_routed</span><span class="o">=</span><span class="mi">8</span><span class="p">,</span> <span class="n">num_shared</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span> <span class="n">top_k</span><span class="o">=</span><span class="mi">2</span><span class="p">,</span> <span class="n">rngs</span><span class="o">=</span><span class="n">rngs</span><span class="p">)</span>
-</span><span id="__span-6-13"><a id="__codelineno-6-13" name="__codelineno-6-13" href="#__codelineno-6-13"></a>        <span class="c1"># HELM-style residual: learnable softplus weight, fixed output scale sqrt(hidden)</span>
-</span><span id="__span-6-14"><a id="__codelineno-6-14" name="__codelineno-6-14" href="#__codelineno-6-14"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">attn_res</span> <span class="o">=</span> <span class="n">LorentzResidual</span><span class="p">(</span><span class="n">scale</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">init_gamma</span><span class="o">=</span><span class="n">math</span><span class="o">.</span><span class="n">sqrt</span><span class="p">(</span><span class="n">hidden</span><span class="p">))</span>
-</span><span id="__span-6-15"><a id="__codelineno-6-15" name="__codelineno-6-15" href="#__codelineno-6-15"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">moe_res</span> <span class="o">=</span> <span class="n">LorentzResidual</span><span class="p">(</span><span class="n">scale</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">init_gamma</span><span class="o">=</span><span class="n">math</span><span class="o">.</span><span class="n">sqrt</span><span class="p">(</span><span class="n">hidden</span><span class="p">))</span>
-</span><span id="__span-6-16"><a id="__codelineno-6-16" name="__codelineno-6-16" href="#__codelineno-6-16"></a>
-</span><span id="__span-6-17"><a id="__codelineno-6-17" name="__codelineno-6-17" href="#__codelineno-6-17"></a>    <span class="k">def</span><span class="w"> </span><span class="fm">__call__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">x_BSA</span><span class="p">:</span> <span class="n">jax</span><span class="o">.</span><span class="n">Array</span><span class="p">,</span> <span class="n">c</span><span class="p">:</span> <span class="nb">float</span><span class="p">):</span>
-</span><span id="__span-6-18"><a id="__codelineno-6-18" name="__codelineno-6-18" href="#__codelineno-6-18"></a>        <span class="n">h</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">attn</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">attn_norm</span><span class="p">(</span><span class="n">x_BSA</span><span class="p">,</span> <span class="n">c</span><span class="p">,</span> <span class="n">c</span><span class="p">),</span> <span class="n">c</span><span class="p">)</span>                   <span class="c1"># causal by default</span>
-</span><span id="__span-6-19"><a id="__codelineno-6-19" name="__codelineno-6-19" href="#__codelineno-6-19"></a>        <span class="n">x_BSA</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">attn_res</span><span class="p">(</span><span class="n">x_BSA</span><span class="p">,</span> <span class="n">h</span><span class="p">,</span> <span class="n">c</span><span class="o">=</span><span class="n">c</span><span class="p">)</span>
-</span><span id="__span-6-20"><a id="__codelineno-6-20" name="__codelineno-6-20" href="#__codelineno-6-20"></a>        <span class="n">h</span><span class="p">,</span> <span class="n">stats</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">moe</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">moe_norm</span><span class="p">(</span><span class="n">x_BSA</span><span class="p">,</span> <span class="n">c</span><span class="p">,</span> <span class="n">c</span><span class="p">),</span> <span class="n">c</span><span class="p">)</span>
-</span><span id="__span-6-21"><a id="__codelineno-6-21" name="__codelineno-6-21" href="#__codelineno-6-21"></a>        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">moe_res</span><span class="p">(</span><span class="n">x_BSA</span><span class="p">,</span> <span class="n">h</span><span class="p">,</span> <span class="n">c</span><span class="o">=</span><span class="n">c</span><span class="p">),</span> <span class="n">stats</span>
+</span><span id="__span-6-2"><a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a><span class="kn">from</span><span class="w"> </span><span class="nn">hyperbolix.nn</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+</span><span id="__span-6-3"><a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a>    <span class="n">HyperboloidHRCRMSNorm</span><span class="p">,</span>
+</span><span id="__span-6-4"><a id="__codelineno-6-4" name="__codelineno-6-4" href="#__codelineno-6-4"></a>    <span class="n">HyperboloidMLA</span><span class="p">,</span>
+</span><span id="__span-6-5"><a id="__codelineno-6-5" name="__codelineno-6-5" href="#__codelineno-6-5"></a>    <span class="n">HyperboloidMoE</span><span class="p">,</span>
+</span><span id="__span-6-6"><a id="__codelineno-6-6" name="__codelineno-6-6" href="#__codelineno-6-6"></a>    <span class="n">HyperboloidResidual</span><span class="p">,</span>
+</span><span id="__span-6-7"><a id="__codelineno-6-7" name="__codelineno-6-7" href="#__codelineno-6-7"></a><span class="p">)</span>
+</span><span id="__span-6-8"><a id="__codelineno-6-8" name="__codelineno-6-8" href="#__codelineno-6-8"></a>
+</span><span id="__span-6-9"><a id="__codelineno-6-9" name="__codelineno-6-9" href="#__codelineno-6-9"></a>
+</span><span id="__span-6-10"><a id="__codelineno-6-10" name="__codelineno-6-10" href="#__codelineno-6-10"></a><span class="k">class</span><span class="w"> </span><span class="nc">HELMBlock</span><span class="p">(</span><span class="n">nnx</span><span class="o">.</span><span class="n">Module</span><span class="p">):</span>
+</span><span id="__span-6-11"><a id="__codelineno-6-11" name="__codelineno-6-11" href="#__codelineno-6-11"></a>    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">hidden</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">rngs</span><span class="p">:</span> <span class="n">nnx</span><span class="o">.</span><span class="n">Rngs</span><span class="p">):</span>
+</span><span id="__span-6-12"><a id="__codelineno-6-12" name="__codelineno-6-12" href="#__codelineno-6-12"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">attn_norm</span> <span class="o">=</span> <span class="n">HyperboloidHRCRMSNorm</span><span class="p">(</span><span class="n">dim</span><span class="o">=</span><span class="n">hidden</span><span class="p">,</span> <span class="n">rngs</span><span class="o">=</span><span class="n">rngs</span><span class="p">)</span>
+</span><span id="__span-6-13"><a id="__codelineno-6-13" name="__codelineno-6-13" href="#__codelineno-6-13"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">attn</span> <span class="o">=</span> <span class="n">HyperboloidMLA</span><span class="p">(</span>
+</span><span id="__span-6-14"><a id="__codelineno-6-14" name="__codelineno-6-14" href="#__codelineno-6-14"></a>            <span class="n">dim</span><span class="o">=</span><span class="n">hidden</span><span class="p">,</span>
+</span><span id="__span-6-15"><a id="__codelineno-6-15" name="__codelineno-6-15" href="#__codelineno-6-15"></a>            <span class="n">num_heads</span><span class="o">=</span><span class="mi">8</span><span class="p">,</span>
+</span><span id="__span-6-16"><a id="__codelineno-6-16" name="__codelineno-6-16" href="#__codelineno-6-16"></a>            <span class="n">kv_lora_rank</span><span class="o">=</span><span class="mi">64</span><span class="p">,</span>
+</span><span id="__span-6-17"><a id="__codelineno-6-17" name="__codelineno-6-17" href="#__codelineno-6-17"></a>            <span class="n">qk_nope_head_dim</span><span class="o">=</span><span class="mi">32</span><span class="p">,</span>
+</span><span id="__span-6-18"><a id="__codelineno-6-18" name="__codelineno-6-18" href="#__codelineno-6-18"></a>            <span class="n">qk_rope_head_dim</span><span class="o">=</span><span class="mi">17</span><span class="p">,</span>  <span class="c1"># ambient (spatial width 16, even)</span>
+</span><span id="__span-6-19"><a id="__codelineno-6-19" name="__codelineno-6-19" href="#__codelineno-6-19"></a>            <span class="n">v_head_dim</span><span class="o">=</span><span class="mi">33</span><span class="p">,</span>  <span class="c1"># ambient</span>
+</span><span id="__span-6-20"><a id="__codelineno-6-20" name="__codelineno-6-20" href="#__codelineno-6-20"></a>            <span class="n">rngs</span><span class="o">=</span><span class="n">rngs</span><span class="p">,</span>
+</span><span id="__span-6-21"><a id="__codelineno-6-21" name="__codelineno-6-21" href="#__codelineno-6-21"></a>        <span class="p">)</span>
+</span><span id="__span-6-22"><a id="__codelineno-6-22" name="__codelineno-6-22" href="#__codelineno-6-22"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">moe_norm</span> <span class="o">=</span> <span class="n">HyperboloidHRCRMSNorm</span><span class="p">(</span><span class="n">dim</span><span class="o">=</span><span class="n">hidden</span><span class="p">,</span> <span class="n">rngs</span><span class="o">=</span><span class="n">rngs</span><span class="p">)</span>
+</span><span id="__span-6-23"><a id="__codelineno-6-23" name="__codelineno-6-23" href="#__codelineno-6-23"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">moe</span> <span class="o">=</span> <span class="n">HyperboloidMoE</span><span class="p">(</span>
+</span><span id="__span-6-24"><a id="__codelineno-6-24" name="__codelineno-6-24" href="#__codelineno-6-24"></a>            <span class="n">dim</span><span class="o">=</span><span class="n">hidden</span><span class="p">,</span> <span class="n">inter_dim</span><span class="o">=</span><span class="mi">512</span><span class="p">,</span> <span class="n">num_routed</span><span class="o">=</span><span class="mi">8</span><span class="p">,</span> <span class="n">num_shared</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span> <span class="n">top_k</span><span class="o">=</span><span class="mi">2</span><span class="p">,</span> <span class="n">rngs</span><span class="o">=</span><span class="n">rngs</span>
+</span><span id="__span-6-25"><a id="__codelineno-6-25" name="__codelineno-6-25" href="#__codelineno-6-25"></a>        <span class="p">)</span>
+</span><span id="__span-6-26"><a id="__codelineno-6-26" name="__codelineno-6-26" href="#__codelineno-6-26"></a>        <span class="c1"># HELM-style residual: learnable softplus weight, fixed output scale sqrt(hidden)</span>
+</span><span id="__span-6-27"><a id="__codelineno-6-27" name="__codelineno-6-27" href="#__codelineno-6-27"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">attn_res</span> <span class="o">=</span> <span class="n">HyperboloidResidual</span><span class="p">(</span><span class="n">scale</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">init_gamma</span><span class="o">=</span><span class="n">math</span><span class="o">.</span><span class="n">sqrt</span><span class="p">(</span><span class="n">hidden</span><span class="p">))</span>
+</span><span id="__span-6-28"><a id="__codelineno-6-28" name="__codelineno-6-28" href="#__codelineno-6-28"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">moe_res</span> <span class="o">=</span> <span class="n">HyperboloidResidual</span><span class="p">(</span><span class="n">scale</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">init_gamma</span><span class="o">=</span><span class="n">math</span><span class="o">.</span><span class="n">sqrt</span><span class="p">(</span><span class="n">hidden</span><span class="p">))</span>
+</span><span id="__span-6-29"><a id="__codelineno-6-29" name="__codelineno-6-29" href="#__codelineno-6-29"></a>
+</span><span id="__span-6-30"><a id="__codelineno-6-30" name="__codelineno-6-30" href="#__codelineno-6-30"></a>    <span class="k">def</span><span class="w"> </span><span class="fm">__call__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">x_BSA</span><span class="p">:</span> <span class="n">jax</span><span class="o">.</span><span class="n">Array</span><span class="p">,</span> <span class="n">c</span><span class="p">:</span> <span class="nb">float</span><span class="p">):</span>
+</span><span id="__span-6-31"><a id="__codelineno-6-31" name="__codelineno-6-31" href="#__codelineno-6-31"></a>        <span class="n">h</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">attn</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">attn_norm</span><span class="p">(</span><span class="n">x_BSA</span><span class="p">,</span> <span class="n">c</span><span class="p">),</span> <span class="n">c</span><span class="p">,</span> <span class="n">causal</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+</span><span id="__span-6-32"><a id="__codelineno-6-32" name="__codelineno-6-32" href="#__codelineno-6-32"></a>        <span class="n">x_BSA</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">attn_res</span><span class="p">(</span><span class="n">x_BSA</span><span class="p">,</span> <span class="n">h</span><span class="p">,</span> <span class="n">c</span><span class="p">)</span>
+</span><span id="__span-6-33"><a id="__codelineno-6-33" name="__codelineno-6-33" href="#__codelineno-6-33"></a>        <span class="n">h</span><span class="p">,</span> <span class="n">stats</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">moe</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">moe_norm</span><span class="p">(</span><span class="n">x_BSA</span><span class="p">,</span> <span class="n">c</span><span class="p">),</span> <span class="n">c</span><span class="p">)</span>
+</span><span id="__span-6-34"><a id="__codelineno-6-34" name="__codelineno-6-34" href="#__codelineno-6-34"></a>        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">moe_res</span><span class="p">(</span><span class="n">x_BSA</span><span class="p">,</span> <span class="n">h</span><span class="p">,</span> <span class="n">c</span><span class="p">),</span> <span class="n">stats</span>
 </span></code></pre></div>
-<p>Add <code>moe_sequence_balance_loss(stats, alpha=1e-4)</code> to the loss, and call
-<code>block.moe.update_bias(stats.mask, speed)</code> after each optimizer step (<code>RoutingBias</code> is not trained by
-gradient). The token table is a <code>LorentzEmbedding(vocab, hidden, rngs=rngs, c=c)</code>; train it with
-<code>riemannian_adam</code> inside the same <code>nnx.Optimizer</code> as the Euclidean weights. The expert curvatures start
-at <code>linspace(0.1, 2.0, E)</code>; <code>expert_curvatures=[1.0] * E</code> together with <code>learnable_curvature=False</code> reproduces the released HELM
+<p>Add <code>moe_sequence_balance_loss(stats, alpha=1e-4)</code> to the loss. After each optimizer step, call
+<code>block.moe.update_bias(stats.mask, speed)</code>, because the gradient does not train <code>RoutingBias</code>.
+Build the token table with <code>HyperboloidEmbedding(num_embeddings=vocab, dim=hidden, c=c, rngs=rngs)</code>,
+and train it with <code>riemannian_adam</code> in the same <code>nnx.Optimizer</code> as the Euclidean weights. The
+curvatures of the routed experts start at <code>linspace(0.1, 2.0, E)</code> and are learnable by default;
+pass <code>expert_curvatures=[1.0] * E, learnable_curvature=False</code> to match the released HELM
 checkpoint.</p>
-<h2 id="common-pitfalls">Common Pitfalls<a class="headerlink" href="#common-pitfalls" title="Permanent link">&para;</a></h2>
-<h3 id="1-wrong-channel-count-ambient-vs-spatial">1. Wrong channel count (ambient vs. spatial)<a class="headerlink" href="#1-wrong-channel-count-ambient-vs-spatial" title="Permanent link">&para;</a></h3>
-<p>By far the most common construction bug. If a hyperboloid layer raises an
-incomprehensible shape error during the first call, check whether you passed
-spatial dim (<code>d</code>) where it wanted ambient (<code>d+1</code>), or vice versa.</p>
-<h3 id="2-leaving-version_idx-dynamic-under-jit">2. Leaving <code>version_idx</code> dynamic under JIT<a class="headerlink" href="#2-leaving-version_idx-dynamic-under-jit" title="Permanent link">&para;</a></h3>
-<p><code>Poincare.dist</code> and <code>dist_0</code> take a <code>version_idx</code> selecting between formulations.
-Keep it static under JIT, so only the selected variant compiles; see
-<a href="../batching-jit/#static-vs-dynamic-arguments">Static vs Dynamic Arguments</a>.</p>
-<h3 id="3-using-a-euclidean-dropout-layernorm-on-hyperboloid-points">3. Using a Euclidean <code>Dropout</code> / <code>LayerNorm</code> on hyperboloid points<a class="headerlink" href="#3-using-a-euclidean-dropout-layernorm-on-hyperboloid-points" title="Permanent link">&para;</a></h3>
-<p>A point on the hyperboloid satisfies <span class="arithmatex">\(\langle x, x \rangle_L = -1/c\)</span> —
-elementwise zeroing or affine normalization breaks the constraint and produces
-silent NaNs downstream. Use the manifold-aware variants: <code>HRCDropout</code>,
-<code>HRCLayerNorm</code>, <code>HRCRMSNorm</code>, <code>HRCBatchNorm</code>. (Poincaré has its own
-<code>PoincareBatchNorm2D</code> for conv stacks.)</p>
-<h3 id="4-forgetting-to-project-the-input">4. Forgetting to project the input<a class="headerlink" href="#4-forgetting-to-project-the-input" title="Permanent link">&para;</a></h3>
-<p>If you build a hyperboloid point by hand (e.g. constraint projection from a
-Euclidean backbone) and feed it to a hyperbolic layer, float32 drift can violate
-the Lorentz constraint after a few training steps. Cheap insurance:</p>
+<h2 id="common-pitfalls">Common pitfalls<a class="headerlink" href="#common-pitfalls" title="Permanent link">&para;</a></h2>
+<h3 id="wrong-channel-count-ambient-vs-spatial">Wrong channel count (ambient vs. spatial)<a class="headerlink" href="#wrong-channel-count-ambient-vs-spatial" title="Permanent link">&para;</a></h3>
+<p>Every <code>Hyperboloid</code> layer, normalization, and positional encoding expects
+ambient dimension <code>d + 1</code>; every <code>Poincare</code> and <code>ProperVelocity</code> layer expects
+spatial dimension <code>d</code>. If a layer raises a shape error on the first call, check
+whether you passed spatial <code>d</code> instead of ambient <code>d + 1</code> (or vice versa).</p>
+<h3 id="a-traced-smoothed-flag-under-jit">A traced <code>smoothed</code> flag under JIT<a class="headerlink" href="#a-traced-smoothed-flag-under-jit" title="Permanent link">&para;</a></h3>
+<p><code>Hyperboloid.dist</code> and <code>Hyperboloid.dist_0</code> accept a keyword-only
+<code>smoothed: bool = False</code> flag that must stay static under <code>jax.jit</code>
+(<code>static_argnames=["smoothed"]</code>); passing a traced value raises <code>TypeError</code>.
+See <a href="../batching-jit/#static-vs-dynamic-arguments">Static vs dynamic arguments</a>.</p>
+<h3 id="euclidean-dropout-or-layernorm-on-hyperboloid-points">Euclidean <code>Dropout</code> or <code>LayerNorm</code> on hyperboloid points<a class="headerlink" href="#euclidean-dropout-or-layernorm-on-hyperboloid-points" title="Permanent link">&para;</a></h3>
+<p>A point on the hyperboloid satisfies <span class="arithmatex">\(\langle x, x \rangle_L = -1/c\)</span>. Zeroing elements or
+applying a Euclidean affine normalization breaks this constraint and causes NaNs further down.
+Use the hyperboloid layers instead: <code>HyperboloidHRCDropout</code>, <code>HyperboloidHRCLayerNorm</code>,
+<code>HyperboloidHRCRMSNorm</code>, <code>HyperboloidHRCBatchNorm</code>, <code>HyperboloidFGGBatchNorm</code>,
+<code>HyperboloidGyroBatchNorm</code> or <code>HyperboloidGyroRMSNorm</code>. Stacks of Poincaré convolutions use
+<code>PoincareBatchNorm2D</code>.</p>
+<h3 id="hand-built-inputs-that-are-not-projected">Hand-built inputs that are not projected<a class="headerlink" href="#hand-built-inputs-that-are-not-projected" title="Permanent link">&para;</a></h3>
+<p>If you build a hyperboloid point by hand and feed it to a hyperbolic layer,
+project it with <code>Hyperboloid.proj</code> (or build it via <code>spatial_to_hyperboloid</code>)
+so it satisfies the sheet constraint:</p>
 <div class="language-python highlight"><pre><span></span><code><span id="__span-7-1"><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="n">hyperboloid</span><span class="p">,</span> <span class="n">c</span> <span class="o">=</span> <span class="n">Hyperboloid</span><span class="p">(),</span> <span class="mf">1.0</span>
-</span><span id="__span-7-2"><a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a><span class="n">x_BAi</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">concatenate</span><span class="p">([</span><span class="n">jnp</span><span class="o">.</span><span class="n">ones</span><span class="p">((</span><span class="mi">4</span><span class="p">,</span> <span class="mi">1</span><span class="p">)),</span> <span class="mf">0.1</span> <span class="o">*</span> <span class="n">jnp</span><span class="o">.</span><span class="n">ones</span><span class="p">((</span><span class="mi">4</span><span class="p">,</span> <span class="mi">32</span><span class="p">))],</span> <span class="n">axis</span><span class="o">=-</span><span class="mi">1</span><span class="p">)</span>  <span class="c1"># hand-built, (4, 33)</span>
+</span><span id="__span-7-2"><a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a><span class="n">x_BAi</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">concatenate</span><span class="p">([</span><span class="n">jnp</span><span class="o">.</span><span class="n">ones</span><span class="p">((</span><span class="mi">4</span><span class="p">,</span> <span class="mi">1</span><span class="p">)),</span> <span class="mf">0.1</span> <span class="o">*</span> <span class="n">jnp</span><span class="o">.</span><span class="n">ones</span><span class="p">((</span><span class="mi">4</span><span class="p">,</span> <span class="mi">32</span><span class="p">))],</span> <span class="n">axis</span><span class="o">=-</span><span class="mi">1</span><span class="p">)</span>  <span class="c1"># (4, 33)</span>
 </span><span id="__span-7-3"><a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a>
 </span><span id="__span-7-4"><a id="__codelineno-7-4" name="__codelineno-7-4" href="#__codelineno-7-4"></a><span class="n">x_BAi</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">vmap</span><span class="p">(</span><span class="n">hyperboloid</span><span class="o">.</span><span class="n">proj</span><span class="p">,</span> <span class="n">in_axes</span><span class="o">=</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="kc">None</span><span class="p">))(</span><span class="n">x_BAi</span><span class="p">,</span> <span class="n">c</span><span class="p">)</span>
-</span><span id="__span-7-5"><a id="__codelineno-7-5" name="__codelineno-7-5" href="#__codelineno-7-5"></a><span class="c1"># ... feed into hyperbolic layers</span>
 </span></code></pre></div>
-<p><code>proj</code> is idempotent on valid points and adds negligible cost.</p>
-<h2 id="see-also">See Also<a class="headerlink" href="#see-also" title="Permanent link">&para;</a></h2>
+<p><code>proj</code> is idempotent on already-valid points.</p>
+<h2 id="see-also">See also<a class="headerlink" href="#see-also" title="Permanent link">&para;</a></h2>
 <ul>
-<li><strong><a href="../../api-reference/nn-layers/">API Reference: NN Layers</a></strong> — full constructor and call signatures</li>
-<li><strong><a href="../manifolds/">Manifolds Guide</a></strong> — convention cheat-sheet, Euclidean→manifold lifts, isometry mappings</li>
-<li><strong><a href="../numerical-stability/">Numerical Stability Guide</a></strong> — when to use float64, where each model's chart stops, safe norms</li>
-<li><strong><a href="../optimizers/">Riemannian Optimizers Guide</a></strong> — when (rarely) you need Riemannian optimization</li>
+<li><a href="../../api-reference/nn-layers/">API reference: NN layers</a>: every constructor and call signature.</li>
+<li><a href="../manifolds/">Manifolds</a>: dimension and curvature conventions, lifts from Euclidean features, and isometry maps.</li>
+<li><a href="../numerical-stability/">Numerical stability</a>: when to use float64, where each model stops, and the limits of each layer.</li>
+<li><a href="../optimizers/">Riemannian optimizers</a>: the few cases that need a Riemannian optimizer.</li>
 </ul>
 
 
@@ -2711,10 +3021,10 @@ the Lorentz constraint after a few training steps. Cheap insurance:</p>
     
       
       
-      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.instant", "navigation.tracking", "navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "search.suggest", "search.highlight", "content.code.copy", "content.code.annotate", "content.tabs.link"], "search": "../../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": {"provider": "mike"}}</script>
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.instant", "navigation.tracking", "navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "search.suggest", "search.highlight", "content.code.copy", "content.code.annotate", "content.tabs.link"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": {"provider": "mike"}}</script>
     
     
-      <script src="../../assets/javascripts/bundle.79ae519e.min.js"></script>
+      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
       
         <script src="../../javascripts/mathjax.js"></script>
       
