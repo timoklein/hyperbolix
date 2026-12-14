@@ -1306,8 +1306,9 @@ def test_zero_kernel_row_scores_minus_alpha_log_cosh(manifold_name, input_space,
     ``safe_normalize`` turns the row into the zero direction, for which the Busemann argument ``cosh a - sinh a·⟨v, x̂⟩``
     is ``cosh a``. The hyperboloid point path always gave that (its chord form adds the deficit ``1 - ‖v‖²``); the ball
     point path gave ``log(sinh²(a/2))/√c`` (``-inf`` at the origin, so the score was ``+inf``), and both tangent paths
-    the same below their seam at ``a = 2`` and ``(a - log 4 + log(1 + 3e^{-2a}))/√c`` above it, a jump of ``log 2/√c``
-    at the seam. Checked at the origin (the score is the bias there), near it, on both sides of the seam and at ``a = 6``,
+    the same below their seam at ``a = 2`` and ``(a - log 4 + log(1 + 3e^{-2a}))/√c`` above it, a jump of about
+    ``0.34/√c`` at the seam. Checked at the origin (the score is the bias there), near it, on both sides of the seam and
+    at ``a = 6``,
     with two generic rows beside it, against ``_np_busemann_scores``; the linear layers through their output map.
     float32 is compared with the oracle at the float32-rounded input.
     """

@@ -1282,13 +1282,13 @@ def _busemann_tangent(v: Float[Array, "dim"], omega: Float[Array, "dim"], c: Sca
     derivative) → 2.6e-7. For ``ω`` aligned with ``v̂`` the input and kernel gradients are off by 0.1
     or more from t = 5, on the ball route too.
 
-    ``ω`` must be unit, as for :func:`_busemann`. The ``t > 1`` form uses ``‖ω‖ = 1``, so its
+    ``ω`` must be unit or the zero vector, as for :func:`_busemann`. The ``t > 1`` form uses ``‖ω‖ = 1``, so its
     ``ω``-gradient differs from the ball route's by a multiple of ``ω``, which the row normalization
     of the Busemann layers projects out.
 
     Args:
         v: Tangent vector at the origin, shape (dim,)
-        omega: Unit ideal direction, shape (dim,)
+        omega: Unit ideal direction, or the zero vector, shape (dim,)
         c: Curvature (positive)
 
     Returns:
@@ -1670,7 +1670,9 @@ class Poincare(ManifoldBase):
         """Closed-form Poincaré Busemann function ``B^v(x) = (1/√c)·log(‖v - √c·x‖²/(1 - c‖x‖²))``.
 
         Point-to-horosphere coordinate (Chen et al. 2026, Eq. 3). ``v`` must be a *unit*
-        direction — it is **not** normalized internally. Single point ``(d,)`` → scalar; use
+        direction (it is **not** normalized internally) or the zero vector, which gives
+        ``log(cosh a)/√c`` with ``a = √c·d(0, x)``, the value of
+        ``log(cosh a - sinh a·⟨v, x̂⟩)/√c`` at ``v = 0``. Single point ``(d,)`` → scalar; use
         :func:`jax.vmap` for batching and over a direction set. ``B^v(origin) = 0``, and it
         matches :meth:`Hyperboloid.busemann` under the Poincaré↔Hyperboloid isometry.
 
@@ -1685,7 +1687,7 @@ class Poincare(ManifoldBase):
         """``busemann(expmap_0(v), omega, c)`` from the tangent vector ``v``, without the ball point.
 
         Private: the tangent-input path of the Busemann layers (see :func:`_busemann_tangent`).
-        ``omega`` must be a unit direction.
+        ``omega`` must be a unit direction or the zero vector.
         """
         return _busemann_tangent(self._cast(v), self._cast(omega), self._cast_c(c))
 

@@ -2752,7 +2752,7 @@ def _busemann_tangent(v: Float[Array, "dim_plus_1"], omega: Float[Array, "dim"],
 
     Args:
         v: Tangent vector at the origin in ambient representation, shape (dim+1,)
-        omega: Unit ideal direction (spatial), shape (dim,)
+        omega: Unit ideal direction (spatial), or the zero vector, shape (dim,)
         c: Curvature (positive)
 
     Returns:
@@ -3190,7 +3190,7 @@ class Hyperboloid(ManifoldBase):
         """``busemann(expmap_0(v), omega, c)`` from the tangent vector ``v = (0, v_s)``, without the lifted point.
 
         Private: the tangent-input path of the Busemann layers (see :func:`_busemann_tangent`).
-        ``omega`` must be a unit spatial direction; the time slot ``v[0]`` is not read.
+        ``omega`` must be a unit spatial direction or the zero vector; the time slot ``v[0]`` is not read.
         """
         return _busemann_tangent(self._cast(v), self._cast(omega), self._cast_c(c))
 
