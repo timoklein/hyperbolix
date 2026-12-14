@@ -1,8 +1,9 @@
 """Hyperboloid (Lorentz) model of hyperbolic space.
 
 Points live in ambient ``R^(dim+1)`` on the upper sheet ``-x₀² + ‖x_s‖² = -1/c``, ``x₀ > 0``, with
-sectional curvature ``-c``; ``x₀`` is the time coordinate and ``x_s`` the spatial part. Every function
-takes single points; batch with ``jax.vmap``. Keep ``c`` a traced argument so it can be learned.
+sectional curvature ``-c``; ``x₀`` is the time coordinate and ``x_s`` the spatial part. The geometric
+functions take single points; batch with ``jax.vmap`` (the batched exceptions are listed on
+``Hyperboloid``). Keep ``c`` a traced argument so it can be learned.
 
     >>> import jax
     >>> import jax.numpy as jnp
@@ -121,9 +122,13 @@ def _time_slot(x_spatial: Float[Array, "... n"], inv_c: Float[Array, "..."]) -> 
 
     The custom JVP states the derivative autodiff would derive, ``∂x₀/∂x_s = x_s/x₀`` and
     ``∂x₀/∂(1/c) = 1/(2x₀)``, and changes no forward bit. It exists for the ``optimization_barrier`` on
-    ``1/x₀``: without it XLA:GPU fuses the backward's reduction with the full ``(B, n)`` cotangent and leaves
-    the ``pad`` that re-embeds the spatial cotangent as a standalone copy of the batch, which slowed float32
-    ``proj`` and ``expmap_0`` gradients at batch sizes of 1e6 and above. Do not remove the barrier.
+    ``1/x₀``. The effect is conditional: in float32 on jax 0.9.1, at batch sizes of 1e6 and above, and only
+    for a backward that materialises the full ``(B, n)`` cotangent (``jax.grad`` of a sum over the output,
+    or a backward whose output is the gradient itself), XLA:GPU fused the backward's reduction with that
+    cotangent and left the ``pad`` that re-embeds the spatial cotangent as a standalone copy of the batch,
+    which slowed ``proj`` and ``expmap_0`` gradients. When the gradient feeds a scalar loss such as
+    ``mean(proj(x)**2)``, the ``pad`` fuses into the loss reduction and the barrier changes nothing. Do not
+    remove the barrier.
 
     Args:
         x_spatial: Spatial part ``x_s``, reduced over the last axis
@@ -195,6 +200,10 @@ def _addition(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c: S
         x: Hyperboloid point, shape (dim+1,)
         y: Hyperboloid point, shape (dim+1,)
         c: Curvature (positive)
+
+    References:
+        Chen et al. "Riemannian batch normalization: A gyro approach." arXiv:2509.07115v2, 2025, Eq. (26).
+        Shi et al. "Intrinsic Lorentz Neural Network." ICLR 2026, Eq. (1).
     """
     res_s_D = _addition_spatial(x, y, c)
     # `_time_slot` directly, not `_proj(concatenate([0, s]))`: the round trip slows the GPU backward.
@@ -295,6 +304,10 @@ def _gyro_difference(
         y: Hyperboloid point, shape (dim+1,)
         c: Curvature (positive)
         close_pairs: Static flag for the coordinate-difference branch of close pairs
+
+    References:
+        Chen et al. "Riemannian batch normalization: A gyro approach." arXiv:2509.07115v2, 2025, Eq. (26).
+        Shi et al. "Intrinsic Lorentz Neural Network." ICLR 2026, Eq. (1).
     """
     res_s_D = _gyro_difference_spatial(x, y, c, close_pairs)
     inv_c = jnp.asarray(1.0, dtype=x.dtype) / jnp.asarray(c, dtype=x.dtype)
@@ -404,9 +417,14 @@ def _half_angle(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c:
     * Each quotient ends in a division: a product with a reciprocal would be contracted into an FMA,
       breaking ``w(y, x) == -w(x, y)``. A coincident pair gives ``S = 0`` exactly.
 
-    A close pair is resolved to the stored points' own rounding. Under ``jit`` the value is NaN once ``c·lo²``
-    falls below the smallest normal number (``lo`` the power of two near the largest spatial entry): in
-    float32, ``c`` below 2.2e-13 for a point whose spatial entries are all below 2.3e-13.
+    A close pair is resolved to the stored points' own rounding. Under ``jit`` the value, and with it ``dist``
+    and its gradient, is NaN once ``c·lo²`` falls below the smallest normal number (``lo`` the power of two
+    near the largest spatial entry): in float32, ``c`` below 2.2e-13 for a point whose spatial entries are
+    all below 2.3e-13. For a spatial part
+    whose largest entry is below 2.5e-32 (float32; 1e-258 float64), ``dist`` against a point at the origin
+    returns 0 with every derivative 0. The Hessian of ``dist`` against a point at the origin overflows in its
+    intermediates under ``jax.hessian`` and ``jacfwd(jacfwd)`` for a spatial part from about 3e-32 to 6e-26
+    (float32; 1e-256 to 7e-206 float64), while reverse over reverse stays finite there.
 
     Args:
         x: Hyperboloid point, shape (dim+1,)
@@ -716,7 +734,7 @@ def _dist_squared(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], 
     Maclaurin series of ``arcsinh(S)/S``, so the value is exactly 0 at ``x == y`` and every derivative is
     right. Above the seam it is ``arcsinh(S)²``, because ``S²`` leaves the float32 range before ``d²`` does.
     A double ``where`` feeds the unselected arm a safe argument. ``4/c`` is applied last, since ``(4/c)·S²``
-    alone overflows float32 at ``θ = 88.7``.
+    alone overflows float32 where ``d²`` is about 7,900 (``θ = 88.7`` at ``c = 1``).
 
     Args:
         x: Hyperboloid point, shape (dim+1,)
@@ -776,7 +794,8 @@ def _dist_0(x: Float[Array, "dim_plus_1"], c: ScalarCurvature, smoothed: bool = 
 
     Both arms read the radius off the spatial part ``x_s`` and ignore ``x₀``, so a raw ``jax.grad`` has
     its support on ``x_s``; it differs from the gradient through ``x₀`` by a multiple of the constraint
-    normal, and the Riemannian gradient is the same.
+    normal, so after ``_egrad2rgrad`` or ``_tangent_proj`` the Riemannian gradient is identical and
+    optimizers are unaffected.
 
     Args:
         x: Hyperboloid point, shape (dim+1,)
@@ -797,7 +816,9 @@ def _expmap_spatial(v_s_D: Float[Array, "dim"], x_A: Float[Array, "dim_plus_1"],
            = c·‖perp‖² + τ²         otherwise,          v_s = rho·x̂ + perp,  τ = rho/x₀
 
     Nothing divides by ``‖v‖``, so every derivative is right at ``v = 0``. Both forms are sums of non-negative
-    terms; the literal ``⟨v, v⟩_L`` returns 0 for small steps at large radius. The sums of squares are plain
+    terms. The literal ``sqrt(⟨v, v⟩_L)`` subtracts two numbers of size ``(cosh(a)·‖v‖)²``: in float32 at
+    ``c = 1``, on the unit radial tangent scaled to Riemannian norm 1e-3, it returns 8.457e-4 at ``a = 8`` and
+    exactly 0 from ``a = 11`` on, where the map degenerates into ``x + v``. The sums of squares are plain
     ``_sqnorm``, since the rescaled norm loses the float32 second derivative below a norm of 1e-19.
 
     Args:
@@ -1199,8 +1220,9 @@ def _tangent_at_origin_cartesian(
     ``v_s - (v₀/(x₀ + 1/√c))·x_s`` with ``v₀ = ⟨x_s, v_s⟩/x₀``. The metric at the origin is Euclidean, so
     Euclidean products of these vectors are the tangent inner products at ``x``. ``_tangent_norm``,
     ``_tangent_inner`` and ``_expmap_spatial`` use it for ``√c·‖x_s‖ <= _NEAR_ORIGIN``: the radial split
-    divides by ``‖x_s‖``, and its gradient in a near-origin base point carries an error of about
-    ``eps/(√c·‖x_s‖)``. This form has no such divisor; at large radius it would cancel, so the split stays
+    divides by ``‖x_s‖``, and its gradient in a near-origin base point carries an absolute error of about
+    ``eps/(√c·‖x_s‖)`` times its natural scale ``√c·‖u‖·‖v‖``, while the true gradient there is
+    ``O(‖x_s‖)``. This form has no such divisor; at large radius it would cancel, so the split stays
     there. The arm is fed the origin where ``near_origin`` is false.
 
     Args:
@@ -1406,8 +1428,9 @@ def _log_radius_concat(
     coordinate is the reference spelling ``sqrt(1/c + s²·Σᵢ (tᵢ² - 1/c))``, whose cancellation near the
     origin ``s² ≈ 1/N`` damps to a few eps in float32. ``N = 1`` reduces exactly to ``_hcat``.
 
-    The digamma difference is a shrink (``s ≤ 1``); the Shi et al. reference implementation has the
-    arguments the other way round, which amplifies the radius by ≈ √N per concatenation.
+    The digamma difference is a shrink (``s ≤ 1``). The Shi et al. 2026 reference implementation had the two
+    arguments the other way round, which amplifies the radius by ≈ √N per concatenation; the init coupled to
+    this order is ``HyperboloidILNNConv2D.init_scale``.
 
     Args:
         points: N points in (d+1)-dimensional ambient space, shape (N, d+1).
@@ -1753,8 +1776,10 @@ class Hyperboloid(ManifoldBase):
     """Hyperboloid (Lorentz) model ``-x₀² + ‖x_s‖² = -1/c``, ``x₀ > 0``, with sectional curvature ``-c``.
 
     Every operation casts its array inputs and ``c`` to the manifold's dtype and computes in it. Points
-    have ``dim + 1`` ambient coordinates, the time coordinate first. Operations take single points; batch
-    them with ``jax.vmap``. The curvature is an argument of every operation, not stored on the manifold.
+    have ``dim + 1`` ambient coordinates, the time coordinate first. The geometric operations take single
+    points; batch them with ``jax.vmap``. The exceptions are ``proj_batch`` and ``embed_spatial_0`` (any
+    leading dimensions), ``compute_mlr`` (a batch of points), and ``hcat`` and ``log_radius_concat`` (``N``
+    points into one). The curvature is an argument of every operation, not stored on the manifold.
 
     Parameters
     ----------
@@ -1766,7 +1791,7 @@ class Hyperboloid(ManifoldBase):
     >>> import jax.numpy as jnp
     >>> from hyperbolix.manifolds.hyperboloid import Hyperboloid
     >>> manifold = Hyperboloid(dtype=jnp.float64)
-    >>> o = manifold.origin(0.5, dim=3)
+    >>> o = manifold.origin(0.5, dim=3)  # `dim` of origin is the ambient length: a point of H^2 in R^3
     """
 
     _MIN_POINT_DIM = 2  # the time coordinate and at least one spatial coordinate
@@ -1785,7 +1810,9 @@ class Hyperboloid(ManifoldBase):
         Its two terms are each ``O(cosh²(a)/c)`` and cancel, so its absolute error is about ``eps·cosh²(a)/c``
         (float32, ``c = 1``: 0.26 at ``a = 8``, 1 at ``a ≈ 8.7``). Do not use it to form distances, check
         membership or recover ``⟨x, x⟩_L = -1/c``: ``dist``, ``sqdist``, ``tangent_inner`` and ``is_in_manifold``
-        are cancellation-free. See ``docs/user-guide/numerical-stability/limits-by-manifold.md#hyperboloid``.
+        are cancellation-free. See ``docs/user-guide/numerical-stability/limits-by-manifold.md#hyperboloid``;
+        the layers that still form ``⟨x, y⟩_L`` by a matrix product, and carry this error at large radius, are
+        listed in ``docs/user-guide/numerical-stability/limits-by-layer.md``.
         """
         return _minkowski_inner(self._cast(x), self._cast(y))
 
@@ -2015,6 +2042,11 @@ class Hyperboloid(ManifoldBase):
         The point-to-horosphere coordinate of ``x`` toward the ideal direction ``v``. ``v`` must be a unit
         spatial vector (``d`` coordinates) and is not normalized internally. ``B^v(origin) = 0``. The argument
         is formed without cancellation, so a far point aligned with ``v`` keeps its accuracy.
+
+        See Also
+        --------
+        For an *asymmetric* quasimetric energy, compose this Busemann coordinate with an
+        external Euclidean quasimetric (e.g. IQE/MRN).
         """
         return _busemann(self._cast(x), self._cast(v), self._cast_c(c))
 
