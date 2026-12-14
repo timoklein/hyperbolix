@@ -581,8 +581,9 @@ class HyperboloidFullAttention(_HyperboloidAttentionBase):
     to the working dtype.
 
     Three differences from Hypformer. The temperature is ``tau = exp(log_tau)``, positive for any
-    parameter value, where Hypformer's raw learnable scale can reach 0 or below and make each query
-    attend to its farthest keys. Hypformer's score bias, one scalar for every key, cancels in the
+    parameter value, where an optimizer step can drive Hypformer's raw learnable scale to 0 or
+    below, and a negative scale flips the softmax so each query attends to its farthest keys.
+    Hypformer's score bias, one scalar for every key, cancels in the
     softmax and is omitted. The constant is ``2/c`` where Hypformer writes the ``c = 1`` value 2;
     the weights are the same, but the score is the scaled negative squared distance for any ``c``.
 

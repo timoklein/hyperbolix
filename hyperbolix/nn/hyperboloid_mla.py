@@ -74,7 +74,8 @@ class HyperboloidMLA(nnx.Module):
     HELM's direct query projection (``q_lora_rank = 0``) is implemented, without YaRN's ``mscale``
     and without a KV cache. The temperature is learned as the parameter ``log_tau``,
     ``tau = exp(log_tau)``: HELM learns ``tau`` itself, which an update can drive to 0 or below,
-    where the softmax favors the farthest keys. Weight decay on ``log_tau`` pulls ``tau`` toward 1.
+    and a negative ``tau`` flips the softmax toward the farthest keys. Weight decay on ``log_tau``
+    pulls ``tau`` toward 1.
 
     In float32 a score is off by about ``eps cosh(a_q) cosh(a_k) / (c tau)``, with ``a`` the scaled
     radius ``sqrt(c) d(0, x)`` of a query or key; near ``a = 8`` the attention weights are wrong but
@@ -116,18 +117,23 @@ class HyperboloidMLA(nnx.Module):
         How ``hyperboloid_midpoint`` forms each head's centroid. ``"gemm"`` (the default, HELM's) takes
         one matrix product and ``O(S T)`` memory per head, but its normalizer has relative error up to
         ``eps cosh^2(a)`` at value radius ``a``, inaccurate past about ``a = 6`` in float32. ``"variance"``
-        is cancellation-free but builds a ``(B, H, S, T, v_head_dim - 1)`` intermediate.
+        is cancellation-free but builds a ``(B, H, S, T, v_head_dim - 1)`` intermediate; use it for
+        short sequences or far-out values.
     score_precision : jax.lax.PrecisionLike, optional
         Precision of the two score einsums (default: ``MATMUL_PRECISION``, ``HIGHEST``).
         ``jax.lax.Precision.DEFAULT`` (TF32 on float32 GPU tensor cores) is faster but adds TF32
         rounding to the score's cancellation; use it only while queries and keys stay below about
         ``a = 4``. The centroid product stays ``HIGHEST``; the projections follow JAX's default.
+        HELM's code runs the score and centroid products at the framework default.
     score_dtype : DTypeLike or None, optional
         Dtype in which the query and key time coordinates are rebuilt and the two score einsums run
         (default: None, the working dtype); the rest of the score runs in it promoted to at least
-        float32, and the weights return in the working dtype. ``jnp.float32`` makes a bfloat16
+        float32, the softmax in the working dtype promoted to at least float32, and the weights
+        return in the working dtype. ``jnp.float32`` makes a bfloat16
         forward's score error about ``2^16`` times smaller; ``jnp.float64`` (with ``jax_enable_x64``)
-        gives a float32 forward float64 scores. A dtype narrower than the input raises ``ValueError``.
+        gives a float32 forward float64 scores. A dtype the working dtype does not promote to
+        (``promote_types(score_dtype, working dtype) != score_dtype``, e.g. ``jnp.bfloat16`` for a
+        float32 forward or ``jnp.float16`` for a bfloat16 one) raises ``ValueError`` at call time.
     dtype : DTypeLike or None, optional
         Compute and output dtype (the working dtype); ``None`` (the default) is the input's dtype.
     param_dtype : DTypeLike, optional

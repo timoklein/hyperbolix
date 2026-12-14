@@ -30,7 +30,7 @@ _MLR_SCORE_FORMS = ("direct", "combined")
 
 
 def _check_mlr_score_form(score_form: str) -> None:
-    """Reject an unknown ``score_form``. See :meth:`~hyperbolix.manifolds.Hyperboloid.compute_mlr`."""
+    """Reject an unknown ``score_form``. See ``Hyperboloid.compute_mlr``."""
     if score_form not in _MLR_SCORE_FORMS:
         raise ValueError(f"score_form must be one of {_MLR_SCORE_FORMS}, got {score_form!r}")
 
@@ -102,7 +102,7 @@ def _mlr_combined_arg(
     """``e^{-|rho|}·q - sinh(rho)·w``: the ``asinh`` argument in the adapter's units.
 
     The offset factors are arguments, formed by the adapter (``e^{-s·rho}`` with ``s`` from
-    :func:`_offset_sign`, and ``math_utils.sinh``), so that an adapter can pass them rescaled.
+    ``_offset_sign``, and ``math_utils.sinh``), so that an adapter can pass them rescaled.
     Near the hyperplane both products are about ``e^{a-|rho|}·tanh|rho|/2`` (``a`` the scaled radius),
     not ``e^{a+|rho|}/4`` as in the direct form.
     """

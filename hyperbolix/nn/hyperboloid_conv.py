@@ -264,8 +264,9 @@ def _hcat_conv_product(
     Below float32 (bfloat16, float16) the convolution keeps the input dtype (its accumulation is
     the backend's, as for the matmul it replaces) and the time term is added to it in float32, so
     the sum is rounded once more than the one matmul, not twice. Do not accumulate the convolution
-    in float32 through ``preferred_element_type`` (no transpose rule for mixed dtypes) or by
-    upcasting its operands (moves a half-precision layer off the GPU's half-precision units).
+    in float32 through ``preferred_element_type`` (no transpose rule for mixed dtypes in JAX 0.9,
+    which ``pyproject.toml`` still allows) or by upcasting its operands (moves a half-precision
+    layer off the GPU's half-precision units). float32 and float64 compute in their own dtype.
     """
     # Dimension key: A hcat ambient (1 + K*D), K kernel positions (kh*kw), D input spatial dim,
     # O output columns, B batch, P/Q padded height/width
@@ -735,9 +736,10 @@ class HyperboloidFGGConv2D(nnx.Module):
     init : str, optional
         Weight init of the FGG map: ``"eye"``, ``"xavier"``, ``"kaiming"``, ``"lorentz_kaiming"``,
         ``"fan_out"`` or ``"mlr"`` (default: ``"fan_out"``). The default, std
-        ``init_gain / sqrt(out_spatial)``, is norm-preserving in unnormalized stacks, a deliberate
-        deviation from Klis et al. 2026; border windows contain origin padding, so on small maps the
-        radius still shrinks slowly. ``init="lorentz_kaiming", init_bias=0.5`` restores the reference.
+        ``init_gain / sqrt(out_spatial)``, is norm-preserving in unnormalized stacks with the
+        automatic ``init_gain``, a deliberate deviation from Klis et al. 2026; border windows
+        contain origin padding, so on small maps the radius still shrinks slowly.
+        ``init="lorentz_kaiming", init_bias=0.5`` restores the reference.
     use_weight_norm : bool, optional
         Weight normalization of the FGG map (default: False). Each column's norm is then
         ``softplus(kernel_scale)``; ``init_gain`` and the ``"fan_out"`` scale are normalized away.
