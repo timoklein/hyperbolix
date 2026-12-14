@@ -104,7 +104,7 @@ class HyperboloidHRCConv2D(nnx.Module):
         kernel_size: int | tuple[int, int],
         rngs: nnx.Rngs,
         stride: int | tuple[int, int] = 1,
-        padding: str = "SAME",
+        padding: str | int | tuple = "SAME",
         dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
     ):

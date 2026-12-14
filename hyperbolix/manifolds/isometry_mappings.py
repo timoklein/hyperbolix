@@ -16,10 +16,10 @@ Call the target model's ``proj`` after mapping far points in.
 
     >>> import jax
     >>> import jax.numpy as jnp
-    >>> from hyperbolix.manifolds import isometry_mappings
-    >>> x_hyp = jnp.array([1.0, 0.1, 0.2])  # hyperboloid point
+    >>> from hyperbolix.manifolds import Hyperboloid, isometry_mappings
+    >>> x_hyp = Hyperboloid().proj(jnp.array([0.0, 0.1, 0.2]), 1.0)  # lift onto the sheet
     >>> y_poinc = isometry_mappings.hyperboloid_to_poincare(x_hyp, c=1.0)
-    >>> x_batch = jnp.array([[1.0, 0.1, 0.2], [1.1, 0.15, 0.25]])
+    >>> x_batch = jax.vmap(Hyperboloid().proj, in_axes=(0, None))(jnp.array([[0.0, 0.1, 0.2], [0.0, 0.15, 0.25]]), 1.0)
     >>> convert_batch = jax.vmap(isometry_mappings.hyperboloid_to_poincare, in_axes=(0, None))
     >>> y_batch = convert_batch(x_batch, 1.0)
 

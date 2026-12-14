@@ -20,7 +20,7 @@ Yang et al., "Hypformer: Exploring Efficient Transformer Fully in Hyperbolic Spa
 import jax.numpy as jnp
 from flax import nnx
 from jax.typing import DTypeLike
-from jaxtyping import Array, Float
+from jaxtyping import Array, Float, Real
 
 from .hyperboloid_core import hyperboloid_residual, spatial_to_hyperboloid
 from .hyperboloid_linear import HyperboloidHTCLinear
@@ -146,7 +146,7 @@ def _apply_rotary_interleaved(
 
 def hope_rotate_space(
     x_space: Float[Array, "... seq d"],
-    positions: Float[Array, "..."],
+    positions: Real[Array, "..."],
     *,
     base: float = 10000.0,
 ) -> Float[Array, "... seq d"]:
@@ -202,7 +202,7 @@ def hope_rotate_space(
 
 def hope(
     z: Float[Array, "... seq d_plus_1"],
-    positions: Float[Array, "..."],
+    positions: Real[Array, "..."],
     c: float,
     *,
     base: float = 10000.0,
@@ -286,7 +286,7 @@ class HyperboloidRoPE(nnx.Module):
     def __call__(
         self,
         x: Float[Array, "... seq d_plus_1"],
-        positions: Float[Array, "..."],
+        positions: Real[Array, "..."],
         c: float,
     ) -> Float[Array, "... seq d_plus_1"]:
         """Apply HOPE.

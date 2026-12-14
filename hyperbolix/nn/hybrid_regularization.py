@@ -16,11 +16,7 @@ from jaxtyping import Array, Float
 
 from ._helpers import _cast_params_to_input_dtype
 
-"""
-Dimension key:
-  B: batch size
-  D: embedding dimension
-"""
+# Dimension key: B batch size  D embedding dimension
 
 
 class HyperPPFeatureScaling(nnx.Module):

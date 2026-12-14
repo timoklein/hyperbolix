@@ -183,7 +183,7 @@ def extract_patches(
 
         if pad_mode == "origin":
             if c is None:
-                raise ValueError('hyp_pad2d: pad_mode="origin" needs an explicit curvature `c`.')
+                raise ValueError('extract_patches: pad_mode="origin" needs an explicit curvature `c`.')
             # Buffer and fill value in x's dtype, so a float64 `c` does not promote; `1/c` in the wider of
             # c's and x's dtypes, so a float32 `c` does not cost a float64 input its digits.
             inv_c = quotient_in_input_dtype(1.0, c, x.dtype)
