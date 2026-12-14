@@ -1,44 +1,16 @@
-"""Poincaré upper half-space manifold - class-based API with dtype control.
+"""Poincaré upper half-space, a completeness model: points ``(x_s, x_n)`` with height ``x_n > 0``.
 
-Provides a HalfSpace class for manifold operations with automatic dtype casting.
-All operations work on single points with shape (dim,). Use jax.vmap for batching.
+The sectional curvature is ``-c`` and the metric is conformal, ``g_x(u, v) = (u·v)/(c·x_n²)``. The
+origin is ``o = e_n/√c``, and every ``_0`` operation is the general one evaluated at ``o``. In chart
+coordinates ``expmap``, ``logmap`` and ``ptransp`` do not depend on ``c``. The gyrovector structure
+is Möbius addition carried over from the Poincaré ball by the Cayley transform:
+``x ⊕ y = exp_x(PT_{o→x}(log_o y))``, ``r ⊗ x = exp_o(r·log_o x)``, ``⊖x = (-x_s, x_n)/(c‖x‖²)``.
 
-Convention: points ``x = (x_s, x_n)`` with ``x_s ∈ R^{n-1}`` and height ``x_n > 0`` (the last coordinate),
-sectional curvature ``-c``, and the conformal metric::
-
-    g_x(u, v) = (u·v)/(c·x_n²)
-
-The origin is ``o = e_n/√c`` (spelled ``o_n = 1/sqrt(c)`` by every ``_0`` op, and every ``_0`` op
-is the general op evaluated at ``o``, so ``dist_0(o) = 0``, ``logmap_0(o) = 0`` and
-``expmap_0(0) = o`` exactly). Geodesics are vertical lines and half-circles orthogonal to the
-boundary ``x_n = 0``. In chart coordinates the exponential map, logarithmic map and parallel
-transport do not depend on ``c``; only the origin, distances, norms and inner products do.
-
-Isometry to the hyperboloid ``-X₀² + ‖X_s‖² + X_n² = -1/c``::
-
-    X = ((‖x‖² + 1/c)/(2x_n), x_s/(√c·x_n), (‖x‖² - 1/c)/(2x_n)),   x_n = 1/(c(X₀ - X_n)),  x_s = √c·x_n·X_s
-
-The gyrovector structure is the Möbius structure of the Poincaré ball carried over by the Cayley
-transform (the ball isometry mapping ``0`` to ``o``): ``x ⊕ y = exp_x(PT_{o→x}(log_o y))``,
-``r ⊗ x = exp_o(r·log_o x)``, and the gyro-inverse is ``⊖x = (-x_s, x_n)/(c‖x‖²)``.
-
-Numerics
---------
-Every two-point quantity is built from ``w = y - x`` and the scaled chord
-``r = (w / √x_n) / √y_n``, whose half-norm is ``sinh(√c·d/2)``. The divisions are
-sequential so ``x_n · y_n`` and ``x_n²`` are never formed, avoiding overflow or
-underflow for heights across the dtype's normal range. ``‖r‖²`` overflows once
-``‖r‖ ≈ √(max float)`` (``√c·d ≈ 88.7`` in float32, ``≈ 709.8`` in float64), returning
-``inf``/``NaN`` rather than a wrong finite value.
-
-Unlike HTorch's literal formulas (which cancel for close pairs or near-vertical
-steps, clamp ``sqdist`` at 50, and use non-isometric ``ptransp``/``mobius_add``),
-these forms remain accurate across small separations and near-vertical geodesics.
-
-Along the vertical axis (``x_s = 0``), storage error stays constant across the normal
-height range, though ``logmap`` overflows earlier once ``x_n · e^{√c·d}`` exceeds max
-float. Off the axis, storage rounding grows as ``cosh(√c·δ)`` with distance ``δ`` from
-the vertical geodesic through ``o``.
+Every two-point quantity is built from ``w = y - x`` and the scaled chord ``r = (w/√x_n)/√y_n``,
+whose half-norm is ``sinh(√c·d/2)``. The two divisions are sequential, so ``x_n·y_n`` is never
+formed and cannot overflow or underflow. HTorch's literal formulas cancel for close pairs and
+near-vertical steps, clamp ``sqdist`` at 50, and its ``ptransp`` and ``mobius_add`` are not
+isometries; these forms fix all three.
 
 Dimension key:
     D: manifold dimension (``dim``); the height is the last coordinate
@@ -88,15 +60,9 @@ def _proj(x: Float[Array, "... dim"]) -> Float[Array, "... dim"]:
 def _dist(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
     """Geodesic distance ``(2/√c)·arsinh(‖r‖/2)``, ``r = ((y - x)/√x_n)/√y_n``.
 
-    The same function as the literal ``arcosh(1 + ‖x - y‖²/(2x_n y_n))/√c`` via
-    ``sinh(θ/2)² = (cosh θ - 1)/2``, but ``arsinh`` of the half-chord keeps full relative accuracy
-    for close pairs, where the literal form's ``1 + tiny`` rounds the separation away. The divisions
-    are sequential, so ``x_n·y_n`` is never formed. At ``x == y`` ``r`` is exactly zero, and
-    ``safe_sqrt`` gives ``0`` with a zero (finite) gradient.
-
-    ``‖r‖²`` is a plain sum of squares: it overflows once the chord passes ``‖r‖ ≈ 1.8e19`` in
-    float32 (``√c·d ≈ 88.7``; float64 ``1.3e154``, ``√c·d ≈ 709.8``), and past that the distance is
-    ``inf`` rather than a finite wrong value.
+    The same function as ``arcosh(1 + ‖x - y‖²/(2x_n y_n))/√c``, whose ``1 + tiny`` rounds the
+    separation of a close pair away. ``dist(x, x)`` is 0 with a zero gradient. ``‖r‖²`` overflows past
+    ``√c·d ≈ 88.7`` (float32) / 709.8 (float64), and the distance is then ``inf``.
     """
     c = jnp.asarray(c, dtype=x.dtype)
     r_D = ((y - x) / jnp.sqrt(x[..., -1:])) / jnp.sqrt(y[..., -1:])
@@ -104,7 +70,7 @@ def _dist(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) ->
 
 
 def _dist_0(x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
-    """Distance from the origin, :func:`_dist` at ``o``."""
+    """Distance from the origin, ``_dist`` at ``o``."""
     return _dist(_origin_like(x, c), x, c)
 
 
@@ -120,39 +86,15 @@ def _expmap(v: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) 
 
         E = cosh θ - sc·p_n,        exp_x(v) = (x_s + x_n·(sc·p_s)/E, x_n/E)
 
-    (the reference's ``y_s = x_s + x_n·p_s/(θ·coth θ - p_n)`` is the same point). ``E`` cancels for
-    near-vertical upward steps: ``E = cosh θ - sinh θ·cos φ`` with ``φ`` the angle to ``e_n``, which
-    is ``e^{-θ}`` for ``φ = 0``. For ``p_n > 0`` and ``θ > 0.5`` it is evaluated as
-    ``e^{-θ} + sinh θ·(1 - cos φ)`` with ``1 - cos φ = ‖p_s‖²/(θ(θ + p_n))``, a sum of non-negative
-    terms. The ``θ > 0.5`` guard keeps tiny steps on the direct branch (where ``E`` has no
-    cancellation, ``E ≥ e^{-0.5}``); without it the Jacobian at ``v = 1e-300·e_n`` is NaN in
-    float64. The strict ``p_n > 0`` keeps ``v = 0`` off the rearranged branch. Double ``where`` on the
-    denominator ``θ + p_n``.
-
-    ``sc`` and ``cosh θ`` are evaluated as smooth functions of ``θ²``, a polynomial in ``v`` and ``c``
-    (``_sinhc``, ``_cosh_sqrt``: the Maclaurin series in ``θ²`` below ``θ = 1/4``, the closed form
-    above), so every derivative is finite and right at and near ``v = 0``, the second ones included.
-    Before 1.6.0 they took ``θ = safe_sqrt(θ²)``, whose derivative at ``v = 0`` is 0: the second
-    derivatives of ``expmap_0`` at ``v = 0`` lost the quadratic term of ``cosh θ`` (``∂²/∂v²`` off by
-    0.5 at ``c = 1``), and for ``θ`` between about 1e-15 and 1e-13 the float32 ones overflowed to
-    inf/NaN. Values equal the pre-1.6.0 ones to rounding: run eagerly, bit for bit above ``θ = 1/4``
-    and within 3 ulps of the row scale below it. Under ``jit`` XLA fuses the restructured direct
-    branch (``cosh θ - sc·p_n``) differently, so there values move by rounding at any ``θ`` (CPU, ``θ``
-    in [0.26, 30]: at most 2.4 ulps of the row scale in float32 and 3.8 in float64, in about one row
-    in sixteen; the upward branch unchanged).
-
-    ``v = 0`` returns ``x`` with Jacobian, on CPU, ``I`` in reverse mode with an exactly zero
-    off-diagonal and a diagonal within one ulp of 1 (exactly 1 with jax 0.9, eager or jitted; jax 0.12
-    rounds the returning cotangent ``(1·x_n)/x_n`` one ulp below 1 at a few heights), and ``I`` to one ulp
-    in forward mode (the tangent of ``p = v/x_n`` is ``fl(1/x_n)``, multiplied back by ``x_n``; the diagonal misses
-    1 by an ulp at about one height in eight). XLA:GPU emits the float32 divide as an approximation
-    (``div.full.f32``), so there the float32 Jacobian is ``I`` only to rounding in both modes. The
-    grouping ``(sc·p_s)/E`` matters: ``sc/E`` overflows float32 for an exactly vertical step from
-    ``θ ≈ 50`` and ``inf·0`` would be NaN.
-
-    ``θ² = ‖p_s‖² + p_n²`` with ``‖p_s‖²`` one plain sum of squares (overflow only past
-    ``θ ≈ 1.8e19`` in float32, far beyond ``sinh``'s own ``θ ≈ 89``), built from the same
-    ``p_s = v_s/x_n`` the output uses, so ``θ`` and the step direction agree to the bit.
+    ``E`` cancels for near-vertical upward steps (it is ``e^{-θ}`` for an exactly vertical one), so
+    for ``p_n > 0`` and ``θ > 0.5`` it is formed as ``e^{-θ} + sc·‖p_s‖²/(θ + p_n)``, a sum of
+    non-negative terms. The ``θ > 0.5`` guard keeps tiny steps on the direct branch, where ``E`` cannot
+    cancel; without it the float64 Jacobian at ``v = 1e-300·e_n`` is NaN. ``sc`` and ``cosh θ`` are
+    smooth functions of ``θ²`` (``_sinhc``, ``_cosh_sqrt``), so every derivative, second ones
+    included, is right at ``v = 0``; do not take them of ``θ = sqrt(θ²)``, whose derivative there is
+    0. Keep the grouping ``(sc·p_s)/E``: ``sc/E`` overflows float32 for a vertical step from
+    ``θ ≈ 50``. ``v = 0`` returns ``x`` with Jacobian ``I`` to an ulp. An exactly vertical upward step
+    longer than ``θ = 87.34`` (float32) / 708.40 (float64) underflows ``e^{-θ}``.
     """
     del c
     x_n = x[..., -1:]
@@ -164,9 +106,8 @@ def _expmap(v: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) 
     sc = _sinhc(theta_sq)
     # `θ` itself only for the branch test (no derivative flows through a comparison).
     up = (p_n > 0) & (jnp.sqrt(theta_sq) > 0.5)
-    # Double `where`: the rearranged branch's `θ` is the root of `θ²` sanitised to 1 where the branch
-    # is not selected, so `sqrt`'s derivatives (infinite at 0, overflowing float32 at θ ≈ 1e-13) are
-    # never formed there and cannot meet the `where`'s zero cotangent as 0·inf = NaN.
+    # Double `where`: the upward branch's `θ²` is set to 1 where the branch is not selected, so `sqrt`'s
+    # infinite derivative at 0 never meets the `where`'s zero cotangent as 0·inf = NaN.
     theta_up = jnp.sqrt(jnp.where(up, theta_sq, jnp.ones_like(theta_sq)))
     den = jnp.where(up, theta_up + p_n, jnp.ones_like(theta_up))
     e = jnp.where(up, jnp.exp(-theta_up) + sc * ps2 / den, _cosh_sqrt(theta_sq) - sc * p_n)
@@ -175,16 +116,15 @@ def _expmap(v: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) 
 
 
 def _expmap_0(v: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
-    """Exponential map from the origin, :func:`_expmap` at ``o``."""
+    """Exponential map from the origin, ``_expmap`` at ``o``."""
     return _expmap(v, _origin_like(v, c), c)
 
 
 def _retraction(v: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
     """Retraction ``proj((x_s + v_s, x_n·exp(v_n/x_n)))``.
 
-    A first-order retraction that never leaves the manifold and is exact for vertical steps (the
-    vertical geodesic is ``x_n·e^t``). The plain ``x + v`` leaves the half-space for large downward
-    steps (33% of random steps of length ``θ = 3``, measured).
+    First order, exact for vertical steps, and never leaves the half-space, which the plain ``x + v``
+    does for large downward steps.
     """
     del c
     x_n = x[..., -1:]
@@ -201,17 +141,10 @@ def _logmap(y: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) 
         log_x(y) = ((k·(x_n/y_n))·w_s,  (k/2)·(x_n‖r_s‖² + w_n + (x_n/y_n)·w_n))
 
     The height component is the reference's ``x_n(θ·coth θ - (θ/sinh θ)(x_n/y_n))`` with
-    ``cosh θ - x_n/y_n = w_n/y_n + ‖w‖²/(2x_n y_n)`` expanded, so it is built from ``w`` and never
-    subtracts two O(1) terms. ``arsinhc`` is analytic at ``s = 0``, so ``y = x`` needs no special
-    case: the Jacobian there is exactly ``I`` in ``y`` and ``-I`` in ``x``, in both forward and
-    reverse mode. That exactness depends on the grouping: ``x_n`` enters only through the ratio
-    ``x_n/y_n`` (exactly 1 at coincidence), never as ``x_n·(w/x_n)`` or ``(x_n·w)/y_n``, whose
-    derivative rounds ``x_n·fl(1/x_n)`` and misses 1 by an ulp at ~12% of points. The exactness holds
-    on CPU (and in float64 on GPU); XLA:GPU's float32 divide is approximate, so there the ratio, and
-    with it the Jacobian, is exact only to rounding.
-
-    ``‖r‖² = ‖r_s‖² + r_n²`` is one plain reduction over the spatial slice, shared with the height
-    component; past ``‖r‖ ≈ √(max float)`` (float32 ``√c·d ≈ 88.7``) it overflows and the result is NaN.
+    ``cosh θ - x_n/y_n`` expanded in ``w``, so it never subtracts two O(1) terms. ``arsinhc`` is
+    analytic at ``s = 0``, so at ``y = x`` the Jacobian is exactly ``I`` in ``y`` and ``-I`` in ``x``
+    (on CPU). That needs ``x_n`` to enter only through the ratio ``x_n/y_n``; ``x_n·(w/x_n)`` misses 1
+    by an ulp. Past ``√c·d ≈ 88.7`` (float32) ``‖r‖²`` overflows and the result is NaN.
     """
     del c
     x_n = x[..., -1:]
@@ -230,7 +163,7 @@ def _logmap(y: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) 
 
 
 def _logmap_0(y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
-    """Logarithmic map at the origin, :func:`_logmap` at ``o``."""
+    """Logarithmic map at the origin, ``_logmap`` at ``o``."""
     return _logmap(y, _origin_like(y, c), c)
 
 
@@ -249,14 +182,9 @@ def _ptransp(
         PT_{x→y}(v) = (y_n/x_n)·(v_s + k(v_n - a)·ω,  v_n - k(a + ‖ω‖²·v_n))
 
     the conformal scale ``y_n/x_n`` times the rotation by ``-2·atan(‖w_s‖/(x_n + y_n))`` in the
-    vertical 2-plane through ``x`` and ``y`` (the angle between the geodesic's tangents at its two
-    ends). It preserves the metric exactly and is the identity at ``x = y`` (bit for bit on CPU; in
-    float32 on GPU, where ``y_n/x_n`` is an approximate divide, to rounding).
-
-    The reference (HTorch) transports with the ambient-hyperboloid formula
-    ``v - (⟨log_x y, v⟩_x/d²)(log_x y + log_y x)`` applied to chart coordinates, which is not an
-    isometry: at ``c = 1`` it maps ``(1, 0)`` at ``(0, 1)`` to ``(1, 0)`` at ``(0, 2)`` (norm 0.5;
-    the transport is ``(2, 0)``).
+    vertical 2-plane through ``x`` and ``y``. It preserves the metric and is the identity at ``x = y``.
+    HTorch applies the hyperboloid formula to chart coordinates, which is not an isometry: at ``c = 1``
+    it maps ``(1, 0)`` at ``(0, 1)`` to ``(1, 0)`` at ``(0, 2)`` instead of ``(2, 0)``.
     """
     del c
     x_n = x[..., -1:]
@@ -273,7 +201,7 @@ def _ptransp(
 
 
 def _ptransp_0(v: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
-    """Parallel transport from the origin, :func:`_ptransp` at ``x = o``."""
+    """Parallel transport from the origin, ``_ptransp`` at ``x = o``."""
     return _ptransp(v, _origin_like(y, c), y, c)
 
 
@@ -285,10 +213,8 @@ def _ptransp_0(v: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvatur
 def _addition(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
     """Gyro addition ``x ⊕ y = exp_x(PT_{o→x}(log_o y))`` (Möbius addition through the Cayley map).
 
-    The reference's ``mobius_add`` has this structure, but its transport is not an isometry
-    (:func:`_ptransp`), which puts it off the Möbius sum: measured at ``c = 1`` in float64 against
-    Cayley⁻¹(Möbius(Cayley)), 0.16-0.68 nats off for pairs within 1 nat of ``o`` and up to 5.3 nats
-    (median 1.26) for random pairs.
+    HTorch's ``mobius_add`` has this structure, but its transport is not an isometry, so its sum is
+    off the Möbius sum.
     """
     o = _origin_like(x, c)
     return _expmap(_ptransp(_logmap(y, o, c), o, x, c), x, c)
@@ -297,8 +223,7 @@ def _addition(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature
 def _gyro_difference(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
     """Gyro difference ``(⊖x) ⊕ y = exp_o(PT_{x→o}(log_x y))``.
 
-    Built from ``log_x y``, i.e. from ``w = y - x``, so two close points give a point close to ``o``
-    without cancellation (the literal ``addition(⊖x, y)`` forms ``⊖x`` and loses the separation).
+    Built from ``log_x y``, so two close points give a point close to ``o`` without cancellation.
     """
     o = _origin_like(x, c)
     return _expmap(_ptransp(_logmap(y, x, c), x, o, c), o, c)
@@ -346,11 +271,7 @@ def _tangent_proj(v: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurva
 
 
 def _is_in_manifold(x: Float[Array, "dim"], c: ScalarCurvature, atol: float | None = None) -> Array:
-    """Every finite point with positive height lies on the half-space.
-
-    ``atol`` is accepted for signature uniformity across manifolds; the constraint ``x_n > 0`` is
-    open and scale-free, so there is no tolerance to slacken (as for ``ProperVelocity``).
-    """
+    """Every finite point with positive height lies on the half-space; ``atol`` is ignored."""
     del c, atol
     return jnp.all(jnp.isfinite(x)) & (x[-1] > 0)
 
@@ -369,37 +290,38 @@ def _is_in_tangent_space(
 
 
 class HalfSpace(ManifoldBase):
-    """Poincaré upper half-space manifold (curvature ``-c``) with automatic dtype casting.
+    """Poincaré upper half-space (sectional curvature ``-c``).
 
     Points are ``x = (x_s, x_n)`` with height ``x_n > 0`` in the last coordinate, metric
     ``‖dx‖²/(c·x_n²)`` and origin ``o = e_n/√c``. The gyrovector structure is Möbius addition carried
     over from the Poincaré ball by the Cayley transform.
 
-    Precision: the pairwise ops (``dist``, ``logmap``, ``ptransp``, ``gyro_difference``) are built from
-    ``w = y - x`` and are cancellation-free; ``expmap`` is cancellation-free for every step direction.
-    What remains is the storage floor, a stored point's own rounding ``≈ 0.4·(eps/2)·cosh(√c·δ)/√c``
-    as a distance, with ``cosh(√c·δ) = ‖x‖/x_n`` and ``δ`` the distance to the vertical geodesic
-    through ``o``. Points on that axis are stored exactly across the dtype's normal range of heights;
-    the pairwise ops return inf/NaN past a scaled distance ``√c·d ≈ 88.7`` (float32; float64 ``709.8``),
-    where the squared chord overflows.
+    The two-point operations and ``expmap`` lose no digits to cancellation. What remains is a stored
+    point's own rounding, ``≈ 0.4·(eps/2)·cosh(√c·δ)/√c`` as a distance, with ``δ`` the distance to
+    the vertical geodesic through ``o``. The two-point operations return inf/NaN past a scaled
+    distance ``√c·d ≈ 88.7`` (float32; float64 ``709.8``), where the squared chord overflows.
 
-    Args:
-        dtype: Target JAX dtype for computations (default: jnp.float32)
+    Parameters
+    ----------
+    dtype : jnp.dtype, optional
+        Dtype of every computation (default: ``jnp.float32``).
 
-    Examples:
-        >>> import jax
-        >>> import jax.numpy as jnp
-        >>> from hyperbolix.manifolds import HalfSpace
-        >>>
-        >>> manifold = HalfSpace(dtype=jnp.float64)
-        >>> x = jnp.array([0.1, 1.0])
-        >>> y = jnp.array([0.3, 0.5])
-        >>> d = manifold.dist(x, y, c=1.0)
-        >>> dists = jax.vmap(manifold.dist, in_axes=(0, 0, None))(jnp.stack([x, y]), jnp.stack([y, x]), 1.0)
+    Examples
+    --------
+    >>> import jax
+    >>> import jax.numpy as jnp
+    >>> from hyperbolix.manifolds import HalfSpace
+    >>>
+    >>> manifold = HalfSpace(dtype=jnp.float64)
+    >>> x = jnp.array([0.1, 1.0])
+    >>> y = jnp.array([0.3, 0.5])
+    >>> d = manifold.dist(x, y, c=1.0)
+    >>> dists = jax.vmap(manifold.dist, in_axes=(0, 0, None))(jnp.stack([x, y]), jnp.stack([y, x]), 1.0)
 
-    References:
-        Cannon, Floyd, Kenyon, Parry. "Hyperbolic Geometry." Flavors of Geometry, MSRI Publ. 31, 1997.
-        Yu & De Sa. HTorch (github.com/ydtydr/HTorch), ``manifolds/halfspace.py``.
+    References
+    ----------
+    Cannon, Floyd, Kenyon, Parry. "Hyperbolic Geometry." Flavors of Geometry, MSRI Publ. 31, 1997.
+    Yu & De Sa. HTorch (github.com/ydtydr/HTorch), ``manifolds/halfspace.py``.
     """
 
     # -- Projection ----------------------------------------------------------
@@ -414,7 +336,7 @@ class HalfSpace(ManifoldBase):
         return _proj(self._cast(x))
 
     def proj_batch(self, x: Float[Array, "... dim"], c: ScalarCurvature) -> Float[Array, "... dim"]:
-        """Project batched points (arbitrary leading dimensions); the same op as :meth:`proj`."""
+        """Project batched points (arbitrary leading dimensions); the same op as ``proj``."""
         del c
         return _proj(self._cast(x))
 
