@@ -1169,11 +1169,15 @@ def _busemann(x: Float[Array, "dim"], v: Float[Array, "dim"], c: ScalarCurvature
     function for the same ``v``.
 
     ``v`` is assumed unit-norm and is **not** normalized here — callers normalize their
-    direction set to the sphere.
+    direction set to the sphere. The one other direction accepted is the zero vector, which
+    ``safe_normalize`` returns for a zero kernel row: the numerator gets the deficit ``1 - ‖v‖²`` of
+    :func:`_zero_direction_deficit`, so it is ``1 + c‖x‖² - 2√c·⟨v, x⟩`` exactly, and the value is
+    ``log((1 + c‖x‖²)/(1 - c‖x‖²))/√c = log(cosh a)/√c`` (``a = √c·d(0, x)``; 0 at the origin), as
+    on the hyperboloid, with the derivatives of ``log(cosh a - sinh a·⟨v, x̂⟩)/√c`` at ``v = 0``.
 
     Args:
         x: Poincaré ball point, shape (dim,)
-        v: Unit ideal direction, shape (dim,)
+        v: Unit ideal direction, or the zero vector, shape (dim,)
         c: Curvature (positive)
 
     Returns:
@@ -1183,7 +1187,9 @@ def _busemann(x: Float[Array, "dim"], v: Float[Array, "dim"], c: ScalarCurvature
         Chen, Schölkopf, and Sebe. "Hyperbolic Busemann Neural Networks." 2026, Eq. 3.
     """
     sqrt_c = jnp.sqrt(c)
-    num = jnp.sum((v - sqrt_c * x) ** 2)
+    # The deficit is 0 for every non-zero `v`, and depends on `v` only: under the layers' vmaps it is
+    # computed once per direction, and the pair pays one add.
+    num = jnp.sum((v - sqrt_c * x) ** 2) + _zero_direction_deficit(v)
     # `_boundary_divisor_floor`, not `MIN_NORM`: this is the `1 - c‖x‖²` of `_conformal_factor`, and
     # the docstring above has always claimed the same floor. `MIN_NORM = 1e-15` sits below the
     # analytic minimum of this quantity in both dtypes (1.3e-5 float32 / 3.6e-12 float64 at c = 1),
@@ -1214,11 +1220,17 @@ def _busemann_tangent_core(
     same floored value, so ``tanh(h)/v_norm`` is finite and equals its limit at ``v = 0``. Why each
     form is used on its side of ``h = 1``: :func:`_busemann_tangent`.
 
+    A zero ``ω`` (``safe_normalize`` of a zero kernel row) gets the deficit ``1 - ‖ω‖²`` of
+    :func:`_zero_direction_deficit` in ``‖ω - ·‖²``, which makes it ``1 + ‖·‖² - 2⟨ω, ·⟩`` exactly, so
+    both forms give ``log cosh 2h`` (``cosh²h·(1 + tanh²h)`` and ``e^{2h}·(1 + e^{-4h})/2``), with the
+    derivatives of ``log(cosh 2h - sinh 2h·⟨ω, v̂⟩)`` at ``ω = 0``: 0 at ``v = 0`` and continuous across
+    the seam.
+
     Args:
         h: Half the point's scaled radius, built from ``v_norm``
         v_norm: ``‖v‖`` floored at ``MIN_NORM``
         v: Direction vector (only ``v/v_norm`` enters), shape (dim,)
-        omega: Unit ideal direction, shape (dim,)
+        omega: Unit ideal direction, or the zero vector, shape (dim,)
 
     Returns:
         ``√c·B^ω`` of that point, scalar
@@ -1227,7 +1239,8 @@ def _busemann_tangent_core(
     tanh_h = tanh(h)
     # Scaled per point, so the pair below pays one difference norm, as `_busemann` does.
     w = (jnp.where(far, 1.0, tanh_h) / v_norm) * v  # h > 1: v̂;  h ≤ 1: tanh(h)·v̂
-    n = jnp.sum((omega - w) ** 2)
+    # Plus the zero-direction deficit (0 for a unit ω, computed once per direction under the vmaps).
+    n = jnp.sum((omega - w) ** 2) + _zero_direction_deficit(omega)
     # Both forms as `offset + log(n + shift)` with per-point `offset` and `shift`, so the pair's
     # cotangent is 1/(n + shift). Spelled `log(a + b·n)`, the per-point `b` in that cotangent was
     # fused into the backward pass over the (pair, dim) difference and recomputed for every element.
@@ -1322,9 +1335,9 @@ def _centered_busemann(x: Float[Array, "dim"], v: Float[Array, "dim"], c: Scalar
 
     A zero ``v`` (a dead kernel row after ``safe_normalize``) gets the deficit ``1 - ‖v‖²`` of
     :func:`_zero_direction_deficit` in the numerator, so the value is ``log(1) = 0`` and the
-    derivatives are those of ``-log(1 - tanh(a)·⟨v, x̂⟩)/√c`` at ``v = 0``. (:func:`_busemann` itself
-    has no deficit: for a zero ``v`` it returns ``log(c‖x‖²/(1 - c‖x‖²))/√c``, ``-inf`` at the
-    origin.) The denominator is summed like the numerator, so the two cancel exactly for a zero ``v``.
+    derivatives are those of ``-log(1 - tanh(a)·⟨v, x̂⟩)/√c`` at ``v = 0``. (:func:`_busemann` adds the
+    same deficit and returns ``log(cosh a)/√c`` for a zero ``v``.) The denominator is summed like the
+    numerator, so the two cancel exactly for a zero ``v``.
     A non-finite coordinate gives NaN or ``inf``.
 
     Args:

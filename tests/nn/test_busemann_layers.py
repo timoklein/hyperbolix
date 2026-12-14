@@ -910,15 +910,15 @@ def _np_centered_scores(manifold_name, input_space, z_D, kernel_KD, log_scale_K,
     return -np.exp(log_scale_K) / sqrt_c * np.log(1.0 - v_KD @ p_D) + bias_K
 
 
-def _centered_score_fn(manifold_name, input_space, dtype):
-    """``(z, c, kernel, log_scale, bias) -> scores`` of one point through ``_busemann_score(..., centered=True)``."""
+def _centered_score_fn(manifold_name, input_space, dtype, centered=True):
+    """``(z, c, kernel, log_scale, bias) -> scores`` of one point through ``_busemann_score(..., centered=centered)``."""
     from hyperbolix.nn.busemann_core import _busemann_score
 
     manifold = get_hyperboloid(dtype) if manifold_name == "hyperboloid" else get_poincare(dtype)
 
     def fn(z_D, c, kernel_KD, log_scale_K, bias_K):
         x_1I = _centered_input(manifold_name, input_space, z_D[None], c)
-        return _busemann_score(manifold, x_1I, kernel_KD, log_scale_K, bias_K, c, input_space, centered=True)[0]
+        return _busemann_score(manifold, x_1I, kernel_KD, log_scale_K, bias_K, c, input_space, centered=centered)[0]
 
     return fn
 
@@ -1230,3 +1230,193 @@ def test_centered_score_non_finite_input_is_non_finite(layer_cls, in_dim, input_
             y_BO = layer(jnp.concatenate([good_BI, bad_I[None]], axis=0), C)
             assert bool(jnp.isfinite(y_BO[:3]).all())
             assert not bool(jnp.isfinite(y_BO[3]).any()), (bad, slot, y_BO[3])
+
+
+# --------------------------------------------------------------------------- #
+# A zero kernel row (a dead output after safe_normalize) on the default score
+# --------------------------------------------------------------------------- #
+# Scaled radii: the origin, a point near it, each side of the tangent seam (both tangent forms switch at a = 2:
+# h = √c‖v‖ = 1 on the ball, h = √c‖v_s‖/2 = 1 on the hyperboloid) and a far point.
+_ZERO_ROW_A = [0.0, 1e-3, 2.0 - 1e-3, 2.0 + 1e-3, 6.0]
+_ZERO_ROW_KERNEL_KD = np.array([[0.0, 0.0, 0.0, 0.0], [0.4, -1.2, 0.5, 0.3], [-0.3, 0.2, 0.9, -0.5]])
+_ZERO_ROW_LOG_SCALE_K = np.array([0.3, -0.2, 0.1])
+_ZERO_ROW_BIAS_K = np.array([0.25, -0.1, 0.05])
+_ZERO_ROW_U_D = np.array([0.48, -0.6, 0.64, 0.0])  # unit
+
+
+def _np_radius_and_direction(manifold_name, input_space, z_D, c):
+    """Scaled radius ``a`` and unit direction ``x̂`` (0 at the origin) of the point at free coordinates ``z`` (NumPy)."""
+    n = np.linalg.norm(z_D)
+    a = {
+        ("hyperboloid", "manifold"): np.arcsinh,
+        ("hyperboloid", "tangent"): lambda t: t,
+        ("poincare", "manifold"): lambda t: 2.0 * np.arctanh(t),
+        ("poincare", "tangent"): lambda t: 2.0 * t,
+    }[(manifold_name, input_space)](np.sqrt(c) * n)
+    return a, (z_D / n if n > 0 else np.zeros_like(z_D))
+
+
+def _np_busemann_scores(manifold_name, input_space, z_D, kernel_KD, log_scale_K, bias_K, c):
+    """``-(alpha/√c)·log(cosh a - sinh a·⟨v_k, x̂⟩) + b``, the Lorentz Busemann logit written in ``a`` and ``x̂``.
+
+    NumPy float64, an oracle independent of the code. It is linear in ``v`` inside the log, so a zero kernel row (the
+    zero direction) scores ``-(alpha/√c)·log(cosh a) + b``, as the hyperboloid's ``x₀ - ⟨x_s, v⟩`` gives.
+    """
+    a, x_hat_D = _np_radius_and_direction(manifold_name, input_space, z_D, c)
+    norms_K = np.linalg.norm(kernel_KD, axis=-1)
+    v_KD = kernel_KD / np.where(norms_K > 0, norms_K, 1.0)[:, None]
+    return -np.exp(log_scale_K) / np.sqrt(c) * np.log(np.cosh(a) - np.sinh(a) * (v_KD @ x_hat_D)) + bias_K
+
+
+def _np_linear_output(manifold_name, u_BK, c, v_max=10.0):
+    """The Busemann linear layers' output map applied to scores ``u`` (no activation), NumPy float64."""
+    sqrt_c = np.sqrt(c)
+    s_BK = np.sinh(np.clip(sqrt_c * u_BK, -v_max, v_max)) / sqrt_c
+    if manifold_name == "hyperboloid":
+        return np.concatenate([np.sqrt(np.sum(s_BK**2, axis=-1, keepdims=True) + 1.0 / c), s_BK], axis=-1)
+    return s_BK / (1.0 + np.sqrt(1.0 + c * np.sum(s_BK**2, axis=-1, keepdims=True)))
+
+
+def _zero_row_layer(
+    manifold_name, kind, input_space, dtype, centered_score=False, kernel_KD=None, log_scale_K=None, bias_K=None
+):
+    """A Busemann layer (``kind`` "mlr" or "linear") on 4 spatial input dims, with the given (or the zero-row) parameters."""
+    kernel_KD = _ZERO_ROW_KERNEL_KD if kernel_KD is None else kernel_KD
+    log_scale_K = _ZERO_ROW_LOG_SCALE_K if log_scale_K is None else log_scale_K
+    bias_K = _ZERO_ROW_BIAS_K if bias_K is None else bias_K
+    n_out, dim = kernel_KD.shape
+    hyp = manifold_name == "hyperboloid"
+    kw = dict(in_dim=dim + 1 if hyp else dim, input_space=input_space, rngs=nnx.Rngs(0), param_dtype=dtype, dtype=dtype)
+    if kind == "mlr":
+        layer = (HyperboloidBusemannMLR if hyp else PoincareBusemannMLR)(out_dim=n_out, **kw)
+    else:
+        cls = HyperboloidBusemannLinear if hyp else PoincareBusemannLinear
+        layer = cls(out_dim=n_out + 1 if hyp else n_out, centered_score=centered_score, **kw)
+    for name, value in (("kernel", kernel_KD), ("log_scale", log_scale_K), ("bias", bias_K)):
+        getattr(layer, name)[...] = jnp.asarray(value, dtype)
+    return layer
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+@pytest.mark.parametrize("kind", ["mlr", "linear"])
+@pytest.mark.parametrize("manifold_name, input_space", CENTERED_CASES, ids=CENTERED_IDS)
+def test_zero_kernel_row_scores_minus_alpha_log_cosh(manifold_name, input_space, kind, dtype):
+    """A zero kernel row scores ``-alpha·log(cosh a)/√c + b`` on every default path, the hyperboloid point's value.
+
+    ``safe_normalize`` turns the row into the zero direction, for which the Busemann argument ``cosh a - sinh a·⟨v, x̂⟩``
+    is ``cosh a``. The hyperboloid point path always gave that (its chord form adds the deficit ``1 - ‖v‖²``); the ball
+    point path gave ``log(sinh²(a/2))/√c`` (``-inf`` at the origin, so the score was ``+inf``), and both tangent paths
+    the same below their seam at ``a = 2`` and ``(a - log 4 + log(1 + 3e^{-2a}))/√c`` above it, a jump of ``log 2/√c``
+    at the seam. Checked at the origin (the score is the bias there), near it, on both sides of the seam and at ``a = 6``,
+    with two generic rows beside it, against ``_np_busemann_scores``; the linear layers through their output map.
+    float32 is compared with the oracle at the float32-rounded input.
+    """
+    eps = float(jnp.finfo(dtype).eps)
+    for c in (0.3, 1.0):
+        layer = _zero_row_layer(manifold_name, kind, input_space, dtype)
+        z_BD = np.asarray(
+            jnp.asarray(_centered_coords(manifold_name, input_space, _ZERO_ROW_A, np.tile(_ZERO_ROW_U_D, (5, 1)), c), dtype),
+            dtype=np.float64,
+        )
+        out = np.asarray(layer(_centered_input(manifold_name, input_space, jnp.asarray(z_BD, dtype), c), c), np.float64)
+        u_BK = np.stack(
+            [
+                _np_busemann_scores(
+                    manifold_name, input_space, z, _ZERO_ROW_KERNEL_KD, _ZERO_ROW_LOG_SCALE_K, _ZERO_ROW_BIAS_K, c
+                )
+                for z in z_BD
+            ]
+        )
+        a_B = np.array([_np_radius_and_direction(manifold_name, input_space, z, c)[0] for z in z_BD])
+        np.testing.assert_allclose(
+            u_BK[:, 0], -np.exp(0.3) * np.log(np.cosh(a_B)) / np.sqrt(c) + 0.25, rtol=1e-14, atol=1e-14
+        )  # the oracle's zero row is the formula
+        assert np.all(np.isfinite(out)), (c, out)
+        expected = u_BK if kind == "mlr" else _np_linear_output(manifold_name, u_BK, c)
+        # The ball point's 1 - c‖x‖² carries the stored point's rounding, eps/(1 - c‖x‖²) ≈ eps·cosh²(a/2) relative.
+        stored = 8 * eps * np.cosh(a_B / 2) ** 2 if (manifold_name, input_space) == ("poincare", "manifold") else 0.0
+        tol_B1 = np.asarray(64 * eps + stored, dtype=np.float64).reshape(-1, 1) * (1.0 + np.abs(expected))
+        assert np.all(np.abs(out - expected) <= tol_B1), (c, np.max(np.abs(out - expected) / tol_B1), out, expected)
+        if kind == "mlr":
+            assert abs(out[0, 0] - 0.25) <= 4 * eps, (c, out[0, 0])  # at the origin: the bias
+
+
+@pytest.mark.parametrize("c", [0.7, 1e-3], ids=["c0.7", "c1e-3"])
+@pytest.mark.parametrize("manifold_name, input_space", CENTERED_CASES, ids=CENTERED_IDS)
+def test_zero_kernel_row_derivatives_match_fd_of_the_formula(manifold_name, input_space, c):
+    """float64: the derivatives of a zero row's default score in the input and in ``c`` match central differences of
+    ``_np_busemann_scores``, at the origin (a zero tangent input on the tangent paths), near it, on both sides of the
+    tangent seam and at a far point. The two generic rows beside it are held to the same bound."""
+    dtype, sqrt_c = jnp.float64, np.sqrt(c)
+    fn = _centered_score_fn(manifold_name, input_space, dtype, centered=False)
+    jargs = tuple(jnp.asarray(p) for p in (_ZERO_ROW_KERNEL_KD, _ZERO_ROW_LOG_SCALE_K, _ZERO_ROW_BIAS_K))
+
+    def ref(z_D, cc):
+        return _np_busemann_scores(
+            manifold_name, input_space, z_D, _ZERO_ROW_KERNEL_KD, _ZERO_ROW_LOG_SCALE_K, _ZERO_ROW_BIAS_K, cc
+        )
+
+    for a in _ZERO_ROW_A:
+        z_D = _centered_coords(manifold_name, input_space, [a], _ZERO_ROW_U_D[None], c)[0]
+        hz, hc = 1e-6 / sqrt_c, 1e-5 * c  # steps in the units of z (1/√c) and relative in c
+        got_K = np.asarray(fn(jnp.asarray(z_D), c, *jargs))
+        np.testing.assert_allclose(got_K, ref(z_D, c), rtol=1e-12, atol=1e-13 / sqrt_c, err_msg=f"value a={a}")
+
+        jac_KD = np.asarray(jax.jacobian(fn, argnums=0)(jnp.asarray(z_D), c, *jargs))
+        fd_KD = np.stack([(ref(z_D + e, c) - ref(z_D - e, c)) / (2 * hz) for e in hz * np.eye(4)], -1)
+        dc_K = np.asarray(jax.jacobian(fn, argnums=1)(jnp.asarray(z_D), jnp.float64(c), *jargs))
+        fd_c_K = (ref(z_D, c + hc) - ref(z_D, c - hc)) / (2 * hc)
+        for k in range(3):
+            assert np.max(np.abs(jac_KD[k] - fd_KD[k])) < 1e-7 * max(1.0, np.max(np.abs(fd_KD[k]))), (
+                a,
+                k,
+                jac_KD[k],
+                fd_KD[k],
+            )
+            assert abs(dc_K[k] - fd_c_K[k]) <= 1e-6 * max(abs(fd_c_K[k]), 1e-3 / c), (a, k, dc_K[k], fd_c_K[k])
+
+
+@pytest.mark.parametrize("kind", ["mlr", "linear"])
+@pytest.mark.parametrize(
+    "manifold_name, input_space",
+    [("hyperboloid", "tangent"), ("poincare", "manifold"), ("poincare", "tangent")],
+    ids=["hyperboloid-tangent", "poincare-manifold", "poincare-tangent"],
+)
+def test_zero_kernel_row_non_finite_input_is_non_finite(manifold_name, input_space, kind):
+    """An ``inf`` or NaN coordinate gives an output row with no finite entry on the default paths that score a zero row
+    with the deficit ``1 - ‖v‖²`` (the zero row included), and the other rows of the batch stay finite."""
+    dtype = jnp.float32
+    layer = _zero_row_layer(manifold_name, kind, input_space, dtype)
+    z_BD = jnp.asarray(_centered_coords(manifold_name, input_space, [0.0, 0.5, 3.0], np.tile(_ZERO_ROW_U_D, (3, 1)), C), dtype)
+    good_BI = _centered_input(manifold_name, input_space, z_BD, C)
+    first = 1 if manifold_name == "hyperboloid" else 0  # the time slot of a tangent vector is not read
+    for bad in (np.inf, -np.inf, np.nan):
+        for slot in (first, first + 1):
+            for row in (0, 2):  # at the origin and at a far point
+                bad_I = good_BI[row].at[slot].set(bad)
+                y_BO = layer(jnp.concatenate([good_BI, bad_I[None]], axis=0), C)
+                assert bool(jnp.isfinite(y_BO[:3]).all())
+                assert not bool(jnp.isfinite(y_BO[3]).any()), (bad, slot, row, y_BO[3])
+
+
+@pytest.mark.parametrize("manifold_name", ["hyperboloid", "poincare"])
+def test_linear_layer_centered_flag_selects_the_score(manifold_name):
+    """float64: ``centered_score=True`` outputs the centered score ``-(alpha/√c)·log(1 - tanh(a)·⟨v, x̂⟩) + b`` and
+    ``centered_score=False`` the Busemann score ``-(alpha/√c)·log(cosh a - sinh a·⟨v, x̂⟩) + b``, each through the
+    output map, on both input spaces, against NumPy (generic rows; a layer that ignored the flag was caught before only
+    by the stack test)."""
+    dtype, c, n_out, dim = jnp.float64, C, 5, 4
+    key_u, key_k, key_s, key_b = jax.random.split(jax.random.PRNGKey(5), 4)
+    u_BD = np.array(jax.random.normal(key_u, (6, dim), dtype=dtype))
+    u_BD /= np.linalg.norm(u_BD, axis=-1, keepdims=True)
+    kernel_KD = np.asarray(jax.random.normal(key_k, (n_out, dim), dtype=dtype))
+    log_scale_K = np.asarray(0.3 * jax.random.normal(key_s, (n_out,), dtype=dtype))
+    bias_K = np.asarray(0.3 * jax.random.normal(key_b, (n_out,), dtype=dtype))
+    for input_space in ("manifold", "tangent"):
+        z_BD = _centered_coords(manifold_name, input_space, [0.0, 0.05, 0.4, 1.5, 3.0, 5.0], u_BD, c)
+        x_BI = _centered_input(manifold_name, input_space, jnp.asarray(z_BD), c)
+        for centered, oracle in ((True, _np_centered_scores), (False, _np_busemann_scores)):
+            layer = _zero_row_layer(manifold_name, "linear", input_space, dtype, centered, kernel_KD, log_scale_K, bias_K)
+            u_BK = np.stack([oracle(manifold_name, input_space, z, kernel_KD, log_scale_K, bias_K, c) for z in z_BD])
+            got = np.asarray(layer(x_BI, c))
+            assert _max_rel(got, _np_linear_output(manifold_name, u_BK, c)) < 1e-12, (input_space, centered)

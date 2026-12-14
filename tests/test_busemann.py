@@ -10,6 +10,8 @@ coordinate. Correctness anchors used here:
   gamma from the origin toward the ideal point ``v`` — pins the sign and the curvature scaling.
 """
 
+import functools
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -428,3 +430,81 @@ def test_hyperboloid_busemann_non_finite_input_gives_non_finite_output(bad_A, dt
     manifold = Hyperboloid(dtype=dtype)
     v_D = jnp.asarray(_GENERIC_K_D / np.linalg.norm(_GENERIC_K_D), dtype=dtype)
     assert not bool(jnp.isfinite(manifold.busemann(jnp.asarray(bad_A, dtype=dtype), v_D, 1.0)))
+
+
+# ---------------------------------------------------------------------------
+# The zero direction (``safe_normalize`` of a zero kernel row) on every Busemann path.
+#
+# Written as ``log(cosh a - sinh a·⟨v, x̂⟩)/√c`` (``a`` the scaled radius, ``x̂`` the point's
+# direction), the Busemann function is linear in ``v`` inside the log, and the zero direction gives
+# ``log(cosh a)/√c``. Each path reaches it by adding the deficit ``1 - ‖v‖²`` to its chord.
+# ---------------------------------------------------------------------------
+
+_ZERO_DIRECTION_PATHS = ["hyperboloid-point", "hyperboloid-tangent", "ball-point", "ball-tangent"]
+
+
+def _zero_direction_library(path: str, dtype):
+    """``(z, v, c) -> B`` of the path, ``z`` the free coordinates (spatial part, ball point or tangent vector)."""
+    if path.startswith("hyperboloid"):
+        manifold = Hyperboloid(dtype=dtype)
+        if path == "hyperboloid-point":
+            return lambda z, v, c: manifold.busemann(jnp.concatenate([jnp.sqrt(1.0 / c + jnp.dot(z, z))[None], z]), v, c)
+        return lambda z, v, c: manifold._busemann_tangent(jnp.pad(z, (1, 0)), v, c)
+    manifold = Poincare(dtype=dtype)
+    return manifold.busemann if path == "ball-point" else manifold._busemann_tangent
+
+
+def _zero_direction_literal(path: str, z_D: np.ndarray, v_D: np.ndarray, c: float) -> float:
+    """``log(cosh a - sinh a·⟨v, x̂⟩)/√c`` in NumPy float64, ``v`` used as given."""
+    sqrt_c, n = np.sqrt(c), np.linalg.norm(z_D)
+    a = {
+        "hyperboloid-point": np.arcsinh,
+        "hyperboloid-tangent": lambda t: t,
+        "ball-point": lambda t: 2.0 * np.arctanh(t),
+        "ball-tangent": lambda t: 2.0 * t,
+    }[path](sqrt_c * n)
+    x_hat_D = z_D / n if n > 0 else np.zeros_like(z_D)
+    return float(np.log(np.cosh(a) - np.sinh(a) * np.dot(v_D, x_hat_D)) / sqrt_c)
+
+
+def _zero_direction_coords(path: str, a: float, c: float) -> np.ndarray:
+    """Free coordinates of the point at scaled radius ``a`` along ``_U_D``."""
+    scale = {
+        "hyperboloid-point": np.sinh(a),
+        "hyperboloid-tangent": a,
+        "ball-point": np.tanh(a / 2),
+        "ball-tangent": a / 2,
+    }[path]
+    return scale / np.sqrt(c) * _U_D
+
+
+@pytest.mark.parametrize("c", [0.3, 1.0])
+@pytest.mark.parametrize("path", _ZERO_DIRECTION_PATHS)
+def test_zero_direction_busemann_is_log_cosh_on_every_path(path, c):
+    """A zero direction gives ``log(cosh a)/√c`` on the ball point and both tangent paths, as on the hyperboloid point.
+
+    Before the deficit the ball point returned ``log(sinh²(a/2))/√c`` (``-inf`` at the origin) and the two tangent
+    forms the same below their seam at ``a = 2`` and ``(a - log 4 + log(1 + 3e^{-2a}))/√c`` above it. Values in
+    float32 (at the rounded input) and float64 at the origin, near it, on both sides of the seam and at ``a = 6``; in
+    float64 the gradients in the point, in ``v`` (``-tanh(a)·x̂/√c``, a derivative the layers' ``safe_normalize``
+    hides) and in ``c`` against central differences of the literal.
+    """
+    zero_D = np.zeros(3)
+    for a in (0.0, 1e-3, 2.0 - 1e-3, 2.0 + 1e-3, 6.0):
+        z_D = _zero_direction_coords(path, a, c)
+        for dtype, tol in ((jnp.float32, 2e-6 + (6e-5 if path == "ball-point" and a > 5 else 0.0)), (jnp.float64, 1e-14)):
+            z = jnp.asarray(z_D, dtype)
+            got = float(jax.jit(_zero_direction_library(path, dtype))(z, jnp.zeros(3, dtype), c))
+            expected = _zero_direction_literal(path, np.asarray(z, np.float64), zero_D, c)
+            assert abs(got - expected) <= tol * (1.0 + abs(expected)), (dtype, a, got, expected)
+
+        library = _zero_direction_library(path, jnp.float64)
+        got_z_D, got_v_D, got_c = jax.grad(library, argnums=(0, 1, 2))(jnp.asarray(z_D), jnp.asarray(zero_D), jnp.float64(c))
+        literal = functools.partial(_zero_direction_literal, path)
+        fd_z_D = _central_gradient(functools.partial(literal, v_D=zero_D, c=c), z_D, _FD_STEP / np.sqrt(c))
+        np.testing.assert_allclose(got_z_D, fd_z_D, rtol=1e-8, atol=1e-8)
+        fd_v_D = _central_gradient(functools.partial(literal, z_D, c=c), zero_D)
+        np.testing.assert_allclose(got_v_D, fd_v_D, rtol=1e-8, atol=1e-8)
+        hc = _FD_STEP * c
+        fd_c = (literal(z_D, zero_D, c + hc) - literal(z_D, zero_D, c - hc)) / (2 * hc)
+        np.testing.assert_allclose(got_c, fd_c, rtol=1e-8, atol=1e-8)
