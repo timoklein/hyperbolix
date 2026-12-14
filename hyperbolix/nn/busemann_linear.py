@@ -16,6 +16,10 @@ passed through an activation ``φ``), then mapped back to the manifold in closed
 
 An optional intrinsic gyro-bias ``y ← y ⊕ exp_0(b)`` is available (default off), matching the
 paper's Sec. 4.2 generalization and ``HyperboloidPLFCLinear``'s gyro-bias convention.
+
+``centered_score=True`` (default off, not part of the paper) drops the direction-independent part
+``log(cosh a)/√c`` of ``B^{v_k}`` (``a = √c·d(0, x)``) and draws the kernel at fan-out scale; see the
+classes' docstrings.
 """
 
 import operator
@@ -66,8 +70,12 @@ class HyperboloidBusemannLinear(nnx.Module):
         radius by about that factor (30 times at 512 dimensions, 12 times at 64): eight layers of
         512 dimensions have scaled radius 0.87, 0.24, 0.022 and 6.9e-4 at the first four layer
         inputs and 0 at the last in float32, and the first layer's gradient vanishes (about 1e-13
-        for a linear readout). Two remedies were measured. A normalization layer between the
-        layers: ``HyperboloidGyroBatchNorm`` followed by ``hyperboloid_tanh`` keeps the radius
+        for a linear readout). No init scale alone avoids this: every logit carries the same
+        direction-independent term ``alpha·log(cosh a)/√c``, which grows quadratically with the
+        input's scaled radius ``a`` near the origin, so a stack contracts to the origin below one
+        scale and runs off to large radii above it. ``centered_score=True`` removes that term
+        (see there). Two other remedies were measured with the default score. A normalization layer
+        between the layers: ``HyperboloidGyroBatchNorm`` followed by ``hyperboloid_tanh`` keeps the radius
         between 0.34 and 0.98 and the first layer's kernel gradient at 0.1 to 0.2, although the
         distance between two inputs still shrinks 13 to 23 times over the eight layers. Or an
         activation gain that offsets the init scale: ``tanh(4u)`` keeps the radius between 0.3 and
@@ -82,6 +90,23 @@ class HyperboloidBusemannLinear(nnx.Module):
     use_gyro_bias : bool
         If True, add a learnable intrinsic bias ``y ← y ⊕ exp_0([0, b])`` via Lorentz
         gyroaddition, ``b`` zero-initialized (gyrogroup identity ⇒ no-op at init) (default: False).
+    centered_score : bool
+        If True, each logit is the Busemann logit without its direction-independent part::
+
+            u_k(x) = -(alpha_k/√c)·log(1 - tanh(a)·⟨v_k, x̂⟩) + b_k = -alpha_k·(B^{v_k}(x) - log(cosh a)/√c) + b_k
+
+        with ``a = √c·d(0, x)`` the input's scaled radius and ``x̂ = x_s/‖x_s‖`` its direction
+        (``Hyperboloid._centered_busemann``, and ``_centered_busemann_tangent`` for tangent input;
+        both cancellation-free). The option also selects the kernel init: ``N(0, 1/out_spatial)``
+        (fan-out) instead of ``N(0, 1/(2·in_spatial·out_spatial))``, with ``alpha = ‖kernel_row‖``
+        and a zero bias as before, so ``alpha ≈ √(in_spatial/out_spatial)``. The activation, the
+        output map, ``v_max``, the gyro bias and ``input_space`` are unchanged. This is not the
+        layer of Chen et al. 2026. It exists because an unnormalized stack of the default layer
+        has no stable radius (see ``activation``): the removed term is the same for every output,
+        so it adds about ``alpha·√K·a²/2`` to the norm of the K logits and the radius of a stack
+        follows ``a → κ·a²``, while the remaining term is at most ``-log(1 - tanh a)/√c`` in size,
+        which grows linearly in ``a``. At the fan-out init the radius of such a stack then decays
+        only slowly with depth. Static for JIT (default: False).
     dtype : DTypeLike or None
         Compute and output dtype (default: None, the input's dtype).
     param_dtype : DTypeLike
@@ -102,6 +127,7 @@ class HyperboloidBusemannLinear(nnx.Module):
         activation: Callable[[Array], Array] | None = None,
         v_max: float = 10.0,
         use_gyro_bias: bool = False,
+        centered_score: bool = False,
         dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
     ):
@@ -124,12 +150,14 @@ class HyperboloidBusemannLinear(nnx.Module):
         self.input_space = input_space
         self.activation = activation
         self.v_max = v_max
+        self.centered_score = bool(centered_score)
 
         in_spatial = in_dim - 1
         out_spatial = out_dim - 1
-        # van Spengler / reference BFC init, computed from the spatial dims.
+        # van Spengler / reference BFC init, computed from the spatial dims; fan-out with the centered score.
+        std = out_spatial**-0.5 if self.centered_score else (2 * in_spatial * out_spatial) ** -0.5
         self.kernel, self.log_scale, self.bias = _init_weight_norm_params(
-            rngs, out_spatial, in_spatial, std=(2 * in_spatial * out_spatial) ** -0.5, param_dtype=param_dtype
+            rngs, out_spatial, in_spatial, std=std, param_dtype=param_dtype
         )
 
         if use_gyro_bias:
@@ -144,7 +172,9 @@ class HyperboloidBusemannLinear(nnx.Module):
     ) -> Float[Array, "batch out_dim"]:
         """Forward pass returning a hyperboloid point, shape (batch, out_dim)."""
         manifold = Hyperboloid(dtype=jnp.result_type(x) if self.dtype is None else jnp.dtype(self.dtype))
-        u_BO = _busemann_score(manifold, x, self.kernel[...], self.log_scale[...], self.bias[...], c, self.input_space)
+        u_BO = _busemann_score(
+            manifold, x, self.kernel[...], self.log_scale[...], self.bias[...], c, self.input_space, self.centered_score
+        )
         if self.activation is not None:
             u_BO = self.activation(u_BO)
         y_BAo = sinh_lift_to_hyperboloid(u_BO, c, v_max=self.v_max)
@@ -182,14 +212,30 @@ class PoincareBusemannLinear(nnx.Module):
         Optional Euclidean activation ``φ`` applied to the Busemann logits (default: None, identity).
         A stack of these layers without a normalization layer between them contracts to the origin
         at init in the same way as one of :class:`HyperboloidBusemannLinear` (see its ``activation``
-        doc; measured for eight layers of 64 and 512 dimensions with ``tanh``). Avoid ``relu`` on
-        the logits, for the reason given there.
+        doc; measured for eight layers of 64 and 512 dimensions with ``tanh``), and for the same
+        reason no init scale alone avoids it; ``centered_score=True`` removes the cause (see there).
+        Avoid ``relu`` on the logits, for the reason given there.
     v_max : float
         Output-side guard: ``√c·φ(u)`` is hard-clipped to ``±v_max`` before the sinh map
         (default: 10.0).
     use_gyro_bias : bool
         If True, add a learnable intrinsic bias ``y ← y ⊕ exp_0(b)`` via Möbius addition,
         ``b`` zero-initialized (gyrogroup identity ⇒ no-op at init) (default: False).
+    centered_score : bool
+        If True, each logit is the Busemann logit without its direction-independent part::
+
+            u_k(x) = -(alpha_k/√c)·log(1 - tanh(a)·⟨v_k, x̂⟩) + b_k
+                   = -(alpha_k/√c)·log(‖v_k - √c·x‖² / (1 + c‖x‖²)) + b_k
+
+        with ``a = √c·d(0, x)`` and ``x̂ = x/‖x‖`` (``Poincare._centered_busemann``, and
+        ``_centered_busemann_tangent`` for tangent input, where ``a = 2√c‖v‖``; both
+        cancellation-free), i.e. ``B^{v_k}(x) - log(cosh a)/√c`` in place of ``B^{v_k}(x)``. The
+        option also selects the kernel init: ``N(0, 1/out_spatial)`` (fan-out) instead of
+        ``N(0, 1/(2·in_spatial·out_spatial))``, so ``alpha ≈ √(in_spatial/out_spatial)``. The
+        activation, the output map, ``v_max``, the gyro bias and ``input_space`` are unchanged. This
+        is not the layer of Chen et al. 2026; it exists because an unnormalized stack of the default
+        layer has no stable radius (see ``activation`` and :class:`HyperboloidBusemannLinear`).
+        Static for JIT (default: False).
     dtype : DTypeLike or None
         Compute and output dtype (default: None, the input's dtype).
     param_dtype : DTypeLike
@@ -210,6 +256,7 @@ class PoincareBusemannLinear(nnx.Module):
         activation: Callable[[Array], Array] | None = None,
         v_max: float = 10.0,
         use_gyro_bias: bool = False,
+        centered_score: bool = False,
         dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
     ):
@@ -230,12 +277,15 @@ class PoincareBusemannLinear(nnx.Module):
         self.input_space = input_space
         self.activation = activation
         self.v_max = v_max
+        self.centered_score = bool(centered_score)
 
         # No time component: spatial dim equals the model dim.
         in_spatial = in_dim
         out_spatial = out_dim
+        # Fan-out with the centered score (see HyperboloidBusemannLinear).
+        std = out_spatial**-0.5 if self.centered_score else (2 * in_spatial * out_spatial) ** -0.5
         self.kernel, self.log_scale, self.bias = _init_weight_norm_params(
-            rngs, out_spatial, in_spatial, std=(2 * in_spatial * out_spatial) ** -0.5, param_dtype=param_dtype
+            rngs, out_spatial, in_spatial, std=std, param_dtype=param_dtype
         )
 
         if use_gyro_bias:
@@ -250,7 +300,9 @@ class PoincareBusemannLinear(nnx.Module):
     ) -> Float[Array, "batch out_dim"]:
         """Forward pass returning a Poincaré ball point, shape (batch, out_dim)."""
         manifold = Poincare(dtype=jnp.result_type(x) if self.dtype is None else jnp.dtype(self.dtype))
-        u_BO = _busemann_score(manifold, x, self.kernel[...], self.log_scale[...], self.bias[...], c, self.input_space)
+        u_BO = _busemann_score(
+            manifold, x, self.kernel[...], self.log_scale[...], self.bias[...], c, self.input_space, self.centered_score
+        )
         if self.activation is not None:
             u_BO = self.activation(u_BO)
         y_BO = busemann_fc_poincare_output(u_BO, c, v_max=self.v_max)

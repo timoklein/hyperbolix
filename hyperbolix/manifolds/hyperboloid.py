@@ -80,7 +80,7 @@ from ._base import ManifoldBase, _point_dim, default_atol
 from ._mlr_common import _MLR_SCORE_FORMS as _MLR_SCORE_FORMS  # re-exported: the layers import both from here
 from ._mlr_common import _check_mlr_score_form as _check_mlr_score_form
 from ._mlr_common import _mlr_busemann_w_chord, _mlr_combined_arg, _offset_sign
-from .poincare import _busemann_tangent_core
+from .poincare import _busemann_tangent_core, _centered_busemann_tangent_core
 from .protocol import ScalarCurvature
 
 
@@ -2767,6 +2767,64 @@ def _busemann_tangent(v: Float[Array, "dim_plus_1"], omega: Float[Array, "dim"],
     return _busemann_tangent_core(0.5 * (sqrt_c * v_norm), v_norm, v_s, omega) / sqrt_c
 
 
+def _centered_busemann(x: Float[Array, "dim_plus_1"], v: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
+    """The Busemann function minus its direction-independent part, ``B^v(x) - log(cosh a)/√c``.
+
+    With ``a = √c·d(0, x)`` and ``x̂ = x_s/‖x_s‖``, ``√c·B^v(x) = log cosh a + log(1 - tanh(a)·⟨v, x̂⟩)``
+    for a unit ``v``; the first term is the same for every direction. On the sheet
+    ``cosh a = √c·x₀``, so the remaining term is the Busemann argument of :func:`_busemann` over the
+    time coordinate, where :func:`_busemann` multiplies it by ``√c``::
+
+        B^v(x) - log(cosh a)/√c = (1/√c)·log((x₀ - ⟨x_s, v⟩) / x₀)
+
+    The numerator is :func:`_busemann_arg`, so its chord form, its near-origin branch
+    (``√c·‖x_s‖ ≤ 0.1``) and its deficit for a zero ``v`` carry over: divided by ``x₀`` the far form
+    is ``(1 - T) + T·‖x̂ - v‖²/2`` with ``T = ‖x_s‖/x₀ = tanh a`` and ``1 - T = 1/(c·x₀·(x₀ + ‖x_s‖))``,
+    two non-negative terms, and a zero ``v`` scores ``log(1) = 0``. ``x₀ ≥ 1/√c`` on the sheet, so the
+    division needs no floor. The value and the derivatives along the sheet are those of the literal
+    quotient (the caveats of :func:`_busemann_arg` for derivatives off the sheet apply). An infinite
+    or NaN coordinate gives NaN.
+
+    Args:
+        x: Hyperboloid point, shape (dim+1,)
+        v: Unit ideal direction (spatial), or the zero vector, shape (dim,)
+        c: Curvature (positive)
+
+    Returns:
+        ``B^v(x) - log(cosh a)/√c``, scalar
+    """
+    sqrt_c = jnp.sqrt(c)
+    return jnp.log(_busemann_arg(x, v, c) / x[0]) / sqrt_c
+
+
+def _centered_busemann_tangent(
+    v: Float[Array, "dim_plus_1"], omega: Float[Array, "dim"], c: ScalarCurvature
+) -> Float[Array, ""]:
+    """:func:`_centered_busemann` of ``x = expmap_0(v)``, evaluated on the tangent vector ``v = (0, v_s)`` itself.
+
+    With ``t = √c‖v_s‖`` the point sits at scaled radius ``a = t``, so the score is
+    ``log(1 - tanh(t)·⟨ω, v̂⟩)/√c``, evaluated by
+    :func:`poincare._centered_busemann_tangent_core` without forming the lifted point::
+
+        t ≤ 0.1:  1 - ⟨ω, (tanh(t)/‖v_s‖)·v_s⟩
+        t > 0.1:  (1 - tanh t) + tanh(t)·‖ω - v̂‖²/2,   1 - tanh t = 2e^{-2t}/(1 + e^{-2t})
+
+    The time slot ``v[0]`` is not read.
+
+    Args:
+        v: Tangent vector at the origin in ambient representation, shape (dim+1,)
+        omega: Unit ideal direction (spatial), or the zero vector, shape (dim,)
+        c: Curvature (positive)
+
+    Returns:
+        ``B^omega(expmap_0(v)) - log(cosh t)/√c``, scalar
+    """
+    sqrt_c = jnp.sqrt(c)
+    v_s = v[1:]
+    v_norm = floor_at(safe_norm(v_s), MIN_NORM)
+    return _centered_busemann_tangent_core(sqrt_c * v_norm, v_norm, v_s, omega) / sqrt_c
+
+
 def _lorentz_boost(mu: Float[Array, "dim_plus_1"], c: ScalarCurvature) -> Float[Array, "dim_plus_1 dim_plus_1"]:
     """Lorentz boost matrix ``B`` that sends ``mu`` to the origin (``B @ mu = origin``).
 
@@ -3135,6 +3193,26 @@ class Hyperboloid(ManifoldBase):
         ``omega`` must be a unit spatial direction; the time slot ``v[0]`` is not read.
         """
         return _busemann_tangent(self._cast(v), self._cast(omega), self._cast_c(c))
+
+    def _centered_busemann(
+        self, x: Float[Array, "dim_plus_1"], v: Float[Array, "dim"], c: ScalarCurvature
+    ) -> Float[Array, ""]:
+        """``busemann(x, v, c) - log(cosh a)/√c``, ``a = √c·d(0, x)``: the direction-dependent part.
+
+        Private: the score of the Busemann linear layer with ``centered_score=True`` (see
+        :func:`_centered_busemann`). ``v`` must be a unit spatial direction or the zero vector.
+        """
+        return _centered_busemann(self._cast(x), self._cast(v), self._cast_c(c))
+
+    def _centered_busemann_tangent(
+        self, v: Float[Array, "dim_plus_1"], omega: Float[Array, "dim"], c: ScalarCurvature
+    ) -> Float[Array, ""]:
+        """``_centered_busemann(expmap_0(v), omega, c)`` from the tangent vector ``v = (0, v_s)``, without the lifted point.
+
+        Private: the tangent-input path of ``centered_score=True`` (see :func:`_centered_busemann_tangent`).
+        The time slot ``v[0]`` is not read.
+        """
+        return _centered_busemann_tangent(self._cast(v), self._cast(omega), self._cast_c(c))
 
     def lorentz_boost(self, mu: Float[Array, "dim_plus_1"], c: ScalarCurvature) -> Float[Array, "dim_plus_1 dim_plus_1"]:
         """Lorentz boost matrix ``B`` with ``B @ mu = origin`` (sends ``mu`` to the origin).
