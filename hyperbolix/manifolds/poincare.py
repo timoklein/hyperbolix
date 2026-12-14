@@ -943,6 +943,191 @@ def _compute_mlr_pp_tangent(
     return res_BP
 
 
+def _mlr_combined_argument(
+    q_BP: Float[Array, "batch out_dim"],
+    sum_B1: Float[Array, "batch 1"],
+    gap_B1: Float[Array, "batch 1"],
+    radial_B1: Float[Array, "batch 1"],
+    v_hat_BD: Float[Array, "batch dim"],
+    near_B1: Array,
+    sign_1P: Float[Array, "1 out_dim"],
+    zh_PD: Float[Array, "out_dim dim"],
+    deficit_1P: Float[Array, "1 out_dim"],
+    exp_neg_abs_d_1P: Float[Array, "1 out_dim"],
+    sinh_d_1P: Float[Array, "1 out_dim"],
+) -> Float[Array, "batch out_dim"]:
+    """The combined MLR argument ``e^{-|d|}·q - sinh(d)·w`` from radial and offset factors, chart-independent.
+
+    Dimension key:
+        B: batch    P: hyperplanes (out_dim)    D: dim
+
+    ``w`` is the Busemann argument towards ``s·ẑ``. Far rows: ``w = gap + radial·(‖v̂ - s·ẑ‖² + deficit)/2``,
+    two non-negative terms, the chord summed from the per-pair difference (a (B, P, D) array), never from
+    the expanded ``2 - 2s·⟨v̂, ẑ⟩``, which cancels. Near rows: ``w = sum - s·q`` as written, which keeps
+    ``w`` smooth through the origin, where ``v̂`` is undefined and the two far terms each have a kink.
+    With ``q = sinh(a)·cosθ``, ``sum = cosh(a)``, ``gap = e^{-a}``, ``radial = sinh(a)``
+    (``a`` the scaled radius) and ``deficit = 1 - ‖ẑ‖²``, both rows give ``w = cosh(a) - s·sinh(a)·cosθ``.
+
+    Linear in the four radial quantities and in the two offset factors: scaled by ``e^{-m_T}`` and
+    ``e^{-m_d}``, they give the argument scaled by ``e^{-(m_T + m_d)}``. The caller feeds the near rows'
+    unselected far branch finite values (``v̂ = 0``) and keeps every chart-specific guard outside.
+    """
+    diff_BPD = v_hat_BD[:, None, :] - sign_1P[..., None] * zh_PD[None]  # v̂ - s·ẑ, (B, P, D)
+    chord_BP = jnp.sum(diff_BPD * diff_BPD, axis=-1) + deficit_1P  # (B, P): 2 - 2s·cosθ
+    w_BP = jnp.where(near_B1, sum_B1 - sign_1P * q_BP, gap_B1 + 0.5 * radial_B1 * chord_BP)  # (B, P)
+    return exp_neg_abs_d_1P * q_BP - sinh_d_1P * w_BP
+
+
+def _compute_mlr_pp_tangent_combined(
+    v: Float[Array, "batch in_dim"],
+    z: Float[Array, "out_dim in_dim"],
+    r: Float[Array, "out_dim 1"],
+    c: ScalarCurvature,
+    eps: float = 1e-15,
+) -> Float[Array, "batch out_dim"]:
+    """:func:`_compute_mlr_pp_tangent` with the offset's exponential growth split off (``score_form="combined"``).
+
+    Dimension key:
+        B: batch    P: hyperplanes (out_dim)    I: in_dim
+
+    With ``T = 2√c‖v‖``, ``d = 2√c·r``, the unit normal ``ẑ = z/‖z‖``, ``v̂ = v/‖v‖``, ``cosθ = ⟨v̂, ẑ⟩``
+    and ``s = sign(d)`` (``+1`` at ``d = 0``), the direct function evaluates
+
+        A = sinh(T)·cosθ·cosh(d) - cosh(T)·sinh(d),        score = 2‖z‖·asinh(A)/√c.
+
+    Near the hyperplane ``A`` is O(1) while both products are about ``e^{T+|d|}/4``, so float32 loses
+    about ``eps·e^{T+|d|}/4`` in ``A``. ``cosh d = e^{-|d|} + s·sinh d`` regroups the same number as
+
+        A = e^{-|d|}·sinh(T)·cosθ - sinh(d)·W,        W = cosh(T) - s·sinh(T)·cosθ,
+
+    and on the sheet ``cosh T - sinh T = e^{-T}`` and ``1 - s·cosθ = ‖v̂ - s·ẑ‖²/2`` give
+
+        W = e^{-T} + sinh(T)·‖v̂ - s·ẑ‖²/2,
+
+    two non-negative terms whatever the sign of ``cosθ`` (verified against the direct form to 1e-60 in
+    60-digit arithmetic, zero and sub-floor normal rows included). Near the hyperplane (``T > |d|``)
+    both products of ``A`` are about ``e^{T-|d|}·tanh|d|/2``, and every remaining rounding is relative
+    to a factor or to the chord's components: the error is that of the stored ``v`` and ``z``, about
+    ``eps·e^T``, and no longer grows with ``|d|``. Nothing is read off a stored ball point. The
+    pairwise part is :func:`_mlr_combined_argument`, one (B, P, I) array of differences.
+
+    Measured on CPU (c = 1, width 512, 1,280 inputs within scaled distance 2 of a hyperplane, largest
+    logit error against a long-double reference on the stored values; direct → combined, with the
+    storage floor, the logit change when every stored array moves by half an ulp):
+
+    ====================  ==================  ===============
+    dtype, T, d           direct → combined   storage floor
+    ====================  ==================  ===============
+    float32, 10, 4        0.39 → 2.9e-4       2.2e-4
+    float32, 12, 4        2.5 → 1.6e-3        1.6e-3
+    float32, 8, 8         1.9 → 6.0e-6        1.7e-5
+    bfloat16, 3, 2        0.43 → 2.7e-2       3.8e-2
+    bfloat16, 4, 4        3.1 → 2.7e-2        4.9e-2
+    ====================  ==================  ===============
+
+    At ``d = 0`` the two functions agree to rounding. The combined form stops where the stored input
+    does: its error grows as ``eps·e^T``, about 1e-3 at ``T = 12`` in float32.
+
+    **Large arguments.** As in the direct function, each factor above ``_MLR_PP_LOG_SEAM`` is carried
+    scaled by ``e^{-m_T}`` (row) or ``e^{-m_d}`` (column), and :func:`_scaled_asinh` takes
+    ``asinh(e^m·Ã)`` with ``m = m_T + m_d``. The argument is linear in the row factors ``sinh(T)·cosθ``,
+    ``cosh T``, ``e^{-T}``, ``sinh T`` and in the column factors ``e^{-|d|}``, ``sinh d``, so it is
+    ``Ã = e^{-m}·A`` when each row factor carries ``e^{-m_T}`` and each column factor ``e^{-m_d}``.
+    The two new factors are ``e^{-(T + m_T)}`` and ``e^{-(|d| + m_d)}``, one ``exp`` per row and per
+    column, both in (0, 1]; past the seam they are ``e^{seam - 2T}`` and ``e^{seam - 2|d|}``. They
+    underflow (to subnormals, then 0) for ``T`` or ``|d|`` above 53.7 in float32 (364 in float64).
+    That is harmless: ``e^{-T}`` is the floor of ``W`` and matters only when the chord's own rounding
+    (``eps²``) is below ``e^{-2T}``; ``e^{-|d|}·sinh(T)·cosθ`` matters only for ``T ≳ |d|``, so both
+    factors are lost only where ``m > 67`` and an O(1) ``A`` is already lost in ``Ã`` and in
+    :func:`_scaled_asinh` (its ``log1p`` argument rounds to ``-1`` for ``|Ã| ≲ e^{-m}`` once ``m > 16.6``
+    in float32). ``|Ã|`` stays below ``e^{2·seam}/2`` (``chord + deficit <= 4``), so ``Ã²`` is finite.
+
+    Guards, each on a finite input:
+
+    * Rows with ``T < 1/4`` (the near mask of the direct function; zero padding and zero-init branches
+      are such rows) take ``W = cosh T - s·sinh(T)·cosθ`` as written, with ``sinh(T)/‖v‖`` and
+      ``cosh T`` from their series in ``T²``: ``W >= e^{-T} > 0.77`` there, so nothing cancels. The far form's
+      two terms each have a kink at ``v = 0`` and only their sum is smooth; through the series the
+      Jacobian at ``v = 0`` is ``4·z`` for every ``r`` and the second derivatives are exact at and near
+      ``v = 0``. The unselected far branch gets ``v̂ = 0`` and ``T = 0`` there, finite in every order.
+    * ``‖z‖`` is ``safe_norm`` floored at ``eps``, as in the direct function. Below the floor ``‖ẑ‖ < 1``
+      (``ẑ = 0`` for a zero row), so the deficit ``1 - ‖ẑ‖²`` is added to the chord: that makes
+      ``chord + deficit = 2 - 2s·cosθ`` exactly, and the row's value and derivatives those of the
+      direct function. A zero row's gradient is the direct function's: zero through the norm,
+      ``eps``-scaled through ``⟨v, z⟩``.
+    * ``|d|`` is ``s·d`` with ``s = +1`` at ``d = 0``, not ``abs``: ``abs`` has derivative 0 at 0, which
+      would drop the ``-sinh(T)·cosθ`` of ``e^{-|d|}`` that cancels the ``s·sinh(T)·cosθ`` inside ``W``
+      in ``∂A/∂d``. Each sign gives an analytic
+      function equal to the direct one, so every derivative at ``d = 0`` is right.
+    * ``⟨v, ẑ⟩`` is pinned at ``MATMUL_PRECISION``, as in the direct function.
+
+    The function computes in ``v``'s dtype: ``z``, ``r`` and ``c`` are cast to it. A non-finite ``v``,
+    ``z`` or ``r`` gives a non-finite score in its row or column (``v̂`` or ``ẑ`` is ``inf/inf``), and
+    ``c = 0`` gives ``0/0``, as in the direct function.
+
+    Args:
+        v: Tangent vector(s) at the origin, shape (batch, in_dim)
+        z: Hyperplane tangent normals at origin, shape (out_dim, in_dim)
+        r: Hyperplane translations, shape (out_dim, 1)
+        c: Manifold curvature (positive)
+        eps: Floor on ‖z‖ when normalizing z (avoids division by zero)
+
+    Returns:
+        MLR scores, shape (batch, out_dim)
+
+    References:
+        Shimizu et al. "Hyperbolic neural networks++." ICLR 2021, arXiv:2006.08210.
+    """
+    dtype = v.dtype
+    z, r, c = jnp.asarray(z, dtype), jnp.asarray(r, dtype), jnp.asarray(c, dtype)
+    seam = _mlr_pp_log_seam(dtype)
+    sqrt_c = jnp.sqrt(c)
+    d_1P = 2 * sqrt_c * r.T  # (1, P)
+
+    # Hyperplanes: unit normals, the deficit of the rows below the norm floor, the sign of d.
+    z_enorm_P1 = safe_norm(z)[:, None]  # (P, 1)
+    z_norm_P1 = floor_at(z_enorm_P1, eps)  # (P, 1), as in `_compute_mlr_pp`
+    zh_PI = z / z_norm_P1  # (P, I), ‖ẑ‖ < 1 below the floor
+    zh_sq_P1 = jnp.sum(zh_PI * zh_PI, axis=-1, keepdims=True)  # (P, 1)
+    deficit_1P = jnp.where(z_enorm_P1 < eps, 1.0 - zh_sq_P1, jnp.zeros_like(zh_sq_P1)).T  # (1, P)
+    sign_1P = jnp.where(d_1P < 0, -jnp.ones_like(d_1P), jnp.ones_like(d_1P))  # (1, P), +1 at d = 0
+
+    # ‖v‖, ‖v‖², the near mask and T exactly as in `_compute_mlr_pp_tangent` (see the comments there).
+    one = jnp.asarray(1.0, dtype=dtype)
+    scale_B1 = jax.lax.stop_gradient(floor_at(jnp.max(jnp.abs(v), axis=-1, keepdims=True), one))  # (B, 1)
+    divisor_B1 = _pow2_divisor(scale_B1)  # (B, 1), exact power of two >= 1
+    q_B1 = jnp.sum((v / divisor_B1) ** 2, axis=-1, keepdims=True)  # (B, 1): ‖v‖²/D²
+    near_B1 = _origin_series_mask(4 * c * (divisor_B1 * divisor_B1) * q_B1)  # (B, 1): T < 1/4
+    divisor_near_B1 = jnp.where(near_B1, divisor_B1, one)  # (B, 1)
+    t2_B1 = jnp.where(near_B1, 4 * c * (divisor_near_B1 * divisor_near_B1) * q_B1, jnp.zeros_like(q_B1))  # (B, 1): T²
+    v_norm_B1 = divisor_B1 * jnp.sqrt(jnp.where(near_B1, one, q_B1))  # (B, 1): ‖v‖ where T >= 1/4
+    two_t_B1 = jnp.where(near_B1, jnp.zeros_like(q_B1), 2 * sqrt_c * v_norm_B1)  # (B, 1): T, 0 on near rows
+
+    # Row factors scaled by e^{-m_T} and column factors by e^{-m_d} (m = 0, unscaled, at or below the seam).
+    sinh_T_B1, cosh_T_B1, m_T_B1, e_T_B1, em1_T_B1 = _scaled_sinh_cosh(two_t_B1, seam)  # (B, 1) each
+    sinh_d_1P, _, m_d_1P, e_d_1P, em1_d_1P = _scaled_sinh_cosh(d_1P, seam)  # (1, P) each
+    sinh_T_over_v_B1 = jnp.where(near_B1, 2 * sqrt_c * _sinhc(t2_B1), sinh_T_B1 / v_norm_B1)  # (B, 1)
+    cosh_T_B1 = jnp.where(near_B1, _cosh_sqrt(t2_B1), cosh_T_B1)  # (B, 1)
+    gap_B1 = jnp.exp(-(two_t_B1 + m_T_B1))  # (B, 1): e^{-m_T}·e^{-T}
+    exp_neg_abs_d_1P = jnp.exp(-(sign_1P * d_1P + m_d_1P))  # (1, P): e^{-m_d}·e^{-|d|}
+    v_hat_BI = jnp.where(near_B1, jnp.zeros_like(v), v / v_norm_B1)  # (B, I), 0 on near rows
+
+    # Pinned HIGHEST, as in `_compute_mlr_pp_tangent`.
+    z_unitv_BP = jnp.einsum("bi,oi->bo", v, zh_PI, precision=MATMUL_PRECISION)  # (B, P): ⟨v, ẑ⟩
+    q_BP = sinh_T_over_v_B1 * z_unitv_BP  # (B, P): e^{-m_T}·sinh(T)·cosθ
+    asinh_arg_BP = _mlr_combined_argument(
+        q_BP, cosh_T_B1, gap_B1, sinh_T_B1, v_hat_BI, near_B1, sign_1P, zh_PI, deficit_1P, exp_neg_abs_d_1P, sinh_d_1P
+    )  # (B, P): Ã = e^{-m}·A
+
+    # As in `_compute_mlr_pp_tangent`: e^{-2m} and e^{-2m} - 1 from the row and column factors.
+    m_BP = m_T_B1 + m_d_1P  # (B, P), >= 0
+    tiny = jnp.asarray(jnp.finfo(dtype).tiny, dtype=dtype)
+    e_neg2m_BP = e_T_B1 * e_d_1P + tiny  # (B, P)
+    em1_BP = em1_T_B1 * e_d_1P + em1_d_1P  # (B, P)
+    asinh_BP = _scaled_asinh(asinh_arg_BP, m_BP, e_neg2m_BP, em1_BP)  # (B, P): asinh(A)
+    return 2 * z_norm_P1.T * (asinh_BP / sqrt_c)
+
+
 # ---------------------------------------------------------------------------
 # Beta-concatenation (HNN++, Shimizu et al. 2021)
 # ---------------------------------------------------------------------------
