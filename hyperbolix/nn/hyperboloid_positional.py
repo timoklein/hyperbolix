@@ -1,20 +1,20 @@
-"""Positional encoding layers for hyperboloid manifolds.
+"""Positional encodings for hyperbolic Transformers on the hyperboloid.
 
-This module provides positional encoding layers for hyperbolic Transformers:
+``HyperboloidPositionalEncoding`` is Hypformer's learnable relative encoding. ``hope`` and
+``HyperboloidRoPE`` are HELM's rotary encoding (HOPE); ``hope_rotate_space`` applies the same
+rotation to spatial coordinates only.
 
-- **HyperboloidPositionalEncoding**: Learnable relative positional encoding from
-  Hypformer, combining an HTC linear map with a Lorentzian residual connection.
-- **hope** / **HyperboloidRoPE**: Hyperbolic Rotary Positional Encoding (HOPE)
-  from HELM, a deterministic rotation-based encoding that preserves manifold
-  structure and relative position information. **hope_rotate_space** applies
-  the same rotation to a spatial tensor without rebuilding the time coordinate
-  (the decoupled RoPE slice of multi-head latent attention).
+Dimension key
+-------------
+S : sequence positions
+D : spatial dimension (even)
+F : rotated coordinate pairs (``D // 2``)
+A : ambient dimension (``D + 1``)
 
 References
 ----------
 He et al., "HELM: Hyperbolic Large Language Models via Mixture-of-Curvature Experts", 2025 (arXiv:2505.24722).
-Yang et al., "Hypformer: Exploring Efficient Transformer Fully in
-Hyperbolic Space", KDD 2024 (arXiv:2407.01290).
+Yang et al., "Hypformer: Exploring Efficient Transformer Fully in Hyperbolic Space", KDD 2024 (arXiv:2407.01290).
 """
 
 import jax.numpy as jnp
@@ -27,59 +27,44 @@ from .hyperboloid_linear import HyperboloidHTCLinear
 
 
 class HyperboloidPositionalEncoding(nnx.Module):
-    """Relative positional encoding from Hypformer.
+    """Hypformer's relative positional encoding: an HTC linear map added by a Lorentzian residual.
 
-    Computes a position vector via an HTC linear map, then combines it with the input
-    using a Lorentzian residual connection:
+        p = HyperboloidHTCLinear(x),    out = hyperboloid_residual(x, p, c, w_y=position_weight).
 
-        p = HyperboloidHTCLinear(x)
-        result = hyperboloid_residual(x, p, c, w_y=position_weight)
-
-    where position_weight is a FIXED scalar weight on the position contribution. The
-    Hypformer reference keeps it a plain (non-learnable) tensor fixed at 1.0;
-    making it a trainable parameter is unsafe because gradient descent can
-    drive it below -1, where ``x + position_weight * p`` leaves the upper hyperboloid
-    sheet: a spacelike combination gives NaN, and a past-directed one a
-    valid-looking but wrong point with no error (see
-    :func:`~hyperbolix.nn.hyperboloid_core.hyperboloid_residual`).
+    ``position_weight`` is a fixed scalar, as in Hypformer. It is not trainable because gradient
+    descent could drive it below -1, where ``x + position_weight * p`` leaves the upper sheet: a
+    spacelike sum gives NaN, a past-directed one a wrong point without error.
 
     Parameters
     ----------
     dim : int
-        Ambient dimension ``d + 1`` of the input and output points, time coordinate
-        included.
+        Ambient dimension ``d + 1`` of the input and output points.
     rngs : nnx.Rngs
         Random number generators for parameter initialization.
     position_weight : float, optional
-        Fixed scalar weight for the position encoding contribution
-        (default: 1.0, matching the Hypformer reference). Must be >= 0 so the
-        Lorentzian residual stays on the upper hyperboloid sheet.
+        Fixed weight of the position term, ``>= 0`` (default: 1.0, Hypformer's).
     init_scale : float or None, optional
-        Bound of the internal HTC linear map's uniform weight init; ``None`` resolves to
-        its fan-in default ``sqrt(3 / dim)`` (default: None).
+        Uniform init bound of the HTC map; ``None`` (the default) is its fan-in bound
+        ``sqrt(3 / dim)``.
     eps : float, optional
-        Numerical stability floor for hyperboloid_residual (default: 1e-7).
+        Floor in ``hyperboloid_residual`` (default: 1e-7).
     dtype : DTypeLike or None, optional
         Compute and output dtype; ``None`` (the default) is the input's dtype.
     param_dtype : DTypeLike
-        Storage dtype of the trainable parameters, forwarded to the internal
-        ``HyperboloidHTCLinear`` (default: jnp.float32). The parameters are cast to the
-        compute dtype.
+        Storage dtype of the HTC map's parameters (default: jnp.float32), cast to the compute dtype.
 
     Attributes
     ----------
     htc_linear : HyperboloidHTCLinear
-        Linear transformation producing the position encoding vector.
+        The map producing the position vector.
     position_weight : float
-        Fixed scalar weight for the position encoding contribution.
+        Fixed weight of the position term.
     eps : float
-        Numerical stability parameter.
+        Floor in ``hyperboloid_residual``.
 
     References
     ----------
-    He et al., "HELM: Hyperbolic Large Language Models via Mixture-of-Curvature Experts", 2025 (arXiv:2505.24722).
-    Yang et al., "Hypformer: Exploring Efficient Transformer Fully in
-    Hyperbolic Space", KDD 2024 (arXiv:2407.01290).
+    Yang et al., "Hypformer: Exploring Efficient Transformer Fully in Hyperbolic Space", KDD 2024 (arXiv:2407.01290).
     """
 
     def __init__(
@@ -110,19 +95,19 @@ class HyperboloidPositionalEncoding(nnx.Module):
         x: Float[Array, "... dim_plus_1"],
         c: float,
     ) -> Float[Array, "... dim_plus_1"]:
-        """Apply learnable positional encoding.
+        """Add the positional encoding.
 
         Parameters
         ----------
         x : Array, shape (..., d+1)
-            Points on hyperboloid with curvature c.
+            Points on the hyperboloid with curvature ``c``.
         c : float
-            Curvature parameter.
+            Curvature.
 
         Returns
         -------
         Array, shape (..., d+1)
-            Positionally-encoded points on hyperboloid with curvature c.
+            Encoded points on the hyperboloid with curvature ``c``.
         """
         if self.dtype is not None:
             x = x.astype(self.dtype)
@@ -135,19 +120,16 @@ def _apply_rotary_interleaved(
     cos_vals: Float[Array, "... half_d"],
     sin_vals: Float[Array, "... half_d"],
 ) -> Float[Array, "... d"]:
-    """Apply 2D rotation to interleaved pairs of dimensions.
-
-    Pairs spatial dimensions as (x_0, x_1), (x_2, x_3), ... and applies a
-    2D rotation to each pair using the provided cos/sin values.
+    """Rotate the pairs ``(x_0, x_1), (x_2, x_3), ...`` of the last axis by the given angles.
 
     Parameters
     ----------
     x : Array, shape (..., d)
-        Spatial components (d must be even).
+        Spatial components, ``d`` even.
     cos_vals : Array, shape (..., d//2)
-        Cosine of rotation angles for each pair.
+        Cosines of the angles, one per pair.
     sin_vals : Array, shape (..., d//2)
-        Sine of rotation angles for each pair.
+        Sines of the angles, one per pair.
 
     Returns
     -------
@@ -168,45 +150,30 @@ def hope_rotate_space(
     *,
     base: float = 10000.0,
 ) -> Float[Array, "... seq d"]:
-    """Rotate a spatial tensor with the HOPE / RoPE interleaved-pair rotation.
+    """Rotate spatial coordinates by HOPE's interleaved-pair rotation, without a time coordinate.
 
-    The spatial-only half of :func:`hope`: it rotates adjacent pairs
-    ``(x_0, x_1), (x_2, x_3), ...`` of the last axis by the angles
-    ``positions * theta_i`` with ``theta_i = 1 / base^(2i/d)``, and does not
-    rebuild a time coordinate. This is HELM's ``apply_rotary_emb`` (a complex
-    multiply over adjacent pairs), used by multi-head latent attention's
-    decoupled RoPE, which rotates only a slice of the space part of the
-    queries and keys and assembles the full point afterwards.
+    Rotates the pairs ``(x_0, x_1), (x_2, x_3), ...`` of the last axis by ``positions * theta_i``,
+    ``theta_i = 1 / base^(2i/d)``. This is HELM's ``apply_rotary_emb``, which multi-head latent
+    attention applies to a slice of the queries' and keys' spatial parts before it rebuilds the
+    points. The rotation runs in the input dtype promoted to at least float32, as in HELM, and is
+    cast back.
 
     Parameters
     ----------
     x_space : Array, shape (..., seq_len, d)
-        Spatial components. ``d`` must be even, because the rotation acts on pairs of
-        coordinates; an odd ``d`` raises ``ValueError``. Any leading axes.
+        Spatial components; ``d`` must be even, else ``ValueError``.
     positions : Array
-        Integer position indices, broadcastable against ``x_space.shape[:-1]``
-        after the angle axis is appended (``positions[..., None] * theta``):
-        ``(seq_len,)`` applies one position sequence to every leading axis,
-        ``(batch, seq_len)`` gives each batch row its own positions for an
-        ``x_space`` of shape ``(batch, seq_len, d)``. Axes are aligned from the
-        right, so other layouts need singleton axes: heads before the sequence,
-        ``(batch, heads, seq_len, d)``, take ``(batch, 1, seq_len)``; heads after
-        it, ``(batch, seq_len, heads, d)`` as in HELM, take ``positions[:, None]``
-        of shape ``(seq_len, 1)``.
+        Integer positions, broadcast against ``x_space.shape[:-1]`` from the right: ``(seq_len,)``
+        for all rows, ``(batch, seq_len)`` per row. Other layouts need singleton axes:
+        ``(batch, 1, seq_len)`` for ``(batch, heads, seq_len, d)``, and ``positions[:, None]`` for
+        HELM's ``(batch, seq_len, heads, d)``.
     base : float, optional
-        Frequency base for rotation angles (default: 10000.0).
+        Frequency base (default: 10000.0).
 
     Returns
     -------
     Array, same shape and dtype as ``x_space``
-        Rotated spatial components; every pair keeps its Euclidean norm.
-
-    Notes
-    -----
-    The rotation is computed in ``promote_types(x_space.dtype, float32)`` and cast
-    back to the input dtype: bfloat16/float16 inputs are rotated in float32, as
-    HELM does (``x.float()`` ... ``.to(dtype)``), float32 stays float32 and float64
-    stays float64.
+        Rotated spatial components; every pair keeps its norm.
 
     References
     ----------
@@ -222,15 +189,13 @@ def hope_rotate_space(
     dtype = jnp.promote_types(in_dtype, jnp.float32)  # f32 for bf16/f16, unchanged for f32/f64
     x_SD = x_space.astype(dtype)  # (..., S, D); no-op for f32/f64
 
-    # Frequency schedule: theta_i = 1 / base^(2i/d). Build the index grid in the
-    # compute dtype: bare jnp.arange is int64 under global jax_enable_x64, and the
-    # subsequent division would promote the whole encoding to float64.
+    # theta_i = 1 / base^(2i/d). The index grid is built in the compute dtype: a bare jnp.arange is
+    # int64 under jax_enable_x64 and would promote the encoding to float64.
     freqs_F = 1.0 / (base ** (jnp.arange(0, d, 2, dtype=dtype) / d))  # (F,) where F = d//2
     angles_SF = positions[..., None].astype(dtype) * freqs_F  # (..., S, F), positions' shape + (F,)
     cos_SF = jnp.cos(angles_SF)
     sin_SF = jnp.sin(angles_SF)
 
-    # Rotate interleaved pairs; cos/sin broadcast against the (..., S, F) pair grid.
     rotated_SD = _apply_rotary_interleaved(x_SD, cos_SF, sin_SF)  # (..., S, D)
     return rotated_SD.astype(in_dtype)
 
@@ -243,40 +208,31 @@ def hope(
     base: float = 10000.0,
     eps: float = 1e-7,
 ) -> Float[Array, "... seq d_plus_1"]:
-    """Hyperbolic Rotary Positional Encoding (HOPE).
+    """Hyperbolic rotary positional encoding (HOPE).
 
-    Applies RoPE-style rotation to the spatial components of hyperboloid
-    points, then reconstructs the time component to satisfy the manifold
-    constraint. Equivalent to ``hyperboloid_hrc(z, R_{i,Theta}, c)`` where R is a
-    block-diagonal rotation matrix.
-
-    Since rotation preserves norms, the Minkowski inner product between
-    encoded points depends only on the *relative* position offset, giving
-    the standard RoPE relative-position property on the hyperboloid.
+    Rotates the spatial part of each point as RoPE does (``hope_rotate_space``) and rebuilds the time
+    coordinate, which equals ``hyperboloid_hrc(z, R, c)`` for the block-diagonal rotation ``R``.
+    Rotations keep norms, so the Minkowski inner product of two encoded points depends only on their
+    relative position.
 
     Parameters
     ----------
     z : Array, shape (..., seq_len, d+1)
-        Points on hyperboloid. The spatial dimension ``d`` must be even; an odd ``d`` raises
-        ``ValueError``.
+        Points on the hyperboloid; the spatial dimension ``d`` must be even, else ``ValueError``.
     positions : Array
-        Integer position indices, broadcastable against ``z.shape[:-1]``:
-        ``(seq_len,)`` for one position sequence shared by all leading axes,
-        or e.g. ``(batch, seq_len)`` for per-row positions with ``z`` of shape
-        ``(batch, seq_len, d+1)``. Axes are aligned from the right, so axes between
-        batch and sequence need singleton axes (``(batch, 1, seq_len)`` for
-        ``(batch, heads, seq_len, d+1)``). See :func:`hope_rotate_space`.
+        Integer positions, broadcast against ``z.shape[:-1]`` from the right (see
+        ``hope_rotate_space``).
     c : float
-        Curvature parameter (positive).
+        Curvature (positive).
     base : float, optional
-        Frequency base for rotation angles (default: 10000.0).
+        Frequency base (default: 10000.0).
     eps : float, optional
-        Numerical stability floor (default: 1e-7).
+        Floor of the time rebuild (default: 1e-7).
 
     Returns
     -------
     Array, shape (..., seq_len, d+1)
-        Rotated points on hyperboloid with curvature c.
+        Rotated points on the hyperboloid with curvature ``c``.
 
     References
     ----------
@@ -284,31 +240,23 @@ def hope(
     """
     spatial_SD = z[..., 1:]  # (..., S, D) where S=seq, D=spatial dim
 
-    # Rotate spatial components (interleaved pairs)
     rotated_SD = hope_rotate_space(spatial_SD, positions, base=base)  # (..., S, D)
 
-    # Reconstruct time via the hyperboloid constraint (scale = 1 since c_in == c_out),
-    # which is exactly the hyperboloid_hrc(z, R, c) tail this function is documented to equal.
+    # Rebuild the time coordinate (the hyperboloid_hrc tail at c_in == c_out).
     return spatial_to_hyperboloid(rotated_SD, c, eps=eps)  # (..., S, A)
 
 
 class HyperboloidRoPE(nnx.Module):
-    """NNX module wrapper for HOPE (Hyperbolic Rotary Positional Encoding).
-
-    This is a stateless module (no learnable parameters) that wraps the
-    functional :func:`hope` for convenient use in NNX model definitions.
+    """Parameter-free module wrapper of ``hope``.
 
     Parameters
     ----------
     dim : int
-        Ambient dimension ``d + 1`` of the points, time coordinate included. The spatial
-        dimension ``d = dim - 1`` must be even and at least 2 (the rotation acts on adjacent
-        pairs); otherwise ``ValueError``. The call raises ``ValueError`` on points whose last
-        axis is not ``dim``.
+        Ambient dimension ``d + 1``; ``d`` must be even and at least 2, else ``ValueError``.
     base : float, optional
-        Frequency base for rotation angles (default: 10000.0).
+        Frequency base (default: 10000.0).
     eps : float, optional
-        Numerical stability floor (default: 1e-7).
+        Floor of the time rebuild (default: 1e-7).
     dtype : DTypeLike or None, optional
         Compute and output dtype; ``None`` (the default) is the input's dtype.
 
@@ -341,23 +289,22 @@ class HyperboloidRoPE(nnx.Module):
         positions: Float[Array, "..."],
         c: float,
     ) -> Float[Array, "... seq d_plus_1"]:
-        """Apply HOPE positional encoding.
+        """Apply HOPE.
 
         Parameters
         ----------
         x : Array, shape (..., seq_len, d+1)
-            Points on the hyperboloid with curvature ``c``; the last axis must equal
-            ``self.dim``, otherwise ``ValueError``.
+            Points on the hyperboloid with curvature ``c``; the last axis must be ``dim``, else
+            ``ValueError``.
         positions : Array
-            Integer position indices, broadcastable against ``x.shape[:-1]``
-            (``(seq_len,)`` or e.g. ``(batch, seq_len)``; see :func:`hope`).
+            Integer positions, broadcast against ``x.shape[:-1]`` (see ``hope_rotate_space``).
         c : float
-            Curvature parameter.
+            Curvature.
 
         Returns
         -------
         Array, shape (..., seq_len, d+1)
-            Rotated points on hyperboloid.
+            Rotated points on the hyperboloid.
         """
         if x.shape[-1] != self.dim:
             raise ValueError(

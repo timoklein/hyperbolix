@@ -1,4 +1,4 @@
-"""Poincaré ball linear layers for JAX/Flax NNX.
+"""Poincaré ball linear layers: HNN (Ganea et al. 2018) and HNN++ (Shimizu et al. 2021).
 
 Dimension key:
   B: batch size       I: input dimension
@@ -21,54 +21,34 @@ from ._helpers import init_dtype, normal_rows_of_norm
 
 
 class PoincareGaneaLinear(nnx.Module):
-    """
-    Hyperbolic Neural Networks fully connected layer (Poincaré ball model).
+    """HNN fully connected layer on the Poincaré ball (Ganea et al. 2018).
 
-    Superseded by :class:`PoincarePPLinear` (Shimizu et al. 2021); kept for
-    reproduction of Ganea et al. 2018. The Möbius matrix-vector product used here
-    routes through ``logmap_0``/``expmap_0``, which is both slower and less stable
-    near the ball boundary than the HNN++ formulation.
-
-    Computation steps:
-        0) Project the input tensor to the tangent space (optional)
-        1) Perform matrix vector multiplication in the tangent space at the origin.
-        2) Map the result to the manifold.
-        3) Add the manifold bias to the result.
+    Kept to reproduce Ganea et al.; ``PoincarePPLinear`` supersedes it. The layer multiplies in the
+    tangent space at the origin, maps the result to the ball and adds a manifold bias by Möbius
+    addition. Its route through ``logmap_0``/``expmap_0`` is slower and less stable near the
+    boundary than the HNN++ layer.
 
     Parameters
     ----------
     in_dim : int
-        Dimension of the input space
+        Input dimension.
     out_dim : int
-        Dimension of the output space
+        Output dimension.
     input_space : str
-        Type of the input tensor, either ``"tangent"`` or ``"manifold"``. Static: changing it after
-        initialization requires recompilation.
+        ``"tangent"`` or ``"manifold"`` (ball points, mapped by ``logmap_0`` first). Static.
     c : float or LearnableCurvature
-        Curvature tag for the manifold-valued ``bias`` parameter.
-        The Riemannian optimizer uses this value for the bias update
-        (egrad2rgrad, expmap, parallel transport), so it MUST match the ``c``
-        passed at ``__call__`` time — a mismatch silently applies the wrong
-        Riemannian correction. For learnable curvature, pass the
-        ``LearnableCurvature`` module itself (``c=self.curvature``); the
-        same Riemannian optimizer must update its raw parameter. Any other
-        callable raises ``TypeError``.
+        Curvature tag of the manifold-valued ``bias``, which the Riemannian optimizer uses for its
+        update. It must match the ``c`` passed at call time, or the optimizer silently applies the
+        wrong correction. For a learnable curvature pass the ``LearnableCurvature`` module itself
+        (``c=self.curvature``); any other callable raises ``TypeError``.
     rngs : nnx.Rngs
-        Random number generators for parameter initialization
+        Random number generators for parameter initialization.
     dtype : DTypeLike or None
         Compute and output dtype (default: None, the input's dtype).
     param_dtype : DTypeLike
-        Storage dtype of the trainable parameters (default: jnp.float32). The bias's
-        ``ManifoldParam`` tag is a Poincaré ball of this dtype, and of float32 when it is
-        narrower (bfloat16, float16), so that a Riemannian optimizer computes the bias update
-        in at least float32 and casts it back to the storage dtype.
-
-    Notes
-    -----
-    JIT Compatibility:
-        This layer is designed to work with nnx.jit. Configuration parameters (input_space)
-        are treated as static and will be baked into the compiled function. Changing these values after
-        JIT compilation will trigger automatic recompilation.
+        Storage dtype of the parameters (default: jnp.float32). The bias's ``ManifoldParam`` tag
+        computes in this dtype promoted to at least float32, so a Riemannian optimizer updates a
+        half-precision bias in float32.
 
     References
     ----------
@@ -90,18 +70,15 @@ class PoincareGaneaLinear(nnx.Module):
         if input_space not in ["tangent", "manifold"]:
             raise ValueError(f"input_space must be either 'tangent' or 'manifold', got '{input_space}'")
 
-        # Static configuration (treated as compile-time constants for JIT)
         self.in_dim = in_dim
         self.out_dim = out_dim
         self.input_space = input_space
         self.dtype = dtype
 
-        # Trainable parameters
-        # Tangent space weight (Euclidean) - initialized with std = 1/sqrt(fan_in)
-        # to prevent outputs from saturating at the Poincaré ball boundary
+        # std = 1/sqrt(fan_in) keeps the outputs off the ball boundary.
         std = (1.0 / jnp.sqrt(jnp.asarray(in_dim, dtype=init_dtype(param_dtype)))).astype(param_dtype)
         self.kernel = nnx.Param(jax.random.normal(rngs.params(), (out_dim, in_dim), dtype=param_dtype) * std)
-        # Manifold bias (initialized to small random values to avoid gradient issues at origin)
+        # Small random manifold bias, away from the origin.
         self.bias = ManifoldParam(
             jax.random.normal(rngs.params(), (out_dim,), dtype=param_dtype) * 0.01,
             manifold=Poincare(dtype=jnp.promote_types(param_dtype, jnp.float32)),
@@ -113,44 +90,37 @@ class PoincareGaneaLinear(nnx.Module):
         x: Float[Array, "batch in_dim"],
         c: float,
     ) -> Float[Array, "batch out_dim"]:
-        """
-        Forward pass through the hyperbolic linear layer.
+        """Apply the layer.
 
         Parameters
         ----------
         x : Array of shape (batch, in_dim)
-            Input tensor where the hyperbolic_axis is last
+            Input, tangent vectors or ball points as set by ``input_space``.
         c : float
-            Manifold curvature
+            Curvature.
 
         Returns
         -------
         res : Array of shape (batch, out_dim)
-            Output on the Poincaré ball manifold
+            Points on the Poincaré ball.
         """
         manifold = Poincare(dtype=jnp.result_type(x) if self.dtype is None else jnp.dtype(self.dtype))
 
-        # Project bias to manifold
         bias_O = manifold.proj(self.bias[...], c)
 
-        # Map to tangent space if needed (static branch - JIT friendly)
         if self.input_space == "manifold":
             x_BI = jax.vmap(manifold.logmap_0, in_axes=(0, None), out_axes=0)(x, c)
         else:
             x_BI = manifold._cast(x)  # the compute dtype decides, as logmap_0's output does
 
-        # Matrix-vector multiplication in tangent space at origin, in the compute dtype: float64
-        # weights (global jax_enable_x64) must not promote a float32 layer, and a float32 kernel is
-        # not rounded down to a float32 input's precision in a float64 layer.
+        # In the compute dtype: float64 weights must not promote a float32 layer, and a float64 layer
+        # must not round its kernel to float32.
         kernel_OI = manifold._cast(self.kernel[...])
-        # Layer weight GEMM: no `precision` kwarg, so it follows JAX's own
-        # `jax_default_matmul_precision` (TF32 on Ampere/Hopper). See hyperbolix.utils.precision.
+        # Layer weight GEMM at JAX's default precision (TF32 on Ampere/Hopper).
         x_BO = jnp.einsum("bi,oi->bo", x_BI, kernel_OI)  # (B, I) @ (I, O) -> (B, O)
 
-        # Map back to manifold
         x_BO = jax.vmap(manifold.expmap_0, in_axes=(0, None), out_axes=0)(x_BO, c)
 
-        # Manifold bias addition (Möbius addition for Poincaré)
         res_BO = jax.vmap(manifold.addition, in_axes=(0, None, None), out_axes=0)(x_BO, bias_O, c)
         return res_BO
 
@@ -158,11 +128,9 @@ class PoincareGaneaLinear(nnx.Module):
 def _poincare_sinh_lift(s_BO: Float[Array, "... out_dim"], c: float) -> Float[Array, "... out_dim"]:
     """Lift sinh values ``s`` to the ball: ``y = w / (1 + sqrt(1 + c‖w‖²))`` with ``w = s/√c``.
 
-    Used by the Poincaré Busemann output map
-    :func:`~hyperbolix.nn.busemann_core.busemann_fc_poincare_output`, whose ``s`` is a
-    clipped ``sinh``; the HNN++ layers lift from the score itself
-    (:func:`_poincare_sinh_lift_from_u`). Nothing large is squared, so the output stays finite and
-    off the origin for every finite ``s``. Any leading shape ``(..., O)``.
+    Used by the Poincaré Busemann output map ``busemann_fc_poincare_output``, whose ``s`` is a clipped ``sinh``;
+    the HNN++ layers lift from the score itself (``_poincare_sinh_lift_from_u``). Nothing large is squared, so the
+    output stays finite and off the origin for every finite ``s``. Any leading shape ``(..., O)``.
     """
     # Written in s = √c·w with each row divided by D, the power of two at or below max(max|s|, 1):
     #     t = s·(1/D),   y = t / (√c·(1/D + sqrt(‖t‖² + 1/D²))).
@@ -205,14 +173,13 @@ def _rescaled_sinh(u_BO: Float[Array, "... out_dim"]) -> tuple[Array, Array, Arr
 
 
 def _poincare_sinh_lift_from_u(u_BO: Float[Array, "... out_dim"], c: float) -> Float[Array, "... out_dim"]:
-    """:func:`_poincare_sinh_lift` of ``s = sinh(u)``, evaluated on ``u`` without forming ``sinh(u)``.
+    """``_poincare_sinh_lift`` of ``s = sinh(u)``, evaluated on ``u`` without forming ``sinh(u)``.
 
     ``√c·y = s/(1 + sqrt(1 + ‖s‖²)) = s̃/(alpha + sqrt(alpha² + ‖s̃‖²))`` with ``(s̃, alpha)`` from
-    :func:`_rescaled_sinh`, so the direction of ``y`` is exact for every finite score row, however
-    large (``alpha`` underflows to 0 and ``y`` lands on the unit sphere's direction ``s̃/‖s̃‖``). The
-    Jacobian ``dy/du`` at ``u = 0`` is exactly ``I/(2√c)``. ``|s̃| <= 1``, so the plain sum of
-    squares cannot overflow, and the radicand is at least ``alpha² + (1 - e^{-2M})²`` > 0, so the
-    ``sqrt`` needs no guard. A non-finite score gives a NaN row.
+    ``_rescaled_sinh``, so the direction of ``y`` is exact for every finite score row, however large
+    (``alpha`` underflows to 0 and ``y`` lands on the direction ``s̃/‖s̃‖``). The Jacobian ``dy/du`` at ``u = 0``
+    is exactly ``I/(2√c)``. ``|s̃| <= 1``, so the plain sum of squares cannot overflow, and the radicand is at
+    least ``alpha² + (1 - e^{-2M})²`` > 0, so the ``sqrt`` needs no guard. A non-finite score gives a NaN row.
     """
     sqrt_c = jnp.sqrt(jnp.asarray(c, dtype=u_BO.dtype))
     s_tilde_BO, alpha_B1, _ = _rescaled_sinh(u_BO)
@@ -223,18 +190,16 @@ def _poincare_sinh_lift_from_u(u_BO: Float[Array, "... out_dim"], c: float) -> F
 def _poincare_sinh_logmap_0_from_u(u_BO: Float[Array, "... out_dim"], c: float) -> Float[Array, "... out_dim"]:
     """``logmap_0(_poincare_sinh_lift(sinh(u)))`` without the ball point: ``asinh(‖s‖)/(2√c‖s‖)·s``.
 
-    With ``‖s‖ = sinh(rho)`` the lift lands at ``√c‖y‖ = tanh(rho/2)`` along ``ŝ``, and ``logmap_0``
-    reads that radius back as ``rho/(2√c)``. Going through the ball, float32's ``proj`` margin capped
-    the result at ``√c‖out‖ ≈ 6.32`` (c = 1) with a zero radial gradient; going through ``sinh(u)``,
-    its ±87.8 clip capped ``√c‖out‖`` at ≈ 43.9 and bent the direction. Used by
-    :class:`~hyperbolix.nn.poincare_conv.PoincarePPConv2D`; the Jacobian at ``u = 0`` is
-    exactly ``I/(2√c)``.
+    With ``‖s‖ = sinh(rho)`` the lift lands at ``√c‖y‖ = tanh(rho/2)`` along ``ŝ``, and ``logmap_0`` reads that
+    radius back as ``rho/(2√c)``. Through the stored ball point, float32's ``proj`` margin would cap the result at
+    ``√c‖out‖ ≈ 6.32`` (c = 1) with a zero radial gradient; through ``sinh(u)``, its ±87.8 clip would cap it at
+    ≈ 43.9 and bend the direction. Used by ``PoincarePPConv2D``; the Jacobian at ``u = 0`` is exactly ``I/(2√c)``.
 
-    On ``(s̃, alpha)`` from :func:`_rescaled_sinh`, ``‖s‖ = ‖s̃‖/alpha`` and
-    ``asinh(‖s‖) = (M - log 2) + log(‖s̃‖ + sqrt(‖s̃‖² + alpha²))``. Two exact branches on the
-    gradient-free ``M``: for ``M > 1`` the log form (there ``‖s̃‖ >= 1 - e^{-2} ≈ 0.86``, so its
-    division by ``‖s̃‖`` is safe); for ``M <= 1`` ``asinhc(‖s̃‖/alpha)/alpha``, analytic at 0. Each branch
-    sees a sanitized argument where it is not taken (double ``where``).
+    On ``(s̃, alpha)`` from ``_rescaled_sinh``, ``‖s‖ = ‖s̃‖/alpha`` and
+    ``asinh(‖s‖) = (M - log 2) + log(‖s̃‖ + sqrt(‖s̃‖² + alpha²))``. Two exact branches on the gradient-free ``M``:
+    for ``M > 1`` the log form (there ``‖s̃‖ >= 1 - e^{-2} ≈ 0.86``, so its division by ``‖s̃‖`` is safe); for
+    ``M <= 1`` ``asinhc(‖s̃‖/alpha)/alpha``, analytic at 0. Each branch sees a sanitized argument where it is not
+    taken (double ``where``).
     """
     sqrt_c = jnp.sqrt(jnp.asarray(c, dtype=u_BO.dtype))
     one = jnp.asarray(1.0, dtype=u_BO.dtype)
@@ -264,76 +229,61 @@ def _poincare_pp_forward(
     *,
     tangent_output: bool = False,
 ) -> Float[Array, "batch out_dim"]:
-    """Pure-function HNN++ forward pass.
+    """HNN++ forward pass shared by ``PoincarePPLinear`` and ``PoincarePPConv2D``.
 
-    Used by both PoincarePPLinear and PoincarePPConv2D. A tangent input is scored as
-    ``expmap_0`` would place it, without forming the ball point
-    (:meth:`~hyperbolix.manifolds.poincare.Poincare._compute_mlr_pp_tangent`). The final lift
-    ``y = w / (1 + sqrt(1 + c‖w‖²))`` with ``w = sinh(√c·v)/√c`` is evaluated on ``u = √c·v`` in a
-    per-row log-rescaled form that never forms ``sinh(u)`` (:func:`_poincare_sinh_lift_from_u`), so
-    the output direction is exact for every finite score ``v`` and a non-finite score gives a NaN
-    row. ``tangent_output=True`` returns ``logmap_0`` of that lift instead, again without the ball
-    point (:func:`_poincare_sinh_logmap_0_from_u`).
+    A tangent input is scored as ``expmap_0`` would place it, without forming the ball point
+    (``Poincare._compute_mlr_pp_tangent``). The lift ``y = w / (1 + sqrt(1 + c‖w‖²))``, ``w = sinh(√c·v)/√c``,
+    is evaluated on ``u = √c·v`` without forming ``sinh(u)`` (``_poincare_sinh_lift_from_u``), so the output
+    direction is exact for every finite score ``v`` and a non-finite score gives a NaN row.
+    ``tangent_output=True`` returns ``logmap_0`` of the lift, again without the ball point
+    (``_poincare_sinh_logmap_0_from_u``).
     """
-    # Static branch - JIT friendly
     if input_space == "tangent":
         v_BO = manifold._compute_mlr_pp_tangent(x_BI, kernel_OI, bias_O1, c)
     else:
         v_BO = manifold.compute_mlr_pp(x_BI, kernel_OI, bias_O1, c)
 
-    # Generalized linear transformation y = w / (1 + sqrt(1 + c‖w‖²)), w = sinh(√c·v)/√c, evaluated
-    # on u = √c·v without forming sinh(u) (see `_rescaled_sinh`).
     u_BO = jnp.sqrt(jnp.asarray(c, dtype=v_BO.dtype)) * v_BO  # (B, O)
     if tangent_output:
         return _poincare_sinh_logmap_0_from_u(u_BO, c)
     res_BO = _poincare_sinh_lift_from_u(u_BO, c)
 
-    # Project results to the manifold
     res_BO = jax.vmap(manifold.proj, in_axes=(0, None), out_axes=0)(res_BO, c)
 
     return res_BO
 
 
 class PoincarePPLinear(nnx.Module):
-    """
-    Hyperbolic Neural Networks ++ fully connected layer (Poincaré ball model).
+    """HNN++ fully connected layer on the Poincaré ball (Shimizu et al. 2021).
 
-    Computation steps:
-        1) Compute the multinomial linear regression score(s) — for a tangent input, of the point
-           ``expmap_0`` would place on the ball, evaluated from the tangent vector directly
-        2) Calculate the generalized linear transformation from the regression score(s)
+    For each output ``k`` the layer computes the multinomial linear regression score ``v_k`` of the
+    input against hyperplane ``k`` (``kernel`` row ``z_k``, scalar ``bias``) and returns the ball
+    point ``y = w / (1 + sqrt(1 + c‖w‖²))`` with ``w = sinh(√c·v)/√c``. A tangent input is scored as
+    the point ``expmap_0`` would place, computed from the tangent vector directly; on ball input
+    the scores saturate past the float32 ball ceiling.
 
     Parameters
     ----------
     in_dim : int
-        Dimension of the input space
+        Input dimension.
     out_dim : int
-        Dimension of the output space
+        Output dimension.
     input_space : str
-        Type of the input tensor, either ``"tangent"`` or ``"manifold"``. Static: changing it after
-        initialization requires recompilation.
+        ``"tangent"`` or ``"manifold"`` (ball points). Static.
     rngs : nnx.Rngs
-        Random number generators for parameter initialization
+        Random number generators for parameter initialization.
     init : str
-        Kernel init scheme (default: ``"row_norm"``). ``"row_norm"``: rows ``z_k`` of norm exactly
-        1/2 with uniformly distributed directions (normal rows rescaled). A row of norm 1/2 on the
-        ball is a hyperplane row of norm 1 on the hyperboloid (the ball's conformal factor is 2 at
-        the origin). With ``in_dim == out_dim`` it keeps ``E[sinh²(√c·r)]`` of the input radius ``r``
-        (the expected radius itself sits slightly below the input's, as ``sinh²`` is convex).
-        ``"fan_in"``: normal with standard deviation ``1/sqrt(in_dim)``.
+        Kernel init (default: ``"row_norm"``). ``"row_norm"`` draws rows of norm exactly 1/2 with
+        uniform directions: a ball row of norm 1/2 is a hyperboloid hyperplane row of norm 1, and
+        with ``in_dim == out_dim`` it keeps ``E[sinh²(√c·r)]`` of the input radius ``r``.
+        ``"fan_in"`` draws normal weights of standard deviation ``1/sqrt(in_dim)``.
     init_scale : float or None
         Overrides the scheme's scale: the row norm of ``"row_norm"``, the standard deviation of
         ``"fan_in"`` (default: None, the scheme's own).
     dtype : DTypeLike or None
         Compute and output dtype (default: None, the input's dtype).
     param_dtype : DTypeLike
-        Storage dtype of the trainable parameters (default: jnp.float32).
-
-    Notes
-    -----
-    JIT Compatibility:
-        This layer is designed to work with nnx.jit. The configuration parameter ``input_space``
-        is treated as static and will be baked into the compiled function.
+        Storage dtype of the parameters (default: jnp.float32).
 
     References
     ----------
@@ -358,13 +308,12 @@ class PoincarePPLinear(nnx.Module):
         if init not in ("row_norm", "fan_in"):
             raise ValueError(f"init must be 'row_norm' or 'fan_in', got {init!r}")
 
-        # Static configuration (treated as compile-time constants for JIT)
         self.in_dim = in_dim
         self.out_dim = out_dim
         self.input_space = input_space
         self.dtype = dtype
 
-        # Trainable parameters: kernel rows z_k (O, I)
+        # Kernel rows z_k, (O, I).
         if init == "row_norm":
             # Rows of norm 1/2: the hyperplane rows of norm 1 of the hyperboloid layer, in ball coordinates
             norm = 0.5 if init_scale is None else float(init_scale)  # a Python float: never promotes the kernel
@@ -377,7 +326,6 @@ class PoincarePPLinear(nnx.Module):
                 std = float(init_scale)  # a Python float: weakly typed, never promotes the kernel
             kernel_OI = jax.random.normal(rngs.params(), (out_dim, in_dim), dtype=param_dtype) * std
         self.kernel = nnx.Param(kernel_OI)
-        # Scalar bias
         self.bias = nnx.Param(jnp.zeros((out_dim, 1), dtype=param_dtype))
 
     def __call__(
@@ -385,20 +333,19 @@ class PoincarePPLinear(nnx.Module):
         x: Float[Array, "batch in_dim"],
         c: float,
     ) -> Float[Array, "batch out_dim"]:
-        """
-        Forward pass through the HNN++ hyperbolic linear layer.
+        """Apply the layer.
 
         Parameters
         ----------
         x : Array of shape (batch, in_dim)
-            Input tensor where the hyperbolic_axis is last
+            Input, tangent vectors or ball points as set by ``input_space``.
         c : float
-            Manifold curvature
+            Curvature.
 
         Returns
         -------
         res : Array of shape (batch, out_dim)
-            Output on the Poincaré ball manifold
+            Points on the Poincaré ball.
         """
         manifold = Poincare(dtype=jnp.result_type(x) if self.dtype is None else jnp.dtype(self.dtype))
         return _poincare_pp_forward(
