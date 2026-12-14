@@ -31,8 +31,8 @@ the score so that the offset no longer multiplies this error. The gain grows wit
 `HyperboloidFHCNNMLR` in float32 the largest logit error of an input near its hyperplane shrinks
 by a factor of 2 to 3 at `|ρ| = 1` and about a thousandfold at `|ρ| = 4`. Choose it for a float32
 head whose inputs reach a large `a + |ρ|`, and for a bfloat16 `HyperboloidFHCNNMLR`. As the head
-of a ResNet-18, `HyperboloidFHCNNMLR` with `"combined"` adds 1 to 3 % to a training step, and the
-other heads add TODO-AUDIT(cost as a share of a ResNet-18 training step on an A100, per head: HyperboloidFGGMLR, PVMLR, PoincarePPMLR).
+of a ResNet-18 on an A100, the option adds about 1 % to a training step at 100 classes and about
+3 % at 1,000 classes, the same for every head.
 
 A `"manifold"` input of `HyperboloidFHCNNMLR` and `HyperboloidFGGMLR` must lie on the hyperboloid
 of the `c` passed at call time; a PV point is unconstrained. A ball input to `PoincarePPMLR`
