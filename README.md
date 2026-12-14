@@ -25,7 +25,7 @@ dimensionality reduction.
 |---|---|
 | Manifolds | `Poincare`, `Hyperboloid`, `ProperVelocity`, `Klein`, `HalfSpace`, `Stereographic` (signed curvature), `Euclidean` and `ProductManifold` (mixed curvature) |
 | Learnable curvature | `LearnableCurvature`, trained by any Optax optimizer |
-| Layers (`hyperbolix.nn`) | linear, convolutional, regression, attention, normalization, mixture-of-experts, vector-quantization and positional-encoding layers, and activations |
+| Layers (`hyperbolix.nn`) | linear, convolutional, regression, attention, normalization, mixture-of-experts, vector-quantization and positional-encoding layers on the hyperboloid, the Poincaré ball and in proper-velocity coordinates, and activations |
 | Optimizers | `riemannian_adam` and `riemannian_sgd`, for parameters that live on a manifold |
 | Distributions | wrapped normal distributions and a uniform distribution on the Poincaré ball |
 | Dimensionality reduction | HoroPCA, CO-SNE and the Fréchet mean |

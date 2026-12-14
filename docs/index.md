@@ -17,7 +17,7 @@ to update code written for 1.7.
 |---|---|---|
 | Manifolds | `Poincare`, `Hyperboloid`, `ProperVelocity`, `Klein`, `HalfSpace`, `Stereographic` (signed curvature), `Euclidean`, `ProductManifold` (mixed curvature) | [Manifolds](api-reference/manifolds.md) |
 | Learnable curvature | `LearnableCurvature`, trained by any Optax optimizer | [Utilities](api-reference/utils.md) |
-| Layers | linear, convolutional, regression, attention, normalization, mixture-of-experts and vector-quantization layers | [NN layers](api-reference/nn-layers/index.md) |
+| Layers | linear, convolutional, regression, attention, normalization, mixture-of-experts, vector-quantization and positional-encoding layers, on the hyperboloid, the Poincaré ball and in proper-velocity coordinates | [NN layers](api-reference/nn-layers/index.md) |
 | Activations | ReLU, leaky ReLU and tanh on the ball and the hyperboloid; Swish and GELU on the hyperboloid | [Activations](api-reference/nn-layers/activations.md) |
 | Optimizers | `riemannian_adam` and `riemannian_sgd`, for parameters that live on a manifold | [Optimizers](api-reference/optimizers.md) |
 | Distributions | wrapped normal distributions, for probabilistic models | [Distributions](api-reference/distributions.md) |

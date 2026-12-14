@@ -75,7 +75,7 @@ the boundary ([Poincaré ball limits](../user-guide/numerical-stability/limits-b
 `busemann(x, v, c)` returns the point-to-horosphere coordinate $B^v(x)$ in closed form, for a
 unit ideal direction $v\in\mathbb{S}^{n-1}$ (Chen et al. 2026, "Hyperbolic Busemann Neural
 Networks"), the horosphere counterpart of the point-to-hyperplane scores `compute_mlr` and
-`compute_mlr_pp`. The method does not normalize `v`. On the ball $\mathbb{P}^n$ and on the
+`compute_mlr_pp`. `v` must have unit norm; the method does not normalize it. On the ball $\mathbb{P}^n$ and on the
 hyperboloid $\mathbb{L}^n$, with $x_t$ the time coordinate and $x_s$ the spatial part,
 
 $$\mathbb{P}^n:\ B^v(x) = \tfrac{1}{\sqrt c}\log\!\frac{\lVert v-\sqrt c\,x\rVert^2}{1-c\lVert x\rVert^2}
@@ -112,7 +112,7 @@ generalize the tangent and its inverse to every curvature. The sectional curvatu
 !!! note "Differs from the reference"
     `Stereographic` takes `c = -κ` (`c > 0` hyperbolic, `c < 0` spherical), the opposite sign to Bachmann et al. (2020) and geoopt, so that `Stereographic` matches `Poincare` for `c > 0`. Pass `-κ` as `c` to match the paper or geoopt.
 
-For `c > 0` most operations return the same bits as `Poincare`. `dist`, `dist_0`, `logmap`,
+For `c > 0` most operations, `dist_0` included, return the same bits as `Poincare`. `dist`, `logmap`,
 `expmap`, `expmap_0`, `logmap_0` and `scalar_mul` agree with `Poincare` only to rounding.
 
 The Euclidean limit carries a factor of 2 in distances and norms. The conformal factor is
@@ -263,7 +263,8 @@ Beyond the protocol, `Klein` provides three Einstein operations:
 | `lorentz_factor(x, c)` | $\gamma_x = 1/\sqrt{g_x}$, which is the hyperboloid's $\sqrt{c}\,X_0$ |
 | `einstein_midpoint(x_ND, weights_N, c)` | $\sum_i w_i \gamma_i x_i / \sum_i w_i \gamma_i$, with uniform weights for `weights_N=None`. It equals the normalized weighted Lorentz centroid, mapped to the Klein ball. |
 
-`Klein` reaches half the scaled radius of the Poincaré ball. `Klein.proj` uses the boundary
+`Klein` reaches half the scaled radius of the Poincaré ball: 6.32 in float32 and 13.86 in float64,
+against 12.65 and 27.73. `Klein.proj` uses the boundary
 margin of `Poincare.proj`, `eps**0.75`, but a Klein point sits at $\tanh(a)$ where a Poincaré
 point sits at $\tanh(a/2)$, with $a = \sqrt{c}\,d_0$ the scaled radius
 ([Klein limits](../user-guide/numerical-stability/limits-by-manifold.md#klein)). The maps into
@@ -335,7 +336,8 @@ $\operatorname{arcosh}\!\big(1 + \lVert y - x\rVert^2/(2x_n y_n)\big)/\sqrt{c}$ 
 same $r$, `expmap` evaluates its denominator in a second form that does not cancel for nearly
 vertical upward steps, and `ptransp` is a rational formula. The error that remains is the
 rounding of a stored point, which grows with the distance from the vertical axis through $o$,
-not with the height; a far pair and a long vertical `expmap` step overflow
+not with the height; a far pair overflows, and in a long vertical upward `expmap` step `e^{-θ}`
+underflows
 ([Half-space limits](../user-guide/numerical-stability/limits-by-manifold.md#half-space)).
 
 `proj` floors the height at the smallest normal number of the dtype,

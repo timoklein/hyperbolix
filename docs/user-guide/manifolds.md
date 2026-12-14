@@ -194,8 +194,8 @@ x_halfspace = isometry_mappings.poincare_to_halfspace(x_poincare, c)  # Cayley t
 ```
 
 !!! warning "Mapping into Klein halves the representable radius"
-    Klein reaches half the scaled radius of the Poincaré ball, and the maps into Klein do not
-    project. Call `Klein.proj` after mapping far points in. See
+    A point past scaled radius 6.32 (float32) or 13.86 (float64), at every `c`, lands outside the
+    margin of `Klein.proj`, half the Poincaré ball's reach, and the maps into Klein do not project. Call `Klein.proj` after mapping far points in. See
     [Klein](numerical-stability/limits-by-manifold.md#klein).
 
 !!! note "The half-space model: height last, origin at `e_n / √c`"
