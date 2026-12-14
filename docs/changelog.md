@@ -57,6 +57,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Known limitations
 
+- On CPU (jaxlib 0.12.1), a training step that differentiates through a convolution (every native-convolution layer here, and also a plain `flax.nnx.Conv`) runs about 10× slower per step at batch 32 and about 25× slower at batch 256 inside `jax.lax.scan` or a `lax.cond` branch than when it is jitted alone: XLA:CPU rewrites the backward convolutions into its fast form only outside such nested computations. The forward pass and GPUs are not affected; on CPU, unroll the scan fully (`unroll=` equal to its length) or call the jitted step outside the scan. In 1.7 the same applied to the convolution layers without patch extraction; `HyperboloidFHNNConv2D` with an activation is newly affected in 2.0.
 - On a CPU with AVX2 and without AVX-512, jaxlib 0.12.1 aborts when it compiles a bfloat16 `pad`, which the eager gradient of `HyperboloidGyroBatchNorm`, `HyperboloidGyroRMSNorm`, `PVGyroBatchNorm` and `PVGyroRMSNorm` reaches. `XLA_FLAGS=--xla_cpu_max_isa=AVX` avoids it; CI sets the flag for the bfloat16 layer tests on such runners.
 
 ### Documentation
