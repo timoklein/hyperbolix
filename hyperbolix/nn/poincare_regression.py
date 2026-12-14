@@ -254,13 +254,21 @@ class PoincarePPMLR(nnx.Module):
     param_dtype : DTypeLike
         Storage dtype of the trainable parameters (default: jnp.float32).
     score_form : str
-        How the score's ``asinh`` argument is evaluated: ``"direct"`` (default) or ``"combined"``, as
-        in :meth:`~hyperbolix.manifolds.poincare.Poincare.compute_mlr_pp`. ``"combined"`` regroups
-        the argument so that a large offset ``|2√c·bias|`` does not multiply the float32 error of a
-        far input near its hyperplane; the ball chart still limits it (see there). It evaluates
-        batch·out_dim·in_dim differences elementwise, where the direct form is one matrix product.
-        Only with ``input_space="manifold"`` for now: with ``"tangent"`` it raises ``ValueError``.
-        Static, like ``input_space``.
+        How the score's ``asinh`` argument is evaluated: ``"direct"`` (default) or ``"combined"``.
+        ``"combined"`` regroups the argument so that a large offset ``|2√c·bias|`` does not multiply
+        the float32 error of a far input near its hyperplane. It evaluates one
+        (batch, out_dim, in_dim) array of differences, where the direct form is one matrix product.
+        Largest float32 logit error near a hyperplane on CPU (``c = 1``, width 512), direct →
+        combined, at scaled radius 10 and scaled offset ``2√c·bias = 4``:
+
+        - ``input_space="manifold"`` (:meth:`~hyperbolix.manifolds.poincare.Poincare.compute_mlr_pp`):
+          0.29 → 6.9e-4. The ball chart still limits it: ``λ`` and ``1 - c‖x‖²`` are read off the stored
+          point, so at scaled radius 12 it is 5.4e-3.
+        - ``input_space="tangent"`` (``Poincare._compute_mlr_pp_tangent``): 0.39 → 2.9e-4, the storage
+          floor of the stored input and parameters (2.2e-4); at scaled radius 12, 1.6e-3 (floor 1.6e-3).
+          In bfloat16 at scaled radius 3, offset 2: 0.43 → 2.7e-2 (floor 3.8e-2).
+
+        An unknown value raises ``ValueError`` at construction. Static, like ``input_space``.
 
     Notes
     -----
@@ -288,10 +296,6 @@ class PoincarePPMLR(nnx.Module):
         if input_space not in ["tangent", "manifold"]:
             raise ValueError(f"input_space must be either 'tangent' or 'manifold', got '{input_space}'")
         _check_mlr_score_form(score_form)
-        # TANGENT-COMBINED WIRING SITE: the combined form of the tangent-input score is not wired yet;
-        # this check is the one place to replace when it is.
-        if input_space == "tangent" and score_form == "combined":
-            raise ValueError('score_form="combined" is not available with input_space="tangent" yet')
 
         # Static configuration (treated as compile-time constants for JIT)
         self.in_dim = in_dim
@@ -333,5 +337,5 @@ class PoincarePPMLR(nnx.Module):
         # forming the ball point: in float32 that lift stopped at the ball's ceiling, √c‖v‖ ≈ 6.32
         # at c = 1.
         if self.input_space == "tangent":
-            return manifold._compute_mlr_pp_tangent(x, self.kernel[...], self.bias[...], c)
+            return manifold._compute_mlr_pp_tangent(x, self.kernel[...], self.bias[...], c, score_form=self.score_form)
         return manifold.compute_mlr_pp(x, self.kernel[...], self.bias[...], c, score_form=self.score_form)

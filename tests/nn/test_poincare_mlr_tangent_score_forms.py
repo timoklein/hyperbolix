@@ -1,4 +1,6 @@
-"""The combined form of the HNN++ tangent-input MLR score (``_compute_mlr_pp_tangent_combined``).
+"""The combined form of the HNN++ tangent-input MLR score (``_compute_mlr_pp_tangent_combined``), directly and
+through its public entry points (``Poincare._compute_mlr_pp_tangent``, ``PoincarePPMLR(input_space="tangent")``,
+``PoincareVQMLR``).
 
 ``_compute_mlr_pp_tangent`` scores a tangent vector ``v`` at the origin as ``2‖z‖·asinh(A)/√c`` with
 ``A = sinh(T)·cosθ·cosh(d) - cosh(T)·sinh(d)``, ``T = 2√c‖v‖``, ``d = 2√c·r`` and ``cosθ = ⟨v̂, ẑ⟩``.
@@ -15,18 +17,17 @@ Dimension key:
 """
 
 import decimal
-import json
-import os
-import subprocess
-import sys
 from decimal import Decimal as Dec
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from flax import nnx
 
+from hyperbolix.manifolds import Poincare
 from hyperbolix.manifolds.poincare import _compute_mlr_pp_tangent, _compute_mlr_pp_tangent_combined
+from hyperbolix.nn import PoincarePPMLR, PoincareVQMLR
 
 BF16, F32, F64 = jnp.bfloat16, jnp.float32, jnp.float64
 EPS32 = float(np.finfo(np.float32).eps)
@@ -686,30 +687,197 @@ def build():
 """
 
 
-def test_same_values_with_and_without_x64():
+def test_same_values_with_and_without_x64(x64_build_in_fresh_process):
     """Scores (eager, jitted, bfloat16) and gradients give the same bits without x64: constants and casts
-    follow ``v``'s dtype, never JAX's default float. Run on the CPU device in both processes."""
-    code = (
-        _X64_BUILD + "\nimport json\nwith jax.default_device(jax.devices('cpu')[0]):\n    values = build()\n"
-        "print(json.dumps({k: [str(v.dtype), [float(t).hex() for t in np.asarray(v, np.float32).ravel()]]"
-        " for k, v in values.items()}))"
-    )
-    proc = subprocess.run(
-        [sys.executable, "-c", code], capture_output=True, text=True, check=False, env={**os.environ, "JAX_ENABLE_X64": "0"}
-    )
-    assert proc.returncode == 0, proc.stderr
-    reference = json.loads(proc.stdout.strip().splitlines()[-1])
-    namespace: dict = {}
-    exec(_X64_BUILD, namespace)
-    assert jax.config.jax_enable_x64
-    with jax.default_device(jax.devices("cpu")[0]):
-        values = namespace["build"]()
-    assert set(values) == set(reference)
+    follow ``v``'s dtype, never JAX's default float. Both builds run in fresh interpreters on the default
+    device with the XLA:GPU fusion autotuner off (``x64_build_in_fresh_process``), so the comparison stays
+    bit for bit on a GPU too.
+    """
+    reference = x64_build_in_fresh_process(_X64_BUILD, enable_x64=False)
+    values = x64_build_in_fresh_process(_X64_BUILD, enable_x64=True)
+    names = list(values)
+    assert set(values) == set(reference) and names
     mismatched = []
-    for name, value in values.items():
+    for name in names:
+        dtype, hex_values = values[name]
         ref_dtype, ref_hex = reference[name]
-        assert ref_dtype == str(value.dtype) and value.dtype in (F32, BF16), (name, ref_dtype, value.dtype)
-        assert bool(jnp.isfinite(value).all()), name
-        if not np.array_equal(np.asarray(value, np.float32).ravel(), np.float32([float.fromhex(h) for h in ref_hex])):
+        assert ref_dtype == dtype and dtype in ("float32", "bfloat16"), (name, ref_dtype, dtype)
+        assert not {"nan", "inf", "-inf"} & set(hex_values), name
+        if hex_values != ref_hex:
             mismatched.append(name)
     assert not mismatched, f"differ between x64 on and off: {mismatched}"
+
+
+# --------------------------------------------------------------------------- #
+# Public entry points: Poincare._compute_mlr_pp_tangent, PoincarePPMLR(input_space="tangent"), PoincareVQMLR
+# --------------------------------------------------------------------------- #
+def _tangent_head(form: str, dtype, z_PI, r_P1) -> PoincarePPMLR:
+    head = PoincarePPMLR(
+        in_dim=z_PI.shape[1],
+        out_dim=z_PI.shape[0],
+        input_space="tangent",
+        rngs=nnx.Rngs(0),
+        param_dtype=dtype,
+        score_form=form,
+    )
+    head.kernel[...] = jnp.asarray(z_PI, dtype)
+    head.bias[...] = jnp.asarray(r_P1, dtype)
+    return head
+
+
+def _vq(form: str, dtype, z_PI, r_P1) -> PoincareVQMLR:
+    layer = PoincareVQMLR(
+        num_codes=z_PI.shape[0], dim=z_PI.shape[1], rngs=nnx.Rngs(0), dtype=dtype, param_dtype=dtype, score_form=form
+    )
+    layer.mlr.kernel[...] = jnp.asarray(z_PI, dtype)
+    layer.mlr.bias[...] = jnp.asarray(r_P1, dtype)
+    return layer
+
+
+def _public_inputs(c: float):
+    """The zero vector, both sides of ``T = 1/4``, radii up to ``T = 6``; a zero and a sub-floor normal row,
+    offsets of both signs and exactly 0 (float64)."""
+    rng = np.random.default_rng(11)
+    t_B1 = np.concatenate([[[0.0], [0.1], [0.249], [0.251]], rng.uniform(0.0, 6.0, (28, 1))])
+    dir_BI = rng.standard_normal((32, 6))
+    v_BI = dir_BI / np.linalg.norm(dir_BI, axis=-1, keepdims=True) * t_B1 / (2.0 * np.sqrt(c))
+    z_PI = rng.standard_normal((7, 6)) * rng.uniform(0.1, 3.0, (7, 1))
+    z_PI[2] = 0.0
+    z_PI[3] = np.array([5e-16, -3e-16, 1e-16, 0.0, 0.0, 2e-16])
+    d_P1 = rng.uniform(-5.0, 5.0, (7, 1))
+    d_P1[0] = 0.0
+    return v_BI, z_PI, d_P1 / (2.0 * np.sqrt(c))
+
+
+@pytest.mark.parametrize("c", [0.3, 1.0])
+def test_public_entry_points_combined_equals_direct_in_float64(c):
+    """``Poincare._compute_mlr_pp_tangent``, ``PoincarePPMLR(input_space="tangent")`` and ``PoincareVQMLR`` give the
+    direct form's values in float64 with ``score_form="combined"``, and the VQ layer its codes and gradients."""
+    v_BI, z_PI, r_P1 = _public_inputs(c)
+    ref_BP = _np_scores(v_BI, z_PI, r_P1, c)
+    tol = dict(rtol=1e-11, atol=1e-11 / np.sqrt(c))
+    manifold = Poincare(dtype=F64)
+    v, z, r = (jnp.asarray(t, F64) for t in (v_BI, z_PI, r_P1))
+    for form in ("direct", "combined"):
+        method_BP = manifold._compute_mlr_pp_tangent(v, z, r, c, score_form=form)
+        np.testing.assert_allclose(np.asarray(method_BP), ref_BP, err_msg=f"method {form}", **tol)
+        np.testing.assert_allclose(np.asarray(_tangent_head(form, F64, z_PI, r_P1)(v, c)), ref_BP, err_msg=form, **tol)
+    assert np.array_equal(
+        np.asarray(manifold._compute_mlr_pp_tangent(v, z, r, c, score_form="combined")), np.asarray(combined(v, z, r, c))
+    )
+
+    w_BI = jnp.asarray(np.random.default_rng(12).standard_normal(v_BI.shape), F64)
+    outs, grads = {}, {}
+    for form in ("direct", "combined"):
+        layer = _vq(form, F64, z_PI, r_P1)
+        assert layer.mlr.score_form == form
+        layer.eval()
+        outs[f"{form}-eval"] = layer(v, c)
+        layer.train()
+        outs[f"{form}-train"] = layer(v, c, rngs=nnx.Rngs(gumbel=5))
+        grads[form] = nnx.grad(lambda m: jnp.sum(m(v, c, rngs=nnx.Rngs(gumbel=5)).quantized * w_BI))(layer)
+    for mode in ("eval", "train"):
+        direct_out, combined_out = outs[f"direct-{mode}"], outs[f"combined-{mode}"]
+        assert np.array_equal(np.asarray(direct_out.indices), np.asarray(combined_out.indices)), mode
+        np.testing.assert_allclose(np.asarray(combined_out.quantized), np.asarray(direct_out.quantized), err_msg=mode, **tol)
+    for name in ("kernel", "bias"):
+        g_direct, g_combined = (np.asarray(grads[form]["mlr"][name][...]) for form in ("direct", "combined"))
+        assert np.max(np.abs(g_direct)) > 1e-3, name
+        np.testing.assert_allclose(g_combined, g_direct, rtol=1e-9, atol=1e-9 * np.max(np.abs(g_direct)), err_msg=name)
+
+
+@pytest.mark.parametrize("name", ["direct", "combined"])
+def test_layer_far_input_near_a_hyperplane_with_a_large_offset(name):
+    """``PoincarePPMLR(input_space="tangent")`` in float32 at ``T = 10``, ``d = 4``, width 512, 1024 inputs within
+    scaled distance 2 of the hyperplane, against a float64 reference on the stored values.
+
+    The direct form is off by more than 3e-2 there, the combined form stays below 1e-3 (the same input as
+    ``test_far_input_near_a_hyperplane_with_a_large_offset``, now through the layer). A layer that drops
+    ``score_form`` fails this test.
+    """
+    v_BI, z_PI, r_P1 = _near_problem(7, 10.0, 4.0, 1.0, 512, 1024)
+    ref_BP = _np_scores(v_BI, z_PI, r_P1, 1.0)
+    head = _tangent_head(name, F32, z_PI, r_P1)
+    got_BP = nnx.jit(lambda h, v: h(v, 1.0))(head, jnp.asarray(v_BI))
+    assert got_BP.dtype == F32
+    err = float(np.max(np.abs(np.asarray(got_BP, np.float64) - ref_BP)))
+    if name == "direct":
+        assert err > 3e-2, f"the direct form is expected to fail on this input, error {err:.2e}"
+    else:
+        assert err < 1e-3, f"error {err:.2e}"
+
+
+def test_vq_scores_with_the_combined_form():
+    """``PoincareVQMLR(score_form="combined")`` scores with the combined form: in float32, at ``T = 10`` near
+    hyperplanes with offsets ``±4``, the gradient of the straight-through output (which flows through the
+    softmax of the scores plus Gumbel noise) is that of the combined scores, and differs from that of the
+    direct scores by far more than its own deviation. A VQ layer that drops ``score_form`` fails this test."""
+    c, dim, codes = 1.0, 64, 4
+    rng = np.random.default_rng(21)
+    zh_PI = np.stack([_unit(rng, dim) for _ in range(codes)])
+    d_P = np.array([4.0, -4.0, 4.0, -4.0])
+    v_BI = np.concatenate([_near_hyperplane(rng, zh_PI[p], 10.0, d_P[p], c, 16, delta_max=0.5) for p in range(codes)])
+    v = jnp.asarray(v_BI, F32)
+    z_PI, r_P1 = (0.6 * zh_PI).astype(np.float32), (d_P / (2.0 * np.sqrt(c)))[:, None].astype(np.float32)
+    w_BI = jnp.asarray(rng.standard_normal(v_BI.shape), F32)
+    layer = _vq("combined", F32, z_PI, r_P1)
+    layer.train()
+    g_layer = np.asarray(jax.grad(lambda x: jnp.sum(layer(x, c, rngs=nnx.Rngs(gumbel=2)).quantized * w_BI))(v))
+
+    def soft_loss(x, form):
+        # The STE's backward path: softmax over (scores + Gumbel noise), the same draw as the layer's.
+        noise_BP = jax.random.gumbel(nnx.Rngs(gumbel=2)["gumbel"](), (v_BI.shape[0], codes), dtype=F32)
+        scores_BP = Poincare(dtype=F32)._compute_mlr_pp_tangent(x, jnp.asarray(z_PI), jnp.asarray(r_P1), c, score_form=form)
+        soft_BP = jax.nn.softmax(scores_BP + noise_BP, axis=-1)
+        return jnp.sum((soft_BP @ (jnp.asarray(r_P1) * jnp.asarray(z_PI))) * w_BI)
+
+    g_combined, g_direct = (np.asarray(jax.grad(soft_loss)(v, form)) for form in ("combined", "direct"))
+    scale = np.max(np.abs(g_combined))
+    dev_combined = np.max(np.abs(g_layer - g_combined)) / scale
+    dev_direct = np.max(np.abs(g_layer - g_direct)) / scale
+    assert dev_combined < 1e-5, dev_combined
+    assert dev_direct > 100.0 * max(dev_combined, 1e-7), (dev_direct, dev_combined)
+
+
+def test_public_entry_points_reject_an_unknown_form():
+    """An unknown ``score_form`` raises ``ValueError`` when the layer is built and at the manifold method."""
+    z, r = jnp.ones((4, 3), F32), jnp.zeros((4, 1), F32)
+    for form in ("half_angle", "Combined", ""):
+        with pytest.raises(ValueError, match="score_form"):
+            PoincarePPMLR(in_dim=3, out_dim=4, input_space="tangent", rngs=nnx.Rngs(0), score_form=form)
+        with pytest.raises(ValueError, match="score_form"):
+            PoincareVQMLR(num_codes=4, dim=3, rngs=nnx.Rngs(0), score_form=form)
+        with pytest.raises(ValueError, match="score_form"):
+            Poincare(dtype=F32)._compute_mlr_pp_tangent(jnp.ones((2, 3), F32), z, r, 1.0, score_form=form)
+
+
+@pytest.mark.parametrize("where", ["zero", "generic"])
+def test_layer_gradients_match_central_differences(where):
+    """Float64 gradients of ``PoincarePPMLR(input_space="tangent", score_form="combined")`` in the input, the kernel,
+    the bias and ``c``, at a zero input batch and at a generic one (including ``⟨v, z⟩ = 0`` and ``d = 0``),
+    against central differences of the NumPy direct form, reverse mode through ``nnx.grad``. At the zero input
+    the score is ``-4‖z‖·r`` for every ``c``, so there the ``c`` gradient is checked to be 0."""
+    c = 0.6
+    v_BI, z_PI, r_P1, w_BP = _derivative_inputs(c)
+    if where == "zero":
+        v_BI = np.zeros_like(v_BI)
+    head = _tangent_head("combined", F64, z_PI, r_P1)
+    w = jnp.asarray(w_BP, F64)
+
+    def loss(h, v, cc):
+        return jnp.sum(w * h(v, cc))
+
+    g_head, g_v, g_c = nnx.grad(loss, argnums=(0, 1, 2))(head, jnp.asarray(v_BI, F64), jnp.asarray(c, F64))
+    flat = _Flat(v_BI, z_PI, r_P1, c, w_BP)
+    g_fd_N = _fd_gradient(flat.numpy, flat.v_N, np.full(flat.v_N.size, 1e-6))
+    blocks = flat.blocks()
+    for name, got, block in (
+        ("v", g_v, "v"),
+        ("kernel", g_head["kernel"][...], "z"),
+        ("bias", g_head["bias"][...], "r"),
+        ("c", g_c, "c"),
+    ):
+        fd = g_fd_N[blocks[block]]
+        if not (where == "zero" and name == "c"):  # at v = 0 the score is -4‖z‖·r for every c: ∂/∂c = 0
+            assert np.max(np.abs(fd)) > 1e-2, f"{name}: the oracle gradient is degenerate"
+        np.testing.assert_allclose(np.asarray(got).ravel(), fd, rtol=1e-7, atol=1e-7, err_msg=f"{where} d/d{name}")

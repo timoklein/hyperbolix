@@ -20,11 +20,6 @@ Dimension key:
   K: FGG classes (out_dim)
 """
 
-import json
-import os
-import subprocess
-import sys
-
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -764,32 +759,23 @@ def build():
 """
 
 
-def test_same_float32_values_with_and_without_x64():
+def test_same_float32_values_with_and_without_x64(x64_build_in_fresh_process):
     """The combined form, eager and jitted, its gradients and the head give the same float32 bits without x64.
 
-    Constants and casts follow the manifold's dtype, never JAX's default float. Run on the CPU
-    device in both processes (a GPU may pick another reduction schedule per process).
+    Constants and casts follow the manifold's dtype, never JAX's default float. Both builds run in fresh
+    interpreters on the default device with the XLA:GPU fusion autotuner off
+    (``x64_build_in_fresh_process``), so the comparison stays bit for bit on a GPU too.
     """
-    code = (
-        _X64_BUILD + "\nimport json\nwith jax.default_device(jax.devices('cpu')[0]):\n    values = build()\n"
-        "print(json.dumps({k: [str(v.dtype), [float(t).hex() for t in np.asarray(v).ravel()]] for k, v in values.items()}))"
-    )
-    proc = subprocess.run(
-        [sys.executable, "-c", code], capture_output=True, text=True, check=False, env={**os.environ, "JAX_ENABLE_X64": "0"}
-    )
-    assert proc.returncode == 0, proc.stderr
-    reference = json.loads(proc.stdout.strip().splitlines()[-1])
-    namespace: dict = {}
-    exec(_X64_BUILD, namespace)
-    assert jax.config.jax_enable_x64
-    with jax.default_device(jax.devices("cpu")[0]):
-        values = namespace["build"]()
-    assert set(values) == set(reference)
+    reference = x64_build_in_fresh_process(_X64_BUILD, enable_x64=False)
+    values = x64_build_in_fresh_process(_X64_BUILD, enable_x64=True)
+    names = list(values)
+    assert set(values) == set(reference) and names
     mismatched = []
-    for name, value in values.items():
+    for name in names:
+        dtype, hex_values = values[name]
         ref_dtype, ref_hex = reference[name]
-        assert ref_dtype == "float32" and value.dtype == F32, (name, ref_dtype, value.dtype)
-        if not np.array_equal(np.asarray(value).ravel(), np.float32([float.fromhex(h) for h in ref_hex])):
+        assert ref_dtype == dtype == "float32", (name, ref_dtype, dtype)
+        if hex_values != ref_hex:
             mismatched.append(name)
     assert not mismatched, f"differ between x64 on and off: {mismatched}"
 
@@ -1129,31 +1115,23 @@ def build():
 """
 
 
-def test_fgg_same_float32_values_with_and_without_x64():
+def test_fgg_same_float32_values_with_and_without_x64(x64_build_in_fresh_process):
     """The combined FGG head, eager and jitted, and its gradients give the same float32 bits without x64.
 
     Float64 parameters are float32 under x64 off (with a warning), so for them only the float32 outputs
-    are compared, not their parameter gradients.
+    are compared, not their parameter gradients. Both builds run in fresh interpreters on the default device
+    with the XLA:GPU fusion autotuner off (``x64_build_in_fresh_process``), so the comparison stays bit for
+    bit on a GPU too.
     """
-    code = (
-        _X64_BUILD_FGG + "\nimport json\nwith jax.default_device(jax.devices('cpu')[0]):\n    values = build()\n"
-        "print(json.dumps({k: [str(v.dtype), [float(t).hex() for t in np.asarray(v).ravel()]] for k, v in values.items()}))"
-    )
-    proc = subprocess.run(
-        [sys.executable, "-c", code], capture_output=True, text=True, check=False, env={**os.environ, "JAX_ENABLE_X64": "0"}
-    )
-    assert proc.returncode == 0, proc.stderr
-    reference = json.loads(proc.stdout.strip().splitlines()[-1])
-    namespace: dict = {}
-    exec(_X64_BUILD_FGG, namespace)
-    with jax.default_device(jax.devices("cpu")[0]):
-        values = namespace["build"]()
+    reference = x64_build_in_fresh_process(_X64_BUILD_FGG, enable_x64=False)
+    values = x64_build_in_fresh_process(_X64_BUILD_FGG, enable_x64=True)
     names = [k for k in values if "float64" not in k]  # under x64 off float64 parameters are float32
     assert set(values) == set(reference) and names
     mismatched = []
     for name in names:
+        dtype, hex_values = values[name]
         ref_dtype, ref_hex = reference[name]
-        assert ref_dtype == "float32" and values[name].dtype == F32, (name, ref_dtype, values[name].dtype)
-        if not np.array_equal(np.asarray(values[name]).ravel(), np.float32([float.fromhex(h) for h in ref_hex])):
+        assert ref_dtype == dtype == "float32", (name, ref_dtype, dtype)
+        if hex_values != ref_hex:
             mismatched.append(name)
     assert not mismatched, f"differ between x64 on and off: {mismatched}"

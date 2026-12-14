@@ -399,6 +399,14 @@ class PoincareVQMLR(nnx.Module):
         Compute and output dtype; ``None`` (the default) = the input's dtype.
     param_dtype : DTypeLike
         Storage dtype of the MLR parameters (default: jnp.float32).
+    score_form : str
+        How the code scores' ``asinh`` argument is evaluated: ``"direct"`` (default) or ``"combined"``, as in
+        ``PoincarePPMLR`` with ``input_space="tangent"``: ``"combined"`` keeps a large offset
+        ``|2√c·bias|`` from multiplying the float32 error of a far input near a code's hyperplane (on CPU at
+        scaled radius 10, offset 4: 0.39 → 2.9e-4 in the logit), at the cost of one (N, num_codes, dim)
+        array of differences. It is stored once, on the inner head (``self.mlr.score_form``), which
+        validates it at construction and which both the code scores and a direct call of ``self.mlr`` on
+        ball points use. Static: changing it requires recompilation.
     """
 
     def __init__(
@@ -409,6 +417,7 @@ class PoincareVQMLR(nnx.Module):
         rngs: nnx.Rngs,
         dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
+        score_form: str = "direct",
     ) -> None:
         self.num_codes = num_codes
         self.dim = dim
@@ -418,13 +427,15 @@ class PoincareVQMLR(nnx.Module):
         self.deterministic = False
         # Holds the hyperplane parameters. `__call__` scores the tangent input with the manifold's
         # tangent-input MLR on these parameters directly; the submodule keeps its default
-        # input_space="manifold", so calling `self.mlr` on ball points still works.
+        # input_space="manifold", so calling `self.mlr` on ball points still works. It also holds `score_form`
+        # (validated there), the one place the option lives.
         self.mlr = PoincarePPMLR(
             in_dim=dim,
             out_dim=num_codes,
             input_space="manifold",
             rngs=rngs,
             param_dtype=param_dtype,
+            score_form=score_form,
         )
 
     def set_view(self, deterministic: bool | None = None):
@@ -461,7 +472,9 @@ class PoincareVQMLR(nnx.Module):
         # lift saturates at the ball's ceiling (√c‖x‖ ≈ 6.32 in float32 at c = 1), past which the
         # scores were constant along the ray with a zero radial gradient. Same scores as
         # `self.mlr(expmap_0(x))` up to rounding below the ceiling.
-        scores_NK = manifold._compute_mlr_pp_tangent(x_NC, self.mlr.kernel[...], self.mlr.bias[...], c)  # (N, K)
+        scores_NK = manifold._compute_mlr_pp_tangent(
+            x_NC, self.mlr.kernel[...], self.mlr.bias[...], c, score_form=self.mlr.score_form
+        )  # (N, K)
         # The lifted points are still returned (``output.z``).
         z_NC = jax.vmap(manifold.expmap_0, in_axes=(0, None))(x_NC, c)  # (N, C) on ball
 

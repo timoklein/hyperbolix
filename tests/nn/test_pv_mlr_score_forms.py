@@ -17,11 +17,6 @@ Dimension key:
   B: batch    P: hyperplanes (out_dim)    D: dim    N: flat parameters
 """
 
-import json
-import os
-import subprocess
-import sys
-
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -435,28 +430,22 @@ def build():
 """
 
 
-def test_same_float32_values_with_and_without_x64():
-    """The combined form, eager and jitted, its gradients and the head give the same float32 bits without x64."""
-    code = (
-        _X64_BUILD + "\nimport json\nwith jax.default_device(jax.devices('cpu')[0]):\n    values = build()\n"
-        "print(json.dumps({k: [str(v.dtype), [float(t).hex() for t in np.asarray(v).ravel()]] for k, v in values.items()}))"
-    )
-    proc = subprocess.run(
-        [sys.executable, "-c", code], capture_output=True, text=True, check=False, env={**os.environ, "JAX_ENABLE_X64": "0"}
-    )
-    assert proc.returncode == 0, proc.stderr
-    reference = json.loads(proc.stdout.strip().splitlines()[-1])
-    namespace: dict = {}
-    exec(_X64_BUILD, namespace)
-    assert jax.config.jax_enable_x64
-    with jax.default_device(jax.devices("cpu")[0]):
-        values = namespace["build"]()
-    assert set(values) == set(reference)
+def test_same_float32_values_with_and_without_x64(x64_build_in_fresh_process):
+    """The combined form, eager and jitted, its gradients and the head give the same float32 bits without x64.
+
+    Both builds run in fresh interpreters on the default device with the XLA:GPU fusion autotuner off
+    (``x64_build_in_fresh_process``), so the comparison stays bit for bit on a GPU too.
+    """
+    reference = x64_build_in_fresh_process(_X64_BUILD, enable_x64=False)
+    values = x64_build_in_fresh_process(_X64_BUILD, enable_x64=True)
+    names = list(values)
+    assert set(values) == set(reference) and names
     mismatched = []
-    for name, value in values.items():
+    for name in names:
+        dtype, hex_values = values[name]
         ref_dtype, ref_hex = reference[name]
-        assert ref_dtype == "float32" and value.dtype == F32, (name, ref_dtype, value.dtype)
-        if not np.array_equal(np.asarray(value).ravel(), np.float32([float.fromhex(h) for h in ref_hex])):
+        assert ref_dtype == dtype == "float32", (name, ref_dtype, dtype)
+        if hex_values != ref_hex:
             mismatched.append(name)
     assert not mismatched, f"differ between x64 on and off: {mismatched}"
 

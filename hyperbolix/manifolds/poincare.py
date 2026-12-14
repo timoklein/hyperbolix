@@ -943,41 +943,6 @@ def _compute_mlr_pp_tangent(
     return res_BP
 
 
-def _mlr_combined_argument(
-    q_BP: Float[Array, "batch out_dim"],
-    sum_B1: Float[Array, "batch 1"],
-    gap_B1: Float[Array, "batch 1"],
-    radial_B1: Float[Array, "batch 1"],
-    v_hat_BD: Float[Array, "batch dim"],
-    near_B1: Array,
-    sign_1P: Float[Array, "1 out_dim"],
-    zh_PD: Float[Array, "out_dim dim"],
-    deficit_1P: Float[Array, "1 out_dim"],
-    exp_neg_abs_d_1P: Float[Array, "1 out_dim"],
-    sinh_d_1P: Float[Array, "1 out_dim"],
-) -> Float[Array, "batch out_dim"]:
-    """The combined MLR argument ``e^{-|d|}·q - sinh(d)·w`` from radial and offset factors, chart-independent.
-
-    Dimension key:
-        B: batch    P: hyperplanes (out_dim)    D: dim
-
-    ``w`` is the Busemann argument towards ``s·ẑ``. Far rows: ``w = gap + radial·(‖v̂ - s·ẑ‖² + deficit)/2``,
-    two non-negative terms, the chord summed from the per-pair difference (a (B, P, D) array), never from
-    the expanded ``2 - 2s·⟨v̂, ẑ⟩``, which cancels. Near rows: ``w = sum - s·q`` as written, which keeps
-    ``w`` smooth through the origin, where ``v̂`` is undefined and the two far terms each have a kink.
-    With ``q = sinh(a)·cosθ``, ``sum = cosh(a)``, ``gap = e^{-a}``, ``radial = sinh(a)``
-    (``a`` the scaled radius) and ``deficit = 1 - ‖ẑ‖²``, both rows give ``w = cosh(a) - s·sinh(a)·cosθ``.
-
-    Linear in the four radial quantities and in the two offset factors: scaled by ``e^{-m_T}`` and
-    ``e^{-m_d}``, they give the argument scaled by ``e^{-(m_T + m_d)}``. The caller feeds the near rows'
-    unselected far branch finite values (``v̂ = 0``) and keeps every chart-specific guard outside.
-    """
-    diff_BPD = v_hat_BD[:, None, :] - sign_1P[..., None] * zh_PD[None]  # v̂ - s·ẑ, (B, P, D)
-    chord_BP = jnp.sum(diff_BPD * diff_BPD, axis=-1) + deficit_1P  # (B, P): 2 - 2s·cosθ
-    w_BP = jnp.where(near_B1, sum_B1 - sign_1P * q_BP, gap_B1 + 0.5 * radial_B1 * chord_BP)  # (B, P)
-    return exp_neg_abs_d_1P * q_BP - sinh_d_1P * w_BP
-
-
 def _compute_mlr_pp_tangent_combined(
     v: Float[Array, "batch in_dim"],
     z: Float[Array, "out_dim in_dim"],
@@ -1008,21 +973,24 @@ def _compute_mlr_pp_tangent_combined(
     60-digit arithmetic, zero and sub-floor normal rows included). Near the hyperplane (``T > |d|``)
     both products of ``A`` are about ``e^{T-|d|}·tanh|d|/2``, and every remaining rounding is relative
     to a factor or to the chord's components: the error is that of the stored ``v`` and ``z``, about
-    ``eps·e^T``, and no longer grows with ``|d|``. Nothing is read off a stored ball point. The
-    pairwise part is :func:`_mlr_combined_argument`, one (B, P, I) array of differences.
+    ``eps·e^T``, and no longer grows with ``|d|``. Nothing is read off a stored ball point. ``W`` and
+    ``A`` come from the chart-independent core in ``_mlr_common`` (:func:`_mlr_busemann_w_chord`, fed
+    ``sum = cosh T``, ``gap = e^{-T}``, ``radial = sinh T``, then :func:`_mlr_combined_arg`); its
+    pairwise part is one (B, P, I) array of differences.
 
-    Measured on CPU (c = 1, width 512, 1,280 inputs within scaled distance 2 of a hyperplane, largest
-    logit error against a long-double reference on the stored values; direct → combined, with the
-    storage floor, the logit change when every stored array moves by half an ulp):
+    Measured on CPU (c = 1, width 512, 1,280 inputs within scaled distance 2 of a hyperplane, through
+    ``PoincarePPMLR(input_space="tangent")``; largest logit error against a long-double reference on the
+    stored values; direct → combined, with the storage floor, the largest logit change when every stored
+    array moves by half an ulp):
 
     ====================  ==================  ===============
     dtype, T, d           direct → combined   storage floor
     ====================  ==================  ===============
+    float32, 10, 2        4.3e-2 → 1.5e-3     5.7e-4
     float32, 10, 4        0.39 → 2.9e-4       2.2e-4
     float32, 12, 4        2.5 → 1.6e-3        1.6e-3
-    float32, 8, 8         1.9 → 6.0e-6        1.7e-5
     bfloat16, 3, 2        0.43 → 2.7e-2       3.8e-2
-    bfloat16, 4, 4        3.1 → 2.7e-2        4.9e-2
+    bfloat16, 4, 2        1.6 → 5.3e-2        9.2e-2
     ====================  ==================  ===============
 
     At ``d = 0`` the two functions agree to rounding. The combined form stops where the stored input
@@ -1090,7 +1058,7 @@ def _compute_mlr_pp_tangent_combined(
     zh_PI = z / z_norm_P1  # (P, I), ‖ẑ‖ < 1 below the floor
     zh_sq_P1 = jnp.sum(zh_PI * zh_PI, axis=-1, keepdims=True)  # (P, 1)
     deficit_1P = jnp.where(z_enorm_P1 < eps, 1.0 - zh_sq_P1, jnp.zeros_like(zh_sq_P1)).T  # (1, P)
-    sign_1P = jnp.where(d_1P < 0, -jnp.ones_like(d_1P), jnp.ones_like(d_1P))  # (1, P), +1 at d = 0
+    sign_1P = _offset_sign(d_1P)  # (1, P), +1 at d = 0
 
     # ‖v‖, ‖v‖², the near mask and T exactly as in `_compute_mlr_pp_tangent` (see the comments there).
     one = jnp.asarray(1.0, dtype=dtype)
@@ -1115,9 +1083,11 @@ def _compute_mlr_pp_tangent_combined(
     # Pinned HIGHEST, as in `_compute_mlr_pp_tangent`.
     z_unitv_BP = jnp.einsum("bi,oi->bo", v, zh_PI, precision=MATMUL_PRECISION)  # (B, P): ⟨v, ẑ⟩
     q_BP = sinh_T_over_v_B1 * z_unitv_BP  # (B, P): e^{-m_T}·sinh(T)·cosθ
-    asinh_arg_BP = _mlr_combined_argument(
-        q_BP, cosh_T_B1, gap_B1, sinh_T_B1, v_hat_BI, near_B1, sign_1P, zh_PI, deficit_1P, exp_neg_abs_d_1P, sinh_d_1P
-    )  # (B, P): Ã = e^{-m}·A
+    # The shared core of `_mlr_common`, fed sum = cosh T, gap = e^{-T}, radial = sinh T (each times e^{-m_T}).
+    w_BP = _mlr_busemann_w_chord(
+        near_B1, cosh_T_B1, gap_B1, sinh_T_B1, q_BP, sign_1P, v_hat_BI, zh_PI[None], deficit_1P
+    )  # (B, P): e^{-m_T}·W
+    asinh_arg_BP = _mlr_combined_arg(q_BP, w_BP, exp_neg_abs_d_1P, sinh_d_1P)  # (B, P): Ã = e^{-m}·A
 
     # As in `_compute_mlr_pp_tangent`: e^{-2m} and e^{-2m} - 1 from the row and column factors.
     m_BP = m_T_B1 + m_d_1P  # (B, P), >= 0
@@ -1518,12 +1488,30 @@ class Poincare(ManifoldBase):
         c: ScalarCurvature,
         *,
         eps: float = 1e-15,
+        score_form: str = "direct",
     ) -> Float[Array, "batch out_dim"]:
         """``compute_mlr_pp(expmap_0(v), z, r, c)`` from the tangent vector ``v``, without the ball point.
 
-        Private: the tangent-input path of the HNN++ layers (see :func:`_compute_mlr_pp_tangent`).
+        Private: the tangent-input path of the HNN++ layers. ``score_form`` is a static choice of how the
+        ``asinh`` argument is evaluated; any other value raises ``ValueError``:
+
+        - ``"direct"`` (default): :func:`_compute_mlr_pp_tangent`, the two products as written. Near its
+          hyperplane a float32 score loses about ``eps·e^{T+|d|}/4`` in the argument (``T = 2√c‖v‖``,
+          ``d = 2√c·r``).
+        - ``"combined"``: :func:`_compute_mlr_pp_tangent_combined`, the argument regrouped so that the offset
+          no longer multiplies the error. Nothing is read off a ball point, so unlike the ball-input
+          combined form it reaches the storage floor of the stored ``v``, ``z`` and ``r``, whose error grows as
+          ``eps·e^T`` whatever the offset. Largest float32 logit error near a hyperplane on CPU (``c = 1``,
+          ``‖z‖`` from 0.25 to 0.75, width 512), direct → combined, with the storage floor: 0.39 → 2.9e-4
+          (floor 2.2e-4) at ``T = 10``, ``d = 4``; 2.5 → 1.6e-3 (floor 1.6e-3) at ``T = 12``, ``d = 4``; in
+          bfloat16, 0.43 → 2.7e-2 (floor 3.8e-2) at ``T = 3``, ``d = 2``. It evaluates one
+          (batch, out_dim, in_dim) array of differences, where the direct form is one matrix product.
         """
-        return _compute_mlr_pp_tangent(self._cast(v), self._cast(z), self._cast(r), self._cast_c(c), eps)
+        _check_mlr_score_form(score_form)
+        args = (self._cast(v), self._cast(z), self._cast(r), self._cast_c(c), eps)
+        if score_form == "combined":
+            return _compute_mlr_pp_tangent_combined(*args)
+        return _compute_mlr_pp_tangent(*args)
 
     def beta_concat(self, points: Float[Array, "M n_i"], c: ScalarCurvature) -> Float[Array, "n"]:
         """Beta-concatenation of M equal-dimensional Poincaré ball points."""
