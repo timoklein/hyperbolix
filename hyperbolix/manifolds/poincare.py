@@ -1458,18 +1458,19 @@ class Poincare(ManifoldBase):
 
         - ``"direct"`` (default): the two products as written. Near its hyperplane a float32 score
           loses about ``eps·e^{a+|d|}/4`` in ``A`` (``a`` the scaled radius of ``x``): at ``a = 10``,
-          ``d = 4`` up to 0.13 in the logit.
+          ``d = 4`` a largest logit error of about 0.13 on an A100 and 0.3 on CPU (``c = 1``,
+          width 512).
         - ``"combined"``: ``A = e^{-|d|}·Q - sinh(d)·w`` with ``Q = √c·λ·⟨x, ẑ⟩`` and
           ``w = (λ - 1) - sign(d)·Q`` formed without the subtraction, as
           ``(λ/2)·((1 - u)² + u·‖x/‖x‖ - sign(d)·ẑ‖²)`` with ``u = √c‖x‖``
           (:func:`_mlr_pp_combined_argument`). The offset no longer multiplies the error, but the
-          ball chart still limits it: ``λ`` and ``1 - u`` are read off the stored point, whose
-          ``1 - c‖x‖²`` is known only to about ``eps`` absolute, so ``A`` keeps a relative error of
-          about ``eps·λ/2 ≈ eps·e^a/4``, whatever the offset: in float32 on CPU at ``c = 1``,
-          ``‖z‖ = 1``, near the hyperplane, a logit error of 1.0e-3 at ``a = 10`` and 8e-3 at
-          ``a = 12`` (the direct form's error at offset 0; 0.15 and 1.2 for the direct form at
-          ``d = 4``), 3 to 14 times the error of the hyperboloid-coordinate heads' combined form.
-          Feed a far point to a hyperboloid or PV head for more. It evaluates batch·out_dim·dim
+          float32 evaluation of the conformal factor ``λ = 2/(1 - c‖x‖²)`` still limits it, so the
+          error keeps growing as ``e^a``, whatever the offset: near a hyperplane at ``c = 1``,
+          width 512 and ``d = 4``, a largest float32 logit error of 6.3e-4 at ``a = 10`` and
+          5.5e-3 at ``a = 12`` on an A100 (6.9e-4 and 5.4e-3 on CPU, where a correctly rounded
+          factor brings the value at ``a = 12`` down to 1.5e-3). That is 5.5 to 7.9 times the
+          combined error of the PV head on the A100. Feed a far point to a hyperboloid or PV
+          head for more. It evaluates batch·out_dim·dim
           differences elementwise, where the direct form is one matrix product.
 
         Inside the ball as ``proj`` leaves it, the two forms agree in value and in their
@@ -1500,9 +1501,11 @@ class Poincare(ManifoldBase):
           ``d = 2√c·r``).
         - ``"combined"``: :func:`_compute_mlr_pp_tangent_combined`, the argument regrouped so that the offset
           no longer multiplies the error. Nothing is read off a ball point, so unlike the ball-input
-          combined form it reaches the storage floor of the stored ``v``, ``z`` and ``r``, whose error grows as
-          ``eps·e^T`` whatever the offset. Largest float32 logit error near a hyperplane on an A100 (``c = 1``,
-          ``‖z‖`` from 0.25 to 0.75, width 512), direct → combined, with the storage floor: 0.14 → 7.6e-5
+          combined form it stays, on an A100, below the logit change that a half-ulp move of the stored
+          ``v``, ``z`` and ``r`` produces (called the floor below), which grows as ``eps·e^T`` whatever the
+          offset; on CPU in float32 it is at 1.0 to 1.5 times that value at ``d = 4``. Largest float32
+          logit error near a hyperplane on an A100 (``c = 1``, ``‖z‖`` from 0.25 to 0.75, width 512),
+          direct → combined: 0.14 → 7.6e-5
           (floor 2.2e-4) at ``T = 10``, ``d = 4``; 0.85 → 6.6e-4 (floor 1.6e-3) at ``T = 12``, ``d = 4``; in
           bfloat16, 0.44 → 2.0e-2 (floor 3.8e-2) at ``T = 3``, ``d = 2``. It evaluates one
           (batch, out_dim, in_dim) array of differences, where the direct form is one matrix product.

@@ -403,8 +403,8 @@ class PoincareVQMLR(nnx.Module):
         How the code scores' ``asinh`` argument is evaluated: ``"direct"`` (default) or ``"combined"``, as in
         ``PoincarePPMLR`` with ``input_space="tangent"``: ``"combined"`` keeps a large offset
         ``|2√c·bias|`` from multiplying the float32 error of a far input near a code's hyperplane (on an A100
-        at scaled radius 10, offset 4: 0.14 → 7.6e-5 in the logit), at the cost of one (N, num_codes, dim)
-        array of differences. It is stored once, on the inner head (``self.mlr.score_form``), which
+        at scaled radius 10, offset 4: 0.14 → 7.6e-5 in the logit, measured on that head), at the cost of one
+        (N, num_codes, dim) array of differences. It is stored once, on the inner head (``self.mlr.score_form``), which
         validates it at construction and which both the code scores and a direct call of ``self.mlr`` on
         ball points use. Static: changing it requires recompilation.
     """

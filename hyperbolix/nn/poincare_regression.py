@@ -262,11 +262,12 @@ class PoincarePPMLR(nnx.Module):
         combined, at scaled radius 10 and scaled offset ``2√c·bias = 4``:
 
         - ``input_space="manifold"`` (:meth:`~hyperbolix.manifolds.poincare.Poincare.compute_mlr_pp`):
-          0.14 → 6.3e-4. The ball chart still limits it: ``λ`` and ``1 - c‖x‖²`` are read off the stored
-          point, so at scaled radius 12 it is 5.5e-3.
-        - ``input_space="tangent"`` (``Poincare._compute_mlr_pp_tangent``): 0.14 → 7.6e-5, at the storage
-          floor of the stored input and parameters (2.2e-4); at scaled radius 12, 6.6e-4 (floor 1.6e-3).
-          In bfloat16 at scaled radius 3, offset 2: 0.44 → 2.0e-2 (floor 3.8e-2).
+          0.13 → 6.3e-4. The float32 evaluation of the conformal factor ``λ`` still limits it: at
+          scaled radius 12 it is 5.5e-3.
+        - ``input_space="tangent"`` (``Poincare._compute_mlr_pp_tangent``): 0.14 → 7.6e-5, below the
+          logit change that a half-ulp move of every stored value produces (2.2e-4); at scaled radius
+          12, 6.6e-4 (against 1.6e-3). In bfloat16 at scaled radius 3, offset 2: 0.44 → 2.0e-2 (against
+          3.8e-2).
 
         An unknown value raises ``ValueError`` at construction. Static, like ``input_space``.
 

@@ -208,7 +208,7 @@ takes up to several times as long as the direct one; as a classification head it
 percent of a training step. It needs `x` on the hyperboloid of the `c` passed.
 `ProperVelocity.compute_mlr` and `Poincare.compute_mlr_pp` take the same `score_form`. On the
 ball the combined form still loses accuracy as the point's radius grows, because the conformal
-factor is read off the stored point. See
+factor is evaluated in float32 from the stored point. See
 [Hyperplane heads and layers](../user-guide/numerical-stability/limits-by-layer.md#hyperplane-heads-and-layers).
 
 !!! note "Differs from the reference"

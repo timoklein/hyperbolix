@@ -1009,14 +1009,15 @@ class ProperVelocity(ManifoldBase):
 
         - ``"direct"`` (default): the two products as written. Near its hyperplane a float32 score
           loses about ``eps·e^{a+|rho|}/4`` in ``A`` (``a`` the scaled radius of ``x``): at ``a = 10``,
-          ``rho = 4`` up to 0.15 in the logit.
+          ``rho = 4`` a largest logit error of about 0.15 on an A100 and 0.4 on CPU (``c = 1``,
+          width 512).
         - ``"combined"``: :meth:`Hyperboloid.compute_mlr`'s combined form on the lift, with ``x₀``
           formed by ``safe_hypot_norm`` as in the direct form. Its two products are of size
-          ``e^{a-|rho|}``, so the offset no longer adds to the error; what is left is the rounding of
-          the stored ``x``. It evaluates batch·out_dim·dim differences elementwise, where the direct
-          form is one matrix product. PV points are unconstrained, so the lift is on the sheet by
-          construction, and value and derivatives (in ``x``, ``z``, ``r`` and ``c``) are the direct
-          form's.
+          ``e^{a-|rho|}``, so the offset no longer adds to the error; what is left is of the size of
+          a half-ulp change of the stored input and parameters. It evaluates batch·out_dim·dim
+          differences elementwise, where the direct form is one matrix product. PV points are
+          unconstrained, so the lift is on the sheet by construction, and value and derivatives (in
+          ``x``, ``z``, ``r`` and ``c``) are the direct form's.
 
         Past a scaled offset ``|√c·r|`` of 87.8 (float32), both forms compute with the clipped ``sinh``
         of ``math_utils``, as described at :meth:`Hyperboloid.compute_mlr`.

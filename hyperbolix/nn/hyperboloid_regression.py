@@ -191,7 +191,7 @@ class HyperboloidFGGMLR(nnx.Module):
         logit is therefore ``asinh(n·A)/√c`` with the hyperboloid MLR argument
         ``A = √c·(cosh(beta)·q - sinh(beta)·x₀)``, normal ``ẑ = w/n`` and ``q = ⟨x_s, ẑ⟩``. Near its
         hyperplane a float32 logit of the direct form loses about ``eps·n·e^{a+|beta|}/4`` (``a`` the
-        scaled radius of ``x``; 0.29 at ``a = 10``, ``beta = 4`` on an A100).
+        scaled radius of ``x``; about 0.3 at ``a = 10``, ``beta = 4`` on an A100).
 
         ``"combined"`` evaluates ``A`` as ``√c·(e^{-|beta|}·q - sinh(beta)·w)`` with the Busemann
         argument ``w = x₀ - sign(beta)·q`` in chord form, as

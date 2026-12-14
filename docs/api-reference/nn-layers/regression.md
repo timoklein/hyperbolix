@@ -36,7 +36,7 @@ other heads add TODO-AUDIT(cost as a share of a ResNet-18 training step on an A1
 
 A `"manifold"` input of `HyperboloidFHCNNMLR` and `HyperboloidFGGMLR` must lie on the hyperboloid
 of the `c` passed at call time; a PV point is unconstrained. A ball input to `PoincarePPMLR`
-still limits the gain, because the conformal factor is read off the stored point: the error
+still limits the gain, because the conformal factor is evaluated in float32 from the stored point: the error
 keeps growing with the input's radius as `e^a`, as the direct form's does at offset 0. A tangent
 input to `PoincarePPMLR` avoids this, since no ball point is formed, and so does
 `PoincareVQMLR`, which scores tangent input. `PoincareGaneaMLR` has no `score_form`, although
