@@ -1,53 +1,28 @@
-"""CO-SNE — dimensionality reduction and visualization for hyperbolic data.
+"""CO-SNE: dimensionality reduction and visualization for hyperbolic data (Guo, Guo and Yu, CVPR 2022).
 
-Port of CO-SNE (Guo, Guo, Yu — CVPR 2022) to JAX. CO-SNE is the hyperbolic analogue of
-t-SNE: high-dimensional similarities are the perplexity-calibrated conditional/joint
-probabilities of a hyperbolic normal on **squared** geodesic distances (paper Eq. 2), and
-low-dimensional similarities are a heavy-tailed Student-t / Cauchy kernel on geodesic
-distances in a low-dimensional Poincaré ball (paper Eq. 9 / the author's code). On top of
-the t-SNE KL divergence, CO-SNE adds a **magnitude loss** ``H = (1/N)·Σᵢ(‖xᵢ‖² - ‖yᵢ‖²)²``
-(paper Eq. 10) that preserves each point's distance-to-origin — the hierarchy depth that a
-plain KL objective would otherwise wash out.
+A hyperbolic t-SNE whose magnitude loss also preserves each point's distance to the origin. A
+functional core (jit-friendly) sits under the sklearn-style ``CoSNE`` class; all embedding work
+runs on the Poincaré ball.
 
-Optimization is projected gradient descent on the ball with momentum 0: the KL gradient is
-Riemannian-scaled by ``(1 - c‖y‖²)²/4`` (paper §3.7 / reference), the magnitude gradient
-stays Euclidean, and the run is split into two fixed-length stages — an early-exaggeration
-KL-only exploration stage, then a KL + magnitude stage.
+Differences from the reference implementation
+---------------------------------------------
+- Exact ``jax.grad`` gradients of the declared losses. The reference's hand-derived gradients
+  use ``1 - ‖y‖`` where Eq. 13 needs ``1 - ‖y‖²``, miss a ``1/gamma²`` chain factor and drop the
+  magnitude loss's ``1/N``. Their structure is kept (Riemannian scaling of the KL gradient only,
+  projected gradient descent without momentum, two stages), so the reference learning rates do
+  not transfer; the defaults are calibrated (see ``CoSNE``).
+- Re-projection onto the ball by a norm clip. The reference subtracts ``1e-5`` per coordinate,
+  which can land outside the ball when ``Σyᵢ < 0``.
+- Fixed-length ``lax.scan`` stages without early stopping, progress checks or per-point gains.
+- Any curvature ``c``, one for both spaces, passed at fit time (the reference fixes ``c = 1``).
+  Balls of equal ``c`` have equal radius, so the magnitude loss compares like with like.
 
-This module provides a pure functional core (independently usable and JIT-friendly) plus a
-thin sklearn-style :class:`CoSNE` wrapper. All embedding-space work runs on the Poincaré
-ball; Hyperboloid, ProperVelocity, Klein and half-space input/output is mapped through the exact
-isometries.
+Dimension key: N number of points, D input spatial dim, K embedding dim, S number of iterations.
 
-Deliberate deviations from the reference implementation
--------------------------------------------------------
-- **Exact autodiff gradients** of the declared losses (``jax.grad``), not the reference's
-  hand-derived gradients. The reference gradients are demonstrably buggy (an unsquared
-  ``alpha = 1 - ‖y‖`` where paper Eq. 13 needs ``1 - ‖y‖²``; a missing ``1/gamma²`` chain factor; a
-  magnitude gradient dropping the loss's own ``1/N``). We keep the reference's *structure*
-  (Riemannian scaling on the KL gradient only, Euclidean magnitude gradient, projected GD,
-  momentum 0, two-stage schedule) but with correct gradients. Consequence: the reference
-  learning rates do not transfer — the defaults here are calibrated (see :class:`CoSNE`).
-- **Ball re-projection** via :func:`hyperbolix.manifolds._gyrovector_core._proj` (norm
-  clip). The reference subtracts ``1e-5`` per coordinate, which can land *outside* the ball
-  when ``Σyᵢ < 0``.
-- **Fixed-length ``lax.scan`` stages** — no early stopping, progress checks, or per-point
-  gains (the reference sets momentum 0 and never uses gains; fixed lengths are JIT-friendly).
-- **Curvature-general**: a single ``c`` for both spaces, passed at fit time (the reference
-  hardcodes ``c = 1``). Same-``c`` balls have equal radius ``1/√c``, so the magnitude loss
-  compares like for like.
-- **No out-of-sample ``transform``** — t-SNE is non-parametric (sklearn's ``TSNE`` has none).
-
-Dimension key:
-  N: number of points
-  D: input spatial dim
-  K: number of components (embedding dim)
-  S: number of iterations (n_iter)
-
-References:
-    Guo, Guo, Yu. "CO-SNE: Dimensionality Reduction and Visualization for Hyperbolic Data."
-        CVPR 2022.
-    van der Maaten, Hinton. "Visualizing Data using t-SNE." JMLR 2008.
+References
+----------
+Guo, Guo, Yu. "CO-SNE: Dimensionality Reduction and Visualization for Hyperbolic Data." CVPR 2022.
+van der Maaten, Hinton. "Visualizing Data using t-SNE." JMLR 2008.
 """
 
 import functools
@@ -66,11 +41,8 @@ from ..utils.helpers import compute_pairwise_distances
 from ..utils.math_utils import cap_at, floor_at
 from ._input_models import clean, input_model, map_batch
 
-# Probability floor / sum guard for P and Q — sklearn's MACHINE_EPSILON semantics: always
-# float64 eps, independent of the compute dtype. Flooring at float32 eps (1.19e-7) instead
-# would put most of a large-N joint P at the floor (measured ~80% of off-diagonal entries at
-# N=1000, ΣP ≈ 1.08), injecting spurious uniform attraction mass. 2.2e-16 is representable in
-# float32 and keeps log(P), log(Q) finite.
+# Floor of P and Q, float64 eps in every dtype, as sklearn's MACHINE_EPSILON. Float32 eps would put most of a
+# large-N joint P at the floor and add spurious uniform attraction; 2.2e-16 is representable in float32.
 _MACHINE_EPS = float(jnp.finfo(jnp.float64).eps)
 
 # -------------------------------------------------------------------------------------
@@ -84,24 +56,26 @@ def conditional_probabilities(
     *,
     n_steps: int = 100,
 ) -> Float[Array, "N N"]:
-    """Row-stochastic conditional similarities ``p_{j|i}`` (paper Eq. 2, t-SNE style).
+    """Row-stochastic conditional similarities ``p_{j|i}`` (paper Eq. 2, as in t-SNE).
 
-    Takes the **plain** hyperbolic distance matrix and squares it internally (matching the
-    reference's ``square_distances=True`` flow), then per-row calibrates a precision
-    ``βᵢ = 1/(2sigmaᵢ²)`` so the entropy of row ``i`` equals ``ln(perplexity)`` nats (the sklearn
-    ``_binary_search_perplexity`` algorithm). The bisection is vectorized over all rows and
-    carried through a fixed ``n_steps``-iteration ``lax.fori_loop`` (no early-exit tolerance;
-    100 bisections ≫ converged). Degenerate all-equal-distance rows converge to the uniform
-    distribution — acceptable.
+    Squares the plain distance matrix, then calibrates per row a precision ``βᵢ = 1/(2sigmaᵢ²)`` so that
+    row ``i`` has entropy ``ln(perplexity)`` nats, by sklearn's binary search, vectorized over rows
+    and run for a fixed ``n_steps`` in a ``lax.fori_loop``. Rows with all distances equal converge to
+    the uniform distribution.
 
-    Args:
-        dist_NN: Plain (not squared) pairwise geodesic distance matrix, shape (N, N).
-        perplexity: Target perplexity (effective number of neighbors); must be < N.
-        n_steps: Number of bisection iterations (static; default 100).
+    Parameters
+    ----------
+    dist_NN : Array
+        Plain (not squared) pairwise geodesic distance matrix, shape ``(N, N)``.
+    perplexity : float
+        Target perplexity, the effective number of neighbors; below ``N``.
+    n_steps : int, optional
+        Number of bisection steps, static (default: 100).
 
-    Returns:
-        Row-stochastic conditional similarities ``P``, shape (N, N); rows sum to 1, diagonal
-        is 0.
+    Returns
+    -------
+    Array
+        Conditional similarities ``P``, shape ``(N, N)``; rows sum to 1, the diagonal is 0.
     """
     dtype = dist_NN.dtype
     eps = _MACHINE_EPS
@@ -111,10 +85,9 @@ def conditional_probabilities(
     log_perp = jnp.log(jnp.asarray(perplexity, dtype=dtype))  # target entropy (nats)
 
     inf = jnp.asarray(jnp.inf, dtype=dtype)
-    # Shift each row's d² by its minimum over j ≠ i (the standard t-SNE trick): the normalized row is
-    # unchanged, and its largest entry is exp(0) = 1. Unshifted, exp(-d²·β) underflowed to 0 for a whole row
-    # once the nearest neighbour sat at d² of a few hundred (points at hyperbolic radius ~6 to 15), the row
-    # sum hit the eps floor and the bisection steered by a wrong entropy. The diagonal stays 0 (masked below).
+    # Shift each row's d² by its minimum over j ≠ i: the normalized row is unchanged and its largest entry is
+    # exp(0) = 1. Unshifted, a whole row underflows to 0 once the nearest neighbour sits at d² of a few hundred,
+    # and the bisection steers by a wrong entropy.
     d2_min_N = jnp.min(jnp.where(offdiag_NN, d2_NN, inf), axis=1)  # (N,)
     d2_NN = jnp.where(offdiag_NN, d2_NN - d2_min_N[:, None], 0.0)  # (N, N), ≥ 0 off the diagonal
     beta_N = jnp.ones((n_points,), dtype=dtype)
@@ -137,9 +110,8 @@ def conditional_probabilities(
         too_high_N = entropy_N > log_perp
         new_beta_min_N = jnp.where(too_high_N, beta_N, beta_min_N)
         new_beta_max_N = jnp.where(too_high_N, beta_max_N, beta_N)
-        # Clamp the doubling: with coincident points the target entropy can be unreachable from
-        # above, so β doubles every step — unclamped it overflows to inf and 0·inf = NaN on the
-        # zero-distance entries (float32 reaches inf at ~128 doublings).
+        # Cap the doubling: with coincident points the target entropy can be unreachable, and an unbounded β
+        # overflows to inf and gives 0·inf = NaN on the zero-distance entries.
         beta_capped_N = cap_at(beta_N * 2.0, jnp.asarray(jnp.finfo(dtype).max / 4.0, dtype=dtype))
         beta_up_N = jnp.where(jnp.isinf(beta_max_N), beta_capped_N, (beta_N + beta_max_N) / 2.0)
         beta_down_N = jnp.where(jnp.isinf(beta_min_N), beta_N / 2.0, (beta_N + beta_min_N) / 2.0)
@@ -157,17 +129,20 @@ def joint_probabilities(
 ) -> Float[Array, "N N"]:
     """Symmetric joint similarities ``P`` (paper Eq. 2, symmetrized t-SNE affinities).
 
-    Symmetrizes the conditional similarities (``P = cond + condᵀ``), normalizes them to sum to
-    1, and floors the off-diagonal at machine epsilon (the diagonal is forced to 0) — matching
-    sklearn's ``_joint_probabilities`` including the eps floor.
+    ``P = cond + condᵀ``, normalized to sum to 1, with the off-diagonal floored at float64 machine
+    epsilon and the diagonal set to 0, as sklearn's ``_joint_probabilities`` does.
 
-    Args:
-        dist_NN: Plain (not squared) pairwise geodesic distance matrix, shape (N, N).
-        perplexity: Target perplexity; must be < N.
+    Parameters
+    ----------
+    dist_NN : Array
+        Plain (not squared) pairwise geodesic distance matrix, shape ``(N, N)``.
+    perplexity : float
+        Target perplexity; below ``N``.
 
-    Returns:
-        Symmetric joint similarity matrix ``P``, shape (N, N); ``ΣP ≈ 1``, off-diagonal
-        ``≥ eps``, diagonal 0.
+    Returns
+    -------
+    Array
+        Joint similarities ``P``, shape ``(N, N)``; ``ΣP ≈ 1``, off-diagonal ``≥ eps``, diagonal 0.
     """
     eps = _MACHINE_EPS
     n_points = dist_NN.shape[0]
@@ -192,28 +167,27 @@ def low_dim_probabilities(
 ) -> Float[Array, "N N"]:
     """Heavy-tailed low-dimensional similarities ``Q`` on the Poincaré ball (paper Eq. 9).
 
-    Computes pairwise ball distances (direct Möbius formula), forms a Student-t / Cauchy
-    kernel ``(1 + u/dof)^(-(dof+1)/2)`` with ``dof = max(K-1, 1)``, and normalizes to a joint
-    distribution. Two kernel forms select the argument ``u``:
+    The Student-t kernel ``(1 + u/dof)^(-(dof+1)/2)`` with ``dof = max(K-1, 1)`` on the pairwise ball
+    distances ``d``, normalized to a joint distribution with zero diagonal and the off-diagonal
+    floored at ``eps``. The default argument ``u = d/gamma²`` is the authors' code, which produced
+    the published figures and is used by HycoCLIP; ``exact_cauchy=True`` gives Eq. 9's
+    ``u = d²/gamma²``. At ``K = 2`` the kernel is ``(1 + u)⁻¹``.
 
-    - ``exact_cauchy=False`` (default, the author's-code form that produced the published
-      figures and is used by HycoCLIP): ``u = d/gamma²`` (**plain** geodesic distance).
-    - ``exact_cauchy=True`` (paper Eq. 9 Cauchy): ``u = d²/gamma²`` (**squared** distance).
+    Parameters
+    ----------
+    y_NK : Array
+        Poincaré ball coordinates of the embedding, shape ``(N, K)``.
+    gamma : float
+        Kernel scale (paper default 0.1).
+    c : ScalarCurvature
+        Curvature, positive, cast to the dtype of ``y_NK``.
+    exact_cauchy : bool, optional
+        Use Eq. 9's squared-distance kernel instead of the plain-distance one (default: False).
 
-    At ``K = 2`` (``dof = 1``) the kernel reduces to ``(1 + u)⁻¹``. The diagonal is zeroed
-    before normalization; the result is eps-floored off-diagonal for a stable ``log q`` in the
-    KL divergence.
-
-    Args:
-        y_NK: Low-dimensional Poincaré ball coordinates, shape (N, K).
-        gamma: Kernel scale gamma (paper default 0.1).
-        c: Curvature (positive), cast to the dtype of ``y_NK``.
-        exact_cauchy: Use the paper Eq. 9 squared-distance kernel instead of the default
-            plain-distance kernel.
-
-    Returns:
-        Symmetric low-dimensional similarity matrix ``Q``, shape (N, N); off-diagonal
-        ``≥ eps``, diagonal 0.
+    Returns
+    -------
+    Array
+        Similarities ``Q``, shape ``(N, N)``; off-diagonal ``≥ eps``, diagonal 0.
     """
     dtype = y_NK.dtype
     c = jnp.asarray(c, dtype=dtype)  # the embedding's dtype decides: a float64 c must not promote Q (or the KL)
@@ -247,25 +221,28 @@ def kl_divergence_loss(
     *,
     exact_cauchy: bool = False,
 ) -> Float[Array, ""]:
-    """t-SNE KL divergence ``Σ_{i≠j} p·ln(p/q)`` between high- and low-dim similarities.
+    """t-SNE KL divergence ``Σ_{i≠j} p·ln(p/q)``, with ``q`` recomputed from ``y_NK``.
 
-    ``q`` is recomputed from ``y_NK`` via :func:`low_dim_probabilities`. The diagonal is
-    masked out; both ``p`` and ``q`` are replaced by 1.0 on the diagonal *inside* the ``log``
-    so the log argument is strictly positive everywhere (the masked terms then contribute a
-    hard zero with a finite — not ``0·∞`` — gradient). Off-diagonal ``p`` and ``q`` are already
-    eps-floored by :func:`joint_probabilities` / :func:`low_dim_probabilities`.
+    ``p`` and ``q`` are set to 1 on the diagonal inside the ``log``, so the masked terms are zero
+    with a finite gradient rather than ``0·∞``. During early exaggeration it is called with
+    ``p = P·early_exaggeration``.
 
-    During early exaggeration this is called with ``p = P·early_exaggeration`` (scaling the
-    unnormalized joint P is the standard t-SNE exaggeration trick).
+    Parameters
+    ----------
+    y_NK : Array
+        Poincaré ball coordinates of the embedding, shape ``(N, K)``.
+    p_NN : Array
+        High-dimensional joint similarities, possibly exaggerated, shape ``(N, N)``.
+    gamma : float
+        Kernel scale.
+    c : ScalarCurvature
+        Curvature, positive, cast to the dtype of ``y_NK``.
+    exact_cauchy : bool, optional
+        Kernel form, passed to ``low_dim_probabilities``.
 
-    Args:
-        y_NK: Low-dimensional Poincaré ball coordinates, shape (N, K).
-        p_NN: High-dimensional (possibly exaggerated) joint similarities, shape (N, N).
-        gamma: Kernel scale gamma.
-        c: Curvature (positive), cast to the dtype of ``y_NK``.
-        exact_cauchy: Kernel-form flag forwarded to :func:`low_dim_probabilities`.
-
-    Returns:
+    Returns
+    -------
+    Array
         Scalar KL divergence.
     """
     n_points = y_NK.shape[0]
@@ -282,17 +259,22 @@ def magnitude_loss(
     y_NK: Float[Array, "N K"],
     x_sqnorms_N: Float[Array, "N"],
 ) -> Float[Array, ""]:
-    """Magnitude (distance-to-origin) preservation loss ``(1/N)·Σᵢ(‖xᵢ‖² - ‖yᵢ‖²)²`` (Eq. 10).
+    """Magnitude loss ``(1/N)·Σᵢ(‖xᵢ‖² - ‖yᵢ‖²)²`` (paper Eq. 10).
 
-    The CO(-ordinate) term of CO-SNE: it pins each embedded point's squared Euclidean ball
-    norm to the input point's squared ball norm, preserving the hierarchy depth that the KL
-    term alone would discard. Includes the ``1/N`` the reference gradient drops.
+    Ties each embedded point's squared ball norm to that of its input point, which preserves the
+    depth in the hierarchy that the KL term alone discards. Includes the ``1/N`` that the
+    reference's gradient drops.
 
-    Args:
-        y_NK: Low-dimensional Poincaré ball coordinates, shape (N, K).
-        x_sqnorms_N: Squared Euclidean ball norms ``‖xᵢ‖²`` of the input points, shape (N,).
+    Parameters
+    ----------
+    y_NK : Array
+        Poincaré ball coordinates of the embedding, shape ``(N, K)``.
+    x_sqnorms_N : Array
+        Squared Euclidean ball norms ``‖xᵢ‖²`` of the input points, shape ``(N,)``.
 
-    Returns:
+    Returns
+    -------
+    Array
         Scalar magnitude loss.
     """
     y_sqnorms_N = jnp.sum(y_NK**2, axis=1)
@@ -330,54 +312,59 @@ def fit_cosne(
     exploration_n_iter: int,
     exact_cauchy: bool = False,
 ) -> tuple[Float[Array, "N K"], Float[Array, "S"], Float[Array, "S"], Float[Array, ""]]:
-    """Fit a CO-SNE embedding from the two sufficient statistics of the input data.
+    """Fit a CO-SNE embedding from the input distance matrix and squared ball norms.
 
-    Takes the input distance matrix and squared ball norms (the two statistics CO-SNE needs —
-    the HycoCLIP flow) and runs two-stage projected gradient descent on the Poincaré ball:
+    These two statistics are all CO-SNE needs, so a precomputed-distance workflow (HycoCLIP) can
+    call this directly. Two stages of projected gradient descent on the Poincaré ball: exploration
+    for ``min(exploration_n_iter, n_iter)`` steps on the KL of the exaggerated ``P`` alone, then the
+    remaining steps on the KL of the plain ``P`` plus the magnitude loss. Each step applies one
+    Euclidean update, the KL gradient scaled by ``(1 - c‖y‖²)²/4`` and the magnitude gradient
+    unscaled, and projects back onto the ball. The KL trace of the first stage is measured against
+    the exaggerated ``P``, so it jumps at the stage boundary; ``final_kl`` is evaluated on the plain
+    ``P``. The floating scalars and ``x_sqnorms_N`` are cast to the dtype of ``dist_NN``, which the
+    fit computes in and returns.
 
-    1. **Exploration** (length ``min(exploration_n_iter, n_iter)``): early-exaggerated joint P
-       (``p = P·early_exaggeration``), KL gradient only (magnitude learning rate 0).
-    2. **Convergence** (remaining iterations): unexaggerated P, KL + magnitude gradients.
+    Parameters
+    ----------
+    dist_NN : Array
+        Pairwise geodesic distance matrix of the input on the Poincaré ball, shape ``(N, N)``.
+    x_sqnorms_N : Array
+        Squared Euclidean ball norms of the input points, shape ``(N,)``.
+    c : ScalarCurvature
+        Curvature, positive, shared by input and embedding.
+    key : PRNGKeyArray
+        Random key for the ``0.01·N(0, I)`` embedding init.
+    n_components : int
+        Embedding dimension ``K``, static.
+    perplexity : float
+        Target perplexity, ``0 < perplexity < N``; a concrete value outside raises ``ValueError``.
+    gamma : float
+        Kernel scale of the low-dimensional similarities.
+    learning_rate : float
+        Step size of the KL gradient.
+    learning_rate_h : float
+        Step size of the magnitude gradient, used in the second stage only.
+    early_exaggeration : float
+        Factor on ``P`` during the first stage.
+    n_iter : int
+        Total number of iterations ``S``, static.
+    exploration_n_iter : int
+        Length of the first stage, static, clipped to ``n_iter``.
+    exact_cauchy : bool, optional
+        Kernel form, passed to the low-dimensional similarities.
 
-    Each step (both stages) applies a single Euclidean update then re-projects onto the ball:
-    the KL gradient is Riemannian-scaled by ``(1 - c‖y‖²)²/4`` (via ``_egrad2rgrad``), the
-    magnitude gradient stays Euclidean (paper §3.7 / reference structure — deliberate).
-
-    Note:
-        Stage-1 KL-trace entries are measured against the *exaggerated* P, so a visible
-        discontinuity at the stage boundary is expected. ``final_kl`` re-evaluates the KL on
-        the unexaggerated P (one extra eval inside JIT) for a clean final value even when
-        ``n_iter ≤ exploration_n_iter``.
-
-    Args:
-        dist_NN: Input-space pairwise geodesic distance matrix (Poincaré ball), shape (N, N).
-        x_sqnorms_N: Squared Euclidean ball norms of the input points, shape (N,).
-        c: Curvature (positive), shared by input and embedding spaces.
-        key: PRNG key for the ``0.01·N(0, I)`` embedding init.
-        n_components: Embedding dimension K (static).
-        perplexity: Target perplexity for the high-dimensional similarities; ``0 < perplexity < N``
-            (``ValueError`` otherwise, checked when the value is concrete, i.e. not traced under ``jit``).
-        gamma: Low-dimensional kernel scale gamma.
-        learning_rate: KL-gradient step size.
-        learning_rate_h: Magnitude-gradient step size (applied in stage 2 only).
-        early_exaggeration: Exaggeration factor for the joint P during stage 1.
-        n_iter: Total number of iterations S (static; the scan length).
-        exploration_n_iter: Exploration-stage length (static; clipped to ``n_iter``).
-        exact_cauchy: Kernel-form flag forwarded to the low-dimensional similarities.
-
-    The floating scalars (``c``, ``perplexity``, ``gamma``, the learning rates, ``early_exaggeration``) and
-    ``x_sqnorms_N`` are cast to ``dist_NN.dtype``, so the fit computes in and returns that dtype.
-
-    Returns:
-        Tuple ``(y_NK, kl_trace_S, h_trace_S, final_kl)``: the embedding (N, K), the per-step
-        KL and magnitude traces (each length S), and the final KL on the unexaggerated P.
+    Returns
+    -------
+    tuple of Array
+        ``(y_NK, kl_trace_S, h_trace_S, final_kl)``: the embedding ``(N, K)``, the KL and magnitude
+        traces (length ``S`` each), and the final KL on the plain ``P``.
     """
     dtype = dist_NN.dtype
     n_points = dist_NN.shape[0]
     _check_perplexity(perplexity, n_points)
 
-    # The data's dtype decides: under x64 a float64 scalar (a 0-d float64 array, np.float64) would promote the
-    # float32 embedding update to float64, and lax.scan rejects a carry whose dtype changes.
+    # The data's dtype decides: under x64 a float64 scalar would promote the float32 update, and lax.scan
+    # rejects a carry whose dtype changes.
     c = jnp.asarray(c, dtype=dtype)
     perplexity = jnp.asarray(perplexity, dtype=dtype)
     gamma = jnp.asarray(gamma, dtype=dtype)
@@ -421,10 +408,8 @@ def fit_cosne(
     return y_NK, kl_trace_S, h_trace_S, final_kl
 
 
-# Module-level jitted singleton (shared across CoSNE instances → no per-instance recompiles).
-# Dynamic: dist_NN, x_sqnorms_N, c, key, perplexity, gamma, learning_rate, learning_rate_h,
-# early_exaggeration. Static: n_components, n_iter, exploration_n_iter (scan lengths + init
-# shape) and exact_cauchy (the kernel Python branch).
+# Module-level jitted function, shared across CoSNE instances so it does not recompile per instance. Static:
+# the scan lengths and init shape (n_components, n_iter, exploration_n_iter) and the kernel branch.
 _fit_jit = jax.jit(
     fit_cosne,
     static_argnames=("n_components", "n_iter", "exploration_n_iter", "exact_cauchy"),
@@ -437,62 +422,59 @@ _fit_jit = jax.jit(
 
 
 class CoSNE:
-    """CO-SNE — hyperbolic t-SNE with magnitude preservation (Guo et al. 2022).
+    """CO-SNE, hyperbolic t-SNE with magnitude preservation (Guo et al. 2022), sklearn style.
 
-    A thin sklearn-style wrapper over the functional core. Fits a low-dimensional Poincaré
-    ball embedding of hyperbolic data that preserves both pairwise similarities (t-SNE KL
-    term) and each point's distance-to-origin (the CO magnitude term). Input/output follow the
-    manifold: Poincaré input ``(N, D)`` embeds to ``(N, K)`` ball coordinates; Hyperboloid
-    input ``(N, A)`` embeds to ``(N, K+1)`` hyperboloid points; ProperVelocity, Klein and
-    HalfSpace input ``(N, D)`` embeds to ``(N, K)`` points of the same model (the ball
-    coordinates mapped back through the isometry). Klein and HalfSpace input is projected
-    (``proj_batch``) before it is mapped onto the ball.
+    Fits a low-dimensional Poincaré ball embedding that preserves pairwise similarities (the KL term)
+    and each point's distance to the origin (the magnitude term). Poincaré ``(N, D)`` input embeds to
+    ``(N, K)`` ball coordinates, hyperboloid ``(N, A)`` input to ``(N, K+1)`` hyperboloid points, and
+    ProperVelocity, Klein and HalfSpace ``(N, D)`` input to ``(N, K)`` points of the same model; the
+    input is projected onto its model first. It is non-parametric, so it has ``fit`` and
+    ``fit_transform`` but no ``transform``. Every step forms dense ``O(N²)`` matrices, so budget memory
+    beyond a few thousand points; fitting is most reliable in float64.
 
-    Being non-parametric (like sklearn's ``TSNE``), it has no out-of-sample ``transform`` —
-    only ``fit`` / ``fit_transform``. For a precomputed-distance workflow (e.g. HycoCLIP), call
-    :func:`fit_cosne` directly with the distance matrix and squared ball norms.
+    Parameters
+    ----------
+    manifold : Manifold
+        A ``Poincare``, ``Hyperboloid``, ``ProperVelocity``, ``Klein`` or ``HalfSpace`` instance; it
+        sets the input and output model and the dtype.
+    n_components : int, optional
+        Embedding dimension ``K`` (default: 2).
+    perplexity : float, optional
+        Target perplexity, the effective number of neighbors, positive and below ``N`` (default:
+        30.0, sklearn's).
+    gamma : float, optional
+        Kernel scale of the low-dimensional similarities (default: 0.1, the paper's).
+    learning_rate : float, optional
+        Step size of the KL gradient (default: 0.5). The exact gradients differ in scale from the
+        reference's (the missing ``1/gamma²`` alone is about 100x at ``gamma = 0.1``), so its rates do
+        not transfer. On a synthetic-cluster recovery test, values ``≥ 1`` overshoot and 0.1 makes the
+        magnitude loss redundant; 0.5 keeps the KL stable and the magnitude term effective.
+    learning_rate_h : float, optional
+        Step size of the magnitude gradient, in the second stage only (default: 0.01, the paper's
+        λ₂).
+    early_exaggeration : float, optional
+        Factor on ``P`` during the first stage (default: 12.0, sklearn's).
+    n_iter : int, optional
+        Total number of iterations (default: 1000).
+    exploration_n_iter : int, optional
+        Length of the first stage (default: 500, the paper's), clipped to ``n_iter``.
+    exact_cauchy : bool, optional
+        Use Eq. 9's kernel ``(1 + d²/gamma²)⁻¹`` instead of the authors' code's ``(1 + d/gamma²)⁻¹``
+        (default: False).
 
-    .. note::
-        Every step forms dense ``O(N²)`` matrices, so this shares the ``compute_pairwise_
-        distances`` caveat: budget memory carefully beyond a few thousand points. Fitting is
-        most reliable in ``dtype=jnp.float64``.
-
-    Args:
-        manifold: A ``Poincare``, ``Hyperboloid``, ``ProperVelocity``, ``Klein`` or ``HalfSpace``
-            instance (sets the I/O model and dtype).
-        n_components: Embedding dimension K (default 2).
-        perplexity: Target perplexity — the effective neighbor count (default 30.0, sklearn).
-            Must be positive and < N.
-        gamma: Low-dimensional kernel scale gamma (default 0.1, paper).
-        learning_rate: KL-gradient step size (default 0.5). **Calibrated**, not inherited: the
-            exact-autodiff gradients differ in scale from the reference's buggy hand gradients
-            (the missing ``1/gamma²`` factor alone is ~100x at gamma = 0.1), so the reference learning
-            rates do not transfer. Swept over {0.1, 0.5, 1, 5, 10} on the synthetic-cluster
-            recovery test: values ≥ 1 *overshoot* (the final KL rises with lr and cluster
-            recovery degrades); lr = 0.1 minimizes the KL best but makes the magnitude loss
-            redundant (KL alone already preserves norms, so the CO ablation gap collapses into
-            noise, ~+0.003 Spearman); lr = 0.5 is the balance point — stable KL, strong norm
-            preservation (Spearman ~0.83), and a robust magnitude-loss ablation gap (~+0.10 to
-            +0.17 Spearman) that shows the CO term doing its job.
-        learning_rate_h: Magnitude-gradient step size (default 0.01, paper λ₂). Applied in the
-            convergence stage only.
-        early_exaggeration: Joint-P exaggeration factor during exploration (default 12.0,
-            sklearn).
-        n_iter: Total number of iterations (default 1000).
-        exploration_n_iter: Exploration-stage length (default 500, reference / paper's "first
-            500 iterations"); clipped to ``n_iter``.
-        exact_cauchy: Use the paper Eq. 9 squared-distance kernel ``(1 + d²/gamma²)⁻¹`` instead of
-            the default author's-code plain-distance kernel ``(1 + d/gamma²)⁻¹`` (default False).
-
-    Attributes (set after :meth:`fit`, sklearn trailing-underscore convention):
-        embedding_: Low-dimensional embedding in the input's model — ``(N, K+1)`` hyperboloid
-            points for Hyperboloid input, ``(N, K)`` coordinates otherwise.
-        kl_divergence_: Final KL divergence on the unexaggerated P (scalar).
-        losses_kl_: Per-step KL trace, shape (S,). Stage-1 entries use the exaggerated P (a
-            discontinuity at the stage boundary is expected).
-        losses_h_: Per-step magnitude-loss trace, shape (S,) (recorded in both stages;
-            applied only in stage 2).
-        c_: Curvature used at fit time.
+    Attributes
+    ----------
+    embedding_ : Array
+        The embedding in the input's model: ``(N, K+1)`` hyperboloid points for hyperboloid input,
+        ``(N, K)`` coordinates otherwise.
+    kl_divergence_ : Array
+        Final KL divergence on the plain ``P``.
+    losses_kl_ : Array
+        KL trace, shape ``(S,)``; first-stage entries use the exaggerated ``P``.
+    losses_h_ : Array
+        Magnitude-loss trace, shape ``(S,)``, recorded in both stages.
+    c_ : ScalarCurvature
+        Curvature used at fit time.
     """
 
     def __init__(
@@ -522,7 +504,7 @@ class CoSNE:
         self.exploration_n_iter = exploration_n_iter
         self.exact_cauchy = exact_cauchy
 
-        # All embedding-space work runs on the ball at the I/O dtype.
+        # All embedding work runs on the ball, in the input dtype.
         self._poincare = Poincare(dtype=manifold.dtype)
 
         # Fitted state (populated by fit()).
@@ -541,12 +523,18 @@ class CoSNE:
     def fit(self, x_ND: Float[Array, "N R"], c: ScalarCurvature, key: PRNGKeyArray) -> "CoSNE":
         """Fit the embedding on ``x_ND`` at curvature ``c``.
 
-        Args:
-            x_ND: Input points, shape (N, A) for Hyperboloid, (N, D) for the other models.
-            c: Curvature (positive) — bound into the fitted state.
-            key: PRNG key for the embedding init.
+        Parameters
+        ----------
+        x_ND : Array
+            Input points, shape ``(N, A)`` for the hyperboloid, ``(N, D)`` for the other models.
+        c : ScalarCurvature
+            Curvature, positive; stored as ``c_``.
+        key : PRNGKeyArray
+            Random key for the embedding init.
 
-        Returns:
+        Returns
+        -------
+        CoSNE
             ``self``.
         """
         if x_ND.ndim != 2:
@@ -593,6 +581,5 @@ class CoSNE:
 
     def fit_transform(self, x_ND: Float[Array, "N R"], c: ScalarCurvature, key: PRNGKeyArray) -> Float[Array, "N out"]:
         """Fit on ``x_ND`` then return its embedding (equivalent to ``fit(...).embedding_``)."""
-        # `fit` assigns `embedding_` unconditionally on its last line, so the Optional is
-        # only there for the not-yet-fitted state, which cannot be observed here.
+        # `fit` always sets `embedding_`; the Optional only covers the unfitted state.
         return cast(Float[Array, "N out"], self.fit(x_ND, c, key).embedding_)

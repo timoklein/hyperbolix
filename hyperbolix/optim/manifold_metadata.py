@@ -1,40 +1,9 @@
-"""Manifold metadata utilities for Riemannian optimization.
+"""``ManifoldParam``, the tag that marks a parameter as a point on a manifold.
 
-This module provides ``ManifoldParam``, an ``nnx.Param`` subclass that marks
-parameters as living on a Riemannian manifold.  Riemannian optimizers detect
-these parameters via ``isinstance(param, ManifoldParam)`` and apply the
-appropriate exponential-map / retraction updates automatically.
-
-Design rationale:
-- ``ManifoldParam`` is a thin ``nnx.Param`` subclass — all NNX machinery
-  (state extraction, serialization, JIT) works unchanged
-- Manifold and curvature are stored as standard Variable metadata kwargs,
-  accessible via attribute access (``param.manifold``, ``param.c``)
-- The manifold instance carries dtype control via ``_cast()``, so Riemannian
-  optimizer operations automatically respect the layer's precision setting
-- Supports a static curvature and a learnable one (a ``LearnableCurvature``
-  instance, which the Riemannian optimizers evaluate from the parameter tree
-  they update)
-
-Example:
-    >>> import jax.numpy as jnp
-    >>> from flax import nnx
-    >>> from hyperbolix.manifolds.poincare import Poincare
-    >>> from hyperbolix.optim import ManifoldParam, get_manifold_info
-    >>>
-    >>> # Create a parameter on the Poincaré manifold
-    >>> manifold = Poincare(dtype=jnp.float64)
-    >>> bias = ManifoldParam(
-    ...     jnp.zeros((10,)),
-    ...     manifold=manifold,
-    ...     c=1.0,
-    ... )
-    >>>
-    >>> # In optimizer: extract manifold info
-    >>> manifold_info = get_manifold_info(bias)
-    >>> if manifold_info is not None:
-    ...     manifold_instance, c = manifold_info
-    ...     # Apply Riemannian operations via public methods...
+``ManifoldParam`` is a thin ``nnx.Param`` subclass, so state extraction, serialization and JIT
+work unchanged. It stores the manifold instance and the curvature as Variable metadata
+(``param.manifold``, ``param.c``). The Riemannian optimizers detect it with ``isinstance`` and
+run their Riemannian math in the manifold's dtype.
 """
 
 from collections.abc import Sequence
@@ -50,11 +19,9 @@ from hyperbolix.utils.curvature import LearnableCurvature
 def _is_variable_leaf(x: Any) -> bool:
     """Treat ``nnx.Variable`` instances as pytree leaves.
 
-    ``nnx.Variable`` is itself a registered pytree node whose single child is
-    the raw array, so an unguarded ``tree_leaves`` unwraps a ``ManifoldParam``
-    into an ``ArrayImpl`` and any ``isinstance`` check against the Variable
-    type silently fails.  Every traversal that inspects Variable *types* (as
-    opposed to values) must stop the descent here.
+    ``nnx.Variable`` is a pytree node whose child is the raw array, so an unguarded
+    ``tree_leaves`` unwraps a ``ManifoldParam`` into an array and every ``isinstance`` check against
+    the Variable type fails silently. Every traversal that inspects Variable types must stop here.
     """
     return isinstance(x, nnx.Variable)
 
@@ -81,37 +48,27 @@ def _check_curvature(curvature: Any) -> None:
 
 
 class ManifoldParam(nnx.Param):
-    """``nnx.Param`` subclass for parameters living on a Riemannian manifold.
+    """``nnx.Param`` subclass for a parameter that lives on a Riemannian manifold.
 
-    Stores the manifold instance and curvature as Variable metadata kwargs,
-    providing type-safe detection via ``isinstance(param, ManifoldParam)``.
+    The Riemannian optimizers detect it with ``isinstance(param, ManifoldParam)`` and update it
+    along the manifold; every other parameter gets a Euclidean update.
 
     Parameters
     ----------
     value : array-like
-        The parameter value (a JAX array).
+        The parameter value.
     manifold : Manifold
-        A manifold class instance (e.g., ``Poincare(dtype=jnp.float64)``).
+        A manifold instance, e.g. ``Poincare(dtype=jnp.float64)``.
     c : float or LearnableCurvature
-        Either a static curvature value or the
-        :class:`~hyperbolix.LearnableCurvature` module that the forward pass
-        calls for this parameter's ``c``. A learnable curvature must be
-        updated by the same Riemannian optimizer (its ``raw`` parameter in the
-        optimizer's parameter tree): the optimizer evaluates ``c`` from that
-        tree before and after the step, takes the step at the old ``c`` and
-        moves the result onto the manifold of the new one. Any other callable
-        raises ``TypeError``. Only a parameter in the optimizer's tree is moved
-        (a frozen one with a ``None`` gradient too, which takes no step but is
-        carried onto the new ``c``): one left out of the tree (by ``wrt``, a
-        mask or a separate optimizer) stays
-        where it is while ``c`` changes, without any error (off the sheet of
-        the new ``c`` on the hyperboloid, outside the ball once a growing
-        ``c`` shrinks it past the point); project it after each step
-        (``manifold.proj_batch(param[...], c)``) or keep it in the same
-        optimizer.
+        A static curvature, or the ``LearnableCurvature`` module the forward pass calls for this
+        parameter's ``c``; any other callable raises ``TypeError``. A learnable curvature must be
+        trained by the same Riemannian optimizer, which takes the step at the old ``c`` and moves
+        the result onto the manifold of the new one. A parameter left out of that optimizer's tree
+        stays where it is while ``c`` changes, without an error; project it after each step with
+        ``manifold.proj_batch(param[...], c)``.
 
-    Example
-    -------
+    Examples
+    --------
     >>> import jax
     >>> import jax.numpy as jnp
     >>> from flax import nnx
@@ -156,48 +113,43 @@ def mark_manifold_param(
     manifold: Manifold,
     c: float | jax.Array | Sequence[float] | LearnableCurvature,
 ) -> ManifoldParam:
-    """Create a ``ManifoldParam`` from an existing ``nnx.Param``.
-
-    This is a convenience wrapper around ``ManifoldParam``.  Prefer using
-    ``ManifoldParam`` directly in new code.
+    """Create a ``ManifoldParam`` holding the value of an existing ``nnx.Param``.
 
     Parameters
     ----------
     param : nnx.Param
-        The parameter whose value will be copied into a new ``ManifoldParam``.
+        The parameter whose value the new ``ManifoldParam`` wraps.
     manifold : Manifold
-        A manifold class instance.
+        A manifold instance.
     c : float or LearnableCurvature
-        Static curvature value or the ``LearnableCurvature`` module the
-        forward pass uses (see :class:`ManifoldParam`).
+        Static curvature or the ``LearnableCurvature`` module the forward pass uses (see
+        ``ManifoldParam``).
 
     Returns
     -------
     ManifoldParam
-        A new ``ManifoldParam`` wrapping the same array value.
+        A new ``ManifoldParam`` wrapping the same array.
     """
     return ManifoldParam(param[...], manifold=manifold, c=c)
 
 
 def get_manifold_info(param: nnx.Variable) -> tuple[Manifold, Any] | None:
-    """Extract manifold information from a parameter.
+    """The manifold and the current curvature of a ``ManifoldParam``, or ``None`` for any other parameter.
+
+    A ``LearnableCurvature`` is evaluated eagerly; the optimizers do not use this helper.
 
     Parameters
     ----------
     param : nnx.Variable
-        The parameter to extract manifold info from.
+        The parameter to inspect.
 
     Returns
     -------
-    manifold_info : tuple of (Manifold, curvature) or None
-        If the parameter is a ``ManifoldParam``:
-            - manifold: The manifold class instance
-            - curvature: The current curvature value (a ``LearnableCurvature``
-              is evaluated now, eagerly; the optimizers do not use this helper)
-        Otherwise ``None``.
+    tuple of (Manifold, curvature) or None
+        ``(manifold, c)`` for a ``ManifoldParam``, otherwise ``None``.
 
-    Example
-    -------
+    Examples
+    --------
     >>> import jax.numpy as jnp
     >>> from hyperbolix.manifolds.poincare import Poincare
     >>> from hyperbolix.optim import ManifoldParam, get_manifold_info
@@ -221,21 +173,21 @@ def get_manifold_info(param: nnx.Variable) -> tuple[Manifold, Any] | None:
 
 
 def has_manifold_params(params_pytree: Any) -> bool:
-    """Check if a parameter pytree contains any manifold parameters.
+    """Whether a parameter pytree contains a ``ManifoldParam``.
 
     Parameters
     ----------
     params_pytree : Any
-        A pytree of parameters (typically from ``nnx.state(model, nnx.Param)``).
-        A bare ``ManifoldParam`` or an ``nnx.Module`` also works.
+        A pytree of parameters, typically ``nnx.state(model, nnx.Param)``; a bare ``ManifoldParam``
+        or an ``nnx.Module`` also works.
 
     Returns
     -------
-    has_manifold : bool
-        True if any parameter in the pytree is a ``ManifoldParam``.
+    bool
+        True if any leaf is a ``ManifoldParam``.
 
-    Example
-    -------
+    Examples
+    --------
     >>> import jax.numpy as jnp
     >>> from flax import nnx
     >>> from hyperbolix.manifolds.poincare import Poincare
@@ -253,8 +205,6 @@ def has_manifold_params(params_pytree: Any) -> bool:
     """
     from jax import tree_util
 
-    # is_leaf is required, not an optimization: without it the traversal
-    # descends through each Variable to its raw array and the isinstance
-    # check below can never fire.  See _is_variable_leaf.
+    # is_leaf is required: without it the traversal reaches the raw arrays and isinstance never fires.
     leaves = tree_util.tree_flatten(params_pytree, is_leaf=_is_variable_leaf)[0]
     return any(isinstance(leaf, ManifoldParam) for leaf in leaves)

@@ -1,27 +1,7 @@
-"""Learnable curvature module for hyperbolic models.
+"""Learnable curvature for hyperbolic models.
 
-Provides ``LearnableCurvature`` as the canonical way to add a trainable
-curvature parameter. Instantiate one per distinct curvature in your model;
-call the module at runtime to obtain the (optionally clamped) curvature —
-positive for the ``softplus``/``log`` parameterizations, signed (spanning
-hyperbolic/Euclidean/spherical, for the ``Stereographic`` manifold) for ``identity``.
-
-Example::
-
-    from flax import nnx
-    from hyperbolix import LearnableCurvature
-    from hyperbolix.nn import HyperboloidFGGLinear
-
-    class Model(nnx.Module):
-        def __init__(self, rngs):
-            self.curvature = LearnableCurvature(init_c=1.0)
-            self.fc = HyperboloidFGGLinear(in_dim=33, out_dim=65, rngs=rngs)
-
-        def __call__(self, x):
-            return self.fc(x, self.curvature())
-
-The raw parameter is Euclidean and updated by any ``nnx.Optimizer`` (no
-Riemannian optimizer required).
+``LearnableCurvature`` holds one Euclidean raw parameter, which any ``nnx.Optimizer`` updates,
+and returns the clamped curvature when called. Give each distinct curvature its own instance.
 """
 
 import functools
@@ -48,13 +28,11 @@ def _inv_softplus(x: float) -> float:
 
 
 class Auto:
-    """Type of :data:`AUTO`, the default ``c_min``/``c_max`` of :class:`LearnableCurvature`.
+    """Type of ``AUTO``, the default ``c_min``/``c_max`` of ``LearnableCurvature``.
 
-    ``AUTO`` means "resolve this clamp bound from the parameterization" (see
-    :class:`LearnableCurvature`), as opposed to ``None``, which disables the bound. Layers that
-    build ``LearnableCurvature`` instances, such as :class:`~hyperbolix.nn.HyperboloidMoE`,
-    take ``AUTO`` as their default too and forward it. Test for it with
-    ``isinstance(bound, Auto)``.
+    ``AUTO`` resolves a clamp bound from the parameterization; ``None`` disables it. Layers that
+    build ``LearnableCurvature`` instances, such as ``HyperboloidMoE``, also default to ``AUTO`` and
+    forward it. Test for it with ``isinstance(bound, Auto)``.
     """
 
     def __repr__(self) -> str:
@@ -64,10 +42,8 @@ class Auto:
 AUTO = Auto()
 """Default ``c_min``/``c_max`` of :class:`LearnableCurvature`: resolve the bound from the parameterization."""
 
-# Default clamp bounds. softplus/log use the positive window ``[init_c / _SPAN, init_c * _SPAN]``, a decade either
-# side of ``init_c`` (PhyCLIP's range); the signed ``identity`` parameterization uses the symmetric cap
-# ``[-_C_ABS_MAX, +_C_ABS_MAX]``, which INCLUDES 0 (the Euclidean point) so it caps ``|c|`` against blow-up without
-# ever forbidding the Euclidean/spherical half.
+# Default clamp bounds: a decade either side of init_c for softplus/log (PhyCLIP's range), and the symmetric
+# cap [-10, 10] for the signed identity, which includes 0 so that flat and spherical curvature stay reachable.
 _SPAN = 10.0
 _C_ABS_MAX = 10.0
 
@@ -97,94 +73,45 @@ _clamp_keep_inward.defvjp(_clamp_keep_inward_fwd, _clamp_keep_inward_bwd)
 
 
 class LearnableCurvature(nnx.Module):
-    """Reparameterized learnable curvature parameter.
+    """Learnable curvature ``c``, stored as one Euclidean raw parameter and clamped to ``[c_min, c_max]``.
 
-    Stores a single Euclidean ``nnx.Param`` whose value is mapped to a
-    curvature on every forward call — positive for ``softplus``/``log``, signed
-    for ``identity``. Three parameterizations are supported, with optional
-    clamping of the recovered curvature to ``[c_min, c_max]`` for hard stability
-    guarantees in compiled training loops; the ``log`` parameterization additionally
-    caps its exponent so a large ``raw`` cannot overflow ``exp`` to a NaN gradient.
+    Each call maps the raw parameter ``raw`` to ``c`` by the chosen parameterization and clips it
+    to the clamp interval. Strictly inside the interval the gradient is the full chain rule. On a
+    bound or past it, a gradient passes only if a descent step moves ``c`` back inside; an outward
+    one becomes exactly 0. This is projected gradient descent folded into the forward pass: ``c``
+    rests on a bound while the loss pushes outward and leaves it once the loss pulls back, and
+    ``raw`` overshoots the bound by at most the step that crossed it plus the optimizer's decaying
+    momentum. A ``c`` that stays on a bound for many steps is held there by the loss; widen the
+    bound if that is unwanted.
 
-    Usage::
+    Call the instance once per forward pass and reuse ``c``: the clamp judges each call's gradient
+    separately, so opposing gradients from two calls can nudge ``c`` off a bound. Give each
+    distinct curvature its own instance; one instance assigned to several fields is a shared
+    reference, which breaks ``nnx.scan`` and ``nnx.fori_loop``. With a clamp, ``jax.jvp`` and
+    ``jax.jacfwd`` raise ``TypeError`` because the clamp has a custom VJP; ``jax.hessian`` works.
 
-        self.curvature = LearnableCurvature(init_c=0.1)
-        ...
-        c = self.curvature()  # positive jax.Array
-
-    Args:
-        init_c: Initial curvature value (required). Must be positive for ``softplus``/``log``;
-            any sign (including ``0.0``) for ``identity``. If clamp bounds are set,
-            must also satisfy ``c_min <= init_c <= c_max``; it may sit on a bound.
-        parameterization: Reparameterization scheme.
-
-            - ``"log"`` (default): ``c = exp(raw)`` — strictly positive. Scale-invariant
-              gradient (``dc/draw = c``); preferred when ``c`` may span orders of
-              magnitude or for long compiled RL training loops. Matches the
-              MERU convention.
-            - ``"softplus"``: ``c = softplus(raw)`` — strictly positive. Gradient
-              bounded by ``sigmoid(raw) in (0, 1)``; smooth near zero. The
-              reparameterization itself (``raw`` = inverse-softplus of ``c``) is
-              geoopt's ``Stereographic``/``PoincareBall`` convention, and is the
-              code default (``learnable=True``) in the van Spengler et al. 2023
-              Poincare ResNet reference implementation, which builds its manifold
-              on geoopt. Note the paper's own reported curvature experiments
-              (Sec. 4.2) sweep fixed values ``c in {1, 0.1, 0.01}`` and settle on
-              ``c=0.1`` — not this learnable scheme.
-            - ``"identity"``: ``c = raw`` — **signed**. Spans hyperbolic (``c>0``),
-              Euclidean (``c=0``), and spherical (``c<0``) curvature for the
-              :class:`~hyperbolix.manifolds.Stereographic` manifold; ``dc/draw = 1``,
-              so it can cross zero. The only parameterization that reaches ``c<=0``.
-
-        c_min: Lower clamp applied to the recovered ``c``. The default,
-            :data:`AUTO`, resolves per parameterization: ``init_c / 10`` for
-            ``softplus``/``log`` (a decade below the init, PhyCLIP's range),
-            ``-10.0`` for the signed ``identity``. Pass ``None`` to disable, or a
-            float to override.
-        c_max: Upper clamp applied to the recovered ``c``. The default,
-            :data:`AUTO`, resolves to ``init_c * 10`` for ``softplus``/``log``
-            (``[0.1, 10]`` at ``init_c=1.0``), ``10.0`` for
-            ``identity``. Pass ``None`` to disable, or a float to override.
-        param_dtype: Storage dtype of the raw parameter (default:
-            ``jnp.float32``), pinned so it does not become float64 under
-            global ``jax_enable_x64``.
-
-    Sharing note: Do **not** assign the same ``LearnableCurvature`` instance
-    to multiple fields if you want independent learnable curvatures —
-    instantiate one per location. Sharing creates a shared-reference
-    pattern in the NNX pytree that breaks ``nnx.scan`` / ``nnx.fori_loop``.
-
-    Clamp: the forward value is the recovered ``c`` clipped to
-    ``[c_min, c_max]``. Strictly inside the interval the gradient is the full
-    chain rule, ``dc/draw`` times the incoming gradient. On a bound or outside
-    it, the gradient passes only if it points inside (at or below ``c_min``, one
-    under which gradient descent raises ``c``; at or above ``c_max``, one under
-    which it lowers ``c``); an outward gradient is set to exactly 0. This is
-    projected gradient descent with the projection folded into the forward pass,
-    so the train step needs no extra call: ``c`` rests on a bound while the loss
-    pushes it outward and comes off it once the loss pulls it back, and a blocked
-    gradient does not feed Adam's moments. ``raw`` itself is not clamped, but it
-    does not drift: it leaves the interval only by the step that crossed the bound
-    (plus the optimizer's decaying momentum). Coming back takes only the few steps
-    that walk that overshoot back, each sized like an interior step at the bound,
-    so no damping is needed. A ``c`` that sits on a bound for many steps is held
-    there by the loss; widen the bound if that is unwanted. Because the clamp
-    evaluates each call's gradient separately, call the instance once per forward
-    pass and reuse ``c`` so opposing gradients from separate calls do not nudge
-    ``c`` off a bound.
-
-    Forward mode: the clamp's backward is a custom VJP, so ``jax.jvp`` and
-    ``jax.jacfwd`` through a clamped instance raise a ``TypeError``
-    (``jax.hessian``, which is forward-over-reverse, works); with
-    ``c_min=None, c_max=None`` it is plain autodiff.
-
-    Init: ``raw`` is the inverse of ``init_c`` rounded to ``param_dtype``. For an
-    ``init_c`` on a bound, that rounding can recover a ``c`` exactly on it, one
-    float outside it (float32 ``exp(float32(log 0.1)) = 0.099999994``) or one
-    float inside it (float64 ``exp(log 0.1) = 0.10000000000000002``). On or
-    outside the bound, ``c`` starts on the bound, where from the first step the
-    outward gradient is blocked and the inward one passes. One float inside,
-    ``c`` starts as an interior point.
+    Parameters
+    ----------
+    init_c : float
+        Initial curvature: positive for ``"log"`` and ``"softplus"``, any sign for ``"identity"``,
+        and inside ``[c_min, c_max]``. A bound itself is allowed; after rounding to ``param_dtype``,
+        ``c`` then starts on the bound or one float inside it.
+    parameterization : {"log", "softplus", "identity"}, optional
+        Map from ``raw`` to ``c`` (default: ``"log"``). ``"log"``, ``c = exp(raw)``, has the
+        scale-invariant gradient ``dc/draw = c``, suited to a ``c`` that may span orders of
+        magnitude; its exponent is capped so that ``exp`` cannot overflow. ``"softplus"``, geoopt's
+        convention, has a gradient bounded by ``sigmoid(raw)``. ``"identity"``, ``c = raw``, is
+        signed and can cross 0, spanning hyperbolic, flat and spherical curvature for
+        ``Stereographic``.
+    c_min : float, AUTO or None, optional
+        Lower clamp bound. ``AUTO`` (the default) is ``init_c / 10`` for ``"log"`` and
+        ``"softplus"`` and ``-10.0`` for ``"identity"``; ``None`` disables the bound.
+    c_max : float, AUTO or None, optional
+        Upper clamp bound. ``AUTO`` (the default) is ``init_c * 10`` for ``"log"`` and
+        ``"softplus"`` and ``10.0`` for ``"identity"``; ``None`` disables the bound.
+    param_dtype : DTypeLike, optional
+        Storage dtype of ``raw`` (default: ``jnp.float32``), fixed so that it stays float32 under
+        ``jax_enable_x64``.
     """
 
     def __init__(
@@ -200,8 +127,7 @@ class LearnableCurvature(nnx.Module):
             raise ValueError(f"parameterization must be 'softplus', 'log', or 'identity', got {parameterization!r}")
         signed = parameterization == "identity"
 
-        # NaN slips through every range check below (all comparisons with NaN are False), silently storing
-        # a NaN raw param that poisons the whole model — reject it up front.
+        # NaN passes every range check below (comparisons with NaN are False), so reject it here.
         if not math.isfinite(init_c):
             raise ValueError(f"init_c must be finite, got {init_c}")
         # softplus/exp map onto (0, inf) and cannot represent c <= 0, so a non-positive init is a usage error
@@ -209,9 +135,7 @@ class LearnableCurvature(nnx.Module):
         if not signed and init_c <= 0:
             raise ValueError(f"LearnableCurvature requires init_c > 0 for parameterization {parameterization!r}, got {init_c}")
 
-        # Resolve sentinel clamp bounds from the parameterization: softplus/log default to a decade either side
-        # of init_c; identity uses a symmetric magnitude cap [-10, 10]. Explicit None still disables a bound;
-        # explicit numeric bounds are honored verbatim.
+        # Resolve AUTO bounds; an explicit None disables a bound, an explicit number is used as given.
         if isinstance(c_min, Auto):
             c_min = -_C_ABS_MAX if signed else init_c / _SPAN
         if isinstance(c_max, Auto):
@@ -243,9 +167,8 @@ class LearnableCurvature(nnx.Module):
         if self._parameterization == "softplus":
             return jax.nn.softplus(raw)
         if self._parameterization == "log":
-            # Cap the exponent so exp() cannot overflow to +inf: an inf here turns the clamp's cotangent times
-            # dc/draw into 0*inf = NaN. Below the cap this is a value/grad identity; above it c is ~1e38, far
-            # past any sensible c_max, so nothing meaningful is lost.
+            # Cap the exponent so exp() cannot overflow: an inf would make the clamp's zero cotangent times
+            # dc/draw a 0*inf = NaN. Below the cap this is the identity in value and gradient.
             max_exp = 0.99 * math.log(float(jnp.finfo(raw.dtype).max))
             return jnp.exp(cap_at(raw, max_exp))
         return raw  # "identity"
@@ -253,12 +176,10 @@ class LearnableCurvature(nnx.Module):
     def eval_from_raw(self, raw: jax.Array) -> jax.Array:
         """The curvature this instance maps a given ``raw`` value to.
 
-        ``__call__`` is ``eval_from_raw(self.raw[...])``. This reads only the static configuration
-        (parameterization and clamp bounds), never ``self.raw``, so it is a pure function of
-        ``raw`` and safe to call on a traced array. The Riemannian optimizers use it to evaluate
-        the ``c`` of a :class:`~hyperbolix.optim.ManifoldParam` from the parameter tree they are
-        given, before and after the step, instead of reading the module (which under ``nnx.jit``
-        holds the value from trace time).
+        ``__call__`` is ``eval_from_raw(self.raw[...])``. It reads only the parameterization and the
+        clamp bounds, never ``self.raw``, so it is a pure function of ``raw`` and safe on a traced
+        array. The Riemannian optimizers use it to evaluate the ``c`` of a ``ManifoldParam`` from the
+        parameter tree they update, since under ``nnx.jit`` the module holds its trace-time value.
         """
         c = self._unclamped(raw)
         if self._c_min is None and self._c_max is None:

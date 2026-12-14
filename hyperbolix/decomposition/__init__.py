@@ -1,8 +1,8 @@
-"""Hyperbolic dimensionality reduction and decomposition.
+"""Hyperbolic dimensionality reduction: HoroPCA, CO-SNE and the Fréchet mean.
 
-Provides HoroPCA (Chami et al. 2021) — hyperbolic PCA via horospherical projections — CO-SNE
-(Guo et al. 2022) — hyperbolic t-SNE with magnitude (distance-to-origin) preservation — and
-the Fréchet-mean data-centering primitive HoroPCA builds on.
+HoroPCA (Chami et al. 2021) is hyperbolic PCA by horospherical projections; CO-SNE (Guo et al.
+2022) is a hyperbolic t-SNE that also preserves each point's distance to the origin;
+``frechet_mean`` centers data for HoroPCA.
 """
 
 from .cosne import (

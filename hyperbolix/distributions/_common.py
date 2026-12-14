@@ -1,7 +1,6 @@
-"""Common utilities for wrapped normal distributions.
+"""Gaussian noise and log-densities shared by the wrapped normal distributions.
 
-Dimension key:
-  D: spatial/manifold dimension (n)
+Dimension key: S sample axes, B batch axes, D spatial dimension ``n``.
 """
 
 import math
@@ -13,15 +12,21 @@ from jaxtyping import Array, Float, PRNGKeyArray
 
 
 def check_noise_arguments[C](fn_name: str, scale, cov, c: C | None) -> C:
-    """Validate the noise parameterization of a wrapped-normal ``sample``/``log_prob`` call.
+    """Validate the noise arguments of a wrapped-normal ``sample`` or ``log_prob`` call.
 
     Exactly one of ``scale`` and ``cov`` must be given, and ``c`` is required.
+
+    Args:
+        fn_name: Name of the calling function, for the error message.
+        scale: Standard deviations, or None.
+        cov: Covariance, or None.
+        c: The curvature.
 
     Returns:
         ``c``, known to be set.
 
     Raises:
-        TypeError: If ``c`` is missing, or not exactly one of ``scale``/``cov`` is given.
+        TypeError: If ``c`` is missing, or not exactly one of ``scale`` and ``cov`` is given.
     """
     if c is None:
         raise TypeError(f"{fn_name}() missing required argument: 'c'")
@@ -37,14 +42,14 @@ def scale_to_std(scale: Float[Array, "..."] | float, n: int, dtype) -> Float[Arr
     """Cast ``scale`` (standard deviations) to ``dtype`` and check that it broadcasts against ``(..., n)``.
 
     Args:
-        scale: Standard deviations: a scalar (isotropic), or an array whose last axis has length ``n`` (one
-            standard deviation per coordinate) or 1 (isotropic per row). Leading axes are batch axes. The sign is
-            irrelevant (the distribution is ``N(0, diag(scale²))``); a zero gives a degenerate density.
+        scale: Standard deviations: a scalar (isotropic), or an array whose last axis has length ``n`` (one per
+            coordinate) or 1 (isotropic per row); leading axes are batch axes. The sign is irrelevant, since the
+            distribution is ``N(0, diag(scale²))``; a zero gives a degenerate density.
         n: Spatial dimension.
         dtype: Output dtype.
 
     Returns:
-        ``scale`` as an array of ``dtype``, shape unchanged.
+        ``scale`` as an array of ``dtype``, of unchanged shape.
 
     Raises:
         ValueError: If the last axis has a length other than ``n`` or 1.
@@ -64,22 +69,18 @@ def check_cov(cov: Float[Array, "... n n"], n: int, dtype) -> Float[Array, "... 
 
 
 def diagonal_gaussian_log_prob(v: Float[Array, "... n"], std: Float[Array, "..."]) -> Float[Array, "..."]:
-    """Log-density of a zero-mean Gaussian with independent coordinates, ``N(0, diag(std²))``.
+    """Log-density of ``N(0, diag(std²))``, in O(n) per point without a Cholesky factorization.
 
-    log p(v) = -n/2·log(2π) - Σ_i log|std_i| - 1/2·Σ_i (v_i / std_i)²
-
-    The density depends on ``std²`` only, so a negative standard deviation means its absolute value, as in
-    sampling (``std·noise``) and as for the deprecated ``sigma`` (which is squared into a covariance).
-
-    ``std`` is a scalar or broadcasts against ``v`` (``(..., n)`` or ``(..., 1)``); its batch axes and ``v``'s
-    broadcast. O(n) per point, no Cholesky factorization.
+    ``log p(v) = -n/2·log(2π) - Σ_i log|std_i| - 1/2·Σ_i (v_i/std_i)²``. The density depends on
+    ``std²`` only, so a negative standard deviation means its absolute value, as in sampling.
 
     Args:
-        v: Vector(s), shape (..., n).
-        std: Standard deviations, from :func:`scale_to_std`.
+        v: Vectors, shape ``(..., n)``.
+        std: Standard deviations from ``scale_to_std``: a scalar, or broadcastable against ``v`` (``(..., n)`` or
+            ``(..., 1)``).
 
     Returns:
-        Log probability, shape: the broadcast batch shape of ``v`` and ``std``.
+        Log-density, with the broadcast batch shape of ``v`` and ``std``.
     """
     n = v.shape[-1]
     std_full_D = jnp.broadcast_to(std, jnp.broadcast_shapes(jnp.shape(std), (n,)))  # (..., n)
@@ -93,24 +94,19 @@ def sigma_to_cov(
     n: int,
     dtype,
 ) -> Float[Array, "n n"]:
-    """Convert sigma parameterization to covariance matrix.
+    """Covariance matrix from a scalar, diagonal or full ``sigma``.
 
     Args:
-        sigma: Covariance parameterization. Can be:
-            - Scalar: isotropic covariance sigma^2 I (n x n)
-            - 1D array of length n: diagonal covariance diag(sigma_1^2, ..., sigma_n^2)
-            - 2D array (n, n): full covariance matrix (must be SPD)
-        n: Spatial dimension
-        dtype: Output dtype
+        sigma: A scalar gives ``sigma²·I``; a vector of length ``n`` gives ``diag(sigma²)``; an ``(n, n)`` matrix,
+            which must be symmetric positive definite, or a stack ``(..., n, n)`` of them, passes through unchanged.
+        n: Spatial dimension.
+        dtype: Output dtype.
 
     Returns:
-        Covariance matrix of shape (n, n)
+        Covariance matrix of shape ``(n, n)``, or the given stack.
 
     Raises:
-        ValueError: If sigma dimensions don't match expected dimension n
-
-    A stack of covariances ``(..., n, n)`` passes through unchanged. ``log_prob`` broadcasts it
-    against the batch (one covariance per mean).
+        ValueError: If the shape of ``sigma`` does not match ``n``.
     """
     sigma_arr = jnp.asarray(sigma, dtype=dtype)
 
@@ -132,19 +128,16 @@ def gaussian_log_prob(
     n: int,
     dtype,
 ) -> Float[Array, "..."]:
-    """Compute log probability of zero-mean Gaussian.
-
-    For v ~ N(0, Sigma), computes:
-    log p(v) = -n/2 * log(2pi) - 1/2 * log|Sigma| - 1/2 * v^T Sigma^(-1) v
+    """Log-density of ``N(0, Σ)``: ``-n/2·log(2π) - 1/2·log|Σ| - 1/2·vᵀΣ⁻¹v``.
 
     Args:
-        v: Vector(s) in tangent space, shape (..., n)
-        sigma: Covariance parameterization (scalar, 1D, or 2D)
-        n: Dimension
-        dtype: Data type
+        v: Tangent vectors, shape ``(..., n)``.
+        sigma: Covariance as accepted by ``sigma_to_cov``.
+        n: Dimension.
+        dtype: Working dtype.
 
     Returns:
-        Log probability, shape (...)
+        Log-density, shape ``(...)``.
     """
     cov_DD = sigma_to_cov(sigma, n, dtype)
     mean_D = jnp.zeros(n, dtype=dtype)
@@ -160,23 +153,23 @@ def sample_tangent_noise(
     mu_batch_shape: tuple[int, ...],
     dtype,
 ) -> tuple[Float[Array, "..."], tuple[int, ...]]:
-    """Draw the origin-tangent noise of a wrapped normal from whichever of scale/cov was given.
+    """Draw the origin-tangent noise of a wrapped normal from whichever of ``scale`` and ``cov`` is given.
 
-    The batch axes of ``scale`` (all but its last) or of ``cov`` (all but its last two) broadcast against the
-    means' batch axes ``mu_batch_shape``.
+    The batch axes of ``scale`` (all but its last) or of ``cov`` (all but its last two) broadcast
+    against the batch axes of the means.
 
     Args:
-        key: JAX random key.
-        scale: Standard deviations (see :func:`scale_to_std`), or None.
-        cov: Covariance ``(..., n, n)``, or None.
+        key: Random key.
+        scale: Standard deviations (see ``scale_to_std``).
+        cov: Covariance, shape ``(..., n, n)``.
         n: Spatial dimension.
-        sample_shape: Leading sample axes S.
+        sample_shape: Leading sample axes ``S``.
         mu_batch_shape: Batch axes of the means.
         dtype: Output dtype.
 
     Returns:
-        ``(v, batch_shape)``: noise of shape ``(*S, *batch_shape, n)`` and the batch shape ``B`` the means must be
-        broadcast to.
+        ``(v, batch_shape)``: noise of shape ``(*S, *batch_shape, n)`` and the batch shape the means must be
+            broadcast to.
     """
     if scale is not None:
         std = scale_to_std(scale, n, dtype)
@@ -199,10 +192,10 @@ def tangent_noise_log_prob(
     n: int,
     dtype,
 ) -> Float[Array, "..."]:
-    """Log-density of the origin-tangent noise ``v`` under whichever of scale/cov was given.
+    """Log-density of the origin-tangent noise ``v`` under whichever of ``scale`` and ``cov`` is given.
 
-    ``scale`` takes the O(n) diagonal form (:func:`diagonal_gaussian_log_prob`); ``cov`` the Cholesky-based
-    :func:`gaussian_log_prob`. Batch axes broadcast against ``v``'s.
+    ``scale`` uses the O(n) ``diagonal_gaussian_log_prob``, ``cov`` the Cholesky-based
+    ``gaussian_log_prob``. Batch axes broadcast against those of ``v``.
     """
     if scale is not None:
         return diagonal_gaussian_log_prob(v, scale_to_std(scale, n, dtype))
