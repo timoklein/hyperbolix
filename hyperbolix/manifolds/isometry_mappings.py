@@ -10,7 +10,8 @@ No map projects its result. A Klein point has ``√c·‖k‖ = tanh(a)`` at sca
 ``a = √c·d(0, ·)`` where a Poincaré point has ``tanh(a/2)``, so the Klein chart holds half the
 Poincaré radius. Past ``a ≈ 6.3`` (float32) or 13.9 (float64) a mapped point lands beyond the
 ``Klein.proj`` margin; Klein operations read it at its own radius up to ``a ≈ 6.67`` (14.21 in
-float64, ``c = 1``) and as 6.67 beyond, and from ``a ≈ 10`` in float32 ``‖k‖`` rounds to ``1/√c``.
+float64, ``c = 1``) and as 6.67 beyond, and from ``a ≈ 10`` in float32 (``c = 1``) ``‖k‖`` rounds to
+``1/√c``.
 Call the target model's ``proj`` after mapping far points in.
 
     >>> import jax
@@ -450,8 +451,9 @@ def pv_to_klein(
     Formula:
         k = β_x·x = x / √(1 + c·||x||²)
 
-    The result is not projected: call ``Klein.proj`` on points beyond scaled radius ≈ 6.3
-    (float32) / 13.9 (float64), see the module docstring.
+    Every finite PV point lands inside the Klein ball in exact arithmetic. The result is not
+    projected: call ``Klein.proj`` on points beyond scaled radius ≈ 6.3 (float32) / 13.9 (float64),
+    see the module docstring.
 
     Args:
         x: Point in PV space (unconstrained R^n), shape (dim,).

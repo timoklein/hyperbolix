@@ -245,7 +245,7 @@ def _expmap(v: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) 
 
     Paper Eq. 10, ``exp_x(v) = x ⊕ ((1+β_x)/β_x·sinhc(√c·‖v‖_x)·dπ_x(v))``, is not evaluated: for a
     radial ``v`` the two terms of ``dπ_x(v)`` cancel to a factor ``β_x ≈ e^{-a}`` of their size, so
-    the direction is off by ``eps·e^a`` at scaled radius ``a``, and the landing ``x ⊕ ·`` adds
+    the relative error of the direction grows like ``eps·e^a`` at scaled radius ``a``, and the landing ``x ⊕ ·`` adds
     ``eps·e^{2a}``. The result stays finite and plausible, so the error is silent. Do not restore it.
 
     A PV tangent ``v`` at ``x`` lifts to the hyperboloid tangent ``V = (⟨x, v⟩/X₀, v)`` at
@@ -309,7 +309,7 @@ def _ptransp(
 
     Paper Eq. 12 routes ``v`` through ``dπ_x``, whose terms cancel to a factor ``β_x ≈ e^{-a}`` on a
     radial ``v``, multiplies the residue back up by ``(1+β_x)/β_x ≈ e^a``, and applies a Möbius
-    gyration in the Poincaré chart. In float32 (``c = 0.5``) it returned transported vectors
+    gyration in the Poincaré chart. In float32 (``c = 0.5``) it returned radial transported vectors
     pointing backwards at ``a = 10`` and 12, finite and of plausible size. Do not restore it.
 
     With the tangent lift of ``_expmap``, ``PT^PV_{x→y}(v) = PT^H_{X→Y}(V)[1:]`` exactly, and
@@ -602,7 +602,7 @@ class ProperVelocity(ManifoldBase):
 
         Equal to ``addition(scalar_mul(-1, x), y)``, which loses digits when the result lies much
         closer to the origin than the operands. Use this to center a batch or to compare two far
-        points.
+        points. Plain autodiff gives the right derivatives at the origin, the base point's included.
         """
         return _gyro_difference(self._cast(x), self._cast(y), self._cast_c(c))
 
@@ -638,7 +638,10 @@ class ProperVelocity(ManifoldBase):
         return _expmap_0(self._cast(v), self._cast_c(c))
 
     def logmap(self, y: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
-        """Logarithmic map at x, through the exact hyperboloid lift."""
+        """Logarithmic map at x, through the exact hyperboloid lift.
+
+        Plain autodiff gives the right derivatives at the origin, the base point's included.
+        """
         return _logmap(self._cast(y), self._cast(x), self._cast_c(c))
 
     def logmap_0(self, y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
