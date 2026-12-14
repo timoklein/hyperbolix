@@ -51,15 +51,19 @@ class HyperboloidBusemannLinear(nnx.Module):
     activation : Callable or None
         Euclidean activation ``φ`` on the Busemann logits (default: None, the identity). With
         ``tanh`` or None, a stack of these layers with nothing normalizing between them contracts
-        to the origin at init: a square layer shrinks the scaled radius about 30 times at 512
-        dimensions and 12 times at 64, and the first layer's gradient vanishes. No init scale
-        alone repairs it, because every logit carries the direction-independent term
-        ``alpha·log(cosh a)/√c``: below a critical scale the stack contracts, above it every input
-        is driven to one common radius. Put ``HyperboloidGyroBatchNorm`` followed by
-        ``hyperboloid_tanh`` between the layers (it keeps the radius between 0.34 and 0.98 over
-        eight layers, although the distance between two inputs still shrinks 13 to 23 times), or
-        use an activation gain that offsets the init scale (``tanh(4u)`` works; ``tanh(3u)`` and
-        ``tanh(8u)`` fail). Avoid ``relu``: at init the Busemann score is positive for all but a
+        to the origin at init. The default init gives kernel rows of norm
+        ``(2·out_spatial)^-0.5``, and in float32 a square layer shrinks the scaled radius by about
+        that factor (30 times at 512 dimensions, 12 times at 64), so the first layer's gradient
+        vanishes. No init scale alone keeps the inputs of a stack apart, because every logit
+        carries the direction-independent term ``alpha·log(cosh a)/√c``: below a critical scale the
+        stack contracts, above it every input is driven to one common radius, and near the
+        critical scale the outcome depends on the input's radius and on the depth. Put
+        ``HyperboloidGyroBatchNorm`` followed by ``hyperboloid_tanh`` between the layers (it keeps
+        the radius between 0.34 and 0.98, although the distance between two inputs still shrinks
+        13 to 23 times over eight layers), or use an activation gain that offsets the init scale:
+        ``tanh(4u)`` keeps the radius between 0.3 and 1.7, in a narrow window, while ``tanh(3u)``
+        still contracts to the origin and ``tanh(8u)`` maps the batch onto one far point. Avoid
+        ``relu``: at init the Busemann score is positive for all but a
         narrow cone of directions, so ``relu`` can zero every output and collapse the layer to the
         origin, a fixed point for the layers after it. See
         ``docs/user-guide/nn-layers.md#initialization-scales``.
@@ -165,10 +169,11 @@ class PoincareBusemannLinear(nnx.Module):
     rngs : nnx.Rngs
         Random number generators for parameter initialization.
     activation : Callable or None
-        Euclidean activation ``φ`` on the Busemann logits (default: None, the identity). A stack
-        of these layers with nothing normalizing between them contracts to the origin at init, as
-        one of ``HyperboloidBusemannLinear`` does (see its ``activation``), and no init scale alone
-        repairs it. Avoid ``relu``, for the reason given there.
+        Euclidean activation ``φ`` on the Busemann logits (default: None, the identity). With
+        ``tanh``, a stack of these layers with nothing normalizing between them contracts to the
+        origin at init, as one of ``HyperboloidBusemannLinear`` does (see its ``activation``;
+        measured for eight layers of 64 and 512 dimensions), and no init scale alone repairs it for
+        every input radius and depth. Avoid ``relu``, for the reason given there.
     v_max : float
         Output-side guard: ``√c·φ(u)`` is clipped to ``±v_max`` before the ``sinh`` (default: 10.0).
     use_gyro_bias : bool

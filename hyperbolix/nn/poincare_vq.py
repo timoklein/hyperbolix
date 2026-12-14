@@ -229,9 +229,10 @@ class PoincareVQEmbedding(nnx.Module):
         the gyromidpoint ``μ_j`` (Eq. 41) of the encoder points assigned to it this batch, weight
         ``1 - ema_decay``. Codes with no assigned point stay. With ``dead_code_revival``, a code whose
         usage EMA falls below ``dead_code_threshold`` is replaced by a random encoder point of this
-        batch, drawn with ``reset_key``. Pass ``output.z``, ``output.indices`` and the forward pass's
-        ``c``. Returns the number of codes revived (0 with revival off). Runs in the dtype of ``z``,
-        but at least float32.
+        batch, drawn with ``reset_key``, which is then required (``ValueError`` without it). Pass
+        ``output.z``, ``output.indices`` and the forward pass's ``c``. Mutates ``self.codebook`` and
+        ``self.cluster_size`` and returns the number of codes revived (0 with revival off). Runs in
+        the dtype of ``z``, but at least float32.
         """
         z_NC, indices_N = z, indices
         # At least float32: in bfloat16 the blend's steps (1 - decay)·(mu - code) round away.

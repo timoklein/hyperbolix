@@ -63,7 +63,8 @@ class HyperboloidFHCNNMLR(nnx.Module):
     at call time, and its derivatives for an input built with that ``c`` (``input_space="tangent"``,
     or a ``"manifold"`` input from a layer that takes ``c``). At a fixed stored input the derivative
     in ``c`` differs from the direct form's, and the gradient in the input differs from it by a
-    multiple of the sheet's normal. Accuracy of both forms:
+    multiple of the sheet's normal, in every coordinate, not only the time coordinate. Accuracy of
+    both forms:
     ``docs/user-guide/numerical-stability/limits-by-layer.md#hyperplane-heads-and-layers``.
 
     References
@@ -180,10 +181,14 @@ class HyperboloidFGGMLR(nnx.Module):
     combined form evaluates ``A`` as ``√c·(e^{-|beta|}·q - sinh(beta)·w)`` with
     ``w = x₀ - sign(beta)·q`` in chord form, as ``Hyperboloid.compute_mlr`` does; the normal
     ``w/n`` has norm ``√g < 1``, so the chord carries the deficit ``1 - g = eps/(‖w‖² + eps)`` in
-    closed form. It has the direct form's value for an input on the sheet of the ``c`` passed at
-    call time, and its derivatives for an input built with that ``c``; at a fixed stored input the
-    derivative in ``c`` and the input gradient differ by a multiple of the sheet's normal, as for
-    ``HyperboloidFHCNNMLR``. An infinite or NaN time coordinate gives NaN logits for its row.
+    closed form. ``n``, ``beta``, ``ẑ``, the deficit and the offset factors are formed in the wider
+    of the parameter and input dtypes and rounded once, as ``V`` is for the direct form, and the
+    product ``x_s @ ẑ`` stays at ``MATMUL_PRECISION``. It has the direct form's value for an input
+    on the sheet of the ``c`` passed at call time, and its derivatives for an input built with that
+    ``c``; at a fixed stored input the derivative in ``c`` and the input gradient differ by a
+    multiple of the sheet's normal, as for ``HyperboloidFHCNNMLR``. An infinite or NaN time
+    coordinate gives NaN logits for its row. Past ``|beta| = 87.8`` (float32) both forms compute
+    with the clipped ``sinh`` of ``math_utils``.
 
     References
     ----------

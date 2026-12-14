@@ -18,7 +18,7 @@ Examples
 >>> distances = jax.vmap(manifold.dist, in_axes=(0, 0, None))(x_batch, y_batch, 1.0)
 >>> distance = jax.jit(manifold.dist)(x, y, 1.0)
 
-Pairwise operations are cancellation-free up to the ball chart's ceiling, a scaled radius
+``dist``, ``logmap`` and ``ptransp`` are cancellation-free up to the ball chart's ceiling, a scaled radius
 ``√c·d(0, x)`` of 12.65 in float32 and 27.73 in float64 at every ``c``; what remains is the
 rounding of ``1 - c‖x‖²``, ``eps/(1 - c‖x‖²)`` relative. Past the ceiling a point cannot be told
 from the boundary: use float64 or the hyperboloid
@@ -608,7 +608,9 @@ def _compute_mlr_pp_tangent(
     hyperplane, the floor of the stored input.
 
     The argument ``A = sinh(T)·cosθ·cosh(d) - cosh(T)·sinh(d)`` (``cosθ = ⟨v̂, ẑ⟩``, ``d = 2√c·r``) grows like
-    ``e^{T + |d|}/4``, and a tangent input is unbounded. Each factor above the seam
+    ``e^{T + |d|}/4``, and a tangent input is unbounded: at default init a 512-wide N(0, 1) input to
+    ``PoincarePPLinear`` already reaches ``T ≈ 64``, where the float32 ``sinh``/``cosh`` clip at 87.8
+    would freeze the radial gradient. Each factor above the seam
     ``_MLR_PP_LOG_SEAM`` is therefore carried as ``e^{-m}·sinh`` or ``e^{-m}·cosh``
     (``_scaled_sinh_cosh``), so ``Ã = e^{-m}·A`` is finite with ``m = m_T + m_d``, and every element
     takes the one formula, exact for any ``m >= 0``::
@@ -1083,9 +1085,11 @@ class Poincare(ManifoldBase):
         Inside the ball as ``proj`` leaves it, the two score forms agree in value and in their
         derivatives in ``x``, ``z``, ``r`` and ``c``; outside it they differ, and neither is a
         distance. At scaled radius ``a = 10`` of ``x`` and ``d = 4``, the largest float32 logit error
-        near a hyperplane is 0.13 for ``"direct"`` and 6.3e-4 for ``"combined"`` on an A100; see
+        near a hyperplane is 0.13 for ``"direct"`` and 6.3e-4 for ``"combined"`` on an A100
+        (``c = 1``, width 512); see
         ``docs/user-guide/numerical-stability/limits-by-layer.md#hyperplane-heads-and-layers``.
-        For tangent input see ``PoincarePPMLR``.
+        Past ``|d|`` of 87.8 (float32) both forms compute with the clipped ``sinh`` of
+        ``math_utils``. For tangent input see ``PoincarePPMLR``.
 
         Parameters
         ----------
