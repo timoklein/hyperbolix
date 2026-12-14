@@ -881,6 +881,10 @@ def test_fgg_unknown_score_form_raises_and_default_is_direct():
     named = HyperboloidFGGMLR(in_dim=7, out_dim=4, rngs=nnx.Rngs(0), score_form="direct")
     x_BA = _lift(jax.random.normal(jax.random.PRNGKey(1), (5, 6), F32) * 2.0, 0.7)
     assert np.array_equal(np.asarray(head(x_BA, 0.7)), np.asarray(named(x_BA, 0.7)))
+    # An unknown value set after construction raises at the call; it does not fall back to the direct form.
+    named.score_form = "Combined"
+    with pytest.raises(ValueError, match="score_form"):
+        named(x_BA, 0.7)
 
 
 @pytest.mark.parametrize("c", [0.1, 1.0, 2.5])

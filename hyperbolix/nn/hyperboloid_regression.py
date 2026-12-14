@@ -277,6 +277,9 @@ class HyperboloidFGGMLR(nnx.Module):
         # 1. Build V_mink from (z, a) in the wider of the parameter and input dtypes, then round it
         # to the input dtype once (see `_fgg_linear_forward`); a no-op for equal dtypes.
         v_dtype = jnp.promote_types(self.kernel[...].dtype, x_BAi.dtype)
+        # Checked at every call, as the manifold methods of the other heads do: an attribute set to
+        # an unknown value after construction must not select the direct form silently.
+        _check_mlr_score_form(self.score_form)
         if self.score_form == "combined":
             return self._combined_logits(x_BAi, c, v_dtype)
         V_AiK = build_spacelike_V(self.kernel[...].astype(v_dtype), self.bias[...].astype(v_dtype), c, eps=self.eps)  # (Ai, K)
