@@ -18,7 +18,7 @@ correct Hessian at `v = 0` and at tiny tangents.
 | `dist(x, y, c)` at a coincident pair | The distance has a kink: by convention value, gradient and Hessian are 0, so `dist ** 2` has a zero Hessian. | `y = x` exactly | `sqdist(x, y, c)` for second derivatives |
 | stored ambient points trained as free parameters | The raw derivatives depend on which coordinates an operation reads (below); the Riemannian gradient is right. | all ambient coordinates trained, for example under a Euclidean optimizer | a Riemannian optimizer, or `HyperboloidEmbedding(parameterization="spatial")` |
 | derivative in `c` of a distance at a small curvature | Its relative error is about `eps / c`: about 1e-3 at `c = 1e-4` in float32. | float32, `c` below about 1e-3 | keep `c` in the recommended range of 0.1 to 1, or use float64 |
-| `dist`, `sqdist`, `lorentzian_sqdist`, `logmap` at a tiny curvature, one point near the origin | The value and the gradient are NaN. | float32: `c` below 2e-13 when every spatial coordinate is below 2e-13 | keep the curvature away from 0 |
+| `dist`, `sqdist`, `lorentzian_sqdist`, `logmap` at a tiny curvature, one point near the origin | The value and the gradient are NaN. | float32: `c` below 2e-13 when every spatial coordinate is below 2e-13; much smaller for farther points | keep the curvature away from 0 |
 | any operation at `c = 0` | The hyperboloid has no finite map at `c = 0`. | `c = 0` exactly | do not let a hyperboloid curvature reach 0 |
 | `Hyperboloid.hcat`, derivative in `c` at fixed inputs | It is `−1/(2c²t)`, with `t` the rebuilt time coordinate; the papers' spelling gives `(N−1)/(2c²t)` for `N` blocks. | inputs that do not depend on `c` | nothing; the Riemannian gradient is the same |
 
@@ -62,9 +62,9 @@ The Poincaré++ score has an exact Hessian, and an exact mixed derivative in `c`
 | Operation | What happens | From where | What to do |
 |---|---|---|---|
 | Poincaré++ layers, an input exactly on a hyperplane far out (`m` as in [Limits by layer](limits-by-layer.md#tangent-inputs-and-large-scores-on-the-poincare-ball)) | Reverse-over-reverse second derivatives (`jax.grad` of `jax.grad`) become non-finite; float32 first derivatives and forward-over-reverse ones (`jax.jacfwd` of `jax.grad`) hold out longer. | reverse-over-reverse from `m ≈ 24` (float32), 232 (float64); float32 first and forward-over-reverse: 1e-3 off at `m = 40`, wrong from `m ≈ 44` | forward-over-reverse |
-| `hyperboloid_midpoint(centroid_form="gemm")`, the default centroid of the attention layers | On a far tight cluster, where the normalizer floor binds, the second derivative in the weights is lost. | float32, `a = 10` | `centroid_form="variance"` |
+| `hyperboloid_midpoint(centroid_form="gemm")`, the default centroid of the attention layers | On a far tight cluster, where the normalizer floor binds, the second derivative in the weights is lost. | float32, `a = 10`: median error 345; none systematic at `a = 8` | `centroid_form="variance"` for second derivatives through such a cluster |
 | `poincare_weighted_midpoint(centroid_form="gemm")` | Rows that take the floor lose the derivatives of the spread term. | float64: mixed second derivative in `c` and the points off by about 0.7, in a narrow window of spread | `centroid_form="variance"` (the default) |
-| `HalfSpace`, an exactly vertical upward step: `expmap_0`, `gyro_difference` | The value is right, but the float32 Jacobian is not finite; a step 1e-6 off the vertical has a finite one. | float32, steps from about 33 (reverse mode); float64 finite up to 80 | float64 for long vertical steps |
+| `HalfSpace`, an exactly vertical upward step: `expmap_0`, `gyro_difference` | The value is right, but the float32 Jacobian is not finite; a step 1e-6 off the vertical has a finite one. | float32, steps from about 33 (reverse mode), 44 (forward, jax 0.9) or 47 (forward, jax 0.12); float64 finite to 80 | float64 for long vertical steps |
 
 ## A distance with a positive floor
 

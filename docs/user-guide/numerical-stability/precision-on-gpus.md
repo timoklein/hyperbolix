@@ -15,10 +15,12 @@ relative error in a product of zero-mean matrices.
 | geometry products (below) | They always run at full float32, because their results cancel. | | nothing: the precision is fixed |
 | weight products (below) | They follow JAX's setting, TF32 by default; the gradient error grows with depth. | a `HyperboloidHTCLinear` stack: gradient error 1.5 % at depth 16 | `"highest"` (next section) for a deep or gradient-sensitive stack |
 | the two score products of `HyperboloidMLA` at `score_precision=DEFAULT` | TF32 rounding adds to the score's cancellation; the centroid product stays at `HIGHEST`. | softmax error 0.16 at `a = 6` | keep the default `HIGHEST` once queries and keys pass about `a = 4` |
-| any product, one sample against a batch | XLA runs small products at full precision and larger ones in TF32. | `HyperboloidMLA`: 3.3e-3 | `"highest"` when single and batched results must agree; on CPU they are bitwise equal |
+| any product, one sample against a batch | XLA runs small float32 products at full precision and larger ones in TF32. | `HyperboloidMLA`: 3.3e-3 | `"highest"` when single and batched results must agree; on CPU they are bitwise equal |
 
 The geometry products are the manifold vector dots, both midpoints, the attention scores and
-aggregation, the point-to-hyperplane products, the FGG product `x @ V`, and the patch extraction
+aggregation einsums, the point-to-hyperplane products of the MLR heads and of the PLFC,
+Poincaré++ and proper-velocity layers (one convolution in `HyperboloidILNNConv2D`), the product
+`x @ V` of `HyperboloidFGGLinear` and `HyperboloidFGGConv2D`, and the patch extraction
 of the Poincaré and proper-velocity convolutions and of `HyperboloidFHNNConv2D` with active
 dropout. The weight products are those of `HyperboloidHTCLinear` (also the attention
 projections), `HyperboloidFHCNNLinear`, `HyperboloidFHNNLinear`, the convolutions of
@@ -48,7 +50,7 @@ float64.
 |---|---|---|---|
 | attention scores of `HyperboloidMLA` | A score is off by up to a few times `2^-8 · cosh(a_q) · cosh(a_k) / (c · τ)`, with `a_q`, `a_k` the scaled radii of query and key and `τ` the temperature. | largest score error 2.4 at `a = 4` | `score_dtype=jnp.float32` (below) |
 | logit of `HyperboloidFHCNNMLR` near a hyperplane | The error of [Hyperplane heads and layers](limits-by-layer.md#hyperplane-heads-and-layers), with bfloat16's `eps`. | largest logit error passes 0.1 near `a + |ρ| ≈ 4` and 1 near 6 | `score_form="combined"`: at `a = 4`, `ρ = 2` the largest error falls from 0.86 to 0.032 |
-| Busemann score of `Hyperboloid.busemann` and of the hyperboloid Busemann layers with manifold input | Loses accuracy for an input exactly aligned with a class direction. | A100, width 512: largest error 0.31 at `a = 6`, 2.2 at `a = 8` | none |
+| Busemann score of `Hyperboloid.busemann` and of the hyperboloid Busemann layers with manifold input | Loses accuracy for an input exactly aligned with a class direction. | A100, width 512: largest error 0.31 at `a = 6`, 2.2 at `a = 8` | none; in float32 nothing is needed |
 | eager gradient of `HyperboloidGyroBatchNorm`, `HyperboloidGyroRMSNorm`, `PVGyroBatchNorm` or `PVGyroRMSNorm`, on a CPU with AVX2 and without AVX-512 | The process aborts while jaxlib 0.12.1 compiles a bfloat16 `pad` (LLVM: `Cannot select: v8bf16 = X86ISD::VBROADCAST`). GPUs and AVX-512 CPUs are not affected. | every size | set `XLA_FLAGS=--xla_cpu_max_isa=AVX` before JAX starts |
 
 `score_dtype=jnp.float32` rebuilds the time coordinates and forms the scores in float32, then
@@ -100,5 +102,5 @@ between backends or processes.
 
 | Cause | What happens | From where | What to do |
 |---|---|---|---|
-| XLA's fusion autotuner | While it compiles, XLA times two code generators for each reduction. A process that compiles on a busy GPU can get a different program, with different rounding, for every later call of that shape. | a GPU busy with other work while XLA compiles | `XLA_FLAGS=--xla_gpu_experimental_enable_fusion_autotuner=false` gives one program per input program |
+| XLA's fusion autotuner | While it compiles, XLA times two code generators for each reduction. A process that compiles on a busy GPU can get a different program, with different rounding, and keeps it for every later call of that shape. | a GPU busy with other work while XLA compiles | `XLA_FLAGS=--xla_gpu_experimental_enable_fusion_autotuner=false` gives one program per input program |
 | float32 subnormal numbers | GPUs keep them; XLA on CPU flushes them to zero. `safe_sqrt` treats a subnormal argument as zero on every backend: value, first and second derivative are 0 there. | squared norms of float32 radii of about 4e-23 to 1.1e-19 | nothing |
