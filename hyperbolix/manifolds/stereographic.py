@@ -146,7 +146,9 @@ def _artan_k_pair(r: Float[Array, "..."], s: Float[Array, "..."], k: ScalarCurva
     reaches the ball's float32 ceiling at pair distance ``√c·d ≈ 12.66`` although both points lie well
     inside, while ``√c·s = sinh(√c·d/2)`` has no ceiling. The Taylor branch and the ``c < 0`` branch
     ``arctan(√|c|·r)/√|c|`` stay on ``r``; the ``asin`` form from ``s`` loses accuracy near antipodes.
-    Every branch is finite at every ``c``, so the discarded ones put no NaN into the gradient.
+    Every branch is finite at every ``c``, so the discarded ones put no NaN into the gradient; ``s``
+    is finite because both ``B`` factors are floored positive for ``c > 0`` and are ``≥ 1`` for
+    ``c ≤ 0`` (``_one_minus_c_sqnorm``).
     """
     sqrt_abs_k = _sqrt_abs_k(k)
     neg = asinh(sqrt_abs_k * s) / sqrt_abs_k
@@ -156,7 +158,10 @@ def _artan_k_pair(r: Float[Array, "..."], s: Float[Array, "..."], k: ScalarCurva
 
 
 def _one_minus_c_sqnorm(sqnorm: Float[Array, ""], x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
-    """``B = 1 - c·sqnorm``, floored like ``_conformal_factor``'s divisor (``x`` gives the dtype)."""
+    """``B = 1 - c·sqnorm``, floored like ``_conformal_factor``'s divisor (``x`` gives the dtype).
+
+    For ``c ≤ 0``, ``B ≥ 1`` and the ``MIN_NORM`` floor never binds.
+    """
     floor_b = jnp.where(jnp.asarray(c) > 0, _boundary_divisor_floor(x, c), MIN_NORM)
     return floor_at(1.0 - c * sqnorm, floor_b)
 
@@ -250,7 +255,8 @@ def _dist(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) ->
     float32 cannot store for a far pair even with both inputs well inside the chart. Its norm is
     ``r = ‖x - y‖/G`` with ``G²`` the Möbius denominator, and for ``c > 0`` the distance is
     ``2·asinh(√c‖x - y‖/√(B_x·B_y))/√c``, ``B = 1 - c‖·‖²`` (``_artan_k_pair``), the expression of
-    ``Poincare.dist``. ``dist(x, x)`` is an exact 0 with an exactly zero gradient.
+    ``Poincare.dist``. What is left is the chart's own floor, the float32 rounding of ``B_x`` and
+    ``B_y`` (``eps/B`` relative). ``dist(x, x)`` is an exact 0 with an exactly zero gradient.
     """
     # `safe_norm`: exact 0 and zero VJP at x == y, and no overflow in the unbounded c < 0 chart.
     num = safe_norm(y - x)
@@ -339,8 +345,9 @@ def _logmap(y: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) 
     # n = rho·(d - q·x); for c < 0 and 4‖y‖² < ‖x‖² as rho·(y - p·x), p = 1 + q from its own dot product
     xy = jnp.dot(x, y, precision=MATMUL_PRECISION)
     use_y = (c < 0) & (4.0 * y_sq < x_sq)
-    # 1 + q without its cancellation. Do not share c*y_sq with gap_y: XLA then fuses it into a multiply-add in
-    # one use only, which costs float32 accuracy in the mixed d2/(dc dy) at far pairs near the boundary.
+    # 1 + q without its cancellation. Do not share c*y_sq with gap_y: XLA's CPU backend then fuses it
+    # into a multiply-add in one use only, which costs float32 accuracy in the mixed d2/(dc dy) at far
+    # pairs near the boundary. The effect depends on the backend.
     p = (1.0 + c * (y_sq - 2.0 * xy)) / gap_x
     num_D = rho * jnp.where(use_y, y, diff_D) - (rho * jnp.where(use_y, p, q)) * x
 
@@ -437,10 +444,10 @@ def _geodesic(t: Float[Array, ""], x: Float[Array, "dim"], y: Float[Array, "dim"
 
     ``t ⊗ v`` for ``v = (-x) ⊕ y`` is ``_scalar_mul`` written out, with the half distance
     ``tan_κ⁻¹(‖v‖)`` from ``_artan_k_pair``, which for ``c > 0`` reads ``‖x - y‖/√(B_x·B_y)`` instead
-    of ``‖v‖``: ``v`` lies at the full pair distance ``d`` and is capped in float32 for a far pair,
-    which only its direction survives. The intermediate ``t ⊗ v`` lies at radius ``t·d`` and is capped
-    past the ceiling (``√c·t·d ≈ 12.6`` in float32 at every ``c``); ``t = 1/2`` stays inside for every
-    pair of representable points.
+    of ``‖v‖``: ``v`` lies at the full pair distance ``d`` and is capped in float32 for a far pair, and
+    only its direction survives the cap. The intermediate ``t ⊗ v`` lies at radius ``t·d`` and is
+    capped past the ceiling (``√c·t·d ≈ 12.6`` in float32 at every ``c``); ``t = 1/2`` stays inside
+    for every pair of representable points, ``t`` near 1 or past it on a far pair does not.
     """
     k = -c
     v = _addition(-x, y, c)
@@ -494,7 +501,9 @@ class Stereographic(ManifoldBase):
     of R^d). The paper's ``κ`` is ``-c``. The metric is ``(2/(1 - c‖x‖²))²·I``, so at ``c = 0`` it is
     ``4·I``: ``dist``, ``dist_0`` and ``tangent_norm`` tend to twice their Euclidean values, while
     ``addition``, ``expmap`` and ``logmap`` tend to ``x + y``, ``x + v`` and ``y - x``. Use
-    ``Euclidean`` for flat geometry without the factor. Bachmann et al. recommend float64.
+    ``Euclidean`` for flat geometry without the factor. Bachmann et al. recommend float64; prefer it
+    for distances ≳ 7 near the hyperbolic boundary or for spherical points near the ``tan`` pole,
+    while float32 is fine for moderate points.
 
     Parameters
     ----------

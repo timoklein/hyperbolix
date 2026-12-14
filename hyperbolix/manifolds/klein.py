@@ -1,6 +1,7 @@
-"""Beltrami-Klein ball, a completeness model: the ball ``c‖x‖² < 1``, sectional curvature ``-c``.
+"""Beltrami-Klein ball: the ball ``c‖x‖² < 1``, sectional curvature ``-c``.
 
-Geodesics are straight chords, and the metric is not conformal::
+The model is included for completeness, with cancellation-free closed forms and plain autodiff (no
+custom derivatives). Geodesics are straight chords, and the metric is not conformal::
 
     g_x(u, v) = (u·v)/g_x + c(x·u)(x·v)/g_x²,     g_x := 1 - c‖x‖²  (the boundary gap)
 
@@ -216,7 +217,8 @@ def _logmap(y: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) 
 
 def _logmap_0(y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
     """``log_0(y) = arsinhc(s)·y/√g_y``, ``s = √c‖y‖/√g_y`` (``_logmap`` at ``x = 0``)."""
-    # Last-axis reductions with `keepdims`, so a `(B, dim)` input gives per-row results; `_gap`'s floor.
+    # Last-axis reductions with `keepdims` rather than `_gap`'s `jnp.dot`, so a `(B, dim)` input gives
+    # per-row results; the gap takes `_gap`'s floor.
     # The series takes s² = c‖y‖²/g_y, smooth in y and c, so every derivative is right at y = 0 (the
     # root s has a zero derivative there). The closed form, from s² = 1/16 up, keeps the root; `c` in
     # it is set to 1 where the series is selected, so `c = 0` has a finite c-gradient.

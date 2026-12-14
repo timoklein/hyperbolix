@@ -1,9 +1,11 @@
-"""Poincaré upper half-space, a completeness model: points ``(x_s, x_n)`` with height ``x_n > 0``.
+"""Poincaré upper half-space: points ``(x_s, x_n)`` with height ``x_n > 0``.
 
-The sectional curvature is ``-c`` and the metric is conformal, ``g_x(u, v) = (u·v)/(c·x_n²)``. The
-origin is ``o = e_n/√c``, and every ``_0`` operation is the general one evaluated at ``o``. In chart
-coordinates ``expmap``, ``logmap`` and ``ptransp`` do not depend on ``c``. The gyrovector structure
-is Möbius addition carried over from the Poincaré ball by the Cayley transform:
+The model is included for completeness, with cancellation-free closed forms and plain autodiff (no
+custom derivatives). The sectional curvature is ``-c`` and the metric is conformal,
+``g_x(u, v) = (u·v)/(c·x_n²)``. The origin is ``o = e_n/√c``, and every ``_0`` operation is the
+general one evaluated at ``o``. In chart coordinates ``expmap``, ``logmap`` and ``ptransp`` do not
+depend on ``c``. The gyrovector structure is Möbius addition carried over from the Poincaré ball
+by the Cayley transform:
 ``x ⊕ y = exp_x(PT_{o→x}(log_o y))``, ``r ⊗ x = exp_o(r·log_o x)``, ``⊖x = (-x_s, x_n)/(c‖x‖²)``.
 
 Every two-point quantity is built from ``w = y - x`` and the scaled chord ``r = (w/√x_n)/√y_n``,
@@ -92,9 +94,12 @@ def _expmap(v: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) 
     cancel; without it the float64 Jacobian at ``v = 1e-300·e_n`` is NaN. ``sc`` and ``cosh θ`` are
     smooth functions of ``θ²`` (``_sinhc``, ``_cosh_sqrt``), so every derivative, second ones
     included, is right at ``v = 0``; do not take them of ``θ = sqrt(θ²)``, whose derivative there is
-    0. Keep the grouping ``(sc·p_s)/E``: ``sc/E`` overflows float32 for a vertical step from
-    ``θ ≈ 50``. ``v = 0`` returns ``x`` with Jacobian ``I`` to an ulp. An exactly vertical upward step
-    longer than ``θ = 87.34`` (float32) / 708.40 (float64) underflows ``e^{-θ}``.
+    0. The strict ``p_n > 0`` keeps ``v = 0`` off the rearranged branch, and ``‖p_s‖²`` is built from
+    the same ``p_s = v_s/x_n`` the output uses, so ``θ`` and the step direction agree to the bit.
+    Keep the grouping ``(sc·p_s)/E``: ``sc/E`` overflows float32 for a vertical step from
+    ``θ ≈ 50``. ``v = 0`` returns ``x`` with Jacobian ``I`` to an ulp on CPU; XLA:GPU's float32
+    divide is approximate, so there the float32 Jacobian is ``I`` only to rounding. An exactly
+    vertical upward step longer than ``θ = 87.34`` (float32) / 708.40 (float64) underflows ``e^{-θ}``.
     """
     del c
     x_n = x[..., -1:]
@@ -182,7 +187,9 @@ def _ptransp(
         PT_{x→y}(v) = (y_n/x_n)·(v_s + k(v_n - a)·ω,  v_n - k(a + ‖ω‖²·v_n))
 
     the conformal scale ``y_n/x_n`` times the rotation by ``-2·atan(‖w_s‖/(x_n + y_n))`` in the
-    vertical 2-plane through ``x`` and ``y``. It preserves the metric and is the identity at ``x = y``.
+    vertical 2-plane through ``x`` and ``y``. It preserves the metric exactly and is the identity at
+    ``x = y``, bit for bit on CPU and to rounding in float32 on GPU, where ``y_n/x_n`` is an
+    approximate divide.
     HTorch applies the hyperboloid formula to chart coordinates, which is not an isometry: at ``c = 1``
     it maps ``(1, 0)`` at ``(0, 1)`` to ``(1, 0)`` at ``(0, 2)`` instead of ``(2, 0)``.
     """
@@ -299,7 +306,8 @@ class HalfSpace(ManifoldBase):
     The two-point operations and ``expmap`` lose no digits to cancellation. What remains is a stored
     point's own rounding, ``≈ 0.4·(eps/2)·cosh(√c·δ)/√c`` as a distance, with ``δ`` the distance to
     the vertical geodesic through ``o``. The two-point operations return inf/NaN past a scaled
-    distance ``√c·d ≈ 88.7`` (float32; float64 ``709.8``), where the squared chord overflows.
+    distance ``√c·d ≈ 88.7`` (float32; float64 ``709.8``), where the squared chord overflows. Along
+    the vertical axis ``logmap`` overflows earlier, once ``x_n·e^{√c·d}`` exceeds the largest float.
 
     Parameters
     ----------

@@ -74,7 +74,8 @@ def _boundary_divisor_floor(x: Float[Array, "dim"], c: ScalarCurvature) -> Float
     gradient at the point (``dist``'s gradient then has relative error 1.0). Half the analytic value
     sits ``eps**0.75`` below the cap, 54 eps (float32) / 8192 eps (float64) at every ``c``, out of
     reach of any projected point. It binds only for a point that was never projected (past the cap or
-    outside the ball), where it keeps the divisor positive.
+    outside the ball), where it keeps the divisor positive and drops the radial term of the point's
+    gradients until ``proj`` maps it back.
     """
     return 0.5 * _boundary_floor(x, c)
 
@@ -126,7 +127,9 @@ def _mobius_denominator(
     ``sign``: static ``+1`` (``⊕`` and ``gyr``) or ``-1`` (``(-x) ⊕ y`` in ``dist`` and ``logmap``).
     ``x_sqnorm``, ``y_sqnorm``, ``signed_sum_sqnorm``: ``‖x‖²``, ``‖y‖²`` and ``‖x + sign·y‖²``, if the
     caller already reduced them. ``positive_c``: static promise that ``c > 0``; only the ``c > 0`` form
-    is built, where a traced ``c`` otherwise runs both under a ``where``.
+    is built, where a traced ``c`` otherwise runs both under a ``where``. That form is the same
+    polynomial at every ``c``, so a non-positive ``c`` under ``positive_c`` is not wrong, only exposed
+    to cancellation at the spherical antipode. ``_gyration`` does not pass ``positive_c``.
     """
     c_arr = jnp.asarray(c)
     if x_sqnorm is None:
@@ -279,10 +282,14 @@ def _expmap_polar(
     Every region runs on every row under ``jnp.where``, so each receives safe inputs on the rows it
     does not own (``half_sq = 0``, ``‖v‖ = 1``, ``c = ±1``, ``x = 0``); no unselected branch may produce
     ``inf``/NaN values or derivatives. The result is clamped to ``_proj``'s bound through the scalar
-    ``1 - c‖y‖²``, without a reduction over ``y``; its norm can exceed the bound by a few float32 eps,
-    growing with the dimension, while the ball's edge is 54 eps above the bound. A base point with a
-    floored ``B_x`` (never projected) takes ``c‖y‖²`` from the coefficients instead.
-    ``positive_c`` (static) promises ``c > 0``. ``c`` is cast to the points' dtype.
+    ``1 - c‖y‖²``, without a reduction over ``y``, so its norm can exceed the bound by an amount that
+    grows with the dimension: in float32, for long random and nearly antiparallel steps from base
+    points out to scaled radius 16 projected to the cap, at most 2.5 eps at dimension 16, 5.5 at
+    512, 11 at 2048 and 19 at 4096, while the ball's edge is 54 eps above the bound. A base point
+    with a floored ``B_x`` (never projected) takes ``c‖y‖²`` from the coefficients instead. ``‖v‖²``
+    is one plain sum of squares, so a tangent of norm above 1.84e19 overflows float32 (outside the
+    supported range): the result is then ``(1 - eps^0.75)·2x/(1 + c‖x‖²)`` for ``c > 0`` and NaN for
+    ``c < 0``. ``positive_c`` (static) promises ``c > 0``. ``c`` is cast to the points' dtype.
     """
     c = jnp.asarray(c, dtype=x_D.dtype)  # the points' dtype decides, also for a Python or float64 c
     x_sq = jnp.dot(x_D, x_D, precision=MATMUL_PRECISION)
