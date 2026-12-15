@@ -12,6 +12,7 @@ from flax import nnx
 from jax.typing import DTypeLike
 from jaxtyping import Array, Float
 
+from hyperbolix.manifolds._mlr_common import _check_mlr_score_form
 from hyperbolix.manifolds.poincare import Poincare
 
 from ..optim import ManifoldParam
@@ -252,12 +253,33 @@ class PoincarePPMLR(nnx.Module):
         Compute and output dtype (default: None, the input's dtype).
     param_dtype : DTypeLike
         Storage dtype of the trainable parameters (default: jnp.float32).
+    score_form : str
+        How the score's ``asinh`` argument is evaluated: ``"direct"`` (default) or ``"combined"``.
+        ``"combined"`` regroups the argument so that a large offset ``|2√c·bias|`` does not multiply
+        the float32 error of a far input near its hyperplane. It evaluates one
+        (batch, out_dim, in_dim) array of differences, where the direct form is one matrix product,
+        and its gradient can hold that array in memory: in float32 it is 0.52 GB at batch 256, 1,000
+        classes and dimension 512. ``"direct"`` is therefore the choice for many classes or a large
+        batch, and ``"combined"`` for inputs far from the origin near a hyperplane with a large
+        offset.
+        Largest float32 logit error near a hyperplane on an A100 (``c = 1``, width 512), direct →
+        combined, at scaled radius 10 and scaled offset ``2√c·bias = 4``:
+
+        - ``input_space="manifold"`` (:meth:`~hyperbolix.manifolds.poincare.Poincare.compute_mlr_pp`):
+          0.13 → 6.3e-4. The float32 evaluation of the conformal factor ``λ`` still limits it: at
+          scaled radius 12 it is 5.5e-3.
+        - ``input_space="tangent"`` (``Poincare._compute_mlr_pp_tangent``): 0.14 → 7.6e-5, below the
+          logit change that a half-ulp move of every stored value produces (2.2e-4); at scaled radius
+          12, 6.6e-4 (against 1.6e-3). In bfloat16 at scaled radius 3, offset 2: 0.44 → 2.0e-2 (against
+          3.8e-2).
+
+        An unknown value raises ``ValueError`` at construction. Static, like ``input_space``.
 
     Notes
     -----
     JIT Compatibility:
-        This layer is designed to work with nnx.jit. The configuration parameter ``input_space``
-        is treated as static and will be baked into the compiled function.
+        This layer is designed to work with nnx.jit. The configuration parameters ``input_space``
+        and ``score_form`` are treated as static and will be baked into the compiled function.
 
     References
     ----------
@@ -274,15 +296,18 @@ class PoincarePPMLR(nnx.Module):
         rngs: nnx.Rngs,
         dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
+        score_form: str = "direct",
     ):
         if input_space not in ["tangent", "manifold"]:
             raise ValueError(f"input_space must be either 'tangent' or 'manifold', got '{input_space}'")
+        _check_mlr_score_form(score_form)
 
         # Static configuration (treated as compile-time constants for JIT)
         self.in_dim = in_dim
         self.out_dim = out_dim
         self.input_space = input_space
         self.dtype = dtype
+        self.score_form = score_form
 
         # Trainable parameters
         # Tangent space weight: std = (2 * in_dim * out_dim)^{-0.5}; unscaled normal(0, 1) gives
@@ -317,5 +342,5 @@ class PoincarePPMLR(nnx.Module):
         # forming the ball point: in float32 that lift stopped at the ball's ceiling, √c‖v‖ ≈ 6.32
         # at c = 1.
         if self.input_space == "tangent":
-            return manifold._compute_mlr_pp_tangent(x, self.kernel[...], self.bias[...], c)
-        return manifold.compute_mlr_pp(x, self.kernel[...], self.bias[...], c)
+            return manifold._compute_mlr_pp_tangent(x, self.kernel[...], self.bias[...], c, score_form=self.score_form)
+        return manifold.compute_mlr_pp(x, self.kernel[...], self.bias[...], c, score_form=self.score_form)

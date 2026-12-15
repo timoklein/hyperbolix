@@ -12,14 +12,13 @@ coordinate is rebuilt from ``x_s`` and ``c`` inside the differentiated function,
 taken along the sheet: the combined form uses the sheet constraint, and its partial derivative in
 ``x₀`` alone is not the direct form's.
 
+The last section tests ``HyperboloidFGGMLR(score_form="combined")``, the FGG adapter of the same core
+(normal ``w/n``, offset ``beta``, the scale ``n`` inside the ``asinh``); its oracle is ``_np_fgg_logits``.
+
 Dimension key:
   B: batch    P: hyperplanes (out_dim)    D: spatial dim    A: ambient dim (D + 1)    N: flat parameters
+  K: FGG classes (out_dim)
 """
-
-import json
-import os
-import subprocess
-import sys
 
 import jax
 import jax.numpy as jnp
@@ -28,7 +27,7 @@ import pytest
 from flax import nnx
 
 from hyperbolix.manifolds import Hyperboloid
-from hyperbolix.nn import HyperboloidFHCNNMLR
+from hyperbolix.nn import HyperboloidFGGMLR, HyperboloidFHCNNMLR
 from hyperbolix.utils.math_utils import safe_norm
 
 F16, BF16, F32, F64 = jnp.float16, jnp.bfloat16, jnp.float32, jnp.float64
@@ -760,32 +759,23 @@ def build():
 """
 
 
-def test_same_float32_values_with_and_without_x64():
+def test_same_float32_values_with_and_without_x64(x64_build_in_fresh_process):
     """The combined form, eager and jitted, its gradients and the head give the same float32 bits without x64.
 
-    Constants and casts follow the manifold's dtype, never JAX's default float. Run on the CPU
-    device in both processes (a GPU may pick another reduction schedule per process).
+    Constants and casts follow the manifold's dtype, never JAX's default float. Both builds run in fresh
+    interpreters on the default device with the XLA:GPU fusion autotuner off
+    (``x64_build_in_fresh_process``), so the comparison stays bit for bit on a GPU too.
     """
-    code = (
-        _X64_BUILD + "\nimport json\nwith jax.default_device(jax.devices('cpu')[0]):\n    values = build()\n"
-        "print(json.dumps({k: [str(v.dtype), [float(t).hex() for t in np.asarray(v).ravel()]] for k, v in values.items()}))"
-    )
-    proc = subprocess.run(
-        [sys.executable, "-c", code], capture_output=True, text=True, check=False, env={**os.environ, "JAX_ENABLE_X64": "0"}
-    )
-    assert proc.returncode == 0, proc.stderr
-    reference = json.loads(proc.stdout.strip().splitlines()[-1])
-    namespace: dict = {}
-    exec(_X64_BUILD, namespace)
-    assert jax.config.jax_enable_x64
-    with jax.default_device(jax.devices("cpu")[0]):
-        values = namespace["build"]()
-    assert set(values) == set(reference)
+    reference = x64_build_in_fresh_process(_X64_BUILD, enable_x64=False)
+    values = x64_build_in_fresh_process(_X64_BUILD, enable_x64=True)
+    names = list(values)
+    assert set(values) == set(reference) and names
     mismatched = []
-    for name, value in values.items():
+    for name in names:
+        dtype, hex_values = values[name]
         ref_dtype, ref_hex = reference[name]
-        assert ref_dtype == "float32" and value.dtype == F32, (name, ref_dtype, value.dtype)
-        if not np.array_equal(np.asarray(value).ravel(), np.float32([float.fromhex(h) for h in ref_hex])):
+        assert ref_dtype == dtype == "float32", (name, ref_dtype, dtype)
+        if hex_values != ref_hex:
             mismatched.append(name)
     assert not mismatched, f"differ between x64 on and off: {mismatched}"
 
@@ -826,3 +816,326 @@ def test_head_matches_the_direct_head(input_space):
     np.testing.assert_allclose(np.asarray(gv_new), np.asarray(gv_ref), rtol=1e-10, atol=1e-11)
     for name in ("kernel", "bias"):
         np.testing.assert_allclose(np.asarray(g_new[name][...]), np.asarray(g_ref[name][...]), rtol=1e-10, atol=1e-11)
+
+
+# --------------------------------------------------------------------------- #
+# The FGG head: logits asinh(√c·x @ V)/√c, V built from (w, b) by `build_spacelike_V`
+# --------------------------------------------------------------------------- #
+FGG_EPS = 1e-7  # the layer's default `eps`
+
+
+def _np_fgg_logits(x_s_BD, w_DK, b_K, c, eps=FGG_EPS) -> np.ndarray:
+    """The direct FGG head in NumPy float64, on the sheet: column ``k`` of ``V`` is ``(-n·sinh beta, w·cosh beta)``,
+    ``n = √(‖w‖² + eps)``, ``beta = clip(-√c·b·g/n, ±100)``, ``g = ‖w‖²/(‖w‖² + eps)``."""
+    x_s_BD, w_DK, b_K = (np.asarray(t, np.float64) for t in (x_s_BD, w_DK, b_K))
+    c = float(c)
+    sqrt_c = np.sqrt(c)
+    x0_B1 = np.sqrt(1.0 / c + np.sum(x_s_BD**2, axis=-1, keepdims=True))
+    norm_sq_K = np.sum(w_DK**2, axis=0)
+    n_K = np.sqrt(norm_sq_K + eps)
+    beta_K = np.clip(-sqrt_c * b_K * (norm_sq_K / (norm_sq_K + eps)) / n_K, -100.0, 100.0)
+    mink_BK = -x0_B1 * n_K * np.sinh(beta_K) + np.cosh(beta_K) * (x_s_BD @ w_DK)
+    return np.arcsinh(sqrt_c * mink_BK) / sqrt_c
+
+
+def _fgg_head(w_DK, b_K, form="combined", param_dtype=F64, **kwargs):
+    w_DK = jnp.asarray(w_DK)
+    head = HyperboloidFGGMLR(
+        in_dim=w_DK.shape[0] + 1, out_dim=w_DK.shape[1], rngs=nnx.Rngs(0), param_dtype=param_dtype, score_form=form, **kwargs
+    )
+    head.kernel[...] = jnp.asarray(w_DK, param_dtype)
+    head.bias[...] = jnp.asarray(b_K, param_dtype)
+    return head
+
+
+def _fgg_bias(rho_K, w_DK, c, eps=FGG_EPS) -> np.ndarray:
+    """The bias that puts the scaled offset ``beta`` of each column at ``rho``."""
+    norm_sq_K = np.sum(np.asarray(w_DK, np.float64) ** 2, axis=0)
+    return -np.asarray(rho_K) * np.sqrt(norm_sq_K + eps) * (norm_sq_K + eps) / (np.sqrt(c) * norm_sq_K)
+
+
+class _FlatFGG(_Flat):
+    """``(x_s, w, b, c)`` packed into one float64 vector; the head is rebuilt from it in each call."""
+
+    def numpy(self, v_N) -> float:
+        x_s, w, b, c = self._unpack(v_N, np)
+        return float(self._select(_np_fgg_logits(x_s, w, b.ravel(), c), np))
+
+    def jax(self, form="combined"):
+        def fn(v_N):
+            x_s, w, b, c = self._unpack(v_N, jnp)
+            head = _fgg_head(jnp.zeros(w.shape, F64), jnp.zeros(b.size, F64), form)
+            graphdef, state = nnx.split(head)
+            state["kernel"][...] = w
+            state["bias"][...] = b.ravel()
+            return self._select(nnx.merge(graphdef, state)(_lift(x_s, c), c), jnp)
+
+        return fn
+
+
+def test_fgg_unknown_score_form_raises_and_default_is_direct():
+    with pytest.raises(ValueError, match="score_form"):
+        HyperboloidFGGMLR(in_dim=4, out_dim=3, rngs=nnx.Rngs(0), score_form="horocycle")
+    head = HyperboloidFGGMLR(in_dim=7, out_dim=4, rngs=nnx.Rngs(0))
+    assert head.score_form == "direct"
+    named = HyperboloidFGGMLR(in_dim=7, out_dim=4, rngs=nnx.Rngs(0), score_form="direct")
+    x_BA = _lift(jax.random.normal(jax.random.PRNGKey(1), (5, 6), F32) * 2.0, 0.7)
+    assert np.array_equal(np.asarray(head(x_BA, 0.7)), np.asarray(named(x_BA, 0.7)))
+    # An unknown value set after construction raises at the call; it does not fall back to the direct form.
+    named.score_form = "Combined"
+    with pytest.raises(ValueError, match="score_form"):
+        named(x_BA, 0.7)
+
+
+@pytest.mark.parametrize("c", [0.1, 1.0, 2.5])
+def test_fgg_combined_equals_the_direct_form_in_float64(c):
+    """Random points at scaled radius up to 8, both signs of ``q``, offsets of both signs and exactly zero
+    (``b = 0``), the origin, a point inside the switch radius, a zero kernel column and a short one."""
+    rng = np.random.default_rng(int(10 * c) + 1)
+    x_s_BD = rng.standard_normal((64, 7))
+    x_s_BD *= (np.sinh(rng.uniform(0.0, 8.0, (64, 1))) / np.sqrt(c)) / np.linalg.norm(x_s_BD, axis=-1, keepdims=True)
+    x_s_BD[0] = 0.0
+    x_s_BD[1] = np.array([0.05, 0.0, -0.02, 0.0, 0.0, 0.01, 0.0]) / np.sqrt(c)
+    w_DK = rng.standard_normal((7, 9)) * rng.uniform(0.1, 3.0, (1, 9))
+    w_DK[:, 4] = 0.0
+    w_DK[:, 5] *= 1e-4  # ‖w‖ comparable to √eps: the gate and the deficit are far from 0 and 1
+    b_K = rng.uniform(-3.0, 3.0, 9)
+    b_K[:2] = 0.0
+    ref_BK = _np_fgg_logits(x_s_BD, w_DK, b_K, c)
+    assert (ref_BK > 0).any() and (ref_BK < 0).any()
+    x_BA = _lift(jnp.asarray(x_s_BD), c)
+    for form in ("direct", "combined"):
+        got_BK = np.asarray(_fgg_head(w_DK, b_K, form)(x_BA, c))
+        np.testing.assert_allclose(got_BK, ref_BK, rtol=1e-10, atol=1e-11 / np.sqrt(c), err_msg=form)
+
+
+@pytest.mark.parametrize("c", [0.1, 1.0])
+@pytest.mark.parametrize("form", ["direct", "combined"])
+def test_fgg_far_point_near_a_hyperplane_with_a_large_offset(form, c):
+    """Regression input of the FGG head: scaled radius 10, ``beta = 4``, within scaled distance 2 of the hyperplane.
+
+    Measured on CPU (width 512): the direct form 0.24 off at ``c = 1`` (0.61 at ``c = 0.1``), the
+    combined form 1.0e-4 (8.1e-4). Reference: the float64 head on the stored float32 ``x_s``, ``w`` and
+    ``b``, with the time coordinate rebuilt in float64 (the combined form, like the FHCNN one, reads
+    the point through the sheet; the stored float32 time coordinate is off it by its own rounding,
+    which the direct form multiplies by ``sinh(beta)``).
+    """
+    a, rho, dim = 10.0, 4.0, 64
+    rng = np.random.default_rng(7)
+    zh_D, _, _ = _hyperplane(rng, rho, c, dim)
+    x_BA = _near_hyperplane(rng, zh_D, a, rho, c, 1024)
+    w_DK = zh_D[:, None].astype(np.float32)
+    b_K = _fgg_bias([rho], w_DK, c).astype(np.float32)
+    ref_BK = _np_fgg_logits(np.asarray(x_BA)[:, 1:], w_DK, b_K, np.float64(np.float32(c)))
+    assert float(np.max(np.abs(ref_BK))) <= (2.0 + 1e-3) / np.sqrt(c)  # the inputs are where they are meant to be
+    head = _fgg_head(w_DK, b_K, form, param_dtype=F32)
+    got_BK = jax.jit(lambda x: head(x, c))(jnp.asarray(x_BA))
+    assert got_BK.dtype == F32
+    err = float(np.max(np.abs(np.asarray(got_BK, np.float64) - ref_BK)))
+    if form == "direct":
+        assert err > 1e-2, f"the direct form is expected to fail on this input, error {err:.2e}"
+    else:
+        assert err < 2e-3, f"{form}: error {err:.2e}"
+
+
+def test_fgg_float64_parameters_with_float32_input():
+    """Parameters stored in float64, input in float32: the per-class quantities are built in float64 and
+    rounded once, the logits are float32 and at the float32 head's accuracy on the regression input."""
+    a, rho, c, dim = 10.0, 4.0, 1.0, 64
+    rng = np.random.default_rng(7)
+    zh_D, _, _ = _hyperplane(rng, rho, c, dim)
+    x_BA = _near_hyperplane(rng, zh_D, a, rho, c, 256)
+    w_DK = zh_D[:, None]
+    b_K = _fgg_bias([rho], w_DK, c)
+    ref_BK = _np_fgg_logits(np.asarray(x_BA)[:, 1:], w_DK, b_K, c)
+    got_BK = _fgg_head(w_DK, b_K, "combined", param_dtype=F64)(jnp.asarray(x_BA), c)
+    assert got_BK.dtype == F32
+    assert float(np.max(np.abs(np.asarray(got_BK, np.float64) - ref_BK))) < 2e-3
+
+
+def _fgg_derivative_inputs(c: float):
+    """The FHCNN derivative inputs on FGG parameters: columns 0 to 2 share ``e_0`` with ``beta`` > 0, = 0
+    (``b = 0``) and < 0, columns 3 and 4 are generic."""
+    x_s_BD, z_PD, _, w_BP = _derivative_inputs(c)
+    w_DK = z_PD.T.copy()
+    b_K = np.array([-0.7, 0.0, 0.9, -0.4, 1.2]) / np.sqrt(c)
+    return x_s_BD, w_DK, b_K, w_BP
+
+
+@pytest.mark.parametrize("form", ["combined", "direct"])
+@pytest.mark.parametrize("c", [0.25, 1.0])
+def test_fgg_gradients_match_central_differences(c, form):
+    """``∂/∂x_s``, ``∂/∂w``, ``∂/∂b`` and ``∂/∂c`` at the special inputs (origin, ``q = 0``, both sides of
+    the switch radius, ``beta = 0``), reverse and forward mode; the point is rebuilt on the sheet."""
+    x_s_BD, w_DK, b_K, w_BP = _fgg_derivative_inputs(c)
+    flat = _FlatFGG(x_s_BD, w_DK, b_K[:, None], c, w_BP)
+    fn = flat.jax(form)
+    g_fd_N = _fd_gradient(flat.numpy, flat.v_N, np.full(flat.v_N.size, 1e-6))
+    v_N = jnp.asarray(flat.v_N)
+    for mode, g_N in (("reverse", jax.grad(fn)(v_N)), ("forward", jax.jacfwd(fn)(v_N))):
+        for name, block in flat.blocks().items():
+            assert np.max(np.abs(g_fd_N[block])) > 1e-2, f"{name}: the oracle gradient is degenerate"
+            np.testing.assert_allclose(
+                np.asarray(g_N)[block], g_fd_N[block], rtol=1e-7, atol=1e-7, err_msg=f"{mode} d/d{name}"
+            )
+
+
+@pytest.mark.parametrize("c", [0.25, 1.0])
+def test_fgg_all_second_derivative_blocks_match_central_differences(c):
+    """The joint Hessian in ``(x_s, w, b, c)`` at the special inputs, the origin's mixed ``∂²/∂x_s∂c``
+    included; forward over reverse and reverse over reverse. Oracle: second central differences, step 1e-4."""
+    x_s_BD, w_DK, b_K, w_BP = _fgg_derivative_inputs(c)
+    flat = _FlatFGG(x_s_BD, w_DK, b_K[:, None], c, w_BP)
+    H_fd = _fd_hessian(flat.numpy, flat.v_N, np.full(flat.v_N.size, 1e-4))
+    scale = np.max(np.abs(H_fd))
+    fn, v_N = flat.jax(), jnp.asarray(flat.v_N)
+    names = list(flat.blocks())
+    for outer in (jax.jacfwd, jax.jacrev):
+        H = np.asarray(outer(jax.grad(fn))(v_N))
+        for i, a in enumerate(names):
+            for b in names[i:]:
+                block, block_fd = H[flat.blocks()[a], flat.blocks()[b]], H_fd[flat.blocks()[a], flat.blocks()[b]]
+                assert np.max(np.abs(block_fd)) > 1e-2, f"{a}{b}: the oracle block is degenerate"
+                np.testing.assert_allclose(block, block_fd, rtol=1e-5, atol=2e-6 * scale, err_msg=f"{outer.__name__} {a}{b}")
+
+
+def test_fgg_zero_and_short_kernel_columns_match_the_direct_form():
+    """A zero kernel column and one with ``‖w‖ = 1e-5 < √eps``, both with a nonzero bias: value, gradient
+    and Hessian in ``(x_s, w, b, c)``.
+
+    The gate makes ``beta`` vanish quadratically at ``w = 0`` with a second derivative of order
+    ``√c·b/eps^{3/2}``, and the combined form's chord carries the deficit ``eps/(‖w‖² + eps)``, which is
+    1 at ``w = 0``: the two must reproduce the direct form there. Steps of 1e-9 in ``w`` (far below
+    ``√eps`` and the short column), 1e-5 / 1e-4 elsewhere; only the two short columns enter the sum.
+    The Hessian is also compared with the direct form's own (autodiff, float64).
+    """
+    c = 1.0
+    x_s_BD = np.array([[2.0, -1.0, 0.5], [0.3, 1.4, -0.9], [0.0, 0.0, 0.0], [0.03, 0.02, -0.04]])
+    w_DK = np.array([[0.0, 1e-5, 0.4], [0.0, -0.5e-5, -0.8], [0.0, 0.3e-5, 0.3]])
+    b_K = np.array([0.8, -0.6, 0.5])
+    flat = _FlatFGG(x_s_BD, w_DK, b_K[:, None], c, np.random.default_rng(5).uniform(0.5, 1.5, (4, 3)), columns=[0, 1])
+    blocks = flat.blocks()
+    fn, v_N = flat.jax(), jnp.asarray(flat.v_N)
+    got_BK = np.asarray(_fgg_head(w_DK, b_K)(_lift(jnp.asarray(x_s_BD), c), c))
+    np.testing.assert_allclose(got_BK, _np_fgg_logits(x_s_BD, w_DK, b_K, c), rtol=1e-10, atol=1e-14)
+    h_N = np.full(flat.v_N.size, 1e-5)
+    h_N[blocks["z"]] = 1e-9
+    g_N, g_fd_N = np.asarray(jax.grad(fn)(v_N)), _fd_gradient(flat.numpy, flat.v_N, h_N)
+    for name, block in blocks.items():
+        scale = np.max(np.abs(g_fd_N[block]))
+        assert scale > 0.0
+        np.testing.assert_allclose(g_N[block], g_fd_N[block], rtol=1e-5, atol=1e-6 * scale, err_msg=name)
+    H_fd = _fd_hessian(flat.numpy, flat.v_N, np.where(h_N == 1e-5, 1e-4, h_N))
+    H_ref = np.asarray(jax.hessian(flat.jax("direct"))(v_N))
+    H = np.asarray(jax.jacfwd(jax.grad(fn))(v_N))
+    for a in blocks:
+        for b in blocks:
+            block_fd, block_ref = H_fd[blocks[a], blocks[b]], H_ref[blocks[a], blocks[b]]
+            scale = np.max(np.abs(block_fd))
+            assert scale > 0.0, f"{a}{b}: the oracle block is degenerate"
+            block = H[blocks[a], blocks[b]]
+            np.testing.assert_allclose(block, block_fd, rtol=1e-4, atol=1e-4 * scale, err_msg=f"fd {a}{b}")
+            np.testing.assert_allclose(block, block_ref, rtol=1e-8, atol=1e-8 * scale, err_msg=f"direct {a}{b}")
+
+
+@pytest.mark.parametrize("dtype", [F32, F64], ids=["f32", "f64"])
+def test_fgg_non_finite_input_stays_non_finite(dtype):
+    """``x₀ = ±inf``/NaN, ``x_s = inf``/NaN, ``w = inf``/NaN, ``b = NaN``, ``c = 0``/``inf``/NaN never give a finite logit.
+
+    Exactly the poisoned rows or columns are non-finite, as in the direct form, and the clean cells
+    keep the direct form's value.
+    """
+    x_s_BD = jnp.asarray(
+        [[0.3, -0.2, 0.5], [1.0, 2.0, -0.5], [0.1, 0.0, 0.2], [0.4, 0.4, 0.1], [2.0, -1.5, 0.3], [0.02, 0.01, 0.0]], dtype
+    )
+    x_BA = _lift(x_s_BD, 1.0)
+    w_DK = jnp.asarray([[0.5, 0.1, -0.3], [-0.2, 0.7, 0.4], [0.3, 0.3, 0.3]], dtype)
+    b_K = jnp.asarray([0.4, 0.0, -0.6], dtype)
+    clean_BK = np.asarray(_fgg_head(w_DK, b_K, "direct", param_dtype=dtype)(x_BA, 1.0), np.float64)
+    tol = 64 * float(jnp.finfo(dtype).eps)
+
+    def check(x, w, b, c, bad_rows=(), bad_cols=(), name=""):
+        out_BK = np.asarray(_fgg_head(w, b, param_dtype=dtype)(x, c))
+        direct_BK = np.asarray(_fgg_head(w, b, "direct", param_dtype=dtype)(x, c))
+        bad_BK = np.zeros(out_BK.shape, bool)
+        bad_BK[list(bad_rows), :] = True
+        bad_BK[:, list(bad_cols)] = True
+        assert not np.isfinite(out_BK[bad_BK]).any(), f"{name}: {out_BK}"
+        assert not np.isfinite(direct_BK[bad_BK]).any(), f"{name} (direct): {direct_BK}"
+        np.testing.assert_allclose(out_BK[~bad_BK], clean_BK[~bad_BK], rtol=tol, atol=tol, err_msg=name)
+
+    poisoned = x_BA.at[0, 0].set(jnp.inf).at[1, 0].set(-jnp.inf).at[2, 0].set(jnp.nan)
+    poisoned = poisoned.at[3, 2].set(jnp.inf).at[4, 1].set(jnp.nan)
+    check(poisoned, w_DK, b_K, 1.0, bad_rows=range(5), name="x")
+    check(x_BA, w_DK.at[1, 0].set(jnp.inf).at[0, 2].set(jnp.nan), b_K, 1.0, bad_cols=(0, 2), name="w")
+    check(x_BA, w_DK, b_K.at[1].set(jnp.nan), 1.0, bad_cols=(1,), name="b")
+    for c in (0.0, jnp.inf, jnp.nan):
+        check(x_BA, w_DK, b_K, c, bad_rows=range(6), name=f"c={c}")
+
+
+def test_fgg_compute_dtype_governs():
+    """A float64 ``c`` with float32 input gives float32 logits equal to those of a float32 ``c``; a bfloat16
+    input to the head computes in bfloat16 within 4 bfloat16 eps of the float32 head on the same input."""
+    w_DK, b_K = jax.random.normal(jax.random.PRNGKey(3), (5, 4), F32), jnp.asarray([0.5, -0.3, 0.0, 1.0])
+    head = _fgg_head(w_DK, b_K, param_dtype=F32)
+    x_BA = _lift(jax.random.normal(jax.random.PRNGKey(2), (6, 5), F32) * 0.8, 1.0)
+    out_BK = head(x_BA, np.float64(1.0))
+    assert out_BK.dtype == F32
+    assert np.array_equal(np.asarray(out_BK), np.asarray(head(x_BA, np.float32(1.0))))
+    x16_BA = x_BA.astype(BF16)
+    head32 = _fgg_head(head.kernel[...], head.bias[...], param_dtype=F32, dtype=F32)
+    out16_BK, out32_BK = head(x16_BA, 1.0), head32(x16_BA, 1.0)
+    assert out16_BK.dtype == BF16 and out32_BK.dtype == F32
+    err = np.max(np.abs(np.asarray(out16_BK, np.float64) - np.asarray(out32_BK, np.float64)))
+    assert err <= 4.0 * float(jnp.finfo(BF16).eps) * max(1.0, float(jnp.max(jnp.abs(out32_BK)))), err
+
+
+_X64_BUILD_FGG = """
+import jax, jax.numpy as jnp, numpy as np
+from flax import nnx
+from hyperbolix.nn import HyperboloidFGGMLR
+
+def build():
+    rng = np.random.default_rng(4)
+    c = 0.7
+    x_s = rng.standard_normal((12, 9)).astype(np.float32) * np.float32(3.0)
+    x_s[0] = 0.0
+    x0 = np.sqrt(np.float32(1.0 / c) + np.sum(x_s**2, -1, keepdims=True, dtype=np.float32)).astype(np.float32)
+    x = jnp.asarray(np.concatenate([x0, x_s], -1))
+    out = {}
+    for param_dtype in (jnp.float32, jnp.float64):
+        head = HyperboloidFGGMLR(in_dim=10, out_dim=5, rngs=nnx.Rngs(1), score_form="combined", param_dtype=param_dtype)
+        head.kernel[...] = head.kernel[...].at[:, 3].set(0.0)
+        head.bias[...] = jnp.asarray(rng.uniform(-4.0, 4.0, 5), param_dtype)
+        name = jnp.dtype(param_dtype).name
+        out[f"head-{name}"] = head(x, c)
+        out[f"head-{name}-jit"] = nnx.jit(lambda h, x: h(x, c))(head, x)
+        grads = nnx.grad(lambda h: jnp.sum(jnp.cos(h(x, c))))(head)
+        out[f"head-{name}-input-grad"] = jax.grad(lambda x: jnp.sum(jnp.cos(head(x, c))))(x)
+        if param_dtype == jnp.float32:
+            out[f"head-{name}-kernel-grad"] = grads["kernel"][...]
+            out[f"head-{name}-bias-grad"] = grads["bias"][...]
+    return out
+"""
+
+
+def test_fgg_same_float32_values_with_and_without_x64(x64_build_in_fresh_process):
+    """The combined FGG head, eager and jitted, and its gradients give the same float32 bits without x64.
+
+    Float64 parameters are float32 under x64 off (with a warning), so for them only the float32 outputs
+    are compared, not their parameter gradients. Both builds run in fresh interpreters on the default device
+    with the XLA:GPU fusion autotuner off (``x64_build_in_fresh_process``), so the comparison stays bit for
+    bit on a GPU too.
+    """
+    reference = x64_build_in_fresh_process(_X64_BUILD_FGG, enable_x64=False)
+    values = x64_build_in_fresh_process(_X64_BUILD_FGG, enable_x64=True)
+    names = [k for k in values if "float64" not in k]  # under x64 off float64 parameters are float32
+    assert set(values) == set(reference) and names
+    mismatched = []
+    for name in names:
+        dtype, hex_values = values[name]
+        ref_dtype, ref_hex = reference[name]
+        assert ref_dtype == dtype == "float32", (name, ref_dtype, dtype)
+        if hex_values != ref_hex:
+            mismatched.append(name)
+    assert not mismatched, f"differ between x64 on and off: {mismatched}"

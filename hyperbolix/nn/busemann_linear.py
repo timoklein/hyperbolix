@@ -53,18 +53,34 @@ class HyperboloidBusemannLinear(nnx.Module):
     input_space : str
         ``"manifold"`` or ``"tangent"``: a tangent vector at the origin, ``(0, v_s)`` (the
         time slot is not read), scored where ``expmap_0`` would place it without forming the
-        hyperboloid point, through whose float32 lift the gradients underflow from
-        ``√c‖v_s‖ ≈ 29.4`` at c = 0.3 (``29.8`` at c = 1) and the point overflows at ``≈ 45``
+        hyperboloid point, whose float32 lift overflows at ``√c‖v_s‖ ≈ 45`` (c = 1); on CPU
+        with jax 0.9.1 the input gradient through it degrades from ``≈ 43``
         (``Hyperboloid._busemann_tangent``). Static for JIT.
     rngs : nnx.Rngs
         Random number generators for parameter initialization.
     activation : Callable or None
         Optional Euclidean activation ``φ`` applied to the Busemann logits (default: None, identity).
-        Avoid ``relu`` when stacking several of these layers on high-dimensional input: at a
-        random weight-normalized direction init, the Busemann score is positive for all but a
-        narrow cone of directions, so ``relu`` can zero every output unit at once and collapse the
-        whole layer to the manifold origin — a fixed point that self-reinforces through later
-        layers. ``tanh`` avoids this by never fully zeroing the logit.
+        With the default init, a stack of these layers contracts to the manifold origin at init
+        when the activation is ``tanh`` or None and nothing normalizes between the layers. The init
+        gives kernel rows of norm ``(2·out_spatial)^{-0.5}``, and a square layer shrinks the scaled
+        radius by about that factor (30 times at 512 dimensions, 12 times at 64): eight layers of
+        512 dimensions have scaled radius 0.87, 0.24, 0.022 and 6.9e-4 at the first four layer
+        inputs and 0 at the last in float32, and the first layer's gradient vanishes (about 1e-13
+        for a linear readout). No init scale alone gives a stack that keeps its inputs apart:
+        every logit carries the same direction-independent term ``alpha·log(cosh a)/√c``, which
+        grows quadratically with the input's scaled radius ``a`` near the origin. Below a critical
+        scale a stack contracts to the origin; above it every input is driven to one common radius
+        and the distances between inputs collapse; near the critical scale the outcome depends on
+        the input's radius and on the depth. Two remedies were measured. A normalization layer
+        between the layers: ``HyperboloidGyroBatchNorm`` followed by ``hyperboloid_tanh`` keeps the radius
+        between 0.34 and 0.98 and the first layer's kernel gradient at 0.1 to 0.2, although the
+        distance between two inputs still shrinks 13 to 23 times over the eight layers. Or an
+        activation gain that offsets the init scale: ``tanh(4u)`` keeps the radius between 0.3 and
+        1.7, in a narrow window (``tanh(3u)`` still contracts to the origin, ``tanh(8u)`` maps the
+        batch onto one far point). Avoid ``relu`` on the logits: at a random
+        weight-normalized direction init, the Busemann score is positive for all but a narrow cone
+        of directions, so ``relu`` can zero every output unit at once and collapse the whole layer
+        to the manifold origin — a fixed point that self-reinforces through later layers.
     v_max : float
         Output-side guard: ``√c·φ(u)`` is hard-clipped to ``±v_max`` before the sinh
         diffeomorphism (default: 10.0, the Shi et al. 2026 reference value).
@@ -169,9 +185,11 @@ class PoincareBusemannLinear(nnx.Module):
         Random number generators for parameter initialization.
     activation : Callable or None
         Optional Euclidean activation ``φ`` applied to the Busemann logits (default: None, identity).
-        Avoid ``relu`` when stacking several of these layers on high-dimensional input — same
-        origin-collapse risk as :class:`HyperboloidBusemannLinear` (see its ``activation`` doc);
-        ``tanh`` avoids it.
+        A stack of these layers without a normalization layer between them contracts to the origin
+        at init in the same way as one of :class:`HyperboloidBusemannLinear` (see its ``activation``
+        doc; measured for eight layers of 64 and 512 dimensions with ``tanh``), and no init scale
+        alone repairs it for every input radius and depth. Avoid ``relu`` on the logits, for the
+        reason given there.
     v_max : float
         Output-side guard: ``√c·φ(u)`` is hard-clipped to ``±v_max`` before the sinh map
         (default: 10.0).

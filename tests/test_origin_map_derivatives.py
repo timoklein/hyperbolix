@@ -121,23 +121,21 @@ def _ld_busemann(s_D: np.ndarray, v_D: np.ndarray, c: float) -> tuple[float, np.
     return float(value), np.asarray(gradient_D, dtype=np.float64)
 
 
-def _ld_rationalized_busemann_gradient(s_D: np.ndarray, v_D: np.ndarray, c: float) -> np.ndarray:
-    """Analytic sheet gradient of the q/p rationalized expression at stored inputs."""
+def _ld_chord_busemann_gradient(s_D: np.ndarray, v_D: np.ndarray, c: float) -> np.ndarray:
+    """Analytic sheet gradient of the chord form ``1/(c(x₀ + R)) + (R/2)‖s/R - v‖²`` at stored inputs (``√c·R > 0.1``)."""
     ld = np.longdouble
     s_D = np.asarray(s_D, dtype=ld)
     v_D = np.asarray(v_D, dtype=ld)
     c_ld = ld(c)
     x0 = np.sqrt(ld(1.0) / c_ld + np.dot(s_D, s_D))
-    q = np.dot(s_D, v_D)
-    if q < 0:
-        return np.asarray((s_D / x0 - v_D) / (np.sqrt(c_ld) * (x0 - q)), dtype=np.float64)
-    p_D = s_D - q * v_D
-    numerator = ld(1.0) / c_ld + np.dot(p_D, p_D)
-    denominator = x0 + q
-    dp_transpose_p_D = p_D - v_D * np.dot(v_D, p_D)
-    dlog_numerator_D = ld(2.0) * dp_transpose_p_D / numerator
-    dlog_denominator_D = (s_D / x0 + v_D) / denominator
-    return np.asarray((dlog_numerator_D - dlog_denominator_D) / np.sqrt(c_ld), dtype=np.float64)
+    radius = np.sqrt(np.dot(s_D, s_D))
+    x_hat_D = s_D / radius
+    chord_D = x_hat_D - v_D
+    argument = ld(1.0) / (c_ld * (x0 + radius)) + ld(0.5) * radius * np.dot(chord_D, chord_D)
+    # d/ds of 1/(c(x₀ + R)) and of (R/2)‖x̂ - v‖² = R(1 + ‖v‖²)/2 - ⟨s, v⟩ (‖x̂‖ = 1, ‖v‖ ≠ 1 as stored).
+    dgap_D = -(s_D / x0 + x_hat_D) / (c_ld * (x0 + radius) ** 2)
+    dchord_D = x_hat_D * (ld(1.0) + np.dot(v_D, v_D)) / ld(2.0) - v_D
+    return np.asarray((dgap_D + dchord_D) / (np.sqrt(c_ld) * argument), dtype=np.float64)
 
 
 @pytest.mark.parametrize("c", [0.3, 1.0, 2.5])
@@ -178,9 +176,9 @@ def test_busemann_float32_compares_against_stored_inputs(radius: float, angle: f
     direction_D = np.cos(angle) * ray_D + np.sin(angle) * orthogonal_D
     stored_v_D = np.asarray(direction_D / np.linalg.norm(direction_D), dtype=np.float32)
     expected, geometric_grad_D = _ld_busemann(stored_s_D.astype(np.float64), stored_v_D.astype(np.float64), c)
-    arithmetic_grad_D = _ld_rationalized_busemann_gradient(stored_s_D.astype(np.float64), stored_v_D.astype(np.float64), c)
+    arithmetic_grad_D = _ld_chord_busemann_gradient(stored_s_D.astype(np.float64), stored_v_D.astype(np.float64), c)
     # A float32 vector is generally not exactly unit length when promoted. Keep that direction-storage
-    # effect out of the q/p derivative reference; the value reference above renormalizes it in Decimal80.
+    # effect out of the chord-form derivative reference; the value reference above renormalizes it in Decimal80.
     stored_norm_error = abs(float(np.dot(stored_v_D.astype(np.float64), stored_v_D.astype(np.float64))) - 1.0)
     assert np.isfinite(stored_norm_error)
     manifold = Hyperboloid(dtype=jnp.float32)
@@ -618,6 +616,11 @@ def test_busemann_q_branch_derivatives_match_independent_analytic_reference(dtyp
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64], ids=["f32", "f64"])
 def test_busemann_mixed_jit_vmap_pins_zero_unused_denominator_derivatives(dtype) -> None:
+    """Rows with q < 0, q = 0 and q > 0 in one jit/vmap Jacobian match the analytic derivatives, off-diagonal blocks exactly 0.
+
+    Row 0 is antipodal to its direction at a radius where ``x₀ + q`` rounds to exactly 0: the
+    quotient form that the chord form replaced divided by that sum in its unselected branch.
+    """
     manifold = Hyperboloid(dtype=dtype)
     radius = 10.0 if dtype == jnp.float32 else 40.0
     high_radius = np.asarray(np.sinh(radius), dtype=np.asarray(jnp.asarray(0.0, dtype=dtype)).dtype)

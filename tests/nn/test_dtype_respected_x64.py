@@ -21,10 +21,6 @@ Dimension key: B batch  S sequence  H W feature-map height/width  A ambient dim 
 """
 
 import functools
-import json
-import os
-import subprocess
-import sys
 import warnings
 
 import jax
@@ -1076,7 +1072,8 @@ def test_param_dtype_float64_opt_in():
 # of a Python-float `c`, at c = 0.9, which float32 and float64 round differently there. The forward passes
 # of the 1.7.0 sites follow at the same c: the native hyperboloid convolutions (window-summed HCat and LogCat
 # time coordinates), the `lorentz_midpoint` gemm floor, `htc(return_space=True)` and the one-pass gyro norms.
-# Run in two fresh interpreters, x64 off and x64 on, with the XLA:GPU fusion autotuner off (`_X64_BUILD_XLA_FLAG`).
+# Run in two fresh interpreters, x64 off and x64 on, with the XLA:GPU fusion autotuner off
+# (`x64_build_in_fresh_process` in `tests/nn/conftest.py`).
 _SEEDED_X64_BUILD = """
 import jax
 import jax.numpy as jnp
@@ -1334,28 +1331,7 @@ def build():
 """
 
 
-# On a GPU the fusion autotuner picks a kernel emitter per process, so two launches of one program can round
-# differently: on an A100, seeded `row_norm` inits up to 2 ulp apart in a third of the processes and forward paths up
-# to 735 ulp (`lorentz_midpoint` gemm form), with x64 off in both. With the autotuner off, 104 of 104 processes
-# agreed bit for bit (`logs/2026-12-11_v2.0-final-pass/STATE.md`). On CPU the flag changes nothing.
-_X64_BUILD_XLA_FLAG = "--xla_gpu_experimental_enable_fusion_autotuner=false"
-
-
-def _seeded_x64_build_in_fresh_process(enable_x64: bool) -> dict:
-    """``build()`` of ``_SEEDED_X64_BUILD`` in a new interpreter: ``{name: [dtype, float32 hex values]}``."""
-    code = _SEEDED_X64_BUILD + (
-        "\nimport json\n"
-        "assert jax.config.jax_enable_x64 is ENABLE_X64, jax.config.jax_enable_x64\n"
-        "print(json.dumps({k: [str(v.dtype), [float(x).hex() for x in np.asarray(v).ravel()]] for k, v in build().items()}))"
-    ).replace("ENABLE_X64", str(enable_x64))
-    xla_flags = f"{os.environ.get('XLA_FLAGS', '')} {_X64_BUILD_XLA_FLAG}".strip()
-    env = {**os.environ, "JAX_ENABLE_X64": "1" if enable_x64 else "0", "XLA_FLAGS": xla_flags}
-    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False, env=env)
-    assert proc.returncode == 0, proc.stderr
-    return json.loads(proc.stdout.strip().splitlines()[-1])
-
-
-def test_seeded_init_and_logcat_scale_same_with_and_without_x64():
+def test_seeded_init_and_logcat_scale_same_with_and_without_x64(x64_build_in_fresh_process):
     """Seeded inits, the LogCat scale and the 1.7.0 forward paths give the same float32 values with and without x64.
 
     Their scales were JAX ops on Python numbers (``jnp.sqrt(5.0 / in_features)``, ``digamma(d / 2)``):
@@ -1365,7 +1341,8 @@ def test_seeded_init_and_logcat_scale_same_with_and_without_x64():
     Poincaré-ball rejection sampler took ``jnp.sqrt`` of a Python-float ``c`` the same way.
 
     Every entry is compared bit for bit, on the default device. Both settings are built in fresh interpreters
-    with the XLA:GPU fusion autotuner off: on a GPU the autotuner picks emitters per process, so two launches
+    with the XLA:GPU fusion autotuner off (``x64_build_in_fresh_process``, ``tests/nn/conftest.py``): on a GPU
+    the autotuner picks emitters per process, so two launches
     with x64 off in both differ (seeded ``row_norm`` inits by up to 2 ulp, ``lorentz_midpoint`` gemm by up to
     735 ulp on an A100), and a tolerance that covers that would miss the 1-ulp differences this test exists for.
     Running part of the build on the CPU device instead, as 2.0 first did, raised "Unknown backend cpu" under
@@ -1377,8 +1354,8 @@ def test_seeded_init_and_logcat_scale_same_with_and_without_x64():
     and from Python-int sizes; in each process the two builds must agree bit for bit, in every parameter's dtype and
     values and in the forward output's.
     """
-    reference = _seeded_x64_build_in_fresh_process(enable_x64=False)
-    values = _seeded_x64_build_in_fresh_process(enable_x64=True)
+    reference = x64_build_in_fresh_process(_SEEDED_X64_BUILD, enable_x64=False)
+    values = x64_build_in_fresh_process(_SEEDED_X64_BUILD, enable_x64=True)
     assert set(values) == set(reference)
     mismatched = []
     for name, (dtype, hex_values) in values.items():

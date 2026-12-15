@@ -84,7 +84,32 @@ def build_spacelike_V(
     """
     # Dimension key: I=in_spatial, O=out_spatial, Ai=in_ambient (I+1)
     U_IO, b_O = U, b
+    _, norm_O, arg_O = _spacelike_offsets(U_IO, b_O, c, eps)
 
+    # Time row: negate to absorb Minkowski metric I_{1,D}
+    # v_time = ||w|| * sinh(arg), v_time_mink = -v_time
+    v_time_mink_O = -norm_O * safe_sinh(arg_O)  # (O,)
+
+    # Spatial rows: w^(i) * cosh(arg)
+    v_space_IO = U_IO * safe_cosh(arg_O)[None, :]  # (I, O)
+
+    # Stack: [v_time_mink; v_space] -> (I+1, O) = (Ai, O)
+    V_AiO = jnp.concatenate([v_time_mink_O[None, :], v_space_IO], axis=0)  # (Ai, O)
+
+    return V_AiO
+
+
+def _spacelike_offsets(
+    U_IO: Float[Array, "I O"], b_O: Float[Array, "O"], c: ScalarCurvature, eps: float
+) -> tuple[Float[Array, "O"], Float[Array, "O"], Float[Array, "O"]]:
+    """The column quantities of :func:`build_spacelike_V`: ``(‖w‖², n, beta)``, in ``U_IO``'s dtype.
+
+    Column ``i`` of ``V`` is ``(-n·sinh beta, w·cosh beta)`` with ``n = √(‖w‖² + eps)`` and the offset
+    ``beta = clamp(-√c·b·g/n, ±100)``, ``g = ‖w‖²/(‖w‖² + eps)``. Shared with the combined form of
+    ``HyperboloidFGGMLR``, which needs ``n`` and ``beta`` themselves rather than ``V``.
+
+    Dimension key: I=in_spatial, O=out_spatial
+    """
     # The weight's dtype decides: a float64 `c` must not promote a float32 V under x64.
     c = jnp.asarray(c, dtype=U_IO.dtype)
 
@@ -101,18 +126,7 @@ def build_spacelike_V(
 
     # Argument for sinh/cosh: -sqrt(c) * b / ||w||, gated for zero columns
     arg_O = clamp_to(-jnp.sqrt(c) * b_O * gate_O / norm_O, -100.0, 100.0)  # (O,)
-
-    # Time row: negate to absorb Minkowski metric I_{1,D}
-    # v_time = ||w|| * sinh(arg), v_time_mink = -v_time
-    v_time_mink_O = -norm_O * safe_sinh(arg_O)  # (O,)
-
-    # Spatial rows: w^(i) * cosh(arg)
-    v_space_IO = U_IO * safe_cosh(arg_O)[None, :]  # (I, O)
-
-    # Stack: [v_time_mink; v_space] -> (I+1, O) = (Ai, O)
-    V_AiO = jnp.concatenate([v_time_mink_O[None, :], v_space_IO], axis=0)  # (Ai, O)
-
-    return V_AiO
+    return norm_sq_O, norm_O, arg_O
 
 
 def extract_patches(

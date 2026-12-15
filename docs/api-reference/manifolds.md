@@ -102,7 +102,11 @@ $$\mathbb{P}^n:\ B^v(x) = \tfrac{1}{\sqrt c}\log\!\frac{\lVert v-\sqrt c\,x\rVer
 \qquad\quad \mathbb{L}^n:\ B^v(x) = \tfrac{1}{\sqrt c}\log\!\big(\sqrt c\,(x_t-\langle x_s,v\rangle)\big)$$
 
 The coordinate does not depend on the model: `Poincare.busemann` and `Hyperboloid.busemann`
-agree under `poincare_to_hyperboloid`, and $B^v(\text{origin})=0$. The layers
+agree under `poincare_to_hyperboloid`, and $B^v(\text{origin})=0$. `Hyperboloid.busemann`
+computes $x_t-\langle x_s,v\rangle$ in chord form, as
+$1/(c\,(x_t+R)) + (R/2)\,\lVert x_s/R - v\rVert^2$ with $R=\lVert x_s\rVert$: two non-negative
+terms, which do not cancel for a far point whose direction is close to $v$. The form uses the
+sheet constraint, so `x` must lie on the hyperboloid of the `c` passed. The layers
 `PoincareBusemannLinear`, `PoincareBusemannMLR`, `HyperboloidBusemannLinear` and
 `HyperboloidBusemannMLR` are built on it.
 
@@ -201,7 +205,10 @@ unchanged; near a hyperplane its float32 or bfloat16 score loses accuracy as `e^
 grows, with `a` the point's scaled radius and `ρ = √c · r` the scaled offset. `"combined"`
 regroups the score so that the offset no longer multiplies this error. The combined score alone
 takes up to several times as long as the direct one; as a classification head it costs a few
-percent of a training step. It needs `x` on the hyperboloid of the `c` passed. See
+percent of a training step. It needs `x` on the hyperboloid of the `c` passed.
+`ProperVelocity.compute_mlr` and `Poincare.compute_mlr_pp` take the same `score_form`. On the
+ball the combined form still loses accuracy as the point's radius grows, because the conformal
+factor is evaluated in float32 from the stored point. See
 [Hyperplane heads and layers](../user-guide/numerical-stability/limits-by-layer.md#hyperplane-heads-and-layers).
 
 !!! note "Differs from the reference"

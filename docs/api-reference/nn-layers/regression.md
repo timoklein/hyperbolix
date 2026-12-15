@@ -19,10 +19,35 @@ closed-form Busemann function (`Hyperboloid.busemann`, `Poincare.busemann`).
 | `HyperboloidBusemannMLR` | point-to-horosphere | Chen et al. (2026) |
 | `PVMLR` | point-to-hyperplane | Chen et al. (2026), Proper Velocity |
 
+## Score form
+
+`HyperboloidFHCNNMLR`, `HyperboloidFGGMLR`, `PVMLR`, `PoincarePPMLR` and `PoincareVQMLR` take
+`score_form`, a static choice of how the score is computed. The default, `"direct"`, is
+unchanged. Near a hyperplane its logit loses accuracy as `e^(a + |ρ|)` grows, with `a` the
+input's scaled radius and `ρ` the hyperplane's scaled offset: `√c · bias` for
+`HyperboloidFHCNNMLR` and `PVMLR`, `2√c · bias` for `PoincarePPMLR` and `PoincareVQMLR`, and
+`−√c · bias / ‖w‖` for `HyperboloidFGGMLR`, with `w` the kernel column. `"combined"` regroups
+the score so that the offset no longer multiplies this error. The gain grows with the offset: for
+`HyperboloidFHCNNMLR` in float32 the largest logit error of an input near its hyperplane shrinks
+by a factor of 2 to 3 at `|ρ| = 1` and about a thousandfold at `|ρ| = 4`. Choose it for a float32
+head whose inputs reach a large `a + |ρ|`, and for a bfloat16 `HyperboloidFHCNNMLR`. As the head
+of a ResNet-18 on an A100, the option adds about 1 % to a training step at 100 classes and about
+3 % at 1,000 classes, the same for every head.
+
+A `"manifold"` input of `HyperboloidFHCNNMLR` and `HyperboloidFGGMLR` must lie on the hyperboloid
+of the `c` passed at call time; a PV point is unconstrained. A ball input to `PoincarePPMLR`
+still limits the gain, because the conformal factor is evaluated in float32 from the stored point: the error
+keeps growing with the input's radius as `e^a`, as the direct form's does at offset 0. A tangent
+input to `PoincarePPMLR` avoids this, since no ball point is formed, and so does
+`PoincareVQMLR`, which scores tangent input. `PoincareGaneaMLR` has no `score_form`, although
+its score cancels near a far hyperplane in the same way. The Busemann heads have none, because
+their score has no hyperplane offset to split off. See
+[Hyperplane heads and layers](../../user-guide/numerical-stability/limits-by-layer.md#hyperplane-heads-and-layers).
+
 ## Poincaré
 
-`PoincareGaneaMLR` evaluates the Möbius sum in an expanded, cancellation-free form that builds no
-`(B, P, D)` tensor. `PoincarePPMLR` scores `input_space="tangent"` input in closed form.
+`PoincareGaneaMLR` evaluates the Möbius sum in an expanded form that builds no `(B, P, D)`
+tensor and never forms the sum as a ball point, so it does not saturate at the ball's ceiling. `PoincarePPMLR` scores `input_space="tangent"` input in closed form.
 `PoincareBusemannMLR` initializes `kernel` from a normal with std `in_dim^-0.5`, sets
 `log_scale = log‖row‖`, and starts the bias at zero.
 
@@ -49,17 +74,6 @@ closed-form Busemann function (`Hyperboloid.busemann`, `Poincare.busemann`).
 `init="mlr"`, a normal with std `sqrt(5/in_dim)`, and `init_bias=0.5`; pair it with a stack of
 FGG linear layers. `HyperboloidBusemannMLR` initializes `kernel` from a normal with std
 `(in_dim - 1)^-0.5`, sets `log_scale = log‖row‖`, and starts the bias at zero.
-
-`HyperboloidFHCNNMLR` takes `score_form`, a static choice of how its score is computed. The
-default, `"direct"`, is unchanged. Near a hyperplane its logit loses accuracy as `e^(a + |ρ|)`
-grows, with `a` the input's scaled radius and `ρ = √c · bias` the hyperplane's scaled offset.
-`"combined"` regroups the score so that the offset no longer multiplies this error. The gain
-grows with the offset: in float32 the largest logit error of an input near its hyperplane
-shrinks by a factor of 2 to 3 at `|ρ| = 1` and about a thousandfold at `|ρ| = 4`. Choose it for a
-float32 head whose inputs reach a large `a + |ρ|`, and for a bfloat16 head. As the head of a
-ResNet-18 it adds 1 to 3 % to a training step. A `"manifold"` input must lie on the hyperboloid
-of the `c` passed at call time. See
-[Hyperplane heads and layers](../../user-guide/numerical-stability/limits-by-layer.md#hyperplane-heads-and-layers).
 
 !!! note "Differs from the reference"
     `HyperboloidFHCNNMLR` draws its kernel from `N(0, (2·(in_dim - 1)·out_dim)^-1)` and its bias from `N(0, 0.01²)`, where Bdeir et al. draw both from `U(-1/sqrt(in_dim - 1), 1/sqrt(in_dim - 1))`.

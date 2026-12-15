@@ -184,7 +184,7 @@ def horo_projection(
     # Every term is non-negative and the value is ≥ 1, so no floor: an already non-finite input
     # stays loud instead of being mapped onto a plausible finite spine.
     x_perp_D = x_A[1:] - jnp.matmul(r_x * g_K, q_ortho_KD, precision=MATMUL_PRECISION)  # (D,)
-    # 1/(c(x₀ + r)) is x₀ - r on the sheet — the cancellation-free spelling `_busemann_arg` uses.
+    # 1/(c(x₀ + r)) is x₀ - r on the sheet — the first term of the chord form `_busemann_arg` uses.
     n0 = -(1.0 / (c * (x_A[0] + r_x)) + r_x * (1.0 - jnp.sum(g_K))) / km1
     neg_c_mp_inner = 1.0 + c * (safe_norm(x_perp_D) ** 2 + km1 * n0**2)
     spine_A = mp_A / jnp.sqrt(neg_c_mp_inner)

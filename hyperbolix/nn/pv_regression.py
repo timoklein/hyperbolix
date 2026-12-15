@@ -14,6 +14,7 @@ from flax import nnx
 from jax.typing import DTypeLike
 from jaxtyping import Array, Float
 
+from hyperbolix.manifolds._mlr_common import _check_mlr_score_form
 from hyperbolix.manifolds.proper_velocity import ProperVelocity
 
 
@@ -46,11 +47,22 @@ class PVMLR(nnx.Module):
         Compute and output dtype (default: None, the input's dtype).
     param_dtype : DTypeLike
         Storage dtype of the trainable parameters (default: jnp.float32).
+    score_form : str
+        How the score's ``asinh`` argument is evaluated: ``"direct"`` (default) or ``"combined"``, as
+        in :meth:`~hyperbolix.manifolds.proper_velocity.ProperVelocity.compute_mlr`. ``"combined"``
+        regroups the argument so that a large offset ``|√c·bias|`` does not multiply the float32
+        error of a far input near its hyperplane, as it does in the direct form. It evaluates one
+        (batch, out_dim, in_dim) array of differences, where the direct form is one matrix product,
+        and its gradient can hold that array in memory: in float32 it is 0.52 GB at batch 256, 1,000
+        classes and dimension 512. ``"direct"`` is therefore the choice for many classes or a large
+        batch, and ``"combined"`` for inputs far from the origin near a hyperplane with a large
+        offset. With ``input_space="tangent"`` it scores the point ``expmap_0`` returns, as the direct form
+        does. Static, like ``input_space``.
 
     Notes
     -----
     JIT Compatibility:
-        The configuration parameter ``input_space`` is treated as static and
+        The configuration parameters ``input_space`` and ``score_form`` are treated as static and
         will be baked into the compiled function.
 
     References
@@ -67,14 +79,17 @@ class PVMLR(nnx.Module):
         rngs: nnx.Rngs,
         dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
+        score_form: str = "direct",
     ):
         if input_space not in ["tangent", "manifold"]:
             raise ValueError(f"input_space must be either 'tangent' or 'manifold', got '{input_space}'")
+        _check_mlr_score_form(score_form)
 
         self.in_dim = in_dim
         self.out_dim = out_dim
         self.input_space = input_space
         self.dtype = dtype
+        self.score_form = score_form
 
         # Kernel init: small normal with std = 1e-2 (matches paper reference
         # PVManifoldMLR.reset_parameters in the Chen et al. repo).
@@ -111,4 +126,5 @@ class PVMLR(nnx.Module):
             self.kernel[...],
             self.bias[...],
             c,
+            score_form=self.score_form,
         )

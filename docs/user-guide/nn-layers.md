@@ -77,6 +77,20 @@ activations; its constructor raises `ValueError` for any other. See the
 | `PoincareGaneaMLR` | Legacy Ganea head with a manifold-valued bias requiring `riemannian_adam`; prefer `PoincarePPMLR`. |
 | `PoincareBusemannMLR` / `HyperboloidBusemannMLR` | Busemann point-to-horosphere heads; support `input_space="tangent"`. |
 
+`HyperboloidFGGMLR`, `PoincarePPMLR`, `PVMLR` and `PoincareVQMLR` take `score_form="combined"`
+as well, for inputs at a large radius near hyperplanes with large offsets. On `PoincarePPMLR` with
+ball input the error still grows with the input's radius; `input_space="tangent"` avoids this.
+`PoincareGaneaMLR` and the Busemann heads have no `score_form`
+([Regression & MLR](../api-reference/nn-layers/regression.md#score-form)).
+
+The combined form costs memory. Where the direct form computes one matrix product of the inputs
+with the hyperplane normals, the combined form evaluates the difference of every input direction
+from every normal, an array of shape (batch, classes, dim), and its gradient can hold that array
+in memory. In float32 it takes 0.52 GB for a batch of 256 at 1,000 classes and dimension 512, and
+4.3 GB for a `PoincareVQMLR` over 16,384 spatial tokens with 1,024 codes of dimension 64. The
+default `"direct"` is therefore the choice for many classes and for large token grids, and
+`"combined"` for a head whose inputs lie far from the origin near a hyperplane with a large offset.
+
 ### Vector quantization (Poincaré)
 
 | Layer | When to pick |
@@ -195,7 +209,7 @@ number for the kernel or codebook, and its meaning depends on the layer:
 | `PoincareGaneaLinear` | Normal `std = 1 / sqrt(in_dim)`, `ManifoldParam` bias `N(0, 0.01²)` | Keeps initial outputs away from the ball boundary. |
 | `PoincareGaneaMLR` / `PoincarePPMLR` | Normal `std = (2 · in_dim · out_dim)^{-0.5}`, bias `N(0, 0.01²)` | Prevents initial row norms from growing as `sqrt(in_dim)` and saturating logits. |
 | `HyperboloidFHCNNMLR` | Normal `std = (2 · (in_dim - 1) · out_dim)^{-0.5}`, bias `N(0, 0.01²)` | Same scaling over spatial fan-in `in_dim - 1`; differs from Bdeir et al. (2024)'s `U(-1 / sqrt(in_dim - 1), 1 / sqrt(in_dim - 1))`. |
-| `HyperboloidBusemannLinear` / `PoincareBusemannLinear` | Weight-norm normal `std = (2 · in_spatial · out_spatial)^{-0.5}`, bias `0` | `HyperboloidBusemannMLR` and `PoincareBusemannMLR` use `std = in_spatial^{-0.5}`, bias `0`. |
+| `HyperboloidBusemannLinear` / `PoincareBusemannLinear` | Weight-norm normal `std = (2 · in_spatial · out_spatial)^{-0.5}`, bias `0` | `HyperboloidBusemannMLR` and `PoincareBusemannMLR` use `std = in_spatial^{-0.5}`, bias `0`. With `tanh` or no activation, a stack of these layers with nothing normalizing between them contracts to the origin at init: a square layer shrinks the scaled radius about 30 times at 512 dimensions and 12 times at 64, and the first layer's gradient vanishes. A normalization layer between the layers prevents this (`HyperboloidGyroBatchNorm` followed by `hyperboloid_tanh` keeps the radius between 0.34 and 0.98, although the distance between two inputs still shrinks 13 to 23 times over eight layers), and so does an activation gain that offsets the init scale (`tanh(4u)` works; `tanh(3u)` and `tanh(8u)` fail). These numbers are for `HyperboloidBusemannLinear`; `PoincareBusemannLinear` with `tanh` contracts in the same way. No init scale alone repairs it for every input radius and depth, because every logit carries the same term `alpha·log(cosh a)/√c`, quadratic in the input's scaled radius `a` near the origin: below a critical scale the stack contracts to the origin, above it every input is driven to one common radius and the distances between inputs collapse. |
 | `PVLinear` / `PVConv2D` | He normal `std = sqrt(2 / fan_in)` (`init_scale=None`), bias `U(-1e-3, 1e-3)` | Proper velocity is unconstrained $\mathbb{R}^n$; `init_scale=1e-2` restores the Chen et al. (2026) MLR scale. |
 | `PVMLR` | Normal `std = 1e-2`, bias `U(-1e-3, 1e-3)` | Small initial logits matching Chen et al. (2026). |
 

@@ -12,13 +12,14 @@ from flax import nnx
 from jax.typing import DTypeLike
 from jaxtyping import Array, Float
 
-from hyperbolix.manifolds.hyperboloid import _check_mlr_score_form
+from hyperbolix.manifolds._mlr_common import _mlr_combined_arg, _offset_sign
+from hyperbolix.manifolds.hyperboloid import _check_mlr_score_form, _mlr_combined_hyperboloid_w
 from hyperbolix.manifolds.protocol import ScalarCurvature
-from hyperbolix.utils.math_utils import asinh
+from hyperbolix.utils.math_utils import asinh, sinh
 
 from ..utils.precision import MATMUL_PRECISION
 from ._helpers import init_dtype
-from .hyperboloid_core import build_spacelike_V
+from .hyperboloid_core import _spacelike_offsets, build_spacelike_V
 from .hyperboloid_linear import _cast_to_compute_dtype, _check_input_space, _layer_hyperboloid
 
 
@@ -50,10 +51,12 @@ class HyperboloidFHCNNMLR(nnx.Module):
         How the score's ``asinh`` argument is evaluated: ``"direct"`` (default) or ``"combined"``, as
         in :meth:`~hyperbolix.manifolds.hyperboloid.Hyperboloid.compute_mlr`. ``"combined"`` regroups
         the argument so that a large offset ``|√c·bias|`` does not multiply the float32 error of a
-        far input near its hyperplane, as it does in the direct form; it evaluates
-        batch·out_dim·(in_dim - 1) differences elementwise, where the direct form is one matrix
-        product.
-        Static, like ``input_space``.
+        far input near its hyperplane, as it does in the direct form. It evaluates one
+        (batch, out_dim, in_dim - 1) array of differences, where the direct form is one matrix
+        product. Its gradient can hold that array in memory: in float32 it is 0.52 GB at batch 256,
+        1,000 classes and 512 spatial dimensions. ``"direct"`` is therefore the choice for many
+        classes or a large batch, and ``"combined"`` for inputs far from the origin near a hyperplane
+        with a large offset. Static, like ``input_space``.
 
     Notes
     -----
@@ -178,6 +181,39 @@ class HyperboloidFGGMLR(nnx.Module):
     param_dtype : DTypeLike
         Storage dtype of the trainable parameters (default: jnp.float32). The parameters
         are cast to the compute dtype.
+    score_form : str
+        How the logit's ``asinh`` argument is evaluated: ``"direct"`` (default), the product
+        ``x @ V`` above, or ``"combined"`` (see Notes). The combined form evaluates one
+        (batch, out_dim, in_dim - 1) array of differences, and its gradient can hold that array in
+        memory: in float32 it is 0.52 GB at batch 256, 1,000 classes and 512 spatial dimensions.
+        ``"direct"`` is therefore the choice for many classes or a large batch, and ``"combined"`` for
+        inputs far from the origin near a hyperplane with a large offset. Static. Any other value
+        raises ``ValueError``.
+
+    Notes
+    -----
+    Score forms:
+        Column ``k`` of ``V`` is ``(-n·sinh(beta), w·cosh(beta))`` with ``w`` the kernel column,
+        ``n = √(‖w‖² + eps)``, ``beta = -√c·b·g/n`` (clamped to ±100) and ``g = ‖w‖²/(‖w‖² + eps)``. The
+        logit is therefore ``asinh(n·A)/√c`` with the hyperboloid MLR argument
+        ``A = √c·(cosh(beta)·q - sinh(beta)·x₀)``, normal ``ẑ = w/n`` and ``q = ⟨x_s, ẑ⟩``. Near its
+        hyperplane a float32 logit of the direct form loses about ``eps·n·e^{a+|beta|}/4`` (``a`` the
+        scaled radius of ``x``; about 0.3 at ``a = 10``, ``beta = 4`` on an A100).
+
+        ``"combined"`` evaluates ``A`` as ``√c·(e^{-|beta|}·q - sinh(beta)·w)`` with the Busemann
+        argument ``w = x₀ - sign(beta)·q`` in chord form, as
+        :meth:`~hyperbolix.manifolds.hyperboloid.Hyperboloid.compute_mlr` does. ``ẑ = w/n`` has norm
+        ``√g < 1``, so the chord carries the deficit ``1 - g = eps/(‖w‖² + eps)``, formed in closed form
+        (left out, it moves the float64 logit of an input near the hyperplane by 1.5e-2 at ``a = 10``,
+        ``beta = 4``, ``‖w‖ = 1``). ``n``, ``beta``, ``ẑ``, the deficit and the offset factors are formed in the wider
+        of the parameter and input dtypes and rounded once, as ``V`` is for the direct form; the
+        product ``x_s @ ẑ`` stays at ``MATMUL_PRECISION``. The value is the direct form's for an
+        input on the sheet of the ``c`` passed at call time, and so are the derivatives for an
+        input built with that ``c``; at a fixed stored input the derivative in ``c`` and the gradient
+        in the input differ from the direct form's by a multiple of the sheet's normal, as for
+        :class:`HyperboloidFHCNNMLR`. An infinite or NaN time
+        coordinate gives NaN logits for its row. Past ``|beta| = 87.8`` (float32) both forms
+        compute with the clipped ``sinh`` of ``math_utils``.
 
     References
     ----------
@@ -195,15 +231,18 @@ class HyperboloidFGGMLR(nnx.Module):
         eps: float = 1e-7,
         dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
+        score_form: str = "direct",
     ):
         if init not in ("default", "mlr"):
             raise ValueError(f"init must be 'default' or 'mlr', got '{init}'")
+        _check_mlr_score_form(score_form)
 
         in_spatial = in_dim - 1  # I
         self.in_dim = in_dim
         self.out_dim = out_dim
         self.eps = eps
         self.dtype = dtype
+        self.score_form = score_form
 
         # Hyperplane normals (spatial) and bias offsets
         # Reference computes std from ambient dimension (in_dim)
@@ -244,6 +283,11 @@ class HyperboloidFGGMLR(nnx.Module):
         # 1. Build V_mink from (z, a) in the wider of the parameter and input dtypes, then round it
         # to the input dtype once (see `_fgg_linear_forward`); a no-op for equal dtypes.
         v_dtype = jnp.promote_types(self.kernel[...].dtype, x_BAi.dtype)
+        # Checked at every call, as the manifold methods of the other heads do: an attribute set to
+        # an unknown value after construction must not select the direct form silently.
+        _check_mlr_score_form(self.score_form)
+        if self.score_form == "combined":
+            return self._combined_logits(x_BAi, c, v_dtype)
         V_AiK = build_spacelike_V(self.kernel[...].astype(v_dtype), self.bias[...].astype(v_dtype), c, eps=self.eps)  # (Ai, K)
         V_AiK = V_AiK.astype(x_BAi.dtype)
 
@@ -262,3 +306,29 @@ class HyperboloidFGGMLR(nnx.Module):
         logits_BK = asinh(sqrt_c * mink_BK) / sqrt_c  # (B, K)
 
         return logits_BK
+
+    def _combined_logits(
+        self, x_BAi: Float[Array, "batch in_dim"], c: Array, v_dtype: jnp.dtype
+    ) -> Float[Array, "batch out_dim"]:
+        """``score_form="combined"``: ``asinh(n·A)/√c`` with ``A`` in the hyperboloid's combined form."""
+        dtype = x_BAi.dtype
+        # Per-class quantities in the wider of the parameter and input dtypes, rounded once.
+        kernel_IK, bias_K = self.kernel[...].astype(v_dtype), self.bias[...].astype(v_dtype)
+        norm_sq_K, norm_K, beta_K = _spacelike_offsets(kernel_IK, bias_K, c, self.eps)  # (K,) each
+        zh_KI = (kernel_IK / norm_K[None, :]).T  # w/n, norm √g < 1
+        deficit_K = self.eps / (norm_sq_K + self.eps)  # 1 - g = 1 - ‖w/n‖², in closed form
+        sign_K = _offset_sign(beta_K)
+        exp_neg_abs_beta_K = jnp.exp(-(sign_K * beta_K))
+        sinh_beta_K = sinh(beta_K)
+        zh_KI = zh_KI.astype(dtype)
+        norm_1K, deficit_1K, sign_1K, exp_neg_abs_beta_1K, sinh_beta_1K = (
+            t.astype(dtype)[None, :] for t in (norm_K, deficit_K, sign_K, exp_neg_abs_beta_K, sinh_beta_K)
+        )
+
+        x0_B1, x_s_BI = x_BAi[:, 0:1], x_BAi[:, 1:]
+        # Pinned HIGHEST, as the direct form's x @ V: q enters the argument as a difference.
+        q_BK = jnp.einsum("bi,ki->bk", x_s_BI, zh_KI, precision=MATMUL_PRECISION)  # ⟨x_s, w/n⟩
+        sqrt_c = jnp.sqrt(c)
+        w_BK = _mlr_combined_hyperboloid_w(x0_B1, x_s_BI, q_BK, zh_KI, deficit_1K, sign_1K, sqrt_c, c)
+        arg_BK = _mlr_combined_arg(q_BK, w_BK, exp_neg_abs_beta_1K, sinh_beta_1K)  # A/√c
+        return asinh(sqrt_c * norm_1K * arg_BK) / sqrt_c  # (B, K)
