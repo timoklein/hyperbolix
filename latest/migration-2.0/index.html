@@ -1589,10 +1589,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#what-changed-and-why" class="md-nav__link">
+  <a href="#what-changed" class="md-nav__link">
     <span class="md-ellipsis">
       
-        What changed and why
+        What changed
       
     </span>
   </a>
@@ -1816,10 +1816,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#what-changed-and-why" class="md-nav__link">
+  <a href="#what-changed" class="md-nav__link">
     <span class="md-ellipsis">
       
-        What changed and why
+        What changed
       
     </span>
   </a>
@@ -2002,15 +2002,22 @@
 
 
 <h1 id="migrating-from-17-to-20">Migrating from 1.7 to 2.0<a class="headerlink" href="#migrating-from-17-to-20" title="Permanent link">&para;</a></h1>
-<h2 id="what-changed-and-why">What changed and why<a class="headerlink" href="#what-changed-and-why" title="Permanent link">&para;</a></h2>
-<p>Hyperbolix 2.0 standardizes names, dimensions, curvature passing, and initialization across the library.
-The neural network package <code>hyperbolix.nn_layers</code> is now <code>hyperbolix.nn</code>, and every layer class is named geometry-first (<code>Hyperboloid*</code>, <code>Poincare*</code>, <code>PV*</code>).
-Manifolds no longer store curvature (<code>c</code>), and layers no longer accept a <code>manifold_module</code> argument because each class fixes its own geometry; instead, every layer accepts <code>dtype</code> (compute and output dtype, with <code>None</code> matching the input) beside <code>param_dtype</code>.
-Curvature <code>c</code> is now passed positionally at every manifold method, layer call, and distribution call with no default, including <code>Euclidean</code>.
-All layer constructors are keyword-only, and every call takes tensors and <code>c</code> positionally followed by keyword-only options.
-Every Hyperboloid layer, norm, positional encoding, and <code>Hyperboloid.origin</code> takes the ambient dimension <code>d + 1</code> (time coordinate included) so every dimension argument equals the tensor's last axis.
-Width, initialization, and epsilon names are unified across layers (<code>in_dim</code>/<code>out_dim</code>/<code>dim</code>, <code>init</code>/<code>init_scale</code>/<code>init_gain</code>, <code>norm_eps</code>/<code>eps</code>), and several layers switch to norm-preserving default initializations.
-Parameter names, parameter shapes, and seeded draws (with the restored 1.7 init options) are unchanged, so 1.7 checkpoints load directly into 2.0 layers.</p>
+<p>This page maps every name, signature and default that changed from 1.7 to 2.0, and says how to
+restore the 1.7 behaviour where that is possible.</p>
+<h2 id="what-changed">What changed<a class="headerlink" href="#what-changed" title="Permanent link">&para;</a></h2>
+<p>The package <code>hyperbolix.nn_layers</code> is now <code>hyperbolix.nn</code>, and every layer class is named
+geometry-first (<code>Hyperboloid*</code>, <code>Poincare*</code>, <code>PV*</code>). Manifolds no longer store a curvature, and
+layers no longer take a <code>manifold_module</code>, because each class fixes its own geometry; every
+layer takes <code>dtype</code> (compute and output dtype, <code>None</code> follows the input) beside <code>param_dtype</code>.
+The curvature <code>c</code> is a required positional argument of every manifold method, layer call and
+distribution call, <code>Euclidean</code> included. Layer constructors are keyword-only, and every call
+takes its tensors and <code>c</code> positionally, followed by keyword-only options. Every Hyperboloid
+layer, norm, positional encoding and <code>Hyperboloid.origin</code> takes the ambient dimension <code>d + 1</code>,
+so every dimension argument equals the tensor's last axis. Width, initialization and epsilon
+names are unified (<code>in_dim</code>/<code>out_dim</code>/<code>dim</code>, <code>init</code>/<code>init_scale</code>/<code>init_gain</code>, <code>norm_eps</code>/<code>eps</code>),
+and several layers default to norm-preserving initializations. Parameter names, parameter
+shapes and seeded draws (with the restored 1.7 init options) are unchanged, so 1.7 checkpoints
+load directly into 2.0 layers.</p>
 <h2 id="package-and-submodule-renames">Package and submodule renames<a class="headerlink" href="#package-and-submodule-renames" title="Permanent link">&para;</a></h2>
 <table>
 <thead>
@@ -2341,10 +2348,8 @@ Parameter names, parameter shapes, and seeded draws (with the restored 1.7 init 
 </tbody>
 </table>
 <h2 id="keyword-only-constructors-and-positional-order-changes">Keyword-only constructors and positional order changes<a class="headerlink" href="#keyword-only-constructors-and-positional-order-changes" title="Permanent link">&para;</a></h2>
-<p>Every layer constructor in <code>hyperbolix.nn</code> is keyword-only (<code>*</code>) and takes no manifold argument.
-Every layer call takes its input tensor(s) and curvature <code>c</code> positionally, with every argument after <code>c</code> keyword-only: <code>layer(x, c, *, ...)</code>.
-The only layer calls with a different positional prefix are <code>HyperboloidResidual(x, y, c, *, weight=None)</code>, <code>HyperboloidRoPE(x, positions, c)</code>, <code>HyperboloidEmbedding(ids, c)</code>, <code>HyperboloidMoEGate(x)</code>, and <code>PoincareVQEmbedding.ema_update(z, indices, c, *, reset_key=None)</code>.</p>
-<p>The callables below changed positional argument order or moved previously positional arguments to keyword-only:</p>
+<p>Layer calls follow <code>layer(x, c, *, ...)</code>. The only layer calls with a different positional prefix are <code>HyperboloidResidual(x, y, c, *, weight=None)</code>, <code>HyperboloidRoPE(x, positions, c)</code>, <code>HyperboloidEmbedding(ids, c)</code>, <code>HyperboloidMoEGate(x)</code>, and <code>PoincareVQEmbedding.ema_update(z, indices, c, *, reset_key=None)</code>.</p>
+<p>The callables below changed their positional order or made positional arguments keyword-only:</p>
 <table>
 <thead>
 <tr>
@@ -2664,9 +2669,8 @@ The only layer calls with a different positional prefix are <code>HyperboloidRes
 </tbody>
 </table>
 <h2 id="dimensions-that-are-ambient-now">Dimensions that are ambient now<a class="headerlink" href="#dimensions-that-are-ambient-now" title="Permanent link">&para;</a></h2>
-<p>Every dimension argument in 2.0 equals the last axis of the tensor passed to or returned by the layer.
-On the hyperboloid, a point of spatial dimension <code>d</code> has ambient shape <code>(..., d + 1)</code> (time coordinate first), so every Hyperboloid layer, norm, positional encoding, and <code>Hyperboloid.origin</code> now accepts <code>d + 1</code>.</p>
-<p>The eight groups below shifted by <code>+1</code> relative to 1.7:</p>
+<p>On the hyperboloid, a point of spatial dimension <code>d</code> has ambient shape <code>(..., d + 1)</code>, time
+coordinate first. The eight groups below shifted by <code>+1</code>:</p>
 <table>
 <thead>
 <tr>
@@ -2788,7 +2792,7 @@ Internal widths that do not appear on user-facing tensors (<code>kv_lora_rank</c
 </span><span id="__span-1-28"><a id="__codelineno-1-28" name="__codelineno-1-28" href="#__codelineno-1-28"></a><span class="n">h</span> <span class="o">=</span> <span class="n">attn</span><span class="p">(</span><span class="n">h</span><span class="p">,</span> <span class="n">c</span><span class="p">,</span> <span class="n">causal</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
 </span></code></pre></div>
 <h2 id="arguments-that-lost-their-default">Arguments that lost their default<a class="headerlink" href="#arguments-that-lost-their-default" title="Permanent link">&para;</a></h2>
-<p>Each argument below is required in 2.0. Pass the 1.7 value listed in the right column to preserve existing call sites.</p>
+<p>Each argument below is required in 2.0. Pass the 1.7 default in the right column to keep the behaviour of an existing call site.</p>
 <table>
 <thead>
 <tr>
@@ -2982,8 +2986,8 @@ Internal widths that do not appear on user-facing tensors (<code>kv_lora_rank</c
 </tr>
 <tr>
 <td><code>compute_hyperbolic_delta</code>, <code>get_delta</code></td>
-<td>Reject any <code>version</code> other than <code>"average"</code> or <code>"smallest"</code> with <code>ValueError</code></td>
-<td>Pass <code>"average"</code> or <code>"smallest"</code></td>
+<td><code>version="smallest"</code> (which returned the maximum δ) is renamed <code>"max"</code>; any other value than <code>"average"</code> or <code>"max"</code> raises <code>ValueError</code></td>
+<td>Pass <code>"max"</code> for <code>"smallest"</code></td>
 </tr>
 </tbody>
 </table>

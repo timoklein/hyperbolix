@@ -1698,12 +1698,11 @@
 
 
 <h1 id="troubleshooting">Troubleshooting<a class="headerlink" href="#troubleshooting" title="Permanent link">&para;</a></h1>
-<p>This page starts from what you observe. Find the symptom in the table, then follow the link in
-the last column for the details. The rows are ordered from the most common problem to the
-rarest.</p>
-<p>The library lets a non-finite value propagate instead of replacing it with a finite one, so a
-model that diverges shows a NaN loss. Clipping points, inputs or the curvature to keep values
-finite hides that signal; find where the value diverged instead (last section of this page).</p>
+<p>Use this page when training misbehaves: find what you observe in the table, most common first,
+and follow the link for the details. The library lets a non-finite value propagate instead of
+replacing it with a finite one, so a diverging model shows a NaN loss. Clipping points, inputs or
+the curvature to keep values finite hides that signal; find where the value diverged instead
+(last section).</p>
 <table>
 <thead>
 <tr>
@@ -1715,83 +1714,88 @@ finite hides that signal; find where the value diverged instead (last section of
 <tbody>
 <tr>
 <td>The loss becomes NaN at one minibatch.</td>
-<td>A layer input diverged. On the hyperboloid, a point whose spatial part passes 1.84e19 (<code>a ≈ 45</code> at <code>c = 1</code>) has an infinite time coordinate. <code>HyperboloidPLFCLinear</code>, <code>HyperboloidILNNConv2D</code>, <code>HyperboloidBusemannLinear</code> and <code>HyperboloidGyroRMSNorm</code> pass it on as NaN, and <code>PoincarePPLinear</code>, <code>PoincarePPConv2D</code> and <code>PoincareBusemannLinear</code> give a NaN row for a non-finite score. The NaN row of <code>HyperboloidGyroRMSNorm</code> also makes the gradients of its scale and bias NaN, even when that row is masked out of the loss.</td>
-<td>Monitor <code>dist_0</code> (or the time coordinate) at the input of the failing layer, and bound the radius of the part of the model that feeds it. See <a href="../limits-by-layer/#inputs-past-the-float32-coordinate-limit">Inputs past the float32 coordinate limit</a>.</td>
+<td>A layer input diverged: on the hyperboloid, a spatial part past 1.84e19 (<code>a ≈ 45</code> at <code>c = 1</code>) has an infinite time coordinate, which most layers pass on as NaN.</td>
+<td>Monitor <code>dist_0</code> at the failing layer's input and bound the radius of what feeds it (<a href="../limits-by-layer/#inputs-past-the-float32-coordinate-limit">Inputs past the float32 coordinate limit</a>).</td>
 </tr>
 <tr>
-<td>Training never starts: gradients are about 0 from step 0, with no NaN and no warning.</td>
-<td>The init is too small. Each layer multiplies the input variation by a gain below 1, the gains compound over depth, and float32 rounds the variation away: the stack becomes a constant map.</td>
-<td>Keep each layer's default init. See <a href="../limits-by-layer/#initialization-and-depth">Initialization and depth</a>.</td>
+<td>The scale and bias of <code>HyperboloidGyroRMSNorm</code> get NaN gradients, though the NaN row is masked out of the loss.</td>
+<td>A non-finite input time coordinate gives an all-NaN output row, which reaches the parameters' gradients.</td>
+<td>Find the diverged input, as in the first row.</td>
 </tr>
 <tr>
-<td>Training diverges within a few steps after re-initializing layers with a standard Flax init (He, Xavier).</td>
-<td>Euclidean inits are too large for most hyperbolic layers: the first outputs land near the Poincaré boundary or far up the hyperboloid, where distances and gradients explode.</td>
-<td>Keep each layer's default, and tune it with the layer's own <code>init</code> and <code>init_scale</code> (<a href="../../nn-layers/#initialization-scales">Initialization scales</a>).</td>
+<td>Gradients are about 0 from step 0, with no NaN and no warning.</td>
+<td>The init is too small: per-layer gains below 1 compound over depth until float32 rounds the input variation away.</td>
+<td>Keep each layer's default init (<a href="../limits-by-layer/#initialization-and-depth">Initialization and depth</a>).</td>
 </tr>
 <tr>
-<td>Float32 results drift from float64 results, or accuracy drops for points far from the origin.</td>
-<td>Some points lie beyond the radius that the model holds in float32.</td>
-<td>Compute the largest scaled radius <code>a = √c · dist_0(x, c)</code> of your points and compare it with <a href="../limits-by-manifold/#how-far-each-model-reaches">How far each model reaches</a>. Past it, use float64 or a model that reaches further.</td>
+<td>Training diverges within a few steps after re-initializing layers with He or Xavier.</td>
+<td>Euclidean inits are too large for most hyperbolic layers.</td>
+<td>Keep each layer's default, tuned with its own <code>init</code> and <code>init_scale</code> (<a href="../../nn-layers/#initialization-scales">Initialization scales</a>).</td>
+</tr>
+<tr>
+<td>Float32 results drift from float64, or accuracy drops for far points.</td>
+<td>Some points lie beyond the radius the model holds in float32.</td>
+<td>Compare the largest <code>a = √c · dist_0(x, c)</code> with <a href="../limits-by-manifold/#how-far-each-model-reaches">How far each model reaches</a>; past it, use float64 or a model that reaches further.</td>
 </tr>
 <tr>
 <td>Results did not change after switching to float64.</td>
-<td>Casting only the data does nothing: a float32 manifold casts its inputs back to float32. Without <code>jax_enable_x64</code>, a float64 manifold computes in float32 and only warns.</td>
-<td>Enable x64 and build the manifold with <code>dtype=jnp.float64</code>, or pass <code>dtype=jnp.float64</code> to the layer (<a href="../precision-on-gpus/#float64-and-the-x64-mode">Float64</a>).</td>
+<td>Only the data was cast, or x64 mode is off.</td>
+<td>Enable x64 and build the manifold or the layer with <code>dtype=jnp.float64</code> (<a href="../precision-on-gpus/#float64-and-the-x64-mode">Float64</a>).</td>
 </tr>
 <tr>
 <td>A layer's output suddenly collapses to the origin, to zero or to its bias.</td>
-<td>A few sites turn an absurdly large finite input (near 1.84e19 in float32) into a finite point. Only a diverging model reaches them.</td>
-<td>Treat the collapse as divergence and check the radius of the layer's input. The sites are listed in <a href="../limits-by-layer/#inputs-past-the-float32-coordinate-limit">Inputs past the float32 coordinate limit</a>.</td>
+<td>A few sites turn an input near 1.84e19 (float32) into a finite point; only a diverging model gets there.</td>
+<td>Treat it as divergence (<a href="../limits-by-layer/#inputs-past-the-float32-coordinate-limit">Inputs past the float32 coordinate limit</a>).</td>
 </tr>
 <tr>
-<td>Attention weights are wrong but finite, for queries and keys far from the origin.</td>
-<td>The Lorentzian attention score cancels in float32 from about <code>a = 8</code>.</td>
-<td>A <code>HyperboloidGyroRMSNorm</code> in front of the layer, a smaller <code>c</code>, or <code>score_dtype=jnp.float64</code> (<a href="../limits-by-layer/#attention">Attention</a>).</td>
+<td>Attention weights are wrong but finite for far queries and keys.</td>
+<td>The Lorentzian score cancels in float32 from about <code>a = 8</code>.</td>
+<td>A <code>HyperboloidGyroRMSNorm</code> in front, a smaller <code>c</code>, or <code>score_dtype=jnp.float64</code> (<a href="../limits-by-layer/#attention">Attention</a>).</td>
 </tr>
 <tr>
-<td>A hyperboloid head after a convolutional trunk sees points an order of magnitude farther out than its init expects.</td>
-<td>Flattening with <code>reshape</code> or <code>Hyperboloid.hcat</code> inflates the radius by about <code>√(H'·W')</code> for an <code>H' × W'</code> feature map.</td>
+<td>A hyperboloid head after a convolutional trunk sees points far beyond what its init expects.</td>
+<td>Flattening with <code>reshape</code> or <code>Hyperboloid.hcat</code> inflates the radius by about <code>√(H'·W')</code>.</td>
 <td>Flatten with <code>hyperboloid_flatten2d</code> (<a href="../limits-by-layer/#convolutions-and-flattening">Convolutions and flattening</a>).</td>
 </tr>
 <tr>
 <td>A parameter stops moving, and its gradient is exactly 0.</td>
-<td>The argument of the library's <code>cosh</code> or <code>sinh</code> passed their clip at ±87.8 (float32) or ±702.7 (float64): past it the value is constant. The argument has already diverged.</td>
-<td>Bound what feeds the operation. Inside the valid range the clip changes neither value nor gradient.</td>
+<td>The argument of the library's <code>cosh</code> or <code>sinh</code> passed their clip at ±87.8 (float32) or ±702.7 (float64), and has already diverged.</td>
+<td>Bound what feeds the operation; inside the range the clip changes nothing.</td>
 </tr>
 <tr>
 <td>A parameter behind <code>jnp.arcsinh</code> or <code>jnp.arccosh</code> in your own code stops moving.</td>
-<td>On jax 0.9, JAX's derivative rules square the argument. Past 1.84e19 (float32) the square overflows and the derivative is exactly 0, while the value is right (jax-ml/jax#40634). jax 0.12 does not show it.</td>
-<td>Use <code>hyperbolix.utils.math_utils.asinh</code> wherever the argument can grow exponentially; every library call goes through it.</td>
+<td>On jax 0.9 their derivative squares the argument, which overflows past 1.84e19 (float32) to a zero derivative (jax-ml/jax#40634); jax 0.12 does not.</td>
+<td>Use <code>hyperbolix.utils.math_utils.asinh</code>.</td>
 </tr>
 <tr>
 <td>The curvature stops moving.</td>
 <td>It is clipped with <code>jnp.clip</code>, whose gradient is 0 past the bound.</td>
-<td>Learn the curvature with <code>LearnableCurvature</code>, whose clamp passes gradients that point back inside (<a href="../derivatives-and-curvature/#learnable-curvature">Curvature</a>).</td>
+<td>Use <code>LearnableCurvature</code> (<a href="../derivatives-and-curvature/#learnable-curvature">Learnable curvature</a>).</td>
 </tr>
 <tr>
 <td>Hyperboloid points drift off the sheet during training.</td>
-<td>A Euclidean update of all ambient coordinates does not keep the constraint.</td>
-<td>Call <code>proj</code> on the updated points, rebuild them from their spatial part with <code>spatial_to_hyperboloid(x[..., 1:], c)</code>, or use <code>ProperVelocity</code>, which has no constraint (<a href="../limits-by-manifold/#projection-and-membership-checks">Projection</a>).</td>
+<td>A Euclidean update of all ambient coordinates breaks the constraint.</td>
+<td><code>proj</code>, <code>spatial_to_hyperboloid(x[..., 1:], c)</code>, or <code>ProperVelocity</code> (<a href="../limits-by-manifold/#projection-and-membership-checks">Projection</a>).</td>
 </tr>
 <tr>
-<td>GPU and CPU give different float32 results.</td>
-<td>TF32 in matrix products on Ampere and Hopper GPUs, the size of a product, the fusion autotuner, or subnormal numbers.</td>
-<td>See <a href="../precision-on-gpus/">Precision on GPUs</a>.</td>
-</tr>
-<tr>
-<td>One sample evaluated alone differs from the same sample inside a batch, on a GPU.</td>
-<td>XLA runs small float32 products at full precision and larger ones in TF32.</td>
+<td>GPU and CPU give different float32 results, or a sample alone differs from the same sample in a batch.</td>
+<td>TF32 in matrix products on Ampere and Hopper GPUs, applied only to larger products.</td>
 <td>Set the matrix-product precision to <code>"highest"</code> (<a href="../precision-on-gpus/#tf32-in-float32-matrix-products">TF32</a>).</td>
 </tr>
 <tr>
-<td>The same code gives different rounding in two GPU processes.</td>
-<td>XLA's fusion autotuner can pick a different program when the GPU is busy while it compiles.</td>
-<td>Set <code>XLA_FLAGS=--xla_gpu_experimental_enable_fusion_autotuner=false</code> (<a href="../precision-on-gpus/#differences-between-backends-and-processes">Backends and processes</a>).</td>
+<td>GPU and CPU still differ under <code>"highest"</code>, for tiny norms.</td>
+<td>GPUs keep float32 subnormal numbers; XLA on CPU flushes them to zero.</td>
+<td>Nothing (<a href="../precision-on-gpus/#differences-between-backends-and-processes">Backends and processes</a>).</td>
 </tr>
 <tr>
-<td>Two runs that differ only in <code>jax_enable_x64</code> give different float32 results.</td>
-<td>A few computations round differently under x64 (listed in <a href="../precision-on-gpus/#float64-and-the-x64-mode">Float64</a>).</td>
-<td>Compare such runs under the same x64 setting.</td>
+<td>The same code rounds differently in two GPU processes.</td>
+<td>XLA's fusion autotuner picked a different program on a busy GPU.</td>
+<td><code>XLA_FLAGS=--xla_gpu_experimental_enable_fusion_autotuner=false</code> (<a href="../precision-on-gpus/#differences-between-backends-and-processes">Backends and processes</a>).</td>
+</tr>
+<tr>
+<td>Runs that differ only in <code>jax_enable_x64</code> give different float32 results.</td>
+<td>A few computations round differently under x64.</td>
+<td>Compare such runs under the same setting (<a href="../precision-on-gpus/#float64-and-the-x64-mode">Float64</a>).</td>
 </tr>
 </tbody>
 </table>

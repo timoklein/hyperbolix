@@ -1852,12 +1852,9 @@
 
 
 <h1 id="limits-by-manifold">Limits by manifold<a class="headerlink" href="#limits-by-manifold" title="Permanent link">&para;</a></h1>
-<p>Each model of hyperbolic space stores a point in different coordinates, and the coordinates
-decide how far from the origin a point can lie before rounding destroys it. This page lists,
-for each model, where its operations stop and what to do there.</p>
-<p>Radii are given as the scaled radius <code>a = √c · d(0, x)</code>: the distance to the origin in units of
-the curvature radius. A limit stated in <code>a</code> holds for every curvature <code>c</code>. <code>eps</code> is the machine
-epsilon of the dtype (1.2e-7 for float32, 2.2e-16 for float64).</p>
+<p>Use this page to find where an operation on one model of hyperbolic space stops being accurate,
+and what to do there. Radii are scaled radii <code>a = √c · d(0, x)</code>, and <code>eps</code> is the machine
+epsilon of the dtype (<a href="../">Numerical stability</a>).</p>
 <h2 id="how-far-each-model-reaches">How far each model reaches<a class="headerlink" href="#how-far-each-model-reaches" title="Permanent link">&para;</a></h2>
 <table>
 <thead>
@@ -1871,7 +1868,7 @@ epsilon of the dtype (1.2e-7 for float32, 2.2e-16 for float64).</p>
 <tbody>
 <tr>
 <td><code>Hyperboloid</code></td>
-<td>no fixed radius: the error grows with <code>a</code> (first row of the <a href="./#hyperboloid">Hyperboloid</a> table); coordinates overflow at <code>a ≈ 45</code></td>
+<td>no fixed radius: the error grows with <code>a</code> (<a href="./#hyperboloid">Hyperboloid</a>); coordinates overflow at <code>a ≈ 45</code></td>
 <td>overflow at <code>a ≈ 356</code></td>
 <td>the rounding of the stored point, <code>eps · sinh(a) / √c</code></td>
 </tr>
@@ -1895,7 +1892,7 @@ epsilon of the dtype (1.2e-7 for float32, 2.2e-16 for float64).</p>
 </tr>
 <tr>
 <td><code>Klein</code></td>
-<td><code>a = 6.32</code>; the error is already 1e-3 at <code>a = 6</code></td>
+<td><code>a = 6.32</code></td>
 <td><code>a = 13.86</code></td>
 <td>half the ball's radius, and an error that grows as <code>e^(2a)</code></td>
 </tr>
@@ -1911,9 +1908,9 @@ epsilon of the dtype (1.2e-7 for float32, 2.2e-16 for float64).</p>
 in float64 (<code>Poincare(dtype=jnp.float64)</code>, with <code>jax_enable_x64</code>), or move to the hyperboloid
 or the proper-velocity model, which have no ceiling.</p>
 <h2 id="hyperboloid">Hyperboloid<a class="headerlink" href="#hyperboloid" title="Permanent link">&para;</a></h2>
-<p>Below the limits in this table, <code>dist</code>, <code>sqdist</code>, <code>logmap</code>, <code>expmap</code>, <code>ptransp</code>,
-<code>tangent_inner</code>, <code>tangent_norm</code>, <code>busemann</code> and <code>gyro_difference</code> lose no digits to
-cancellation, also for two far points that lie close together.</p>
+<p>Below these limits, <code>dist</code>, <code>sqdist</code>, <code>logmap</code>, <code>expmap</code>, <code>ptransp</code>, <code>tangent_inner</code>,
+<code>tangent_norm</code>, <code>busemann</code> and <code>gyro_difference</code> lose no digits to cancellation, also for two far
+points that lie close together.</p>
 <table>
 <thead>
 <tr>
@@ -1926,13 +1923,13 @@ cancellation, also for two far points that lie close together.</p>
 <tbody>
 <tr>
 <td>any operation on a stored point</td>
-<td>The point itself is rounded when it is stored. A displacement below <code>eps · sinh(a) / √c</code> is lost, and no formula recovers it.</td>
+<td>Storing rounds the point: a displacement below <code>eps · sinh(a) / √c</code> is lost, and no formula recovers it.</td>
 <td>float32: a distance of 1 between two points at the same radius in different directions is off by a median 4e-4 at <code>a = 12</code> and a few percent at <code>a = 16.6</code></td>
 <td>float64 for points this far out</td>
 </tr>
 <tr>
 <td>your own formula with <code>minkowski_inner(x, y)</code></td>
-<td>It subtracts two huge numbers. Every digit of the result is noise.</td>
+<td>It subtracts two huge numbers; every digit of the result is noise.</td>
 <td><code>√c · (d(0,x) + d(0,y) − d(x,y))</code> above 15.9 (float32) or 36.0 (float64)</td>
 <td>build it from <code>dist</code>, <code>logmap</code>, <code>ptransp</code>, <code>gyro_difference</code> or <code>busemann</code></td>
 </tr>
@@ -1944,15 +1941,15 @@ cancellation, also for two far points that lie close together.</p>
 </tr>
 <tr>
 <td><code>tangent_proj</code>, <code>egrad2rgrad</code> on an arbitrary ambient vector</td>
-<td>They lose digits at large radius. The lost digits were never in the vector, so no formula does better.</td>
+<td>They lose digits at large radius; the digits were never in the vector, so no formula does better.</td>
 <td>large <code>a</code></td>
 <td>pass a vector that is tangent already: the output of <code>logmap</code> or <code>ptransp</code></td>
 </tr>
 <tr>
 <td><code>busemann</code>: gradient at a far point</td>
-<td>With jax 0.12 the float32 gradient stays within 2e-6 of float64, for random directions, until the point overflows. With jax 0.9 on CPU the input gradient degrades earlier.</td>
-<td>jax 0.12.1: up to the overflow at <code>a ≈ 45</code> (<code>c = 1</code>); jax 0.9.1 on CPU: from <code>a ≈ 40</code></td>
-<td>with jax 0.9, in the Busemann layers, pass tangent vectors (<code>input_space="tangent"</code>)</td>
+<td>With jax 0.9 on CPU the input gradient degrades before the point overflows (<a href="../limits-by-layer/#busemann-layers">Busemann layers</a>).</td>
+<td>jax 0.9.1, <code>a ≈ 40</code></td>
+<td>with jax 0.9, pass tangent vectors to the Busemann layers</td>
 </tr>
 <tr>
 <td><code>proj</code>, <code>dist_0</code></td>
@@ -1988,16 +1985,15 @@ cancellation, also for two far points that lie close together.</p>
 </table>
 <p>To build a point that lies exactly on the sheet, compute it from its spatial part with
 <code>spatial_to_hyperboloid</code>. A NaN or <code>inf</code> in a coordinate or in <code>c</code> stays NaN or <code>inf</code> in the
-result: the library does not replace it with a finite number, so a diverged model shows.</p>
+result, so a diverged model shows.</p>
 <h2 id="proper-velocity">Proper velocity<a class="headerlink" href="#proper-velocity" title="Permanent link">&para;</a></h2>
 <p>Every operation converts to the hyperboloid, computes there and converts back, and the
-conversion is exact. The table above therefore holds for <code>ProperVelocity</code> too, with one
-difference: <code>ProperVelocity.dist_0</code> stays correct when every coordinate is below 1.1e-19.
-<code>dist(x, x)</code> and <code>logmap(x, x)</code> are exactly zero with a finite gradient.</p>
+conversion is exact. The hyperboloid table therefore holds for <code>ProperVelocity</code> too, except that
+<code>ProperVelocity.dist_0</code> stays correct when every coordinate is below 1.1e-19. <code>dist(x, x)</code> and
+<code>logmap(x, x)</code> are exactly zero with a finite gradient.</p>
 <h2 id="poincare-ball">Poincaré ball<a class="headerlink" href="#poincare-ball" title="Permanent link">&para;</a></h2>
 <p>Below the ceiling, <code>dist</code>, <code>logmap</code>, <code>addition</code>, <code>expmap</code> and <code>ptransp</code> lose no digits near
-the boundary. <code>addition</code>, <code>expmap</code> and the layers already project their result, so no extra
-<code>proj</code> call is needed after them.</p>
+the boundary. <code>addition</code>, <code>expmap</code> and the layers already project their result.</p>
 <table>
 <thead>
 <tr>
@@ -2010,19 +2006,19 @@ the boundary. <code>addition</code>, <code>expmap</code> and the layers already 
 <tbody>
 <tr>
 <td>storing a point: <code>proj</code>, <code>expmap_0</code></td>
-<td>A point beyond the ceiling is stored at the ceiling. Radii 14 and 20 give the same point, and <code>logmap_0(expmap_0(v))</code> returns the ceiling instead of <code>v</code>.</td>
+<td>A point beyond the ceiling is stored at the ceiling, so <code>logmap_0(expmap_0(v))</code> returns the ceiling.</td>
 <td><code>a = 12.65</code> (float32), 27.73 (float64), at every <code>c</code></td>
 <td>float64, or the hyperboloid</td>
 </tr>
 <tr>
 <td>the conformal factor <code>λ(x) = 2 / (1 − c‖x‖²)</code></td>
-<td>It grows as <code>e^a / 2</code>, and every gradient is scaled by it. <code>proj</code> caps it.</td>
+<td>It grows as <code>e^a / 2</code> and scales every gradient. <code>proj</code> caps it.</td>
 <td>cap 1.6e5 (float32), 5.5e11 (float64)</td>
 <td>for larger radii change the model; do not shrink the margin of <code>proj</code></td>
 </tr>
 <tr>
 <td><code>expmap</code> from a far base point</td>
-<td>A long step does not saturate. The error that remains is the rounding of the base point.</td>
+<td>A long step does not saturate; the rounding of the base point remains.</td>
 <td>float32: 6.6e-4 relative at <code>a = 10</code></td>
 <td>float64 for far base points</td>
 </tr>
@@ -2048,10 +2044,9 @@ the boundary. <code>addition</code>, <code>expmap</code> and the layers already 
 </table>
 <h2 id="stereographic">Stereographic<a class="headerlink" href="#stereographic" title="Permanent link">&para;</a></h2>
 <p>For <code>c &gt; 0</code> the model is the Poincaré ball and the table above holds. <code>geodesic(t, x, y, c)</code>
-stores a point at distance <code>t · d(x, y)</code> from <code>x</code>, which float32 caps at the ceiling;
-<code>t = 1/2</code> is always inside it.</p>
-<p>For <code>c &lt; 0</code> the model is a sphere. It has no boundary, but one point that the coordinates
-cannot represent: the antipode of the origin.</p>
+stores a point at distance <code>t · d(x, y)</code> from <code>x</code>, which float32 caps at the ceiling; <code>t = 1/2</code>
+is always inside it. For <code>c &lt; 0</code> the model is a sphere, with one point the coordinates cannot
+represent: the antipode of the origin.</p>
 <table>
 <thead>
 <tr>
@@ -2066,7 +2061,7 @@ cannot represent: the antipode of the origin.</p>
 <td><code>logmap(y, x, c)</code> with <code>y</code> the antipode of <code>x</code></td>
 <td>NaN: the map has no value there.</td>
 <td>exactly antipodal</td>
-<td>none needed next to it: 0.01 rad short of the antipode the float32 error is at most 5.7e-5</td>
+<td>none needed 0.01 rad short of it</td>
 </tr>
 <tr>
 <td><code>dist</code> of a nearly antipodal pair</td>
@@ -2097,7 +2092,7 @@ error does not depend on how close the two points are.</p>
 </tr>
 <tr>
 <td>mapping points in: <code>poincare_to_klein</code>, <code>hyperboloid_to_klein</code>, <code>pv_to_klein</code></td>
-<td>The maps do not project. A far point is then read at a smaller radius than its own.</td>
+<td>The maps do not project, so a far point is read at a smaller radius than its own.</td>
 <td>beyond <code>a ≈ 6.67</code> (float32), 14.21 (float64)</td>
 <td>call <code>Klein.proj</code> on the mapped points</td>
 </tr>
@@ -2124,7 +2119,7 @@ separations. <code>ptransp</code> preserves the length of the transported vector
 <tbody>
 <tr>
 <td>any operation on a stored point</td>
-<td>The rounding of a stored point grows with its distance <code>δ</code> from the vertical axis through <code>e_n / √c</code>, not with its height: about <code>0.2 · eps · cosh(√c · δ) / √c</code>.</td>
+<td>The rounding grows with the point's distance <code>δ</code> from the vertical axis through <code>e_n / √c</code>, not with its height: about <code>0.2 · eps · cosh(√c · δ) / √c</code>.</td>
 <td>grows with <code>δ</code></td>
 <td>float64 for points far from the axis</td>
 </tr>
@@ -2143,7 +2138,7 @@ separations. <code>ptransp</code> preserves the length of the transported vector
 <tr>
 <td>a step taken as <code>x + v</code></td>
 <td>It leaves the half-space for large downward steps.</td>
-<td>33 % of random steps of length 3</td>
+<td>large downward steps</td>
 <td><code>retraction(v, x, c)</code></td>
 </tr>
 <tr>
@@ -2157,10 +2152,10 @@ separations. <code>ptransp</code> preserves the length of the transported vector
 <h2 id="projection-and-membership-checks">Projection and membership checks<a class="headerlink" href="#projection-and-membership-checks" title="Permanent link">&para;</a></h2>
 <p>The library applies <code>proj</code> wherever its own operations need it. Call it yourself only on points
 you build: raw parameters, data loaded from disk, ambient vectors made by hand.</p>
-<p><code>is_in_manifold</code> and <code>is_in_tangent_space</code> use the tolerance <code>sqrt(eps)</code> when <code>atol</code> is <code>None</code>:
-3.45e-4 in float32 and 1.49e-8 in float64. A value you pass is used as given. On the
-hyperboloid a point on the sheet passes the default at every radius. <code>ProperVelocity</code>,
-<code>HalfSpace</code> and <code>Euclidean</code> have no constraint to relax: they accept <code>atol</code> and ignore it.</p>
+<p><code>is_in_manifold</code> and <code>is_in_tangent_space</code> use the tolerance <code>sqrt(eps)</code> when <code>atol</code> is <code>None</code>
+(3.45e-4 in float32, 1.49e-8 in float64) and a value you pass as given. On the hyperboloid a
+point on the sheet passes the default at every radius. <code>ProperVelocity</code>, <code>HalfSpace</code> and
+<code>Euclidean</code> have no constraint to relax: they accept <code>atol</code> and ignore it.</p>
 
 
 

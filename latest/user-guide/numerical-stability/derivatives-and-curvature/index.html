@@ -1852,11 +1852,11 @@
 
 
 <h1 id="derivatives-and-curvature">Derivatives and curvature<a class="headerlink" href="#derivatives-and-curvature" title="Permanent link">&para;</a></h1>
-<p>A formula that is exact in value can still have a wrong or non-finite derivative at a few
-special inputs: the origin, two coincident points, two points on one ray, and <code>c = 0</code>. Models
-reach these inputs in practice, through zero-initialized branches, padding with the origin,
-rows zeroed by a ReLU, and a curvature learned across zero. This page says which derivatives
-hold there, where they stop, and how to train the curvature.</p>
+<p>Use this page when you take second derivatives, differentiate at special inputs or train the
+curvature. A formula that is exact in value can still have a wrong or non-finite derivative at
+the origin, at two coincident points, at two points on one ray, or at <code>c = 0</code>. Models reach
+these inputs through zero-initialized branches, padding with the origin, rows zeroed by a ReLU
+and a curvature learned across zero.</p>
 <h2 id="hyperboloid-and-proper-velocity">Hyperboloid and proper velocity<a class="headerlink" href="#hyperboloid-and-proper-velocity" title="Permanent link">&para;</a></h2>
 <p><code>dist</code>, <code>sqdist</code>, <code>logmap</code> and <code>gyro_difference</code> have correct first and second derivatives,
 mixed derivatives in <code>c</code> included, at every input: at the origin, at coincident points and on
@@ -1874,77 +1874,61 @@ correct Hessian at <code>v = 0</code> and at tiny tangents.</p>
 <tbody>
 <tr>
 <td><code>dist(x, y, c)</code> at a coincident pair</td>
-<td>By convention the value, the gradient and the Hessian are 0: the distance has a kink there. <code>dist(x, y, c) ** 2</code> therefore has a zero Hessian at coincidence.</td>
+<td>The distance has a kink: by convention value, gradient and Hessian are 0, so <code>dist ** 2</code> has a zero Hessian.</td>
 <td><code>y = x</code> exactly</td>
-<td>for second derivatives of a squared distance, use <code>sqdist(x, y, c)</code></td>
+<td><code>sqdist(x, y, c)</code> for second derivatives</td>
 </tr>
 <tr>
-<td>stored ambient points, for example an embedding table that a Euclidean optimizer updates</td>
-<td><code>dist</code>, <code>sqdist</code> and <code>lorentzian_sqdist</code> rebuild each time coordinate from the spatial part. The gradient in a stored time coordinate is therefore 0, and every derivative is the one through <code>proj(x, c)</code>. <code>logmap</code>, <code>gyro_difference</code> and <code>ptransp</code> read the stored time coordinate. Their raw gradient has a component normal to the manifold, and their derivative in <code>c</code> with the stored coordinates held fixed has no geometric meaning, because such a point does not follow the curvature. The Riemannian gradient is right for all of them.</td>
-<td>all ambient coordinates trained as free parameters</td>
-<td>a Riemannian optimizer, or <code>HyperboloidEmbedding(parameterization="spatial")</code>. To train <code>c</code>, let the points follow it: layer outputs and <code>HyperboloidEmbedding</code> do, and so does <code>proj(x, c)</code> inside the loss</td>
+<td>stored ambient points trained as free parameters</td>
+<td>The raw derivatives depend on which coordinates an operation reads (below); the Riemannian gradient is right.</td>
+<td>all ambient coordinates trained, for example under a Euclidean optimizer</td>
+<td>a Riemannian optimizer, or <code>HyperboloidEmbedding(parameterization="spatial")</code></td>
 </tr>
 <tr>
 <td>derivative in <code>c</code> of a distance at a small curvature</td>
-<td>Its relative error is about <code>eps / c</code>, with <code>eps</code> the machine epsilon: about 1e-3 at <code>c = 1e-4</code> in float32. The derivatives in the points stay accurate.</td>
+<td>Its relative error is about <code>eps / c</code>: about 1e-3 at <code>c = 1e-4</code> in float32.</td>
 <td>float32, <code>c</code> below about 1e-3</td>
-<td>keep the curvature in the recommended range of 0.1 to 1, or use float64</td>
+<td>keep <code>c</code> in the recommended range of 0.1 to 1, or use float64</td>
 </tr>
 <tr>
-<td><code>dist</code>, <code>sqdist</code>, <code>lorentzian_sqdist</code> and <code>logmap</code> at a tiny curvature, one point near the origin</td>
+<td><code>dist</code>, <code>sqdist</code>, <code>lorentzian_sqdist</code>, <code>logmap</code> at a tiny curvature, one point near the origin</td>
 <td>The value and the gradient are NaN.</td>
-<td>float32: <code>c</code> below 2e-13 when every spatial coordinate of the point is below 2e-13, and a much smaller <code>c</code> for points farther out</td>
+<td>float32: <code>c</code> below 2e-13 when every spatial coordinate is below 2e-13; much smaller for farther points</td>
 <td>keep the curvature away from 0</td>
 </tr>
 <tr>
 <td>any operation at <code>c = 0</code></td>
 <td>The hyperboloid has no finite map at <code>c = 0</code>.</td>
 <td><code>c = 0</code> exactly</td>
-<td>do not let a hyperboloid curvature reach 0; only <code>LearnableCurvature(parameterization="identity")</code> can reach it</td>
+<td>do not let a hyperboloid curvature reach 0</td>
 </tr>
 <tr>
-<td><code>Hyperboloid.hcat</code>, derivative in <code>c</code> with the input points held fixed</td>
-<td>The time coordinate is rebuilt from the spatial part, so its derivative in <code>c</code> is <code>−1/(2c²t)</code>, with <code>t</code> the time coordinate; the papers' spelling gives <code>(N−1)/(2c²t)</code> for <code>N</code> blocks. The Riemannian gradient is the same.</td>
-<td>inputs that do not depend on the trained <code>c</code></td>
-<td>nothing</td>
+<td><code>Hyperboloid.hcat</code>, derivative in <code>c</code> at fixed inputs</td>
+<td>It is <code>−1/(2c²t)</code>, with <code>t</code> the rebuilt time coordinate; the papers' spelling gives <code>(N−1)/(2c²t)</code> for <code>N</code> blocks.</td>
+<td>inputs that do not depend on <code>c</code></td>
+<td>nothing; the Riemannian gradient is the same</td>
 </tr>
 </tbody>
 </table>
+<p>For stored ambient points, <code>dist</code>, <code>sqdist</code> and <code>lorentzian_sqdist</code> differentiate through
+<code>proj(x, c)</code>, so the gradient in a stored time coordinate is 0. <code>logmap</code>, <code>gyro_difference</code> and
+<code>ptransp</code> read the stored time coordinate: their raw gradient has a component normal to the
+manifold, and their derivative in <code>c</code> at fixed coordinates has no geometric meaning, because
+such a point does not follow the curvature. To train <code>c</code>, let the points follow it: layer
+outputs and <code>HyperboloidEmbedding</code> do, and so does <code>proj(x, c)</code> inside the loss.</p>
 <h2 id="origin-maps">Origin maps<a class="headerlink" href="#origin-maps" title="Permanent link">&para;</a></h2>
 <p><code>expmap_0</code>, <code>logmap_0</code> and <code>scalar_mul</code> of the Poincaré, Klein, proper-velocity, hyperboloid and
-stereographic models evaluate their scale factor as a series in <code>z² = c‖v‖²</code> below
-<code>z² = 1/16</code> and in closed form above. Every derivative in <code>v</code>, <code>c</code> and the scalar <code>r</code> of <code>scalar_mul</code> is finite and exact at
-the origin, the mixed and second derivatives in <code>c</code> included. Below the switch the float32
-values lie within 0.7 to 1.8 <code>eps</code> of float64.</p>
-<table>
-<thead>
-<tr>
-<th>Operation</th>
-<th>What happens</th>
-<th>From where</th>
-<th>What to do</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>origin maps at <code>c = 0</code></td>
-<td>The Poincaré, Klein and proper-velocity maps return the Euclidean limit, with finite derivatives in <code>c</code>. The hyperboloid has none.</td>
-<td><code>c = 0</code> exactly</td>
-<td>see the hyperboloid table</td>
-</tr>
-<tr>
-<td>the closed forms just past the switch (<code>arsinh(z)/z</code>, <code>arctan(z)/z</code>, used by the Poincaré and stereographic <code>logmap</code> and the origin maps)</td>
-<td>The second derivative in <code>z²</code> loses float32 accuracy.</td>
-<td>float32, <code>z²</code> just above 1/16: 1.8e-4 relative (2.3e-7 just below)</td>
-<td>nothing</td>
-</tr>
-</tbody>
-</table>
+stereographic models evaluate their scale factor as a series in <code>z² = c‖v‖²</code> below <code>z² = 1/16</code> and in closed form above. Every
+derivative in <code>v</code>, <code>c</code> and the scalar of <code>scalar_mul</code> is finite and exact at the origin, mixed
+and second derivatives in <code>c</code> included. At <code>c = 0</code> the Poincaré, Klein and proper-velocity maps
+return the Euclidean limit, with finite derivatives in <code>c</code>; the hyperboloid has none. Just past
+the switch, the second derivative in <code>z²</code> of the closed forms (<code>arsinh(z)/z</code>, <code>arctan(z)/z</code>,
+also in the Poincaré and stereographic <code>logmap</code>) loses float32 accuracy; nothing needs doing.</p>
 <h2 id="poincare-ball-and-stereographic-model">Poincaré ball and stereographic model<a class="headerlink" href="#poincare-ball-and-stereographic-model" title="Permanent link">&para;</a></h2>
-<p><code>expmap</code> takes short steps as a series with no norm or root: every first and second derivative
-in <code>(v, x, c)</code> is finite and right at <code>v = 0</code> and at tiny tangents, and across <code>c = 0</code> for
-<code>Stereographic</code>. <code>logmap</code> normalizes no direction, so its first and second derivatives are
-finite and right at coincident points and tiny separations, at every <code>c</code>.</p>
+<p><code>expmap</code> takes short steps as a series with no norm or root, so its first and second
+derivatives in <code>(v, x, c)</code> are right at <code>v = 0</code> and at tiny tangents, and across <code>c = 0</code> for
+<code>Stereographic</code>. <code>logmap</code> normalizes no direction, so its derivatives are right at coincident
+points and tiny separations, at every <code>c</code>.</p>
 <table>
 <thead>
 <tr>
@@ -1958,31 +1942,31 @@ finite and right at coincident points and tiny separations, at every <code>c</co
 <tr>
 <td>Jacobian of <code>Poincare.expmap</code> in the tangent, below the ceiling</td>
 <td>The relative error is of the order of <code>eps · λ_x</code>, with <code>λ_x</code> the conformal factor at the base point; for long steps <code>eps · sinh(θ) / 2</code>, with <code>θ</code> the scaled step length.</td>
-<td>float32, median 7.8e-5 to 9.6e-5 at <code>a = 10</code>, 2.8e-4 to 6.3e-4 at 12</td>
+<td>float32, median 7.8e-5 to 9.6e-5 at <code>a = 10</code></td>
 <td>float64 for far base points</td>
 </tr>
 <tr>
 <td>gradients at points on the <code>proj</code> cap: <code>Poincare.expmap</code> and <code>Klein.expmap</code> in the base point, <code>Poincare.addition</code> in <code>y</code>, <code>Klein.addition</code> with one capped point</td>
-<td>Some float32 gradients are wrong, from the rounding of the capped inputs, not from the formula.</td>
+<td>Some float32 gradients are wrong, from the rounding of the capped inputs.</td>
 <td>relative error up to 1.0 (1.3 for <code>Klein.addition</code>)</td>
 <td>keep points below the ceiling: float64, or the hyperboloid</td>
 </tr>
 <tr>
 <td>derivative in <code>c</code> of <code>dist_0</code> at a capped point</td>
 <td>The cap is a relative margin, so <code>∂d_0/∂c = −atanh(1 − eps^0.75) / c^1.5</code>.</td>
-<td>−13.86 (float64, <code>c = 1</code>)</td>
+<td></td>
 <td>nothing</td>
 </tr>
 <tr>
 <td><code>Stereographic.logmap</code>, mixed derivative <code>∂²/∂c∂y</code> of far pairs</td>
-<td>It loses accuracy as <code>eps / B² ≈ eps · e^(2a) / 16</code>, with <code>B = 1 − c‖y‖²</code>, from the rounding of <code>‖y‖²</code>.</td>
+<td>It loses accuracy as <code>eps · e^(2a) / 16</code>.</td>
 <td>float32, by this law: 1.2e-3 at <code>a = 6</code>, 6.6e-2 at <code>a = 8</code></td>
 <td>float64 for curvature second derivatives of far pairs</td>
 </tr>
 <tr>
 <td><code>Stereographic.addition</code> with <code>c &lt; 0</code>, second derivatives near the spherical pole</td>
-<td>A small operand next to a far one reaches a form whose float32 second derivatives are poor.</td>
-<td>Hessian of <code>x ⊕ y</code> in <code>y</code>: 23 % off at <code>‖x‖ = 10^3</code>, NaN or wrong by orders of magnitude at <code>‖x‖ = 10^6</code></td>
+<td>A small operand next to a far one gives poor float32 second derivatives.</td>
+<td>Hessian in <code>y</code>: 23 % off at <code>‖x‖ = 10^3</code>, NaN or wrong by orders of magnitude at <code>10^6</code></td>
 <td>none in float32</td>
 </tr>
 </tbody>
@@ -2002,38 +1986,37 @@ finite and right at coincident points and tiny separations, at every <code>c</co
 <tbody>
 <tr>
 <td>Poincaré++ layers, an input exactly on a hyperplane far out (<code>m</code> as in <a href="../limits-by-layer/#tangent-inputs-and-large-scores-on-the-poincare-ball">Limits by layer</a>)</td>
-<td>Reverse-over-reverse second derivatives (<code>jax.grad</code> of <code>jax.grad</code>, <code>jax.jacrev</code> of <code>jax.grad</code>) become non-finite. Float32 first derivatives and forward-over-reverse second derivatives (<code>jax.jacfwd</code> of <code>jax.grad</code>) hold out longer.</td>
+<td>Reverse-over-reverse second derivatives (<code>jax.grad</code> of <code>jax.grad</code>) become non-finite; float32 first derivatives and forward-over-reverse ones (<code>jax.jacfwd</code> of <code>jax.grad</code>) hold out longer.</td>
 <td>reverse-over-reverse from <code>m ≈ 24</code> (float32), 232 (float64); float32 first and forward-over-reverse: 1e-3 off at <code>m = 40</code>, wrong from <code>m ≈ 44</code></td>
 <td>forward-over-reverse</td>
 </tr>
 <tr>
 <td><code>hyperboloid_midpoint(centroid_form="gemm")</code>, the default centroid of the attention layers</td>
-<td>Where the normalizer floor binds, on a far tight cluster, the second derivative in the weights is lost.</td>
-<td>float32, <code>a = 10</code>: median error 345; no systematic change at <code>a = 8</code></td>
-<td><code>centroid_form="variance"</code> for second derivatives through a far, tight cluster</td>
+<td>On a far tight cluster, where the normalizer floor binds, the second derivative in the weights is lost.</td>
+<td>float32, <code>a = 10</code>: median error 345; none systematic at <code>a = 8</code></td>
+<td><code>centroid_form="variance"</code> for second derivatives through such a cluster</td>
 </tr>
 <tr>
 <td><code>poincare_weighted_midpoint(centroid_form="gemm")</code></td>
-<td>Rows that take the floor lose the derivatives of the spread term. In float64 the floor binds only in a narrow window of angular spread; there the mixed second derivative in <code>c</code> and the points is off.</td>
-<td>float64: mixed second derivative off by about 0.7</td>
-<td><code>centroid_form="variance"</code> (the default) wherever second derivatives in the points matter</td>
+<td>Rows that take the floor lose the derivatives of the spread term.</td>
+<td>float64: mixed second derivative in <code>c</code> and the points off by about 0.7, in a narrow window of spread</td>
+<td><code>centroid_form="variance"</code> (the default)</td>
 </tr>
 <tr>
-<td><code>HalfSpace</code>, an exactly vertical upward step: <code>expmap_0</code>, <code>gyro_difference</code> on a vertical pair</td>
-<td>The value is right, but the float32 Jacobian is not finite. A step 1e-6 off the vertical has a finite Jacobian.</td>
-<td>float32, step length from about 33 in reverse mode, and in forward mode from 44 (jax 0.9) or 47 (jax 0.12); float64 finite up to 80</td>
+<td><code>HalfSpace</code>, an exactly vertical upward step: <code>expmap_0</code>, <code>gyro_difference</code></td>
+<td>The value is right, but the float32 Jacobian is not finite; a step 1e-6 off the vertical has a finite one.</td>
+<td>float32, steps from about 33 (reverse mode), 44 (forward, jax 0.9) or 47 (forward, jax 0.12); float64 finite to 80</td>
 <td>float64 for long vertical steps</td>
 </tr>
 </tbody>
 </table>
 <h2 id="a-distance-with-a-positive-floor">A distance with a positive floor<a class="headerlink" href="#a-distance-with-a-positive-floor" title="Permanent link">&para;</a></h2>
 <p><code>Hyperboloid.dist(x, y, c, smoothed=True)</code> and <code>Hyperboloid.dist_0(x, c, smoothed=True)</code> add a
-strictly positive floor, so coincident points return the floor with a well-defined gradient. Use
-it when a later <code>1 / dist</code> or <code>log(dist)</code> would otherwise divide by zero. The floor is
+strictly positive floor, so coincident points get the floor and a well-defined gradient; use it
+when a later <code>1 / dist</code> or <code>log(dist)</code> would divide by zero. The floor is
 <code>2 · asinh(10 · eps) / √c</code> for <code>dist</code> and <code>asinh(20 · eps) / √c</code> for <code>dist_0</code>: about
 <code>2.4e-6 / √c</code> in float32 and <code>4.4e-15 / √c</code> in float64. The default, <code>smoothed=False</code>, is
-exactly 0 at coincidence and at the origin. <code>smoothed</code> is a Python bool and stays static under
-<code>jax.jit</code>.</p>
+exactly 0 at coincidence and at the origin.</p>
 <h2 id="norms-in-your-own-code">Norms in your own code<a class="headerlink" href="#norms-in-your-own-code" title="Permanent link">&para;</a></h2>
 <table>
 <thead>
@@ -2047,36 +2030,38 @@ exactly 0 at coincidence and at the origin. <code>smoothed</code> is a Python bo
 <tbody>
 <tr>
 <td><code>jnp.linalg.norm</code> at the zero vector</td>
-<td>Its gradient is NaN. <code>safe_norm</code> and <code>safe_sqrt(jnp.sum(v**2))</code> (<code>hyperbolix.utils.math_utils</code>) return 0 with a zero gradient, and pass a non-finite input through as <code>inf</code>.</td>
+<td>Its gradient is NaN.</td>
 <td><code>v = 0</code></td>
-<td><code>safe_norm</code> for the full float32 exponent range (it scales by the largest entry first); <code>safe_sqrt(jnp.sum(v**2))</code> on hot per-sample paths, which overflows past a coordinate of 1.84e19 and flushes below 1.1e-19</td>
+<td><code>safe_norm</code> (full float32 range) or, on hot per-sample paths, <code>safe_sqrt(jnp.sum(v**2))</code>, which overflows past a coordinate of 1.84e19 and flushes below 1.1e-19</td>
 </tr>
 <tr>
 <td>a norm used as a divisor inside <code>jnp.where</code></td>
-<td>Flooring under the square root still leaves <code>sqrt'(0) = inf</code> on the branch <code>where</code> does not take, and <code>0 × inf</code> is NaN in the gradient.</td>
+<td>A floor under the square root still leaves <code>sqrt'(0) = inf</code> on the untaken branch, and <code>0 × inf</code> is NaN in the gradient.</td>
 <td>the zero vector</td>
-<td>floor around the square root: <code>floor_at(safe_sqrt(jnp.sum(x**2)), MIN_NORM)</code></td>
+<td>floor around the root: <code>floor_at(safe_sqrt(jnp.sum(x**2)), MIN_NORM)</code></td>
 </tr>
 <tr>
 <td><code>sinh(t) / t</code> with a floored <code>t</code></td>
-<td>Flooring only the denominator makes the ratio 0 at <code>t = 0</code> instead of 1.</td>
+<td>Flooring only the denominator gives 0 at <code>t = 0</code> instead of 1.</td>
 <td><code>t = 0</code></td>
 <td>floor <code>t</code> itself</td>
 </tr>
 <tr>
 <td>derivative of <code>math_utils.tanh</code> in its tail</td>
-<td>Off by up to 9e-3 relative for <code>|x|</code> in [4, 6) and up to 9e-2 in [6, 7.15), the same order as <code>jnp.tanh</code>.</td>
-<td>float32</td>
+<td>It loses accuracy, of the same order as <code>jnp.tanh</code>'s.</td>
+<td>float32, <code>|x|</code> from 4</td>
 <td>nothing</td>
 </tr>
 </tbody>
 </table>
+<p><code>safe_norm</code> and <code>safe_sqrt</code> live in <code>hyperbolix.utils.math_utils</code>. Both return 0 with a zero
+gradient at the zero vector and pass a non-finite input through as <code>inf</code>.</p>
 <h2 id="curvature-near-zero">Curvature near zero<a class="headerlink" href="#curvature-near-zero" title="Permanent link">&para;</a></h2>
-<p><code>Stereographic</code> covers negative, zero and positive curvature. Near <code>c = 0</code> every closed form
-becomes <code>0/0</code>, so its <code>tan_κ</code> and <code>tan_κ^{-1}</code> switch to a degree-5 Taylor series. The values
-stay accurate there; the derivative in the curvature is what degrades. At exactly <code>c = 0</code> the
-curvature gets a gradient of the right sign. Float32 is fine at a fixed curvature with
-<code>|c| ≳ 1e-4</code> and moderate radii.</p>
+<p><code>Stereographic</code> covers negative, zero and positive curvature. Near <code>c = 0</code> its <code>tan_κ</code> and
+<code>tan_κ^{-1}</code> switch to a degree-5 Taylor series where <code>|c| · ‖x‖² &lt; 0.01</code>, so points at extreme
+radii keep the closed form. The values stay accurate and the curvature gets a gradient of the
+right sign at exactly <code>c = 0</code>; the derivative in the curvature degrades. Float32 is fine at a
+fixed curvature with <code>|c| ≳ 1e-4</code> and moderate radii.</p>
 <table>
 <thead>
 <tr>
@@ -2089,26 +2074,24 @@ curvature gets a gradient of the right sign. Float32 is fine at a fixed curvatur
 <tbody>
 <tr>
 <td><code>Stereographic</code> near <code>c = 0</code></td>
-<td>The Taylor series replaces the closed forms, but only where <code>|c| · ‖x‖² &lt; 0.01</code>: points at extreme radii keep the closed form. The values stay accurate; the derivative in <code>c</code> degrades.</td>
+<td>The derivative in <code>c</code> degrades.</td>
 <td><code>|c| &lt; 1e-5</code> (float32), <code>|c| &lt; 1e-9</code> (float64)</td>
 <td><code>Stereographic(dtype=jnp.float64)</code> when a signed curvature is trained and may cross zero</td>
 </tr>
 <tr>
-<td>derivative in <code>c</code>, all points close to the origin, for example at initialization with a learnable curvature (<code>Stereographic</code> above the Taylor branch, and <code>Poincare</code>)</td>
-<td>Its relative error is up to about <code>3 · eps / u</code>, with <code>u = |c| · ‖x‖²</code>. It matters only while every point sits that close to the origin.</td>
+<td>derivative in <code>c</code> while all points sit near the origin, for example at initialization (<code>Poincare</code>, and <code>Stereographic</code> above the Taylor branch)</td>
+<td>Its relative error is up to about <code>3 · eps / u</code>, with <code>u = |c| · ‖x‖²</code>.</td>
 <td>float32: 0.3 at <code>u = 1e-6</code>, 3e-3 at <code>u = 1e-4</code></td>
 <td>float64 while all points sit near the origin</td>
 </tr>
 </tbody>
 </table>
 <h2 id="learnable-curvature">Learnable curvature<a class="headerlink" href="#learnable-curvature" title="Permanent link">&para;</a></h2>
-<p><code>LearnableCurvature</code> keeps the curvature inside a clamp whose backward pass lets through only
-gradients that point back inside. <code>jnp.clip</code> has a zero gradient past its bound, so a curvature
-clipped by hand stops moving. With the default parameterization <code>"log"</code>, the bounds are
-<code>[init_c / 10, init_c · 10]</code>. The parameterization <code>"identity"</code> is signed, with the clamp
-<code>[−10, 10]</code>; it includes 0 on purpose, since a curvature that crosses zero passes from
-hyperbolic through flat to spherical geometry. It is the only parameterization that reaches
-<code>c = 0</code>, which the hyperboloid cannot take (first table).</p>
+<p>Learn the curvature with <code>LearnableCurvature</code>. Its clamp lets through only gradients that point
+back inside, whereas <code>jnp.clip</code> has a zero gradient past its bound, so a curvature clipped by
+hand stops moving. Its parameterization <code>"identity"</code> is the only one that reaches <code>c = 0</code>, which
+the hyperboloid cannot take. The bounds of each parameterization are in
+<a href="../../manifolds/#choosing-a-parameterization">Choosing a parameterization</a>.</p>
 
 
 

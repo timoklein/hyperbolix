@@ -861,6 +861,34 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Hyperplane heads and layers">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#the-combined-score-form" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The combined score form
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-float64-head-on-a-float32-trunk" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A float64 head on a float32 trunk
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -1785,6 +1813,34 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Hyperplane heads and layers">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#the-combined-score-form" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The combined score form
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-float64-head-on-a-float32-trunk" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A float64 head on a float32 trunk
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -1896,14 +1952,16 @@
 
 
 <h1 id="limits-by-layer">Limits by layer<a class="headerlink" href="#limits-by-layer" title="Permanent link">&para;</a></h1>
-<p>A layer inherits the limits of the manifold it computes on (<a href="../limits-by-manifold/">Limits by manifold</a>).
-This page lists the limits a layer adds: a quantity it forms that cancels in float32, a sum
-that overflows, and the options that move the limit. Radii are scaled radii <code>a = √c · d(0, x)</code>,
-as on the other pages.</p>
+<p>Use this page when a layer, an attention block or a head loses accuracy: it says where the
+layer's limit lies and which option or input moves it. A layer also inherits the limits of the
+manifold it computes on (<a href="../limits-by-manifold/">Limits by manifold</a>); this page lists only what
+the layer adds. Radii are scaled radii <code>a = √c · d(0, x)</code>, and <code>eps</code> is the machine epsilon of
+the dtype (<a href="../">Numerical stability</a>).</p>
 <h2 id="attention">Attention<a class="headerlink" href="#attention" title="Permanent link">&para;</a></h2>
-<p>Queries, keys and values lie on the hyperboloid at scaled radius <code>a</code>. The score of a query and a
-key comes from a matrix product of Minkowski terms of size <code>cosh(a_q) · cosh(a_k) / c</code>, and no
-spelling of that product avoids the cancellation. The absolute error of one score is about
+<p>In <code>HyperboloidFullAttention</code> and <code>HyperboloidMLA</code>, queries, keys and values lie on the
+hyperboloid. The score of a query at scaled radius <code>a_q</code> and a key at <code>a_k</code> is a matrix product
+of Minkowski terms of size <code>cosh(a_q) · cosh(a_k) / c</code>, and no spelling of that product avoids
+the cancellation. The absolute error of one score is about
 <code>eps · cosh(a_q) · cosh(a_k) / (c · τ)</code>, with <code>τ</code> the temperature.</p>
 <table>
 <thead>
@@ -1916,44 +1974,46 @@ spelling of that product avoids the cancellation. The absolute error of one scor
 </thead>
 <tbody>
 <tr>
-<td>scores of <code>HyperboloidFullAttention</code> and <code>HyperboloidMLA</code></td>
-<td>With the default temperature the score error exceeds the spread that softmax must resolve. The attention weights come out wrong while staying finite.</td>
-<td>float32, from <code>a ≈ 8</code>; score error 0.26 at <code>a = 8</code> (<code>c = 1</code>, <code>τ = 1</code>)</td>
-<td>cheapest first: a <code>HyperboloidGyroRMSNorm</code> in front of the layer, or a smaller <code>c</code>; otherwise <code>score_dtype=jnp.float64</code></td>
+<td>attention scores</td>
+<td>At the default temperature the error exceeds the spread the softmax resolves: weights wrong but finite.</td>
+<td>float32, from <code>a ≈ 8</code>: error 0.26 (<code>c = 1</code>, <code>τ = 1</code>)</td>
+<td>normalize the input, a smaller <code>c</code>, or <code>score_dtype=jnp.float64</code></td>
 </tr>
 <tr>
-<td><code>score_dtype=jnp.float64</code></td>
-<td>The scores are computed in float64 from the spatial parts, with both time coordinates rebuilt there, and cast back before the softmax. What remains is the rounding of the stored spatial parts. The value centroid is not covered. Without <code>jax_enable_x64</code> the cast returns float32 with a JAX warning.</td>
-<td>largest attention-weight error at <code>a = 8</code>: 0.21 by default, 3.4e-5 with float64 scores</td>
-<td>enable x64, and pair it with <code>centroid_form="variance"</code></td>
-</tr>
-<tr>
-<td>value centroid, <code>centroid_form="gemm"</code> (the default of both layers)</td>
-<td>One matrix product, the cheaper form. Its error grows as <code>eps · cosh²(a)</code>, so in float32 it loses the centroid once the values pass <code>a ≈ 6</code>, even when the scores are accurate. A floor at an exact lower bound removes the rows whose normalizer rounds to zero or below, for non-negative weights and <code>c &gt; 0</code> only; the other rows keep the error.</td>
-<td>median output error at <code>a = 10</code>: 0.18, against at most 1.1e-6 for <code>"variance"</code></td>
-<td><code>centroid_form="variance"</code> when the values pass <code>a ≈ 6</code> in float32; it is more exact and costs more compute and compile time</td>
+<td>value centroid, <code>centroid_form="gemm"</code> (the default)</td>
+<td>The error grows as <code>eps · cosh²(a)</code>, even when the scores are accurate.</td>
+<td>float32, values past <code>a ≈ 6</code>; median error 0.18 at <code>a = 10</code></td>
+<td><code>centroid_form="variance"</code>: at most 1.1e-6 there</td>
 </tr>
 </tbody>
 </table>
-<p><code>HyperboloidMLA</code> also has <code>score_precision</code> for the score products on GPUs, and <code>score_dtype</code>
-for bfloat16 training: see <a href="../precision-on-gpus/">Precision on GPUs</a>.</p>
+<p>The cheapest remedies for the scores are a <code>HyperboloidGyroRMSNorm</code> in front of the layer or a
+smaller <code>c</code>. Otherwise, <code>score_dtype=jnp.float64</code> rebuilds both time coordinates in float64 from
+the spatial parts, forms the scores there and casts them back before the softmax; the largest
+attention-weight error at <code>a = 8</code> falls from 0.21 to 3.4e-5. Float64 scores need
+<code>jax_enable_x64</code> (without it the cast returns float32 with a JAX warning), and they do not cover
+the value centroid, so pair them with <code>centroid_form="variance"</code>. The default centroid, <code>"gemm"</code>,
+is one matrix product; <code>"variance"</code> is more exact and costs more compute and compile time.
+A floor at an exact lower bound removes the <code>"gemm"</code> rows whose normalizer rounds to zero or
+below, for non-negative weights and <code>c &gt; 0</code> only; the other rows keep the error.
+<code>HyperboloidMLA</code> also takes <code>score_precision</code> for the score products on GPUs and <code>score_dtype</code>
+for bfloat16 training (<a href="../precision-on-gpus/">Precision on GPUs</a>).</p>
 <h2 id="hyperplane-heads-and-layers">Hyperplane heads and layers<a class="headerlink" href="#hyperplane-heads-and-layers" title="Permanent link">&para;</a></h2>
 <p>The MLR heads <code>HyperboloidFHCNNMLR</code>, <code>HyperboloidFGGMLR</code>, <code>PVMLR</code>, <code>PoincarePPMLR</code> and
 <code>PoincareVQMLR</code> score an input by its signed distance to a hyperplane. The same expression sits
 in <code>HyperboloidPLFCLinear</code>, <code>HyperboloidILNNConv2D</code>, <code>PVLinear</code>, <code>PVConv2D</code>, the Poincaré++
 layers and the FGG product <code>x @ V</code> (<code>HyperboloidFGGLinear</code>, <code>HyperboloidFGGConv2D</code>,
 <code>HyperboloidFGGMLR</code>). A hyperplane far from the origin costs as many digits as an input far from
-the origin. Near a hyperplane the float32 error of <code>A</code>, the <code>asinh</code> argument of the score
+the origin: near a hyperplane the float32 error of <code>A</code>, the <code>asinh</code> argument of the score
 written for a unit normal, is about</p>
 <p><code>eps · e^(a + |ρ|) / 4</code>,</p>
-<p>with <code>a</code> the input's scaled radius and <code>ρ</code> the hyperplane's scaled offset: <code>√c · r</code> for the
+<p>with <code>a</code> the input's scaled radius and <code>ρ</code> the hyperplane's <em>scaled offset</em>: <code>√c · r</code> for the
 hyperboloid and PV heads, <code>2√c · r</code> for the Poincaré++ layers, and <code>−√c · b / ‖w‖</code> for the FGG
 product, whose hyperplane has its foot at scaled distance <code>ρ</code> along the kernel column <code>w</code>. The
 logit error is this error times <code>‖z‖ / √c</code> for the hyperboloid and PV heads, <code>2‖z‖ / √c</code> for the
 Poincaré++ heads and <code>‖w‖ / √c</code> for <code>HyperboloidFGGMLR</code>, with <code>z</code> the hyperplane's normal.
-<code>PoincareGaneaMLR</code> cancels in the same way: its float32 error near a hyperplane also grows with
-the hyperplane's distance from the origin. The numbers below were measured on the hyperboloid
-head, except where a row names another head.</p>
+<code>PoincareGaneaMLR</code> cancels in the same way. The numbers below were measured on the hyperboloid
+head.</p>
 <table>
 <thead>
 <tr>
@@ -1966,43 +2026,54 @@ head, except where a row names another head.</p>
 <tbody>
 <tr>
 <td>logit of an input near a hyperplane</td>
-<td>Off by the amount above.</td>
-<td>1e-3 at <code>a + |ρ| ≈ 10.4</code>; 1e-4 at 8.1, 1e-2 at 12.7</td>
-<td>for the heads that take it: <code>score_form="combined"</code> (third row). Otherwise keep <code>a + |ρ|</code> below the value for the accuracy you need: bound the radius of the trunk and weight-decay the head's bias; or a float64 head (last row)</td>
+<td>It is off by the error above.</td>
+<td>float32: 1e-4 at <code>a + |ρ| ≈ 8.1</code>, 1e-3 at 10.4, 1e-2 at 12.7</td>
+<td><code>score_form="combined"</code>, a smaller <code>a + |ρ|</code>, or a float64 head</td>
 </tr>
 <tr>
-<td>gradient of a logit with respect to the input</td>
-<td>Its relative error is about <code>|tanh δ|</code> times the logit error, with <code>δ</code> the scaled signed distance to the hyperplane. Exactly on the hyperplane it is far smaller, so a check made only there understates it.</td>
-<td>largest relative error 3.4e-3 to 6.6e-3 at offset 2, <code>a = 10</code></td>
+<td>gradient of that logit in the input</td>
+<td>Its relative error is about <code>|tanh δ|</code> times the logit error.</td>
+<td>as the logit</td>
 <td>as above</td>
 </tr>
 <tr>
-<td><code>score_form="combined"</code> (<code>HyperboloidFHCNNMLR</code>, <code>HyperboloidFGGMLR</code>, <code>PVMLR</code>, <code>PoincarePPMLR</code>, <code>PoincareVQMLR</code>, and <code>Hyperboloid.compute_mlr</code>, <code>ProperVelocity.compute_mlr</code>, <code>Poincare.compute_mlr_pp</code>)</td>
-<td>The score is regrouped so that the offset no longer multiplies the error of an input near its hyperplane. The gain grows with the offset: it is small up to <code>|ρ| ≈ 1</code>, and below <code>|ρ| ≈ 0.5</code> the two forms are about equal, with the combined form's largest error up to 1.5 times the direct form's in some cells. A hyperboloid input must lie on the hyperboloid of the <code>c</code> passed at call time; a PV point is unconstrained. A Poincaré ball input still limits the gain: the float32 evaluation of the conformal factor keeps an error that grows as <code>e^a</code>, as the direct form's does at offset 0. A tangent input to <code>PoincarePPMLR</code>, and the input of <code>PoincareVQMLR</code>, avoids that limit, because no ball point is formed. The default, <code>"direct"</code>, is unchanged.</td>
-<td>largest logit error near a hyperplane on an A100, <code>"direct"</code> against <code>"combined"</code>, for <code>HyperboloidFHCNNMLR</code>: float32 at <code>a = 10</code>, <code>ρ = 4</code>: 0.149 against below 1e-4; bfloat16 at <code>a = 4</code>, <code>ρ = 2</code>: 0.86 against 0.032. Float32 at <code>a = 10</code>, <code>ρ = 4</code> for the other heads: 0.15 against 8.0e-5 (<code>PVMLR</code>), 0.30 against 4.1e-4 (<code>HyperboloidFGGMLR</code>), 0.13 against 6.3e-4 (<code>PoincarePPMLR</code>, ball input), 0.14 against 7.6e-5 (<code>PoincarePPMLR</code>, tangent input). The direct form's values vary by about 40 % between runs and seeds</td>
-<td>use it for a float32 head whose inputs reach a large <code>a + |ρ|</code>, and for a bfloat16 <code>HyperboloidFHCNNMLR</code>. As a ResNet-18 head on an A100 it costs about 1 % of a training step at 100 classes and about 3 % at 1,000 classes, the same for every head</td>
-</tr>
-<tr>
-<td>inputs far from every hyperplane</td>
+<td>logit of an input far from every hyperplane</td>
 <td>The <code>asinh</code> of the score compresses the error.</td>
-<td>99.9 % of logits within 1.1e-4 at every <code>a ≤ 14</code> and offset ≤ 8</td>
+<td></td>
 <td>nothing</td>
-</tr>
-<tr>
-<td>a float64 head on a float32 trunk</td>
-<td>The head computes in its <code>dtype</code>. The offset multiplies the rounding of a stored float32 time coordinate by <code>sinh |ρ|</code>, so rebuild the time coordinate in float64 from the spatial part.</td>
-<td>at <code>a = 10</code>, <code>ρ = 2</code>, in 32 dimensions: largest error 2e-4 with the rebuilt time coordinate, against 8e-3 to 1.6e-2 in float32</td>
-<td>enable x64, build the head with <code>dtype=jnp.float64</code>, and pass it <code>spatial_to_hyperboloid(x[..., 1:].astype(jnp.float64), c)</code></td>
 </tr>
 </tbody>
 </table>
-<p>Only the heads and manifold methods of the third row take <code>score_form</code>. <code>PoincareGaneaMLR</code> does
-not, and the Busemann heads have no hyperplane offset to split off. The stacked hyperplane
-layers (<code>HyperboloidPLFCLinear</code>, <code>HyperboloidILNNConv2D</code>, the PV, FGG and Poincaré++ linear and
-convolution layers) keep the direct form, because inside a stack the combined form costs several
-times as much. Their score error follows the law above: in float32 it reaches the values of the first row, and in bfloat16 it passes 0.1
-near <code>a + |ρ| ≈ 4</code> and 1 near <code>a + |ρ| ≈ 6</code>. To stay below these, bound the radius of what feeds
-them and weight-decay their bias.</p>
+<p>In the gradient row, <code>δ</code> is the input's scaled signed distance to the hyperplane. Exactly on the
+hyperplane the gradient error is far smaller, so a check made only there understates it. Without
+<code>score_form</code>, keep <code>a + |ρ|</code> below the value for the accuracy you need: bound the radius of the
+trunk and weight-decay the head's bias.</p>
+<h3 id="the-combined-score-form">The combined score form<a class="headerlink" href="#the-combined-score-form" title="Permanent link">&para;</a></h3>
+<p><code>score_form="combined"</code> regroups the score so that the offset no longer multiplies the error of an
+input near its hyperplane. The five MLR heads above take it, and so do <code>Hyperboloid.compute_mlr</code>,
+<code>ProperVelocity.compute_mlr</code> and <code>Poincare.compute_mlr_pp</code>; the default is <code>"direct"</code>.
+<code>PoincareGaneaMLR</code> does not take it, and the Busemann heads have no hyperplane offset to split
+off. Use <code>"combined"</code> for a float32 head whose inputs reach a large <code>a + |ρ|</code>, and for a bfloat16
+<code>HyperboloidFHCNNMLR</code> (<a href="../precision-on-gpus/#bfloat16">Bfloat16</a>); its cost as a head is on the
+<a href="../../../api-reference/nn-layers/regression/">Regression</a> page. For <code>HyperboloidFHCNNMLR</code> in
+float32 at <code>a = 10</code>, <code>ρ = 4</code>, the largest logit error near a hyperplane falls from 0.149 to below
+1e-4 (on an A100).</p>
+<p>The gain grows with the offset. It is small up to <code>|ρ| ≈ 1</code>; below <code>|ρ| ≈ 0.5</code> the two forms are
+about equal, with the combined form's largest error up to 1.5 times the direct form's in some
+settings. A hyperboloid input must lie on the hyperboloid of the <code>c</code> passed at call time; a PV
+point is unconstrained. A
+Poincaré ball input still limits the gain, because the float32 conformal factor keeps an error
+that grows as <code>e^a</code>; a tangent input to <code>PoincarePPMLR</code>, and the input of <code>PoincareVQMLR</code>, avoid
+this. The stacked hyperplane layers (<code>HyperboloidPLFCLinear</code>, <code>HyperboloidILNNConv2D</code>, the PV, FGG
+and Poincaré++ linear and convolution layers) keep the direct form, because inside a stack the
+combined form costs several times as much. Their error follows the law above, in bfloat16 with
+bfloat16's <code>eps</code>; bound the radius of what feeds them and weight-decay their bias.</p>
+<h3 id="a-float64-head-on-a-float32-trunk">A float64 head on a float32 trunk<a class="headerlink" href="#a-float64-head-on-a-float32-trunk" title="Permanent link">&para;</a></h3>
+<p>A head computes in its <code>dtype</code>, but the offset multiplies the rounding of a stored float32 time
+coordinate by <code>sinh |ρ|</code>. Enable x64, build the head with <code>dtype=jnp.float64</code>, and pass it the
+input with its time coordinate rebuilt in float64 from the spatial part,
+<code>spatial_to_hyperboloid(x[..., 1:].astype(jnp.float64), c)</code>. At <code>a = 10</code>, <code>ρ = 2</code>, in 32
+dimensions, the largest error is then 2e-4, against 8e-3 to 1.6e-2 in float32.</p>
 <h2 id="tangent-inputs-and-large-scores-on-the-poincare-ball">Tangent inputs and large scores on the Poincaré ball<a class="headerlink" href="#tangent-inputs-and-large-scores-on-the-poincare-ball" title="Permanent link">&para;</a></h2>
 <p>The Poincaré++ layers (<code>PoincarePPLinear</code>, <code>PoincarePPMLR</code>, <code>PoincarePPConv2D</code>, <code>PoincareVQMLR</code>)
 compute each large factor of the score in log space, so scores stay accurate far past the
@@ -2018,33 +2089,39 @@ overflow of float32's <code>sinh</code>. A non-finite score gives a NaN output r
 </thead>
 <tbody>
 <tr>
-<td>tangent inputs: <code>PoincarePPMLR</code>, <code>PoincarePPLinear</code> and the four Busemann layers with <code>input_space="tangent"</code>, and <code>PoincarePPConv2D</code></td>
-<td>These layers score the tangent vector in closed form and never form the ball point, so the ball's ceiling does not bind them: past it the scores keep growing, and the convolution's tangent output is not capped. <code>PoincarePPLinear</code> returns a ball point, so its output still stops at the ceiling.</td>
-<td>ceiling in tangent norm <code>t = √c · ‖v‖ ≈ 6.32</code> (float32); at <code>t = 8</code>, float32 matches float64 to about 1e-5 (<code>PoincarePPMLR</code>) and below 5e-7 (<code>PoincarePPConv2D</code>, <code>PoincareBusemannMLR</code>)</td>
+<td>tangent input</td>
+<td>No ball point is formed, so the ball's ceiling does not bind.</td>
+<td>tangent norm <code>t = √c · ‖v‖ ≈ 6.32</code> (float32)</td>
 <td>feed tangent vectors when the inputs may pass the ceiling</td>
 </tr>
 <tr>
 <td>large scores of wide layers</td>
-<td>What is left is the float32 rounding of the input's projection on the normal.</td>
-<td>width 2,048: median error 4e-8 and 99th percentile 2.5e-7 of the largest score; up to 3e-3 for an input almost on a hyperplane</td>
+<td>Only the float32 rounding of the input's projection on the normal remains.</td>
+<td></td>
 <td>nothing</td>
 </tr>
 <tr>
 <td>an input exactly on a hyperplane, far out</td>
-<td>The score is not 0 but off by about <code>eps · e^m</code>, with <code>m = max(T − 20, 0) + max(|d| − 20, 0)</code>, <code>T</code> the input's scaled radius and <code>d</code> the hyperplane's scaled offset. For <code>m &gt; m_0</code> it equals <code>2‖z‖ · (m − m_0) / √c</code>, about the score of an input one rounding step from the hyperplane.</td>
-<td>8e-4 at <code>m = 10</code>, 0.3 at <code>m = 15</code> (<code>‖z‖ = c = 1</code>); <code>m_0</code> = 16.6 (float32), 36.7 (float64)</td>
+<td>The score is about <code>eps · e^m</code> instead of 0, up to <code>m_0</code>.</td>
+<td><code>m_0</code> = 16.6 (float32), 36.7 (float64)</td>
 <td>nothing</td>
 </tr>
 </tbody>
 </table>
+<p><code>PoincarePPMLR</code>, <code>PoincarePPLinear</code>, <code>PoincarePPConv2D</code> and the four Busemann layers take
+<code>input_space="tangent"</code>. They score the tangent vector <code>v</code> in closed form, so past the ceiling
+their scores keep growing and the convolution's tangent output is not capped. <code>PoincarePPLinear</code>
+returns a ball point, so its output still stops at the ceiling. For an input on a hyperplane,
+<code>m = max(T − 20, 0) + max(|d| − 20, 0)</code>, with <code>T</code> the input's scaled radius and <code>d</code> the
+hyperplane's scaled offset. Past <code>m_0</code> the score equals <code>2‖z‖ · (m − m_0) / √c</code>, about the score
+of an input one rounding step from the hyperplane.</p>
 <h2 id="busemann-layers">Busemann layers<a class="headerlink" href="#busemann-layers" title="Permanent link">&para;</a></h2>
 <p><code>Hyperboloid.busemann</code> and the hyperboloid Busemann layers with <code>input_space="manifold"</code> compute
-the argument <code>x₀ − ⟨x_s, ω⟩</code> of the Busemann log, with <code>ω</code> the unit class direction, in chord
-form: <code>1/(c(x₀ + R)) + (R/2)‖x̂ − ω‖²</code>, with <code>R = ‖x_s‖</code> and <code>x̂ = x_s / R</code>. Both terms are
-non-negative, so the sum does not cancel for a far input whose direction is close to <code>ω</code>, where
-the argument shrinks to about <code>e^(−a)/√c</code>. The form uses the sheet constraint
-<code>x₀² − ‖x_s‖² = 1/c</code>. A point near the origin (<code>√c · R ≤ 0.1</code>) takes the literal difference,
-which does not cancel there.</p>
+the argument <code>x₀ − ⟨x_s, ω⟩</code> of the Busemann log, with <code>ω</code> the unit class direction, as the sum
+of two non-negative terms, <code>1/(c(x₀ + R)) + (R/2)‖x̂ − ω‖²</code> with <code>R = ‖x_s‖</code> and <code>x̂ = x_s / R</code>.
+The sum does not cancel for a far input whose direction is close to <code>ω</code>, but it relies on the
+sheet constraint <code>x₀² − ‖x_s‖² = 1/c</code>. A point near the origin (<code>√c · R ≤ 0.1</code>) takes the literal
+difference, which does not cancel there.</p>
 <table>
 <thead>
 <tr>
@@ -2056,37 +2133,37 @@ which does not cancel there.</p>
 </thead>
 <tbody>
 <tr>
-<td><code>HyperboloidBusemannLinear</code>, <code>HyperboloidBusemannMLR</code> with <code>input_space="manifold"</code>: gradient at a far point</td>
-<td>With jax 0.12 the float32 gradient stays accurate, for random class directions, until the point itself overflows. With jax 0.9 on CPU the input gradient degrades earlier; the kernel gradients stay accurate. The Poincaré Busemann layers never get there, because the ball caps a stored point at 12.65.</td>
-<td>jax 0.12.1 on CPU and on an A100: within 2e-6 of float64 up to the overflow, between <code>a = 45</code> and 46 at <code>c = 1</code> (44.5 at <code>c = 0.3</code>). jax 0.9.1 on CPU: the input gradient degrades from <code>a ≈ 40</code> through the MLR head and from 43 through the linear layer</td>
-<td>with jax 0.9, <code>input_space="tangent"</code>, which scores without forming the point</td>
+<td>gradient at a far point, <code>input_space="manifold"</code></td>
+<td>With jax 0.12, float32, random class directions: within 2e-6 of float64 until the point overflows.</td>
+<td>jax 0.9.1 on CPU: input gradient degrades from <code>a ≈ 40</code> (MLR head), 43 (linear layer)</td>
+<td>with jax 0.9, <code>input_space="tangent"</code></td>
 </tr>
 <tr>
-<td>a far input whose direction is within a small angle of a class direction <code>ω</code></td>
-<td>In float32 the chord form loses less than the quotient form <code>(1/c + ‖x_s − q·ω‖²)/(x₀ + q)</code> of 1.7, with <code>q = ⟨x_s, ω⟩</code>, at exact and near-exact alignment. In bfloat16 at exact alignment it loses more.</td>
-<td>float32 on an A100: the largest logit error is 2 to 17 times smaller than 1.7's at exact alignment and 2.2 to 9.6 times smaller at 1e-6 rad; from 1e-4 rad the two agree within 0.8 to 1.3 times. Bfloat16 on an A100, width 512, exact alignment: largest error 0.31 against 1.7's 0.06 at <code>a = 6</code>, 2.2 against 0.18 at <code>a = 8</code></td>
-<td>nothing in float32</td>
-</tr>
-<tr>
-<td><code>Hyperboloid.busemann</code> and the hyperboloid Busemann layers on a stored input that does not lie on the sheet of the call's <code>c</code></td>
-<td>The chord form uses the sheet constraint, so the gradient in the ambient input, and in <code>c</code>, differs from 1.7's by a multiple of the constraint's gradient. The gradient along the sheet is the same.</td>
+<td>input off the sheet of the call's <code>c</code></td>
+<td>The gradient in the ambient input and in <code>c</code> differs from that of the literal difference <code>x₀ − ⟨x_s, ω⟩</code> by a multiple of the constraint's gradient.</td>
 <td>any input built with another <code>c</code>, or moved off the sheet</td>
-<td>build inputs with the <code>c</code> of the call (<code>proj(x, c)</code>, <code>spatial_to_hyperboloid</code>)</td>
+<td>build inputs with the call's <code>c</code> (<code>proj(x, c)</code>, <code>spatial_to_hyperboloid</code>)</td>
 </tr>
 <tr>
-<td>hyperboloid Busemann layers with a tangent input along a class direction <code>ω</code></td>
-<td>For random <code>ω</code> the outputs and gradients stay accurate. For <code>ω</code> within float32 rounding of the input's direction, the score depends on a misalignment times <code>sinh t</code>, which float32 cannot resolve.</td>
-<td>within 1.2e-6 of float64 from <code>t = 1</code> to 50 for random <code>ω</code>; aligned <code>ω</code> at <code>t = 20</code>: <code>√c · B</code> off by 0.1 to 3</td>
+<td>tangent input, <code>ω</code> aligned with its direction</td>
+<td>The score depends on a misalignment times <code>sinh t</code>, which float32 cannot resolve.</td>
+<td><code>ω</code> within float32 rounding of the direction</td>
 <td>nothing</td>
 </tr>
 <tr>
-<td><code>Hyperboloid.busemann(x, v, c)</code></td>
-<td><code>v</code> must be a unit vector. Near the origin the value is accurate to an absolute <code>eps</code>, not a relative one: at radius 1e-8 along <code>v</code>, float32 returns 0 where the exact value is −1e-8. The gradient stays right.</td>
+<td><code>Hyperboloid.busemann(x, v, c)</code> near the origin</td>
+<td>The value is accurate to an absolute <code>eps</code>, not a relative one; the gradient stays right.</td>
 <td></td>
-<td>normalize learned directions before the call</td>
+<td>nothing</td>
 </tr>
 </tbody>
 </table>
+<p>The Poincaré Busemann layers never reach the far-point regime of the first row, because the
+ball caps a stored point at 12.65. <code>Hyperboloid.busemann(x, v, c)</code> takes a unit vector <code>v</code>, so
+normalize learned directions before the call. For an input off the sheet, the gradient along the
+sheet is unchanged, and the other partials jump at <code>√c · R = 0.1</code>. In bfloat16 at exact
+alignment (A100, width 512) the form's largest error is 0.31 at <code>a = 6</code> and 2.2 at <code>a = 8</code>
+(<a href="../precision-on-gpus/#bfloat16">Precision on GPUs</a>).</p>
 <h2 id="ganea-head">Ganea head<a class="headerlink" href="#ganea-head" title="Permanent link">&para;</a></h2>
 <p><code>PoincareGaneaMLR</code> forms its score from two pinned matrix products. An exactly zero kernel row
 scores 0 and keeps its gradient, so a zero-initialized or pruned row can still train.</p>
@@ -2102,12 +2179,14 @@ scores 0 and keeps its gradient, so a zero-initialized or pruned row can still t
 <tbody>
 <tr>
 <td>inputs close to a far class base point <code>p</code></td>
-<td>A small factor near the base point cancels, so the float32 error grows as <code>eps · λ_p²</code>, with <code>λ_p</code> the conformal factor at <code>p</code>. With <code>p</code> at 7.5 the error is as large as the scores.</td>
-<td>inputs at distance 0.1 from <code>p</code>: score error 7e-3 of their largest score with <code>p</code> at 5, 1.1 with <code>p</code> at 7.5; input gradient off by 8e-2 of its largest entry at 7.5</td>
+<td>A small factor near <code>p</code> cancels; the error grows as <code>eps · λ_p²</code>, with <code>λ_p</code> the conformal factor at <code>p</code>.</td>
+<td>float32, inputs 0.1 from <code>p</code> at 7.5: the error is as large as the scores</td>
 <td>float64, which is unaffected</td>
 </tr>
 </tbody>
 </table>
+<p>For inputs at distance 0.1 from <code>p</code>, the float32 score error is 7e-3 of their largest score with
+<code>p</code> at 5 and 1.1 with <code>p</code> at 7.5, where the input gradient is off by 8e-2 of its largest entry.</p>
 <h2 id="midpoints-residuals-and-batch-statistics">Midpoints, residuals and batch statistics<a class="headerlink" href="#midpoints-residuals-and-batch-statistics" title="Permanent link">&para;</a></h2>
 <p><code>hyperboloid_residual</code> and <code>hyperboloid_midpoint(centroid_form="variance")</code> avoid the literal
 Minkowski cancellation. They sit behind <code>HyperboloidResidual</code>, <code>HyperboloidPositionalEncoding</code>,
@@ -2124,43 +2203,52 @@ and <code>PVGyroBatchNorm</code>, the hyperboloid Fréchet mean and the centroid
 </thead>
 <tbody>
 <tr>
-<td><code>hyperboloid_residual</code>, <code>hyperboloid_midpoint(centroid_form="variance")</code>, two points in one direction</td>
-<td>The limit that remains is the difference <code>x − y</code> itself, which float32 rounds away for two points sharing a direction at very large radius.</td>
+<td><code>hyperboloid_residual</code>, <code>hyperboloid_midpoint(centroid_form="variance")</code></td>
+<td>Float32 rounds away the difference <code>x − y</code> of two far points sharing a direction.</td>
 <td>spatial norm 1e4 (<code>c = 0.1</code>, <code>x ≈ y</code>): about 2e-5 on the value, 6e-4 on the gradient</td>
 <td>float64 for such points</td>
 </tr>
 <tr>
 <td><code>hyperboloid_residual</code> with a negative weight</td>
-<td>If the combination becomes spacelike, the result is NaN rather than a wrong point.</td>
+<td>A spacelike combination gives NaN rather than a wrong point.</td>
 <td></td>
 <td>use non-negative weights</td>
 </tr>
 <tr>
-<td><code>poincare_weighted_midpoint</code>, and the batch mean of <code>PoincareBatchNorm2D</code></td>
-<td>The mean is the Lorentz centroid of the lifted points, in a form with only non-negative terms: it has no Klein ceiling and the right radial derivative. A row of total weight exactly 0 returns the origin; a tiny positive total weight still gives the midpoint.</td>
-<td>float32: a 64-point cluster at <code>a = 7</code> lies 1.3e-4 from the float64 mean (1.0e-3 at <code>a = 9</code>); total weights down to 1e-30</td>
+<td><code>poincare_weighted_midpoint</code>, batch mean of <code>PoincareBatchNorm2D</code></td>
+<td>No Klein ceiling, the right radial derivative.</td>
+<td>float32, 64 points: 1.3e-4 from float64 at <code>a = 7</code>, 1.0e-3 at 9</td>
 <td>nothing</td>
 </tr>
 <tr>
-<td><code>poincare_weighted_midpoint(centroid_form=...)</code></td>
-<td><code>"variance"</code> (the default) builds an <code>(N, M, C)</code> tensor for <code>N</code> weight rows over <code>M</code> points of dimension <code>C</code>, in row blocks above 2^24 elements, and is accurate. <code>"gemm"</code> builds none, but its normalizer cancels far out; its floor repairs the median error, not the tail. No library layer calls the midpoint with more than one weight row.</td>
-<td>largest error at <code>a = 10</code>: 2.2e-3 for <code>"variance"</code>, 1.8 for <code>"gemm"</code></td>
-<td><code>"variance"</code> (roughly 3–7× slower than <code>"gemm"</code>) for tight groups past <code>a ≈ 8</code>, and wherever second derivatives in the points matter</td>
+<td><code>poincare_weighted_midpoint(centroid_form="gemm")</code></td>
+<td>The normalizer cancels far out.</td>
+<td>largest error at <code>a = 10</code>: 1.8, against 2.2e-3 for <code>"variance"</code></td>
+<td><code>"variance"</code> (the default)</td>
 </tr>
 <tr>
-<td><code>poincare_weighted_midpoint</code> and the nearest-code search of <code>PoincareVQEmbedding</code> under <code>jax.vmap</code></td>
-<td>Both choose their block size per call, and <code>vmap</code> runs the block of every mapped instance in the same step, so temporary memory grows with the mapped size. The code search is one dense computation up to 2^28 query-code pairs (1 GiB in float32) and runs in row blocks above.</td>
+<td><code>poincare_weighted_midpoint</code>, <code>PoincareVQEmbedding</code> under <code>jax.vmap</code></td>
+<td>Temporary memory grows with the mapped size.</td>
 <td></td>
 <td>budget temporary memory by the mapped size</td>
 </tr>
 <tr>
 <td><code>HyperboloidGyroBatchNorm</code>, <code>PVGyroBatchNorm</code></td>
-<td>Both centre the batch with <code>gyro_difference</code> and read the variance and the rescaled radius from the spatial part of the centred point, with no trailing <code>proj</code>. Points whose time coordinate was built at another curvature than the call's <code>c</code> therefore give a different variance.</td>
+<td>They read the variance from the spatial part, so points off the sheet of the call's <code>c</code> change it.</td>
 <td>32 points at <code>a = 9</code>: output error 4e-3</td>
-<td>pass points that lie on the sheet of the call's <code>c</code></td>
+<td>pass points on the sheet of the call's <code>c</code></td>
 </tr>
 </tbody>
 </table>
+<p>In <code>poincare_weighted_midpoint</code>, a row of total weight exactly 0 returns the origin; a positive
+total weight down to 1e-30 still gives the midpoint. For <code>N</code>
+weight rows over <code>M</code> points of dimension <code>C</code>, its default <code>centroid_form="variance"</code> builds an
+<code>(N, M, C)</code> tensor, in row blocks above 2^24 elements; <code>"gemm"</code> builds none. No library layer
+calls it with more than one weight row. Keep <code>"variance"</code> for tight groups past <code>a ≈ 8</code> and
+wherever second derivatives in the points matter. Under <code>jax.vmap</code>, the midpoint and the
+nearest-code search of <code>PoincareVQEmbedding</code> pick their block size per call, and <code>vmap</code> runs
+every mapped instance's block at once; the code search is one dense computation up to 2^28
+query-code pairs (1 GiB in float32).</p>
 <h2 id="convolutions-and-flattening">Convolutions and flattening<a class="headerlink" href="#convolutions-and-flattening" title="Permanent link">&para;</a></h2>
 <table>
 <thead>
@@ -2174,34 +2262,42 @@ and <code>PVGyroBatchNorm</code>, the hyperboloid Fréchet mean and the centroid
 <tbody>
 <tr>
 <td>flattening a hyperboloid feature map</td>
-<td><code>reshape</code> treats the <code>H' · W'</code> time coordinates as features, which is wrong. <code>Hyperboloid.hcat</code> stays on the manifold but inflates the radius by about <code>√(H' · W')</code>. <code>hyperboloid_flatten2d</code> reshapes the grid and applies LogCat (<code>Hyperboloid.log_radius_concat</code>), which shrinks each of the <code>N</code> blocks by about <code>1/√N</code> before it rebuilds the time coordinate.</td>
+<td><code>reshape</code> treats time coordinates as features; <code>Hyperboloid.hcat</code> inflates the radius by about <code>√(H' · W')</code>.</td>
 <td>every flatten</td>
 <td><code>hyperboloid_flatten2d</code></td>
 </tr>
 <tr>
-<td>width after <code>hyperboloid_flatten2d</code> and <code>hyperboloid_avg_pool2d</code></td>
-<td>Flattening grows the ambient dimension from <code>A</code> per pixel to <code>H' · W' · (A − 1) + 1</code>: <code>in_dim = 129</code> for a 4 × 4 map of ambient dimension 9. Average pooling keeps <code>A</code> but discards the spatial layout.</td>
+<td>width after <code>hyperboloid_flatten2d</code></td>
+<td>The ambient dimension grows from <code>A</code> per pixel to <code>H' · W' · (A − 1) + 1</code>.</td>
 <td></td>
 <td>size the head for the flattened width</td>
 </tr>
 <tr>
 <td><code>Hyperboloid.hcat</code>, <code>Hyperboloid.log_radius_concat</code></td>
-<td>Both rebuild the time coordinate from the concatenated spatial part, as <code>proj</code> does. The spelling of Qu &amp; Zou (2022) and Bdeir et al. (2024) has the same value but cancels near the origin.</td>
-<td><code>hcat</code> within about 1 <code>eps</code> (3 <code>eps</code> for wide blocks far out); <code>log_radius_concat</code> at most 2.2 <code>eps</code> for up to 64 blocks of up to 16 coordinates</td>
+<td>They rebuild the time coordinate from the spatial part, as <code>proj</code> does.</td>
+<td></td>
 <td>nothing</td>
 </tr>
 <tr>
-<td><code>HyperboloidFHCNNConv2D</code>, <code>HyperboloidFHNNConv2D</code> (dropout inactive), <code>HyperboloidFGGConv2D</code>, <code>HyperboloidILNNConv2D</code></td>
-<td>They compute the time coordinate of each patch from window sums of squared spatial norms instead of building patches. The values equal the patch formulation's up to rounding relative to the largest entry; small entries can differ more. A non-finite input time coordinate still makes every output that reads it NaN. In bfloat16 and float16 the window sums run in float32 and are rounded once. The activation of <code>HyperboloidFHNNConv2D</code> must act elementwise; the constructor raises <code>ValueError</code> otherwise.</td>
-<td>outputs within 5e-7, gradients within 4.1e-6 of the largest entry; small entries up to 2.4e-3 (outputs) and 0.25 (gradients)</td>
+<td>window-sum convolutions (below)</td>
+<td>Equal to building patches, up to rounding relative to the largest entry; small entries can differ more.</td>
+<td></td>
 <td>nothing</td>
 </tr>
 </tbody>
 </table>
+<p><code>hyperboloid_flatten2d</code> reshapes the grid and applies <code>Hyperboloid.log_radius_concat</code>, which
+shrinks each of the <code>N</code> blocks by about <code>1/√N</code> before it rebuilds the time coordinate.
+<code>hyperboloid_avg_pool2d</code> keeps <code>A</code> but discards the spatial layout.</p>
+<p><code>HyperboloidFHCNNConv2D</code>, <code>HyperboloidFHNNConv2D</code> (dropout inactive), <code>HyperboloidFGGConv2D</code> and
+<code>HyperboloidILNNConv2D</code> compute the time coordinate of each patch from window sums of squared
+spatial norms instead of building patches. A non-finite input time coordinate still makes every
+output that reads it NaN. In bfloat16 and float16 the window sums run in float32 and are rounded
+once. The activation of <code>HyperboloidFHNNConv2D</code> must act elementwise; the constructor raises
+<code>ValueError</code> otherwise.</p>
 <h2 id="wrapped-normal-and-horopca">Wrapped normal and HoroPCA<a class="headerlink" href="#wrapped-normal-and-horopca" title="Permanent link">&para;</a></h2>
 <p><code>horo_projection</code> preserves every Busemann coordinate, so it has the accuracy of <code>busemann</code>.
-<code>HoroPCA</code> centres its data with <code>gyro_difference</code>: at <code>a = 8</code> the largest error of the centred
-points is 3.7e-4.</p>
+<code>HoroPCA</code> centres its data with <code>gyro_difference</code>.</p>
 <table>
 <thead>
 <tr>
@@ -2213,106 +2309,101 @@ points is 3.7e-4.</p>
 </thead>
 <tbody>
 <tr>
-<td><code>wrapped_normal_hyperboloid.log_prob</code>, gradient with respect to a far mean</td>
-<td>The value holds. The gradient with respect to the mean is limited by the float32 storage of the two points, so float64 arithmetic on the same stored points does no better. With the sample at scaled radius 1 the ambient gradient stays accurate; converting it to a Riemannian gradient at the far mean loses all digits past the storage floor.</td>
-<td>sample 0.5 from the mean, displaced across the mean's ray: gradient off by about 5e-3 at <code>a = 12</code>, 0.3 at 16, 1 at 20</td>
-<td>none in float32: the stored points set the error</td>
+<td><code>wrapped_normal_hyperboloid.log_prob</code>, gradient in a far mean</td>
+<td>The value holds; the stored float32 points limit the gradient.</td>
+<td>sample 0.5 from the mean, across its ray: about 5e-3 at <code>a = 12</code>, 0.3 at 16, 1 at 20</td>
+<td>none in float32</td>
 </tr>
 <tr>
 <td>the same, near the float32 coordinate limit</td>
-<td>At <code>a = 44</code> the value is still right, but with jax 0.9 the ambient gradient is off by a factor of about 45; jax 0.12 does not show it. Past the limit, <code>expmap_0</code> gives the mean an infinite time coordinate and the result is NaN.</td>
+<td>The value holds; with jax 0.9 the ambient gradient is off by a factor of about 45.</td>
 <td><code>a ≈ 44</code> (float32, <code>c = 1</code>)</td>
-<td>keep the mean well inside the limit: with the sample at scaled radius 1, the ambient gradient stays within about 1e-5 of float64 through <code>a = 40</code></td>
+<td>keep the mean below <code>a ≈ 40</code></td>
 </tr>
 </tbody>
 </table>
+<p>Float64 arithmetic on the same stored points does no better, because the error comes from their
+float32 storage. Converting the ambient gradient to a Riemannian gradient at a far mean loses all
+digits past the storage floor. With a sample at scaled radius 1, the ambient gradient stays within
+about 1e-5 of float64 through <code>a = 40</code>. Jax 0.12 does not show the error at <code>a ≈ 44</code>. Past the
+limit, <code>expmap_0</code> gives the mean an infinite time coordinate and the result is NaN.</p>
 <h2 id="inputs-past-the-float32-coordinate-limit">Inputs past the float32 coordinate limit<a class="headerlink" href="#inputs-past-the-float32-coordinate-limit" title="Permanent link">&para;</a></h2>
 <p>A float32 coordinate cannot pass 1.84e19, because its square overflows; on the hyperboloid this
 is <code>a ≈ 45</code> at <code>c = 1</code>. Only a model that has already diverged gets there. Most layers then
 return NaN, which is the intended signal. The sites below return a finite value instead, so a
-sudden collapse of a layer's output to the origin, to zero or to its bias means divergence.</p>
+sudden collapse of a layer's output to the origin, to zero or to its bias means divergence. The
+remedy is always to bound the radius of what feeds the layer.</p>
 <table>
 <thead>
 <tr>
 <th>Operation</th>
 <th>What happens</th>
 <th>From where</th>
-<th>What to do</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td><code>HyperboloidPLFCLinear</code>, <code>HyperboloidILNNConv2D</code>, <code>HyperboloidBusemannLinear</code></td>
-<td>They pass the infinite time coordinate on: the loss is NaN at the minibatch where it happens.</td>
+<td>They pass the infinite time coordinate on: the loss is NaN at that minibatch.</td>
 <td>a spatial part past 1.84e19</td>
-<td>bound the radius of what feeds the layer; monitor <code>dist_0</code> at its input</td>
 </tr>
 <tr>
 <td><code>spatial_to_hyperboloid</code> (in <code>HyperboloidHTCLinear</code>), <code>HyperboloidFHCNNLinear</code></td>
 <td>The time coordinate is <code>inf</code>, with no NaN. <code>HyperboloidFGGLinear</code> gives a NaN or <code>inf</code> output.</td>
 <td>a coordinate past 1.84e19</td>
-<td>as above</td>
 </tr>
 <tr>
 <td><code>Poincare.expmap(v, x, c)</code></td>
-<td>It returns a finite point: the capped Möbius double of the base point, or the origin when the base point is the origin.</td>
+<td>A finite point: the capped Möbius double of <code>x</code>, or the origin when <code>x</code> is the origin.</td>
 <td><code>‖v‖ &gt; 1.84e19</code></td>
-<td>the model has diverged: bound what feeds the operation</td>
 </tr>
 <tr>
 <td><code>HyperPPFeatureScaling</code></td>
 <td>The mean of squares in its RMS norm overflows; the row becomes zero, the origin after <code>expmap_0</code>.</td>
 <td>a row with <code>‖x‖ &gt; 1.84e19</code></td>
-<td>as above</td>
 </tr>
 <tr>
 <td><code>HyperboloidHRCBatchNorm</code>, training mode</td>
-<td>A feature whose batch sum of squares overflows equals its bias in every row, and its running variance becomes <code>inf</code> for good, so evaluation mode does the same. This starts below the coordinate limit.</td>
-<td><code>1.84e19 / √N</code> for <code>N</code> rows: 1.15e18 at <code>N = 256</code></td>
-<td>as above; a running variance stuck at <code>inf</code> is the sign</td>
+<td>A feature whose batch sum of squares overflows equals its bias in every row.</td>
+<td>below the limit: <code>1.84e19 / √N</code> for <code>N</code> rows, 1.15e18 at <code>N = 256</code></td>
 </tr>
 <tr>
 <td><code>HyperboloidHRCLayerNorm</code>, <code>HyperboloidHRCRMSNorm</code></td>
-<td>They read only the spatial part, so the infinite time coordinate is dropped; the mean of squares then overflows and the row becomes the bias or the origin.</td>
+<td>They drop the infinite time coordinate; the mean of squares overflows; the row becomes the bias or the origin.</td>
 <td><code>‖x_s‖ &gt; 1.84e19</code></td>
-<td>as above</td>
 </tr>
 <tr>
 <td><code>hyperboloid_residual</code> with <code>w_y ≤ 1</code></td>
-<td>The term <code>4h²/c</code> in its normalizer, <code>h = sinh(√c · d(x, y) / 2)</code>, overflows and the output is the origin, for example for two points at spatial radius 1.5e19, 120° apart.</td>
-<td><code>h &gt; √(min(c, 1) · FLT_MAX) / 2</code>, with <code>FLT_MAX</code> the largest float32: 9.2e18 at <code>c = 1</code></td>
-<td>as above</td>
+<td>The term <code>4h²/c</code> of its normalizer overflows; the output is the origin.</td>
+<td><code>h &gt; √(min(c, 1) · FLT_MAX) / 2</code>: 9.2e18 at <code>c = 1</code></td>
 </tr>
 <tr>
 <td><code>hyperboloid_midpoint</code> with <code>c &gt; 1</code></td>
-<td>The normalizer of a widely spread cloud overflows and the output is the origin. For <code>c ≤ 1</code> this lies past the coordinate limit.</td>
+<td>The normalizer of a widely spread cloud overflows; the output is the origin.</td>
 <td>time coordinates of about <code>1.84e19 / √c</code></td>
-<td>as above</td>
 </tr>
 <tr>
 <td><code>HyperboloidFHCNNLinear(normalize=True)</code></td>
-<td>The output gets spatial part 0 and a finite time coordinate: a finite point off the hyperboloid, whose spatial part gets a zero gradient.</td>
+<td>Spatial part 0 and a finite time coordinate, off the hyperboloid; the spatial part gets a zero gradient.</td>
 <td>output spatial norm past 1.84e19</td>
-<td>as above</td>
 </tr>
 </tbody>
 </table>
+<p>In <code>HyperboloidHRCBatchNorm</code> the running variance of the overflowing feature becomes <code>inf</code> for
+good, so evaluation mode does the same; a running variance stuck at <code>inf</code> is the sign. In
+<code>hyperboloid_residual</code>, <code>h = sinh(√c · d(x, y) / 2)</code> and <code>FLT_MAX</code> is the largest float32.</p>
 <h2 id="initialization-and-depth">Initialization and depth<a class="headerlink" href="#initialization-and-depth" title="Permanent link">&para;</a></h2>
-<p>A too-small init fails silently. The input-Jacobian gain of one layer is about
-<code>g ≈ σ_w · √fan_in</code> for weights of standard deviation <code>σ_w</code>, and a stack of <code>L</code> layers
-multiplies it to <code>g^L</code>. With <code>g &lt; 1</code> the input variation shrinks geometrically until float32
-rounds it away: the gradients are about 0 from the first step, with no NaN. The distance is not
-the cause, since near the origin <code>Hyperboloid.dist</code> resolves a spatial gap of 1e-6 in float32. A too-large init
-is loud: NaN within a few steps.</p>
-<p>A fixed init scale therefore assumes a width. <code>U(−0.02, 0.02)</code> gives <code>g ≈ 0.09</code> at fan-in 65 and
-reaches <code>g ≈ 1</code> only near fan-in 7,500. Layers followed by a LayerNorm or BatchNorm tolerate
-<code>g &gt; 1</code>; unnormalized stacks, common in reinforcement learning, do not. Standard Euclidean inits
-(He, Xavier) are too large for most hyperbolic layers. Most defaults scale with fan-in or
-fan-out. <code>HyperboloidFHNNLinear</code> and <code>HyperboloidFHNNConv2D</code> keep their paper's fixed
-<code>U(−0.02, 0.02)</code>: they set the radius of their output with a sigmoid and rescale the spatial part
-to match, so the size of the kernel does not set the size of the output.
-<a href="../../nn-layers/#initialization-scales">Initialization scales</a> lists the
-defaults, with the <code>init</code> or <code>init_scale</code> value that restores each paper's init, where one exists.</p>
+<p>A too-small init fails silently. One layer's input-Jacobian gain is about <code>g ≈ σ_w · √fan_in</code>
+for weights of standard deviation <code>σ_w</code>, and a stack of <code>L</code> layers multiplies it to <code>g^L</code>. With
+<code>g &lt; 1</code> float32 eventually rounds the input variation away: the gradients are about 0 from the
+first step, with no NaN. A too-large init is loud: NaN within a few steps.</p>
+<p>A fixed init scale therefore assumes a width: <code>U(−0.02, 0.02)</code> gives <code>g ≈ 0.09</code> at fan-in 65 and
+<code>g ≈ 1</code> only near fan-in 7,500. Layers followed by a LayerNorm or BatchNorm tolerate <code>g &gt; 1</code>;
+unnormalized stacks, common in reinforcement learning, do not. Most defaults therefore scale
+with fan-in or fan-out. <code>HyperboloidFHNNLinear</code> and <code>HyperboloidFHNNConv2D</code> keep their paper's
+fixed <code>U(−0.02, 0.02)</code>, because a sigmoid, not the kernel, sets the radius of their output.
+<a href="../../nn-layers/#initialization-scales">Initialization scales</a> lists the defaults and the
+arguments that restore each paper's init.</p>
 
 
 

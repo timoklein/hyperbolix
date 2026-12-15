@@ -834,17 +834,6 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#a-traced-smoothed-flag-under-jit" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        A traced smoothed flag under JIT
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
   <a href="#euclidean-dropout-or-layernorm-on-hyperboloid-points" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2139,17 +2128,6 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#a-traced-smoothed-flag-under-jit" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        A traced smoothed flag under JIT
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
   <a href="#euclidean-dropout-or-layernorm-on-hyperboloid-points" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2248,37 +2226,37 @@ hybrid, and pick a layer family on that manifold.</p>
 <tr>
 <td><code>HyperboloidHTCLinear</code></td>
 <td>Hyperboloid</td>
-<td>Default for hyperboloid fully connected layers; simple, robust, and supports cross-curvature maps (<code>c_out != c</code>, defaulting to <code>c</code>). <code>return_space=True</code> returns only the spatial part without computing the time coordinate.</td>
+<td>Default; robust, and maps across curvatures (<code>c_out</code>, default <code>c</code>). <code>return_space=True</code> skips the time coordinate.</td>
 </tr>
 <tr>
 <td><code>HyperboloidFGGLinear</code></td>
 <td>Hyperboloid</td>
-<td>Single spacelike matrix product <code>x @ V</code> with an optional Euclidean activation (Klis et al. 2026); more sensitive to initialization than <code>HyperboloidHTCLinear</code>. Defaults to norm-preserving <code>init="fan_out"</code> (<code>init_bias=0.0</code>); pass <code>init="eye", init_bias=0.5</code> for the reference BatchNorm-regime init.</td>
+<td>One spacelike product <code>x @ V</code> plus a Euclidean activation (Klis et al. 2026); sensitive to init.</td>
 </tr>
 <tr>
 <td><code>HyperboloidPLFCLinear</code></td>
 <td>Hyperboloid</td>
-<td>Point-to-hyperplane Lorentz FC (Shi et al. 2026), the hyperboloid analog of HNN++; optional intrinsic gyro-bias via <code>use_gyro_bias=True</code>.</td>
+<td>Point-to-hyperplane Lorentz FC (Shi et al. 2026), the hyperboloid HNN++; optional gyro-bias (<code>use_gyro_bias=True</code>).</td>
 </tr>
 <tr>
 <td><code>PoincarePPLinear</code></td>
 <td>Poincaré</td>
-<td>Default for Poincaré FC — Euclidean weights that work with <code>optax.adam</code>, and closed-form tangent scoring with <code>input_space="tangent"</code>.</td>
+<td>Default; Euclidean weights for <code>optax.adam</code>, closed-form tangent scoring with <code>input_space="tangent"</code>.</td>
 </tr>
 <tr>
 <td><code>PoincareGaneaLinear</code></td>
 <td>Poincaré</td>
-<td>Legacy Ganea et al. (2018) layer with a manifold-valued bias requiring <code>riemannian_adam</code>; prefer <code>PoincarePPLinear</code>.</td>
+<td>Legacy Ganea et al. (2018); its manifold-valued bias needs <code>riemannian_adam</code>.</td>
 </tr>
 <tr>
 <td><code>PVLinear</code></td>
 <td>Proper Velocity</td>
-<td>Proper-velocity networks on unconstrained <span class="arithmatex">\(\mathbb{R}^n\)</span> with Euclidean weights and He init.</td>
+<td>Proper-velocity networks on unconstrained <span class="arithmatex">\(\mathbb{R}^n\)</span>.</td>
 </tr>
 <tr>
 <td><code>PoincareBusemannLinear</code> / <code>HyperboloidBusemannLinear</code></td>
 <td>Poincaré / Hyperboloid</td>
-<td>Busemann FC (Chen, Schölkopf &amp; Sebe 2026) using point-to-horosphere scores; both support <code>input_space="tangent"</code> to score tangent vectors directly.</td>
+<td>Point-to-horosphere scores (Chen, Schölkopf &amp; Sebe 2026); both take <code>input_space="tangent"</code>.</td>
 </tr>
 <tr>
 <td><code>HyperboloidFHNNLinear</code> / <code>HyperboloidFHCNNLinear</code></td>
@@ -2300,46 +2278,46 @@ hybrid, and pick a layer family on that manifold.</p>
 <tr>
 <td><code>HyperboloidFHCNNConv2D</code></td>
 <td>Hyperboloid</td>
-<td>Default for hyperboloid convolutions — HCat formulation (Bdeir et al. 2024) with a fan-in init that keeps the spatial spread.</td>
+<td>Default; HCat convolution (Bdeir et al. 2024) with a spread-preserving fan-in init.</td>
 </tr>
 <tr>
 <td><code>HyperboloidILNNConv2D</code></td>
 <td>Hyperboloid</td>
-<td>Intrinsic Lorentz convolution (Shi et al. 2026) — log-radius-preserving concatenation (LogCat) plus PLFC channel mixing and optional gyro-bias.</td>
+<td>Intrinsic Lorentz convolution (Shi et al. 2026): LogCat concatenation, PLFC mixing, optional gyro-bias.</td>
 </tr>
 <tr>
 <td><code>HyperboloidFHNNConv2D</code></td>
 <td>Hyperboloid</td>
-<td>HCat convolution following the FHNN formulation (Chen et al. 2022).</td>
+<td>HCat convolution in the FHNN formulation (Chen et al. 2022).</td>
 </tr>
 <tr>
 <td><code>HyperboloidFGGConv2D</code></td>
 <td>Hyperboloid</td>
-<td>HCat expressiveness with the FGG spacelike product; shares <code>HyperboloidFGGLinear</code>'s initialization options and sensitivity.</td>
+<td>HCat with the FGG spacelike product; init options as <code>HyperboloidFGGLinear</code>.</td>
 </tr>
 <tr>
 <td><code>PoincarePPConv2D</code></td>
 <td>Poincaré</td>
-<td>Standard HNN++ Poincaré 2D convolution (van Spengler et al. 2023); requires <code>input_space</code> and always returns tangent vectors.</td>
+<td>HNN++ convolution (van Spengler et al. 2023); requires <code>input_space</code>, returns tangent vectors.</td>
 </tr>
 <tr>
 <td><code>PVConv2D</code></td>
 <td>Proper Velocity</td>
-<td>Proper-velocity 2D convolution with direct patch concatenation and no <span class="arithmatex">\(\beta\)</span>-scaling.</td>
+<td>Direct patch concatenation, no <span class="arithmatex">\(\beta\)</span>-scaling.</td>
 </tr>
 <tr>
 <td><code>HyperboloidHRCConv2D</code></td>
 <td>Hyperboloid</td>
-<td>Legacy HRC convolution kept for baseline comparisons; not recommended for new models.</td>
+<td>Legacy HRC convolution for baselines; not for new models.</td>
 </tr>
 </tbody>
 </table>
-<p>The four HCat and LogCat convolutions are <code>HyperboloidFHCNNConv2D</code>, <code>HyperboloidFHNNConv2D</code>,
-<code>HyperboloidFGGConv2D</code> and <code>HyperboloidILNNConv2D</code>. With <code>padding="SAME"</code> they pad the border
-with the manifold origin (<code>pad_mode="origin"</code>, the default); pass <code>pad_mode="edge"</code> to repeat the
-border pixels instead. All four compute the convolution without building patch tensors, except
-<code>HyperboloidFHNNConv2D</code> under active dropout. <code>HyperboloidFHNNConv2D</code> accepts only elementwise
-activations; its constructor raises <code>ValueError</code> for any other. See the
+<p>The four HCat and LogCat convolutions (<code>HyperboloidFHCNNConv2D</code>, <code>HyperboloidFHNNConv2D</code>,
+<code>HyperboloidFGGConv2D</code>, <code>HyperboloidILNNConv2D</code>) pad a <code>padding="SAME"</code> border with the manifold
+origin (<code>pad_mode="origin"</code>, the default); <code>pad_mode="edge"</code> repeats the border pixels instead.
+All four compute the convolution without building patch tensors, except <code>HyperboloidFHNNConv2D</code>
+under active dropout. <code>HyperboloidFHNNConv2D</code> accepts only elementwise activations; its
+constructor raises <code>ValueError</code> for any other. See the
 <a href="../../api-reference/nn-layers/convolutional/#hyperboloid">convolutional API reference</a>.</p>
 <h3 id="regression-classification-head">Regression / classification head<a class="headerlink" href="#regression-classification-head" title="Permanent link">&para;</a></h3>
 <table>
@@ -2352,35 +2330,37 @@ activations; its constructor raises <code>ValueError</code> for any other. See t
 <tbody>
 <tr>
 <td><code>HyperboloidFHCNNMLR</code></td>
-<td>Default for hyperboloid classification — Lorentzian hyperplane MLR. For a bfloat16 head, or inputs at a large radius near hyperplanes with large offsets, pass <code>score_form="combined"</code> (<a href="../numerical-stability/limits-by-layer/#hyperplane-heads-and-layers">Hyperplane heads and layers</a>).</td>
+<td>Default for hyperboloid classification: Lorentzian hyperplane MLR.</td>
 </tr>
 <tr>
 <td><code>HyperboloidFGGMLR</code></td>
-<td>FGG hyperplane MLR head (Klis et al. 2026); pair with <code>HyperboloidFGGLinear</code> / <code>HyperboloidFGGConv2D</code>.</td>
+<td>FGG hyperplane head (Klis et al. 2026), paired with the FGG layers.</td>
 </tr>
 <tr>
 <td><code>PoincarePPMLR</code></td>
-<td>Default for Poincaré classification — HNN++ hyperplane MLR; supports <code>input_space="tangent"</code>.</td>
+<td>Default for Poincaré classification: HNN++ hyperplane MLR; takes <code>input_space="tangent"</code>.</td>
 </tr>
 <tr>
 <td><code>PVMLR</code></td>
-<td>Proper-velocity classification head with small <code>std = 1e-2</code> init.</td>
+<td>Proper-velocity head with a small <code>std = 1e-2</code> init.</td>
 </tr>
 <tr>
 <td><code>PoincareGaneaMLR</code></td>
-<td>Legacy Ganea head with a manifold-valued bias requiring <code>riemannian_adam</code>; prefer <code>PoincarePPMLR</code>.</td>
+<td>Legacy Ganea head; its manifold-valued bias needs <code>riemannian_adam</code>.</td>
 </tr>
 <tr>
 <td><code>PoincareBusemannMLR</code> / <code>HyperboloidBusemannMLR</code></td>
-<td>Busemann point-to-horosphere heads; support <code>input_space="tangent"</code>.</td>
+<td>Point-to-horosphere heads; take <code>input_space="tangent"</code>.</td>
 </tr>
 </tbody>
 </table>
-<p><code>HyperboloidFGGMLR</code>, <code>PoincarePPMLR</code>, <code>PVMLR</code> and <code>PoincareVQMLR</code> take <code>score_form="combined"</code>
-as well, for inputs at a large radius near hyperplanes with large offsets. On <code>PoincarePPMLR</code> with
-ball input the error still grows with the input's radius; <code>input_space="tangent"</code> avoids this.
-<code>PoincareGaneaMLR</code> and the Busemann heads have no <code>score_form</code>
-(<a href="../../api-reference/nn-layers/regression/#score-form">Regression &amp; MLR</a>).</p>
+<p>Pass <code>score_form="combined"</code> to <code>HyperboloidFHCNNMLR</code> for a bfloat16 head, or for inputs at a
+large radius near hyperplanes with large offsets
+(<a href="../numerical-stability/limits-by-layer/#hyperplane-heads-and-layers">Hyperplane heads and layers</a>).
+<code>HyperboloidFGGMLR</code>, <code>PoincarePPMLR</code>, <code>PVMLR</code> and <code>PoincareVQMLR</code> take it as well, for the latter
+case. On <code>PoincarePPMLR</code> with ball input the error still grows with the input's radius;
+<code>input_space="tangent"</code> avoids this. <code>PoincareGaneaMLR</code> and the Busemann heads have no
+<code>score_form</code> (<a href="../../api-reference/nn-layers/regression/#score-form">Regression &amp; MLR</a>).</p>
 <p>The combined form costs memory. Where the direct form computes one matrix product of the inputs
 with the hyperplane normals, the combined form evaluates the difference of every input direction
 from every normal, an array of shape (batch, classes, dim), and its gradient can hold that array
@@ -2399,17 +2379,16 @@ default <code>"direct"</code> is therefore the choice for many classes and for l
 <tbody>
 <tr>
 <td><code>PoincareVQEmbedding</code></td>
-<td>Explicit on-ball codebook updated by geometric EMA (<code>ema_update</code>, called after <code>optimizer.update</code>); no Riemannian optimizer needed, optional dead-code revival.</td>
+<td>Explicit on-ball codebook updated by geometric EMA (<code>ema_update</code> after <code>optimizer.update</code>); optional dead-code revival.</td>
 </tr>
 <tr>
 <td><code>PoincareVQMLR</code></td>
-<td>Codebook-free quantization via <code>PoincarePPMLR</code> logits and Gumbel-Softmax with plain <code>optax.adam</code>, deterministic argmax at eval (<code>model.eval()</code>), and closed-form tangent scoring.</td>
+<td>Implicit codebook from <code>PoincarePPMLR</code> logits with Gumbel-Softmax, trained by <code>optax.adam</code>; argmax under <code>model.eval()</code>.</td>
 </tr>
 </tbody>
 </table>
-<p>Both quantizers take tangent features from the encoder. Add their <code>output.loss</code> to your
-reconstruction loss. <code>output.quantized</code> comes in the layer's <code>dtype</code>, which sets both the compute
-and the output dtype; the default <code>None</code> uses the input's dtype. See the
+<p>Both quantizers take tangent features from the encoder; add their <code>output.loss</code> to the
+reconstruction loss. <code>dtype</code> sets the compute and output dtype (default <code>None</code>: the input's). See the
 <a href="../../api-reference/nn-layers/vector-quantization/">vector quantization API reference</a>.</p>
 <h3 id="attention-normalization-positional-encoding">Attention, normalization, positional encoding<a class="headerlink" href="#attention-normalization-positional-encoding" title="Permanent link">&para;</a></h3>
 <table>
@@ -2422,139 +2401,84 @@ and the output dtype; the default <code>None</code> uses the input's dtype. See 
 <tbody>
 <tr>
 <td>Linear-complexity attention (<span class="arithmatex">\(O(N)\)</span>)</td>
-<td><code>HyperboloidLinearAttention</code>; its causal scan accumulates in at least float32 when running in bfloat16 or float16.</td>
+<td><code>HyperboloidLinearAttention</code></td>
 </tr>
 <tr>
 <td>Full Lorentzian attention (<span class="arithmatex">\(O(N^2)\)</span>)</td>
-<td><code>HyperboloidFullAttention</code>; aggregates values with <code>centroid_form="gemm"</code> by default (cheaper) and offers <code>centroid_form="variance"</code> plus <code>score_dtype=jnp.float64</code> when values pass scaled radius <code>a ≈ 6</code> in float32 (<a href="../numerical-stability/limits-by-layer/#attention">Attention</a>).</td>
+<td><code>HyperboloidFullAttention</code></td>
 </tr>
 <tr>
 <td>Spatial softmax attention</td>
-<td><code>HyperboloidSoftmaxAttention</code>.</td>
+<td><code>HyperboloidSoftmaxAttention</code></td>
 </tr>
 <tr>
 <td>Multi-head latent attention with decoupled HOPE (HELM)</td>
-<td><code>HyperboloidMLA</code>; defaults to <code>centroid_form="gemm"</code>, with <code>centroid_form="variance"</code> and <code>score_dtype</code> available for far values (<a href="../numerical-stability/limits-by-layer/#attention">Attention</a>).</td>
+<td><code>HyperboloidMLA</code></td>
 </tr>
 <tr>
 <td>Mixture-of-curvature experts (HELM-MiCE)</td>
-<td><code>HyperboloidMoE</code> (with <code>HyperboloidMoEGate</code> and <code>HyperboloidSwiGLU</code>); balance routing with <code>moe_sequence_balance_loss</code> and <code>update_bias</code>.</td>
+<td><code>HyperboloidMoE</code>, with <code>HyperboloidMoEGate</code> and <code>HyperboloidSwiGLU</code></td>
 </tr>
 <tr>
 <td>Token embedding on the hyperboloid</td>
-<td><code>HyperboloidEmbedding</code> — a <code>ManifoldParam</code> table trained with <code>riemannian_adam</code> (<code>parameterization="manifold"</code>) or a Euclidean spatial table (<code>parameterization="spatial"</code>). Calling <code>emb(ids, c)</code> scales stored rows by <code>sqrt(c_table / c)</code>, so a traced <code>c</code> (such as <code>LearnableCurvature</code>) receives a gradient through the embedding.</td>
+<td><code>HyperboloidEmbedding</code></td>
 </tr>
 <tr>
 <td>Normalization between hyperboloid layers</td>
-<td><code>HyperboloidHRCLayerNorm</code>, <code>HyperboloidHRCRMSNorm</code>, <code>HyperboloidHRCBatchNorm</code>, <code>HyperboloidFGGBatchNorm</code>.</td>
+<td><code>HyperboloidHRCLayerNorm</code>, <code>HyperboloidHRCRMSNorm</code>, <code>HyperboloidHRCBatchNorm</code>, <code>HyperboloidFGGBatchNorm</code></td>
 </tr>
 <tr>
 <td>Normalization between Poincaré conv layers</td>
-<td><code>PoincareBatchNorm2D</code>.</td>
+<td><code>PoincareBatchNorm2D</code></td>
 </tr>
 <tr>
 <td>Intrinsic batch normalization (Hyperboloid, PV)</td>
-<td><code>HyperboloidGyroBatchNorm</code>, <code>PVGyroBatchNorm</code>.</td>
+<td><code>HyperboloidGyroBatchNorm</code>, <code>PVGyroBatchNorm</code></td>
 </tr>
 <tr>
 <td>Per-sample radial normalization (batch-free, RL)</td>
-<td><code>HyperboloidGyroRMSNorm</code>, <code>PVGyroRMSNorm</code>, <code>PoincareGyroRMSNorm</code>.</td>
+<td><code>HyperboloidGyroRMSNorm</code>, <code>PVGyroRMSNorm</code>, <code>PoincareGyroRMSNorm</code></td>
 </tr>
 <tr>
 <td>Dropout on hyperboloid features</td>
-<td><code>HyperboloidHRCDropout</code>.</td>
+<td><code>HyperboloidHRCDropout</code></td>
 </tr>
 <tr>
 <td>Residual connection (hyperboloid)</td>
-<td><code>HyperboloidResidual</code> / <code>hyperboloid_residual</code>.</td>
+<td><code>HyperboloidResidual</code> / <code>hyperboloid_residual</code></td>
 </tr>
 <tr>
 <td>Rotary positional encoding (hyperbolic)</td>
-<td><code>HyperboloidRoPE</code> / <code>hope</code>.</td>
+<td><code>HyperboloidRoPE</code> / <code>hope</code></td>
 </tr>
 <tr>
 <td>Learnable positional encoding (Hypformer)</td>
-<td><code>HyperboloidPositionalEncoding</code>.</td>
+<td><code>HyperboloidPositionalEncoding</code></td>
 </tr>
 </tbody>
 </table>
-<p>The five batch-normalization layers are <code>HyperboloidHRCBatchNorm</code>, <code>HyperboloidFGGBatchNorm</code>,
-<code>HyperboloidGyroBatchNorm</code>, <code>PVGyroBatchNorm</code> and <code>PoincareBatchNorm2D</code>. All default to
-<code>use_running_average=False</code>, which <code>model.eval()</code> and <code>model.train()</code> toggle. To freeze the
-running statistics during training, call them with <code>update_running_stats=False</code> (the default is
-<code>True</code>).</p>
-<div class="admonition tip">
-<p class="admonition-title">Recommended starting stack</p>
-<p>For a new hyperbolic classifier, start with
-<code>HyperboloidHTCLinear</code> → <code>HyperboloidHRCLayerNorm</code> → <code>HyperboloidHTCLinear</code>
-→ <code>HyperboloidFHCNNMLR</code> on <code>Hyperboloid()</code>, with a curvature <code>c</code> between
-0.1 and 1.0 (tuned as a hyperparameter or learned with <code>LearnableCurvature</code>).
-The HTC/HRC family has forgiving defaults and converges across a wide range
-of setups.</p>
-</div>
+<p><code>HyperboloidFullAttention</code> and <code>HyperboloidMLA</code> aggregate values with the cheaper
+<code>centroid_form="gemm"</code> by default. When values pass scaled radius <code>a ≈ 6</code> in float32, pass
+<code>centroid_form="variance"</code>, and <code>score_dtype=jnp.float64</code> for the scores
+(<a href="../numerical-stability/limits-by-layer/#attention">Attention</a>). The causal scan of
+<code>HyperboloidLinearAttention</code> accumulates in at least float32 under bfloat16 or float16.
+<code>HyperboloidMoE</code> balances its routing with <code>moe_sequence_balance_loss</code> and <code>update_bias</code>.</p>
+<p><code>HyperboloidEmbedding</code> stores a <code>ManifoldParam</code> table trained with <code>riemannian_adam</code>
+(<code>parameterization="manifold"</code>, the default) or a Euclidean table of spatial coordinates
+(<code>parameterization="spatial"</code>). A call <code>emb(ids, c)</code> scales the stored rows by <code>sqrt(c_table / c)</code>,
+so a traced <code>c</code>, such as the output of a <code>LearnableCurvature</code>, receives a gradient through the
+lookup.</p>
+<p>The five batch norms (<code>HyperboloidHRCBatchNorm</code>, <code>HyperboloidFGGBatchNorm</code>,
+<code>HyperboloidGyroBatchNorm</code>, <code>PVGyroBatchNorm</code>, <code>PoincareBatchNorm2D</code>) default to
+<code>use_running_average=False</code>, which <code>model.eval()</code> and <code>model.train()</code> toggle; call them with
+<code>update_running_stats=False</code> to freeze the running statistics during training.</p>
 <h2 id="layer-families-at-a-glance">Layer families at a glance<a class="headerlink" href="#layer-families-at-a-glance" title="Permanent link">&para;</a></h2>
-<p>The families differ in the space their weights live in, and that space decides the optimizer:</p>
-<table>
-<thead>
-<tr>
-<th>Family</th>
-<th>Weight space</th>
-<th>Optimizer</th>
-<th>Examples</th>
-<th>Role</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>HRC / HTC (Hypformer)</td>
-<td>Euclidean</td>
-<td><code>optax.adam</code></td>
-<td><code>HyperboloidHTCLinear</code>, <code>HyperboloidHRCLayerNorm</code></td>
-<td>Robust starting family</td>
-</tr>
-<tr>
-<td>HCat (Bdeir et al. 2024)</td>
-<td>Euclidean</td>
-<td><code>optax.adam</code></td>
-<td><code>HyperboloidFHCNNConv2D</code>, <code>HyperboloidFHCNNMLR</code></td>
-<td>Standard hyperboloid conv family</td>
-</tr>
-<tr>
-<td>HNN++ / ILNN (Shimizu et al. 2021; Shi et al. 2026)</td>
-<td>Euclidean</td>
-<td><code>optax.adam</code></td>
-<td><code>PoincarePPLinear</code>, <code>PoincarePPConv2D</code>, <code>HyperboloidPLFCLinear</code>, <code>HyperboloidILNNConv2D</code></td>
-<td>Standard for Poincaré and intrinsic Lorentz nets</td>
-</tr>
-<tr>
-<td>PV (Chen et al. 2026)</td>
-<td>Euclidean</td>
-<td><code>optax.adam</code></td>
-<td><code>PVLinear</code>, <code>PVConv2D</code>, <code>PVMLR</code></td>
-<td>Unconstrained <span class="arithmatex">\(\mathbb{R}^n\)</span> hyperbolic layers</td>
-</tr>
-<tr>
-<td>FGG (Klis et al. 2026)</td>
-<td>Euclidean</td>
-<td><code>optax.adam</code></td>
-<td><code>HyperboloidFGGLinear</code>, <code>HyperboloidFGGConv2D</code>, <code>HyperboloidFGGMLR</code></td>
-<td>Single-GEMM Lorentz family; init-sensitive</td>
-</tr>
-<tr>
-<td>Ganea (legacy)</td>
-<td>Bias on Poincaré, kernel Euclidean</td>
-<td><code>riemannian_adam</code></td>
-<td><code>PoincareGaneaLinear</code>, <code>PoincareGaneaMLR</code></td>
-<td>Legacy — prefer <code>PoincarePPLinear</code> / <code>PoincarePPMLR</code></td>
-</tr>
-</tbody>
-</table>
-<p>Every layer keeps its kernel Euclidean, so <code>optax.adam</code> works for all of them
-except two cases: the legacy Ganea layers (<code>PoincareGaneaLinear</code>,
-<code>PoincareGaneaMLR</code>), which store a manifold-valued bias, and
-<code>HyperboloidEmbedding</code> with its default <code>parameterization="manifold"</code>, which
-stores its table on the hyperboloid. See the
-<a href="../optimizers/">Riemannian Optimizers guide</a>.</p>
+<p>Every layer family keeps its kernel Euclidean and trains with <code>optax.adam</code>: HRC/HTC (Hypformer),
+HCat (Bdeir et al. 2024), HNN++ and ILNN (Shimizu et al. 2021; Shi et al. 2026), PV (Chen et al.
+2026) and FGG (Klis et al. 2026). Two cases store a parameter on the manifold and need
+<code>riemannian_adam</code>: the legacy Ganea layers (<code>PoincareGaneaLinear</code>, <code>PoincareGaneaMLR</code>), whose bias
+lies on the ball, and <code>HyperboloidEmbedding</code> with its default <code>parameterization="manifold"</code>. See
+the <a href="../optimizers/">Riemannian Optimizers guide</a>.</p>
 <h2 id="channel-conventions">Channel conventions<a class="headerlink" href="#channel-conventions" title="Permanent link">&para;</a></h2>
 <p>Every dimension argument equals the last axis of the tensor you pass or receive (see
 <a href="../manifolds/#dimension-and-curvature-conventions">Dimension and curvature conventions</a>). Every
@@ -2567,13 +2491,11 @@ and PV layers take the spatial dimension <code>d</code>, with no time coordinate
 </span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a><span class="n">fc2</span> <span class="o">=</span> <span class="n">HyperboloidFGGLinear</span><span class="p">(</span><span class="n">in_dim</span><span class="o">=</span><span class="mi">33</span><span class="p">,</span> <span class="n">out_dim</span><span class="o">=</span><span class="mi">33</span><span class="p">,</span> <span class="n">rngs</span><span class="o">=</span><span class="n">rngs</span><span class="p">)</span>
 </span></code></pre></div>
 <h2 id="initialization-scales">Initialization scales<a class="headerlink" href="#initialization-scales" title="Permanent link">&para;</a></h2>
-<p>Standard Euclidean initializations (He, Xavier) are too large for most Poincaré and hyperboloid
-layers. They push the first layer's outputs toward the Poincaré boundary or far up the
-hyperboloid, where distances and gradients explode. Each layer family has a default made for
-hyperbolic layers; keep it unless you have a specific reason to change it.</p>
-<p>Layers with initialization controls share three argument names for the kernel. <code>init</code> picks the
-scheme, and <code>init_gain</code> multiplies the random draws (FGG layers only). <code>init_scale</code> sets one
-number for the kernel or codebook, and its meaning depends on the layer:</p>
+<p>Standard Euclidean initializations (He, Xavier) push the first layer's outputs toward the
+Poincaré boundary or far up the hyperboloid, where distances and gradients explode. Each layer
+family has a default made for hyperbolic layers; keep it unless you have a reason to change it.</p>
+<p><code>init</code> picks the scheme, and <code>init_gain</code> multiplies the random draws (FGG layers only).
+<code>init_scale</code> sets one number for the kernel or codebook, whose meaning depends on the layer:</p>
 <table>
 <thead>
 <tr>
@@ -2614,96 +2536,127 @@ number for the kernel or codebook, and its meaning depends on the layer:</p>
 <tr>
 <td><code>HyperboloidFGGLinear</code> / <code>HyperboloidFGGConv2D</code></td>
 <td><code>init="fan_out"</code>, normal <code>std = init_gain / sqrt(out_spatial)</code>, <code>init_bias=0.0</code>, <code>init_gain=None</code></td>
-<td><code>init_gain=None</code> selects <code>1</code> without an activation and <code>sqrt(2)</code> for <code>jax.nn.relu</code>; <code>HyperboloidFGGConv2D</code> divides both by the square root of the kernel area. This keeps <code>E[sinh²(√c·r)]</code> in unnormalized stacks of either layer; in the convolution it holds in the interior of the feature map, and because border windows contain origin padding, the radius shrinks slowly on small maps. <code>init_gain=1.0</code> draws without a gain. Under <code>init="fan_out"</code> without weight norm, any other activation raises <code>ValueError</code> unless <code>init_gain</code> is passed. Restore Klis et al. (2026) with <code>init="eye"</code> (linear) or <code>init="lorentz_kaiming"</code> (conv) and <code>init_bias=0.5</code>.</td>
+<td>Gain chosen from the activation (below). Klis et al. (2026): <code>init="eye"</code> (linear) or <code>"lorentz_kaiming"</code> (conv) with <code>init_bias=0.5</code>.</td>
 </tr>
 <tr>
 <td><code>HyperboloidFGGLinear</code> / <code>HyperboloidFGGConv2D</code> (<code>use_weight_norm=True</code>)</td>
 <td>Column norm <code>softplus(sqrt(1 / (in + out)))</code>, about <code>0.7</code> for wide layers</td>
-<td><code>init_gain</code> and the <code>fan_out</code> scale are normalized away; pass <code>init_kernel_scale=s</code> to set the initial column norm to <code>s</code>. With the default <code>init_bias=0.0</code>, the default column norm shrinks the radius by about half per layer under ReLU: pass <code>init_kernel_scale=sqrt(2)</code> with ReLU, or <code>1.0</code> without an activation, to keep it.</td>
+<td><code>init_kernel_scale=s</code> sets the initial column norm to <code>s</code> (below).</td>
 </tr>
 <tr>
 <td><code>HyperboloidFGGMLR</code></td>
 <td><code>init="mlr"</code>, normal <code>std = sqrt(5 / in_dim)</code>, <code>init_bias=0.5</code></td>
-<td>Matches Klis et al. (2026) Eq. 23.</td>
+<td>Klis et al. (2026) Eq. 23.</td>
 </tr>
 <tr>
 <td><code>PoincarePPLinear</code></td>
 <td><code>init="row_norm"</code>, rows of norm <code>1/2</code> with uniform directions, bias <code>0</code></td>
-<td>A ball row of norm <code>1/2</code> equals a hyperboloid hyperplane row of norm <code>1</code> (conformal factor 2 at the origin) and keeps <code>E[sinh²(√c·r)]</code> for equal widths. <code>init="fan_in"</code> draws <code>N(0, 1 / in_dim)</code>; <code>init="fan_in", init_scale=(2 * in_dim * out_dim)**-0.5</code> restores the random branch of van Spengler et al. (2023).</td>
+<td><code>init="fan_in", init_scale=(2 * in_dim * out_dim)**-0.5</code> restores van Spengler et al. (2023).</td>
 </tr>
 <tr>
 <td><code>PoincarePPConv2D</code></td>
 <td><code>init="identity"</code> (<code>0.5 * eye(out_channels, K² * in_channels)</code>), bias <code>0</code></td>
-<td>Matches van Spengler et al. (2023); not a channel identity because patches are channel-major. Also accepts <code>init="row_norm"</code> (row norm <code>1/2</code>) and <code>init="fan_in"</code> (<code>std = 1 / sqrt(K² * in_channels)</code>).</td>
+<td>Matches van Spengler et al. (2023); not a channel identity, because patches are channel-major.</td>
 </tr>
 <tr>
 <td><code>HyperboloidPLFCLinear</code></td>
 <td><code>init="row_norm"</code>, rows of norm <code>1</code> with uniform directions, bias <code>0</code></td>
-<td>Keeps <code>E[sinh²(√c·r)]</code> for equal widths; <code>init="reference"</code> restores the Shi et al. (2026) normal <code>std = 0.02</code>, which shrinks the radius at every layer. Larger inits lower the largest stable learning rate: an unnormalized stack of depth 8 and width 256 can diverge at Adam <code>1e-3</code>, so use a smaller learning rate at large width and depth.</td>
+<td><code>init="reference"</code> restores the Shi et al. (2026) normal <code>std = 0.02</code>, which shrinks the radius at every layer.</td>
 </tr>
 <tr>
 <td><code>HyperboloidILNNConv2D</code></td>
 <td>Fan-out normal <code>std = sqrt(1 / out_spatial)</code> (<code>init_scale=None</code>), bias <code>0</code></td>
-<td>Norm-preserving with the fixed LogCat; <code>init_scale=0.02</code> restores the Shi et al. (2026) scale.</td>
+<td><code>init_scale=0.02</code> restores the Shi et al. (2026) scale.</td>
 </tr>
 <tr>
 <td><code>HyperboloidFHCNNLinear</code></td>
-<td><code>init=None</code> → <code>"fan_out"</code> (<code>U(-sqrt(3 / (out_dim - 1)), sqrt(3 / (out_dim - 1)))</code>) when <code>normalize=False</code>, <code>"reference"</code> (<code>U(-0.02, 0.02)</code>) when <code>normalize=True</code>; bias <code>0</code></td>
-<td><code>"fan_out"</code> keeps unnormalized stacks from collapsing toward the origin, but in a plain stack the distance from the origin grows by about 0.4 per layer. <code>"reference"</code> matches Bdeir et al. (2024). <code>out_dim &lt; 2</code> raises <code>ValueError</code>. <code>init_sigmoid_scale</code> (default <code>2.3</code>) sets the sigmoid <code>scale</code> parameter.</td>
+<td><code>"fan_out"</code>, <code>U(-sqrt(3 / (out_dim - 1)), sqrt(3 / (out_dim - 1)))</code>, when <code>normalize=False</code>; <code>"reference"</code>, <code>U(-0.02, 0.02)</code>, when <code>normalize=True</code>; bias <code>0</code></td>
+<td><code>"reference"</code> matches Bdeir et al. (2024). <code>out_dim &lt; 2</code> raises <code>ValueError</code>.</td>
 </tr>
 <tr>
 <td><code>HyperboloidFHNNLinear</code> / <code>HyperboloidFHNNConv2D</code></td>
 <td><code>U(-0.02, 0.02)</code> with the time column zeroed, bias <code>0</code></td>
-<td>Follows the Chen et al. (2022) translation code; <code>init_sigmoid_scale</code> (default <code>2.3</code>) sets the learnable sigmoid <code>scale</code>.</td>
+<td>Follows the Chen et al. (2022) translation code.</td>
 </tr>
 <tr>
 <td><code>HyperboloidFHCNNConv2D</code></td>
 <td><code>init="fan_in"</code>, normal <code>std = sqrt(1 / ((C - 1) · k_h · k_w + 1))</code>, bias <code>0</code></td>
-<td>Keeps spatial spread near 1 per layer; differs from Bdeir et al. (2024)'s <code>U(-s, s)</code> with <code>s = sqrt(2 / ((C - 1) · k_h · k_w))</code>.</td>
+<td>Keeps the spatial spread near 1 per layer; Bdeir et al. (2024) draw <code>U(-s, s)</code>, <code>s = sqrt(2 / ((C - 1) · k_h · k_w))</code>.</td>
 </tr>
 <tr>
 <td><code>HyperboloidHTCLinear</code></td>
 <td>Fan-in uniform <code>U(-sqrt(3 / in_dim), sqrt(3 / in_dim))</code> (<code>init_scale=None</code>), bias <code>0</code></td>
-<td>Unit input gain: keeps the spread of the spatial coordinates, but without an activation the distance from the origin still grows by about 0.4 per layer. Pass <code>init_scale=2 * math.sqrt(3 / (in_dim + out_dim - 1))</code> to restore the Hypformer Xavier-uniform gain-<code>sqrt(2)</code> bound.</td>
+<td><code>init_scale=2 * math.sqrt(3 / (in_dim + out_dim - 1))</code> restores the Hypformer Xavier bound (gain <code>sqrt(2)</code>).</td>
 </tr>
 <tr>
 <td><code>PoincareGaneaLinear</code></td>
 <td>Normal <code>std = 1 / sqrt(in_dim)</code>, <code>ManifoldParam</code> bias <code>N(0, 0.01²)</code></td>
-<td>Keeps initial outputs away from the ball boundary.</td>
+<td></td>
 </tr>
 <tr>
 <td><code>PoincareGaneaMLR</code> / <code>PoincarePPMLR</code></td>
 <td>Normal <code>std = (2 · in_dim · out_dim)^{-0.5}</code>, bias <code>N(0, 0.01²)</code></td>
-<td>Prevents initial row norms from growing as <code>sqrt(in_dim)</code> and saturating logits.</td>
+<td></td>
 </tr>
 <tr>
 <td><code>HyperboloidFHCNNMLR</code></td>
 <td>Normal <code>std = (2 · (in_dim - 1) · out_dim)^{-0.5}</code>, bias <code>N(0, 0.01²)</code></td>
-<td>Same scaling over spatial fan-in <code>in_dim - 1</code>; differs from Bdeir et al. (2024)'s <code>U(-1 / sqrt(in_dim - 1), 1 / sqrt(in_dim - 1))</code>.</td>
+<td>Bdeir et al. (2024) draw <code>U(-1 / sqrt(in_dim - 1), 1 / sqrt(in_dim - 1))</code>.</td>
 </tr>
 <tr>
 <td><code>HyperboloidBusemannLinear</code> / <code>PoincareBusemannLinear</code></td>
 <td>Weight-norm normal <code>std = (2 · in_spatial · out_spatial)^{-0.5}</code>, bias <code>0</code></td>
-<td><code>HyperboloidBusemannMLR</code> and <code>PoincareBusemannMLR</code> use <code>std = in_spatial^{-0.5}</code>, bias <code>0</code>. With <code>tanh</code> or no activation, a stack of these layers with nothing normalizing between them contracts to the origin at init: a square layer shrinks the scaled radius about 30 times at 512 dimensions and 12 times at 64, and the first layer's gradient vanishes. A normalization layer between the layers prevents this (<code>HyperboloidGyroBatchNorm</code> followed by <code>hyperboloid_tanh</code> keeps the radius between 0.34 and 0.98, although the distance between two inputs still shrinks 13 to 23 times over eight layers), and so does an activation gain that offsets the init scale (<code>tanh(4u)</code> works; <code>tanh(3u)</code> and <code>tanh(8u)</code> fail). These numbers are for <code>HyperboloidBusemannLinear</code>; <code>PoincareBusemannLinear</code> with <code>tanh</code> contracts in the same way. No init scale alone repairs it for every input radius and depth, because every logit carries the same term <code>alpha·log(cosh a)/√c</code>, quadratic in the input's scaled radius <code>a</code> near the origin: below a critical scale the stack contracts to the origin, above it every input is driven to one common radius and the distances between inputs collapse.</td>
+<td>Stacks without normalization contract at init (below).</td>
+</tr>
+<tr>
+<td><code>HyperboloidBusemannMLR</code> / <code>PoincareBusemannMLR</code></td>
+<td>Weight-norm normal <code>std = in_spatial^{-0.5}</code>, bias <code>0</code></td>
+<td></td>
 </tr>
 <tr>
 <td><code>PVLinear</code> / <code>PVConv2D</code></td>
 <td>He normal <code>std = sqrt(2 / fan_in)</code> (<code>init_scale=None</code>), bias <code>U(-1e-3, 1e-3)</code></td>
-<td>Proper velocity is unconstrained <span class="arithmatex">\(\mathbb{R}^n\)</span>; <code>init_scale=1e-2</code> restores the Chen et al. (2026) MLR scale.</td>
+<td><code>init_scale=1e-2</code> restores the Chen et al. (2026) MLR scale.</td>
 </tr>
 <tr>
 <td><code>PVMLR</code></td>
 <td>Normal <code>std = 1e-2</code>, bias <code>U(-1e-3, 1e-3)</code></td>
-<td>Small initial logits matching Chen et al. (2026).</td>
+<td>Chen et al. (2026).</td>
 </tr>
 </tbody>
 </table>
+<p><strong>FGG gain.</strong> <code>init_gain=None</code> draws with gain 1 without an activation and <code>sqrt(2)</code> for
+<code>jax.nn.relu</code> (divided by the square root of the kernel area in <code>HyperboloidFGGConv2D</code>), which
+keeps <code>E[sinh²(√c·r)]</code> in unnormalized stacks; near the border of a small feature map, origin
+padding still shrinks the radius slowly. Any other activation raises <code>ValueError</code> under
+<code>init="fan_out"</code> without weight norm, unless you pass <code>init_gain</code> (<code>1.0</code> draws without a gain).
+Weight norm normalizes <code>init_gain</code> and the <code>fan_out</code> scale away, and its default column norm
+shrinks the radius by about half per layer under ReLU with <code>init_bias=0.0</code>; pass <code>init_kernel_scale=sqrt(2)</code> with ReLU, or <code>1.0</code> without an
+activation.</p>
+<p><strong>Row-norm inits.</strong> A ball row of norm <code>1/2</code> equals a hyperboloid hyperplane row of norm <code>1</code>
+(the conformal factor at the origin is 2), and both keep <code>E[sinh²(√c·r)]</code> for equal widths.
+<code>PoincarePPLinear</code> also takes <code>init="fan_in"</code> (<code>N(0, 1 / in_dim)</code>), and <code>PoincarePPConv2D</code> takes
+<code>"row_norm"</code> and <code>"fan_in"</code> (<code>std = 1 / sqrt(K² * in_channels)</code>). Larger inits lower the largest
+stable learning rate: an unnormalized <code>HyperboloidPLFCLinear</code> stack of depth 8 and width 256 can
+diverge at Adam <code>1e-3</code>, so use a smaller learning rate at large width and depth.</p>
+<p><strong>Radius growth.</strong> <code>HyperboloidHTCLinear</code> (unit input gain) and <code>HyperboloidFHCNNLinear</code>'s
+<code>"fan_out"</code> keep unnormalized stacks from collapsing, but without an activation the distance from
+the origin still grows by about 0.4 per layer.</p>
+<p><strong>Busemann stacks.</strong> With <code>tanh</code> or no activation and nothing normalizing between the layers, a
+stack of Busemann linear layers contracts to the origin at init, and the first layer's gradient
+vanishes: a square <code>HyperboloidBusemannLinear</code> shrinks the scaled radius about 30 times at 512
+dimensions and 12 times at 64, and <code>PoincareBusemannLinear</code> with <code>tanh</code> contracts in the same way.
+A normalization layer between the layers prevents this (<code>HyperboloidGyroBatchNorm</code> followed by
+<code>hyperboloid_tanh</code> keeps the radius between 0.34 and 0.98, although the distance between two inputs
+still shrinks 13 to 23 times over eight layers), and so does an activation gain that offsets the
+init scale (<code>tanh(4u)</code> works; <code>tanh(3u)</code> and <code>tanh(8u)</code> fail). The init scale alone cannot repair
+it: every logit carries the term <code>alpha·log(cosh a)/√c</code>, quadratic in the input's scaled radius
+<code>a</code> near the origin, so a smaller scale contracts the stack and a larger one drives every input to
+one common radius.</p>
 <div class="admonition warning">
 <p class="admonition-title">Do not override init with He or Xavier on hyperbolic layers</p>
-<p>Re-initializing a hyperbolic layer with a default Euclidean Flax init can
-place first-layer outputs far from the origin and cause immediate
-divergence. Tune initialization with the layer's own arguments (<code>init</code>,
-<code>init_scale</code>, <code>init_gain</code>, <code>init_bias</code>, <code>init_kernel_scale</code>).</p>
+<p>Tune initialization with the layer's own arguments (<code>init</code>, <code>init_scale</code>,
+<code>init_gain</code>, <code>init_bias</code>, <code>init_kernel_scale</code>), not a default Euclidean Flax init.</p>
 </div>
 <div class="admonition warning">
 <p class="admonition-title">Too small is as fatal as too large, and quieter</p>
@@ -2715,8 +2668,7 @@ from step 0. Distance resolution is not the cause: near the origin,
 <a href="../numerical-stability/limits-by-layer/#initialization-and-depth">Initialization and depth</a>.</p>
 </div>
 <h2 id="the-euclidean-hyperbolic-boundary">The Euclidean ↔ hyperbolic boundary<a class="headerlink" href="#the-euclidean-hyperbolic-boundary" title="Permanent link">&para;</a></h2>
-<p>Most networks are not fully hyperbolic, so you choose where they cross between Euclidean and
-hyperbolic representations:</p>
+<p>Most networks are not fully hyperbolic; choose where they cross:</p>
 <table>
 <thead>
 <tr>
@@ -2728,28 +2680,28 @@ hyperbolic representations:</p>
 <tbody>
 <tr>
 <td>Fully hyperbolic</td>
-<td>Inputs already lie on the manifold (e.g. <code>HyperboloidEmbedding</code> or a ball table)</td>
-<td>Knowledge-graph embeddings, hierarchy learning, hyperbolic LMs</td>
+<td>Inputs already on the manifold (an embedding table)</td>
+<td>Hierarchies, knowledge graphs, hyperbolic LMs</td>
 </tr>
 <tr>
 <td>Hyperbolic head</td>
-<td>Euclidean backbone → <code>expmap_0</code> or <code>spatial_to_hyperboloid</code> → hyperbolic head; Poincaré PP and Busemann heads accept Euclidean features directly with <code>input_space="tangent"</code> (<a href="#pattern-2-hybrid-cnn-backbone-poincare-head">Pattern 2</a>)</td>
-<td>Image classification with a hyperbolic MLR head</td>
+<td>Euclidean backbone → lift → hyperbolic head (<a href="#pattern-2-hybrid-cnn-backbone-poincare-head">Pattern 2</a>)</td>
+<td>Classification with a hyperbolic MLR head</td>
 </tr>
 <tr>
 <td>Hyperbolic backbone</td>
-<td>Input mapped per pixel via <code>expmap_0</code> or <code>spatial_to_hyperboloid</code>, then hyperbolic convs to an MLR head</td>
+<td>Each pixel lifted, then hyperbolic convolutions</td>
 <td>Fully hyperbolic CNNs</td>
 </tr>
 <tr>
 <td>Hybrid (sandwiched)</td>
 <td>Euclidean stem → <code>expmap_0</code> → hyperbolic block → <code>logmap_0</code> → Euclidean head</td>
-<td>Inserting a hyperbolic block inside a Euclidean architecture</td>
+<td>A hyperbolic block inside a Euclidean architecture</td>
 </tr>
 </tbody>
 </table>
-<p>For the lift itself, see
-<a href="../manifolds/#going-euclidean-manifold">Going Euclidean → manifold</a>. On the hyperboloid,
+<p>The lift is <code>expmap_0</code> or <code>spatial_to_hyperboloid</code>
+(<a href="../manifolds/#going-euclidean-manifold">Going Euclidean → manifold</a>). On the hyperboloid,
 <code>HyperPPFeatureScaling</code> prepares Euclidean features before <code>expmap_0</code>:</p>
 <div class="language-python highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="n">hyperboloid</span><span class="p">,</span> <span class="n">c</span><span class="p">,</span> <span class="n">feature_dim</span> <span class="o">=</span> <span class="n">Hyperboloid</span><span class="p">(),</span> <span class="mf">1.0</span><span class="p">,</span> <span class="mi">16</span>
 </span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a><span class="n">x_euclidean</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">random</span><span class="o">.</span><span class="n">normal</span><span class="p">(</span><span class="n">jax</span><span class="o">.</span><span class="n">random</span><span class="o">.</span><span class="n">PRNGKey</span><span class="p">(</span><span class="mi">0</span><span class="p">),</span> <span class="p">(</span><span class="mi">4</span><span class="p">,</span> <span class="n">feature_dim</span><span class="p">))</span>
@@ -2762,7 +2714,7 @@ hyperbolic representations:</p>
 </span></code></pre></div>
 <h3 id="proper-velocity-when-to-use-expmap_0">Proper Velocity: when to use <code>expmap_0</code><a class="headerlink" href="#proper-velocity-when-to-use-expmap_0" title="Permanent link">&para;</a></h3>
 <p><code>ProperVelocity</code> points live in unconstrained <span class="arithmatex">\(\mathbb{R}^n\)</span>, so <code>expmap_0</code> is applied at most
-once per network, not between layers:</p>
+once per network:</p>
 <table>
 <thead>
 <tr>
@@ -2779,13 +2731,15 @@ once per network, not between layers:</p>
 </tr>
 <tr>
 <td>Hybrid PV (Euclidean backbone → PV head)</td>
-<td>No — pass Euclidean features with <code>input_space="manifold"</code></td>
+<td>No; pass Euclidean features with <code>input_space="manifold"</code></td>
 <td>Every vector in <span class="arithmatex">\(\mathbb{R}^n\)</span> is already a valid PV point</td>
 </tr>
 </tbody>
 </table>
 <h2 id="composition-patterns">Composition patterns<a class="headerlink" href="#composition-patterns" title="Permanent link">&para;</a></h2>
 <h3 id="pattern-1-htc-hyperboloid-classifier-recommended-starter">Pattern 1: HTC hyperboloid classifier (recommended starter)<a class="headerlink" href="#pattern-1-htc-hyperboloid-classifier-recommended-starter" title="Permanent link">&para;</a></h3>
+<p>For a new hyperbolic classifier, start here: the HTC/HRC family has forgiving defaults. Tune the
+curvature <code>c</code> between 0.1 and 1.0 as a hyperparameter, or learn it with <code>LearnableCurvature</code>.</p>
 <div class="language-python highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="k">class</span><span class="w"> </span><span class="nc">HTCClassifier</span><span class="p">(</span><span class="n">nnx</span><span class="o">.</span><span class="n">Module</span><span class="p">):</span>
 </span><span id="__span-3-2"><a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">in_dim</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span> <span class="n">hidden</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span> <span class="n">num_classes</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">rngs</span><span class="p">:</span> <span class="n">nnx</span><span class="o">.</span><span class="n">Rngs</span><span class="p">):</span>
 </span><span id="__span-3-3"><a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a>        <span class="c1"># Every hyperboloid width is ambient (d + 1); hidden is the spatial latent size</span>
@@ -2811,13 +2765,10 @@ once per network, not between layers:</p>
 </span><span id="__span-3-23"><a id="__codelineno-3-23" name="__codelineno-3-23" href="#__codelineno-3-23"></a><span class="n">logits</span> <span class="o">=</span> <span class="n">model</span><span class="p">(</span><span class="n">x_BAi</span><span class="p">,</span> <span class="mf">1.0</span><span class="p">)</span>  <span class="c1"># (4, 10)</span>
 </span></code></pre></div>
 <h3 id="pattern-2-hybrid-cnn-backbone-poincare-head">Pattern 2: Hybrid CNN backbone + Poincaré head<a class="headerlink" href="#pattern-2-hybrid-cnn-backbone-poincare-head" title="Permanent link">&para;</a></h3>
-<p>Pass the Euclidean features to the head with <code>input_space="tangent"</code>, instead of lifting them
+<p>Pass the Euclidean features to the head with <code>input_space="tangent"</code> instead of lifting them
 with <code>expmap_0</code> first. The head then scores the point that <code>expmap_0</code> would produce in closed
-form, without storing a ball point. It therefore does not stop at the float32 ball ceiling,
-which lies at tangent norm <code>t = √c · ‖v‖ ≈ 6.32</code>. At <code>t = 8</code>, float32 matches float64 to about
-<code>1e-5</code> for <code>PoincarePPMLR</code>, and below <code>5e-7</code> for <code>PoincarePPConv2D</code> and <code>PoincareBusemannMLR</code>
-(see
-<a href="../numerical-stability/limits-by-layer/#tangent-inputs-and-large-scores-on-the-poincare-ball">Tangent inputs and large scores on the Poincaré ball</a>).</p>
+form, without storing a ball point, so it does not stop at the float32 ball ceiling
+(<a href="../numerical-stability/limits-by-layer/#tangent-inputs-and-large-scores-on-the-poincare-ball">Tangent inputs and large scores on the Poincaré ball</a>).</p>
 <p><code>PoincarePPLinear</code>, <code>PoincareBusemannMLR</code>, <code>PoincareBusemannLinear</code> and <code>PoincarePPConv2D</code> take
 the same <code>input_space</code> argument; pass <code>input_space="manifold"</code> when the input is already a ball
 point. <code>PoincarePPConv2D</code> always returns tangent vectors, so every layer of a stack of Poincaré
@@ -2916,32 +2867,23 @@ pass <code>expert_curvatures=[1.0] * E, learnable_curvature=False</code> to matc
 checkpoint.</p>
 <h2 id="common-pitfalls">Common pitfalls<a class="headerlink" href="#common-pitfalls" title="Permanent link">&para;</a></h2>
 <h3 id="wrong-channel-count-ambient-vs-spatial">Wrong channel count (ambient vs. spatial)<a class="headerlink" href="#wrong-channel-count-ambient-vs-spatial" title="Permanent link">&para;</a></h3>
-<p>Every <code>Hyperboloid</code> layer, normalization, and positional encoding expects
-ambient dimension <code>d + 1</code>; every <code>Poincare</code> and <code>ProperVelocity</code> layer expects
-spatial dimension <code>d</code>. If a layer raises a shape error on the first call, check
-whether you passed spatial <code>d</code> instead of ambient <code>d + 1</code> (or vice versa).</p>
-<h3 id="a-traced-smoothed-flag-under-jit">A traced <code>smoothed</code> flag under JIT<a class="headerlink" href="#a-traced-smoothed-flag-under-jit" title="Permanent link">&para;</a></h3>
-<p><code>Hyperboloid.dist</code> and <code>Hyperboloid.dist_0</code> accept a keyword-only
-<code>smoothed: bool = False</code> flag that must stay static under <code>jax.jit</code>
-(<code>static_argnames=["smoothed"]</code>); passing a traced value raises <code>TypeError</code>.
-See <a href="../batching-jit/#static-vs-dynamic-arguments">Static vs dynamic arguments</a>.</p>
+<p>If a layer raises a shape error on its first call, check whether you passed the spatial <code>d</code>
+where it expects the ambient <code>d + 1</code>, or the reverse (<a href="#channel-conventions">Channel conventions</a>).</p>
 <h3 id="euclidean-dropout-or-layernorm-on-hyperboloid-points">Euclidean <code>Dropout</code> or <code>LayerNorm</code> on hyperboloid points<a class="headerlink" href="#euclidean-dropout-or-layernorm-on-hyperboloid-points" title="Permanent link">&para;</a></h3>
-<p>A point on the hyperboloid satisfies <span class="arithmatex">\(\langle x, x \rangle_L = -1/c\)</span>. Zeroing elements or
-applying a Euclidean affine normalization breaks this constraint and causes NaNs further down.
-Use the hyperboloid layers instead: <code>HyperboloidHRCDropout</code>, <code>HyperboloidHRCLayerNorm</code>,
-<code>HyperboloidHRCRMSNorm</code>, <code>HyperboloidHRCBatchNorm</code>, <code>HyperboloidFGGBatchNorm</code>,
-<code>HyperboloidGyroBatchNorm</code> or <code>HyperboloidGyroRMSNorm</code>. Stacks of Poincaré convolutions use
-<code>PoincareBatchNorm2D</code>.</p>
+<p>Zeroing elements of a hyperboloid point, or normalizing it with a Euclidean affine map, breaks
+the constraint <span class="arithmatex">\(\langle x, x \rangle_L = -1/c\)</span> and causes NaNs further down. Use the hyperboloid
+dropout and normalization layers listed under
+<a href="#attention-normalization-positional-encoding">Attention, normalization, positional encoding</a>
+instead, and <code>PoincareBatchNorm2D</code> between Poincaré convolutions.</p>
 <h3 id="hand-built-inputs-that-are-not-projected">Hand-built inputs that are not projected<a class="headerlink" href="#hand-built-inputs-that-are-not-projected" title="Permanent link">&para;</a></h3>
-<p>If you build a hyperboloid point by hand and feed it to a hyperbolic layer,
-project it with <code>Hyperboloid.proj</code> (or build it via <code>spatial_to_hyperboloid</code>)
-so it satisfies the sheet constraint:</p>
+<p>Project a hand-built hyperboloid point with <code>Hyperboloid.proj</code> (or build it with
+<code>spatial_to_hyperboloid</code>) before a layer sees it; <code>proj</code> is idempotent on points already on the
+sheet:</p>
 <div class="language-python highlight"><pre><span></span><code><span id="__span-7-1"><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="n">hyperboloid</span><span class="p">,</span> <span class="n">c</span> <span class="o">=</span> <span class="n">Hyperboloid</span><span class="p">(),</span> <span class="mf">1.0</span>
 </span><span id="__span-7-2"><a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a><span class="n">x_BAi</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">concatenate</span><span class="p">([</span><span class="n">jnp</span><span class="o">.</span><span class="n">ones</span><span class="p">((</span><span class="mi">4</span><span class="p">,</span> <span class="mi">1</span><span class="p">)),</span> <span class="mf">0.1</span> <span class="o">*</span> <span class="n">jnp</span><span class="o">.</span><span class="n">ones</span><span class="p">((</span><span class="mi">4</span><span class="p">,</span> <span class="mi">32</span><span class="p">))],</span> <span class="n">axis</span><span class="o">=-</span><span class="mi">1</span><span class="p">)</span>  <span class="c1"># (4, 33)</span>
 </span><span id="__span-7-3"><a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a>
 </span><span id="__span-7-4"><a id="__codelineno-7-4" name="__codelineno-7-4" href="#__codelineno-7-4"></a><span class="n">x_BAi</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">vmap</span><span class="p">(</span><span class="n">hyperboloid</span><span class="o">.</span><span class="n">proj</span><span class="p">,</span> <span class="n">in_axes</span><span class="o">=</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="kc">None</span><span class="p">))(</span><span class="n">x_BAi</span><span class="p">,</span> <span class="n">c</span><span class="p">)</span>
 </span></code></pre></div>
-<p><code>proj</code> is idempotent on already-valid points.</p>
 <h2 id="see-also">See also<a class="headerlink" href="#see-also" title="Permanent link">&para;</a></h2>
 <ul>
 <li><a href="../../api-reference/nn-layers/">API reference: NN layers</a>: every constructor and call signature.</li>

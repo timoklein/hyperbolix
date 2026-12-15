@@ -666,17 +666,6 @@
   
 </li>
         
-          <li class="md-nav__item">
-  <a href="#learnable-curvature-under-nnxscan-and-nnxfori_loop" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Learnable curvature under nnx.scan and nnx.fori_loop
-      
-    </span>
-  </a>
-  
-</li>
-        
       </ul>
     </nav>
   
@@ -712,45 +701,6 @@
       
     </span>
   </a>
-  
-    <nav class="md-nav" aria-label="Common pitfalls">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#textbook-formulas-instead-of-the-manifolds-primitives" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Textbook formulas instead of the manifold's primitives
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#a-riemannian-optimizer-for-layers-that-do-not-need-one" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        A Riemannian optimizer for layers that do not need one
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#skipping-proj-after-updating-all-ambient-coordinates" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Skipping proj after updating all ambient coordinates
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
   
 </li>
       
@@ -1910,17 +1860,6 @@
   
 </li>
         
-          <li class="md-nav__item">
-  <a href="#learnable-curvature-under-nnxscan-and-nnxfori_loop" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Learnable curvature under nnx.scan and nnx.fori_loop
-      
-    </span>
-  </a>
-  
-</li>
-        
       </ul>
     </nav>
   
@@ -1957,45 +1896,6 @@
     </span>
   </a>
   
-    <nav class="md-nav" aria-label="Common pitfalls">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#textbook-formulas-instead-of-the-manifolds-primitives" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Textbook formulas instead of the manifold's primitives
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#a-riemannian-optimizer-for-layers-that-do-not-need-one" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        A Riemannian optimizer for layers that do not need one
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#skipping-proj-after-updating-all-ambient-coordinates" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Skipping proj after updating all ambient coordinates
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
-  
 </li>
       
         <li class="md-nav__item">
@@ -2030,13 +1930,14 @@
 
 
 <h1 id="manifolds">Manifolds<a class="headerlink" href="#manifolds" title="Permanent link">&para;</a></h1>
-<p>This page helps you choose a model of hyperbolic space, set its curvature, map Euclidean
-features onto it and convert between models. The
+<p>This page helps you choose a model of hyperbolic space, set or learn its curvature, map
+Euclidean features onto it and convert between models. The
 <a href="../../api-reference/manifolds/">Manifolds API reference</a> lists every method with its signature.</p>
 <h2 id="choosing-a-manifold">Choosing a manifold<a class="headerlink" href="#choosing-a-manifold" title="Permanent link">&para;</a></h2>
 <p>The models differ in how far from the origin a float32 point can lie and in which layers exist
-for them. The reach is given as the scaled radius <code>a = √c · d(0, x)</code>, as on
-<a href="../numerical-stability/limits-by-manifold/#how-far-each-model-reaches">Limits by manifold</a>.</p>
+for them. The reach is given as the <em>scaled radius</em> <code>a = √c · d(0, x)</code>, the distance to the
+origin in units of the curvature radius
+(<a href="../numerical-stability/limits-by-manifold/#how-far-each-model-reaches">Limits by manifold</a>).</p>
 <table>
 <thead>
 <tr>
@@ -2049,51 +1950,51 @@ for them. The reach is given as the scaled radius <code>a = √c · d(0, x)</cod
 <tbody>
 <tr>
 <td><code>Hyperboloid</code></td>
-<td>you want unbounded hyperbolic space, or the widest choice of architectures (CNNs, transformers, mixture of experts)</td>
-<td>no fixed ceiling: the rounding of a stored point grows with <code>a</code>, and coordinates overflow near <code>a ≈ 45</code> (<a href="../numerical-stability/limits-by-manifold/#hyperboloid">Hyperboloid</a>)</td>
-<td>linear (<code>HyperboloidHTCLinear</code>, <code>HyperboloidFGGLinear</code>, <code>HyperboloidPLFCLinear</code>, <code>HyperboloidFHCNNLinear</code>, <code>HyperboloidFHNNLinear</code>, <code>HyperboloidBusemannLinear</code>), 2D convolutions, attention, <code>HyperboloidMLA</code>, <code>HyperboloidMoE</code>, <code>HyperboloidEmbedding</code>, normalization, residual, positional encodings</td>
+<td>you want unbounded space, or the widest choice of architectures</td>
+<td>no fixed ceiling; coordinates overflow near <code>a ≈ 45</code></td>
+<td>most: linear, convolution, attention, MLA, mixture of experts, embedding, normalization, residual, positional encoding</td>
 </tr>
 <tr>
 <td><code>ProperVelocity</code></td>
-<td>you want unconstrained <span class="arithmatex">\(\mathbb{R}^n\)</span> coordinates, with no projection step and no drift off a constraint</td>
-<td>as <code>Hyperboloid</code>, because every operation converts exactly to the hyperboloid and back (<a href="../numerical-stability/limits-by-manifold/#proper-velocity">Proper velocity</a>)</td>
-<td><code>PVLinear</code>, <code>PVConv2D</code>, <code>PVMLR</code>, <code>PVGyroBatchNorm</code>, <code>PVGyroRMSNorm</code></td>
+<td>you want unconstrained <span class="arithmatex">\(\mathbb{R}^n\)</span> coordinates, with no projection step</td>
+<td>as <code>Hyperboloid</code></td>
+<td>linear, convolution, MLR head, normalization</td>
 </tr>
 <tr>
 <td><code>Poincare</code></td>
-<td>you want a bounded conformal ball: hierarchies of bounded depth, visualization, HNN++ and Poincaré ResNet models</td>
-<td><code>a = 12.65</code>; beyond it a point cannot be told from the boundary (<a href="../numerical-stability/limits-by-manifold/#poincare-ball">Poincaré ball</a>)</td>
-<td>linear (<code>PoincarePPLinear</code>, <code>PoincareBusemannLinear</code>, <code>PoincareGaneaLinear</code>), <code>PoincarePPConv2D</code>, MLR heads, <code>PoincareBatchNorm2D</code>, <code>PoincareGyroRMSNorm</code>, vector quantization (<code>PoincareVQEmbedding</code>, <code>PoincareVQMLR</code>)</td>
+<td>you want a bounded conformal ball: hierarchies of bounded depth, visualization, HNN++ or Poincaré ResNet models</td>
+<td><code>a = 12.65</code></td>
+<td>linear, convolution, MLR heads, normalization, vector quantization</td>
 </tr>
 <tr>
 <td><code>Klein</code></td>
-<td>you need geodesics that are straight chords, or the closed-form Einstein midpoint <code>einstein_midpoint</code></td>
-<td><code>a = 6.32</code>; the error is already 1e-3 at <code>a = 6</code> (<a href="../numerical-stability/limits-by-manifold/#klein">Klein</a>)</td>
-<td>none: manifold operations and isometry maps only</td>
+<td>you need geodesics that are straight chords, or the closed-form <code>einstein_midpoint</code></td>
+<td><code>a = 6.32</code></td>
+<td>none</td>
 </tr>
 <tr>
 <td><code>HalfSpace</code></td>
-<td>you work with horospheres centered at infinity (<code>x_n = const</code>) or with vertical geodesics</td>
-<td>pair distances up to <code>√c · d = 88.7</code>; the accuracy depends on the distance from the vertical axis through <code>e_n / √c</code> (<a href="../numerical-stability/limits-by-manifold/#half-space">Half-space</a>)</td>
-<td>none: manifold operations and isometry maps only</td>
+<td>you work with horospheres centered at infinity (<code>x_n = const</code>) or vertical geodesics</td>
+<td>pair distances up to <code>√c · d = 88.7</code></td>
+<td>none</td>
 </tr>
 <tr>
 <td><code>Stereographic</code></td>
-<td>you have spherical or cyclic data, or want to learn the sign of the curvature: hyperbolic (<code>c &gt; 0</code>), flat (<code>c = 0</code>) or spherical (<code>c &lt; 0</code>)</td>
-<td>as <code>Poincare</code> for <code>c &gt; 0</code>; for <code>c &lt; 0</code> there is no boundary, but the antipode of the origin cannot be represented (<a href="../numerical-stability/limits-by-manifold/#stereographic">Stereographic</a>)</td>
-<td>none: manifold operations only</td>
+<td>you have spherical or cyclic data, or want to learn the sign of the curvature</td>
+<td>as <code>Poincare</code> for <code>c &gt; 0</code></td>
+<td>none</td>
 </tr>
 <tr>
 <td><code>ProductManifold</code></td>
-<td>your data mixes structures, such as trees, cycles and flat subspaces, in one product space</td>
-<td>set by each factor's own model and dtype (<a href="../numerical-stability/limits-by-manifold/#how-far-each-model-reaches">Limits by manifold</a>)</td>
-<td>none: manifold operations with one curvature per factor</td>
+<td>your data mixes structures, such as trees, cycles and flat subspaces</td>
+<td>set by each factor</td>
+<td>none</td>
 </tr>
 </tbody>
 </table>
-<p>If you are unsure, start with <code>Hyperboloid()</code>, or with <code>ProperVelocity()</code> when you want
-unconstrained coordinates. Treat the curvature <code>c</code> as a hyperparameter between 0.1 and 1.0; the
-best value depends on the problem.</p>
+<p><code>Klein</code> and <code>HalfSpace</code> offer the manifold operations and the isometry maps; <code>Stereographic</code>
+and <code>ProductManifold</code> offer the manifold operations. If you are unsure, start with
+<code>Hyperboloid()</code>, or with <code>ProperVelocity()</code> for unconstrained coordinates. The <a href="../nn-layers/">layers guide</a> lists the layers of each model.</p>
 <h2 id="dimension-and-curvature-conventions">Dimension and curvature conventions<a class="headerlink" href="#dimension-and-curvature-conventions" title="Permanent link">&para;</a></h2>
 <p>Every dimension argument equals the last axis of the tensor you pass or receive. On the
 hyperboloid this is the ambient dimension <code>d + 1</code>, with the time coordinate at index 0, for every
@@ -2102,51 +2003,41 @@ hyperboloid this is the ambient dimension <code>d + 1</code>, with the time coor
 dimension <code>d</code>. The exceptions are widths that never appear on a tensor you pass: the head and
 latent widths inside <code>HyperboloidMLA</code>, and the hidden width <code>inter_dim</code> of <code>HyperboloidSwiGLU</code> and
 <code>HyperboloidMoE</code>. Their classes document them.</p>
-<p>Every manifold takes the curvature <code>c</code> at call time, including <code>Euclidean</code>, which accepts <code>c</code>
+<p>Every manifold takes the curvature <code>c</code> at call time, <code>Euclidean</code> included, which accepts <code>c</code>
 and ignores it. A positive <code>c</code> means sectional curvature <code>-c</code>, so a larger <code>c</code> is more curved.
 <code>Stereographic</code> extends this convention across zero: <code>c &gt; 0</code> is hyperbolic and matches
-<code>Poincare</code>, <code>c = 0</code> is Euclidean, and <code>c &lt; 0</code> is spherical.</p>
-<div class="admonition note">
-<p class="admonition-title">Differs from the reference (<code>Stereographic</code>)</p>
-<p>Bachmann et al. (2020) and geoopt parameterize the stereographic model by
-sectional curvature <code>κ</code> (<code>κ &gt; 0</code> spherical, <code>κ &lt; 0</code> hyperbolic). Hyperbolix
-uses <code>c = -κ</code> so <code>Stereographic</code> shares the library-wide <code>c &gt; 0</code> hyperbolic
-convention with <code>Poincare</code>. Pass <code>-κ</code> as <code>c</code> to match the paper.</p>
-</div>
+<code>Poincare</code>, <code>c = 0</code> is Euclidean, and <code>c &lt; 0</code> is spherical. This is the opposite sign of the
+<code>κ</code> of Bachmann et al. (2020) and geoopt: pass <code>-κ</code> as <code>c</code> to match them.</p>
 <h2 id="working-with-curvature">Working with curvature<a class="headerlink" href="#working-with-curvature" title="Permanent link">&para;</a></h2>
 <h3 id="static-vs-learnable">Static vs. learnable<a class="headerlink" href="#static-vs-learnable" title="Permanent link">&para;</a></h3>
 <p>A manifold is a plain Python class, not an <code>nnx.Module</code>, and it stores no curvature: pass <code>c</code>
 at every geometry or layer call. For a learnable curvature, put one <code>LearnableCurvature</code> module
-on your model for each distinct curvature:</p>
-<div class="language-python highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="kn">from</span><span class="w"> </span><span class="nn">flax</span><span class="w"> </span><span class="kn">import</span> <span class="n">nnx</span>
-</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>
-</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="kn">from</span><span class="w"> </span><span class="nn">hyperbolix</span><span class="w"> </span><span class="kn">import</span> <span class="n">LearnableCurvature</span>
-</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a><span class="kn">from</span><span class="w"> </span><span class="nn">hyperbolix.manifolds</span><span class="w"> </span><span class="kn">import</span> <span class="n">Hyperboloid</span><span class="p">,</span> <span class="n">Poincare</span>
+on your model for each distinct curvature, and call it once per forward pass. Its raw parameter
+is Euclidean, so a standard Optax optimizer trains it:</p>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="kn">import</span><span class="w"> </span><span class="nn">optax</span>
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="kn">from</span><span class="w"> </span><span class="nn">flax</span><span class="w"> </span><span class="kn">import</span> <span class="n">nnx</span>
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a><span class="kn">from</span><span class="w"> </span><span class="nn">hyperbolix</span><span class="w"> </span><span class="kn">import</span> <span class="n">LearnableCurvature</span>
 </span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a><span class="kn">from</span><span class="w"> </span><span class="nn">hyperbolix.nn</span><span class="w"> </span><span class="kn">import</span> <span class="n">HyperboloidFGGLinear</span>
 </span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>
-</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a><span class="c1"># Manifolds store no curvature: c is passed at every call</span>
-</span><span id="__span-0-8"><a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a><span class="n">hyperboloid</span> <span class="o">=</span> <span class="n">Hyperboloid</span><span class="p">()</span>
-</span><span id="__span-0-9"><a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a><span class="n">poincare</span> <span class="o">=</span> <span class="n">Poincare</span><span class="p">()</span>
-</span><span id="__span-0-10"><a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a>
-</span><span id="__span-0-11"><a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a>
-</span><span id="__span-0-12"><a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a><span class="c1"># Learnable curvature: one LearnableCurvature per distinct c on your model</span>
-</span><span id="__span-0-13"><a id="__codelineno-0-13" name="__codelineno-0-13" href="#__codelineno-0-13"></a><span class="k">class</span><span class="w"> </span><span class="nc">Model</span><span class="p">(</span><span class="n">nnx</span><span class="o">.</span><span class="n">Module</span><span class="p">):</span>
-</span><span id="__span-0-14"><a id="__codelineno-0-14" name="__codelineno-0-14" href="#__codelineno-0-14"></a>    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">rngs</span><span class="p">):</span>
-</span><span id="__span-0-15"><a id="__codelineno-0-15" name="__codelineno-0-15" href="#__codelineno-0-15"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">curvature</span> <span class="o">=</span> <span class="n">LearnableCurvature</span><span class="p">(</span><span class="n">init_c</span><span class="o">=</span><span class="mf">1.0</span><span class="p">)</span>  <span class="c1"># nnx.Module on the model</span>
-</span><span id="__span-0-16"><a id="__codelineno-0-16" name="__codelineno-0-16" href="#__codelineno-0-16"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">fc</span> <span class="o">=</span> <span class="n">HyperboloidFGGLinear</span><span class="p">(</span><span class="n">in_dim</span><span class="o">=</span><span class="mi">33</span><span class="p">,</span> <span class="n">out_dim</span><span class="o">=</span><span class="mi">65</span><span class="p">,</span> <span class="n">rngs</span><span class="o">=</span><span class="n">rngs</span><span class="p">)</span>
+</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a>
+</span><span id="__span-0-8"><a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a><span class="k">class</span><span class="w"> </span><span class="nc">Model</span><span class="p">(</span><span class="n">nnx</span><span class="o">.</span><span class="n">Module</span><span class="p">):</span>
+</span><span id="__span-0-9"><a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a>    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">rngs</span><span class="p">):</span>
+</span><span id="__span-0-10"><a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">curvature</span> <span class="o">=</span> <span class="n">LearnableCurvature</span><span class="p">(</span><span class="n">init_c</span><span class="o">=</span><span class="mf">1.0</span><span class="p">)</span>
+</span><span id="__span-0-11"><a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">fc</span> <span class="o">=</span> <span class="n">HyperboloidFGGLinear</span><span class="p">(</span><span class="n">in_dim</span><span class="o">=</span><span class="mi">33</span><span class="p">,</span> <span class="n">out_dim</span><span class="o">=</span><span class="mi">65</span><span class="p">,</span> <span class="n">rngs</span><span class="o">=</span><span class="n">rngs</span><span class="p">)</span>
+</span><span id="__span-0-12"><a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a>
+</span><span id="__span-0-13"><a id="__codelineno-0-13" name="__codelineno-0-13" href="#__codelineno-0-13"></a>    <span class="k">def</span><span class="w"> </span><span class="fm">__call__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">x</span><span class="p">):</span>
+</span><span id="__span-0-14"><a id="__codelineno-0-14" name="__codelineno-0-14" href="#__codelineno-0-14"></a>        <span class="n">c</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">curvature</span><span class="p">()</span>  <span class="c1"># exp(raw), clamped</span>
+</span><span id="__span-0-15"><a id="__codelineno-0-15" name="__codelineno-0-15" href="#__codelineno-0-15"></a>        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">fc</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">c</span><span class="p">)</span>
+</span><span id="__span-0-16"><a id="__codelineno-0-16" name="__codelineno-0-16" href="#__codelineno-0-16"></a>
 </span><span id="__span-0-17"><a id="__codelineno-0-17" name="__codelineno-0-17" href="#__codelineno-0-17"></a>
-</span><span id="__span-0-18"><a id="__codelineno-0-18" name="__codelineno-0-18" href="#__codelineno-0-18"></a>    <span class="k">def</span><span class="w"> </span><span class="fm">__call__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">x</span><span class="p">):</span>
-</span><span id="__span-0-19"><a id="__codelineno-0-19" name="__codelineno-0-19" href="#__codelineno-0-19"></a>        <span class="n">c</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">curvature</span><span class="p">()</span>  <span class="c1"># exp -&gt; positive, clamped</span>
-</span><span id="__span-0-20"><a id="__codelineno-0-20" name="__codelineno-0-20" href="#__codelineno-0-20"></a>        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">fc</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">c</span><span class="p">)</span>
+</span><span id="__span-0-18"><a id="__codelineno-0-18" name="__codelineno-0-18" href="#__codelineno-0-18"></a><span class="n">model</span> <span class="o">=</span> <span class="n">Model</span><span class="p">(</span><span class="n">nnx</span><span class="o">.</span><span class="n">Rngs</span><span class="p">(</span><span class="mi">0</span><span class="p">))</span>
+</span><span id="__span-0-19"><a id="__codelineno-0-19" name="__codelineno-0-19" href="#__codelineno-0-19"></a><span class="n">optimizer</span> <span class="o">=</span> <span class="n">nnx</span><span class="o">.</span><span class="n">Optimizer</span><span class="p">(</span><span class="n">model</span><span class="p">,</span> <span class="n">optax</span><span class="o">.</span><span class="n">adam</span><span class="p">(</span><span class="mf">1e-3</span><span class="p">),</span> <span class="n">wrt</span><span class="o">=</span><span class="n">nnx</span><span class="o">.</span><span class="n">Param</span><span class="p">)</span>
 </span></code></pre></div>
-<p>The module's raw parameter is Euclidean, so a standard <code>nnx.Optimizer</code> trains it, and no
-Riemannian optimizer is needed:</p>
-<div class="language-python highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="kn">import</span><span class="w"> </span><span class="nn">optax</span>
-</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>
-</span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a><span class="n">model</span> <span class="o">=</span> <span class="n">Model</span><span class="p">(</span><span class="n">nnx</span><span class="o">.</span><span class="n">Rngs</span><span class="p">(</span><span class="mi">0</span><span class="p">))</span>
-</span><span id="__span-1-4"><a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a><span class="n">optimizer</span> <span class="o">=</span> <span class="n">nnx</span><span class="o">.</span><span class="n">Optimizer</span><span class="p">(</span><span class="n">model</span><span class="p">,</span> <span class="n">optax</span><span class="o">.</span><span class="n">adam</span><span class="p">(</span><span class="mf">1e-3</span><span class="p">),</span> <span class="n">wrt</span><span class="o">=</span><span class="n">nnx</span><span class="o">.</span><span class="n">Param</span><span class="p">)</span>
-</span><span id="__span-1-5"><a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a><span class="c1"># self.curvature.raw is optimized alongside other params automatically.</span>
-</span></code></pre></div>
+<p>One <code>LearnableCurvature</code> instance assigned to several attributes is a single parameter, so all
+of them learn the same <code>c</code>; create one instance per curvature that should be learned on its
+own, for example one per layer. A manifold holds no NNX state, so one manifold instance can be
+shared across layers, also inside <code>nnx.scan</code> and <code>nnx.fori_loop</code>.</p>
 <h3 id="choosing-a-parameterization">Choosing a parameterization<a class="headerlink" href="#choosing-a-parameterization" title="Permanent link">&para;</a></h3>
 <table>
 <thead>
@@ -2171,155 +2062,56 @@ Riemannian optimizer is needed:</p>
 <td><code>c = softplus(raw)</code></td>
 <td><code>c &gt; 0</code></td>
 <td><code>sigmoid(raw) ∈ (0, 1)</code>: bounded</td>
-<td>matching the convention of geoopt's <code>PoincareBall</code></td>
+<td>matching geoopt's <code>PoincareBall</code></td>
 </tr>
 <tr>
 <td><code>"identity"</code></td>
 <td><code>c = raw</code></td>
 <td>any sign</td>
 <td><code>1</code>: crosses zero</td>
-<td><code>Stereographic</code>, to learn hyperbolic, Euclidean or spherical geometry from data</td>
+<td><code>Stereographic</code>, to learn hyperbolic, Euclidean or spherical geometry</td>
 </tr>
 </tbody>
 </table>
-<div class="language-python highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="bp">self</span><span class="o">.</span><span class="n">curvature</span> <span class="o">=</span> <span class="n">LearnableCurvature</span><span class="p">(</span><span class="n">init_c</span><span class="o">=</span><span class="mf">1.0</span><span class="p">,</span> <span class="n">parameterization</span><span class="o">=</span><span class="s2">"log"</span><span class="p">)</span>
-</span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a><span class="c1"># Signed curvature for Stereographic (c &lt; 0 spherical, 0 Euclidean, c &gt; 0 hyperbolic):</span>
-</span><span id="__span-2-3"><a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a><span class="bp">self</span><span class="o">.</span><span class="n">kappa</span> <span class="o">=</span> <span class="n">LearnableCurvature</span><span class="p">(</span><span class="n">init_c</span><span class="o">=-</span><span class="mf">1.0</span><span class="p">,</span> <span class="n">parameterization</span><span class="o">=</span><span class="s2">"identity"</span><span class="p">)</span>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="bp">self</span><span class="o">.</span><span class="n">curvature</span> <span class="o">=</span> <span class="n">LearnableCurvature</span><span class="p">(</span><span class="n">init_c</span><span class="o">=</span><span class="mf">1.0</span><span class="p">,</span> <span class="n">parameterization</span><span class="o">=</span><span class="s2">"log"</span><span class="p">)</span>
+</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="c1"># Signed curvature for Stereographic (c &lt; 0 spherical, 0 Euclidean, c &gt; 0 hyperbolic):</span>
+</span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a><span class="bp">self</span><span class="o">.</span><span class="n">kappa</span> <span class="o">=</span> <span class="n">LearnableCurvature</span><span class="p">(</span><span class="n">init_c</span><span class="o">=-</span><span class="mf">1.0</span><span class="p">,</span> <span class="n">parameterization</span><span class="o">=</span><span class="s2">"identity"</span><span class="p">)</span>
 </span></code></pre></div>
 <p>The positive parameterizations clamp the recovered <code>c</code>, not the raw parameter, to a decade on
-either side of <code>init_c</code>: <code>[init_c / 10, init_c * 10]</code>. This is a hard stability guard.
-<code>"identity"</code> instead caps the magnitude at <code>[-10.0, 10.0]</code>, which contains 0, so it never rules
-out the Euclidean or the spherical half. Pass <code>c_min</code> and <code>c_max</code> to set other bounds, or <code>None</code>
-to remove a bound. The clamp blocks only a gradient that pushes <code>c</code> outward at a bound, so <code>c</code>
-moves back inside as soon as the loss pulls it inward. This is projected gradient descent, with
-no extra step in the training loop.</p>
-<div class="admonition note">
-<p class="admonition-title">Differs from the reference (<code>LearnableCurvature</code>)</p>
-<p>geoopt's <code>PoincareBall</code> learns <code>c</code> through an unclamped <code>softplus</code>, and geoopt's
-<code>Stereographic</code> and HGCN learn it as a raw parameter. <code>LearnableCurvature</code> defaults to <code>"log"</code> for a
-scale-invariant gradient, and clamps <code>c</code> as a stability guard. Pass
-<code>parameterization="softplus"</code> (or <code>"identity"</code>) with <code>c_min=None, c_max=None</code>
-to match those references.</p>
-</div>
+either side of <code>init_c</code>: <code>[init_c / 10, init_c * 10]</code>. <code>"identity"</code> caps the magnitude at
+<code>[-10.0, 10.0]</code>, which contains 0, so it never rules out the Euclidean or the spherical half.
+Pass <code>c_min</code> and <code>c_max</code> to set other bounds, or <code>None</code> to remove a bound. The clamp blocks only
+a gradient that pushes <code>c</code> outward at a bound, so <code>c</code> moves back inside as soon as the loss
+pulls it inward: this is projected gradient descent, with no extra step in the training loop.
+How the defaults differ from geoopt and HGCN is noted in the
+<a href="../../api-reference/utils/#learnable-curvature">Utilities API</a>.</p>
 <h3 id="choosing-a-starting-curvature">Choosing a starting curvature<a class="headerlink" href="#choosing-a-starting-curvature" title="Permanent link">&para;</a></h3>
 <p>Start with a curvature between 0.1 and 1.0. The best value depends on the problem, so treat <code>c</code>
-as a hyperparameter or learn it with <code>LearnableCurvature</code>.</p>
-<p>On <code>Hyperboloid</code> and <code>ProperVelocity</code> the points have no boundary, and a wide range of
-curvatures works. On <code>Poincare</code> the choice matters more. The conformal factor
-<code>λ(x) = 2 / (1 − c‖x‖²)</code> grows without bound toward the boundary, and the float32 ball stops at
-scaled radius <code>a = 12.65</code>. In a deep ball network, tune <code>c</code> within 0.1 to 1.0 or learn one
-curvature per layer, as this residual block does:</p>
-<div class="language-python highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="kn">from</span><span class="w"> </span><span class="nn">flax</span><span class="w"> </span><span class="kn">import</span> <span class="n">nnx</span>
-</span><span id="__span-3-2"><a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>
-</span><span id="__span-3-3"><a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a><span class="kn">from</span><span class="w"> </span><span class="nn">hyperbolix</span><span class="w"> </span><span class="kn">import</span> <span class="n">LearnableCurvature</span>
-</span><span id="__span-3-4"><a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a><span class="kn">from</span><span class="w"> </span><span class="nn">hyperbolix.nn</span><span class="w"> </span><span class="kn">import</span> <span class="n">PoincarePPConv2D</span>
-</span><span id="__span-3-5"><a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a>
-</span><span id="__span-3-6"><a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a>
-</span><span id="__span-3-7"><a id="__codelineno-3-7" name="__codelineno-3-7" href="#__codelineno-3-7"></a><span class="k">class</span><span class="w"> </span><span class="nc">HypResNetBlock</span><span class="p">(</span><span class="n">nnx</span><span class="o">.</span><span class="n">Module</span><span class="p">):</span>
-</span><span id="__span-3-8"><a id="__codelineno-3-8" name="__codelineno-3-8" href="#__codelineno-3-8"></a>    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">in_channels</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span> <span class="n">out_channels</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">rngs</span><span class="p">:</span> <span class="n">nnx</span><span class="o">.</span><span class="n">Rngs</span><span class="p">):</span>
-</span><span id="__span-3-9"><a id="__codelineno-3-9" name="__codelineno-3-9" href="#__codelineno-3-9"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">curv_a</span> <span class="o">=</span> <span class="n">LearnableCurvature</span><span class="p">(</span><span class="n">init_c</span><span class="o">=</span><span class="mf">0.1</span><span class="p">,</span> <span class="n">parameterization</span><span class="o">=</span><span class="s2">"softplus"</span><span class="p">)</span>
-</span><span id="__span-3-10"><a id="__codelineno-3-10" name="__codelineno-3-10" href="#__codelineno-3-10"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">curv_b</span> <span class="o">=</span> <span class="n">LearnableCurvature</span><span class="p">(</span><span class="n">init_c</span><span class="o">=</span><span class="mf">0.1</span><span class="p">,</span> <span class="n">parameterization</span><span class="o">=</span><span class="s2">"softplus"</span><span class="p">)</span>
-</span><span id="__span-3-11"><a id="__codelineno-3-11" name="__codelineno-3-11" href="#__codelineno-3-11"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">conv_a</span> <span class="o">=</span> <span class="n">PoincarePPConv2D</span><span class="p">(</span>
-</span><span id="__span-3-12"><a id="__codelineno-3-12" name="__codelineno-3-12" href="#__codelineno-3-12"></a>            <span class="n">in_channels</span><span class="o">=</span><span class="n">in_channels</span><span class="p">,</span>
-</span><span id="__span-3-13"><a id="__codelineno-3-13" name="__codelineno-3-13" href="#__codelineno-3-13"></a>            <span class="n">out_channels</span><span class="o">=</span><span class="n">out_channels</span><span class="p">,</span>
-</span><span id="__span-3-14"><a id="__codelineno-3-14" name="__codelineno-3-14" href="#__codelineno-3-14"></a>            <span class="n">kernel_size</span><span class="o">=</span><span class="mi">3</span><span class="p">,</span>
-</span><span id="__span-3-15"><a id="__codelineno-3-15" name="__codelineno-3-15" href="#__codelineno-3-15"></a>            <span class="n">input_space</span><span class="o">=</span><span class="s2">"tangent"</span><span class="p">,</span>
-</span><span id="__span-3-16"><a id="__codelineno-3-16" name="__codelineno-3-16" href="#__codelineno-3-16"></a>            <span class="n">rngs</span><span class="o">=</span><span class="n">rngs</span><span class="p">,</span>
-</span><span id="__span-3-17"><a id="__codelineno-3-17" name="__codelineno-3-17" href="#__codelineno-3-17"></a>        <span class="p">)</span>
-</span><span id="__span-3-18"><a id="__codelineno-3-18" name="__codelineno-3-18" href="#__codelineno-3-18"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">conv_b</span> <span class="o">=</span> <span class="n">PoincarePPConv2D</span><span class="p">(</span>
-</span><span id="__span-3-19"><a id="__codelineno-3-19" name="__codelineno-3-19" href="#__codelineno-3-19"></a>            <span class="n">in_channels</span><span class="o">=</span><span class="n">out_channels</span><span class="p">,</span>
-</span><span id="__span-3-20"><a id="__codelineno-3-20" name="__codelineno-3-20" href="#__codelineno-3-20"></a>            <span class="n">out_channels</span><span class="o">=</span><span class="n">out_channels</span><span class="p">,</span>
-</span><span id="__span-3-21"><a id="__codelineno-3-21" name="__codelineno-3-21" href="#__codelineno-3-21"></a>            <span class="n">kernel_size</span><span class="o">=</span><span class="mi">3</span><span class="p">,</span>
-</span><span id="__span-3-22"><a id="__codelineno-3-22" name="__codelineno-3-22" href="#__codelineno-3-22"></a>            <span class="n">input_space</span><span class="o">=</span><span class="s2">"tangent"</span><span class="p">,</span>
-</span><span id="__span-3-23"><a id="__codelineno-3-23" name="__codelineno-3-23" href="#__codelineno-3-23"></a>            <span class="n">rngs</span><span class="o">=</span><span class="n">rngs</span><span class="p">,</span>
-</span><span id="__span-3-24"><a id="__codelineno-3-24" name="__codelineno-3-24" href="#__codelineno-3-24"></a>        <span class="p">)</span>
-</span><span id="__span-3-25"><a id="__codelineno-3-25" name="__codelineno-3-25" href="#__codelineno-3-25"></a>
-</span><span id="__span-3-26"><a id="__codelineno-3-26" name="__codelineno-3-26" href="#__codelineno-3-26"></a>    <span class="k">def</span><span class="w"> </span><span class="fm">__call__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">x</span><span class="p">):</span>
-</span><span id="__span-3-27"><a id="__codelineno-3-27" name="__codelineno-3-27" href="#__codelineno-3-27"></a>        <span class="n">h</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">conv_a</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">curv_a</span><span class="p">())</span>
-</span><span id="__span-3-28"><a id="__codelineno-3-28" name="__codelineno-3-28" href="#__codelineno-3-28"></a>        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">conv_b</span><span class="p">(</span><span class="n">h</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">curv_b</span><span class="p">())</span>
-</span></code></pre></div>
+as a hyperparameter or learn it. On <code>Hyperboloid</code> and <code>ProperVelocity</code> the points have no
+boundary, and a wide range of curvatures works. On <code>Poincare</code> the choice matters more: the
+conformal factor <code>λ(x) = 2 / (1 − c‖x‖²)</code> grows without bound toward the boundary, and the
+float32 ball stops at scaled radius <code>a = 12.65</code>. In a deep ball network, tune <code>c</code> within 0.1 to
+1.0 or learn one curvature per layer.</p>
 <h3 id="curvature-in-productmanifold">Curvature in <code>ProductManifold</code><a class="headerlink" href="#curvature-in-productmanifold" title="Permanent link">&para;</a></h3>
 <p>A <code>ProductManifold</code> has no single <code>c</code>. Every geometry method takes a positional sequence <code>c</code>
-with one curvature per factor, of length <code>n_factors</code>. There is no scalar fallback, and neither
-the product nor its factors store a curvature. The protocol type <code>Curvature</code> covers both a
-scalar and a per-factor sequence, while the <code>Manifold</code> protocol types <code>c</code> as a scalar
-(<code>ScalarCurvature</code>). Annotate code that passes a per-factor sequence as <code>ProductManifold</code>.</p>
-<div class="language-python highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="kn">from</span><span class="w"> </span><span class="nn">hyperbolix.manifolds</span><span class="w"> </span><span class="kn">import</span> <span class="n">Hyperboloid</span><span class="p">,</span> <span class="n">Poincare</span><span class="p">,</span> <span class="n">ProductManifold</span>
-</span><span id="__span-4-2"><a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>
-</span><span id="__span-4-3"><a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a><span class="n">product</span> <span class="o">=</span> <span class="n">ProductManifold</span><span class="p">((</span><span class="n">Hyperboloid</span><span class="p">(),</span> <span class="mi">5</span><span class="p">),</span> <span class="p">(</span><span class="n">Poincare</span><span class="p">(),</span> <span class="mi">3</span><span class="p">))</span>
-</span><span id="__span-4-4"><a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a><span class="n">c</span> <span class="o">=</span> <span class="p">(</span><span class="mf">1.0</span><span class="p">,</span> <span class="mf">0.1</span><span class="p">)</span>  <span class="c1"># one curvature per factor, passed at every call</span>
-</span><span id="__span-4-5"><a id="__codelineno-4-5" name="__codelineno-4-5" href="#__codelineno-4-5"></a><span class="n">x</span> <span class="o">=</span> <span class="n">y</span> <span class="o">=</span> <span class="n">product</span><span class="o">.</span><span class="n">origin</span><span class="p">(</span><span class="n">c</span><span class="p">,</span> <span class="n">dim</span><span class="o">=</span><span class="n">product</span><span class="o">.</span><span class="n">total_dim</span><span class="p">)</span>  <span class="c1"># flat points of shape (8,)</span>
-</span><span id="__span-4-6"><a id="__codelineno-4-6" name="__codelineno-4-6" href="#__codelineno-4-6"></a><span class="n">d</span> <span class="o">=</span> <span class="n">product</span><span class="o">.</span><span class="n">dist</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">y</span><span class="p">,</span> <span class="n">c</span><span class="p">)</span>
-</span><span id="__span-4-7"><a id="__codelineno-4-7" name="__codelineno-4-7" href="#__codelineno-4-7"></a><span class="n">per_factor</span> <span class="o">=</span> <span class="n">product</span><span class="o">.</span><span class="n">component_dist</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">y</span><span class="p">,</span> <span class="n">c</span><span class="p">)</span>  <span class="c1"># per-factor distances before reduction</span>
+with one curvature per factor, of length <code>n_factors</code>; a scalar is not broadcast, and neither the
+product nor its factors store a curvature. The protocol type <code>Curvature</code> covers both a scalar
+and a per-factor sequence, while the <code>Manifold</code> protocol types <code>c</code> as a scalar
+(<code>ScalarCurvature</code>), so annotate code that passes a per-factor sequence as <code>ProductManifold</code>.</p>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="kn">from</span><span class="w"> </span><span class="nn">hyperbolix.manifolds</span><span class="w"> </span><span class="kn">import</span> <span class="n">Hyperboloid</span><span class="p">,</span> <span class="n">Poincare</span><span class="p">,</span> <span class="n">ProductManifold</span>
+</span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>
+</span><span id="__span-2-3"><a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a><span class="n">product</span> <span class="o">=</span> <span class="n">ProductManifold</span><span class="p">((</span><span class="n">Hyperboloid</span><span class="p">(),</span> <span class="mi">5</span><span class="p">),</span> <span class="p">(</span><span class="n">Poincare</span><span class="p">(),</span> <span class="mi">3</span><span class="p">))</span>
+</span><span id="__span-2-4"><a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a><span class="n">c</span> <span class="o">=</span> <span class="p">(</span><span class="mf">1.0</span><span class="p">,</span> <span class="mf">0.1</span><span class="p">)</span>  <span class="c1"># one curvature per factor, passed at every call</span>
+</span><span id="__span-2-5"><a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a><span class="n">x</span> <span class="o">=</span> <span class="n">y</span> <span class="o">=</span> <span class="n">product</span><span class="o">.</span><span class="n">origin</span><span class="p">(</span><span class="n">c</span><span class="p">,</span> <span class="n">dim</span><span class="o">=</span><span class="n">product</span><span class="o">.</span><span class="n">total_dim</span><span class="p">)</span>  <span class="c1"># flat points of shape (8,)</span>
+</span><span id="__span-2-6"><a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a><span class="n">d</span> <span class="o">=</span> <span class="n">product</span><span class="o">.</span><span class="n">dist</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">y</span><span class="p">,</span> <span class="n">c</span><span class="p">)</span>
+</span><span id="__span-2-7"><a id="__codelineno-2-7" name="__codelineno-2-7" href="#__codelineno-2-7"></a><span class="n">per_factor</span> <span class="o">=</span> <span class="n">product</span><span class="o">.</span><span class="n">component_dist</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">y</span><span class="p">,</span> <span class="n">c</span><span class="p">)</span>  <span class="c1"># per-factor distances before reduction</span>
+</span><span id="__span-2-8"><a id="__codelineno-2-8" name="__codelineno-2-8" href="#__codelineno-2-8"></a>
+</span><span id="__span-2-9"><a id="__codelineno-2-9" name="__codelineno-2-9" href="#__codelineno-2-9"></a><span class="c1"># Learnable: one LearnableCurvature per factor on your model, called in __call__</span>
+</span><span id="__span-2-10"><a id="__codelineno-2-10" name="__codelineno-2-10" href="#__codelineno-2-10"></a><span class="c1">#   d = self.pm.dist(x, y, (self.curv_h(), self.curv_p()))</span>
 </span></code></pre></div>
-<p>For learnable curvatures, put one <code>LearnableCurvature</code> per factor on your model and build the
-tuple in <code>__call__</code>:</p>
-<div class="language-python highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="kn">from</span><span class="w"> </span><span class="nn">flax</span><span class="w"> </span><span class="kn">import</span> <span class="n">nnx</span>
-</span><span id="__span-5-2"><a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a>
-</span><span id="__span-5-3"><a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a><span class="kn">from</span><span class="w"> </span><span class="nn">hyperbolix</span><span class="w"> </span><span class="kn">import</span> <span class="n">LearnableCurvature</span>
-</span><span id="__span-5-4"><a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a><span class="kn">from</span><span class="w"> </span><span class="nn">hyperbolix.manifolds</span><span class="w"> </span><span class="kn">import</span> <span class="n">Hyperboloid</span><span class="p">,</span> <span class="n">Poincare</span><span class="p">,</span> <span class="n">ProductManifold</span>
-</span><span id="__span-5-5"><a id="__codelineno-5-5" name="__codelineno-5-5" href="#__codelineno-5-5"></a>
-</span><span id="__span-5-6"><a id="__codelineno-5-6" name="__codelineno-5-6" href="#__codelineno-5-6"></a>
-</span><span id="__span-5-7"><a id="__codelineno-5-7" name="__codelineno-5-7" href="#__codelineno-5-7"></a><span class="k">class</span><span class="w"> </span><span class="nc">Model</span><span class="p">(</span><span class="n">nnx</span><span class="o">.</span><span class="n">Module</span><span class="p">):</span>
-</span><span id="__span-5-8"><a id="__codelineno-5-8" name="__codelineno-5-8" href="#__codelineno-5-8"></a>    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
-</span><span id="__span-5-9"><a id="__codelineno-5-9" name="__codelineno-5-9" href="#__codelineno-5-9"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">pm</span> <span class="o">=</span> <span class="n">ProductManifold</span><span class="p">(</span>
-</span><span id="__span-5-10"><a id="__codelineno-5-10" name="__codelineno-5-10" href="#__codelineno-5-10"></a>            <span class="p">(</span><span class="n">Hyperboloid</span><span class="p">(),</span> <span class="mi">3</span><span class="p">),</span>
-</span><span id="__span-5-11"><a id="__codelineno-5-11" name="__codelineno-5-11" href="#__codelineno-5-11"></a>            <span class="p">(</span><span class="n">Poincare</span><span class="p">(),</span> <span class="mi">2</span><span class="p">),</span>
-</span><span id="__span-5-12"><a id="__codelineno-5-12" name="__codelineno-5-12" href="#__codelineno-5-12"></a>        <span class="p">)</span>
-</span><span id="__span-5-13"><a id="__codelineno-5-13" name="__codelineno-5-13" href="#__codelineno-5-13"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">curv_h</span> <span class="o">=</span> <span class="n">LearnableCurvature</span><span class="p">(</span><span class="n">init_c</span><span class="o">=</span><span class="mf">1.0</span><span class="p">)</span>
-</span><span id="__span-5-14"><a id="__codelineno-5-14" name="__codelineno-5-14" href="#__codelineno-5-14"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">curv_p</span> <span class="o">=</span> <span class="n">LearnableCurvature</span><span class="p">(</span><span class="n">init_c</span><span class="o">=</span><span class="mf">0.5</span><span class="p">)</span>
-</span><span id="__span-5-15"><a id="__codelineno-5-15" name="__codelineno-5-15" href="#__codelineno-5-15"></a>
-</span><span id="__span-5-16"><a id="__codelineno-5-16" name="__codelineno-5-16" href="#__codelineno-5-16"></a>    <span class="nd">@property</span>
-</span><span id="__span-5-17"><a id="__codelineno-5-17" name="__codelineno-5-17" href="#__codelineno-5-17"></a>    <span class="k">def</span><span class="w"> </span><span class="nf">c</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
-</span><span id="__span-5-18"><a id="__codelineno-5-18" name="__codelineno-5-18" href="#__codelineno-5-18"></a>        <span class="k">return</span> <span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">curv_h</span><span class="p">(),</span> <span class="bp">self</span><span class="o">.</span><span class="n">curv_p</span><span class="p">())</span>
-</span><span id="__span-5-19"><a id="__codelineno-5-19" name="__codelineno-5-19" href="#__codelineno-5-19"></a>
-</span><span id="__span-5-20"><a id="__codelineno-5-20" name="__codelineno-5-20" href="#__codelineno-5-20"></a>    <span class="k">def</span><span class="w"> </span><span class="fm">__call__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">x</span><span class="p">,</span> <span class="n">y</span><span class="p">):</span>
-</span><span id="__span-5-21"><a id="__codelineno-5-21" name="__codelineno-5-21" href="#__codelineno-5-21"></a>        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">pm</span><span class="o">.</span><span class="n">dist</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">y</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">c</span><span class="p">)</span>
-</span></code></pre></div>
-<p>The curvature tuple is a JAX pytree, so <code>jax.jit(self.pm.dist)(x, y, c)</code> needs no
+<p>The curvature tuple is a JAX pytree, so <code>jax.jit(product.dist)(x, y, c)</code> needs no
 <code>static_argnames</code>. To map over batched points that share the factor curvatures, broadcast the
-tuple with <code>None</code>: <code>jax.vmap(self.pm.dist, in_axes=(0, 0, None))(xs, ys, c)</code>.</p>
-<h3 id="learnable-curvature-under-nnxscan-and-nnxfori_loop">Learnable curvature under <code>nnx.scan</code> and <code>nnx.fori_loop</code><a class="headerlink" href="#learnable-curvature-under-nnxscan-and-nnxfori_loop" title="Permanent link">&para;</a></h3>
-<p>One <code>LearnableCurvature</code> instance assigned to several attributes is a single parameter, so all
-of them learn the same <code>c</code>. Create a new <code>LearnableCurvature</code> for each attribute that should
-learn its own <code>c</code>. A manifold holds no NNX state, so one manifold instance can be shared across
-layers, also inside <code>nnx.scan</code> and <code>nnx.fori_loop</code>.</p>
-<div class="language-python highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="kn">import</span><span class="w"> </span><span class="nn">optax</span>
-</span><span id="__span-6-2"><a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a><span class="kn">from</span><span class="w"> </span><span class="nn">flax</span><span class="w"> </span><span class="kn">import</span> <span class="n">nnx</span>
-</span><span id="__span-6-3"><a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a>
-</span><span id="__span-6-4"><a id="__codelineno-6-4" name="__codelineno-6-4" href="#__codelineno-6-4"></a><span class="kn">from</span><span class="w"> </span><span class="nn">hyperbolix</span><span class="w"> </span><span class="kn">import</span> <span class="n">LearnableCurvature</span>
-</span><span id="__span-6-5"><a id="__codelineno-6-5" name="__codelineno-6-5" href="#__codelineno-6-5"></a><span class="kn">from</span><span class="w"> </span><span class="nn">hyperbolix.nn</span><span class="w"> </span><span class="kn">import</span> <span class="n">PoincarePPLinear</span>
-</span><span id="__span-6-6"><a id="__codelineno-6-6" name="__codelineno-6-6" href="#__codelineno-6-6"></a>
-</span><span id="__span-6-7"><a id="__codelineno-6-7" name="__codelineno-6-7" href="#__codelineno-6-7"></a>
-</span><span id="__span-6-8"><a id="__codelineno-6-8" name="__codelineno-6-8" href="#__codelineno-6-8"></a><span class="k">class</span><span class="w"> </span><span class="nc">HypPolicy</span><span class="p">(</span><span class="n">nnx</span><span class="o">.</span><span class="n">Module</span><span class="p">):</span>
-</span><span id="__span-6-9"><a id="__codelineno-6-9" name="__codelineno-6-9" href="#__codelineno-6-9"></a>    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">rngs</span><span class="p">:</span> <span class="n">nnx</span><span class="o">.</span><span class="n">Rngs</span><span class="p">):</span>
-</span><span id="__span-6-10"><a id="__codelineno-6-10" name="__codelineno-6-10" href="#__codelineno-6-10"></a>        <span class="c1"># Log parameterization: scale-invariant gradient (dc/draw = c).</span>
-</span><span id="__span-6-11"><a id="__codelineno-6-11" name="__codelineno-6-11" href="#__codelineno-6-11"></a>        <span class="c1"># The default clamp [init_c / 10, init_c * 10] guards against drift.</span>
-</span><span id="__span-6-12"><a id="__codelineno-6-12" name="__codelineno-6-12" href="#__codelineno-6-12"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">curvature</span> <span class="o">=</span> <span class="n">LearnableCurvature</span><span class="p">(</span><span class="n">init_c</span><span class="o">=</span><span class="mf">0.1</span><span class="p">,</span> <span class="n">parameterization</span><span class="o">=</span><span class="s2">"log"</span><span class="p">)</span>
-</span><span id="__span-6-13"><a id="__codelineno-6-13" name="__codelineno-6-13" href="#__codelineno-6-13"></a>        <span class="c1"># l1 takes the Euclidean observation as a tangent vector; l2 takes l1's ball point.</span>
-</span><span id="__span-6-14"><a id="__codelineno-6-14" name="__codelineno-6-14" href="#__codelineno-6-14"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">l1</span> <span class="o">=</span> <span class="n">PoincarePPLinear</span><span class="p">(</span>
-</span><span id="__span-6-15"><a id="__codelineno-6-15" name="__codelineno-6-15" href="#__codelineno-6-15"></a>            <span class="n">in_dim</span><span class="o">=</span><span class="mi">4</span><span class="p">,</span>
-</span><span id="__span-6-16"><a id="__codelineno-6-16" name="__codelineno-6-16" href="#__codelineno-6-16"></a>            <span class="n">out_dim</span><span class="o">=</span><span class="mi">4</span><span class="p">,</span>
-</span><span id="__span-6-17"><a id="__codelineno-6-17" name="__codelineno-6-17" href="#__codelineno-6-17"></a>            <span class="n">input_space</span><span class="o">=</span><span class="s2">"tangent"</span><span class="p">,</span>
-</span><span id="__span-6-18"><a id="__codelineno-6-18" name="__codelineno-6-18" href="#__codelineno-6-18"></a>            <span class="n">rngs</span><span class="o">=</span><span class="n">rngs</span><span class="p">,</span>
-</span><span id="__span-6-19"><a id="__codelineno-6-19" name="__codelineno-6-19" href="#__codelineno-6-19"></a>        <span class="p">)</span>
-</span><span id="__span-6-20"><a id="__codelineno-6-20" name="__codelineno-6-20" href="#__codelineno-6-20"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">l2</span> <span class="o">=</span> <span class="n">PoincarePPLinear</span><span class="p">(</span>
-</span><span id="__span-6-21"><a id="__codelineno-6-21" name="__codelineno-6-21" href="#__codelineno-6-21"></a>            <span class="n">in_dim</span><span class="o">=</span><span class="mi">4</span><span class="p">,</span>
-</span><span id="__span-6-22"><a id="__codelineno-6-22" name="__codelineno-6-22" href="#__codelineno-6-22"></a>            <span class="n">out_dim</span><span class="o">=</span><span class="mi">4</span><span class="p">,</span>
-</span><span id="__span-6-23"><a id="__codelineno-6-23" name="__codelineno-6-23" href="#__codelineno-6-23"></a>            <span class="n">input_space</span><span class="o">=</span><span class="s2">"manifold"</span><span class="p">,</span>
-</span><span id="__span-6-24"><a id="__codelineno-6-24" name="__codelineno-6-24" href="#__codelineno-6-24"></a>            <span class="n">rngs</span><span class="o">=</span><span class="n">rngs</span><span class="p">,</span>
-</span><span id="__span-6-25"><a id="__codelineno-6-25" name="__codelineno-6-25" href="#__codelineno-6-25"></a>        <span class="p">)</span>
-</span><span id="__span-6-26"><a id="__codelineno-6-26" name="__codelineno-6-26" href="#__codelineno-6-26"></a>
-</span><span id="__span-6-27"><a id="__codelineno-6-27" name="__codelineno-6-27" href="#__codelineno-6-27"></a>    <span class="k">def</span><span class="w"> </span><span class="fm">__call__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">x</span><span class="p">):</span>  <span class="c1"># x: (B, 4) Euclidean observations</span>
-</span><span id="__span-6-28"><a id="__codelineno-6-28" name="__codelineno-6-28" href="#__codelineno-6-28"></a>        <span class="n">c</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">curvature</span><span class="p">()</span>
-</span><span id="__span-6-29"><a id="__codelineno-6-29" name="__codelineno-6-29" href="#__codelineno-6-29"></a>        <span class="n">h</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">l1</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">c</span><span class="p">)</span>
-</span><span id="__span-6-30"><a id="__codelineno-6-30" name="__codelineno-6-30" href="#__codelineno-6-30"></a>        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">l2</span><span class="p">(</span><span class="n">h</span><span class="p">,</span> <span class="n">c</span><span class="p">)</span>
-</span><span id="__span-6-31"><a id="__codelineno-6-31" name="__codelineno-6-31" href="#__codelineno-6-31"></a>
-</span><span id="__span-6-32"><a id="__codelineno-6-32" name="__codelineno-6-32" href="#__codelineno-6-32"></a>
-</span><span id="__span-6-33"><a id="__codelineno-6-33" name="__codelineno-6-33" href="#__codelineno-6-33"></a><span class="n">model</span> <span class="o">=</span> <span class="n">HypPolicy</span><span class="p">(</span><span class="n">nnx</span><span class="o">.</span><span class="n">Rngs</span><span class="p">(</span><span class="mi">0</span><span class="p">))</span>
-</span><span id="__span-6-34"><a id="__codelineno-6-34" name="__codelineno-6-34" href="#__codelineno-6-34"></a><span class="c1"># Standard Euclidean optimizer — self.curvature.raw is updated like any param.</span>
-</span><span id="__span-6-35"><a id="__codelineno-6-35" name="__codelineno-6-35" href="#__codelineno-6-35"></a><span class="n">optimizer</span> <span class="o">=</span> <span class="n">nnx</span><span class="o">.</span><span class="n">Optimizer</span><span class="p">(</span><span class="n">model</span><span class="p">,</span> <span class="n">optax</span><span class="o">.</span><span class="n">adam</span><span class="p">(</span><span class="mf">1e-3</span><span class="p">),</span> <span class="n">wrt</span><span class="o">=</span><span class="n">nnx</span><span class="o">.</span><span class="n">Param</span><span class="p">)</span>
-</span></code></pre></div>
+tuple with <code>None</code>: <code>jax.vmap(product.dist, in_axes=(0, 0, None))(xs, ys, c)</code>.</p>
 <h2 id="going-euclidean-manifold">Going Euclidean → manifold<a class="headerlink" href="#going-euclidean-manifold" title="Permanent link">&para;</a></h2>
 <p>Four operations put a vector onto a manifold, and they are not interchangeable:</p>
 <table>
@@ -2333,148 +2125,98 @@ layers, also inside <code>nnx.scan</code> and <code>nnx.fori_loop</code>.</p>
 <tbody>
 <tr>
 <td><code>manifold.expmap_0(v, c)</code></td>
-<td>Euclidean features of small norm, near the origin (pattern A below)</td>
-<td>uses <span class="arithmatex">\(\sinh\)</span> and <span class="arithmatex">\(\cosh\)</span>, so a large norm grows exponentially</td>
+<td>Euclidean features of small norm (pattern A below)</td>
+<td><code>sinh</code> and <code>cosh</code> grow exponentially with the norm</td>
 </tr>
 <tr>
-<td><code>spatial_to_hyperboloid(x, c)</code>, hyperboloid only: <code>[sqrt(\|\|x\|\|² + 1/c), x]</code></td>
-<td>features of large norm, or CNN feature maps (pattern B below)</td>
-<td>not a geodesic; it enforces the Lorentz constraint and equals <code>pv_to_hyperboloid</code></td>
+<td><code>spatial_to_hyperboloid(x, c)</code>: <code>[sqrt(‖x‖² + 1/c), x]</code></td>
+<td>features of large norm, or CNN feature maps (pattern B)</td>
+<td>hyperboloid only; not a geodesic map; equals <code>pv_to_hyperboloid</code></td>
 </tr>
 <tr>
 <td><code>manifold.proj(x, c)</code></td>
 <td>removing numerical drift from a point already near the manifold</td>
-<td>identity for <code>Euclidean</code> and <code>ProperVelocity</code>; a clip to the ball for <code>Poincare</code> and <code>Klein</code>; a floor on the height for <code>HalfSpace</code>; rebuilds the time coordinate from the spatial part for <code>Hyperboloid</code></td>
+<td>see below</td>
 </tr>
 <tr>
 <td><code>manifold.expmap(v, x, c)</code></td>
-<td>moving along a geodesic from a point <code>x</code> on the manifold</td>
+<td>moving along a geodesic from a point <code>x</code></td>
 <td><code>x</code> must lie on the manifold</td>
 </tr>
 </tbody>
 </table>
-<div class="language-python highlight"><pre><span></span><code><span id="__span-7-1"><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="kn">import</span><span class="w"> </span><span class="nn">jax</span>
-</span><span id="__span-7-2"><a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a><span class="kn">import</span><span class="w"> </span><span class="nn">jax.numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">jnp</span>
-</span><span id="__span-7-3"><a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a><span class="kn">from</span><span class="w"> </span><span class="nn">flax</span><span class="w"> </span><span class="kn">import</span> <span class="n">nnx</span>
-</span><span id="__span-7-4"><a id="__codelineno-7-4" name="__codelineno-7-4" href="#__codelineno-7-4"></a>
-</span><span id="__span-7-5"><a id="__codelineno-7-5" name="__codelineno-7-5" href="#__codelineno-7-5"></a><span class="kn">from</span><span class="w"> </span><span class="nn">hyperbolix.manifolds</span><span class="w"> </span><span class="kn">import</span> <span class="n">Hyperboloid</span>
-</span><span id="__span-7-6"><a id="__codelineno-7-6" name="__codelineno-7-6" href="#__codelineno-7-6"></a><span class="kn">from</span><span class="w"> </span><span class="nn">hyperbolix.nn</span><span class="w"> </span><span class="kn">import</span> <span class="n">spatial_to_hyperboloid</span>
-</span><span id="__span-7-7"><a id="__codelineno-7-7" name="__codelineno-7-7" href="#__codelineno-7-7"></a>
-</span><span id="__span-7-8"><a id="__codelineno-7-8" name="__codelineno-7-8" href="#__codelineno-7-8"></a><span class="n">hyperboloid</span> <span class="o">=</span> <span class="n">Hyperboloid</span><span class="p">()</span>
-</span><span id="__span-7-9"><a id="__codelineno-7-9" name="__codelineno-7-9" href="#__codelineno-7-9"></a>
-</span><span id="__span-7-10"><a id="__codelineno-7-10" name="__codelineno-7-10" href="#__codelineno-7-10"></a><span class="c1"># Pattern A: small-norm features (typical for an embedding layer or MLP head)</span>
-</span><span id="__span-7-11"><a id="__codelineno-7-11" name="__codelineno-7-11" href="#__codelineno-7-11"></a><span class="n">x_euclidean</span> <span class="o">=</span> <span class="n">nnx</span><span class="o">.</span><span class="n">Linear</span><span class="p">(</span><span class="n">input_dim</span><span class="p">,</span> <span class="mi">32</span><span class="p">,</span> <span class="n">rngs</span><span class="o">=</span><span class="n">rngs</span><span class="p">)(</span><span class="n">x</span><span class="p">)</span>
-</span><span id="__span-7-12"><a id="__codelineno-7-12" name="__codelineno-7-12" href="#__codelineno-7-12"></a><span class="n">x_manifold</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">vmap</span><span class="p">(</span>
-</span><span id="__span-7-13"><a id="__codelineno-7-13" name="__codelineno-7-13" href="#__codelineno-7-13"></a>    <span class="k">lambda</span> <span class="n">v</span><span class="p">:</span> <span class="n">hyperboloid</span><span class="o">.</span><span class="n">expmap_0</span><span class="p">(</span><span class="n">hyperboloid</span><span class="o">.</span><span class="n">embed_spatial_0</span><span class="p">(</span><span class="n">v</span><span class="p">),</span> <span class="n">c</span><span class="p">)</span>
-</span><span id="__span-7-14"><a id="__codelineno-7-14" name="__codelineno-7-14" href="#__codelineno-7-14"></a><span class="p">)(</span><span class="n">x_euclidean</span><span class="p">)</span>
-</span><span id="__span-7-15"><a id="__codelineno-7-15" name="__codelineno-7-15" href="#__codelineno-7-15"></a>
-</span><span id="__span-7-16"><a id="__codelineno-7-16" name="__codelineno-7-16" href="#__codelineno-7-16"></a><span class="c1"># Pattern B: large-norm features (typical for a CNN backbone)</span>
-</span><span id="__span-7-17"><a id="__codelineno-7-17" name="__codelineno-7-17" href="#__codelineno-7-17"></a><span class="n">features</span> <span class="o">=</span> <span class="n">cnn_stem</span><span class="p">(</span><span class="n">images</span><span class="p">)</span>
-</span><span id="__span-7-18"><a id="__codelineno-7-18" name="__codelineno-7-18" href="#__codelineno-7-18"></a><span class="n">x_manifold</span> <span class="o">=</span> <span class="n">spatial_to_hyperboloid</span><span class="p">(</span><span class="n">features</span><span class="p">,</span> <span class="n">c</span><span class="p">)</span>
+<p><code>proj</code> is the identity on <code>Euclidean</code> and <code>ProperVelocity</code>, clips to the ball on <code>Poincare</code> and
+<code>Klein</code>, floors the height on <code>HalfSpace</code>, and rebuilds the time coordinate from the spatial
+part on <code>Hyperboloid</code>.</p>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="kn">import</span><span class="w"> </span><span class="nn">jax</span>
+</span><span id="__span-3-2"><a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a><span class="kn">from</span><span class="w"> </span><span class="nn">flax</span><span class="w"> </span><span class="kn">import</span> <span class="n">nnx</span>
+</span><span id="__span-3-3"><a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a>
+</span><span id="__span-3-4"><a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a><span class="kn">from</span><span class="w"> </span><span class="nn">hyperbolix.manifolds</span><span class="w"> </span><span class="kn">import</span> <span class="n">Hyperboloid</span>
+</span><span id="__span-3-5"><a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a><span class="kn">from</span><span class="w"> </span><span class="nn">hyperbolix.nn</span><span class="w"> </span><span class="kn">import</span> <span class="n">spatial_to_hyperboloid</span>
+</span><span id="__span-3-6"><a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a>
+</span><span id="__span-3-7"><a id="__codelineno-3-7" name="__codelineno-3-7" href="#__codelineno-3-7"></a><span class="n">hyperboloid</span> <span class="o">=</span> <span class="n">Hyperboloid</span><span class="p">()</span>
+</span><span id="__span-3-8"><a id="__codelineno-3-8" name="__codelineno-3-8" href="#__codelineno-3-8"></a>
+</span><span id="__span-3-9"><a id="__codelineno-3-9" name="__codelineno-3-9" href="#__codelineno-3-9"></a><span class="c1"># Pattern A: small-norm features (an embedding layer or MLP head)</span>
+</span><span id="__span-3-10"><a id="__codelineno-3-10" name="__codelineno-3-10" href="#__codelineno-3-10"></a><span class="n">x_euclidean</span> <span class="o">=</span> <span class="n">nnx</span><span class="o">.</span><span class="n">Linear</span><span class="p">(</span><span class="n">input_dim</span><span class="p">,</span> <span class="mi">32</span><span class="p">,</span> <span class="n">rngs</span><span class="o">=</span><span class="n">rngs</span><span class="p">)(</span><span class="n">x</span><span class="p">)</span>
+</span><span id="__span-3-11"><a id="__codelineno-3-11" name="__codelineno-3-11" href="#__codelineno-3-11"></a><span class="n">x_manifold</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">vmap</span><span class="p">(</span>
+</span><span id="__span-3-12"><a id="__codelineno-3-12" name="__codelineno-3-12" href="#__codelineno-3-12"></a>    <span class="k">lambda</span> <span class="n">v</span><span class="p">:</span> <span class="n">hyperboloid</span><span class="o">.</span><span class="n">expmap_0</span><span class="p">(</span><span class="n">hyperboloid</span><span class="o">.</span><span class="n">embed_spatial_0</span><span class="p">(</span><span class="n">v</span><span class="p">),</span> <span class="n">c</span><span class="p">)</span>
+</span><span id="__span-3-13"><a id="__codelineno-3-13" name="__codelineno-3-13" href="#__codelineno-3-13"></a><span class="p">)(</span><span class="n">x_euclidean</span><span class="p">)</span>
+</span><span id="__span-3-14"><a id="__codelineno-3-14" name="__codelineno-3-14" href="#__codelineno-3-14"></a>
+</span><span id="__span-3-15"><a id="__codelineno-3-15" name="__codelineno-3-15" href="#__codelineno-3-15"></a><span class="c1"># Pattern B: large-norm features (a CNN backbone)</span>
+</span><span id="__span-3-16"><a id="__codelineno-3-16" name="__codelineno-3-16" href="#__codelineno-3-16"></a><span class="n">features</span> <span class="o">=</span> <span class="n">cnn_stem</span><span class="p">(</span><span class="n">images</span><span class="p">)</span>
+</span><span id="__span-3-17"><a id="__codelineno-3-17" name="__codelineno-3-17" href="#__codelineno-3-17"></a><span class="n">x_manifold</span> <span class="o">=</span> <span class="n">spatial_to_hyperboloid</span><span class="p">(</span><span class="n">features</span><span class="p">,</span> <span class="n">c</span><span class="p">)</span>
 </span></code></pre></div>
 <p>A hybrid network, with a Euclidean stem and a hyperbolic head, uses pattern A after a bounded
-Euclidean embedding. The Poincaré PP and Busemann heads can instead take the Euclidean features
-directly with <code>input_space="tangent"</code>. A fully hyperbolic CNN applies pattern B to every pixel.</p>
+Euclidean embedding. The Poincaré PP and Busemann layers and heads can instead take the
+Euclidean features directly with <code>input_space="tangent"</code>. A fully hyperbolic CNN applies
+pattern B to every pixel.</p>
 <h2 id="switching-models-use-the-isometry">Switching models: use the isometry<a class="headerlink" href="#switching-models-use-the-isometry" title="Permanent link">&para;</a></h2>
-<p>To switch models, for example from a <code>Hyperboloid</code> backbone to a <code>Poincare</code> head or into
-<code>ProperVelocity</code> coordinates, use the direct isometries in
-<code>hyperbolix.manifolds.isometry_mappings</code>. They are exact and preserve distances. A route through
-<code>logmap_0</code> and <code>expmap_0</code> instead accumulates rounding error in the tangent space.</p>
-<div class="language-python highlight"><pre><span></span><code><span id="__span-8-1"><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a><span class="kn">from</span><span class="w"> </span><span class="nn">hyperbolix.manifolds</span><span class="w"> </span><span class="kn">import</span> <span class="n">isometry_mappings</span>
-</span><span id="__span-8-2"><a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a>
-</span><span id="__span-8-3"><a id="__codelineno-8-3" name="__codelineno-8-3" href="#__codelineno-8-3"></a><span class="c1"># Hyperboloid (d+1) &lt;-&gt; Poincare (d)</span>
-</span><span id="__span-8-4"><a id="__codelineno-8-4" name="__codelineno-8-4" href="#__codelineno-8-4"></a><span class="n">x_poincare</span> <span class="o">=</span> <span class="n">isometry_mappings</span><span class="o">.</span><span class="n">hyperboloid_to_poincare</span><span class="p">(</span><span class="n">x_hyperboloid</span><span class="p">,</span> <span class="n">c</span><span class="p">)</span>
-</span><span id="__span-8-5"><a id="__codelineno-8-5" name="__codelineno-8-5" href="#__codelineno-8-5"></a><span class="n">x_hyperboloid</span> <span class="o">=</span> <span class="n">isometry_mappings</span><span class="o">.</span><span class="n">poincare_to_hyperboloid</span><span class="p">(</span><span class="n">x_poincare</span><span class="p">,</span> <span class="n">c</span><span class="p">)</span>
-</span><span id="__span-8-6"><a id="__codelineno-8-6" name="__codelineno-8-6" href="#__codelineno-8-6"></a>
-</span><span id="__span-8-7"><a id="__codelineno-8-7" name="__codelineno-8-7" href="#__codelineno-8-7"></a><span class="c1"># ProperVelocity (d) &lt;-&gt; Poincare (d)</span>
-</span><span id="__span-8-8"><a id="__codelineno-8-8" name="__codelineno-8-8" href="#__codelineno-8-8"></a><span class="n">x_pv</span> <span class="o">=</span> <span class="n">isometry_mappings</span><span class="o">.</span><span class="n">poincare_to_pv</span><span class="p">(</span><span class="n">x_poincare</span><span class="p">,</span> <span class="n">c</span><span class="p">)</span>
-</span><span id="__span-8-9"><a id="__codelineno-8-9" name="__codelineno-8-9" href="#__codelineno-8-9"></a><span class="n">x_poincare</span> <span class="o">=</span> <span class="n">isometry_mappings</span><span class="o">.</span><span class="n">pv_to_poincare</span><span class="p">(</span><span class="n">x_pv</span><span class="p">,</span> <span class="n">c</span><span class="p">)</span>
-</span><span id="__span-8-10"><a id="__codelineno-8-10" name="__codelineno-8-10" href="#__codelineno-8-10"></a>
-</span><span id="__span-8-11"><a id="__codelineno-8-11" name="__codelineno-8-11" href="#__codelineno-8-11"></a><span class="c1"># ProperVelocity (d) &lt;-&gt; Hyperboloid (d+1): add or drop the time coordinate</span>
-</span><span id="__span-8-12"><a id="__codelineno-8-12" name="__codelineno-8-12" href="#__codelineno-8-12"></a><span class="n">x_hyperboloid</span> <span class="o">=</span> <span class="n">isometry_mappings</span><span class="o">.</span><span class="n">pv_to_hyperboloid</span><span class="p">(</span><span class="n">x_pv</span><span class="p">,</span> <span class="n">c</span><span class="p">)</span>
-</span><span id="__span-8-13"><a id="__codelineno-8-13" name="__codelineno-8-13" href="#__codelineno-8-13"></a><span class="n">x_pv</span> <span class="o">=</span> <span class="n">isometry_mappings</span><span class="o">.</span><span class="n">hyperboloid_to_pv</span><span class="p">(</span><span class="n">x_hyperboloid</span><span class="p">,</span> <span class="n">c</span><span class="p">)</span>
-</span><span id="__span-8-14"><a id="__codelineno-8-14" name="__codelineno-8-14" href="#__codelineno-8-14"></a>
-</span><span id="__span-8-15"><a id="__codelineno-8-15" name="__codelineno-8-15" href="#__codelineno-8-15"></a><span class="c1"># Klein (d) &lt;-&gt; Poincare (d): Einstein addition in Klein equals Mobius addition in Poincare</span>
-</span><span id="__span-8-16"><a id="__codelineno-8-16" name="__codelineno-8-16" href="#__codelineno-8-16"></a><span class="n">x_poincare</span> <span class="o">=</span> <span class="n">isometry_mappings</span><span class="o">.</span><span class="n">klein_to_poincare</span><span class="p">(</span><span class="n">x_klein</span><span class="p">,</span> <span class="n">c</span><span class="p">)</span>
-</span><span id="__span-8-17"><a id="__codelineno-8-17" name="__codelineno-8-17" href="#__codelineno-8-17"></a><span class="n">x_klein</span> <span class="o">=</span> <span class="n">isometry_mappings</span><span class="o">.</span><span class="n">poincare_to_klein</span><span class="p">(</span><span class="n">x_poincare</span><span class="p">,</span> <span class="n">c</span><span class="p">)</span>
-</span><span id="__span-8-18"><a id="__codelineno-8-18" name="__codelineno-8-18" href="#__codelineno-8-18"></a>
-</span><span id="__span-8-19"><a id="__codelineno-8-19" name="__codelineno-8-19" href="#__codelineno-8-19"></a><span class="c1"># Klein (d) &lt;-&gt; Hyperboloid (d+1) and &lt;-&gt; ProperVelocity (d)</span>
-</span><span id="__span-8-20"><a id="__codelineno-8-20" name="__codelineno-8-20" href="#__codelineno-8-20"></a><span class="n">x_hyperboloid</span> <span class="o">=</span> <span class="n">isometry_mappings</span><span class="o">.</span><span class="n">klein_to_hyperboloid</span><span class="p">(</span><span class="n">x_klein</span><span class="p">,</span> <span class="n">c</span><span class="p">)</span>
-</span><span id="__span-8-21"><a id="__codelineno-8-21" name="__codelineno-8-21" href="#__codelineno-8-21"></a><span class="n">x_klein</span> <span class="o">=</span> <span class="n">isometry_mappings</span><span class="o">.</span><span class="n">hyperboloid_to_klein</span><span class="p">(</span><span class="n">x_hyperboloid</span><span class="p">,</span> <span class="n">c</span><span class="p">)</span>
-</span><span id="__span-8-22"><a id="__codelineno-8-22" name="__codelineno-8-22" href="#__codelineno-8-22"></a><span class="n">x_pv</span> <span class="o">=</span> <span class="n">isometry_mappings</span><span class="o">.</span><span class="n">klein_to_pv</span><span class="p">(</span><span class="n">x_klein</span><span class="p">,</span> <span class="n">c</span><span class="p">)</span>
-</span><span id="__span-8-23"><a id="__codelineno-8-23" name="__codelineno-8-23" href="#__codelineno-8-23"></a><span class="n">x_klein</span> <span class="o">=</span> <span class="n">isometry_mappings</span><span class="o">.</span><span class="n">pv_to_klein</span><span class="p">(</span><span class="n">x_pv</span><span class="p">,</span> <span class="n">c</span><span class="p">)</span>
-</span><span id="__span-8-24"><a id="__codelineno-8-24" name="__codelineno-8-24" href="#__codelineno-8-24"></a>
-</span><span id="__span-8-25"><a id="__codelineno-8-25" name="__codelineno-8-25" href="#__codelineno-8-25"></a><span class="c1"># HalfSpace (d, height last) &lt;-&gt; Poincare (d): Cayley transform, origin e_n/sqrt(c) &lt;-&gt; 0</span>
-</span><span id="__span-8-26"><a id="__codelineno-8-26" name="__codelineno-8-26" href="#__codelineno-8-26"></a><span class="n">x_poincare</span> <span class="o">=</span> <span class="n">isometry_mappings</span><span class="o">.</span><span class="n">halfspace_to_poincare</span><span class="p">(</span><span class="n">x_halfspace</span><span class="p">,</span> <span class="n">c</span><span class="p">)</span>
-</span><span id="__span-8-27"><a id="__codelineno-8-27" name="__codelineno-8-27" href="#__codelineno-8-27"></a><span class="n">x_halfspace</span> <span class="o">=</span> <span class="n">isometry_mappings</span><span class="o">.</span><span class="n">poincare_to_halfspace</span><span class="p">(</span><span class="n">x_poincare</span><span class="p">,</span> <span class="n">c</span><span class="p">)</span>
-</span><span id="__span-8-28"><a id="__codelineno-8-28" name="__codelineno-8-28" href="#__codelineno-8-28"></a>
-</span><span id="__span-8-29"><a id="__codelineno-8-29" name="__codelineno-8-29" href="#__codelineno-8-29"></a><span class="c1"># HalfSpace (d) &lt;-&gt; Hyperboloid (d+1), &lt;-&gt; Klein (d), and &lt;-&gt; ProperVelocity (d)</span>
-</span><span id="__span-8-30"><a id="__codelineno-8-30" name="__codelineno-8-30" href="#__codelineno-8-30"></a><span class="n">x_hyperboloid</span> <span class="o">=</span> <span class="n">isometry_mappings</span><span class="o">.</span><span class="n">halfspace_to_hyperboloid</span><span class="p">(</span><span class="n">x_halfspace</span><span class="p">,</span> <span class="n">c</span><span class="p">)</span>
-</span><span id="__span-8-31"><a id="__codelineno-8-31" name="__codelineno-8-31" href="#__codelineno-8-31"></a><span class="n">x_halfspace</span> <span class="o">=</span> <span class="n">isometry_mappings</span><span class="o">.</span><span class="n">hyperboloid_to_halfspace</span><span class="p">(</span><span class="n">x_hyperboloid</span><span class="p">,</span> <span class="n">c</span><span class="p">)</span>
-</span><span id="__span-8-32"><a id="__codelineno-8-32" name="__codelineno-8-32" href="#__codelineno-8-32"></a><span class="n">x_klein</span> <span class="o">=</span> <span class="n">isometry_mappings</span><span class="o">.</span><span class="n">halfspace_to_klein</span><span class="p">(</span><span class="n">x_halfspace</span><span class="p">,</span> <span class="n">c</span><span class="p">)</span>
-</span><span id="__span-8-33"><a id="__codelineno-8-33" name="__codelineno-8-33" href="#__codelineno-8-33"></a><span class="n">x_halfspace</span> <span class="o">=</span> <span class="n">isometry_mappings</span><span class="o">.</span><span class="n">klein_to_halfspace</span><span class="p">(</span><span class="n">x_klein</span><span class="p">,</span> <span class="n">c</span><span class="p">)</span>
-</span><span id="__span-8-34"><a id="__codelineno-8-34" name="__codelineno-8-34" href="#__codelineno-8-34"></a><span class="n">x_pv</span> <span class="o">=</span> <span class="n">isometry_mappings</span><span class="o">.</span><span class="n">halfspace_to_pv</span><span class="p">(</span><span class="n">x_halfspace</span><span class="p">,</span> <span class="n">c</span><span class="p">)</span>
-</span><span id="__span-8-35"><a id="__codelineno-8-35" name="__codelineno-8-35" href="#__codelineno-8-35"></a><span class="n">x_halfspace</span> <span class="o">=</span> <span class="n">isometry_mappings</span><span class="o">.</span><span class="n">pv_to_halfspace</span><span class="p">(</span><span class="n">x_pv</span><span class="p">,</span> <span class="n">c</span><span class="p">)</span>
+<p>To switch models, for example from a <code>Hyperboloid</code> backbone to a <code>Poincare</code> head, use the direct
+isometries in <code>hyperbolix.manifolds.isometry_mappings</code>. They are exact and preserve distances,
+where a route through <code>logmap_0</code> and <code>expmap_0</code> accumulates rounding error. For every ordered
+pair of the five hyperbolic models there is a map <code>&lt;source&gt;_to_&lt;target&gt;(x, c)</code>, with the models
+named <code>poincare</code>, <code>hyperboloid</code>, <code>pv</code>, <code>klein</code> and <code>halfspace</code>. Each takes a single point; batch
+it with <code>jax.vmap(fn, in_axes=(0, None))</code>.</p>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="kn">from</span><span class="w"> </span><span class="nn">hyperbolix.manifolds</span><span class="w"> </span><span class="kn">import</span> <span class="n">isometry_mappings</span>
+</span><span id="__span-4-2"><a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>
+</span><span id="__span-4-3"><a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a><span class="n">x_poincare</span> <span class="o">=</span> <span class="n">isometry_mappings</span><span class="o">.</span><span class="n">hyperboloid_to_poincare</span><span class="p">(</span><span class="n">x_hyperboloid</span><span class="p">,</span> <span class="n">c</span><span class="p">)</span>  <span class="c1"># (d+1,) -&gt; (d,)</span>
+</span><span id="__span-4-4"><a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a><span class="n">x_hyperboloid</span> <span class="o">=</span> <span class="n">isometry_mappings</span><span class="o">.</span><span class="n">poincare_to_hyperboloid</span><span class="p">(</span><span class="n">x_poincare</span><span class="p">,</span> <span class="n">c</span><span class="p">)</span>  <span class="c1"># (d,) -&gt; (d+1,)</span>
+</span><span id="__span-4-5"><a id="__codelineno-4-5" name="__codelineno-4-5" href="#__codelineno-4-5"></a><span class="n">x_pv</span> <span class="o">=</span> <span class="n">isometry_mappings</span><span class="o">.</span><span class="n">hyperboloid_to_pv</span><span class="p">(</span><span class="n">x_hyperboloid</span><span class="p">,</span> <span class="n">c</span><span class="p">)</span>  <span class="c1"># drops the time coordinate</span>
+</span><span id="__span-4-6"><a id="__codelineno-4-6" name="__codelineno-4-6" href="#__codelineno-4-6"></a><span class="n">x_klein</span> <span class="o">=</span> <span class="n">isometry_mappings</span><span class="o">.</span><span class="n">poincare_to_klein</span><span class="p">(</span><span class="n">x_poincare</span><span class="p">,</span> <span class="n">c</span><span class="p">)</span>
+</span><span id="__span-4-7"><a id="__codelineno-4-7" name="__codelineno-4-7" href="#__codelineno-4-7"></a><span class="n">x_halfspace</span> <span class="o">=</span> <span class="n">isometry_mappings</span><span class="o">.</span><span class="n">poincare_to_halfspace</span><span class="p">(</span><span class="n">x_poincare</span><span class="p">,</span> <span class="n">c</span><span class="p">)</span>  <span class="c1"># Cayley transform</span>
 </span></code></pre></div>
-<p>Every isometry takes a single point; batch it with <code>jax.vmap(fn, in_axes=(0, None))</code>. The maps
-are mutually consistent: <code>pv_to_hyperboloid</code> equals
-<code>poincare_to_hyperboloid ∘ pv_to_poincare</code>, <code>klein_to_hyperboloid</code> equals
-<code>pv_to_hyperboloid ∘ klein_to_pv</code>, and <code>halfspace_to_pv</code> is the spatial part of
-<code>halfspace_to_hyperboloid</code>.</p>
 <div class="admonition warning">
 <p class="admonition-title">Mapping into Klein halves the representable radius</p>
-<p>A point past scaled radius 6.32 (float32) or 13.86 (float64), at every <code>c</code>,
-lands outside the margin of <code>Klein.proj</code>, and the maps into Klein do not
-project. Call <code>Klein.proj</code> after mapping far points in. See
+<p>A point past scaled radius 6.32 (float32) or 13.86 (float64), at every <code>c</code>, lands outside the
+margin of <code>Klein.proj</code>, half the Poincaré ball's reach, and the maps into Klein do not project. Call <code>Klein.proj</code> after mapping far points in. See
 <a href="../numerical-stability/limits-by-manifold/#klein">Klein</a>.</p>
 </div>
 <div class="admonition note">
 <p class="admonition-title">The half-space model: height last, origin at <code>e_n / √c</code></p>
-<p>A <code>HalfSpace</code> point stores its height <code>x_n &gt; 0</code> in the last coordinate, and
-its origin is <code>e_n / √c</code>, not 0. Use <code>expmap_0</code> and <code>logmap_0</code>, which start
-from <code>e_n / √c</code>. None of the maps into <code>HalfSpace</code> projects, and
-<code>HalfSpace.proj</code> floors the height at the dtype's smallest normal number. A
-worked example is in the <a href="../../api-reference/manifolds/#halfspace-operations">API reference</a>.</p>
+<p>A <code>HalfSpace</code> point stores its height <code>x_n &gt; 0</code> in the last coordinate, and its origin is
+<code>e_n / √c</code>, not 0. Use <code>expmap_0</code> and <code>logmap_0</code>, which start from <code>e_n / √c</code>. None of the
+maps into <code>HalfSpace</code> projects, and <code>HalfSpace.proj</code> floors the height at the dtype's
+smallest normal number. A worked example is in the
+<a href="../../api-reference/manifolds/#halfspace-operations">API reference</a>.</p>
 </div>
 <h2 id="common-pitfalls">Common pitfalls<a class="headerlink" href="#common-pitfalls" title="Permanent link">&para;</a></h2>
-<h3 id="textbook-formulas-instead-of-the-manifolds-primitives">Textbook formulas instead of the manifold's primitives<a class="headerlink" href="#textbook-formulas-instead-of-the-manifolds-primitives" title="Permanent link">&para;</a></h3>
-<p>The textbook <code>acosh</code> and <code>atanh</code> forms lose small separations in float32, even with a clamp on
-their domain:</p>
-<div class="language-python highlight"><pre><span></span><code><span id="__span-9-1"><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a><span class="c1"># Loses small separations in float32, even with a domain clamp</span>
-</span><span id="__span-9-2"><a id="__codelineno-9-2" name="__codelineno-9-2" href="#__codelineno-9-2"></a><span class="n">d</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">arccosh</span><span class="p">(</span><span class="o">-</span><span class="n">c</span> <span class="o">*</span> <span class="n">hyperboloid</span><span class="o">.</span><span class="n">minkowski_inner</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">y</span><span class="p">))</span> <span class="o">/</span> <span class="n">jnp</span><span class="o">.</span><span class="n">sqrt</span><span class="p">(</span><span class="n">c</span><span class="p">)</span>
-</span><span id="__span-9-3"><a id="__codelineno-9-3" name="__codelineno-9-3" href="#__codelineno-9-3"></a>
-</span><span id="__span-9-4"><a id="__codelineno-9-4" name="__codelineno-9-4" href="#__codelineno-9-4"></a><span class="c1"># Cancellation-free: use the manifold's own primitive</span>
-</span><span id="__span-9-5"><a id="__codelineno-9-5" name="__codelineno-9-5" href="#__codelineno-9-5"></a><span class="n">d</span> <span class="o">=</span> <span class="n">hyperboloid</span><span class="o">.</span><span class="n">dist</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">y</span><span class="p">,</span> <span class="n">c</span><span class="p">)</span>
+<p><strong>Textbook formulas instead of the manifold's primitives.</strong> The textbook <code>acosh</code> and <code>atanh</code>
+forms lose small separations in float32, even with a clamp on their domain, and a distance
+written from scratch can also saturate. Build custom operations from the manifold's own
+primitives (<code>dist</code>, <code>logmap</code>, <code>gyro_difference</code>, <code>ptransp</code>) or from <code>asinh</code> forms:</p>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="c1"># Loses small separations in float32, even with a domain clamp</span>
+</span><span id="__span-5-2"><a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a><span class="n">d</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">arccosh</span><span class="p">(</span><span class="o">-</span><span class="n">c</span> <span class="o">*</span> <span class="n">hyperboloid</span><span class="o">.</span><span class="n">minkowski_inner</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">y</span><span class="p">))</span> <span class="o">/</span> <span class="n">jnp</span><span class="o">.</span><span class="n">sqrt</span><span class="p">(</span><span class="n">c</span><span class="p">)</span>
+</span><span id="__span-5-3"><a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a>
+</span><span id="__span-5-4"><a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a><span class="c1"># Cancellation-free</span>
+</span><span id="__span-5-5"><a id="__codelineno-5-5" name="__codelineno-5-5" href="#__codelineno-5-5"></a><span class="n">d</span> <span class="o">=</span> <span class="n">hyperboloid</span><span class="o">.</span><span class="n">dist</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">y</span><span class="p">,</span> <span class="n">c</span><span class="p">)</span>
 </span></code></pre></div>
-<p>A distance written from scratch has the same problem, and can also saturate:</p>
-<div class="language-python highlight"><pre><span></span><code><span id="__span-10-1"><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a><span class="c1"># Hand-rolled — likely to lose digits or saturate</span>
-</span><span id="__span-10-2"><a id="__codelineno-10-2" name="__codelineno-10-2" href="#__codelineno-10-2"></a><span class="n">norm_sq</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">sum</span><span class="p">((</span><span class="n">x</span> <span class="o">-</span> <span class="n">y</span><span class="p">)</span> <span class="o">**</span> <span class="mi">2</span><span class="p">,</span> <span class="n">axis</span><span class="o">=-</span><span class="mi">1</span><span class="p">)</span>
-</span><span id="__span-10-3"><a id="__codelineno-10-3" name="__codelineno-10-3" href="#__codelineno-10-3"></a><span class="n">d</span> <span class="o">=</span> <span class="n">some_formula</span><span class="p">(</span><span class="n">norm_sq</span><span class="p">)</span>
-</span><span id="__span-10-4"><a id="__codelineno-10-4" name="__codelineno-10-4" href="#__codelineno-10-4"></a>
-</span><span id="__span-10-5"><a id="__codelineno-10-5" name="__codelineno-10-5" href="#__codelineno-10-5"></a><span class="c1"># Use the manifold's vetted, dtype-aware implementation</span>
-</span><span id="__span-10-6"><a id="__codelineno-10-6" name="__codelineno-10-6" href="#__codelineno-10-6"></a><span class="n">d</span> <span class="o">=</span> <span class="n">poincare</span><span class="o">.</span><span class="n">dist</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">y</span><span class="p">,</span> <span class="n">c</span><span class="p">)</span>
-</span></code></pre></div>
-<p>Build custom operations from the manifold's own primitives (<code>dist</code>, <code>logmap</code>,
-<code>gyro_difference</code>, <code>ptransp</code>) or from <code>asinh</code> forms.</p>
-<h3 id="a-riemannian-optimizer-for-layers-that-do-not-need-one">A Riemannian optimizer for layers that do not need one<a class="headerlink" href="#a-riemannian-optimizer-for-layers-that-do-not-need-one" title="Permanent link">&para;</a></h3>
-<p>Most layers store their weights in Euclidean space: <code>HyperboloidHTCLinear</code>,
-<code>HyperboloidFGGLinear</code>, <code>HyperboloidPLFCLinear</code>, <code>PoincarePPLinear</code>, <code>PVLinear</code>, and every
-attention, normalization, convolution and non-Ganea MLR layer. Train them with a standard Optax
-optimizer:</p>
-<div class="language-python highlight"><pre><span></span><code><span id="__span-11-1"><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a><span class="n">optimizer</span> <span class="o">=</span> <span class="n">nnx</span><span class="o">.</span><span class="n">Optimizer</span><span class="p">(</span><span class="n">model</span><span class="p">,</span> <span class="n">optax</span><span class="o">.</span><span class="n">adam</span><span class="p">(</span><span class="mf">1e-3</span><span class="p">),</span> <span class="n">wrt</span><span class="o">=</span><span class="n">nnx</span><span class="o">.</span><span class="n">Param</span><span class="p">)</span>
-</span></code></pre></div>
-<p>Use <code>riemannian_adam</code> or <code>riemannian_sgd</code> only for parameters that live on the manifold:
-<code>HyperboloidEmbedding</code> with <code>parameterization="manifold"</code>, your own tables wrapped in
-<code>ManifoldParam(value, manifold=..., c=...)</code>, and the legacy Ganea layers <code>PoincareGaneaLinear</code>
-and <code>PoincareGaneaMLR</code>, whose bias lies on the Poincaré ball. <code>PoincarePPLinear</code> and
-<code>PoincarePPMLR</code> avoid Riemannian optimization altogether; prefer them.</p>
-<h3 id="skipping-proj-after-updating-all-ambient-coordinates">Skipping <code>proj</code> after updating all ambient coordinates<a class="headerlink" href="#skipping-proj-after-updating-all-ambient-coordinates" title="Permanent link">&para;</a></h3>
-<p>A point drifts off the hyperboloid when all its ambient coordinates are updated directly, for
-example by a manual update to an embedding table. <code>manifold.proj(x, c)</code> rebuilds the time
-coordinate <code>x_0 = sqrt(1/c + ||x_s||^2)</code> from the spatial part, and it is idempotent on points
-that are already valid:</p>
-<div class="language-python highlight"><pre><span></span><code><span id="__span-12-1"><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a><span class="n">x</span> <span class="o">=</span> <span class="n">manifold</span><span class="o">.</span><span class="n">proj</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">c</span><span class="p">)</span>
-</span></code></pre></div>
+<p><strong>A Riemannian optimizer for layers that do not need one.</strong> Most layers store Euclidean weights
+and train with a standard Optax optimizer. Only parameters that live on a manifold need
+<code>riemannian_adam</code> or <code>riemannian_sgd</code>; <a href="../optimizers/">Riemannian optimizers</a> lists them.</p>
+<p><strong>Skipping <code>proj</code> after updating all ambient coordinates.</strong> A point drifts off the hyperboloid
+when all its ambient coordinates are updated directly, for example by a manual update to an
+embedding table. <code>manifold.proj(x, c)</code> rebuilds the time coordinate
+<code>x_0 = sqrt(1/c + ‖x_s‖²)</code> from the spatial part, and it is idempotent on valid points.</p>
 <h2 id="see-also">See also<a class="headerlink" href="#see-also" title="Permanent link">&para;</a></h2>
 <ul>
 <li><a href="../../api-reference/manifolds/">API reference: Manifolds</a>: every method with its signature and docstring.</li>

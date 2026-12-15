@@ -1786,10 +1786,9 @@
 
 
 <h1 id="precision-on-gpus">Precision on GPUs<a class="headerlink" href="#precision-on-gpus" title="Permanent link">&para;</a></h1>
-<p>On a GPU, a float32 result depends on more than the formula: on the precision XLA picks for
-matrix products, on the size of a product and on the program the compiler chose. This page says
-which products the library keeps at full float32, which follow JAX's setting, and what to set
-when results must agree. It ends with bfloat16 and float64.</p>
+<p>Use this page to decide what to set when you train on a GPU, in bfloat16 or in float64. On a
+GPU a float32 result depends on more than the formula: on the precision XLA picks for matrix
+products, on the size of a product and on the program the compiler chose.</p>
 <h2 id="tf32-in-float32-matrix-products">TF32 in float32 matrix products<a class="headerlink" href="#tf32-in-float32-matrix-products" title="Permanent link">&para;</a></h2>
 <p>On Ampere and Hopper GPUs, XLA runs float32 matrix products in TF32 by default. Its 10-bit
 mantissa silently costs three to four of float32's seven significant digits: about 3e-4
@@ -1805,31 +1804,41 @@ relative error in a product of zero-mean matrices.</p>
 </thead>
 <tbody>
 <tr>
-<td>geometry products: the manifold vector dots, <code>hyperboloid_midpoint</code>, <code>poincare_weighted_midpoint</code>, the patch extraction of the Poincaré and proper-velocity convolutions and of <code>HyperboloidFHNNConv2D</code> with active dropout, the attention score and aggregation einsums, the point-to-hyperplane products of the MLR heads and of the PLFC, Poincaré++ and proper-velocity layers (in <code>HyperboloidILNNConv2D</code>, one convolution), and the product <code>x @ V</code> of <code>HyperboloidFGGLinear</code> and <code>HyperboloidFGGConv2D</code></td>
-<td>They always run at full float32, whatever JAX's setting, because their results cancel.</td>
+<td>geometry products (below)</td>
+<td>They always run at full float32, because their results cancel.</td>
 <td></td>
 <td>nothing: the precision is fixed</td>
 </tr>
 <tr>
-<td>weight products: <code>HyperboloidHTCLinear</code> (also the query, key and value projections of the attention layers), <code>HyperboloidFHCNNLinear</code>, <code>HyperboloidFHNNLinear</code>, the convolutions of <code>HyperboloidFHCNNConv2D</code>, <code>HyperboloidFHNNConv2D</code> and <code>HyperboloidHRCConv2D</code>, <code>PoincareGaneaLinear</code>, the codebook product of the vector quantizer</td>
-<td>They follow JAX's setting and run in TF32 by default. The gradient error grows with depth.</td>
-<td>a <code>HyperboloidHTCLinear</code> stack: the same training as full float32 at depth 2; gradient error 1.5 % at depth 16, against 2.5e-6 at full float32</td>
-<td>set <code>"highest"</code> (next section) for a deep or gradient-sensitive stack</td>
+<td>weight products (below)</td>
+<td>They follow JAX's setting, TF32 by default; the gradient error grows with depth.</td>
+<td>a <code>HyperboloidHTCLinear</code> stack: gradient error 1.5 % at depth 16</td>
+<td><code>"highest"</code> (next section) for a deep or gradient-sensitive stack</td>
 </tr>
 <tr>
-<td>the two score products of <code>HyperboloidMLA</code> (<code>score_precision</code>)</td>
-<td>The default is <code>HIGHEST</code>. <code>DEFAULT</code> (TF32) adds its own rounding to the score's cancellation, and the error grows with the radius. The centroid product stays at <code>HIGHEST</code>.</td>
-<td>softmax error at <code>a = 6</code>: 0.16 at <code>DEFAULT</code>, at most 2.1e-4 at <code>HIGHEST</code></td>
-<td><code>DEFAULT</code> is cheaper (roughly 1.6× faster in float32) and reasonable while queries and keys stay below about <code>a = 4</code>; past that keep <code>HIGHEST</code></td>
+<td>the two score products of <code>HyperboloidMLA</code> at <code>score_precision=DEFAULT</code></td>
+<td>TF32 rounding adds to the score's cancellation; the centroid product stays at <code>HIGHEST</code>.</td>
+<td>softmax error 0.16 at <code>a = 6</code></td>
+<td>keep the default <code>HIGHEST</code> once queries and keys pass about <code>a = 4</code></td>
 </tr>
 <tr>
 <td>any product, one sample against a batch</td>
-<td>XLA runs small float32 products at full precision and larger ones in TF32. A sample evaluated alone can differ from the same sample inside a batch by the TF32 error.</td>
-<td><code>HyperboloidMLA</code>: 3.3e-3 between one call on two sequences and two calls on one each; at most 7.6e-6 under <code>"highest"</code></td>
-<td>set <code>"highest"</code> when single and batched results must agree; on CPU they are bitwise equal</td>
+<td>XLA runs small float32 products at full precision and larger ones in TF32.</td>
+<td><code>HyperboloidMLA</code>: 3.3e-3</td>
+<td><code>"highest"</code> when single and batched results must agree; on CPU they are bitwise equal</td>
 </tr>
 </tbody>
 </table>
+<p>The geometry products are the manifold vector dots, both midpoints, the attention scores and
+aggregation einsums, the point-to-hyperplane products of the MLR heads and of the PLFC,
+Poincaré++ and proper-velocity layers (one convolution in <code>HyperboloidILNNConv2D</code>), the product
+<code>x @ V</code> of <code>HyperboloidFGGLinear</code> and <code>HyperboloidFGGConv2D</code>, and the patch extraction
+of the Poincaré and proper-velocity convolutions and of <code>HyperboloidFHNNConv2D</code> with active
+dropout. The weight products are those of <code>HyperboloidHTCLinear</code> (also the attention
+projections), <code>HyperboloidFHCNNLinear</code>, <code>HyperboloidFHNNLinear</code>, the convolutions of
+<code>HyperboloidFHCNNConv2D</code>, <code>HyperboloidFHNNConv2D</code> and <code>HyperboloidHRCConv2D</code>,
+<code>PoincareGaneaLinear</code>, and the codebook product of the vector quantizer. <code>score_precision=DEFAULT</code>
+is roughly 1.6× faster in float32 than the default.</p>
 <h2 id="full-float32-everywhere">Full float32 everywhere<a class="headerlink" href="#full-float32-everywhere" title="Permanent link">&para;</a></h2>
 <div class="language-python highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="kn">import</span><span class="w"> </span><span class="nn">jax</span>
 </span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>
@@ -1840,8 +1849,8 @@ relative error in a product of zero-mean matrices.</p>
 </span></code></pre></div>
 <p>Both spellings are part of the JIT cache key, so changing them re-traces. <code>"highest"</code> replaces
 each TF32 pass with a three-pass float32 emulation, adding up to roughly 15 % to a
-value-and-gradient step in exchange for full float32 precision. It changes nothing on CPU, which has no TF32 path,
-and nothing in float64.</p>
+value-and-gradient step. It changes nothing on CPU, which has no TF32 path, and nothing in
+float64.</p>
 <h2 id="bfloat16">Bfloat16<a class="headerlink" href="#bfloat16" title="Permanent link">&para;</a></h2>
 <table>
 <thead>
@@ -1854,41 +1863,40 @@ and nothing in float64.</p>
 </thead>
 <tbody>
 <tr>
-<td>attention scores of <code>HyperboloidMLA</code> in bfloat16</td>
+<td>attention scores of <code>HyperboloidMLA</code></td>
 <td>A score is off by up to a few times <code>2^-8 · cosh(a_q) · cosh(a_k) / (c · τ)</code>, with <code>a_q</code>, <code>a_k</code> the scaled radii of query and key and <code>τ</code> the temperature.</td>
 <td>largest score error 2.4 at <code>a = 4</code></td>
-<td><code>score_dtype=jnp.float32</code>: the time coordinates are rebuilt and the scores formed in float32, then the attention weights are cast back, so the rest of the layer stays bfloat16. The error drops to 4.9e-5. A <code>score_dtype</code> narrower than the input raises <code>ValueError</code>.</td>
+<td><code>score_dtype=jnp.float32</code> (below)</td>
 </tr>
 <tr>
-<td>logit of <code>HyperboloidFHCNNMLR</code> near a hyperplane in bfloat16</td>
+<td>logit of <code>HyperboloidFHCNNMLR</code> near a hyperplane</td>
 <td>The error of <a href="../limits-by-layer/#hyperplane-heads-and-layers">Hyperplane heads and layers</a>, with bfloat16's <code>eps</code>.</td>
 <td>largest logit error passes 0.1 near <code>a + |ρ| ≈ 4</code> and 1 near 6</td>
 <td><code>score_form="combined"</code>: at <code>a = 4</code>, <code>ρ = 2</code> the largest error falls from 0.86 to 0.032</td>
 </tr>
 <tr>
-<td>Busemann score of <code>Hyperboloid.busemann</code> and of the hyperboloid Busemann layers with manifold input, for an input aligned with a class direction, in bfloat16</td>
-<td>The chord form of the Busemann argument loses more at exact alignment than the quotient form of 1.7 (<a href="../limits-by-layer/#busemann-layers">Busemann layers</a>).</td>
-<td>on an A100, width 512, exact alignment: largest error 0.31 against 1.7's 0.06 at <code>a = 6</code>, 2.2 against 0.18 at <code>a = 8</code></td>
-<td></td>
+<td>Busemann score of <code>Hyperboloid.busemann</code> and of the hyperboloid Busemann layers with manifold input</td>
+<td>Loses accuracy for an input exactly aligned with a class direction.</td>
+<td>A100, width 512: largest error 0.31 at <code>a = 6</code>, 2.2 at <code>a = 8</code></td>
+<td>none; in float32 nothing is needed</td>
 </tr>
 <tr>
-<td>the attention centroid in bfloat16</td>
-<td>Bfloat16's <code>eps</code> is 2^16 times float32's, and both centroid forms lose accuracy with it.</td>
-<td></td>
-<td></td>
-</tr>
-<tr>
-<td>eager gradient of <code>HyperboloidGyroBatchNorm</code>, <code>HyperboloidGyroRMSNorm</code>, <code>PVGyroBatchNorm</code> or <code>PVGyroRMSNorm</code> in bfloat16, on a CPU with AVX2 and without AVX-512</td>
-<td>The process aborts while XLA compiles a bfloat16 <code>pad</code> (LLVM: <code>Cannot select: v8bf16 = X86ISD::VBROADCAST</code>). The fault is in the CPU backend of jaxlib 0.12.1, not in the layer. GPUs and CPUs with AVX-512 are not affected.</td>
+<td>eager gradient of <code>HyperboloidGyroBatchNorm</code>, <code>HyperboloidGyroRMSNorm</code>, <code>PVGyroBatchNorm</code> or <code>PVGyroRMSNorm</code>, on a CPU with AVX2 and without AVX-512</td>
+<td>The process aborts while jaxlib 0.12.1 compiles a bfloat16 <code>pad</code> (LLVM: <code>Cannot select: v8bf16 = X86ISD::VBROADCAST</code>). GPUs and AVX-512 CPUs are not affected.</td>
 <td>every size</td>
-<td>Set <code>XLA_FLAGS=--xla_cpu_max_isa=AVX</code> before JAX starts.</td>
+<td>set <code>XLA_FLAGS=--xla_cpu_max_isa=AVX</code> before JAX starts</td>
 </tr>
 </tbody>
 </table>
+<p><code>score_dtype=jnp.float32</code> rebuilds the time coordinates and forms the scores in float32, then
+casts the attention weights back, so the rest of the layer stays bfloat16; the score error drops
+to 4.9e-5. A <code>score_dtype</code> narrower than the input raises <code>ValueError</code>. Both forms of the attention centroid lose
+accuracy with bfloat16's <code>eps</code>, which is 2^16 times float32's.</p>
 <h2 id="float64-and-the-x64-mode">Float64 and the x64 mode<a class="headerlink" href="#float64-and-the-x64-mode" title="Permanent link">&para;</a></h2>
 <p>Float64 needs JAX's x64 mode. Without it, a float64 manifold computes in float32 and only warns.
 With it, a manifold casts its inputs to its own dtype, and a layer computes in its <code>dtype</code>
-argument (the input's dtype when <code>dtype</code> is <code>None</code>).</p>
+argument (the input's dtype when <code>dtype</code> is <code>None</code>). Casting only the data therefore does
+nothing: a float32 manifold casts its inputs back to float32.</p>
 <p>The precision is lost in the manifold operations, not in the stored weights. A float64 compute
 dtype with float32 parameters therefore gives full precision where the geometry needs it, at
 half the memory of float64 parameters and optimizer state:</p>
@@ -1904,36 +1912,19 @@ half the memory of float64 parameters and optimizer state:</p>
 </span><span id="__span-1-10"><a id="__codelineno-1-10" name="__codelineno-1-10" href="#__codelineno-1-10"></a><span class="n">manifold</span> <span class="o">=</span> <span class="n">Hyperboloid</span><span class="p">(</span><span class="n">dtype</span><span class="o">=</span><span class="n">jnp</span><span class="o">.</span><span class="n">float64</span><span class="p">)</span>
 </span><span id="__span-1-11"><a id="__codelineno-1-11" name="__codelineno-1-11" href="#__codelineno-1-11"></a><span class="n">layer</span> <span class="o">=</span> <span class="n">HyperboloidHTCLinear</span><span class="p">(</span><span class="n">in_dim</span><span class="o">=</span><span class="mi">65</span><span class="p">,</span> <span class="n">out_dim</span><span class="o">=</span><span class="mi">65</span><span class="p">,</span> <span class="n">rngs</span><span class="o">=</span><span class="n">nnx</span><span class="o">.</span><span class="n">Rngs</span><span class="p">(</span><span class="mi">0</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">jnp</span><span class="o">.</span><span class="n">float64</span><span class="p">)</span>
 </span></code></pre></div>
-<p>The layer's <code>param_dtype</code> (default <code>jnp.float32</code>) sets the parameters and the persistent state:
-batch-norm statistics and codebooks. A float32 parameter is promoted to float64 for the
+<p>The layer's <code>param_dtype</code> (default <code>jnp.float32</code>) sets the parameters and the persistent state
+(batch-norm statistics, codebooks); a float32 parameter is promoted to float64 for the
 computation only. The Riemannian optimizers compute in the manifold's dtype and cast updates and
 momentum buffers back to the parameter's dtype. Use <code>param_dtype=jnp.float64</code> only for
-reproducibility studies or numerical debugging. Float64 compute costs more than float32 compute;
-how much depends on the GPU.</p>
+reproducibility studies or numerical debugging.</p>
 <p>A seed draws the same initial weights with and without x64. Two computations still round
-differently under x64:</p>
-<table>
-<thead>
-<tr>
-<th>Computation</th>
-<th>What happens</th>
-<th>What to do</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td><code>fit_horopca</code></td>
-<td>optax's Adam forms its bias correction in float64 under x64, so the fit rounds differently.</td>
-<td>compare runs under the same x64 setting</td>
-</tr>
-<tr>
-<td><code>HyperboloidGyroBatchNorm</code>, <code>PVGyroBatchNorm</code> in training mode, on a GPU</td>
-<td>The float32 outputs differ in their last digits between a process with x64 and one without. On CPU they are bit-equal.</td>
-<td>as above</td>
-</tr>
-</tbody>
-</table>
+differently under x64, so compare their runs under the same setting: <code>fit_horopca</code>, because
+optax's Adam forms its bias correction in float64 under x64, and <code>HyperboloidGyroBatchNorm</code> and
+<code>PVGyroBatchNorm</code> in training mode on a GPU, whose float32 outputs differ in their last digits
+(on CPU they are bit-equal).</p>
 <h2 id="differences-between-backends-and-processes">Differences between backends and processes<a class="headerlink" href="#differences-between-backends-and-processes" title="Permanent link">&para;</a></h2>
+<p>Besides TF32 and the size of a product (first section), two causes make float32 results differ
+between backends or processes.</p>
 <table>
 <thead>
 <tr>
@@ -1945,21 +1936,15 @@ differently under x64:</p>
 </thead>
 <tbody>
 <tr>
-<td>TF32 and the size of a product</td>
-<td>See the first table.</td>
-<td>Ampere and Hopper GPUs</td>
-<td><code>"highest"</code></td>
-</tr>
-<tr>
 <td>XLA's fusion autotuner</td>
-<td>While it compiles, XLA times two code generators for each reduction. A process that compiles while other work keeps the GPU busy can get a different program, with different rounding, and keeps it for every later call of that shape.</td>
+<td>While it compiles, XLA times two code generators for each reduction. A process that compiles on a busy GPU can get a different program, with different rounding, and keeps it for every later call of that shape.</td>
 <td>a GPU busy with other work while XLA compiles</td>
-<td><code>XLA_FLAGS=--xla_gpu_experimental_enable_fusion_autotuner=false</code> gives one program per input program, independent of the load</td>
+<td><code>XLA_FLAGS=--xla_gpu_experimental_enable_fusion_autotuner=false</code> gives one program per input program</td>
 </tr>
 <tr>
 <td>float32 subnormal numbers</td>
 <td>GPUs keep them; XLA on CPU flushes them to zero. <code>safe_sqrt</code> treats a subnormal argument as zero on every backend: value, first and second derivative are 0 there.</td>
-<td>a squared norm is subnormal for float32 radii of about 4e-23 to 1.1e-19</td>
+<td>squared norms of float32 radii of about 4e-23 to 1.1e-19</td>
 <td>nothing</td>
 </tr>
 </tbody>

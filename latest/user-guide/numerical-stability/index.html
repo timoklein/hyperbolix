@@ -1742,15 +1742,14 @@
 
 
 <h1 id="numerical-stability">Numerical stability<a class="headerlink" href="#numerical-stability" title="Permanent link">&para;</a></h1>
-<p>Hyperbolic space grows exponentially with the distance from the origin. A point far out
-therefore has large coordinates, and float32 rounds away the detail that tells two far points
-apart. Each model of hyperbolic space has a radius beyond which its operations lose accuracy, and
-some operations and layers have limits of their own. This guide says where each limit lies and
-what to do there. Which model to use for a task is a separate question, answered in
+<p>Use this guide to find where float32 or float64 stops being accurate for your model and layers,
+and what to do there. Which model to use for a task is answered in
 <a href="../manifolds/#choosing-a-manifold">Choosing a manifold</a>.</p>
-<p>Radii are given as the scaled radius <code>a = √c · d(0, x)</code>: the distance to the origin in units of
-the curvature radius. A limit stated in <code>a</code> holds for every curvature <code>c</code>. <code>eps</code> is the machine
-epsilon of the dtype (1.2e-7 for float32, 2.2e-16 for float64).</p>
+<p>Hyperbolic space grows exponentially with the distance from the origin, so a far point has large
+coordinates, and float32 rounds away the detail that tells two far points apart. Radii are given
+as the <em>scaled radius</em> <code>a = √c · d(0, x)</code>, the distance to the origin in units of the curvature
+radius; a limit stated in <code>a</code> holds for every curvature <code>c</code>. <code>eps</code> is the machine epsilon of the
+dtype (1.2e-7 for float32, 2.2e-16 for float64).</p>
 <h2 id="how-far-each-model-reaches">How far each model reaches<a class="headerlink" href="#how-far-each-model-reaches" title="Permanent link">&para;</a></h2>
 <table>
 <thead>
@@ -1764,7 +1763,7 @@ epsilon of the dtype (1.2e-7 for float32, 2.2e-16 for float64).</p>
 <tbody>
 <tr>
 <td><code>Hyperboloid</code></td>
-<td>no fixed radius: the error grows with <code>a</code> (first row of the <a href="limits-by-manifold/#hyperboloid">Hyperboloid</a> table); coordinates overflow at <code>a ≈ 45</code></td>
+<td>no fixed radius: the error grows with <code>a</code> (<a href="limits-by-manifold/#hyperboloid">Hyperboloid</a>); coordinates overflow at <code>a ≈ 45</code></td>
 <td>overflow at <code>a ≈ 356</code></td>
 <td>the rounding of the stored point, <code>eps · sinh(a) / √c</code></td>
 </tr>
@@ -1788,7 +1787,7 @@ epsilon of the dtype (1.2e-7 for float32, 2.2e-16 for float64).</p>
 </tr>
 <tr>
 <td><code>Klein</code></td>
-<td><code>a = 6.32</code>; the error is already 1e-3 at <code>a = 6</code></td>
+<td><code>a = 6.32</code></td>
 <td><code>a = 13.86</code></td>
 <td>half the ball's radius, and an error that grows as <code>e^(2a)</code></td>
 </tr>
@@ -1804,17 +1803,16 @@ epsilon of the dtype (1.2e-7 for float32, 2.2e-16 for float64).</p>
 in float64 (<code>Poincare(dtype=jnp.float64)</code>, with <code>jax_enable_x64</code>), or move to the hyperboloid
 or the proper-velocity model, which have no ceiling.</p>
 <h2 id="which-dtype-to-pick">Which dtype to pick<a class="headerlink" href="#which-dtype-to-pick" title="Permanent link">&para;</a></h2>
-<p>Float32 is the default. Float64 is more exact and costs more compute; how much more depends on
-the GPU. Pick the dtype by the largest scaled radius of your points:</p>
+<p>Float32 is the default; float64 is more exact and costs more compute, by an amount that depends
+on the GPU. Pick the dtype by the largest scaled radius of your points:</p>
 <div class="language-python highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="kn">import</span><span class="w"> </span><span class="nn">jax</span>
 </span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="kn">import</span><span class="w"> </span><span class="nn">jax.numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">jnp</span>
 </span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>
 </span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a><span class="n">dist_0</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">vmap</span><span class="p">(</span><span class="k">lambda</span> <span class="n">x</span><span class="p">:</span> <span class="n">manifold</span><span class="o">.</span><span class="n">dist_0</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">c</span><span class="p">))</span>
 </span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a><span class="n">a_max</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">sqrt</span><span class="p">(</span><span class="n">c</span><span class="p">)</span> <span class="o">*</span> <span class="n">jnp</span><span class="o">.</span><span class="n">max</span><span class="p">(</span><span class="n">dist_0</span><span class="p">(</span><span class="n">points</span><span class="p">))</span>
 </span></code></pre></div>
-<p>On the Poincaré ball the float32 error grows with <code>a</code>. The table gives the largest relative
-error of <code>dist_0</code>, <code>logmap_0</code>, <code>expmap_0</code> and their round trip; compare it with the accuracy
-your task needs.</p>
+<p>On the Poincaré ball, the largest float32 relative error of <code>dist_0</code>, <code>logmap_0</code>, <code>expmap_0</code> and
+their round trip grows with <code>a</code>:</p>
 <table>
 <thead>
 <tr>
@@ -1846,10 +1844,10 @@ your task needs.</p>
 </tr>
 </tbody>
 </table>
-<p>On the hyperboloid the float32 error grows as <code>eps · sinh(a)</code> (first table above). The other models
-are listed on <a href="limits-by-manifold/">Limits by manifold</a>.</p>
-<p>To compute in float64, enable JAX's x64 mode before building anything, then build the manifold
-in float64, or pass <code>dtype</code> to the layer:</p>
+<p>On the hyperboloid the float32 error grows as <code>eps · sinh(a)</code>
+(<a href="limits-by-manifold/#hyperboloid">Hyperboloid</a>). To compute in float64, enable JAX's x64 mode
+before building anything, then build the manifold in float64 or pass <code>dtype</code> to the layer;
+casting only the data does nothing (<a href="precision-on-gpus/#float64-and-the-x64-mode">Float64 and the x64 mode</a>):</p>
 <div class="language-python highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="kn">import</span><span class="w"> </span><span class="nn">jax</span>
 </span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="kn">import</span><span class="w"> </span><span class="nn">jax.numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">jnp</span>
 </span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a>
@@ -1859,11 +1857,6 @@ in float64, or pass <code>dtype</code> to the layer:</p>
 </span><span id="__span-1-7"><a id="__codelineno-1-7" name="__codelineno-1-7" href="#__codelineno-1-7"></a>
 </span><span id="__span-1-8"><a id="__codelineno-1-8" name="__codelineno-1-8" href="#__codelineno-1-8"></a><span class="n">manifold</span> <span class="o">=</span> <span class="n">Poincare</span><span class="p">(</span><span class="n">dtype</span><span class="o">=</span><span class="n">jnp</span><span class="o">.</span><span class="n">float64</span><span class="p">)</span>
 </span></code></pre></div>
-<p>Casting only the data does nothing: a float32 manifold casts its inputs back to float32.
-Without x64, a float64 manifold computes in float32 and only warns. A layer built with
-<code>dtype=jnp.float64</code> keeps float32 parameters by default, which is the recommended setting:
-the precision is lost in the manifold operations, not in the stored weights
-(<a href="precision-on-gpus/#float64-and-the-x64-mode">Float64 and the x64 mode</a>).</p>
 <h2 id="where-to-read-on">Where to read on<a class="headerlink" href="#where-to-read-on" title="Permanent link">&para;</a></h2>
 <table>
 <thead>

@@ -1837,9 +1837,9 @@ your task.</p>
 </span><span id="__span-0-65"><a id="__codelineno-0-65" name="__codelineno-0-65" href="#__codelineno-0-65"></a>    <span class="k">if</span> <span class="n">step</span> <span class="o">%</span> <span class="mi">40</span> <span class="o">==</span> <span class="mi">0</span><span class="p">:</span>
 </span><span id="__span-0-66"><a id="__codelineno-0-66" name="__codelineno-0-66" href="#__codelineno-0-66"></a>        <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"step </span><span class="si">{</span><span class="n">step</span><span class="si">:</span><span class="s2">3d</span><span class="si">}</span><span class="s2">: loss = </span><span class="si">{</span><span class="n">loss</span><span class="si">:</span><span class="s2">.4f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
 </span></code></pre></div>
-<p>The curvature is passed at call time and is never stored on a manifold or a layer. Calls take
-<code>c</code>, and some also take an optional <code>c_out</code>, which defaults to <code>c</code>. The inputs are built as
-ambient points with <code>spatial_to_hyperboloid</code>, pattern B in
+<p>The curvature is passed at every call and never stored on a manifold or a layer; some calls
+also take an optional <code>c_out</code>, which defaults to <code>c</code>. The inputs are built as ambient points
+with <code>spatial_to_hyperboloid</code>, pattern B in
 <a href="../manifolds/#going-euclidean-manifold">Going Euclidean → manifold</a>. To lift Euclidean
 embeddings of small norm, use <code>expmap_0</code> instead.</p>
 <h2 id="hyperparameters-that-matter">Hyperparameters that matter<a class="headerlink" href="#hyperparameters-that-matter" title="Permanent link">&para;</a></h2>
@@ -1854,26 +1854,31 @@ embeddings of small norm, use <code>expmap_0</code> instead.</p>
 <tbody>
 <tr>
 <td>Learning rate</td>
-<td>Start with Adam at <code>1e-3</code>, and lower the learning rate if the loss diverges. For deep Poincaré networks and wide, deep <code>HyperboloidPLFCLinear</code> stacks, start lower.</td>
+<td>Adam at <code>1e-3</code>; start lower for deep Poincaré networks and wide, deep <code>HyperboloidPLFCLinear</code> stacks, and lower it if the loss diverges.</td>
 </tr>
 <tr>
 <td>Gradient clipping</td>
-<td>Start with gradient-norm clipping at <code>1.0</code>.</td>
+<td>gradient-norm clipping at <code>1.0</code></td>
 </tr>
 <tr>
 <td>Curvature</td>
-<td>Start with a curvature between 0.1 and 1.0. The best value depends on the problem, so treat <code>c</code> as a hyperparameter or learn it with <code>LearnableCurvature</code>. By default <code>LearnableCurvature</code> clamps <code>c</code> to <code>[init_c / 10, init_c * 10]</code>, and a value on a bound moves back inside once the loss pulls it inward.</td>
+<td>between 0.1 and 1.0, tuned or learned (<a href="../manifolds/#choosing-a-starting-curvature">Choosing a starting curvature</a>)</td>
 </tr>
 <tr>
 <td>Float precision</td>
-<td>Float32 works for <code>Hyperboloid</code> and <code>ProperVelocity</code> at modest depths. For high curvature, deep <code>Poincare</code> networks or points near the ball's boundary, enable <code>jax_enable_x64</code> and pass <code>dtype=jnp.float64</code> to manifolds and layers; the parameters stay float32 under the default <code>param_dtype</code>. See <a href="../numerical-stability/precision-on-gpus/#float64-and-the-x64-mode">Precision on GPUs</a>.</td>
+<td>float32 for <code>Hyperboloid</code> and <code>ProperVelocity</code> at modest depths; float64 for high curvature, deep <code>Poincare</code> networks or points near the ball's boundary</td>
 </tr>
 <tr>
 <td>Layer init</td>
-<td>Keep each layer's default: fan-in uniform for <code>HyperboloidHTCLinear</code>, row norm for <code>PoincarePPLinear</code> and <code>HyperboloidPLFCLinear</code>, fan-out with an automatic gain for <code>HyperboloidFGGLinear</code>. Standard He or Xavier init is too large for most hyperbolic layers, and a fixed small bound can freeze a deep stack without any NaN. See <a href="../nn-layers/#initialization-scales">Initialization scales</a>.</td>
+<td>each layer's default (<a href="../nn-layers/#initialization-scales">Initialization scales</a>)</td>
 </tr>
 </tbody>
 </table>
+<p>For float64, enable <code>jax_enable_x64</code> and pass <code>dtype=jnp.float64</code> to manifolds and layers; the
+parameters stay float32 under the default <code>param_dtype</code>
+(<a href="../numerical-stability/precision-on-gpus/#float64-and-the-x64-mode">Float64 and the x64 mode</a>).
+Standard He or Xavier init is too large for most hyperbolic layers, and a fixed small bound can
+freeze a deep stack without any NaN.</p>
 <h2 id="common-training-failures">Common training failures<a class="headerlink" href="#common-training-failures" title="Permanent link">&para;</a></h2>
 <table>
 <thead>
@@ -1887,36 +1892,32 @@ embeddings of small norm, use <code>expmap_0</code> instead.</p>
 <tr>
 <td>NaN loss in the first step</td>
 <td>an init that is too large, such as a He or Xavier override, or a learning rate too high for a wide, deep stack</td>
-<td>keep each layer's default init and lower the learning rate</td>
+<td>keep each layer's default init; lower the learning rate</td>
 </tr>
 <tr>
 <td>accuracy stuck at chance (<code>Poincare</code>)</td>
 <td>a curvature so high that features hit the float32 ball ceiling, where the gradients vanish</td>
-<td>try a smaller curvature in the range 0.1 to 1.0 or learn <code>c</code> per layer with <code>LearnableCurvature</code>, enable float64, or switch to <code>Hyperboloid</code></td>
+<td>a smaller curvature, one learned curvature per layer, float64, or <code>Hyperboloid</code></td>
 </tr>
 <tr>
 <td>the loss explodes after warmup (<code>Hyperboloid</code>, float32)</td>
 <td>drift off the hyperboloid, or radii past float32 precision</td>
-<td>call <code>jax.vmap(manifold.proj, in_axes=(0, None))(x, c)</code> on hand-built points, bound the radii with <code>HyperboloidGyroRMSNorm</code>, or switch to float64</td>
+<td><code>jax.vmap(manifold.proj, in_axes=(0, None))(x, c)</code> on hand-built points, <code>HyperboloidGyroRMSNorm</code> to bound the radii, or float64</td>
 </tr>
 <tr>
 <td>the training loss decreases but evaluation is erratic</td>
 <td>a precision or mode mismatch between training and evaluation</td>
-<td>use the same input and layer <code>dtype</code> in both, and call <code>model.eval()</code> for batch-norm and dropout layers</td>
-</tr>
-<tr>
-<td><code>riemannian_adam</code> trains layers with Euclidean weights only</td>
-<td>the wrong optimizer for <code>HyperboloidHTCLinear</code>, <code>HyperboloidFGGLinear</code>, <code>PoincarePPLinear</code> or <code>PVLinear</code>; it adds overhead with no benefit</td>
-<td>switch to <code>optax.adam</code> (see <a href="../optimizers/">Riemannian optimizers</a>)</td>
+<td>the same input and layer <code>dtype</code> in both; <code>model.eval()</code> for batch-norm and dropout layers</td>
 </tr>
 </tbody>
 </table>
+<p>The classifier above trains with <code>optax.adam</code>. A Riemannian optimizer on layers with Euclidean
+weights only adds overhead; only parameters that live on a manifold need one
+(<a href="../optimizers/">Riemannian optimizers</a>).</p>
 <h2 id="see-also">See also<a class="headerlink" href="#see-also" title="Permanent link">&para;</a></h2>
 <ul>
 <li><a href="../nn-layers/">Neural network layers</a>: choosing layers, composition patterns and channel conventions.</li>
-<li><a href="../optimizers/">Riemannian optimizers</a>: the few cases that need a Riemannian optimizer.</li>
 <li><a href="../numerical-stability/">Numerical stability</a>: float32 or float64, and where each model stops.</li>
-<li><a href="../manifolds/">Manifolds</a>: manifold operations, curvature, and common pitfalls.</li>
 </ul>
 
 

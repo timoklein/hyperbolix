@@ -1126,17 +1126,6 @@
   
 </li>
       
-        <li class="md-nav__item">
-  <a href="#see-also" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        See also
-      
-    </span>
-  </a>
-  
-</li>
-      
     </ul>
   
 </nav>
@@ -1710,17 +1699,6 @@
   
 </li>
       
-        <li class="md-nav__item">
-  <a href="#see-also" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        See also
-      
-    </span>
-  </a>
-  
-</li>
-      
     </ul>
   
 </nav>
@@ -1742,19 +1720,16 @@
 
 
 <h1 id="neural-network-layers-api">Neural Network Layers API<a class="headerlink" href="#neural-network-layers-api" title="Permanent link">&para;</a></h1>
-<p><code>hyperbolix.nn</code> holds more than 40 hyperbolic layer classes for the Poincaré, Hyperboloid and
-Proper Velocity models, and the activations and primitive functions that support them. Every
-layer is a Flax NNX module. It takes the curvature <code>c</code> at call time and no manifold object in
-its constructor. Three layers also take a curvature in the constructor: the legacy Ganea layers
-tag their ball-valued bias with it for the Riemannian optimizer, and <code>HyperboloidEmbedding</code>
-builds its table at it. Every dimension argument equals the array's last axis: the ambient width
-<code>d + 1</code> on the Hyperboloid, and the intrinsic width <code>d</code> on Poincaré and Proper Velocity.</p>
-<div class="admonition tip">
-<p class="admonition-title">Looking for which layer to use?</p>
-<p>This API reference documents signatures and call semantics. Layer selection, channel
-conventions, initialization scales and composition patterns are in the
-<a href="../../user-guide/nn-layers/">NN Layers guide</a>.</p>
-</div>
+<p><code>hyperbolix.nn</code> holds more than 40 layer classes for the Poincaré, Hyperboloid and Proper
+Velocity models, and the activations and functions that support them. These pages document
+signatures and call semantics; which layer to use, initialization scales and composition
+patterns are in the <a href="../../user-guide/nn-layers/">layers guide</a>.</p>
+<p>Every layer is a Flax NNX module that takes the curvature <code>c</code> at call time and no manifold
+object in its constructor. Three layers also take a curvature in the constructor: the legacy
+Ganea layers tag their ball-valued bias with it for the Riemannian optimizer, and
+<code>HyperboloidEmbedding</code> builds its table at it. Every dimension argument equals the array's last
+axis: the ambient width <code>d + 1</code> on the Hyperboloid, and the width <code>d</code> on Poincaré and Proper
+Velocity.</p>
 <h2 id="pages">Pages<a class="headerlink" href="#pages" title="Permanent link">&para;</a></h2>
 <table>
 <thead>
@@ -1766,43 +1741,43 @@ conventions, initialization scales and composition patterns are in the
 <tbody>
 <tr>
 <td><a href="linear/">Linear</a></td>
-<td>Poincaré, Hyperboloid, and PV fully-connected layers, including <code>HyperboloidHTCLinear</code>, <code>HyperboloidFGGLinear</code>, and Busemann FC</td>
+<td>fully connected layers of all three models, Busemann layers included</td>
 </tr>
 <tr>
 <td><a href="convolutional/">Convolutional</a></td>
-<td>HCat, intrinsic-Lorentz (ILNN), FGG, HRC, Poincaré, and PV 2D convolutions + the conv → FC bridges <code>hyperboloid_avg_pool2d</code> / <code>hyperboloid_flatten2d</code></td>
+<td>2D convolutions of all three models; hyperboloid pooling and flattening</td>
 </tr>
 <tr>
 <td><a href="normalization/">Normalization</a></td>
-<td>Poincaré BatchNorm, gyro batch/RMS norm (Hyperboloid, PV &amp; Poincaré), HRC norms + dropout, FGG mean-only BN, Euclidean input scaling</td>
+<td>batch, gyro, RMS and HRC norms, HRC dropout, Euclidean input scaling</td>
 </tr>
 <tr>
 <td><a href="attention/">Attention &amp; Transformer</a></td>
-<td>Linear O(N), softmax O(N²), and full Lorentzian O(N²) attention with causal masking; HELM latent attention (<code>HyperboloidMLA</code>)</td>
+<td>linear, softmax and full Lorentzian attention; HELM latent attention (<code>HyperboloidMLA</code>)</td>
 </tr>
 <tr>
 <td><a href="regression/">Regression &amp; MLR</a></td>
-<td>Point-to-hyperplane and Busemann (point-to-horosphere) classification heads</td>
+<td>point-to-hyperplane and Busemann (point-to-horosphere) classification heads</td>
 </tr>
 <tr>
 <td><a href="activations/">Activations</a></td>
-<td>Hyperboloid HRC activations (<code>hyperboloid_*</code>, with optional curvature change <code>c_out</code>) and Poincaré tangent-space activations (<code>poincare_*</code>)</td>
+<td>hyperboloid HRC activations and Poincaré tangent-space activations</td>
 </tr>
 <tr>
 <td><a href="positional-encoding/">Positional Encoding</a></td>
-<td>HOPE rotary PE (<code>hope</code>, <code>hope_rotate_space</code>, <code>HyperboloidRoPE</code>), Hypformer learnable PE (<code>HyperboloidPositionalEncoding</code>), Lorentzian residual (<code>HyperboloidResidual</code>)</td>
+<td>HOPE rotary encoding, Hypformer learnable encoding, Lorentzian residual</td>
 </tr>
 <tr>
 <td><a href="embedding/">Embedding</a></td>
-<td>HELM hyperboloid token embedding (<code>HyperboloidEmbedding</code>, <code>hyperboloid_embedding_init</code>)</td>
+<td>HELM hyperboloid token embedding</td>
 </tr>
 <tr>
 <td><a href="moe/">Mixture of Curvature Experts</a></td>
-<td>HELM-MiCE feed-forward block: <code>HyperboloidMoE</code>, <code>HyperboloidMoEGate</code>, <code>HyperboloidSwiGLU</code>, sequence balance loss and routing statistics</td>
+<td>HELM-MiCE feed-forward block, balance loss and routing statistics</td>
 </tr>
 <tr>
 <td><a href="vector-quantization/">Vector Quantization</a></td>
-<td>Poincaré VQ-VAE bottlenecks (<code>PoincareVQEmbedding</code>, <code>PoincareVQMLR</code>)</td>
+<td>Poincaré VQ-VAE bottlenecks</td>
 </tr>
 <tr>
 <td><a href="primitives/">Primitives &amp; Helpers</a></td>
@@ -1879,16 +1854,11 @@ conventions, initialization scales and composition patterns are in the
 </tbody>
 </table>
 <p>The Hyperbolic Layer (HL) of LResNet is the same construction as the Hyperbolic Regularization
-Component (HRC) of Hypformer. Both apply a Euclidean operation to the spatial coordinates and
+Component (HRC) of Hypformer: both apply a Euclidean operation to the spatial coordinates and
 rebuild the time coordinate from the Lorentz constraint. <code>HyperboloidHRCConv2D</code> is
 <code>hyperboloid_hrc()</code> with a 2D convolution as the Euclidean operation.</p>
-<h2 id="see-also">See also<a class="headerlink" href="#see-also" title="Permanent link">&para;</a></h2>
-<ul>
-<li><a href="../../user-guide/nn-layers/">NN Layers guide</a> — choosing layers, composition patterns, pitfalls</li>
-<li><a href="../manifolds/">Manifolds API</a> — underlying geometric operations</li>
-<li><a href="../optimizers/">Optimizers API</a> — training with Riemannian optimization</li>
-<li><a href="../../user-guide/training-workflows/">Training Workflows</a> — complete training examples</li>
-</ul>
+<p>See also the <a href="../manifolds/">Manifolds API</a>, the <a href="../optimizers/">Optimizers API</a> and
+<a href="../../user-guide/training-workflows/">Training workflows</a>.</p>
 
 
 
