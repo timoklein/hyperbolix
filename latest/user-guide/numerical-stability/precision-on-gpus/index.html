@@ -1866,10 +1866,22 @@ and nothing in float64.</p>
 <td><code>score_form="combined"</code>: at <code>a = 4</code>, <code>ρ = 2</code> the largest error falls from 0.86 to 0.032</td>
 </tr>
 <tr>
+<td>Busemann score of <code>Hyperboloid.busemann</code> and of the hyperboloid Busemann layers with manifold input, for an input aligned with a class direction, in bfloat16</td>
+<td>The chord form of the Busemann argument loses more at exact alignment than the quotient form of 1.7 (<a href="../limits-by-layer/#busemann-layers">Busemann layers</a>).</td>
+<td>on an A100, width 512, exact alignment: largest error 0.31 against 1.7's 0.06 at <code>a = 6</code>, 2.2 against 0.18 at <code>a = 8</code></td>
+<td></td>
+</tr>
+<tr>
 <td>the attention centroid in bfloat16</td>
 <td>Bfloat16's <code>eps</code> is 2^16 times float32's, and both centroid forms lose accuracy with it.</td>
 <td></td>
 <td></td>
+</tr>
+<tr>
+<td>eager gradient of <code>HyperboloidGyroBatchNorm</code>, <code>HyperboloidGyroRMSNorm</code>, <code>PVGyroBatchNorm</code> or <code>PVGyroRMSNorm</code> in bfloat16, on a CPU with AVX2 and without AVX-512</td>
+<td>The process aborts while XLA compiles a bfloat16 <code>pad</code> (LLVM: <code>Cannot select: v8bf16 = X86ISD::VBROADCAST</code>). The fault is in the CPU backend of jaxlib 0.12.1, not in the layer. GPUs and CPUs with AVX-512 are not affected.</td>
+<td>every size</td>
+<td>Set <code>XLA_FLAGS=--xla_cpu_max_isa=AVX</code> before JAX starts.</td>
 </tr>
 </tbody>
 </table>

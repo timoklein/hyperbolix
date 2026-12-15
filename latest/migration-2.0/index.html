@@ -2926,6 +2926,11 @@ Internal widths that do not appear on user-facing tensors (<code>kv_lora_rank</c
 <td>No action needed; for second derivatives at coincident points use <code>sqdist</code>, not <code>dist(x, y, c) ** 2</code></td>
 </tr>
 <tr>
+<td><code>Hyperboloid.busemann</code>, <code>HyperboloidBusemannMLR</code> and <code>HyperboloidBusemannLinear</code> with <code>input_space="manifold"</code>, <code>horo_projection</code> with one component</td>
+<td>The Busemann argument is computed in chord form. For points on the sheet of the call's <code>c</code>, float32 values move at rounding level at small radius and become more accurate far out near a class direction. For a stored point off that sheet, the gradient in the ambient point and in <code>c</code> differs from 1.7's</td>
+<td>No argument restores the 1.7 form; pass points on the sheet (<code>proj(x, c)</code>) to compare with 1.7</td>
+</tr>
+<tr>
 <td><code>Hyperboloid.dist</code>, <code>Hyperboloid.sqdist</code>, <code>Hyperboloid.lorentzian_sqdist</code></td>
 <td>Rebuild each time coordinate from the spatial part: a finite stored time coordinate off the sheet no longer changes the result, and the gradient in it is 0</td>
 <td>Pass points on the sheet (<code>proj(x, c)</code>) to compare with 1.7</td>

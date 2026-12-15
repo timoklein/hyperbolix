@@ -1949,10 +1949,10 @@ cancellation, also for two far points that lie close together.</p>
 <td>pass a vector that is tangent already: the output of <code>logmap</code> or <code>ptransp</code></td>
 </tr>
 <tr>
-<td><code>busemann</code>: gradient at a far stored point</td>
-<td>The value is right and the gradient underflows, on CPU with jax 0.9; jax 0.12 does not show it.</td>
-<td>float32: <code>a ≈ 29.8</code> at <code>c = 1</code></td>
-<td>in the Busemann layers, pass tangent vectors (<code>input_space="tangent"</code>)</td>
+<td><code>busemann</code>: gradient at a far point</td>
+<td>With jax 0.12 the float32 gradient stays within 2e-6 of float64, for random directions, until the point overflows. With jax 0.9 on CPU the input gradient degrades earlier.</td>
+<td>jax 0.12.1: up to the overflow at <code>a ≈ 45</code> (<code>c = 1</code>); jax 0.9.1 on CPU: from <code>a ≈ 40</code></td>
+<td>with jax 0.9, in the Busemann layers, pass tangent vectors (<code>input_space="tangent"</code>)</td>
 </tr>
 <tr>
 <td><code>proj</code>, <code>dist_0</code></td>

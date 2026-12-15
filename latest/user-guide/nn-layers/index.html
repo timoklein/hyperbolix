@@ -2376,6 +2376,18 @@ activations; its constructor raises <code>ValueError</code> for any other. See t
 </tr>
 </tbody>
 </table>
+<p><code>HyperboloidFGGMLR</code>, <code>PoincarePPMLR</code>, <code>PVMLR</code> and <code>PoincareVQMLR</code> take <code>score_form="combined"</code>
+as well, for inputs at a large radius near hyperplanes with large offsets. On <code>PoincarePPMLR</code> with
+ball input the error still grows with the input's radius; <code>input_space="tangent"</code> avoids this.
+<code>PoincareGaneaMLR</code> and the Busemann heads have no <code>score_form</code>
+(<a href="../../api-reference/nn-layers/regression/#score-form">Regression &amp; MLR</a>).</p>
+<p>The combined form costs memory. Where the direct form computes one matrix product of the inputs
+with the hyperplane normals, the combined form evaluates the difference of every input direction
+from every normal, an array of shape (batch, classes, dim), and its gradient can hold that array
+in memory. In float32 it takes 0.52 GB for a batch of 256 at 1,000 classes and dimension 512, and
+4.3 GB for a <code>PoincareVQMLR</code> over 16,384 spatial tokens with 1,024 codes of dimension 64. The
+default <code>"direct"</code> is therefore the choice for many classes and for large token grids, and
+<code>"combined"</code> for a head whose inputs lie far from the origin near a hyperplane with a large offset.</p>
 <h3 id="vector-quantization-poincare">Vector quantization (Poincaré)<a class="headerlink" href="#vector-quantization-poincare" title="Permanent link">&para;</a></h3>
 <table>
 <thead>
@@ -2672,7 +2684,7 @@ number for the kernel or codebook, and its meaning depends on the layer:</p>
 <tr>
 <td><code>HyperboloidBusemannLinear</code> / <code>PoincareBusemannLinear</code></td>
 <td>Weight-norm normal <code>std = (2 · in_spatial · out_spatial)^{-0.5}</code>, bias <code>0</code></td>
-<td><code>HyperboloidBusemannMLR</code> and <code>PoincareBusemannMLR</code> use <code>std = in_spatial^{-0.5}</code>, bias <code>0</code>.</td>
+<td><code>HyperboloidBusemannMLR</code> and <code>PoincareBusemannMLR</code> use <code>std = in_spatial^{-0.5}</code>, bias <code>0</code>. With <code>tanh</code> or no activation, a stack of these layers with nothing normalizing between them contracts to the origin at init: a square layer shrinks the scaled radius about 30 times at 512 dimensions and 12 times at 64, and the first layer's gradient vanishes. A normalization layer between the layers prevents this (<code>HyperboloidGyroBatchNorm</code> followed by <code>hyperboloid_tanh</code> keeps the radius between 0.34 and 0.98, although the distance between two inputs still shrinks 13 to 23 times over eight layers), and so does an activation gain that offsets the init scale (<code>tanh(4u)</code> works; <code>tanh(3u)</code> and <code>tanh(8u)</code> fail). These numbers are for <code>HyperboloidBusemannLinear</code>; <code>PoincareBusemannLinear</code> with <code>tanh</code> contracts in the same way. No init scale alone repairs it for every input radius and depth, because every logit carries the same term <code>alpha·log(cosh a)/√c</code>, quadratic in the input's scaled radius <code>a</code> near the origin: below a critical scale the stack contracts to the origin, above it every input is driven to one common radius and the distances between inputs collapse.</td>
 </tr>
 <tr>
 <td><code>PVLinear</code> / <code>PVConv2D</code></td>
