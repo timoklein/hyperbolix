@@ -8,10 +8,10 @@ on:
   push:
     branches: [main]
   pull_request:
-  # Weekly, and on demand from the Actions tab: the test matrix against the
-  # newest dependency versions pyproject.toml allows instead of the locked ones
-  # (see "Install dependencies" in the test job). A scheduled run uses the
-  # default branch.
+  # Weekly, and on demand from the Actions tab: the test matrix twice, against the
+  # newest and against the oldest dependency versions pyproject.toml allows instead
+  # of the locked ones (see "Install dependencies" in the test job). A scheduled run
+  # uses the default branch.
   schedule:
     - cron: "17 4 * * 1"  # Mondays 04:17 UTC
   workflow_dispatch:
@@ -86,11 +86,14 @@ jobs:
 
   # Test job - runs in parallel for different test suites
   test:
-    name: Test (${{ matrix.test-suite }})
+    name: Test (${{ matrix.test-suite }}${{ matrix.deps != 'locked' && format(', {0}', matrix.deps) || '' }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
+        # A push or pull request tests the locked versions once; the weekly and the manual
+        # run test the newest and the oldest versions pyproject.toml allows.
+        deps: ${{ fromJSON((github.event_name == 'push' || github.event_name == 'pull_request') && '["locked"]' || '["highest", "lowest-direct"]') }}
         # Each entry is a space-separated list of paths (relative to tests/) passed
         # verbatim to `uv run pytest`. Small/related files are grouped into one
         # entry to keep the matrix size manageable while still covering every
@@ -161,19 +164,25 @@ jobs:
         run: uv python install
 
       # A push or pull request tests the locked versions. The weekly and the manual run ignore
-      # the lockfile and install the newest versions pyproject.toml allows, so
-      # that a new jax, flax or numpy release that breaks the library shows up
-      # here first: the locked run cannot see it (1.5.0 failed 14 tests under
-      # jax 0.12 while this workflow was green). The versions are printed so
-      # that a failure names what it ran against.
+      # the lockfile. "highest" installs the newest versions pyproject.toml allows, so that a
+      # new jax, flax or numpy release that breaks the library shows up here first: the locked
+      # run cannot see it (1.5.0 failed 14 tests under jax 0.12 while this workflow was green).
+      # "lowest-direct" installs the oldest allowed version of each direct dependency, so that
+      # the floors in pyproject.toml stay true (jax 0.12.0 fails derivative tests that 0.12.1
+      # passes). UV_RESOLUTION is exported so that the later `uv run` keeps that resolution
+      # instead of relocking. The versions are printed so that a failure names what it ran against.
       - name: Install dependencies
         env:
-          EVENT_NAME: ${{ github.event_name }}
+          DEPS: ${{ matrix.deps }}
         run: |
-          if [ "$EVENT_NAME" = "push" ] || [ "$EVENT_NAME" = "pull_request" ]; then
-            uv sync --locked --dev
-          else
-            uv sync --upgrade --dev
+          case "$DEPS" in
+            locked) uv sync --locked --dev ;;
+            highest) uv sync --upgrade --dev ;;
+            lowest-direct)
+              echo "UV_RESOLUTION=lowest-direct" >> "$GITHUB_ENV"
+              UV_RESOLUTION=lowest-direct uv sync --upgrade --dev ;;
+          esac
+          if [ "$DEPS" != "locked" ]; then
             uv pip list | grep -iE '^(jax|jaxlib|flax|optax|jaxtyping|numpy|scipy|pytest|pytest-xdist) '
           fi
 

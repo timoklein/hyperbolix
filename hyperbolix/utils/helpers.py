@@ -59,11 +59,11 @@ def compute_pairwise_distances(
     return distmat
 
 
-_DELTA_VERSIONS = ("average", "smallest")
+_DELTA_VERSIONS = ("average", "max")
 
 
 def _check_delta_version(version: str) -> None:
-    """Raise ``ValueError`` unless ``version`` is ``"average"`` or ``"smallest"``."""
+    """Raise ``ValueError`` unless ``version`` is ``"average"`` or ``"max"``."""
     if version not in _DELTA_VERSIONS:
         raise ValueError(f"version must be one of {_DELTA_VERSIONS}, got {version!r}.")
 
@@ -82,9 +82,10 @@ def compute_hyperbolic_delta(distmat: Float[Array, "n_points n_points"], *, vers
     ----------
     distmat : Array
         Symmetric distance matrix, shape ``(n_points, n_points)``.
-    version : {"average", "smallest"}, optional
-        ``"average"`` (the default) returns the mean δ, ``"smallest"`` the maximum δ (the worst
-        case). Any other value raises ``ValueError``.
+    version : {"average", "max"}, optional
+        ``"average"`` (the default) returns twice the mean δ over pairs, ``"max"`` twice the
+        largest, an upper bound on the Gromov δ of the point set (the smallest δ for which the
+        four-point condition holds). Any other value raises ``ValueError``.
 
     Returns
     -------
@@ -109,7 +110,7 @@ def compute_hyperbolic_delta(distmat: Float[Array, "n_points n_points"], *, vers
     ...     [3.0, 2.5, 1.0, 0.0]
     ... ])
     >>> delta_avg = compute_hyperbolic_delta(distmat, version="average")
-    >>> delta_max = compute_hyperbolic_delta(distmat, version="smallest")
+    >>> delta_max = compute_hyperbolic_delta(distmat, version="max")
     """
     _check_delta_version(version)
     # Gromov products with point 0 as reference: (i|j)_0 = [d(0,i) + d(0,j) - d(i,j)] / 2
@@ -137,7 +138,7 @@ def compute_hyperbolic_delta(distmat: Float[Array, "n_points n_points"], *, vers
 
     if version == "average":
         delta = jnp.mean(delta_matrix)
-    else:  # "smallest" (which is actually the maximum delta value; checked above)
+    else:  # "max", checked above
         delta = jnp.max(delta_matrix)
 
     # The factor 2 accounts for the fixed reference point.
@@ -171,7 +172,7 @@ def get_delta(
         Curvature, a positive scalar; a per-factor sequence for ``ProductManifold``.
     sample_size : int, optional
         Largest number of points used (default: 1500); larger sets are subsampled at random.
-    version : {"average", "smallest"}, optional
+    version : {"average", "max"}, optional
         The δ statistic, as in ``compute_hyperbolic_delta`` (default: ``"average"``). Any other
         value raises ``ValueError``.
     key : PRNGKey or None, optional

@@ -68,6 +68,19 @@ def _default_float_dtype() -> jnp.dtype:
     return jnp.dtype(jnp.result_type(float))
 
 
+def _check_dim(n) -> None:
+    """Raise ``ValueError`` unless ``n`` is a positive integer (a ``bool`` is not one).
+
+    Anything ``operator.index`` takes is an integer, 0-d integer arrays included.
+    """
+    try:
+        value = operator.index(n)
+    except TypeError:
+        value = None
+    if isinstance(n, bool) or value is None or value < 1:
+        raise ValueError(f"dim must be a positive integer, got {n!r}")
+
+
 def _check_radius(R) -> None:
     """Raise ``ValueError`` for a concrete radius that is negative or NaN.
 
@@ -103,7 +116,7 @@ def volume(c: float, *, dim: int, radius: float, dtype=None) -> Float[Array, ""]
     c : float
         Curvature, positive.
     dim : int
-        Dimension ``n`` of the Poincaré ball.
+        Dimension ``n`` of the Poincaré ball, a positive integer; anything else raises ``ValueError``.
     radius : float
         Geodesic radius ``R``, non-negative; a concrete negative value raises ``ValueError``.
     dtype : dtype or None, optional
@@ -114,6 +127,7 @@ def volume(c: float, *, dim: int, radius: float, dtype=None) -> Float[Array, ""]
     Array
         The volume, a scalar of dtype ``dtype``.
     """
+    _check_dim(dim)
     # A Python int: a NumPy-integer dim made `(n - 1) * log_sinh` float64 under x64.
     n, R = operator.index(dim), radius
     _check_radius(R)
@@ -360,7 +374,7 @@ def sample(
     c : float
         Curvature, positive.
     dim : int
-        Dimension ``n`` of the Poincaré ball.
+        Dimension ``n`` of the Poincaré ball, a positive integer; anything else raises ``ValueError``.
     radius : float
         Geodesic radius ``R``, non-negative; a concrete negative value raises ``ValueError``.
     sample_shape : tuple of int, optional
@@ -388,6 +402,7 @@ def sample(
     """
     # An explicit dtype wins, then the dtype of center, then JAX's default float dtype.
     n, R = dim, radius
+    _check_dim(n)
     _check_radius(R)
     if dtype is not None:
         dtype = jnp.dtype(dtype)
@@ -437,7 +452,7 @@ def log_prob(
     Parameters
     ----------
     x : Array
-        Points on the Poincaré ball, shape ``(..., n)``.
+        Points on the Poincaré ball, shape ``(..., n)`` with ``n >= 1``; a width of 0 raises ``ValueError``.
     c : float
         Curvature, positive.
     radius : float
@@ -462,6 +477,7 @@ def log_prob(
         center = manifold._cast(center)
 
     n = x.shape[-1]
+    _check_dim(n)
     leading_shape = x.shape[:-1]
 
     def _dist_single(x_D):

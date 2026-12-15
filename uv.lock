@@ -1035,8 +1035,8 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "flax", specifier = ">=0.12.5" },
-    { name = "jax", specifier = ">=0.9" },
+    { name = "flax", specifier = ">=0.12.10" },
+    { name = "jax", specifier = ">=0.12.1" },
     { name = "jaxtyping", specifier = ">=0.3.2" },
     { name = "optax", specifier = ">=0.2.6" },
 ]

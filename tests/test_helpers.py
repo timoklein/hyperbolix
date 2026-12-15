@@ -239,7 +239,7 @@ def test_symmetric_matrix():
     )
 
     delta_avg = compute_hyperbolic_delta(distmat, version="average")
-    delta_max = compute_hyperbolic_delta(distmat, version="smallest")
+    delta_max = compute_hyperbolic_delta(distmat, version="max")
 
     assert delta_avg >= 0.0
     assert delta_max >= 0.0
@@ -267,7 +267,7 @@ def test_get_delta_reports_nonzero_delta_on_real_hyperbolic_points(hyperboloid):
     kwargs = dict(c=1.0)
 
     delta_avg, diam, rel_delta = get_delta(points, hyperboloid, version="average", **kwargs)
-    delta_max, _, _ = get_delta(points, hyperboloid, version="smallest", **kwargs)
+    delta_max, _, _ = get_delta(points, hyperboloid, version="max", **kwargs)
 
     assert float(delta_avg) > 0.0
     assert float(delta_max) >= float(delta_avg)
@@ -275,7 +275,7 @@ def test_get_delta_reports_nonzero_delta_on_real_hyperbolic_points(hyperboloid):
     assert jnp.allclose(rel_delta, delta_avg / diam, rtol=1e-6)
 
 
-@pytest.mark.parametrize("version", ["average", "smallest"])
+@pytest.mark.parametrize("version", ["average", "max"])
 def test_both_versions(version: str):
     """Test that both versions work."""
     key = jax.random.PRNGKey(42)
@@ -290,9 +290,9 @@ def test_both_versions(version: str):
     assert delta >= 0.0
 
 
-@pytest.mark.parametrize("version", ["avg", "max", "Average", ""])
+@pytest.mark.parametrize("version", ["avg", "smallest", "Average", ""])
 def test_unknown_delta_version_raises(hyperboloid, version: str):
-    """A ``version`` other than "average" or "smallest" raises; it used to fall through to the maximum.
+    """A ``version`` other than "average" or "max" raises; it used to fall through to the maximum.
 
     ``get_delta`` checks before it computes the distance matrix.
     """
@@ -431,7 +431,7 @@ def test_requires_key_for_subsampling(hyperboloid):
         )
 
 
-@pytest.mark.parametrize("version", ["average", "smallest"])
+@pytest.mark.parametrize("version", ["average", "max"])
 def test_delta_versions(hyperboloid, version: str):
     """Test both delta computation versions."""
     key = jax.random.PRNGKey(42)
@@ -471,7 +471,7 @@ def test_poincare_ball(poincare):
 #     2 * stat_{i,j} [ max_k min( (i|k)_0 , (k|j)_0 )  -  (i|j)_0 ],
 #     (i|j)_0 = ( d(0,i) + d(0,j) - d(i,j) ) / 2,
 #
-# with `stat` = mean for version="average" and max for version="smallest". Every oracle below is
+# with `stat` = mean for version="average" and max for version="max". Every oracle below is
 # written against that definition, computed by hand (small graph metrics) or by an explicit Python
 # loop (random metric) — never by calling the library back.
 # =============================================================================================
@@ -528,7 +528,7 @@ def _delta_reference(distmat: np.ndarray, version: str) -> float:
     ("name", "distmat"),
     [("star", _STAR_METRIC), ("path", _PATH_METRIC)],
 )
-@pytest.mark.parametrize("version", ["average", "smallest"])
+@pytest.mark.parametrize("version", ["average", "max"])
 def test_delta_is_exactly_zero_on_tree_metrics(name: str, distmat: jnp.ndarray, version: str):
     """Tree metrics are 0-hyperbolic: both statistics must be exactly 0.
 
@@ -542,7 +542,7 @@ def test_delta_is_exactly_zero_on_tree_metrics(name: str, distmat: jnp.ndarray, 
     assert float(delta) == pytest.approx(_delta_reference(np.asarray(distmat, dtype=np.float64), version), abs=1e-12)
 
 
-@pytest.mark.parametrize(("version", "expected"), [("average", 0.25), ("smallest", 2.0)])
+@pytest.mark.parametrize(("version", "expected"), [("average", 0.25), ("max", 2.0)])
 def test_delta_matches_closed_form_on_the_4_cycle(version: str, expected: float):
     """C4 pins the VALUE: 0.25 (average) / 2.0 (max).
 
@@ -559,7 +559,7 @@ def test_delta_matches_closed_form_on_the_4_cycle(version: str, expected: float)
     assert float(delta) == pytest.approx(expected, abs=1e-12)
 
 
-@pytest.mark.parametrize("version", ["average", "smallest"])
+@pytest.mark.parametrize("version", ["average", "max"])
 def test_delta_is_positively_homogeneous_in_the_metric(version: str):
     """delta(s*D) == s*delta(D): delta carries the units of the metric (hence ``rel_delta``).
 
@@ -574,7 +574,7 @@ def test_delta_is_positively_homogeneous_in_the_metric(version: str):
     assert float(scaled) == pytest.approx(2.0 * float(base), rel=1e-12)
 
 
-@pytest.mark.parametrize("version", ["average", "smallest"])
+@pytest.mark.parametrize("version", ["average", "max"])
 def test_delta_matches_bruteforce_loop_on_a_random_4_point_metric(version: str):
     """Random 4-point metric vs the explicit quadruple loop in ``_delta_reference``.
 

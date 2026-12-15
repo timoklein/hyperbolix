@@ -5,8 +5,8 @@ network.
 
 ## Installation
 
-Hyperbolix needs Python 3.12 or higher, JAX 0.9 or higher (with CPU or GPU support), Flax NNX
-0.12.5 or higher and Optax 0.2.6 or higher.
+Hyperbolix needs Python 3.12 or higher, JAX 0.12.1 or higher (with CPU or GPU support), Flax NNX
+0.12.10 or higher and Optax 0.2.6 or higher.
 
 ```bash
 pip install hyperbolix
