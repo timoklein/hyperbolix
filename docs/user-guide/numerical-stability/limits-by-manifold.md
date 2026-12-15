@@ -33,7 +33,6 @@ points that lie close together.
 | your own formula with `minkowski_inner(x, y)` | It subtracts two huge numbers; every digit of the result is noise. | `√c · (d(0,x) + d(0,y) − d(x,y))` above 15.9 (float32) or 36.0 (float64) | build it from `dist`, `logmap`, `ptransp`, `gyro_difference` or `busemann` |
 | `addition(neg(x), y)` for far `x ≈ y` | The error is `eps · cosh²(a) / √c`, however close the two points are. | float32: 0.9 to 2.6 at `a = 9` | `gyro_difference(x, y, c)` |
 | `tangent_proj`, `egrad2rgrad` on an arbitrary ambient vector | They lose digits at large radius; the digits were never in the vector, so no formula does better. | large `a` | pass a vector that is tangent already: the output of `logmap` or `ptransp` |
-| `busemann`: gradient at a far point | With jax 0.9 on CPU the input gradient degrades before the point overflows ([Busemann layers](limits-by-layer.md#busemann-layers)). | jax 0.9.1, `a ≈ 40` | with jax 0.9, pass tangent vectors to the Busemann layers |
 | `proj`, `dist_0` | The time coordinate, or the distance, becomes `inf`. | `a ≈ 45` (float32), 356 (float64) | a model that gets here has diverged: bound what feeds the layer |
 | `logmap_0` | The result becomes `inf`. | `a ≈ 89` (float32), 710 (float64) | as above |
 | `expmap_0(v, c)` with `‖v‖ > 1.84e19` | It returns the origin, with no error. | float32 | as above |

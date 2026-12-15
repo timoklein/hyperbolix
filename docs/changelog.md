@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [2.0.0] - 2026-12-12
+## [2.0.0] - 2026-12-15
 
 2.0 redesigns the API of the manifolds, the layers and the utilities. [Migration to 2.0](migration-2.0.md) lists every rename, default and dimension change, with the argument that reproduces the 1.7 behaviour where one exists.
 
@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Under `init="fan_out"` the FGG layers pick `init_gain` from the activation: 1 without one and `sqrt(2)` with ReLU, both divided by the square root of the kernel area in `HyperboloidFGGConv2D`. A setting restores the 1.7 draw bit for bit.
 - The sigmoid scale of the FHCNN and FHNN layers is named `init_sigmoid_scale` (default `2.3`), apart from the kernel's `init_scale`.
 - `HyperboloidEmbedding` raises `ValueError` for a non-finite `c` or `init_radius`.
+- The minimum versions are JAX 0.12.1 and Flax 0.12.10 (were 0.9 and 0.12.5, which were never tested). Flax 0.12.5 to 0.12.9 do not import with JAX 0.11 or later, and JAX 0.10.0 to 0.12.0 fail hyperboloid derivative tests at the origin that 0.12.1 passes. A weekly CI run now tests the oldest and the newest allowed versions.
 
 ### Added
 - `HyperboloidHRCConv2D` takes `eps` (default `1e-7`), the floor of the time rebuild, as the other HRC layers do; it replaces a fixed `1e-8`, and outputs are unchanged for `c` below 1e7 (below 65504 in float16).
@@ -44,13 +45,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Hyperboloid.busemann` forms `x₀ − ⟨x_s, v⟩` in chord form, `1/(c(x₀ + R)) + (R/2)‖x_s/R − v‖²` with `R = ‖x_s‖`, instead of 1.7's quotient `(1/c + ‖x_s − q·v‖²)/(x₀ + q)` with `q = ⟨x_s, v⟩`. This moves `HyperboloidBusemannMLR` and `HyperboloidBusemannLinear` with `input_space="manifold"` and `horo_projection` with one component (so `HoroPCA` with one component); the tangent-input and Poincaré Busemann layers and the MLR heads are unchanged. In a single layer at scaled radius up to 2.9, float32 outputs move by at most 9.5e-7, the input gradient along the sheet by at most 4.7e-7 and parameter gradients by at most 1.9e-6.
 - On an A100 in float32 at width 513 and batch 2,048, a training step with the chord form takes 0.57 times as long as with the quotient form for a 1,000-class Busemann head, 0.61 for one wide `HyperboloidBusemannLinear`, 0.51 for a stack of 4 layers, and 0.54 (4 layers) and 0.63 (8 layers) with `HyperboloidGyroBatchNorm` between the layers. A network of 4 layers of width 129 at batch 256 is within 1 % at 16 steps per dispatch. Stepped one dispatch at a time it ran 13 to 18 % slower with the chord form, but the GPU then stayed below its boost clock and ran at a lower clock in the chord form's processes (about 810 MHz against 1,020 MHz), which alone accounts for the gap; whether the code causes it is not settled.
 - For an input whose direction is aligned with the class direction, the largest float32 logit error of the hyperboloid Busemann layers on an A100 is 2 to 17 times smaller than with the quotient form at exact alignment and 2.2 to 9.6 times smaller at 1e-6 rad; from 1e-4 rad the two forms agree within 0.8 to 1.3 times. In bfloat16 the chord form is worse at exact alignment: at width 512, a largest error of 0.31 against 0.06 at scaled radius 6, and 2.2 against 0.18 at 8.
-- With jax 0.12.1 (CPU and A100) the float32 gradient through a far hyperboloid point in the Busemann layers stays within 2e-6 of float64 for random directions until the point overflows, at scaled radius 45 to 46 (`c = 1`) and 44.5 (`c = 0.3`). With jax 0.9.1 on CPU the input gradient degrades from 40 (MLR head) and 43 (linear layer); with jax 0.9.1 the quotient form failed from 29.5 to 30 on CPU (through the MLR head from about 28) and from 35 on the A100.
+- In float32 on CPU and on an A100, the gradient through a far hyperboloid point in the Busemann layers stays within 2e-6 of float64 for random directions until the point overflows, at scaled radius 45 to 46 (`c = 1`) and 44.5 (`c = 0.3`).
 - For a stored input off the sheet of the call's `c`, the gradient of `Hyperboloid.busemann` and the hyperboloid Busemann layers in the ambient input and in `c` differs from 1.7's by a multiple of the sheet constraint's gradient. Inputs built with the same `c` are unaffected.
 - `HyperboloidFHNNConv2D` applies an elementwise activation inside the native convolution, without building the patch tensor. A non-elementwise activation raises `ValueError`.
 - `HyperboloidEmbedding` called with a traced `c` scales its table by `sqrt(c_table / c)`, so a learnable curvature receives a gradient through the lookup.
 - The Riemannian optimizers update a half-precision `HyperboloidEmbedding` table in float32.
 - `Stereographic.addition` uses less temporary memory in the backward pass on JAX 0.12.
-- `uv.lock` moves to JAX 0.12.1, Flax 0.12.12, Optax 0.2.9, NumPy 2.5.5 and SciPy 1.18.1. The lower bounds in `pyproject.toml` are unchanged.
+- `uv.lock` moves to JAX 0.12.1, Flax 0.12.12, Optax 0.2.9, NumPy 2.5.5 and SciPy 1.18.1.
 
 ### Fixed
 - `poincare_weighted_midpoint` stays accurate in float32 down to a total weight of `1e-30`. Only a total weight of exactly zero returns the origin.
@@ -71,6 +72,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The numerical-stability guide is split into six pages, starting at [Numerical stability](user-guide/numerical-stability/index.md).
 - Every API page states how a layer differs from its reference implementation, checked against the reference code where a public copy exists.
 - [Migration to 2.0](migration-2.0.md) is new.
+- Docstrings, comments and the docs pages are rewritten to be shorter and self-contained: the package's docstrings shrink from 14,969 to 10,513 lines and the docs from 75,346 to 47,822 words, with every number and contract kept.
 - The stability guide gives the logit-error factor of the Poincaré++ heads as `2‖z‖/√c` (it said `‖z‖/√c`) and the scaled offset of the FGG hyperplane as `−√c·b/‖w‖` (the sign was missing), and lists `PoincareGaneaMLR` among the heads whose float32 score cancels near a far hyperplane.
 - [Initialization scales](user-guide/nn-layers.md#initialization-scales) states that a stack of Busemann linear layers with `tanh` or no activation and nothing normalizing between them contracts to the origin at init, and what prevents it.
 

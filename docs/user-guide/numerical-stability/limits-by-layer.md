@@ -124,7 +124,7 @@ difference, which does not cancel there.
 
 | Operation | What happens | From where | What to do |
 |---|---|---|---|
-| gradient at a far point, `input_space="manifold"` | With jax 0.12, float32, random class directions: within 2e-6 of float64 until the point overflows. | jax 0.9.1 on CPU: input gradient degrades from `a ≈ 40` (MLR head), 43 (linear layer) | with jax 0.9, `input_space="tangent"` |
+| gradient at a far point, `input_space="manifold"` | In float32, with random class directions, within 2e-6 of float64 until the point overflows. | `a ≈ 45` (float32, `c = 1`), where the time coordinate overflows | none |
 | input off the sheet of the call's `c` | The gradient in the ambient input and in `c` differs from that of the literal difference `x₀ − ⟨x_s, ω⟩` by a multiple of the constraint's gradient. | any input built with another `c`, or moved off the sheet | build inputs with the call's `c` (`proj(x, c)`, `spatial_to_hyperboloid`) |
 | tangent input, `ω` aligned with its direction | The score depends on a misalignment times `sinh t`, which float32 cannot resolve. | `ω` within float32 rounding of the direction | nothing |
 | `Hyperboloid.busemann(x, v, c)` near the origin | The value is accurate to an absolute `eps`, not a relative one; the gradient stays right. | | nothing |
