@@ -2134,9 +2134,9 @@ difference, which does not cancel there.</p>
 <tbody>
 <tr>
 <td>gradient at a far point, <code>input_space="manifold"</code></td>
-<td>With jax 0.12, float32, random class directions: within 2e-6 of float64 until the point overflows.</td>
-<td>jax 0.9.1 on CPU: input gradient degrades from <code>a ≈ 40</code> (MLR head), 43 (linear layer)</td>
-<td>with jax 0.9, <code>input_space="tangent"</code></td>
+<td>In float32, with random class directions, within 2e-6 of float64 until the point overflows.</td>
+<td><code>a ≈ 45</code> (float32, <code>c = 1</code>), where the time coordinate overflows</td>
+<td>none</td>
 </tr>
 <tr>
 <td>input off the sheet of the call's <code>c</code></td>

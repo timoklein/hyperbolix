@@ -1625,15 +1625,15 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#200-2026-12-12" class="md-nav__link">
+  <a href="#200-2026-12-15" class="md-nav__link">
     <span class="md-ellipsis">
       
-        2.0.0 - 2026-12-12
+        2.0.0 - 2026-12-15
       
     </span>
   </a>
   
-    <nav class="md-nav" aria-label="2.0.0 - 2026-12-12">
+    <nav class="md-nav" aria-label="2.0.0 - 2026-12-15">
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
@@ -3262,15 +3262,15 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#200-2026-12-12" class="md-nav__link">
+  <a href="#200-2026-12-15" class="md-nav__link">
     <span class="md-ellipsis">
       
-        2.0.0 - 2026-12-12
+        2.0.0 - 2026-12-15
       
     </span>
   </a>
   
-    <nav class="md-nav" aria-label="2.0.0 - 2026-12-12">
+    <nav class="md-nav" aria-label="2.0.0 - 2026-12-15">
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
@@ -4878,7 +4878,7 @@
 <p>The format is based on <a href="https://keepachangelog.com/en/1.1.0/">Keep a Changelog</a>,
 and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semantic Versioning</a>.</p>
 <h2 id="unreleased"><a href="https://github.com/timoklein/hyperbolix/compare/v2.0.0...HEAD">Unreleased</a><a class="headerlink" href="#unreleased" title="Permanent link">&para;</a></h2>
-<h2 id="200-2026-12-12"><a href="https://github.com/timoklein/hyperbolix/compare/v1.7.0...v2.0.0">2.0.0</a> - 2026-12-12<a class="headerlink" href="#200-2026-12-12" title="Permanent link">&para;</a></h2>
+<h2 id="200-2026-12-15"><a href="https://github.com/timoklein/hyperbolix/compare/v1.7.0...v2.0.0">2.0.0</a> - 2026-12-15<a class="headerlink" href="#200-2026-12-15" title="Permanent link">&para;</a></h2>
 <p>2.0 redesigns the API of the manifolds, the layers and the utilities. <a href="../migration-2.0/">Migration to 2.0</a> lists every rename, default and dimension change, with the argument that reproduces the 1.7 behaviour where one exists.</p>
 <h3 id="breaking-changes">Breaking changes<a class="headerlink" href="#breaking-changes" title="Permanent link">&para;</a></h3>
 <ul>
@@ -4896,6 +4896,7 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <li>Under <code>init="fan_out"</code> the FGG layers pick <code>init_gain</code> from the activation: 1 without one and <code>sqrt(2)</code> with ReLU, both divided by the square root of the kernel area in <code>HyperboloidFGGConv2D</code>. A setting restores the 1.7 draw bit for bit.</li>
 <li>The sigmoid scale of the FHCNN and FHNN layers is named <code>init_sigmoid_scale</code> (default <code>2.3</code>), apart from the kernel's <code>init_scale</code>.</li>
 <li><code>HyperboloidEmbedding</code> raises <code>ValueError</code> for a non-finite <code>c</code> or <code>init_radius</code>.</li>
+<li>The minimum versions are JAX 0.12.1 and Flax 0.12.10 (were 0.9 and 0.12.5, which were never tested). Flax 0.12.5 to 0.12.9 do not import with JAX 0.11 or later, and JAX 0.10.0 to 0.12.0 fail hyperboloid derivative tests at the origin that 0.12.1 passes. A weekly CI run now tests the oldest and the newest allowed versions.</li>
 </ul>
 <h3 id="added">Added<a class="headerlink" href="#added" title="Permanent link">&para;</a></h3>
 <ul>
@@ -4916,13 +4917,13 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <li><code>Hyperboloid.busemann</code> forms <code>x₀ − ⟨x_s, v⟩</code> in chord form, <code>1/(c(x₀ + R)) + (R/2)‖x_s/R − v‖²</code> with <code>R = ‖x_s‖</code>, instead of 1.7's quotient <code>(1/c + ‖x_s − q·v‖²)/(x₀ + q)</code> with <code>q = ⟨x_s, v⟩</code>. This moves <code>HyperboloidBusemannMLR</code> and <code>HyperboloidBusemannLinear</code> with <code>input_space="manifold"</code> and <code>horo_projection</code> with one component (so <code>HoroPCA</code> with one component); the tangent-input and Poincaré Busemann layers and the MLR heads are unchanged. In a single layer at scaled radius up to 2.9, float32 outputs move by at most 9.5e-7, the input gradient along the sheet by at most 4.7e-7 and parameter gradients by at most 1.9e-6.</li>
 <li>On an A100 in float32 at width 513 and batch 2,048, a training step with the chord form takes 0.57 times as long as with the quotient form for a 1,000-class Busemann head, 0.61 for one wide <code>HyperboloidBusemannLinear</code>, 0.51 for a stack of 4 layers, and 0.54 (4 layers) and 0.63 (8 layers) with <code>HyperboloidGyroBatchNorm</code> between the layers. A network of 4 layers of width 129 at batch 256 is within 1 % at 16 steps per dispatch. Stepped one dispatch at a time it ran 13 to 18 % slower with the chord form, but the GPU then stayed below its boost clock and ran at a lower clock in the chord form's processes (about 810 MHz against 1,020 MHz), which alone accounts for the gap; whether the code causes it is not settled.</li>
 <li>For an input whose direction is aligned with the class direction, the largest float32 logit error of the hyperboloid Busemann layers on an A100 is 2 to 17 times smaller than with the quotient form at exact alignment and 2.2 to 9.6 times smaller at 1e-6 rad; from 1e-4 rad the two forms agree within 0.8 to 1.3 times. In bfloat16 the chord form is worse at exact alignment: at width 512, a largest error of 0.31 against 0.06 at scaled radius 6, and 2.2 against 0.18 at 8.</li>
-<li>With jax 0.12.1 (CPU and A100) the float32 gradient through a far hyperboloid point in the Busemann layers stays within 2e-6 of float64 for random directions until the point overflows, at scaled radius 45 to 46 (<code>c = 1</code>) and 44.5 (<code>c = 0.3</code>). With jax 0.9.1 on CPU the input gradient degrades from 40 (MLR head) and 43 (linear layer); with jax 0.9.1 the quotient form failed from 29.5 to 30 on CPU (through the MLR head from about 28) and from 35 on the A100.</li>
+<li>In float32 on CPU and on an A100, the gradient through a far hyperboloid point in the Busemann layers stays within 2e-6 of float64 for random directions until the point overflows, at scaled radius 45 to 46 (<code>c = 1</code>) and 44.5 (<code>c = 0.3</code>).</li>
 <li>For a stored input off the sheet of the call's <code>c</code>, the gradient of <code>Hyperboloid.busemann</code> and the hyperboloid Busemann layers in the ambient input and in <code>c</code> differs from 1.7's by a multiple of the sheet constraint's gradient. Inputs built with the same <code>c</code> are unaffected.</li>
 <li><code>HyperboloidFHNNConv2D</code> applies an elementwise activation inside the native convolution, without building the patch tensor. A non-elementwise activation raises <code>ValueError</code>.</li>
 <li><code>HyperboloidEmbedding</code> called with a traced <code>c</code> scales its table by <code>sqrt(c_table / c)</code>, so a learnable curvature receives a gradient through the lookup.</li>
 <li>The Riemannian optimizers update a half-precision <code>HyperboloidEmbedding</code> table in float32.</li>
 <li><code>Stereographic.addition</code> uses less temporary memory in the backward pass on JAX 0.12.</li>
-<li><code>uv.lock</code> moves to JAX 0.12.1, Flax 0.12.12, Optax 0.2.9, NumPy 2.5.5 and SciPy 1.18.1. The lower bounds in <code>pyproject.toml</code> are unchanged.</li>
+<li><code>uv.lock</code> moves to JAX 0.12.1, Flax 0.12.12, Optax 0.2.9, NumPy 2.5.5 and SciPy 1.18.1.</li>
 </ul>
 <h3 id="fixed">Fixed<a class="headerlink" href="#fixed" title="Permanent link">&para;</a></h3>
 <ul>
@@ -4945,6 +4946,7 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <li>The numerical-stability guide is split into six pages, starting at <a href="../user-guide/numerical-stability/">Numerical stability</a>.</li>
 <li>Every API page states how a layer differs from its reference implementation, checked against the reference code where a public copy exists.</li>
 <li><a href="../migration-2.0/">Migration to 2.0</a> is new.</li>
+<li>Docstrings, comments and the docs pages are rewritten to be shorter and self-contained: the package's docstrings shrink from 14,969 to 10,513 lines and the docs from 75,346 to 47,822 words, with every number and contract kept.</li>
 <li>The stability guide gives the logit-error factor of the Poincaré++ heads as <code>2‖z‖/√c</code> (it said <code>‖z‖/√c</code>) and the scaled offset of the FGG hyperplane as <code>−√c·b/‖w‖</code> (the sign was missing), and lists <code>PoincareGaneaMLR</code> among the heads whose float32 score cancels near a far hyperplane.</li>
 <li><a href="../user-guide/nn-layers/#initialization-scales">Initialization scales</a> states that a stack of Busemann linear layers with <code>tanh</code> or no activation and nothing normalizing between them contracts to the origin at init, and what prevents it.</li>
 </ul>

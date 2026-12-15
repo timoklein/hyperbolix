@@ -1763,11 +1763,6 @@ the curvature to keep values finite hides that signal; find where the value dive
 <td>Bound what feeds the operation; inside the range the clip changes nothing.</td>
 </tr>
 <tr>
-<td>A parameter behind <code>jnp.arcsinh</code> or <code>jnp.arccosh</code> in your own code stops moving.</td>
-<td>On jax 0.9 their derivative squares the argument, which overflows past 1.84e19 (float32) to a zero derivative (jax-ml/jax#40634); jax 0.12 does not.</td>
-<td>Use <code>hyperbolix.utils.math_utils.asinh</code>.</td>
-</tr>
-<tr>
 <td>The curvature stops moving.</td>
 <td>It is clipped with <code>jnp.clip</code>, whose gradient is 0 past the bound.</td>
 <td>Use <code>LearnableCurvature</code> (<a href="../derivatives-and-curvature/#learnable-curvature">Learnable curvature</a>).</td>

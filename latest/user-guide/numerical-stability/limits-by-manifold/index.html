@@ -1946,12 +1946,6 @@ points that lie close together.</p>
 <td>pass a vector that is tangent already: the output of <code>logmap</code> or <code>ptransp</code></td>
 </tr>
 <tr>
-<td><code>busemann</code>: gradient at a far point</td>
-<td>With jax 0.9 on CPU the input gradient degrades before the point overflows (<a href="../limits-by-layer/#busemann-layers">Busemann layers</a>).</td>
-<td>jax 0.9.1, <code>a ≈ 40</code></td>
-<td>with jax 0.9, pass tangent vectors to the Busemann layers</td>
-</tr>
-<tr>
 <td><code>proj</code>, <code>dist_0</code></td>
 <td>The time coordinate, or the distance, becomes <code>inf</code>.</td>
 <td><code>a ≈ 45</code> (float32), 356 (float64)</td>
