@@ -1,8 +1,4 @@
-"""Proper Velocity regression layers for JAX/Flax NNX.
-
-Implements the PV multinomial-logistic-regression layer from Chen et al. 2026
-(Thm 5.2 / Eq. 19). Delegates to ``ProperVelocity.compute_mlr`` which returns
-Euclidean logits suitable as input to a softmax-cross-entropy loss.
+"""Proper Velocity multinomial logistic regression head (Chen et al. 2026, Thm. 5.2 / Eq. 19).
 
 Dimension key:
   B: batch size       I: input dimension       P: number of classes (out_dim)
@@ -19,17 +15,13 @@ from hyperbolix.manifolds.proper_velocity import ProperVelocity
 
 
 class PVMLR(nnx.Module):
-    """
-    Hyperbolic multinomial logistic regression layer (Proper Velocity model).
+    """Multinomial logistic regression head on the proper-velocity model (Chen et al. 2026, Thm. 5.2).
 
-    Implements Chen et al. 2026, Thm 5.2 / Eq. 19, delegating to
-    ``ProperVelocity.compute_mlr``. The output is the Euclidean signed margin
-    to each PV hyperplane and is intended to be consumed by a standard
-    softmax-cross-entropy classification loss.
-
-    Computation steps:
-        0) Optionally lift tangent-space input via ``expmap_0``.
-        1) Compute the PV MLR scores via ``manifold.compute_mlr``.
+    Returns the Euclidean signed margin to each PV hyperplane, ``(‖z‖/√c)·asinh(A)`` with
+    ``A = cosh(rho)·√c·⟨x, ẑ⟩ - sinh(rho)·√(1 + c‖x‖²)``, ``ẑ = z/‖z‖`` from the ``kernel`` row and
+    ``rho = √c·bias`` (``ProperVelocity.compute_mlr``), for a softmax cross-entropy loss. A tangent
+    input is first mapped with ``expmap_0``. The kernel init, normal with ``std = 1e-2``, and the
+    bias init ``U(-1e-3, 1e-3)`` are the reference's.
 
     Parameters
     ----------
@@ -40,30 +32,22 @@ class PVMLR(nnx.Module):
     rngs : nnx.Rngs
         Random number generators for parameter initialization.
     input_space : str
-        Type of the input tensor, either 'tangent' or 'manifold'.
-        Note: This is a static configuration — changing it after initialization
-        requires recompilation.
+        ``"tangent"`` (a tangent vector at the origin) or ``"manifold"`` (a PV point). Static.
     dtype : DTypeLike or None
         Compute and output dtype (default: None, the input's dtype).
     param_dtype : DTypeLike
         Storage dtype of the trainable parameters (default: jnp.float32).
     score_form : str
         How the score's ``asinh`` argument is evaluated: ``"direct"`` (default) or ``"combined"``, as
-        in :meth:`~hyperbolix.manifolds.proper_velocity.ProperVelocity.compute_mlr`. ``"combined"``
-        regroups the argument so that a large offset ``|√c·bias|`` does not multiply the float32
-        error of a far input near its hyperplane, as it does in the direct form. It evaluates one
+        in ``ProperVelocity.compute_mlr``. ``"combined"`` regroups the argument so that a large
+        offset ``|√c·bias|`` does not multiply the float32 error of a far input near its
+        hyperplane, as it does in the direct form. It evaluates one
         (batch, out_dim, in_dim) array of differences, where the direct form is one matrix product,
         and its gradient can hold that array in memory: in float32 it is 0.52 GB at batch 256, 1,000
         classes and dimension 512. ``"direct"`` is therefore the choice for many classes or a large
         batch, and ``"combined"`` for inputs far from the origin near a hyperplane with a large
-        offset. With ``input_space="tangent"`` it scores the point ``expmap_0`` returns, as the direct form
-        does. Static, like ``input_space``.
-
-    Notes
-    -----
-    JIT Compatibility:
-        The configuration parameters ``input_space`` and ``score_form`` are treated as static and
-        will be baked into the compiled function.
+        offset. With ``input_space="tangent"`` it scores the point ``expmap_0`` returns, as the
+        direct form does. Static, like ``input_space``.
 
     References
     ----------
@@ -91,10 +75,8 @@ class PVMLR(nnx.Module):
         self.dtype = dtype
         self.score_form = score_form
 
-        # Kernel init: small normal with std = 1e-2 (matches paper reference
-        # PVManifoldMLR.reset_parameters in the Chen et al. repo).
+        # The reference's init (PVManifoldMLR.reset_parameters).
         self.kernel = nnx.Param(jax.random.normal(rngs.params(), (out_dim, in_dim), dtype=param_dtype) * 1e-2)
-        # Bias init: uniform U(-1e-3, 1e-3) (matches paper reference).
         self.bias = nnx.Param(jax.random.uniform(rngs.params(), (out_dim, 1), dtype=param_dtype, minval=-1e-3, maxval=1e-3))
 
     def __call__(
@@ -102,15 +84,14 @@ class PVMLR(nnx.Module):
         x: Float[Array, "batch in_dim"],
         c: float,
     ) -> Float[Array, "batch out_dim"]:
-        """
-        Forward pass through the PV regression layer.
+        """MLR logits.
 
         Parameters
         ----------
         x : Array of shape (batch, in_dim)
-            Input tensor — PV manifold points or tangent-space vectors.
+            PV points or tangent vectors at the origin, per ``input_space``.
         c : float
-            Manifold curvature.
+            Curvature (positive).
 
         Returns
         -------

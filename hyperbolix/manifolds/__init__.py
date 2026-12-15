@@ -1,4 +1,4 @@
-"""JAX manifold implementations - class-based approach with dtype control."""
+"""Manifold classes, the ``Manifold`` protocol, and the isometries between the hyperbolic models."""
 
 from . import isometry_mappings
 from .euclidean import Euclidean

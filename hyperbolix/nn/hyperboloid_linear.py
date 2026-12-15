@@ -1,10 +1,6 @@
-"""Hyperboloid linear layers for JAX/Flax NNX.
+"""Linear layers on the hyperboloid: HTC (Hypformer), FHCNN, FHNN, PLFC and FGG.
 
-This module contains linear transformation layers for the hyperboloid manifold,
-including the Hyperbolic Transformation Component (HTC) module from the Hypformer paper
-and the FGG linear layer from Klis et al. 2026.
-
-For the core HTC/HRC functions, see hyperboloid_core module.
+The functional HTC/HRC components are in ``hyperboloid_core``.
 
 Dimension key:
   B: batch size
@@ -24,10 +20,8 @@ from jaxtyping import Array, Float
 
 from hyperbolix.manifolds import Manifold
 
-# MIN_NORM is the library-wide gradient-safety floor for norms; `safe_sqrt` is the double-`where`
-# sqrt the per-sample one-reduction norms are built on, and `safe_norm`/`safe_hypot` remain for the
-# once-per-forward weight norms and the scalar compositions. Imported (not redefined) so there is
-# one value.
+# MIN_NORM is the library-wide norm floor, imported so there is one value. `safe_sqrt` builds the
+# per-sample one-reduction norms; `safe_norm`/`safe_hypot` serve the once-per-forward weight norms.
 from hyperbolix.manifolds.hyperboloid import Hyperboloid
 from hyperbolix.utils.curvature import _inv_softplus
 from hyperbolix.utils.math_utils import MIN_NORM, floor_at, safe_hypot, safe_norm, safe_sqrt
@@ -82,76 +76,54 @@ def _fhcnn_forward(
     eps: float,
 ) -> Float[Array, "batch out_dim"]:
     """Pure-function FHCNN forward pass of ``HyperboloidFHCNNLinear``."""
-    # The manifold's dtype decides: a manifold-space input is cast to it, as `expmap_0` casts a
-    # tangent one (a no-op for an input already in that dtype).
+    # The manifold's dtype decides: a manifold-space input is cast to it, as `expmap_0` casts a tangent one.
     x_BI = manifold._cast(x_BI)
-    # Map to manifold if needed (static branch - JIT friendly)
     if input_space == "tangent":
         x_BI = jax.vmap(manifold.expmap_0, in_axes=(0, None), out_axes=0)(x_BI, c)
 
-    # Apply activation if provided (static branch - JIT friendly)
     if activation is not None:
         x_BI = activation(x_BI)
 
-    # Linear transformation: (B, in_dim) -> (B, out_dim). Cast params to the
-    # input dtype so float64 weights (created when jax_enable_x64 is enabled
-    # globally) don't silently promote a float32 manifold computation. The
-    # scale needs the same guard: a learnable scale param is weak-typed at
-    # init (adopts float32) but becomes strong float64 after the first
-    # optimizer step. asarray also covers the static Python-float scale.
+    # Parameters and scale in the input's dtype, so float64 parameters (under x64) do not promote a float32
+    # forward. A learnable scale is weakly typed at init but strongly float64 after the first optimizer step.
     kernel_OI = kernel_OI.astype(x_BI.dtype)
     bias_1O = bias_1O.astype(x_BI.dtype)
     scale_val = jnp.asarray(scale_val, dtype=x_BI.dtype)
-    # Layer weight GEMM: no `precision` kwarg, so it follows JAX's own
-    # `jax_default_matmul_precision` (TF32 on Ampere/Hopper). See hyperbolix.utils.precision.
+    # Layer weight GEMM: follows `jax_default_matmul_precision` (TF32 on Ampere/Hopper by default).
     x_BO = jnp.einsum("bi,oi->bo", x_BI, kernel_OI) + bias_1O
 
-    # Split into time and space: x0 is first coord, x_rem is spatial
-    x0_B1 = x_BO[:, 0:1]  # (B, 1) -- time coordinate
+    x0_B1 = x_BO[:, 0:1]  # (B, 1) -- time logit
     x_rem_BD = x_BO[:, 1:]  # (B, D) where D = out_dim - 1
 
-    # Static branch - JIT friendly
     if normalize:
-        # One reduction: `safe_sqrt(sum(x_rem**2))` inside the `floor_at`. `safe_sqrt`, not a plain
-        # `sqrt`: the spatial part is exactly zero at the origin, where `sqrt'(0) = inf` would meet
-        # a zero cotangent as NaN. The floor is deliberate and stays *around* the sqrt
-        # (`x_rem_norm_B1` is a divisor two lines down); the origin mask below still fires (its
-        # threshold is at least the 1e-15 floor). `sum(x_rem**2)` overflows float32 past spatial coordinate
-        # 1.8e19 -- geodesic radius ~45 at c = 1, ~139 at c = 0.1. Not loud here: the inf norm only
-        # divides, so `res_rem` becomes 0 while the time slot `hypot(scale, 1/√c)` stays finite -- a
-        # finite point off the hyperboloid; its spatial part has zero gradient (the time slot's
-        # sigmoid gate still gets one).
+        # `safe_sqrt`, not `sqrt`: the spatial part is exactly zero at the origin, where sqrt'(0) = inf would
+        # meet a zero cotangent as NaN. The floor stays around the sqrt (the norm is a divisor below).
+        # Past spatial coordinate 1.8e19 the inf norm only divides: the output is a finite point off the
+        # hyperboloid with a zero spatial gradient (a documented silent-overflow site).
         x_rem_norm_B1 = floor_at(safe_sqrt(jnp.sum(x_rem_BD**2, axis=-1, keepdims=True)), MIN_NORM)  # (B, 1)
 
-        # Learnable sigmoid scaling. Plain `jnp.exp`: scale_val is unconstrained, and a runaway
-        # param past ~88.7 (float32) overflows to inf, so the output and the loss go non-finite at
-        # that step -- the intended signal, rather than a finite saturation with zero gradient.
+        # Plain `jnp.exp`: a runaway scale past ~88.7 (float32) overflows and the loss goes non-finite, the
+        # intended signal.
         scale_B1 = jnp.exp(scale_val) * jax.nn.sigmoid(x0_B1)  # (B, 1)
 
-        # `1/c` in x's dtype, so a float64 `c` cannot promote the output under x64, divided in the
-        # wider of the two so a float32 `c` does not cost a float64 input its digits.
+        # `1/c` in x's dtype, divided in the wider of the two dtypes.
         inv_c = quotient_in_input_dtype(1.0, c, x_BO.dtype)
 
-        # sqrt(scale^2 + 1/c) as a two-leg hypot: nothing squared, so a finite scale past
-        # sqrt(FLT_MAX) cannot overflow the time slot. The spatial part has norm `scale`, so the
-        # point is on the hyperboloid to rounding. (The HyperbolicCV reference adds 1e-5 under this
-        # square root, and so did this layer up to 1.5.2: that moved every output off the sheet by
-        # `eps`, 65x the float64 membership tolerance.)
+        # sqrt(scale^2 + 1/c) as a hypot, so a finite scale past sqrt(FLT_MAX) cannot overflow. Do not add the
+        # HyperbolicCV reference's 1e-5 under this root: it moves every output off the sheet.
         res0_B1 = safe_hypot(scale_B1, jnp.sqrt(inv_c))  # (B, 1)
         res_rem_BD = scale_B1 * x_rem_BD / x_rem_norm_B1  # (B, D)
 
         res_BA = jnp.concatenate([res0_B1, res_rem_BD], axis=-1)  # (B, A)
 
-        # Cast near-zero-norm vectors to origin.
+        # Near-zero spatial norm -> origin.
         origin_time_B1 = jnp.sqrt(inv_c) * jnp.ones_like(res0_B1)
         origin_BA = jnp.concatenate([origin_time_B1, jnp.zeros_like(res_rem_BD)], axis=-1)
 
-        # The threshold is at least the norm floor: the floored norm of an exactly zero spatial part
-        # is MIN_NORM, which a smaller eps (eps = 0) would not catch.
+        # The threshold is at least the norm floor, so an exactly zero spatial part maps to the origin even at eps = 0.
         mask_B1 = x_rem_norm_B1 <= max(eps, MIN_NORM)
         res_BA = jnp.where(mask_B1, origin_BA, res_BA)
     else:
-        # `normalize` is a static bool, so only one of the two branches is ever traced.
         res_BA = _fhcnn_point_from_space(x_rem_BD, c)  # (B, A)
 
     return res_BA
@@ -163,13 +135,9 @@ def _fhcnn_point_from_space(x_rem_BD: Float[Array, "batch out_spatial"], c: floa
     Shared by ``_fhcnn_forward(normalize=False)`` and the native convolution of
     ``HyperboloidFHCNNConv2D``, which forms ``x_rem`` without the discarded time logit.
     """
-    # Reconstruct time from space in ONE reduction: x0 = sqrt(sum(x_rem**2) + 1/c). Same
-    # spelling as Hyperboloid._proj, and for the same reason: keeping the sum of squares intact
-    # under the sqrt is what makes the Minkowski constraint check cancel its own rounding.
-    # Plain `jnp.sqrt` -- the argument is >= 1/c > 0, so there is no infinite derivative to
-    # guard. `sum(x_rem**2)` overflows float32 past spatial coordinate 1.8e19 -- geodesic radius
-    # ~45 at c = 1, ~139 at c = 0.1 -- where the network producing it is already diverging, and
-    # returns an infinite time slot there, the intended signal, rather than a saturated one.
+    # x0 = sqrt(sum(x_rem**2) + 1/c) in one reduction, as in Hyperboloid._proj: the intact sum of squares lets
+    # the constraint check cancel its own rounding. The argument is >= 1/c > 0. Past coordinate 1.8e19 the
+    # time slot is inf, the intended signal.
     inv_c = jnp.asarray(1.0, dtype=x_rem_BD.dtype) / jnp.asarray(c, dtype=x_rem_BD.dtype)
     res0_B1 = jnp.sqrt(jnp.sum(x_rem_BD**2, axis=-1, keepdims=True) + inv_c)  # (B, 1)
     return jnp.concatenate([res0_B1, x_rem_BD], axis=-1)  # (B, A)
@@ -187,36 +155,23 @@ def _fhnn_forward(
     scale_val: Array,
     eps: float,
 ) -> Float[Array, "batch out_dim"]:
-    """Pure-function FHNN forward pass (Chen et al. 2022).
-
-    Time-primary parameterization: the time coordinate is computed via scaled
-    sigmoid with an additive floor at 1/sqrt(c), and spatial coordinates are
-    rescaled so the output lies on the hyperboloid.
-    """
+    """Pure-function FHNN forward pass of ``HyperboloidFHNNLinear`` (Chen et al. 2022)."""
     # The manifold's dtype decides (see `_fhcnn_forward`).
     x_BI = manifold._cast(x_BI)
-    # Map to manifold if needed (static branch - JIT friendly)
     if input_space == "tangent":
         x_BI = jax.vmap(manifold.expmap_0, in_axes=(0, None), out_axes=0)(x_BI, c)
 
-    # Apply activation if provided (static branch - JIT friendly)
     if activation is not None:
         x_BI = activation(x_BI)
 
-    # Apply dropout if provided (static branch - JIT friendly)
     if dropout_fn is not None:
         x_BI = dropout_fn(x_BI)
 
-    # Linear transformation: (B, in_dim) -> (B, out_dim). Cast params to the
-    # input dtype so float64 weights (created when jax_enable_x64 is enabled
-    # globally) don't silently promote a float32 manifold computation. The
-    # scale param needs the same guard: it is weak-typed at init (adopts
-    # float32) but becomes strong float64 after the first optimizer step.
+    # Parameters and scale in the input's dtype (see `_fhcnn_forward`).
     kernel_OI = kernel_OI.astype(x_BI.dtype)
     bias_1O = bias_1O.astype(x_BI.dtype)
     scale_val = jnp.asarray(scale_val, dtype=x_BI.dtype)
-    # Layer weight GEMM: no `precision` kwarg, so it follows JAX's own
-    # `jax_default_matmul_precision` (TF32 on Ampere/Hopper). See hyperbolix.utils.precision.
+    # Layer weight GEMM: follows `jax_default_matmul_precision` (TF32 on Ampere/Hopper by default).
     z_BO = jnp.einsum("bi,oi->bo", x_BI, kernel_OI) + bias_1O  # (B, O)
 
     return _fhnn_point_from_logits(z_BO, c, scale_val, eps)
@@ -233,46 +188,30 @@ def _fhnn_point_from_logits(
     Shared by ``_fhnn_forward`` and the native convolution of ``HyperboloidFHNNConv2D``.
     ``scale_val`` must already be in ``z``'s dtype.
     """
-    # Split into time logit and spatial components
     z0_B1 = z_BO[:, 0:1]  # (B, 1)
     z_rem_BD = z_BO[:, 1:]  # (B, D) where D = out_dim - 1
 
-    # Time coordinate via scaled sigmoid with floor at 1/sqrt(c): y0 = m + 1/sqrt(c), where the height
-    # m = exp(s)*sigmoid(z0) + eps > 0 by construction (additive floor, not max).
-    # Plain `jnp.exp`: a runaway scale_val overflows to inf and the output goes non-finite -- see
-    # _fhcnn_forward above.
+    # y0 = m + 1/sqrt(c) with height m = exp(s)*sigmoid(z0) + eps > 0 (additive floor). Plain `jnp.exp`, as in
+    # _fhcnn_forward.
     inv_sqrt_c = jnp.asarray(1.0, dtype=z_BO.dtype) / jnp.sqrt(jnp.asarray(c, dtype=z_BO.dtype))
     height_B1 = jnp.exp(scale_val) * jax.nn.sigmoid(z0_B1) + eps  # (B, 1)
     y0_B1 = height_B1 + inv_sqrt_c  # (B, 1)
 
-    # Target spatial norm from the hyperboloid constraint: ||y_s||^2 = y0^2 - 1/c
-    # = (y0 - 1/sqrt(c))(y0 + 1/sqrt(c)) = m*(m + 2/sqrt(c)), read off the height m directly rather than
-    # off y0. Adding 1/sqrt(c) to m and taking it away again rounded m to the ulp of 1/sqrt(c): at the
-    # eps floor (sigmoid(z0) -> 0, m ~ 1e-5) that left 6.8e-4 relative error on ||y_s|| in float32, and
-    # 2.4e-3 at m = 1.3e-5 (z0 = -15) at c = 0.5 and 1 (8.8e-5 at c = 2), where this form is at float32
-    # rounding (<= 1.5e-7). Nothing is squared either, so a finite y0 past sqrt(FLT_MAX) ~ 1.8e19
-    # (exp(scale_val) reaches it from scale_val ~ 44) gives a finite norm; only an overflowed
-    # exp(scale_val) = inf makes it inf. Both factors are positive because m >= eps > 0.
-    # `Hyperboloid.proj` reconstructs the same constraint from the spatial side instead, where a single
-    # `sqrt(1/c + sum(x_s**2))` has neither failure mode.
+    # ||y_s||^2 = y0^2 - 1/c = m*(m + 2/sqrt(c)), read off m, not off y0: adding 1/sqrt(c) to m and taking it
+    # away again rounds m to the ulp of 1/sqrt(c), a large relative error at the eps floor in float32. Nothing
+    # is squared, so only an overflowed exp(scale_val) = inf makes the norm inf.
     target_norm_B1 = jnp.sqrt(height_B1) * jnp.sqrt(height_B1 + 2.0 * inv_sqrt_c)  # (B, 1)
 
-    # Rescale spatial to satisfy hyperboloid constraint.
-    # `safe_norm`: exact 0 with an exactly-zero VJP at zero spatial input (linalg.norm's VJP at 0
-    # is NaN and survives both the floor and the jnp.where below), and no sum of squares to
-    # overflow. No floor here -- `floor_at(., eps)` on the next line is the divisor guard. Kept on
-    # the two-pass form: nothing in the FHNN forward measured slower in 1.2.0. `_fhcnn_forward`
-    # and `_fgg_linear_forward` did regress and are converted.
+    # `safe_norm`: exactly 0 with a zero VJP at a zero spatial part (linalg.norm's VJP is NaN there and
+    # survives the floor and the `where` below), and no sum of squares to overflow.
     z_rem_norm_B1 = safe_norm(z_rem_BD)[..., None]  # (B, 1)
     z_rem_norm_safe_B1 = floor_at(z_rem_norm_B1, eps)  # avoid division by zero
     y_rem_BD = target_norm_B1 / z_rem_norm_safe_B1 * z_rem_BD  # (B, D)
 
-    # Concatenate time and spatial
     res_BA = jnp.concatenate([y0_B1, y_rem_BD], axis=-1)  # (B, out_dim)
 
-    # Origin fallback: near-zero spatial norm -> hyperboloid origin
-    # `c` cast before the square root (in float32, float64 for float64 input): `jnp.sqrt` of a Python
-    # float ran in float64 under x64 and rounded differently from float32 at some `c` (0.9, 1.8, ...).
+    # Near-zero spatial norm -> origin. `c` is cast before the sqrt: a Python-float sqrt would run in float64
+    # under x64 and round differently from float32 at some `c`.
     origin_time_B1 = jnp.full_like(y0_B1, 1.0 / jnp.sqrt(jnp.asarray(c, dtype=init_dtype(z_BO.dtype))))
     origin_BA = jnp.concatenate([origin_time_B1, jnp.zeros_like(y_rem_BD)], axis=-1)
     mask_B1 = z_rem_norm_B1 <= eps
@@ -291,17 +230,11 @@ def _hyperboloid_plfc_forward(
     input_space: str,
     v_max: float,
 ) -> Float[Array, "batch out_dim"]:
-    """Pure-function PLFC forward pass for the hyperboloid model.
-
-    Used by HyperboloidPLFCLinear and HyperboloidILNNConv2D. Computes MLR
-    scores, guards them, maps back to the hyperboloid via element-wise sinh
-    diffeomorphism, and optionally applies an intrinsic gyro-bias.
-    """
-    # Map to manifold if needed (static branch - JIT friendly)
+    """Pure-function PLFC forward pass of ``HyperboloidPLFCLinear``: MLR scores, then ``_hyperboloid_plfc_lift``."""
     if input_space == "tangent":
         x_BAi = jax.vmap(manifold.expmap_0, in_axes=(0, None), out_axes=0)(x_BAi, c)
 
-    # Compute multinomial logistic regression scores: (B, O) where O = out_dim-1
+    # MLR scores: (B, O) where O = out_dim - 1
     v_BO = manifold.compute_mlr(x_BAi, kernel_OI, bias_O1, c)
     return _hyperboloid_plfc_lift(v_BO, gyro_bias_O, manifold, c, v_max)
 
@@ -315,15 +248,11 @@ def _hyperboloid_plfc_lift(
 ) -> Float[Array, "batch out_dim"]:
     """The PLFC output stage: MLR scores -> sinh lift onto the hyperboloid -> optional gyro-bias.
 
-    The tail of :func:`_hyperboloid_plfc_forward`, split out so that ``HyperboloidILNNConv2D``,
-    which forms the MLR scores natively from a convolution, applies the same output stage.
+    Split out of ``_hyperboloid_plfc_forward`` so that ``HyperboloidILNNConv2D``, which forms the
+    MLR scores with a native convolution, applies the same output stage.
     """
-    # Output-side guard + sinh diffeomorphism + time reconstruction (shared with the Busemann FC
-    # layer). The score v ∝ ‖kernel_row‖ is unbounded (compute_mlr bounds nothing -- its
-    # smooth_clamp was removed in this release) and the element-wise sinh exponentiates it, so
-    # sinh_lift_to_hyperboloid hard-clips sqrt(c)*v to ±v_max before the sinh (NOT expmap_0, which
-    # applies sinh to the norm). The constructor's
-    # _assert_v_max_safe keeps the bare jnp.sinh inside the helper safe from float32 overflow.
+    # The score grows with ||kernel_row|| and compute_mlr bounds nothing, so the lift clips sqrt(c)*v to
+    # ±v_max before the element-wise sinh (not expmap_0, which applies sinh to the norm).
     res_BAo = sinh_lift_to_hyperboloid(v_BO, c, v_max=v_max)  # (B, Ao)
 
     # Intrinsic gyro-bias: y ← y ⊕ exp_0([0, b]) (Shi et al. 2026, Sec. 4.1)
@@ -340,21 +269,14 @@ _V_MAX_LIMIT = math.asinh(_F32_SAFE_SINH)  # ~45.0546
 
 
 def _assert_v_max_safe(v_max: float) -> None:
-    """Reject a ``v_max`` whose single clipped sinh entry cannot be squared in float32.
+    """Reject a ``v_max`` that is not positive, or whose clipped sinh entry cannot be squared in float32.
 
-    The check bounds one entry: ``sinh(v_max) < sqrt(finfo(float32).max)`` (≈1.84e19, ``v_max`` ≲ 45.05).
-    It cannot see the sum over the ``O`` outputs or the ``1/sqrt(c)`` factor (``c`` is only known at
-    call time), so the hyperboloid time slot, reconstructed from ``sum(y_s**2)``, still overflows to
-    ``inf`` (loudly) once ``O·sinh²(v_max)/c > finfo(float32).max``. The Poincaré Busemann output map
-    does not square ``ω`` and cannot overflow for any ``O`` or ``c``. Stay near the default
-    ``v_max=10`` (Shi et al. 2026).
-
-    The check compares ``v_max`` with ``asinh`` of the bound in plain Python, with no JAX op, so the
-    layers can be built inside ``jax.jit`` (a ``jnp`` op there returns a tracer, which ``float()``
-    rejects). ``math.sinh(v_max)`` would raise ``OverflowError`` above ~710 instead.
-
-    A ``v_max <= 0`` is rejected too: the clip to ``[-v_max, v_max]`` then maps every score to one
-    constant (``-5.0`` gave ``-5`` everywhere), so the layer would send every input to one point.
+    The upper check bounds one entry, ``sinh(v_max) < sqrt(finfo(float32).max)`` (``v_max`` ≲ 45.05).
+    It cannot see the sum over the ``O`` outputs or ``c``, so the rebuilt time coordinate still
+    overflows to ``inf`` once ``O·sinh²(v_max)/c`` exceeds the float32 maximum. A ``v_max <= 0`` would
+    map every score to one constant. The comparison runs in plain Python, so layers can be built
+    inside ``jax.jit``; ``math.sinh(v_max)`` would raise ``OverflowError`` past ~710. The Poincaré
+    Busemann output map does not square ``ω`` and cannot overflow for any ``O`` or ``c``.
     """
     if not v_max > 0.0:  # `not >` also rejects NaN
         raise ValueError(
@@ -375,21 +297,16 @@ def _fgg_auto_gain(
     """The gain ``init_gain=None`` stands for on the FGG layers: under ``"fan_out"``, 1 without and √2 with a ReLU,
     divided by ``√kernel_area`` for a convolution.
 
-    With variance ``gain²/d_out`` per entry (``"fan_out"``), the space-linear layer keeps
-    ``E[c‖y_s‖²] = alpha·gain²·c‖x_s‖²``, ``alpha = 1`` without and ``1/2`` with a ReLU, so these gains
-    keep ``E[sinh²(√c·r)]`` of the input radius ``r``. A convolution applies the same map to the HCat
-    of its ``kh x kw`` window, whose squared spatial norm is the sum of the window's per-pixel
-    ``‖x_s‖²``. Dividing the gain by ``√(kh·kw)`` (``kernel_area``) makes the output's
-    ``E[c‖y_s‖²]`` the window's mean of the per-pixel ``c‖x_s‖²``, so a stack keeps the radius in the
-    interior of the feature map. Windows at the border contain origin padding, whose spatial part is
-    zero, so on small maps the radius still shrinks slowly. ``kernel_area = 1`` (the linear layer and a
-    1x1 convolution) gives 1 and √2 exactly.
+    With entry variance ``gain²/d_out``, the layer keeps ``E[c‖y_s‖²] = alpha·gain²·c‖x_s‖²``, with
+    ``alpha = 1`` without and ``1/2`` with a ReLU, so these gains keep ``E[sinh²(√c·r)]`` of the input
+    radius ``r``. A convolution maps the HCat of its ``kh x kw`` window, whose squared spatial norm is
+    the window's sum of per-pixel ``‖x_s‖²``; dividing by ``√(kh·kw)`` turns that sum into a mean, which
+    keeps the radius in the interior of the feature map (border windows hold origin padding, so small
+    maps still shrink slowly).
 
-    For ``"fan_out"`` with any other activation the factor is unknown, and the caller must pass
-    ``init_gain``. Every other scheme is fixed by its own definition (``"kaiming"`` already holds the
-    ReLU factor, ``"lorentz_kaiming"`` and ``"eye"`` are the reference's draws), and under weight
-    normalization the gain is normalized away; there the automatic gain is 1 for every activation and
-    every kernel area, which keeps the scheme's draw bit for bit.
+    Any other activation under ``"fan_out"`` raises: its factor is unknown. Every other scheme fixes
+    its own scale, and weight normalization removes the gain, so both get 1, which keeps their draws
+    bit for bit.
     """
     if init != "fan_out" or use_weight_norm:
         return 1.0
@@ -418,58 +335,46 @@ def _fgg_weight_init(
     use_weight_norm: bool = False,
     kernel_area: int = 1,
 ) -> Float[Array, "in_spatial out_spatial"]:
-    """Euclidean weight ``U`` of shape ``(I, O)`` for FGG layers (Klis et al. 2026).
+    """Euclidean weight ``U`` of shape ``(I, O)`` for ``HyperboloidFGGLinear`` and ``HyperboloidFGGConv2D``.
 
-    Shared by ``HyperboloidFGGLinear`` and ``HyperboloidFGGConv2D``. The fan-in std variants compute their
-    std from the *ambient* dimensions (``in_ambient``/``out_ambient`` = spatial + 1);
-    ``"fan_out"`` uses the *output spatial* dim. The random draws are made in float32
-    (float64 for a float64 ``param_dtype``), so a seed gives the same weights with and
-    without ``jax_enable_x64``, and the result is pinned to ``param_dtype`` so a global
-    ``jax_enable_x64`` does not promote the bare ``jnp.eye`` to float64.
+    The fan-in schemes take their std from the ambient dimensions, ``"fan_out"`` from the output
+    spatial dimension. Draws are made in ``init_dtype(param_dtype)`` (float32, or float64 for a
+    float64 ``param_dtype``), so a seed gives the same weights with and without ``jax_enable_x64``,
+    and the result is cast to ``param_dtype``.
 
     Parameters
     ----------
     key : Array
-        PRNG key for the random init branches.
+        PRNG key for the random schemes.
     in_spatial, out_spatial : int
-        Spatial weight dims ``I = in_ambient - 1``, ``O = out_ambient - 1``.
+        Spatial dimensions ``I = in_ambient - 1``, ``O = out_ambient - 1``.
     in_ambient, out_ambient : int
-        Ambient dims (including the time coordinate) used for the fan-in std formulas.
+        Ambient dimensions, used by the fan-in schemes.
     init : str
-        One of ``"eye"``, ``"xavier"``, ``"kaiming"``, ``"lorentz_kaiming"``,
-        ``"fan_out"``, ``"mlr"``. ``"fan_out"`` draws a Gaussian with
-        std ``sqrt(1 / out_spatial)`` (fan-out), which combined with ``init_gain`` gives an
-        effective column std of ``init_gain / sqrt(out_spatial)`` — norm-preserving output
-        (``||z|| ~= init_gain * ||x_spatial||``) suitable for unnormalized FGG stacks.
+        ``"eye"``, ``"xavier"``, ``"kaiming"``, ``"lorentz_kaiming"``, ``"fan_out"`` or ``"mlr"``.
+        ``"fan_out"`` draws a normal with std ``init_gain / sqrt(out_spatial)``, which keeps the
+        output spatial norm near ``init_gain·||x_s||`` in an unnormalized stack.
     param_dtype : DTypeLike
-        Storage dtype the returned weight is pinned to.
+        Storage dtype of the result.
     init_gain : float or None, optional
-        Multiplier applied to the random (non-``"eye"``) branches (default: 1.0). For
-        ``"fan_out"`` this scales the norm-preservation factor. No-op for ``"eye"``
-        (its ``0.5 * eye`` identity scale must not be rescaled). None picks it from
-        ``activation`` and ``kernel_area`` (:func:`_fgg_auto_gain`).
+        Multiplier on the random schemes (default: 1.0); ``"eye"`` (``0.5·eye``) is not rescaled.
+        None picks it with ``_fgg_auto_gain``.
     activation : callable or None, optional
         The layer's activation; read only when ``init_gain`` is None.
     use_weight_norm : bool, optional
         Whether the layer stores the draw as a weight-normalized direction; read only when
         ``init_gain`` is None.
     kernel_area : int, optional
-        Number of pixels ``kh·kw`` in a convolution's window, a Python int (default: 1, the
-        linear layer). Read only when ``init_gain`` is None: under ``"fan_out"`` without weight
-        normalization the automatic gain is divided by its square root, which keeps the radius
-        in the interior of a convolution's feature map.
+        Pixels ``kh·kw`` in a convolution window (default: 1, the linear layer); read only when
+        ``init_gain`` is None.
 
     Returns
     -------
     Array, shape (I, O)
         Euclidean weight matrix in ``param_dtype``.
     """
-    # Every draw names its dtype: a draw without `dtype` is float64 under x64, a different random
-    # stream from the float32 one, so the same seed gave different weights with x64 on. The draw is
-    # float32 for every `param_dtype` up to 32 bits (cast below), so bfloat16/float16 parameters keep
-    # the weights a float32 draw rounds to, and float64 only for a float64 `param_dtype`.
-    # The scale is computed in the same dtype (`init_dtype`): a bare `jnp.sqrt(1.0 / n)` is float64
-    # under x64 and rounds differently from the float32 one at some sizes.
+    # Every draw names its dtype: without it the draw is float64 under x64, a different random stream. The
+    # scale is computed in the same dtype, since a bare `jnp.sqrt(1.0 / n)` is float64 under x64.
     if init_gain is None:
         init_gain = _fgg_auto_gain(activation, init, use_weight_norm, kernel_area)
     draw_dtype = init_dtype(param_dtype)
@@ -487,20 +392,17 @@ def _fgg_weight_init(
     elif init == "lorentz_kaiming":
         U_IO = jax.random.normal(key, shape, dtype=draw_dtype) * std(1.0 / in_ambient)
     elif init == "fan_out":
-        # Fan-out std sqrt(1/out_spatial): output spatial norm tracks the input
-        # (norm-preserving) instead of growing as sqrt(out_channels) like fan-in.
-        # max(.,1) guards the degenerate out_spatial == 0 case (out_features == 1).
+        # max(., 1) guards out_spatial == 0 (out_features == 1).
         U_IO = jax.random.normal(key, shape, dtype=draw_dtype) * std(1.0 / max(out_spatial, 1))
     elif init == "mlr":
         U_IO = jax.random.normal(key, shape, dtype=draw_dtype) * std(5.0 / in_ambient)
     else:
         raise ValueError(f"init must be 'eye', 'xavier', 'kaiming', 'lorentz_kaiming', 'fan_out', or 'mlr', got '{init}'")
 
-    # Apply init_gain to the random branches only -- the 0.5*eye identity init is not rescaled.
     if init != "eye":
         U_IO = U_IO * init_gain
 
-    # Pin storage dtype (under global x64 the bare jnp.eye / jax.random.normal would be float64).
+    # Pin the storage dtype (under x64 the bare jnp.eye is float64).
     return U_IO.astype(param_dtype)
 
 
@@ -512,7 +414,7 @@ def _get_effective_kernel(
     eps: float,
     dtype: DTypeLike | None = None,
 ) -> Array:
-    """Compute effective weight matrix, handling weight normalization.
+    """The effective weight matrix: ``kernel``, or ``softplus(kernel_scale)·kernel_dir/‖kernel_dir‖`` per column.
 
     ``dtype``, when given, is the dtype the parameters are cast to before anything is computed
     from them (the FGG layers pass the wider of the parameter and input dtypes); None computes in
@@ -523,9 +425,7 @@ def _get_effective_kernel(
     if use_weight_norm:
         assert kernel_scale is not None and kernel_dir is not None
         g_pos_O = jax.nn.softplus(kernel_scale)  # (O,) force positive magnitudes
-        # Column norms (axis 0) via `safe_norm` on the transpose, floored at sqrt(eps) so the
-        # division below stays finite: `sqrt(sum(v**2) + eps) == floor_at(||v||, sqrt(eps))` to
-        # rounding, with nothing squared.
+        # Column norms floored at sqrt(eps): equal to sqrt(sum(v**2) + eps) to rounding, with nothing squared.
         v_norm_O = floor_at(safe_norm(kernel_dir.T), jnp.sqrt(jnp.asarray(eps, dtype=kernel_dir.dtype)))  # (O,)
         return g_pos_O[None, :] * kernel_dir / v_norm_O[None, :]  # (I, O)
     assert kernel is not None
@@ -543,15 +443,9 @@ def _fgg_linear_forward(
     """Pure-function FGG forward: build_spacelike_V -> matmul -> activation -> time reconstruct."""
     V_AiO = _fgg_spacelike_V(U_IO, bias_O, c, eps, x_BAi.dtype)  # (Ai, O)
 
-    # Minkowski inner products via matmul (metric in V), pinned HIGHEST. The Minkowski metric is
-    # absorbed into V, so the -x0*V0 + <x_s, V_s> cancellation happens *inside* this single
-    # accumulation, and TF32 would leave ~1e-3 of the pre-cancellation magnitude in the result.
-    # That error reaches the outputs of a trained network: replayed against float64, a Procgen
-    # PPO agent with an encoder of 15 HyperboloidFGGConv2D and one HyperboloidFGGLinear (c = 0.1, trained on an A100
-    # under the JAX default) had 120 changed greedy actions over 72 checkpoints and, without a
-    # radius cap, actor logits up to 0.14 off; with these 16 products at HIGHEST no action
-    # changes and the logits are within 1.03e-4. The measurement, and what it does not cover:
-    # hyperbolix.utils.precision.
+    # Pinned HIGHEST: the metric sits in V, so -x0*V0 + <x_s, V_s> cancels inside this accumulation, and TF32
+    # would leave ~1e-3 of the pre-cancellation magnitude; in a trained RL agent that changed greedy actions
+    # (changelog, FGG matmul precision).
     z_BO = jnp.matmul(x_BAi, V_AiO, precision=MATMUL_PRECISION)  # (B, O)
 
     return _fgg_point_from_product(z_BO, c, activation)
@@ -568,12 +462,9 @@ def _fgg_spacelike_V(
 
     Shared by ``_fgg_linear_forward`` and the native convolution of ``HyperboloidFGGConv2D``.
     """
-    # Build V_mink from (kernel, bias) -- Minkowski metric absorbed -- in the wider of the parameter
-    # and input dtypes, then round it to the input dtype once. In the parameters' own dtype, float32
-    # parameters cost a float64 input ~9 digits of V (relative error ~5e-8) and bfloat16 parameters
-    # rounded a float32 forward's V to bfloat16; formed in the input dtype, a bfloat16 forward with
-    # float32 parameters (the usual mixed precision) would run the sinh/cosh in bfloat16. For equal
-    # dtypes the casts are no-ops and V is the same bit for bit.
+    # V is built in the wider of the parameter and input dtypes and rounded to the input dtype once: float32
+    # parameters then cost a float64 input no digits, and a bfloat16 forward with float32 parameters does not
+    # run the sinh/cosh in bfloat16. For equal dtypes the casts are no-ops.
     v_dtype = jnp.promote_types(U_IO.dtype, x_dtype)
     V_AiO = build_spacelike_V(U_IO.astype(v_dtype), bias_O.astype(v_dtype), c, eps=eps)  # (Ai, O)
     return V_AiO.astype(x_dtype)
@@ -588,17 +479,11 @@ def _fgg_point_from_product(
 
     Shared by ``_fgg_linear_forward`` and the native convolution of ``HyperboloidFGGConv2D``.
     """
-    # Apply Euclidean activation (Lorentzian wrapping implicit via cancellation)
     if activation is not None:
         z_BO = activation(z_BO)
 
-    # Reconstruct hyperboloid point: spatial = z, time from the constraint, in ONE reduction over
-    # z. Same spelling (and the same cancellation argument) as Hyperboloid._proj: the sum of
-    # squares is kept intact under the sqrt. Plain `jnp.sqrt` -- the argument is >= 1/c > 0.
-    # `sum(z**2)` overflows float32 past coordinate 1.8e19 -- geodesic radius ~45 at c = 1, ~139 at
-    # c = 0.1 -- where the network producing it is already diverging; past it the output is
-    # non-finite, the intended signal -- NaN or `inf`, depending on the input, since the overflow
-    # enters through the preceding matmul rather than through `z` alone.
+    # Time from the constraint in one reduction over z, as in Hyperboloid._proj. Past coordinate 1.8e19 the
+    # output is NaN or inf, depending on the input, since the overflow enters through the matmul.
     inv_c = jnp.asarray(1.0, dtype=z_BO.dtype) / jnp.asarray(c, dtype=z_BO.dtype)
     y_0_B1 = jnp.sqrt(jnp.sum(z_BO**2, axis=-1, keepdims=True) + inv_c)  # (B, 1)
 
@@ -606,78 +491,61 @@ def _fgg_point_from_product(
 
 
 class HyperboloidFHCNNLinear(nnx.Module):
-    """
-    Fully Hyperbolic Convolutional Neural Networks fully connected layer (Hyperboloid model).
+    """Fully connected layer of the fully hyperbolic CNN (Bdeir et al. 2024) on the hyperboloid.
 
-    Computation steps:
-        0) Project the input tensor to the manifold (optional)
-        1) Apply activation (optional)
-        2) a) If normalize is True, compute the time and space coordinates of the output by applying a scaled sigmoid
-              of the weight and biases transformed coordinates of the input or the result of the previous step.
-           b) If normalize is False, compute the weight and biases transformed space coordinates of the input or the
-              result of the previous step and set the time coordinate such that the result lies on the manifold.
+    The input, optionally mapped from the tangent space at the origin and passed through
+    ``activation``, goes through a Euclidean linear map, ``x' = W x + b``. With ``normalize=False``
+    the output keeps the spatial part ``x'_s`` and rebuilds the time coordinate,
+    ``(sqrt(||x'_s||^2 + 1/c), x'_s)``; this is the ``hyperboloid_htc`` pattern, except that the map
+    acts on the whole input and its time output is discarded. With ``normalize=True`` the time logit
+    sets the spatial norm, ``s = exp(scale)·sigmoid(x'_0)``, and the output is
+    ``(sqrt(s^2 + 1/c), s·x'_s/||x'_s||)``.
+
+    ``init=None`` picks ``"fan_out"`` under ``normalize=False``, a deliberate deviation from the
+    paper's init that keeps unnormalized stacks from collapsing toward the origin; ``init="reference"``
+    restores Bdeir et al.'s ``U(-0.02, 0.02)``, the default under ``normalize=True``.
+    ``input_space``, ``activation`` and ``normalize`` are static under ``jax.jit``.
 
     Parameters
     ----------
     in_dim : int
         Ambient input dimension (spatial + 1, the time coordinate included).
     out_dim : int
-        Ambient output dimension (spatial + 1, the time coordinate included).
+        Ambient output dimension (spatial + 1, the time coordinate included), at least 2.
     input_space : str
-        Type of the input tensor: ``"tangent"`` (a tangent vector at the origin, mapped onto the
-        hyperboloid with ``expmap_0``) or ``"manifold"`` (a hyperboloid point).
-        Note: This is a static configuration - changing it after initialization requires recompilation.
+        ``"tangent"`` (a tangent vector at the origin, mapped with ``expmap_0``) or ``"manifold"``
+        (a hyperboloid point).
     rngs : nnx.Rngs
-        Random number generators for parameter initialization
+        Random number generators for parameter initialization.
     init : str or None
-        Kernel initialization scheme. ``"fan_out"``: uniform with variance ``1/(out_dim - 1)``, one over
-        the number of spatial outputs, i.e. ``U(-sqrt(3/(out_dim - 1)), sqrt(3/(out_dim - 1)))`` (the
-        kernel's time row, discarded by ``normalize=False``, is no output). With ``normalize=False`` and
-        zero bias it keeps ``E[c‖y_s‖²] = 1 + 2c‖x_s‖²``. A deep stack then does not collapse toward
-        the origin as with ``"reference"``, but in a plain stack the distance from the origin still
-        grows by about 0.4 per layer.
-        ``"reference"``: the init of Bdeir et al. 2024, ``U(-0.02, 0.02)``, whose gain
-        ``0.02²·(out_dim - 1)/3`` maps a deep ``normalize=False`` stack toward the origin.
-        None (default) picks ``"fan_out"`` with ``normalize=False`` and ``"reference"`` with
-        ``normalize=True``. The bias starts at zero.
+        Kernel init. ``"fan_out"``: ``U(-sqrt(3/(out_dim - 1)), sqrt(3/(out_dim - 1)))``, variance one
+        over the number of spatial outputs; with ``normalize=False`` and zero bias it keeps
+        ``E[c‖y_s‖²] = 1 + 2c‖x_s‖²``, so a plain stack still moves about 0.4 further from the origin
+        per layer. ``"reference"``: ``U(-0.02, 0.02)``, which maps a deep ``normalize=False`` stack
+        toward the origin. None (default) picks ``"fan_out"`` with ``normalize=False`` and
+        ``"reference"`` with ``normalize=True``. The bias starts at zero.
     init_sigmoid_scale : float
         Initial value of the sigmoid scale parameter ``scale`` (used when ``normalize=True``,
         default: 2.3).
     learnable_scale : bool
-        Whether the scale parameter should be learnable (default: False)
+        Whether ``scale`` is learnable (default: False).
     eps : float
-        Origin threshold of the ``normalize=True`` branch: a row whose linear output has a spatial
-        part of norm at most ``max(eps, 1e-15)`` (the norm floor) maps to the hyperboloid origin
-        (default: 1e-5). Unused when ``normalize=False``.
+        Origin threshold of the ``normalize=True`` branch: a row whose spatial part ``x'_s`` has norm
+        at most ``max(eps, 1e-15)`` maps to the origin (default: 1e-5). Unused when
+        ``normalize=False``.
     activation : callable or None
-        Activation function to apply before the linear transformation (default: None).
-        Note: This is a static configuration - changing it after initialization requires recompilation.
+        Activation applied before the linear map (default: None).
     normalize : bool
-        Whether to normalize the space coordinates before rescaling (default: False).
-        Note: This is a static configuration - changing it after initialization requires recompilation.
+        Whether the time logit sets the spatial norm (default: False).
     dtype : DTypeLike or None
         Compute and output dtype; None (default) uses the input's dtype.
     param_dtype : DTypeLike
         Storage dtype of the trainable parameters (default: jnp.float32).
 
-    Notes
-    -----
-    JIT Compatibility:
-        This layer is designed to work with nnx.jit. Configuration parameters (input_space, activation,
-        normalize) are treated as static and will be baked into the compiled function.
-
-    Relationship to HTC/HRC:
-        When ``normalize=False`` (one curvature ``c`` in and out), this layer uses the same time reconstruction
-        pattern as ``hyperboloid_htc``: ``time = sqrt(||space||^2 + 1/c)``. The key difference is
-        that FHCNN applies a linear transform to the full input and discards the computed time,
-        while ``hyperboloid_htc`` uses the linear output directly as spatial components. When
-        ``normalize=True``, FHCNN uses a learned sigmoid scaling which differs from both.
-
     See Also
     --------
-    hyperboloid_htc : Hyperbolic Transformation Component with curvature change support.
-        Similar time reconstruction pattern when normalize=False.
-    HyperboloidHTCLinear : Module wrapper for hyperboloid_htc with learnable linear transformation.
+    hyperboloid_htc : The same time rebuild, with a curvature change.
+    HyperboloidHTCLinear : ``hyperboloid_htc`` with a learnable linear map.
 
     References
     ----------
@@ -724,8 +592,7 @@ class HyperboloidFHCNNLinear(nnx.Module):
 
         # Trainable parameters: kernel (out_dim, in_dim)
         if init == "fan_out":
-            # Variance 1/(out_dim - 1), one over the spatial output count; the bound is a Python float and the
-            # draw runs in init_dtype(param_dtype), so a seed gives the same weights with and without jax_enable_x64.
+            # Python-float bound, draw in init_dtype(param_dtype): the same weights with and without x64.
             bound = (3.0 / (out_dim - 1)) ** 0.5
             weight_init = jax.random.uniform(
                 rngs.params(), (out_dim, in_dim), dtype=init_dtype(param_dtype), minval=-bound, maxval=bound
@@ -737,11 +604,10 @@ class HyperboloidFHCNNLinear(nnx.Module):
         self.kernel = nnx.Param(weight_init)
         self.bias = nnx.Param(jnp.zeros((1, out_dim), dtype=param_dtype))
 
-        # Scale parameter for sigmoid
         if learnable_scale:
             self.scale = nnx.Param(jnp.array(init_sigmoid_scale, dtype=param_dtype))
         else:
-            # For non-learnable scale, store as regular Python float (static)
+            # A fixed scale stays a static Python float.
             self.scale = init_sigmoid_scale
 
     def __call__(
@@ -749,20 +615,19 @@ class HyperboloidFHCNNLinear(nnx.Module):
         x: Float[Array, "batch in_dim"],
         c: float,
     ) -> Float[Array, "batch out_dim"]:
-        """
-        Forward pass through the FHCNN hyperbolic linear layer.
+        """Apply the layer.
 
         Parameters
         ----------
         x : Array of shape (batch, in_dim)
-            Input tensor where the hyperbolic_axis is last. x.shape[-1] must equal self.in_dim.
+            Input tangent vectors or hyperboloid points, as set by ``input_space``.
         c : float
             Curvature of the input and output hyperboloid (positive).
 
         Returns
         -------
         res : Array of shape (batch, out_dim)
-            Output on the Hyperboloid manifold
+            Points on the hyperboloid with curvature ``c``.
         """
         scale_val = self.scale[...] if isinstance(self.scale, nnx.Param) else self.scale
         return _fhcnn_forward(
@@ -780,42 +645,39 @@ class HyperboloidFHCNNLinear(nnx.Module):
 
 
 class HyperboloidFHNNLinear(nnx.Module):
-    """Fully Hyperbolic Neural Networks linear layer (Chen et al. 2022).
+    """Linear layer of the fully hyperbolic neural network (Chen et al. 2022) on the hyperboloid.
 
-    Time-primary parameterization: the time coordinate is computed via scaled
-    sigmoid with an additive floor at 1/sqrt(c), and spatial coordinates are
-    rescaled so the output lies on the hyperboloid.
+    The input, optionally mapped from the tangent space at the origin and passed through
+    ``activation`` and dropout, goes through a linear map, ``z = W x + b``. The time logit sets the
+    time coordinate, and the spatial part is rescaled onto the sheet:
 
-    Computation steps:
-        0) Project the input tensor to the manifold (optional)
-        1) Apply activation (optional)
-        2) Apply dropout (optional)
-        3) Linear transform: z = W @ x + b
-        4) Time: y0 = exp(scale) * sigmoid(z0) + 1/sqrt(c) + eps
-        5) Spatial: y_rem = sqrt(y0^2 - 1/c) / ||z_rem|| * z_rem
-        6) Output: [y0, y_rem] on the hyperboloid
+        y_0 = exp(scale)·sigmoid(z_0) + eps + 1/sqrt(c),   y_s = sqrt(y_0^2 - 1/c)·z_s/||z_s||.
+
+    A row with ``||z_s|| <= eps`` maps to the origin. The kernel starts as ``U(-0.02, 0.02)`` with
+    the time column zero, the init of ``LorentzLinear`` in Chen et al.'s machine-translation code;
+    because the sigmoid sets the output radius, the kernel's scale does not. ``input_space`` and
+    ``activation`` are static under ``jax.jit``.
 
     Parameters
     ----------
     in_dim : int
-        Ambient input dimension (d+1, including time)
+        Ambient input dimension (d+1, including time).
     out_dim : int
-        Ambient output dimension (d+1, including time)
+        Ambient output dimension (d+1, including time).
     input_space : str
-        Type of the input tensor: ``"tangent"`` (a tangent vector at the origin, mapped onto the
-        hyperboloid with ``expmap_0``) or ``"manifold"`` (a hyperboloid point).
-        Note: This is a static configuration - changing it after initialization requires recompilation.
+        ``"tangent"`` (a tangent vector at the origin, mapped with ``expmap_0``) or ``"manifold"``
+        (a hyperboloid point).
     rngs : nnx.Rngs
-        Random number generators for parameter initialization
+        Random number generators for parameter initialization.
     init_sigmoid_scale : float
         Initial value of the learnable sigmoid scale parameter ``scale`` (default: 2.3).
     eps : float
-        Numerical stability epsilon (default: 1e-5)
+        Additive floor of ``y_0`` above ``1/sqrt(c)``, and the spatial norm at or below which a row
+        maps to the origin (default: 1e-5).
     activation : callable or None
-        Activation function to apply before the linear transformation (default: None).
-        Note: This is a static configuration - changing it after initialization requires recompilation.
+        Activation applied before the linear map (default: None).
     dropout_rate : float or None
-        Dropout rate applied before the linear transformation (default: None).
+        Dropout rate applied before the linear map (default: None).
     deterministic : bool, optional
         If True, dropout is disabled (default: False, training mode, as ``nnx.Dropout``:
         a layer built with a ``dropout_rate`` drops until ``model.eval()`` or an explicit
@@ -825,29 +687,10 @@ class HyperboloidFHNNLinear(nnx.Module):
     param_dtype : DTypeLike
         Storage dtype of the trainable parameters (default: jnp.float32).
 
-    Notes
-    -----
-    JIT Compatibility:
-        This layer is designed to work with nnx.jit. Configuration parameters (input_space,
-        activation) are treated as static and will be baked into the compiled function.
-
-    Weight Initialization:
-        Weights are initialized as tangent vectors at the hyperboloid origin: U(-0.02, 0.02)
-        with the time column (column 0) zeroed. This is the init of ``LorentzLinear`` in the
-        machine-translation code of Chen et al. 2022 (``mt/onmt/modules/hyper_nets.py``); the
-        ``LorentzLinear`` of their graph code uses ``U(-1/sqrt(out), 1/sqrt(out))`` instead,
-        also with the time column zeroed.
-
-    Relationship to FHCNN:
-        Both FHNN and FHCNN ensure outputs lie on the hyperboloid, but differ in which
-        coordinate is primary. FHNN controls the time coordinate via sigmoid with an additive
-        floor at 1/sqrt(c), then derives the spatial norm from the hyperboloid constraint.
-        FHCNN (normalize=True) controls the spatial norm via sigmoid, then derives time.
-
     See Also
     --------
-    HyperboloidFHCNNLinear : FHCNN layer with spatial-primary parameterization.
-    HyperboloidPLFCLinear : PLFC layer using MLR + sinh diffeomorphism.
+    HyperboloidFHCNNLinear : The spatial part's norm comes from the sigmoid instead of the time coordinate.
+    HyperboloidPLFCLinear : Point-to-hyperplane scores lifted with sinh.
 
     References
     ----------
@@ -880,17 +723,16 @@ class HyperboloidFHNNLinear(nnx.Module):
         self.activation = activation
         self.dtype = dtype
 
-        # FHNN weight init: U(-0.02, 0.02) with time column zeroed (tangent vectors at origin)
+        # U(-0.02, 0.02) with the time column zeroed (tangent vectors at the origin)
         bound = 0.02
         weight_init = jax.random.uniform(rngs.params(), (out_dim, in_dim), dtype=param_dtype, minval=-bound, maxval=bound)
         weight_init = weight_init.at[:, 0].set(0.0)
         self.kernel = nnx.Param(weight_init)
         self.bias = nnx.Param(jnp.zeros((1, out_dim), dtype=param_dtype))
 
-        # Learnable scale for the sigmoid (always learnable in FHNN)
+        # Always learnable in FHNN
         self.scale = nnx.Param(jnp.array(init_sigmoid_scale, dtype=param_dtype))
 
-        # Optional dropout
         if dropout_rate is not None and dropout_rate > 0:
             self.dropout = nnx.Dropout(dropout_rate, deterministic=deterministic, rngs=rngs)
         else:
@@ -903,12 +745,12 @@ class HyperboloidFHNNLinear(nnx.Module):
         *,
         deterministic: bool | None = None,
     ) -> Float[Array, "batch out_dim"]:
-        """Forward pass through the FHNN hyperbolic linear layer.
+        """Apply the layer.
 
         Parameters
         ----------
         x : Array of shape (batch, in_dim)
-            Input tensor. x.shape[-1] must equal self.in_dim.
+            Input tangent vectors or hyperboloid points, as set by ``input_space``.
         c : float
             Curvature of the input and output hyperboloid (positive).
         deterministic : bool or None
@@ -919,9 +761,8 @@ class HyperboloidFHNNLinear(nnx.Module):
         Returns
         -------
         res : Array of shape (batch, out_dim)
-            Output on the Hyperboloid manifold
+            Points on the hyperboloid with curvature ``c``.
         """
-        # Build dropout closure for the pure function
         dropout_module = self.dropout
         if dropout_module is not None:
             dropout_fn = lambda z: dropout_module(z, deterministic=deterministic)  # noqa: E731
@@ -943,69 +784,53 @@ class HyperboloidFHNNLinear(nnx.Module):
 
 
 class HyperboloidPLFCLinear(nnx.Module):
-    """
-    Point-to-hyperplane Lorentz fully connected (PLFC) layer (Hyperboloid model).
+    """Point-to-hyperplane Lorentz fully connected (PLFC) layer (Shi et al. 2026).
 
-    Each output coordinate is the signed Lorentz distance from the input point to a
-    learned Lorentz hyperplane (the Lorentz MLR score). The output point is recovered
-    in closed form via the element-wise sinh diffeomorphism and the hyperboloid time
-    constraint, so the signed distance from the output to the k-th coordinate
-    hyperplane equals the k-th score (margin preservation, Shi et al. 2026, Thm. 1-2).
-    This is the Lorentz analog of the HNN++ point-to-hyperplane FC formulation
-    (Shimizu et al. 2021).
+    Output ``k`` scores the input against a learned Lorentz hyperplane with the Lorentz MLR score
+    (``Hyperboloid.compute_mlr``), and the scores are lifted to the hyperboloid in closed form by
+    ``sinh_lift_to_hyperboloid``, ``y_s = sinh(clip(sqrt(c)·v, ±v_max))/sqrt(c)``, so that the
+    output's signed distance to the ``k``-th coordinate hyperplane equals the ``k``-th score
+    (Shi et al. 2026, Thm. 1-2). An optional gyro-bias adds ``y ⊕ exp_0([0, b])``. It is the Lorentz
+    analogue of the HNN++ layer (Shimizu et al. 2021).
 
-    Computation steps:
-        0) Project the input tensor onto the manifold (optional)
-        1) Compute the multinomial linear regression score(s) via ``compute_mlr``
-        2) Hard-clamp the scaled scores ``sqrt(c)*v`` to ``±v_max`` (output-side guard)
-        3) Apply element-wise sinh diffeomorphism to obtain spatial coordinates
-        4) Reconstruct time coordinate from the hyperboloid constraint
-        5) Optionally add an intrinsic gyro-bias ``y ← y ⊕ exp_0([0, b])``
+    The default ``init="row_norm"`` deliberately deviates from the paper's init: rows of norm 1 keep
+    the radius in an unnormalized stack, where the reference's std 0.02 shrinks it at every layer;
+    ``init="reference"`` restores the reference. ``input_space`` and ``v_max`` are static under
+    ``jax.jit``.
 
     Parameters
     ----------
     in_dim : int
-        Full input dimension (ambient, d+1)
+        Ambient input dimension (d+1).
     out_dim : int
-        Full output dimension (ambient, d+1)
+        Ambient output dimension (d+1).
     input_space : str
-        Type of the input tensor: ``"tangent"`` (a tangent vector at the origin, mapped onto the
-        hyperboloid with ``expmap_0``) or ``"manifold"`` (a hyperboloid point).
-        Note: This is a static configuration - changing it after initialization requires recompilation.
+        ``"tangent"`` (a tangent vector at the origin, mapped with ``expmap_0``) or ``"manifold"``
+        (a hyperboloid point).
     rngs : nnx.Rngs
-        Random number generators for parameter initialization
+        Random number generators for parameter initialization.
     v_max : float
-        Output-side guard: the sinh argument ``sqrt(c)*v`` is hard-clipped to
-        ``±v_max``, bounding the output spatial norm by ``sinh(v_max)/sqrt(c)``
-        (default: 10.0, matching the Shi et al. 2026 reference implementation).
+        Clip bound on ``sqrt(c)·v``, which bounds the output spatial coordinates by
+        ``sinh(v_max)/sqrt(c)`` (default: 10.0, the Shi et al. 2026 reference). Stay near the
+        default: in float32 the time coordinate overflows to ``inf`` once
+        ``(out_dim - 1)·sinh²(v_max)/c`` exceeds the float32 maximum.
     use_gyro_bias : bool
-        If True, add a learnable intrinsic bias via Lorentz gyroaddition,
-        ``y ← y ⊕ exp_0([0, b])`` with ``b`` initialized to zero — the gyrogroup
-        identity, so the bias is a no-op at initialization (default: False).
+        If True, add a learnable intrinsic bias ``y ⊕ exp_0([0, b])`` with ``b`` starting at zero, the
+        identity (default: False).
     init : str
-        Kernel initialization scheme (default: ``"row_norm"``). ``"row_norm"``: rows ``w_k`` of
-        norm exactly 1 with uniformly distributed directions (normal rows rescaled); a layer with
-        such rows keeps ``E[c‖y_s‖²] = (d_out/d_in)·c‖x_s‖²`` while the ``v_max`` clip is inactive,
-        so with equal widths it keeps ``E[sinh²(√c·r)]`` of the input radius ``r`` (the expected radius
-        itself sits slightly below the input's, as ``sinh²`` is convex). It is
-        :class:`PoincarePPLinear`'s default, rows of norm 1/2 on the ball, in hyperboloid
-        coordinates. ``"reference"``: the Shi et al. 2026 PLFC
-        init, a normal draw with standard deviation 0.02, which shrinks the radius at every layer.
-        The bias starts at zero.
+        Kernel init (default: ``"row_norm"``). ``"row_norm"``: rows of norm exactly 1 with uniform
+        directions; while the clip is inactive the layer keeps ``E[c‖y_s‖²] = (d_out/d_in)·c‖x_s‖²``,
+        so equal widths keep ``E[sinh²(√c·r)]`` of the input radius ``r``. It equals
+        ``PoincarePPLinear``'s default (rows of norm 1/2 on the ball) in hyperboloid coordinates. ``"reference"``: normal with
+        std 0.02 (Shi et al. 2026). The bias starts at zero.
     init_scale : float or None
-        Overrides the scheme's scale: the row norm of ``"row_norm"`` (1.0), the standard deviation
-        of ``"reference"`` (0.02). None (default) uses the scheme's. Large kernels push the
-        pre-guard scores toward the ``v_max`` saturation regime.
+        Overrides the scheme's scale: the row norm of ``"row_norm"`` (1.0) or the std of
+        ``"reference"`` (0.02); None (default) keeps it. Larger kernels push the scores toward the
+        ``v_max`` clip.
     dtype : DTypeLike or None
         Compute and output dtype; None (default) uses the input's dtype.
     param_dtype : DTypeLike
         Storage dtype of the trainable parameters (default: jnp.float32).
-
-    Notes
-    -----
-    JIT Compatibility:
-        This layer is designed to work with nnx.jit. Configuration parameters (input_space,
-        v_max) are treated as static and will be baked into the compiled function.
 
     References
     ----------
@@ -1065,20 +890,19 @@ class HyperboloidPLFCLinear(nnx.Module):
         x: Float[Array, "batch in_dim"],
         c: float,
     ) -> Float[Array, "batch out_dim"]:
-        """
-        Forward pass through the PLFC hyperboloid linear layer.
+        """Apply the layer.
 
         Parameters
         ----------
         x : Array of shape (batch, in_dim)
-            Input tensor. x.shape[-1] must equal self.in_dim.
+            Input tangent vectors or hyperboloid points, as set by ``input_space``.
         c : float
             Curvature of the input and output hyperboloid (positive).
 
         Returns
         -------
         res : Array of shape (batch, out_dim)
-            Output on the Hyperboloid manifold
+            Points on the hyperboloid with curvature ``c``.
         """
         return _hyperboloid_plfc_forward(
             x,
@@ -1093,29 +917,39 @@ class HyperboloidPLFCLinear(nnx.Module):
 
 
 class HyperboloidHTCLinear(nnx.Module):
-    """Hyperbolic Transformation Component with learnable linear transformation.
+    """Hyperbolic Transformation Component with a learnable linear map (Hypformer, Yang et al. 2024).
 
-    This module wraps a Euclidean linear layer with the HTC operation, enabling
-    learnable transformations between hyperboloid manifolds with different curvatures.
+    ``hyperboloid_htc`` with ``f(x) = x W + b``: the output's spatial part is
+    ``sqrt(c/c_out)·(x W + b)`` and its time coordinate is rebuilt for curvature ``c_out``, so the
+    layer can change the curvature.
+
+    The default init deliberately deviates from the reference: ``U(-a, a)`` with ``a = sqrt(3/in_dim)``
+    gives a per-layer input gain of about 1, which keeps the spread of the spatial coordinates
+    (without an activation the distance from the origin still grows by about 0.4 per layer).
+    ``init_scale=2*math.sqrt(3/(in_dim + out_dim - 1))`` restores Hypformer's Xavier-uniform init with
+    gain ``sqrt(2)``, made for its ReLU + LayerNorm regime; for bare ReLU stacks,
+    ``init_scale=sqrt(6/in_dim)`` offsets the ReLU's variance halving. A fixed bound such as
+    ``init_scale=0.02`` (the FHNN/FHCNN init) has a gain of about 0.09 at ``in_dim=65`` and freezes
+    stacks of depth 2 or more without a NaN. The default has been tested in shallow stacks (depth 2 or
+    less) behind a Euclidean trunk at ``c = 0.5``; in deep stacks without normalization, or at large
+    ``c``, any gain above 1 compounds with depth, so monitor the radius.
 
     Parameters
     ----------
     in_dim : int
-        Input ambient dimension (time coordinate included).
+        Ambient input dimension (time coordinate included).
     out_dim : int
-        Output ambient dimension (time coordinate included). The linear map produces the
-        ``out_dim - 1`` spatial coordinates; the time coordinate is reconstructed.
+        Ambient output dimension (time coordinate included). The linear map produces the
+        ``out_dim - 1`` spatial coordinates.
     rngs : nnx.Rngs
         Random number generators for parameter initialization.
     use_bias : bool, optional
-        Whether to include a bias term (default: True).
+        Whether to include a bias (default: True).
     init_scale : float or None, optional
-        Bound of the uniform weight initialization: weights are drawn from
-        Uniform(-init_scale, init_scale). The default ``None`` resolves to the
-        fan-in-aware, norm-preserving bound ``sqrt(3 / in_dim)`` (per-layer
-        input-Jacobian gain ~= 1; see Notes) (default: None).
+        Bound of the uniform kernel init ``U(-init_scale, init_scale)``; None (default) is
+        ``sqrt(3/in_dim)``. The bias starts at zero.
     eps : float, optional
-        Small value for numerical stability (default: 1e-7).
+        Floor under the squared time coordinate (default: 1e-7).
     dtype : DTypeLike or None, optional
         Compute and output dtype; ``None`` (the default) is the input's dtype. The input
         is cast to it and the parameters are cast to the compute dtype.
@@ -1127,43 +961,14 @@ class HyperboloidHTCLinear(nnx.Module):
     kernel : nnx.Param
         Weight matrix of shape (in_dim, out_dim - 1).
     bias : nnx.Param or None
-        Bias vector of shape (out_dim - 1,) if use_bias=True, else None.
+        Bias of shape (out_dim - 1,), or None without ``use_bias``.
     eps : float
-        Numerical stability parameter.
-
-    Notes
-    -----
-    Weight Initialization:
-        The default bound ``sqrt(3 / in_dim)`` gives unit input gain: ``U(-a, a)``
-        has entry std ``a / sqrt(3)``, and ``hyperboloid_htc`` applies no nonlinearity to the
-        matmul output, so the per-layer input-Jacobian RMS gain is
-        ``(a / sqrt(3)) * sqrt(in_dim) ~= 1``. It keeps the spread of the spatial
-        coordinates; without an activation the distance from the origin still grows by
-        about 0.4 per layer. A fixed bound such as ``U(-0.02, 0.02)`` (the init of the
-        FHNN/FHCNN layers, not of the Hypformer reference) is contractive at usual widths:
-        its gain ``0.02 / sqrt(3) * sqrt(in_dim)`` is ~0.09 at
-        ``in_dim=65``, so stacks of two or more layers collapse
-        input-dependent variation below the float32 noise floor. The stack then
-        becomes a constant map with near-zero gradients, and training does not move
-        from its first step.
-
-        The official Hypformer reference initializes with Xavier-uniform and gain
-        ``sqrt(2)``, i.e. ``bound = 2 * sqrt(3 / (in_dim + out_dim - 1))``
-        (per-layer gain ~= sqrt(2) at equal widths), intended for its
-        ReLU + LayerNorm regime where normalization absorbs the growth. Recover it
-        by passing that bound as ``init_scale``; for bare ReLU stacks without
-        normalization, the He-style ``init_scale = sqrt(6 / in_dim)`` compensates
-        the ReLU variance halving.
-
-        Caution: the default has been tested in shallow stacks (depth <= 2) behind a
-        Euclidean trunk at moderate curvature (c=0.5). In deep fully hyperbolic stacks
-        or at large ``c``, any gain above 1 compounds as ``gain**depth``; monitor the
-        output norms.
+        Floor under the squared time coordinate.
 
     See Also
     --------
-    hyperbolix.nn.hyperboloid_core.hyperboloid_htc : Core HTC function for functional transformations.
-    HyperboloidFHCNNLinear : Alternative hyperbolic linear layer with sigmoid scaling.
+    hyperbolix.nn.hyperboloid_core.hyperboloid_htc : The functional component.
+    HyperboloidFHCNNLinear : Linear layer with an optional sigmoid-set norm.
 
     References
     ----------
@@ -1202,16 +1007,10 @@ class HyperboloidHTCLinear(nnx.Module):
         dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
     ):
-        # Norm-preserving fan-in bound: U(-a, a) has entry std a/sqrt(3), and hyperboloid_htc applies
-        # no nonlinearity to the matmul output, so the per-layer input-Jacobian RMS gain
-        # is (a/sqrt(3)) * sqrt(in_dim) ~= 1 for a = sqrt(3/in_dim). Any fixed
-        # width-independent bound cannot hold gain ~= 1: a 0.02 bound gives gain
-        # ~0.09 at in_dim=65, so depth>=2 stacks contract input variation below
-        # the float32 noise floor (constant map, zero gradients, frozen training).
-        # in_dim counts the near-constant time column -- slightly conservative.
+        # Unit-gain fan-in bound (class docstring). in_dim counts the near-constant time column, which makes
+        # it slightly conservative.
         if init_scale is None:
-            # float(): see the note in HyperboloidILNNConv2D -- `float.__pow__` returns Any,
-            # so without it the narrowing from `float | None` to `float` does not happen.
+            # float(): `float.__pow__` returns Any, so without it the narrowing from `float | None` fails.
             init_scale = float((3.0 / in_dim) ** 0.5)
         out_spatial = out_dim - 1  # the linear map produces the spatial coordinates
         self.kernel = nnx.Param(
@@ -1232,27 +1031,25 @@ class HyperboloidHTCLinear(nnx.Module):
         c_out: float | None = None,
         return_space: bool = False,
     ) -> Float[Array, "batch out_dim"] | Float[Array, "batch out_dim_minus_1"]:
-        """Apply HTC linear transformation.
+        """Apply the layer.
 
         Parameters
         ----------
         x : Array of shape (batch, in_dim)
-            Input points on hyperboloid with curvature c.
+            Points on the hyperboloid with curvature ``c``.
         c : float
             Input curvature.
         c_out : float or None, optional
-            Output curvature. None (the default) means the same as ``c``, so the
-            output stays on the input's sheet.
+            Output curvature; None (the default) keeps ``c``.
         return_space : bool, optional
-            If True, return only the spatial components ``(batch, out_dim - 1)``
-            of the output point, already scaled by ``sqrt(c / c_out)``, i.e.
-            exactly ``y[..., 1:]`` of the full output (HELM ``LorentzLinear``'s
-            ``return_space``). The time coordinate is not computed (default: False).
+            If True, return only the spatial part ``(batch, out_dim - 1)``, bit for bit ``y[..., 1:]``
+            of the full output, without computing the time coordinate (HELM ``LorentzLinear``'s
+            ``return_space``; default: False).
 
         Returns
         -------
         y : Array of shape (batch, out_dim), or (batch, out_dim - 1) if return_space
-            Output points on hyperboloid with curvature c_out, or their spatial part.
+            Points on the hyperboloid with curvature ``c_out``, or their spatial part.
         """
         if self.dtype is not None:
             x = x.astype(self.dtype)
@@ -1260,82 +1057,64 @@ class HyperboloidHTCLinear(nnx.Module):
             c_out = c
 
         def linear_fn(z):
-            # Cast params to the working dtype so float64 weights (from global
-            # jax_enable_x64) don't promote a float32 computation to float64.
-            # Layer weight GEMM: no `precision` kwarg, so it follows JAX's own
-            # `jax_default_matmul_precision` (TF32 on Ampere/Hopper). See hyperbolix.utils.precision.
+            # Parameters in the working dtype, so float64 parameters (under x64) do not promote the forward.
+            # Layer weight GEMM: follows `jax_default_matmul_precision` (TF32 on Ampere/Hopper by default).
             out = jnp.matmul(z, self.kernel[...].astype(z.dtype))
             if self.bias is not None:
                 out = out + self.bias[...].astype(z.dtype)
             return out
 
-        # return_space: the scaled spatial part without the time coordinate, bit for bit y[..., 1:] of the full
-        # output. Under jit the forward already dropped the dead time reduction; the backward did not.
         return hyperboloid_htc(
             x, linear_fn, c, c_out=c_out, eps=self.eps, return_space=return_space
         )  # (..., out_dim) or (..., out_dim - 1)
 
 
 class HyperboloidFGGLinear(nnx.Module):
-    """Fast and Geometrically Grounded Lorentz linear layer.
+    """Fast and geometrically grounded (FGG) Lorentz linear layer (Klis et al. 2026).
 
-    Implements the FGG linear layer from Klis et al. 2026. The key insight is that
-    the sinh/arcsinh cancellation in the Lorentzian activation chain simplifies the
-    forward pass to: matmul with spacelike V matrix -> Euclidean activation ->
-    time reconstruction, avoiding per-layer ``expmap``/``logmap`` calls and
-    achieving linear growth of hyperbolic distance (vs logarithmic for Chen et al. 2022).
+    The Lorentzian activation chain collapses to one product with a spacelike matrix ``V``
+    (``build_spacelike_V``, the Minkowski metric absorbed), a Euclidean activation ``h`` and a time
+    rebuild, with no exponential or logarithmic map:
 
-    Forward pass:
-        1. Build spacelike V matrix from (U, b) with Minkowski metric absorbed
-        2. z = x @ V   (Minkowski inner products via a single matmul)
-        3. z = h(z)     (Euclidean activation, e.g. ReLU)
-        4. y_0 = sqrt(||z||^2 + 1/c)   (time reconstruction)
-        5. y = [y_0, z]   (on hyperboloid)
+        z = h(x @ V),   y = (sqrt(||z||^2 + 1/c), z).
+
+    The defaults ``init="fan_out"`` and ``init_bias=0.0`` deliberately deviate from the paper's init:
+    they keep the radius in unnormalized stacks (e.g. an RL backbone), where the reference's BatchNorm
+    regime does not apply. ``init="eye", init_bias=0.5`` restores the reference.
 
     Parameters
     ----------
     in_dim : int
-        Input ambient dimension (D_in + 1), including time component.
+        Ambient input dimension (D_in + 1).
     out_dim : int
-        Output ambient dimension (D_out + 1), including time component.
+        Ambient output dimension (D_out + 1).
     rngs : nnx.Rngs
         Random number generators for parameter initialization.
     activation : Callable or None, optional
-        Euclidean activation function applied after matmul (default: None).
+        Euclidean activation applied after the product (default: None).
     init : str, optional
-        Weight initialization scheme: ``"eye"``, ``"xavier"``, ``"kaiming"``,
-        ``"lorentz_kaiming"``, ``"fan_out"``, or ``"mlr"`` (default: ``"fan_out"``).
-        The ``"fan_out"`` default (std ``init_gain·sqrt(1/out_spatial)``) is norm-preserving,
-        a deliberate deviation from the Klis et al. 2026 classification reference: it suits
-        unnormalized stacks (e.g. an RL backbone feeding a bounded Poincare-ball projection), where the reference's BatchNorm
-        regime does not apply. Pass ``init="eye", init_bias=0.5`` to recover the
-        reference-style init.
+        Kernel init: ``"eye"``, ``"xavier"``, ``"kaiming"``, ``"lorentz_kaiming"``, ``"fan_out"`` or
+        ``"mlr"`` (default: ``"fan_out"``, normal with std ``init_gain/sqrt(out_dim - 1)``).
     use_weight_norm : bool, optional
-        If True, reparameterize U as ``softplus(kernel_scale) * v / ||v||`` per output
-        column (default: False). Note that ``init_gain`` and the ``"fan_out"`` scale are
-        renormalized away in this mode; each column's norm is ``softplus(kernel_scale)``.
+        If True, store each column of ``U`` as ``softplus(kernel_scale)·v/||v||`` (default: False);
+        ``init_gain`` and the ``"fan_out"`` scale are then normalized away.
     init_kernel_scale : float or None, optional
-        Column norm of U at init under ``use_weight_norm=True`` (default: None).
-        None keeps the reference init ``kernel_scale = sqrt(1/(in_dim + out_dim))``,
-        a column norm of ``softplus(sqrt(1/(in_dim + out_dim)))`` (about 0.7).
-        A float ``s > 0`` stores ``kernel_scale = softplus^-1(s)``.
+        Initial column norm under ``use_weight_norm=True`` (default: None). None keeps the
+        reference ``kernel_scale = sqrt(1/(in_dim + out_dim))``, a column norm of about 0.7; a float
+        ``s > 0`` stores ``kernel_scale = softplus^-1(s)``.
     init_bias : float, optional
-        Initial value for bias entries (default: 0.0). A zero bias removes the
-        ``~sqrt(out) * init_bias`` quadrature term that ``build_spacelike_V`` injects
-        into the time row (``-||w|| * sinh(-sqrt(c) * b / ||w||)``); pair with
-        ``"fan_out"`` for norm preservation.
+        Initial bias entries (default: 0.0). A zero bias removes the term
+        ``-||w|| sinh(-sqrt(c)·b/||w||)`` that ``build_spacelike_V`` adds to each column's time entry,
+        about ``sqrt(out)·init_bias`` in quadrature; pair it with ``"fan_out"`` for norm preservation.
     init_gain : float or None, optional
-        Multiplier on the random init. With ``init="fan_out"`` it sets the effective column std
-        to ``init_gain / sqrt(out_spatial)``. No-op for ``"eye"``; renormalized away under
-        ``use_weight_norm=True``. None (default) picks it from ``activation`` under ``"fan_out"``
-        without weight normalization: 1 without an activation, ``√2`` with ``jax.nn.relu`` (both
-        keep ``E[sinh²(√c·r)]`` of the input radius ``r``), and a ``ValueError`` for any other
-        activation, which needs an explicit value. For every other scheme and under
-        ``use_weight_norm=True``, None is 1 for every activation, so ``init="lorentz_kaiming"`` or
-        ``"eye"`` draw the reference's weights. ``init_gain=1.0`` draws without a gain for every
-        activation.
+        Multiplier on the random init; no effect on ``"eye"`` or under ``use_weight_norm=True``.
+        None (default) under ``"fan_out"`` without weight normalization is 1 without an activation
+        and ``√2`` with ``jax.nn.relu``, both keeping ``E[sinh²(√c·r)]`` of the input radius ``r``;
+        any other activation raises ``ValueError`` and needs an explicit value. For every other
+        scheme, and under weight normalization, None is 1, so ``"eye"`` and ``"lorentz_kaiming"``
+        draw the reference's weights.
     eps : float, optional
-        Numerical stability floor (default: 1e-7).
+        Added to the squared column norms of ``U``, in the norm and in the zero-column gate (default: 1e-7).
     dtype : DTypeLike or None
         Compute and output dtype; None (default) uses the input's dtype.
     param_dtype : DTypeLike
@@ -1390,8 +1169,6 @@ class HyperboloidFGGLinear(nnx.Module):
         self.eps = eps
         self.dtype = dtype
 
-        # Euclidean weight U (I, O). Default "fan_out" std sqrt(1/out_spatial) is
-        # norm-preserving; init_gain scales the random init (no-op for "eye").
         U_init = _fgg_weight_init(
             rngs.params(),
             in_spatial,
@@ -1405,9 +1182,8 @@ class HyperboloidFGGLinear(nnx.Module):
             use_weight_norm=use_weight_norm,
         )
 
-        # Weight normalization: decompose kernel = softplus(kernel_scale) * kernel_dir / ||kernel_dir||
+        # Weight normalization: kernel = softplus(kernel_scale) * kernel_dir / ||kernel_dir||
         if use_weight_norm:
-            # Reference: kernel_dir from the init scheme (normalized in forward), kernel_scale fixed magnitude
             self.kernel_dir = nnx.Param(U_init)  # (I, O) direction
             if init_kernel_scale is None:
                 g_init_val = jnp.sqrt(jnp.asarray(1.0 / (in_dim + out_dim), dtype=init_dtype(param_dtype)))
@@ -1417,7 +1193,6 @@ class HyperboloidFGGLinear(nnx.Module):
         else:
             self.kernel = nnx.Param(U_init)  # (I, O)
 
-        # Bias: init to init_bias
         self.bias = nnx.Param(jnp.full((out_spatial,), init_bias, dtype=param_dtype))  # (O,)
 
     def _get_kernel(self, dtype: DTypeLike | None = None) -> jax.Array:
@@ -1439,24 +1214,21 @@ class HyperboloidFGGLinear(nnx.Module):
         x: Float[Array, "batch in_dim"],
         c: float,
     ) -> Float[Array, "batch out_dim"]:
-        """Forward pass through the FGG linear layer.
+        """Apply the layer.
 
         Parameters
         ----------
         x : Array, shape (B, Ai)
-            Input points on the hyperboloid with curvature ``c``.
-            Ai = in_dim (ambient dimension).
+            Points on the hyperboloid with curvature ``c``, ``Ai = in_dim``.
         c : float
             Curvature of the input and output hyperboloid (positive).
 
         Returns
         -------
         y_BAo : Array, shape (B, Ao)
-            Output points on the hyperboloid with curvature ``c``.
-            Ao = out_dim (ambient dimension).
+            Points on the hyperboloid with curvature ``c``, ``Ao = out_dim``.
         """
         x_BAi = _cast_to_compute_dtype(self.dtype, x)  # (B, Ai)
-        # The weight-norm kernel (softplus, column norms) in the wider of the parameter and input
-        # dtypes, like V in `_fgg_linear_forward`; a no-op for equal dtypes.
+        # The weight-norm kernel in the wider of the parameter and input dtypes, like V in `_fgg_spacelike_V`.
         U_IO = self._get_kernel(dtype=jnp.promote_types(self.bias[...].dtype, x_BAi.dtype))  # (I, O)
         return _fgg_linear_forward(x_BAi, U_IO, self.bias[...], c, self.activation, self.eps)

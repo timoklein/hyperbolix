@@ -1,5 +1,8 @@
 # Developer Guide
 
+This guide sets up a development checkout and gives the checks, conventions and steps for
+adding a manifold, a layer or documentation.
+
 ## Setup
 
 ```bash
@@ -9,36 +12,27 @@ uv sync --locked --dev
 uv run pre-commit install
 ```
 
-Source is in `hyperbolix/` (`manifolds/`, `nn/`, `optim/`,
-`decomposition/`, `distributions/`, `utils/`), tests in `tests/`, docs in `docs/`.
-Update dependencies with `uv lock --upgrade` (or `--upgrade-package jax`), then
-`uv sync --locked --dev`.
+The source is in `hyperbolix/` (`manifolds/`, `nn/`, `optim/`, `decomposition/`,
+`distributions/`, `utils/`), the tests in `tests/`, the docs in `docs/`. Update dependencies with
+`uv lock --upgrade` (or `--upgrade-package jax`), then `uv sync --locked --dev`.
 
-`main` is the released code; release tags follow `vMAJOR.MINOR.PATCH`. Branch
-as `feat/<short-name>` (e.g. `feat/klein-manifold`) or `fix/<short-name>` (e.g.
+`main` is the released code, and release tags follow `vMAJOR.MINOR.PATCH`. Name branches
+`feat/<short-name>` (e.g. `feat/klein-manifold`) or `fix/<short-name>` (e.g.
 `fix/float32-stability`). Contributions are welcome as pull requests with tests.
 
-## Checks & tests
+## Checks and tests
 
-Pre-commit hooks (`.pre-commit-config.yaml`) run on staged files:
-
-- Ruff lint (`--fix`, import sorting included: rule `I` in `pyproject.toml`) and Ruff format
-- Pyright on `hyperbolix/`
-- trailing whitespace, end-of-file, YAML/TOML syntax, merge-conflict markers, large files (>500 KB), file names that differ only in case, debug statements
-
-If a hook fixes files, re-stage and commit again. Don't use `--no-verify`; fix
-the underlying problem.
+The pre-commit hooks (`.pre-commit-config.yaml`) run Ruff lint with `--fix` (import sorting
+included), Ruff format, Pyright on `hyperbolix/` and the standard file checks on staged files.
+If a hook fixes files, stage them again and commit. Do not use `--no-verify`; fix the
+underlying problem.
 
 ```bash
 uv run pre-commit run --all-files   # all hooks on all files (--verbose to debug)
 uv run ruff check hyperbolix tests
 uv run ruff format hyperbolix tests
-uv run pyright hyperbolix           # or one file, e.g. hyperbolix/manifolds/poincare.py; --watch to re-check
-```
+uv run pyright hyperbolix           # or one file; --watch to re-check
 
-Pyright is configured in `pyproject.toml` (`[tool.pyright]`, `typeCheckingMode = "basic"`).
-
-```bash
 # All tests, on all cores (~9 min on 48 workers; hours single-process)
 uv run pytest -n auto
 
@@ -48,51 +42,49 @@ uv run pytest tests/nn/test_hyperboloid_fgg.py
 uv run pytest tests/test_manifolds.py::test_dist_properties -v
 
 # Fast slice: dimension 2, float32 only (ids read manifold-curvature-dtype-seed-dimension,
-# e.g. [PoincareBall-c1-float32-10-2]; 131 of 729 tests in test_manifolds.py)
+# e.g. [PoincareBall-c1-float32-10-2])
 uv run pytest tests/test_manifolds.py -k "float32-10-2"
 ```
 
-Out of memory: use fewer xdist workers (`-n 4`) or the `-k "float32-10-2"` slice.
-Passes locally but fails in CI: check `uv lock --check` and `.python-version`
-(the Python version CI uses).
+When the tests run out of memory, use fewer xdist workers (`-n 4`) or the fast slice. When they
+pass locally but fail in CI, check `uv lock --check` and `.python-version`, the Python version
+CI uses.
 
 ### Running the test suite on a GPU
 
-The float32 bounds in the tests are measured on CPU, which CI uses. The suite passes on an A100
-too. A few tests cannot hold their CPU bound on a GPU: they take a GPU bound or reference from
-the session fixture `on_gpu` (`tests/conftest.py`, true when JAX's default backend is a GPU),
-and on CPU every test checks what it checked before. Each GPU bound covers the value measured
-on an A100 by a factor of about 1.5 to 2, and the test states both. `grep -rn on_gpu tests/`
-lists these tests. Two GPU processes can compile the same program differently under load; the
-user guide's page "Precision on GPUs" gives the XLA flag that makes the program independent of
-the load. A test that compares two compiled programs bit for bit can therefore fail on a busy GPU
-(two did, by 4 ulp and by 9.5e-7): rerun it with that flag, and if it then passes, give it an
-`on_gpu` bound.
+The float32 bounds in the tests are measured on the CPU, which CI uses, and the suite passes on
+an A100 too. The few tests that cannot hold their CPU bound on a GPU take a GPU bound or
+reference from the session fixture `on_gpu` (`tests/conftest.py`, true when JAX's default
+backend is a GPU); `grep -rn on_gpu tests/` lists them. A GPU bound covers the value measured on
+an A100 by a factor of about 1.5 to 2, and the test states both. Two GPU processes can compile
+the same program differently under load, so a test that compares two compiled programs bit for
+bit can fail on a busy GPU. Rerun it with `XLA_FLAGS=--xla_gpu_experimental_enable_fusion_autotuner=false`,
+which makes the program independent of the load
+([Precision on GPUs](https://timoklein.github.io/hyperbolix/latest/user-guide/numerical-stability/precision-on-gpus/#differences-between-backends-and-processes));
+if it then passes, give it an `on_gpu` bound.
 
 ### The barriers in the Möbius `expmap`
 
-The Poincaré and stereographic `expmap` (`hyperbolix/manifolds/_gyrovector_core.py`) materialize
-both Gram-Schmidt passes with `jax.lax.optimization_barrier`, so that every consumer reads one
-copy. Without them an A100 recomputed a pass in each fusion, and tiny antiparallel steps from a
-base point at the cap left the ball by up to 16 %. Inside a larger jitted program the barriers
-change fusion, so results move at rounding level. Keep the barriers when editing `expmap`.
+The Poincaré and stereographic `expmap` (`hyperbolix/manifolds/_gyrovector_core.py`)
+materialize both Gram-Schmidt passes with `jax.lax.optimization_barrier`, so that every
+consumer reads one copy. Without them an A100 recomputed a pass in each fusion, and tiny
+antiparallel steps from a base point at the cap left the ball by up to 16 %. Keep the barriers
+when editing `expmap`. Inside a larger jitted program they change fusion, so results move at
+rounding level.
 
 ## CI
 
-CI (`.github/workflows/ci.yaml`) runs on pushes to `main` and on pull requests:
-Lint (Ruff lint and format check), Type Check (Pyright) and Test (pytest,
-parallelized across test suites). All must pass before merging. A branch without
-a pull request is not tested; open one (a draft is enough) to run CI on it. The docs build
-(`.github/workflows/docs.yml`) runs on pushes to `main` and on pull requests to
-`main`, and deploys the site from `main`.
-
-Caching is off: `uv sync --locked --dev` takes about 7 s with or without a cache
-(see the comment in `ci.yaml`).
+CI (`.github/workflows/ci.yaml`) runs on pushes to `main` and on pull requests: Lint (Ruff lint
+and format check), Type Check (Pyright) and Test (pytest, parallelized across test suites). All
+must pass before merging. A branch without a pull request is not tested; open one (a draft is
+enough) to run CI on it. The docs build (`.github/workflows/docs.yml`) runs on pushes to `main`
+and on pull requests to `main`, and deploys the site from `main`.
 
 ## Conventions
 
-Tensor/array local variables carry **shape suffixes**, one capital letter per
-dimension. The dimension key:
+Tensor and array local variables carry shape suffixes, one capital letter per dimension. Each
+file that uses them starts with a `Dimension key:` docstring that lists its letters. The
+library's letters:
 
 | Letter | Dimension |
 |--------|-----------|
@@ -117,98 +109,73 @@ sub_BPD = jnp.transpose(sub_PBD, (1, 0, 2))      # reorder to (B, P, D)
 res_BP = 2 * z_norm_P1.T * signed_dist2hyp_BP  # z_norm.T broadcasts (1, P) over (B, P)
 ```
 
-- Flattened dims get compound suffixes (`x_flat_NC`) and a comment explaining the merge
-- `_B1` for `keepdims=True` results; `_P1.T` or `_1P` for transposed broadcasts
-- Each file that uses shape suffixes starts with a `Dimension key:` docstring listing its letters
-
-The numerics and weight-initialization rules are in `CLAUDE.md` at the
-repository root.
+A flattened dimension gets a compound suffix (`x_flat_NC`) and a comment that explains the
+merge; a `keepdims=True` result ends in `_B1`, a transposed broadcast in `_P1.T` or `_1P`. The
+numerics and weight-initialization rules are in `CLAUDE.md` at the repository root.
 
 ## Extending Hyperbolix
 
-This section covers the three most common contributor tasks: adding a manifold,
-adding a neural network layer, and contributing documentation.
+### Adding a new manifold
 
-### Adding a New Manifold
-
-1. **Implement the `Manifold` protocol** (`hyperbolix/manifolds/protocol.py`)
-   on a new class. Required methods, all single-point `(dim,) → scalar` or
-   `(dim,) → (dim,)`:
+1. **Implement the `Manifold` protocol** (`hyperbolix/manifolds/protocol.py`) on a new class.
+   The required methods are all single-point, `(dim,) → scalar` or `(dim,) → (dim,)`:
     - `origin`, `proj`, `dist`, `dist_0`
     - `expmap`, `expmap_0`, `logmap`, `logmap_0`
     - `addition`, `gyro_difference`, `scalar_mul`, `retraction`
     - `ptransp`, `ptransp_0`
     - `tangent_inner`, `tangent_norm`, `tangent_proj`
     - `egrad2rgrad`, `is_in_manifold`, `is_in_tangent_space`
-    - a `dtype` attribute, `_cast`, and `_cast_c` (inherit from `ManifoldBase` to get
-      these and the dtype casting)
-2. **Add to exports**: `hyperbolix/manifolds/__init__.py`.
-3. **Wire into tests**: extend `manifold_and_c` in `tests/conftest.py` so
-   your manifold gets exercised by the shared test suite (parametrized over
-   seeds, dtypes, dims, and random curvatures).
-4. **Add the manifold-specific test file** under `tests/` covering operations
-   not covered by the shared suite (e.g. `tests/test_my_manifold.py`).
-5. **Document it**:
-    - API reference: add a `:::` autoreference block in
-      `docs/api-reference/manifolds.md`.
-    - User guide: add a row to the "Choosing a Manifold" decision table in
-      `docs/user-guide/manifolds.md` and update its
-      `Dimension and Curvature Conventions` section if needed.
+    - a `dtype` attribute, `_cast` and `_cast_c` (inherit from `ManifoldBase` to get these and
+      the dtype casting)
+2. **Export it** from `hyperbolix/manifolds/__init__.py`.
+3. **Add it to the shared tests**: extend `manifold_and_c` in `tests/conftest.py`, which
+   parametrizes the shared suite over seeds, dtypes, dimensions and random curvatures.
+4. **Test what the shared suite does not cover** in a file of its own, e.g.
+   `tests/test_my_manifold.py`.
+5. **Document it**: a `:::` block in `docs/api-reference/manifolds.md`, and a row in the
+   "Choosing a manifold" table of `docs/user-guide/manifolds.md` (update its "Dimension and
+   curvature conventions" section if needed).
 
-Manifolds themselves stay plain, immutable Python classes that store no
-curvature — don't add a `c` attribute, a `learnable=True` constructor flag, or
-a `_c_raw` parameter to a manifold. Every manifold method takes `c` at call
-time (including `Euclidean`). Learnable curvature is a separate concern: attach
-a `hyperbolix.utils.curvature.LearnableCurvature` instance (an `nnx.Module`) on
-the *caller's* model and pass its output as `c` at call time; no changes to the
-manifold class are needed to support it.
+A manifold stays a plain, immutable Python class that stores no curvature: do not add a `c`
+attribute, a `learnable=True` constructor flag or a `_c_raw` parameter. Every method takes `c`
+at call time, `Euclidean` included. A learnable curvature needs no change to the manifold: the
+caller's model holds a `LearnableCurvature` (an `nnx.Module`) and passes its output as `c`.
 
-### Adding a New NN Layer
+### Adding a new layer
 
-1. **Follow the 2.0 dimension convention**: every dimension argument equals the
-   last axis of the tensor passed or returned — ambient `d + 1` (time
-   coordinate at index 0) for every `Hyperboloid` layer, normalization,
-   pooling, and positional encoding, and spatial `d` for all other models
-   (`Poincare`, `ProperVelocity`, `Klein`, `HalfSpace`, `Stereographic`,
-   `Euclidean`). See [Manifolds Guide § Dimension and Curvature
-   Conventions](https://timoklein.github.io/hyperbolix/latest/user-guide/manifolds/#dimension-and-curvature-conventions)
+1. **Follow the dimension convention**: every dimension argument equals the last axis of the
+   tensor passed or returned. That is the ambient `d + 1` (time coordinate at index 0) for every
+   `Hyperboloid` layer, normalization, pooling and positional encoding, and the spatial `d` for
+   all other models. See
+   [Dimension and curvature conventions](https://timoklein.github.io/hyperbolix/latest/user-guide/manifolds/#dimension-and-curvature-conventions)
    (`docs/user-guide/manifolds.md#dimension-and-curvature-conventions`).
-2. **Use the family's init scale.** Standard He/Xavier is too large for most
-   hyperbolic layers; reuse the convention of the closest family (fan-in
-   uniform for `HyperboloidHTCLinear`, norm-preserving fan-out normal with
-   `init="fan_out"` and automatic `init_gain=None` for FGG —
-   `init="eye"`/`"lorentz_kaiming"` restores the older BatchNorm-regime
-   reference — `init="row_norm"` for `PoincarePPLinear` and
-   `HyperboloidPLFCLinear`, etc.). See
+2. **Use the init scale of the closest layer family.** Standard He or Xavier init is too large
+   for most hyperbolic layers. The families use fan-in uniform (`HyperboloidHTCLinear`),
+   norm-preserving fan-out normal with `init="fan_out"` and the automatic `init_gain=None` (FGG,
+   where `init="eye"` or `"lorentz_kaiming"` restores the older BatchNorm-regime reference), and
+   `init="row_norm"` (`PoincarePPLinear`, `HyperboloidPLFCLinear`). See
    `docs/user-guide/nn-layers.md#initialization-scales`.
-3. **Layer constructor and call conventions**:
-    - Make all constructor arguments keyword-only (`def __init__(self, *, ...)`)
-      and instantiate or call manifold helpers internally rather than accepting
-      a manifold object
-    - Accept `dtype: DTypeLike | None = None` (compute and output dtype; `None`
-      follows the input dtype), `param_dtype: DTypeLike = jnp.float32`, and
-      `rngs: nnx.Rngs`
-    - Name trainable params `kernel` and `bias`, and use the unified init
-      arguments (`init`, `init_scale`, `init_gain`, `init_bias`, `norm_eps`)
-    - Accept `c` at **call time**, never in `__init__` (except the `c` tag
-      forwarded to `ManifoldParam`), with call signature `(x, c, ...)` and all
-      post-`c` arguments (such as optional `c_out`) keyword-only
-4. **Add tests** under `tests/nn/test_<your_layer>.py`, parametrized
-   over the standard fixtures (`seed_jax`, `dtype`, `manifold_and_c`).
-   Include at minimum: forward shape, JIT compatibility, gradient finite-ness,
-   and an init-distribution sanity check.
-5. **Export** from `hyperbolix/nn/__init__.py` and add to its `__all__`.
-6. **Document it**:
-    - API reference: add a `:::` autoreference to the relevant page under
-      `docs/api-reference/nn-layers/` (e.g. `linear.md`, `convolutional.md`,
-      `regression.md`) — that's a directory of per-family pages, not a
-      single file.
-    - User guide: add a row to the relevant decision table in
-      `docs/user-guide/nn-layers.md`.
+3. **Follow the constructor and call conventions**:
+    - all constructor arguments keyword-only (`def __init__(self, *, ...)`); the layer builds
+      the manifold helpers it needs instead of accepting a manifold object;
+    - `dtype: DTypeLike | None = None` (compute and output dtype; `None` follows the input),
+      `param_dtype: DTypeLike = jnp.float32` and `rngs: nnx.Rngs`;
+    - trainable parameters named `kernel` and `bias`, and the shared init arguments `init`,
+      `init_scale`, `init_gain`, `init_bias` and `norm_eps`;
+    - `c` at call time, never in `__init__` (except the `c` tag forwarded to `ManifoldParam`),
+      with the call signature `(x, c, ...)` and every argument after `c` (such as an optional
+      `c_out`) keyword-only.
+4. **Add tests** in `tests/nn/test_<your_layer>.py`, parametrized over the standard fixtures
+   (`seed_jax`, `dtype`, `manifold_and_c`): at least the forward shape, JIT compatibility,
+   finite gradients and a check of the init distribution.
+5. **Export it** from `hyperbolix/nn/__init__.py` and add it to `__all__`.
+6. **Document it**: a `:::` block on the page of its family under `docs/api-reference/nn-layers/`
+   (`linear.md`, `convolutional.md`, `regression.md`, ...), and a row in the decision table of
+   `docs/user-guide/nn-layers.md`.
 
 ## Docs workflow
 
-The docs site is built with MkDocs + Material + mkdocstrings.
+The docs site is built with MkDocs, Material and mkdocstrings.
 
 ```bash
 # Once per checkout: vendor MathJax (gitignored)
@@ -217,19 +184,12 @@ uv run python scripts/vendor_mathjax.py
 # Live-reload local preview
 uv run mkdocs serve
 
-# Strict build (matches CI; fails on broken cross-links and warnings)
+# Strict build (as in CI; fails on broken cross-links and warnings)
 uv run mkdocs build --strict
 ```
 
-Where content goes:
-
-- **`docs/user-guide/`**: decision tables, conventions, composition patterns,
-  pitfalls; not per-symbol reference.
-- **`docs/api-reference/`**: `:::` autoreference blocks, plus a one-paragraph
-  intro per new module.
-- **`docs/getting-started.md` / `docs/index.md`**: only user-facing features
-  (a new manifold counts; an internal refactor doesn't).
-- **`docs/changelog.md`**: every feature, breaking change or notable bug fix
-  gets an `[Unreleased]` entry under `### Added` / `### Changed` / `### Fixed`.
-
-Run the strict build before pushing docs changes: CI uses the same flag.
+The user guide (`docs/user-guide/`) holds decision tables, conventions, composition patterns
+and pitfalls; the API reference (`docs/api-reference/`) holds the `:::` blocks and a
+one-paragraph introduction per module. `docs/getting-started.md` and `docs/index.md` list only
+user-facing features. Every feature, breaking change or notable bug fix gets an `[Unreleased]`
+entry in `docs/changelog.md` under `### Added`, `### Changed` or `### Fixed`.

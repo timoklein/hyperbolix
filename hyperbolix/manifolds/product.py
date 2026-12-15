@@ -1,42 +1,9 @@
-"""Product manifold - combines multiple sub-manifolds into a single space.
+"""Product manifold ``M1 x M2 x ... x Mn`` of single manifolds, each with its own curvature.
 
-A product manifold P = M1 x M2 x ... x Mn where each Mi can be any manifold
-(Poincaré, Hyperboloid, Euclidean, ProperVelocity). Each factor has its own
-curvature, supplied **at call time** as a per-factor sequence ``c`` — there
-is no scalar broadcast.
-
-Points are represented as flat concatenated arrays of shape (total_dim,).
-All single-point operations follow the vmap-native pattern: use jax.vmap
-for batching.
-
-Per-factor curvature contract
------------------------------
-Every geometry method takes a positional ``c: Curvature`` argument that must
-be a sequence of length ``n_factors``. ``c[i]`` is routed into the i-th
-factor. There is no default and no scalar broadcast — callers must pass the
-per-factor sequence explicitly: a tuple of floats, or the outputs of
-``LearnableCurvature`` modules for trainable curvatures.
-
-    >>> import jax
-    >>> import jax.numpy as jnp
-    >>> from hyperbolix.manifolds import ProductManifold, Hyperboloid, Poincare
-    >>>
-    >>> product = ProductManifold((Hyperboloid(), 5), (Poincare(), 3))
-    >>> c = (1.0, 0.1)
-    >>> x = product.origin(c, dim=8)             # shape (8,)
-    >>> parts = product.split(x)                 # (array(5,), array(3,))
-    >>>
-    >>> # Batch distance with vmap (broadcast c across the batch with None)
-    >>> x_batch = jnp.broadcast_to(x, (4, 8))
-    >>> y_batch = jnp.broadcast_to(x, (4, 8))
-    >>> dist_batch = jax.vmap(product.dist, in_axes=(0, 0, None))
-    >>> distances = dist_batch(x_batch, y_batch, c)
-
-JIT Compilation & Batching
----------------------------
-Python for-loops over factors unroll at JIT trace time since the product
-structure is static. Each iteration traces a different code path (different
-manifold type), which is correct and efficient.
+A point is the flat concatenation of its factor points, shape ``(total_dim,)``; batch with
+``jax.vmap``. Every geometry method takes ``c`` as a sequence of ``n_factors`` curvatures, with no
+default and no scalar broadcast. The loops over factors unroll at trace time, since the product
+structure is static.
 
 References:
     Gu et al. "Learning Mixed-Curvature Representations in Product Spaces."
@@ -55,43 +22,38 @@ from .protocol import Curvature, ScalarCurvature
 
 
 class ProductManifold:
-    """Product manifold P = M1 x M2 x ... x Mn.
+    """Product manifold ``P = M1 x M2 x ... x Mn``.
 
-    Each factor is specified as ``(manifold_instance, dim)`` where ``dim`` is
-    the point dimension (array slice width): ambient for Hyperboloid (d+1, at least 2),
-    spatial for Poincaré/Euclidean/ProperVelocity (d, at least 1).
+    Each factor is a ``(manifold_instance, dim)`` pair, ``dim`` the width of its slice of the point:
+    ambient for ``Hyperboloid`` (``d + 1``, at least 2), spatial for the other models (``d``, at least
+    1). The curvature is passed at call time as one scalar per factor,
+    ``product.dist(x, y, (c0, c1, ...))``; nothing is stored, and the product has no ``c`` attribute.
+    It satisfies the ``Manifold`` protocol with ``c`` typed as ``Curvature``.
 
-    Curvature is supplied at call time as a per-factor sequence:
+    Parameters
+    ----------
+    *factors : tuple of (ManifoldBase, int)
+        The ``(manifold_instance, dim)`` pairs; at least one.
+    dtype : jnp.dtype, optional
+        Dtype of every computation (default: ``jnp.float32``). Every factor must have been built with
+        this dtype; a mismatch raises ``ValueError``.
 
-        product.dist(x, y, (c0, c1, ...))
+    Examples
+    --------
+    >>> from hyperbolix.manifolds import Hyperboloid, Poincare, ProductManifold
+    >>> product = ProductManifold((Hyperboloid(), 5), (Poincare(), 3))
+    >>> c = (1.0, 0.1)
+    >>> x = product.origin(c, dim=product.total_dim)
+    >>> y = product.origin(c, dim=product.total_dim)
+    >>> parts = product.split(x)
+    >>> d = product.dist(x, y, c)
 
-    Like every manifold, neither the product nor its factors store a curvature.
+    From a signature (repeated factors):
 
-    ProductManifold satisfies the ``Manifold`` protocol with ``c`` typed as
-    ``Curvature`` (a union of scalar and sequence-of-scalars), so generic code
-    written against ``Manifold`` accepts product instances too. The product
-    itself has **no ``c`` attribute** — there is no single scalar curvature.
-
-    Args:
-        *factors: Tuples of ``(manifold_instance, dim)``. At least one required.
-        dtype: Target JAX dtype for computations (default: jnp.float32). Every factor must have
-            been built with this dtype; a mismatch raises ``ValueError``.
-
-    Examples:
-        >>> from hyperbolix.manifolds import Hyperboloid, Poincare, ProductManifold
-        >>> product = ProductManifold((Hyperboloid(), 5), (Poincare(), 3))
-        >>> c = (1.0, 0.1)
-        >>> x = product.origin(c, dim=product.total_dim)
-        >>> y = product.origin(c, dim=product.total_dim)
-        >>> parts = product.split(x)
-        >>> d = product.dist(x, y, c)
-
-        From a signature (repeated factors):
-
-        >>> product = ProductManifold.from_signature(
-        ...     (Hyperboloid, 3, 8),  # 8 copies of 3D-ambient Hyperboloid
-        ...     (Poincare, 2, 4),     # 4 copies of 2D Poincaré
-        ... )
+    >>> product = ProductManifold.from_signature(
+    ...     (Hyperboloid, 3, 8),  # 8 copies of 3D-ambient Hyperboloid
+    ...     (Poincare, 2, 4),     # 4 copies of 2D Poincaré
+    ... )
     """
 
     def __init__(
@@ -138,12 +100,10 @@ class ProductManifold:
     _cast = ManifoldBase._cast
 
     def _validate_c(self, c: Curvature) -> Sequence[ScalarCurvature]:
-        """Validate a per-factor curvature sequence.
+        """Return ``c`` unchanged if it is a sequence of ``n_factors`` curvatures.
 
-        Raises ``TypeError`` if ``c`` has no length (e.g. a scalar passed by
-        mistake) and ``ValueError`` if its length does not match
-        ``n_factors``. Returns ``c`` unchanged on success so the validation
-        can be inlined at the top of each method.
+        Raises ``TypeError`` if ``c`` has no length (a scalar passed by mistake) and ``ValueError``
+        if its length is not ``n_factors``.
         """
         try:
             n = len(c)  # type: ignore[arg-type]
@@ -183,9 +143,8 @@ class ProductManifold:
     def combine(self, *parts: Array) -> Float[Array, "total_dim"]:
         """Combine per-factor components into a product point, in the product's dtype.
 
-        Each part is cast to the product's dtype, so float64 or integer parts (such as a
-        hand-written origin ``[0, 0]``) are converted to the product's dtype. Lists and
-        NumPy arrays are accepted as parts.
+        Each part, a list or array of any dtype (such as a hand-written ``[0, 0]``), is cast to the
+        product's dtype.
         """
         if len(parts) != len(self._factors):
             raise ValueError(f"Expected {len(self._factors)} parts, got {len(parts)}")
@@ -196,9 +155,8 @@ class ProductManifold:
     def origin(self, c: Curvature, *, dim: int) -> Float[Array, "total_dim"]:
         """Construct the product origin point under per-factor curvatures.
 
-        ``dim`` is the length of the returned point and must equal ``total_dim``; it is taken so that
-        every model's ``origin`` has the same signature. Uses ``expmap_0(zeros, c[i])`` per factor,
-        which returns the manifold origin for all manifold types without isinstance checks.
+        ``dim`` must equal ``total_dim``; it is taken so that every model's ``origin`` has the same
+        signature. Each factor's origin is its ``expmap_0`` of the zero vector.
         """
         if _point_dim(dim) != self._total_dim:
             raise ValueError(f"dim must equal the product's total_dim {self._total_dim}, got {dim}")
@@ -389,8 +347,7 @@ class ProductManifold:
     ) -> Float[Array, ""]:
         """Riemannian norm (sqrt of tangent inner product with itself).
 
-        ``safe_sqrt``, not a bare ``jnp.sqrt``: at ``v = 0`` the inner product is exactly 0, where
-        ``sqrt'`` is infinite and reverse-mode AD forms ``0 * inf = NaN`` for the whole row.
+        ``safe_sqrt``: at ``v = 0`` a bare ``sqrt`` has an infinite derivative and the gradient is NaN.
         """
         return safe_sqrt(floor_at(self.tangent_inner(v, v, x, c), 0.0))
 
@@ -447,9 +404,7 @@ class ProductManifold:
         Call ``component_dist`` for the per-factor distances.
         """
         d_per_factor = self.component_dist(x, y, c)
-        # `safe_norm` over the per-factor distances: the L2 combination is a Euclidean norm, so
-        # the primitive applies directly. Exact 0 with an exactly-zero gradient when every factor
-        # distance is 0 (x == y), where the bare `sqrt(sum(d**2))` had an infinite derivative.
+        # `safe_norm`: exact 0 with a zero gradient at x == y, where `sqrt(sum(d**2))` has an infinite one.
         return safe_norm(d_per_factor)
 
     def dist_0(
@@ -461,9 +416,7 @@ class ProductManifold:
         cs = self._validate_c(c)
         x = self._cast(x)
         parts = self.split(x)
-        # Stack the per-factor distances themselves, not their squares, and let `safe_norm` do the
-        # L2 combination: nothing is squared (no overflow at large factor distances) and the
-        # gradient at the product origin is exactly 0 instead of NaN.
+        # `safe_norm` of the distances, not a root of their squares: no overflow, and a zero gradient at the origin.
         d_per_factor = jnp.stack([m.dist_0(p, c_i) for m, p, c_i in zip(self._factors, parts, cs, strict=True)])
         return safe_norm(d_per_factor)
 
@@ -484,12 +437,8 @@ class ProductManifold:
     ) -> Float[Array, ""]:
         """Min product distance: d = min d_i.
 
-        Warning:
-            This is NOT a true metric: positive-definiteness fails. Two
-            distinct points ``x != y`` that agree on any single factor
-            (``x_i == y_i``) yield ``d = 0``. Use only when the
-            "closest-factor" interpretation is semantically intended;
-            for an actual distance use ``dist`` (L2) or ``dist_l1``.
+        Not a metric: two distinct points that agree on one factor have ``d = 0``. For a distance use
+        ``dist`` (L2) or ``dist_l1``.
         """
         return jnp.min(self.component_dist(x, y, c))
 
@@ -503,8 +452,7 @@ class ProductManifold:
     ) -> Array:
         """Check if point is on product manifold (all factors valid).
 
-        ``atol`` is forwarded unchanged to every factor, so ``None`` lets each factor resolve
-        its own dtype-aware default (:func:`~hyperbolix.manifolds._base.default_atol`).
+        ``atol`` is forwarded to every factor; ``None`` gives each factor its own default.
         """
         cs = self._validate_c(c)
         x = self._cast(x)
@@ -539,26 +487,33 @@ class ProductManifold:
     ) -> "ProductManifold":
         """Create product manifold from a signature specification.
 
-        Each spec is ``(ManifoldClass, dim, count)``: ``count`` factors of ``ManifoldClass`` with
-        point dimension ``dim``. The curvatures are passed at call time, one per factor.
+        The curvatures are passed at call time, one per factor.
 
-        Args:
-            *specs: Signature 3-tuples as described above.
-            dtype: Target JAX dtype.
+        Parameters
+        ----------
+        *specs : tuple of (type, int, int)
+            ``(ManifoldClass, dim, count)``: ``count`` factors of ``ManifoldClass`` with point
+            dimension ``dim``.
+        dtype : jnp.dtype, optional
+            Dtype of the product and of every factor (default: ``jnp.float32``).
 
-        Returns:
-            ProductManifold instance.
+        Returns
+        -------
+        ProductManifold
 
-        Raises:
-            ValueError: If any spec is not a 3-tuple ``(ManifoldClass, dim, count)``.
+        Raises
+        ------
+        ValueError
+            If a spec is not a 3-tuple ``(ManifoldClass, dim, count)``.
 
-        Examples:
-            >>> from hyperbolix.manifolds import Euclidean, Hyperboloid, Poincare, ProductManifold
-            >>> pm = ProductManifold.from_signature(
-            ...     (Hyperboloid, 3, 8),
-            ...     (Poincare, 2, 4),
-            ...     (Euclidean, 8, 1),
-            ... )
+        Examples
+        --------
+        >>> from hyperbolix.manifolds import Euclidean, Hyperboloid, Poincare, ProductManifold
+        >>> pm = ProductManifold.from_signature(
+        ...     (Hyperboloid, 3, 8),
+        ...     (Poincare, 2, 4),
+        ...     (Euclidean, 8, 1),
+        ... )
         """
         factors: list[tuple[ManifoldBase, int]] = []
         for spec in specs:

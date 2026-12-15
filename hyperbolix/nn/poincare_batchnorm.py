@@ -1,19 +1,4 @@
-"""Poincaré batch normalization for JAX/Flax NNX.
-
-Implements PoincareBatchNorm2D following the Poincaré ResNet
-(van Spengler et al. 2023). The layer operates in tangent space
-(matching conv layer I/O), mapping to the manifold internally
-for geometric operations.
-
-Algorithm:
-    1. expmap_0(x) — tangent input → manifold
-    2. expmap_0(self.mean) — learned mean → manifold
-    3. Compute Einstein midpoint and Fréchet variance on manifold
-    4. logmap(x, batch_midpoint) — log-map all points at midpoint
-    5. ptransp(v, batch_midpoint, learned_mean) — parallel transport
-    6. Rescale by sqrt(learned_var / (batch_var + norm_eps))
-    7. expmap(v, learned_mean) — map back to manifold at learned mean
-    8. logmap_0(output) — manifold → tangent output
+"""Poincaré batch normalization (van Spengler et al. 2023) and the Poincaré weighted midpoint.
 
 Dimension key:
   B: batch size
@@ -45,17 +30,16 @@ def poincare_midpoint(
     x: Float[Array, "N C"],
     c: float,
 ) -> Float[Array, "C"]:
-    """Compute the (Einstein) gyromidpoint of Poincaré ball points.
+    """Einstein gyromidpoint of Poincaré ball points.
 
-    Delegates to :func:`poincare_weighted_midpoint` (GGBall Eq. 41) with uniform
-    weights::
+    ``poincare_weighted_midpoint`` with uniform weights::
 
         mu = (1/2) ⊗_c [ Σ λ(x_n)·x_n / Σ (λ(x_n) - 1) ]
 
     Parameters
     ----------
     x : Array, shape (N, C)
-        Points on the Poincaré ball. The midpoint is computed in their dtype.
+        Points on the Poincaré ball; the midpoint is computed in their dtype.
     c : float
         Curvature (positive).
 
@@ -75,70 +59,46 @@ def poincare_weighted_midpoint(
     *,
     centroid_form: Literal["variance", "gemm"] = "variance",
 ) -> Float[Array, "N C"]:
-    """Weighted Poincaré gyromidpoint over M points (GGBall Eq. 41).
+    """Weighted Poincaré gyromidpoints of M points, one per weight row (GGBall Eq. 41).
 
-    Generalises :func:`poincare_midpoint` (the unweighted Einstein midpoint of N
-    points) to N *weighted* midpoints, mirroring the hyperboloid
-    :func:`hyperbolix.nn.hyperboloid_midpoint`. For weight-vector ``w_n`` over
-    the M points::
+    For the weight row ``w_n``::
 
         mu_n = (1/2) ⊗_c [ Σ_m w_nm · λ(x_m) · x_m  /  Σ_m w_nm · (λ(x_m) - 1) ]
 
-    where ``λ(x) = 2 / (1 - c‖x‖²)`` is the conformal factor and ``⊗_c`` is
-    Möbius scalar multiplication. For N copies of a single point it returns that point.
-
-    **Evaluation.** Evaluated directly from the hyperboloid midpoint formula in closed
-    form on the ball, avoiding the Beltrami-Klein round-trip ceiling in float32. With
-    ``gamma_m = λ_m - 1``, ``k_m = λ_m·x_m/gamma_m`` (Klein), ``A_n = Σ_m w_nm λ_m x_m``,
-    ``D_n = Σ_m w_nm gamma_m``, and ``k̄_n = A_n/D_n``::
+    with ``λ(x) = 2 / (1 - c‖x‖²)`` the conformal factor and ``⊗_c`` Möbius scalar multiplication.
+    It is the Poincaré counterpart of ``hyperboloid_midpoint`` and is evaluated in closed form on the
+    ball, without the float32 ceiling of a Beltrami-Klein round trip. With ``gamma_m = λ_m - 1``,
+    ``k_m = λ_m·x_m/gamma_m`` (Klein), ``A_n = Σ_m w_nm λ_m x_m``, ``D_n = Σ_m w_nm gamma_m`` and
+    ``k̄_n = A_n/D_n``::
 
         mu_n = A_n / (D_n + S_n),   S_n² = D_n² - c‖A_n‖²
                                          = D_n · Σ_m w_nm (1/gamma_m + c·gamma_m·‖k_m - k̄_n‖²).
 
-    The default ``centroid_form="variance"`` evaluates the second form, whose terms are
-    all non-negative for non-negative weights (cancellation-free). It requires an
-    ``(N, M, C)`` elementwise reduction, chunked in row blocks when ``N * M * C`` exceeds
-    ``2^24`` elements to cap temporary memory per call (under ``vmap``, memory scales with
-    the mapped batch size).
-
-    ``centroid_form="gemm"`` evaluates ``S_n²`` from contractions alone (``D_n² - c‖A_n‖²``
-    and ``Σ_m w_nm / gamma_m``), avoiding the ``(N, M, C)`` intermediate and running faster
-    with much lower temporary memory. Because ``D_n² - c‖A_n‖²`` cancels at large radius
-    (relative error ``~ eps · e^(2a) / 4`` for tight groups at scaled radius ``a``), rows
-    with non-negative weights where ``c‖A_n‖² ≥ D_n² / 2`` floor ``S_n²`` at the exact
-    lower bound ``D_n · Σ_m w_nm / gamma_m``. This prevents outward overshoot, though rows
-    taking the floor drop the spread term's derivatives; use ``"variance"`` for
-    second-order optimization or tight clusters far from the origin.
-
-    This is the codebook-centroid operator of the hyperbolic-EMA VQ update
-    (GGBall, Bu et al. 2026): pass the assigned encoder points as ``points`` and
-    the transposed one-hot assignment matrix ``(num_codes, N)`` as ``weights`` to
-    get one midpoint per code.
+    For VQ codebook centroids (GGBall, Bu et al. 2026), pass the assigned encoder points as
+    ``points`` and the transposed one-hot assignment ``(num_codes, N)`` as ``weights``.
 
     Parameters
     ----------
     points : Array, shape (M, C)
-        Points on the Poincaré ball with curvature ``c``. The midpoints are computed in their
-        dtype: weights and ``c`` are cast to it, and so is the result.
+        Points on the Poincaré ball with curvature ``c``. The weights, ``c`` and the result are cast
+        to their dtype.
     weights : Array, shape (N, M)
-        Combination weights, one row per output midpoint. Typically non-negative
-        (assignment / attention weights). Mathematically the midpoint does not depend on a
-        row's common weight scale, and because ``λ(x) ≥ 2`` the denominator
-        ``D_n = Σ_m w_nm (λ-1)`` is at least the row's total weight, so a row with any
-        positive mass gets its midpoint, however small that mass; an all-zero row maps
-        to the origin. Large weights have a limit: the ``"gemm"`` form squares ``D_n``, so
-        in float32 a row with ``D_n`` above about ``1.8e19`` (the square root of the largest
-        float32) returns a wrong midpoint or NaN. ``D_n`` is the row's total weight times the
-        weighted mean of ``λ - 1``, which grows toward the boundary, so points far from the
-        origin reach this limit at a smaller total weight. The ``"variance"`` form holds while
-        ``D_n`` itself is finite.
+        Combination weights, one row per midpoint, typically non-negative. A row with any positive
+        mass gets its midpoint, however small that mass (both forms tested down to ``1e-30`` in
+        float32); an all-zero row gives the origin. In float32 the ``"gemm"`` form returns a wrong midpoint or NaN once ``D_n``
+        passes about ``1.8e19``, which points near the boundary reach at a smaller total weight.
     c : float
         Curvature (positive).
     centroid_form : {"variance", "gemm"}
-        How ``S_n²`` is evaluated; a static Python choice (default: ``"variance"``,
-        cancellation-free; ``"gemm"`` is the cheaper contraction-only form, see above).
-        Rows with tiny positive ``D_n`` are rescaled by an exact power of 4 so both forms
-        remain accurate for tiny non-subnormal weights (down to ``1e-30`` in float32).
+        How ``S_n²`` is evaluated, a static choice. ``"variance"`` (the default) evaluates the
+        second form, whose terms are non-negative: it is cancellation-free but builds an
+        ``(N, M, C)`` intermediate, in row blocks above ``2^24`` elements (under ``vmap`` the memory
+        grows with the mapped size). ``"gemm"`` uses contractions only, faster and with little memory,
+        but its ``D_n² - c‖A_n‖²`` cancels at large radius (relative error ``~ eps · e^(2a) / 4`` for
+        tight groups at scaled radius ``a``); for non-negative weights, rows where it cancels are
+        floored at ``D_n · Σ_m w_nm / gamma_m``, which drops the spread term's derivatives.
+        ``"variance"`` holds while ``D_n`` is finite. Keep ``"variance"`` for tight clusters far from
+        the origin and for second derivatives.
 
     Returns
     -------
@@ -188,7 +148,7 @@ def _weighted_moments(
     """Cast the inputs and form ``A_n``, ``D_n`` (empty rows set to 1) and the per-point lift.
 
     Returns ``(weights_NM, gamma_M, 1/gamma_M, klein_MC, A_NC, D_safe_N, c, scale_N)``, all in the manifold's
-    dtype. ``A_n`` and ``D_n`` are multiplied by the row's ``scale_N`` (:func:`_tiny_row_scale`); every other
+    dtype. ``A_n`` and ``D_n`` are multiplied by the row's ``scale_N`` (``_tiny_row_scale``); every other
     weight sum of the row must be multiplied by it too.
     """
     points_MC = manifold._cast(jnp.asarray(points_MC))
@@ -219,14 +179,13 @@ def _tiny_row_scale(denom_N: Array) -> Array:
 
     The midpoint does not depend on a row's common weight scale, but the arithmetic does: in float32 a row
     of total weight below about 1e-18 underflows ``D_n²`` (the ``"gemm"`` form), and below about 5e-20 the
-    backward of ``A_n/(D_n + S_n)`` and ``sqrt(D_n)`` overflows (``1/y²``, ``1/sqrt(D_n)``), which turns the
-    gradient of every point NaN. The factor is a power of 4, so every weight sum of the row (``A_n``, ``D_n``,
-    ``var_n``, and with them ``sqrt(D_n)``) is scaled exactly and the midpoint's value is unchanged; it is a
-    constant to the derivative, which is right because the midpoint does not change along the scale. Every
-    other row is multiplied by exactly 1, so its value and derivatives keep their bits. ``tiny**(1/4)``
-    keeps ``D_n²``, ``1/D_n²`` and ``1/sqrt(D_n)`` of an unscaled row a quarter of the exponent range from
-    either end. Taken from ``D_n`` rather than from the weights, it adds no reduction over the ``(N, M)``
-    weights (on XLA:CPU a row maximum of them cost 1.4 to 1.5 times the whole midpoint at N = 64, M = 256).
+    backward of ``A_n/(D_n + S_n)`` and ``sqrt(D_n)`` overflows, which turns the gradient of every point NaN.
+    A power of 4 scales every weight sum of the row (``A_n``, ``D_n``, ``var_n``, and with them ``sqrt(D_n)``)
+    exactly, so the midpoint's value is unchanged; it is a constant to the derivative, which is right because the
+    midpoint does not change along the scale. Every other row is multiplied by exactly 1 and keeps its bits.
+    ``tiny**(1/4)`` keeps ``D_n²``, ``1/D_n²`` and ``1/sqrt(D_n)`` of an unscaled row a quarter of the exponent
+    range from either end. The factor is taken from ``D_n``, not from the weights, so it adds no reduction over the
+    ``(N, M)`` weights.
     """
     finfo = jnp.finfo(denom_N.dtype)
     size_N = jax.lax.stop_gradient(jnp.abs(denom_N))  # (N,), the factor is a constant to the derivative
@@ -244,8 +203,7 @@ def _empty_rows_to_one(denom_N: Array, one_N: Array | None = None) -> Array:
     """``D_n`` with the rows ``D_n = 0`` set to 1, so that an empty row maps to the origin instead of 0/0.
 
     An empty row has ``A_n = 0`` and spread 0, so it gives ``0/(1 + 0)``. Any row with positive mass has
-    ``D_n >= Σ_m w_nm > 0`` (``gamma >= 1``) and a midpoint that does not depend on the row's common weight
-    scale, so every such row is left alone, down to the smallest positive total weight.
+    ``D_n >= Σ_m w_nm > 0`` (``gamma >= 1``), so it is left alone, down to the smallest positive total weight.
     ``one_N`` replaces the 1 for rows whose weight sums were rescaled (``_tiny_row_scale``).
     """
     one_N = jnp.ones_like(denom_N) if one_N is None else one_N
@@ -319,12 +277,11 @@ def _poincare_segment_midpoint(
     manifold: Poincare,
     c: float,
 ) -> Float[Array, "K C"]:
-    """:func:`poincare_weighted_midpoint` with one-hot weights ``w_km = [segment_ids_m == k]``.
+    """``poincare_weighted_midpoint`` with one-hot weights ``w_km = [segment_ids_m == k]``.
 
-    The same midpoint per segment, from segment sums instead of the dense ``(K, M)`` weights, so
-    the direct Klein deviations take ``O(M·C)`` memory instead of the dense form's ``(K, M, C)``
-    (1 GiB at K = 512, M = 8192, C = 64 in float32). Used by the VQ codebook EMA update.
-    An empty segment maps to the origin.
+    The same midpoint per segment, from segment sums instead of the dense ``(K, M)`` weights, so the direct Klein
+    deviations take ``O(M·C)`` memory instead of ``(K, M, C)``. Used by the VQ codebook EMA update. An empty
+    segment maps to the origin.
     """
     points_MC = manifold._cast(jnp.asarray(points_MC))
     c_arr = manifold._cast_c(c)  # scalar in the manifold's dtype
@@ -348,7 +305,7 @@ def _poincare_pair_midpoint(
     manifold: Poincare,
     c: float,
 ) -> Float[Array, "K C"]:
-    """Row-wise two-point :func:`poincare_weighted_midpoint` of ``{x_k, y_k}`` with weights ``(weight_x, 1 - weight_x)``.
+    """Row-wise two-point ``poincare_weighted_midpoint`` of ``{x_k, y_k}`` with weights ``(weight_x, 1 - weight_x)``.
 
     The same moments, sums of two terms taken elementwise over all K rows at once instead of K two-point
     contractions under ``vmap``. Used by the VQ codebook EMA blend.
@@ -378,10 +335,9 @@ def frechet_variance(
     manifold: Manifold,
     c: float,
 ) -> Float[Array, ""]:
-    """Compute Fréchet variance: mean squared geodesic distance to mean.
+    """Fréchet variance: the mean squared geodesic distance to ``mean_C``.
 
-    Manifold-generic: only ``dist`` is used, so any ``Manifold`` works — the gyro
-    normalization layers call this with Hyperboloid and ProperVelocity instances too.
+    Uses only ``manifold.dist``, so any ``Manifold`` works.
 
     Parameters
     ----------
@@ -390,58 +346,47 @@ def frechet_variance(
     mean_C : Array, shape (C,)
         Mean point on the manifold.
     manifold : Manifold
-        Manifold instance (anything satisfying the ``Manifold`` protocol).
+        Any manifold satisfying the ``Manifold`` protocol.
     c : float
         Curvature (positive).
 
     Returns
     -------
     Array, scalar
-        Mean of squared geodesic distances.
+        Mean of the squared geodesic distances.
     """
-    # dist per point: (N,)
     dists_N = jax.vmap(manifold.dist, in_axes=(0, None, None))(x_NC, mean_C, c)
     return jnp.mean(dists_N**2)
 
 
 class PoincareBatchNorm2D(nnx.Module):
-    """Poincaré batch normalization for 2D feature maps.
+    """Poincaré batch normalization of 2D feature maps (Poincaré ResNet).
 
-    Operates in tangent space (matching conv layer I/O). Internally maps
-    to the manifold for geometric operations (midpoint, parallel transport,
-    variance rescaling), then maps back to tangent space.
+    Takes and returns tangent vectors at the origin, like the Poincaré convolutions. Each feature
+    vector is mapped to the ball, logmapped at the batch midpoint, transported to the learned mean
+    ``expmap_0(mean)``, rescaled by ``sqrt(var / (batch_var + norm_eps))``, expmapped there and
+    mapped back with ``logmap_0``. The batch midpoint is ``poincare_midpoint`` and the batch variance
+    the Fréchet variance; evaluation mode uses their running averages.
 
-    Follows ``nnx.BatchNorm`` interface: ``use_running_average`` is a
-    constructor parameter overridable at call time.
+    The learned ``var`` is unconstrained, as in the reference: if it turns negative the square root
+    gives NaN. If that happens, reparameterize it (e.g. by softplus) or clamp it after each step.
 
     Parameters
     ----------
     dim : int
-        Number of channels (Poincaré ball dimension per pixel).
+        Number of channels (ball dimension per pixel).
     use_running_average : bool
-        If True, use running statistics instead of batch statistics
-        (default: False). Overridable at call time.
+        If True, use the running statistics instead of the batch statistics (default: False).
+        Overridable at call time.
     momentum : float
-        EMA momentum for running statistics (default: 0.9).
+        Momentum of the running statistics (default: 0.9).
     norm_eps : float
-        The epsilon added to the batch variance in the rescale factor
-        ``sqrt(var / (batch_var + norm_eps))`` (default: 1e-6).
+        The epsilon of ``sqrt(var / (batch_var + norm_eps))`` (default: 1e-6).
     dtype : DTypeLike or None
         Compute and output dtype (default: None, the input's dtype).
     param_dtype : DTypeLike
-        Storage dtype of the learnable parameters (default: jnp.float32); the
-        running statistics use it too, but never below float32.
-
-    Notes
-    -----
-    The learned variance ``self.var`` is an unconstrained scalar used as
-    ``sqrt(var / (batch_var + norm_eps))`` — if gradient descent drives it
-    negative, the sqrt produces NaN (at exactly 0 its gradient is 0). This matches the reference (van
-    Spengler's PoincareBatchNorm uses an unconstrained ``nn.Parameter``
-    under the same sqrt), so we keep the parameterization; in practice the
-    init at 1.0 and typical learning rates keep it positive. If you observe
-    NaNs originating here, reparameterize via softplus in your model or
-    clamp ``self.var`` after optimizer steps.
+        Storage dtype of the parameters (default: jnp.float32) and of the running statistics, which
+        never go below float32.
 
     References
     ----------
@@ -464,15 +409,12 @@ class PoincareBatchNorm2D(nnx.Module):
         self.norm_eps = norm_eps
         self.dtype = dtype
 
-        # Learnable parameters (tangent space), stored in param_dtype; manifold operations
-        # cast them to the compute dtype at their boundaries.
+        # Tangent-space parameters; manifold operations cast them to the compute dtype.
         self.mean = nnx.Param(jnp.zeros((dim,), dtype=param_dtype))  # learned mean
         self.var = nnx.Param(jnp.ones((), dtype=param_dtype))  # learned variance (scalar)
 
-        # Running statistics (tangent space), in param_dtype but never below float32: a bfloat16
-        # moving average with momentum 0.9 stops moving once the update falls under its resolution
-        # (as HyperboloidHRCBatchNorm). Float32 and float64 parameters are unchanged. The EMA updates in
-        # __call__ cast back to this dtype at store time.
+        # Running statistics (tangent space), never below float32: a bfloat16 moving average with
+        # momentum 0.9 stops moving once the update falls under its resolution.
         stats_dtype = jnp.promote_types(param_dtype, jnp.float32)
         self.running_mean = nnx.BatchStat(jnp.zeros((dim,), dtype=stats_dtype))
         self.running_var = nnx.BatchStat(jnp.ones((), dtype=stats_dtype))
@@ -490,91 +432,71 @@ class PoincareBatchNorm2D(nnx.Module):
         Parameters
         ----------
         x : Array, shape (B, H, W, C)
-            Tangent-space input features.
+            Tangent vectors at the origin.
         c : float
             Curvature (positive).
         use_running_average : bool or None
-            Override constructor setting. None uses constructor value.
+            Overrides the constructor's setting; None uses it.
         update_running_stats : bool
-            If False, a training-mode call normalizes with the batch statistics but leaves the
-            running statistics untouched; ignored when the running statistics are used
-            (default: True). Use it to freeze the statistics while training, or where the module
-            is called inside a JAX transform that does not carry it as state (e.g. closed over in
-            ``nnx.fori_loop``), where the in-place write raises flax's ``TraceContextError``.
+            If False, a training-mode call leaves the running statistics untouched (default: True). Use
+            it to freeze them, or inside a JAX transform that does not carry the module as state (e.g.
+            closed over in ``nnx.fori_loop``), where the in-place write raises ``TraceContextError``.
 
         Returns
         -------
         Array, shape (B, H, W, C)
-            Normalized tangent-space output.
+            Normalized tangent vectors.
         """
-        # Resolve use_running_average: call-time > constructor
         if use_running_average is None:
             use_running_average = self.use_running_average
 
         manifold = Poincare(dtype=jnp.result_type(x) if self.dtype is None else jnp.dtype(self.dtype))
         B, H, W, C = x.shape
 
-        # Flatten (B, H, W, C) → (N, C)
         x_NC = x.reshape(-1, C)  # (N, C)
 
-        # --- Map to manifold ---
-        # x_NC are tangent vectors; map to Poincaré ball
         x_manifold_NC = jax.vmap(manifold.expmap_0, in_axes=(0, None))(x_NC, c)  # (N, C)
 
         if use_running_average:
-            # Use running stats (eval mode)
             batch_mean_tangent_C = self.running_mean[...]  # (C,)
             batch_var = self.running_var[...]  # scalar
         else:
-            # Compute batch stats on manifold
             batch_midpoint_C = poincare_midpoint(x_manifold_NC, c)  # (C,)
             batch_var = frechet_variance(x_manifold_NC, batch_midpoint_C, manifold, c)  # scalar
 
-            # Map midpoint back to tangent space for running stat storage
             batch_mean_tangent_C = manifold.logmap_0(batch_midpoint_C, c)  # (C,)
 
             if update_running_stats:
-                # Update running statistics (EMA, no gradient flow). The batch
-                # stats come from manifold ops (the compute dtype), so cast back to
-                # the stat storage dtype at store time.
+                # EMA without gradient, cast back from the compute dtype to the storage dtype.
                 new_running_mean_C = self.momentum * self.running_mean[...] + (1.0 - self.momentum) * batch_mean_tangent_C
                 self.running_mean[...] = jax.lax.stop_gradient(new_running_mean_C).astype(self.running_mean[...].dtype)
                 new_running_var = self.momentum * self.running_var[...] + (1.0 - self.momentum) * batch_var
                 self.running_var[...] = jax.lax.stop_gradient(new_running_var).astype(self.running_var[...].dtype)
 
-        # Get the manifold-space mean to use for geometric operations
-        # (either from batch or from running stats)
         if use_running_average:
             input_mean_C = manifold.expmap_0(batch_mean_tangent_C, c)  # (C,)
             current_var = batch_var
         else:
-            input_mean_C = batch_midpoint_C  # already computed above  # (C,)
+            input_mean_C = batch_midpoint_C  # (C,)
             current_var = batch_var
 
-        # Learned mean on manifold
         learned_mean_C = manifold.expmap_0(self.mean[...], c)  # (C,)
 
-        # --- Step 4: logmap all points at input mean ---
+        # logmap at the input mean, transport to the learned mean, rescale, expmap there, back to tangent.
         v_NC = jax.vmap(manifold.logmap, in_axes=(0, None, None))(x_manifold_NC, input_mean_C, c)  # (N, C)
 
-        # --- Step 5: parallel transport from input mean to learned mean ---
         v_NC = jax.vmap(manifold.ptransp, in_axes=(0, None, None, None))(v_NC, input_mean_C, learned_mean_C, c)  # (N, C)
 
-        # --- Step 6: rescale by sqrt(learned_var / (batch_var + norm_eps)) ---
-        # In the compute dtype (the running variance is stored in at least float32, the learned
-        # one in param_dtype). `safe_sqrt`: at var == 0 the plain sqrt's infinite derivative gave a
-        # NaN gradient; a negative var still gives NaN.
+        # In the compute dtype. `safe_sqrt`: at var == 0 the plain sqrt's infinite derivative gives a NaN
+        # gradient; a negative var still gives NaN.
         manifold_cast = manifold._cast
         scale = safe_sqrt(manifold_cast(self.var[...]) / (manifold_cast(current_var) + self.norm_eps))  # scalar
         v_NC = v_NC * scale  # (N, C)
 
-        # --- Step 7: expmap at learned mean ---
         out_NC = jax.vmap(manifold.expmap, in_axes=(0, None, None))(v_NC, learned_mean_C, c)  # (N, C)
 
-        # --- Step 8: logmap_0 back to tangent space ---
         out_NC = jax.vmap(manifold.logmap_0, in_axes=(0, None))(out_NC, c)  # (N, C)
 
-        # Reshape back to (B, H, W, C)
         return out_NC.reshape(B, H, W, C)
 
     def set_view(self, use_running_average: bool | None = None):

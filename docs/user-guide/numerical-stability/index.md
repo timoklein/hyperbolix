@@ -1,15 +1,14 @@
 # Numerical stability
 
-Hyperbolic space grows exponentially with the distance from the origin. A point far out
-therefore has large coordinates, and float32 rounds away the detail that tells two far points
-apart. Each model of hyperbolic space has a radius beyond which its operations lose accuracy, and
-some operations and layers have limits of their own. This guide says where each limit lies and
-what to do there. Which model to use for a task is a separate question, answered in
+Use this guide to find where float32 or float64 stops being accurate for your model and layers,
+and what to do there. Which model to use for a task is answered in
 [Choosing a manifold](../manifolds.md#choosing-a-manifold).
 
-Radii are given as the scaled radius `a = √c · d(0, x)`: the distance to the origin in units of
-the curvature radius. A limit stated in `a` holds for every curvature `c`. `eps` is the machine
-epsilon of the dtype (1.2e-7 for float32, 2.2e-16 for float64).
+Hyperbolic space grows exponentially with the distance from the origin, so a far point has large
+coordinates, and float32 rounds away the detail that tells two far points apart. Radii are given
+as the *scaled radius* `a = √c · d(0, x)`, the distance to the origin in units of the curvature
+radius; a limit stated in `a` holds for every curvature `c`. `eps` is the machine epsilon of the
+dtype (1.2e-7 for float32, 2.2e-16 for float64).
 
 ## How far each model reaches
 
@@ -17,8 +16,8 @@ epsilon of the dtype (1.2e-7 for float32, 2.2e-16 for float64).
 
 ## Which dtype to pick
 
-Float32 is the default. Float64 is more exact and costs more compute; how much more depends on
-the GPU. Pick the dtype by the largest scaled radius of your points:
+Float32 is the default; float64 is more exact and costs more compute, by an amount that depends
+on the GPU. Pick the dtype by the largest scaled radius of your points:
 
 ```python
 import jax
@@ -28,9 +27,8 @@ dist_0 = jax.vmap(lambda x: manifold.dist_0(x, c))
 a_max = jnp.sqrt(c) * jnp.max(dist_0(points))
 ```
 
-On the Poincaré ball the float32 error grows with `a`. The table gives the largest relative
-error of `dist_0`, `logmap_0`, `expmap_0` and their round trip; compare it with the accuracy
-your task needs.
+On the Poincaré ball, the largest float32 relative error of `dist_0`, `logmap_0`, `expmap_0` and
+their round trip grows with `a`:
 
 | Largest `a` on the Poincaré ball | Largest float32 relative error | dtype |
 |---|---|---|
@@ -39,11 +37,10 @@ your task needs.
 | 12 | 1.1e-3 | float64 where your task needs more accuracy than this |
 | within about 0.1 of 12.65 | the ball has capped some points | float64 is required |
 
-On the hyperboloid the float32 error grows as `eps · sinh(a)` (first table above). The other models
-are listed on [Limits by manifold](limits-by-manifold.md).
-
-To compute in float64, enable JAX's x64 mode before building anything, then build the manifold
-in float64, or pass `dtype` to the layer:
+On the hyperboloid the float32 error grows as `eps · sinh(a)`
+([Hyperboloid](limits-by-manifold.md#hyperboloid)). To compute in float64, enable JAX's x64 mode
+before building anything, then build the manifold in float64 or pass `dtype` to the layer;
+casting only the data does nothing ([Float64 and the x64 mode](precision-on-gpus.md#float64-and-the-x64-mode)):
 
 ```python
 import jax
@@ -55,12 +52,6 @@ from hyperbolix.manifolds import Poincare
 
 manifold = Poincare(dtype=jnp.float64)
 ```
-
-Casting only the data does nothing: a float32 manifold casts its inputs back to float32.
-Without x64, a float64 manifold computes in float32 and only warns. A layer built with
-`dtype=jnp.float64` keeps float32 parameters by default, which is the recommended setting:
-the precision is lost in the manifold operations, not in the stored weights
-([Float64 and the x64 mode](precision-on-gpus.md#float64-and-the-x64-mode)).
 
 ## Where to read on
 

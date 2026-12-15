@@ -1,20 +1,11 @@
 # Activation Functions
 
-Hyperbolic activations return points on the manifold. There are two families. The Hyperboloid
-activations (`hyperboloid_*`) follow the HRC pattern; they keep the curvature by default and
-change it when `c_out` is given. The Poincaré activations (`poincare_*`) apply the activation in
-the tangent space at the origin.
-
-!!! info "How the activations work"
-    Each `hyperboloid_*` activation follows the HRC pattern of Hypformer:
-
-    1. take the spatial coordinates `x_s = x[..., 1:]`;
-    2. apply the activation, `y_s = f(x_s)`;
-    3. when `c_out` is given, rescale `y_s = sqrt(c / c_out)·y_s`;
-    4. rebuild the time coordinate `y_t = sqrt(max(‖y_s‖² + 1/c_out, eps))`, with `eps=1e-7`.
-
-    Each `poincare_*` activation applies `logmap_0`, then the activation, then `expmap_0`, all at
-    curvature `c`.
+Hyperbolic activations return points on the manifold. Each `hyperboloid_*` activation follows
+the HRC pattern of Hypformer: it applies the activation to the spatial coordinates,
+`y_s = f(x[..., 1:])`, rescales `y_s = sqrt(c / c_out)·y_s` when `c_out` is given (by default it
+keeps the curvature), and rebuilds the time coordinate `y_t = sqrt(max(‖y_s‖² + 1/c_out, eps))`,
+with `eps=1e-7`. Each `poincare_*` activation applies `logmap_0`, the activation and `expmap_0`,
+all at curvature `c`.
 
 !!! note "Differs from the reference"
     The `hyperboloid_*` activations floor the time radicand at `eps=1e-7`, where Hypformer has no floor; the two agree whenever `1/c_out >= eps`.

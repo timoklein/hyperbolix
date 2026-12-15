@@ -1,25 +1,23 @@
 # Mixture of Curvature Experts
 
 The feed-forward block of HELM-MiCE (He et al. 2025) is a DeepSeek-style mixture of experts on
-the hyperboloid. Each routed expert works on its own hyperboloid sheet, with its own curvature.
-The curvatures start on `linspace(0.1, 2.0, num_routed)` and are learnable through
-`LearnableCurvature` with `curvature_parameterization="log"`. By default they are clamped to
-`[c_i / 10, c_i * 10]`, and the clamp blocks only outward gradients; pass
-`c_min=None, c_max=None` to disable it. One weighted Lorentzian centroid (`hyperboloid_midpoint`)
-merges the routed and shared expert outputs. The gates weight the routed experts, each shared
-expert has weight `1`, and no extra scale is applied.
+the hyperboloid, in which each routed expert works on its own sheet, with its own curvature. The
+curvatures start on `linspace(0.1, 2.0, num_routed)` and are learnable through
+`LearnableCurvature` with `curvature_parameterization="log"`, clamped by default to
+`[c_i / 10, c_i * 10]` (pass `c_min=None, c_max=None` to disable the clamp). One weighted
+Lorentzian centroid (`hyperboloid_midpoint`) merges the routed and shared expert outputs: the
+gates weight the routed experts, each shared expert has weight `1`, and no extra scale is
+applied. `routed_curvatures(dtype=...)` returns the experts' curvatures in a given dtype; fixed
+curvatures (`learnable_curvature=False`) stay float64 for a float64 `param_dtype`.
 
 `HyperboloidMoE` returns the block output and the routing statistics. The Lorentzian residual
-with the block input is left to the caller (see
-[`HyperboloidResidual`](positional-encoding.md#lorentzian-residual-connection)). Attention for
-the same architecture is [`HyperboloidMLA`](attention.md#latent-attention-helm).
-`routed_curvatures(dtype=...)` returns the experts' curvatures in a given dtype. Fixed curvatures
-(`learnable_curvature=False`) stay float64 for a float64 `param_dtype`.
-
-Load balancing has two parts. Add `moe_sequence_balance_loss(stats, alpha)` to the training
-loss, and call `update_bias(stats.mask, speed)` after each optimizer step. `update_bias` applies
-the sign rule `bias += speed * sign(mean(load) - load)` to raw token counts. The routing bias is
-a `RoutingBias` state variable, not an `nnx.Param`, so gradient transforms and
+with the block input is left to the caller
+([`HyperboloidResidual`](positional-encoding.md#lorentzian-residual-connection)); attention for
+the same architecture is [`HyperboloidMLA`](attention.md#latent-attention-helm). For load
+balancing, add `moe_sequence_balance_loss(stats, alpha)` to the training loss, and call
+`update_bias(stats.mask, speed)` after each optimizer step; it applies the sign rule
+`bias += speed * sign(mean(load) - load)` to raw token counts. The routing bias is a
+`RoutingBias` state variable, not an `nnx.Param`, so gradient transforms and
 `nnx.Optimizer(..., wrt=nnx.Param)` skip it.
 
 !!! note "Differs from the reference"
