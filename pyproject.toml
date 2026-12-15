@@ -41,8 +41,8 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    "flax>=0.12.5",
-    "jax>=0.9",
+    "flax>=0.12.10",
+    "jax>=0.12.1",
     "jaxtyping>=0.3.2",
     "optax>=0.2.6",
 ]

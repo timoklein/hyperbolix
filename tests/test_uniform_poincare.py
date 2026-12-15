@@ -680,6 +680,27 @@ def test_negative_radius_is_rejected() -> None:
     assert jax.jit(lambda R: uniform_poincare.log_prob(x_D, 1.0, radius=R))(jnp.asarray(1.0, dtype=_F64)).shape == ()
 
 
+@pytest.mark.parametrize("dim", [0, -1, 2.0, 2.5, True])
+def test_dim_must_be_a_positive_integer(dim) -> None:
+    """``sample`` and ``volume`` raise ``ValueError`` for a ``dim`` that is not a positive int.
+
+    They used to fail deep inside JAX with a shape, reduction or MLIR error, and ``dim=True``
+    sampled a 1-dimensional ball. ``log_prob`` on width-0 points raised ``ZeroDivisionError``.
+    """
+    with pytest.raises(ValueError, match="dim must be a positive integer"):
+        uniform_poincare.sample(jax.random.PRNGKey(0), 1.0, dim=dim, radius=1.0)
+    with pytest.raises(ValueError, match="dim must be a positive integer"):
+        uniform_poincare.volume(1.0, dim=dim, radius=1.0)
+
+
+def test_log_prob_rejects_zero_width_points() -> None:
+    with pytest.raises(ValueError, match="dim must be a positive integer"):
+        uniform_poincare.log_prob(jnp.zeros((3, 0)), 1.0, radius=1.0)
+    # A NumPy integer and a 0-d integer array are valid dims.
+    for dim in (np.int64(2), np.array(2), jnp.array(2)):
+        assert uniform_poincare.sample(jax.random.PRNGKey(0), 1.0, dim=dim, radius=1.0).shape == (2,)
+
+
 def test_c_dim_and_radius_are_required():
     """2.0 signature: ``sample(key, c, *, dim, radius, ...)``, ``log_prob(x, c, *, radius, ...)``,
     ``volume(c, *, dim, radius, ...)``; the 1.x names ``n`` and ``R`` are gone."""

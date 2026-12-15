@@ -1,19 +1,18 @@
 # Vector Quantization
 
-Hyperbolic VQ-VAE quantizers for the Poincaré ball. Both layers take encoder features, which
-are Euclidean tangent vectors at the origin, and return a `PoincareVQOutput`. It holds the
-straight-through quantized vector for the decoder, the discrete code indices, an auxiliary loss
-and the codebook perplexity. The `dtype` argument sets both the compute dtype and the dtype of
-`out.quantized`, `out.z` and `out.loss`; the default `None` uses the input's dtype. The encoder
-and the decoder stay in your code: these layers are the quantization step alone. For when to
-pick which, see the
-[NN Layers guide](../../user-guide/nn-layers.md#vector-quantization-poincare).
+Hyperbolic VQ-VAE quantizers for the Poincaré ball: the quantization step alone, with the
+encoder and the decoder in your code. Both layers take encoder features, Euclidean tangent
+vectors at the origin, and return a `PoincareVQOutput` with the straight-through quantized
+vector for the decoder, the code indices, an auxiliary loss and the codebook perplexity. `dtype`
+sets the compute dtype and the dtype of `out.quantized`, `out.z` and `out.loss`; the default
+`None` uses the input's dtype. Which to pick is in the
+[layers guide](../../user-guide/nn-layers.md#vector-quantization-poincare).
 
 ## Embedding VQ (HVQ-VAE, EMA codebook)
 
 The codebook of `PoincareVQEmbedding` is an `nnx.Variable` buffer, not an `nnx.Param`, so
 `nnx.Optimizer(..., wrt=nnx.Param)` ignores it. It starts from a zero-centered Gaussian
-(`init_scale=1e-3`), projected at `c=1`. It moves only through `ema_update(z, indices, c)`, the
+(`init_scale=1e-3`), projected at `c=1`, and moves only through `ema_update(z, indices, c)`, the
 EMA by hyperbolic weighted gyromidpoints of GGBall (Bu et al. 2026), with `ema_decay=0.99`. Call
 `ema_update` in the train step after `optimizer.update`.
 
@@ -23,13 +22,13 @@ copies gradients in the tangent space. `dead_code_revival=True`, with a `reset_k
 stale codes with random encoder points; in float32 it gives the same result with and without
 `jax_enable_x64`.
 
-`ema_update` computes the one-hot weighted gyromidpoint with segment sums, so it needs no
+`ema_update` computes the one-hot weighted gyromidpoint with segment sums, with no
 `(codes, points, dim)` intermediate, and blends every code with its batch midpoint in one
-row-wise two-point midpoint. The general weighted gyromidpoint is
-`poincare_weighted_midpoint` under [Primitives](primitives.md). The forward pass finds the
-nearest code, the exact geodesic argmin, in one dense computation up to `2^28` query-code pair
-elements `N·K·C` (1 GiB in float32), and in row blocks of tokens above that. The block size is
-set per call, so under `vmap` the memory of the search grows with the mapped size.
+row-wise two-point midpoint; the general weighted gyromidpoint is `poincare_weighted_midpoint`
+under [Primitives](primitives.md). The forward pass finds the nearest code, the exact geodesic
+argmin, in one dense computation up to `2^28` query-code pair elements `N·K·C` (1 GiB in
+float32), and in row blocks of tokens above that. The block size is set per call, so under
+`vmap` the memory of the search grows with the mapped size.
 
 ::: hyperbolix.nn.PoincareVQEmbedding
     options:

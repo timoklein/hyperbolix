@@ -1,74 +1,19 @@
-"""κ-Stereographic manifold — class-based API with dtype control.
+"""κ-stereographic model: hyperbolic, Euclidean and spherical geometry under one signed curvature.
 
-The κ-stereographic model (Bachmann, Bécigneul & Ganea, "Constant Curvature Graph Convolutional
-Networks", 2020) is a *single* constant-curvature manifold that interpolates smoothly across zero
-curvature. It unifies the Poincaré ball (hyperbolic), Euclidean space, and the stereographic
-projection of the sphere (spherical) via curvature-generalized ("κ-") trigonometric functions.
-
-All operations work on single points with shape ``(dim,)``. Use ``jax.vmap`` for batching.
-
-Curvature convention (**signed** ``c``, sectional curvature ``= -c`` — extends the rest of hyperbolix
-across zero):
-
-======  =========================  ===================================================
- ``c``   sectional curvature        geometry
-======  =========================  ===================================================
-``> 0``  ``< 0``                    hyperbolic — ``Poincare`` geometry at curvature ``c`` (see below); open ball ‖x‖ < 1/√c
-``= 0``  ``0``                      Euclidean (see the factor-2 note below)
-``< 0``  ``> 0``                    spherical (projected sphere); no boundary, all of R^d
-======  =========================  ===================================================
-
-Internally the paper's curvature ``κ = -c``. Every private function sets ``k = -c`` once and then
-follows the geoopt/Bachmann formulas verbatim. **This is sign-flipped from the paper/geoopt ``κ``**
-(their ``κ > 0`` = spherical ↔ our ``c < 0`` = spherical): the sign is chosen so ``c`` matches every
-other hyperbolix manifold and so ``Stereographic`` matches ``Poincare`` for ``c > 0``
-(``addition``, ``gyration``, ``proj``, ``conformal_factor``, ``ptransp``, ``ptransp_0``,
-``tangent_inner``, ``tangent_norm``, ``egrad2rgrad``, ``retraction``, and ``dist_0`` are
-identical to ``Poincare``; ``dist``, ``logmap``, ``expmap``, ``expmap_0``, ``logmap_0``, and
-``scalar_mul`` agree to rounding).
-
-Euclidean-limit factor of 2 (a classic gyrovector-space gotcha)
----------------------------------------------------------------
-The metric is ``g^κ_x = (λ^κ_x)² I`` with the conformal factor ``λ^κ_x = 2 / (1 + κ‖x‖²) = 2 / (1 - c‖x‖²)``,
-so ``λ^κ_0 = 2`` and the metric at ``c = 0`` is ``4·I``, **not** ``I``. Consequently, as ``c → 0``:
-
-- ``addition``, ``expmap``, ``logmap`` reduce to the *bare* Euclidean ``x+y`` / ``x+v`` / ``y-x`` (factor 1);
-- ``dist``, ``dist_0``, ``tangent_norm`` carry a **factor of 2**: ``d_0(x, y) = 2‖x - y‖`` (paper Thm. 3, Eq. 8),
-  ``tangent_inner`` a factor of 4.
-
-This matches hyperbolix's own Poincaré ``dist_0 = 2·atanh(√c‖x‖)/√c → 2‖x‖``. It therefore does **not**
-equal the separate :class:`~hyperbolix.manifolds.Euclidean` manifold's ``dist`` (which uses the bare
-metric ``I``). Use :class:`~hyperbolix.manifolds.Euclidean` for un-scaled Euclidean geometry; use
-``Stereographic`` at ``c = 0`` only as the *continuous limit* of the curved family.
-
-Numerical precision
--------------------
-Bachmann et al. strongly recommend double precision. Prefer ``Stereographic(dtype=jnp.float64)`` for
-distances ≳ 7 (hyperbolic boundary) or spherical points near the ``tan`` pole; float32 is fine for
-moderate points. See :mod:`hyperbolix.manifolds.poincare` for the near-boundary conformal-factor caveats,
-which apply to the ``c > 0`` regime here as well (the conformal factor is the same function).
-
-JIT / batching example::
-
-    >>> import jax, jax.numpy as jnp
-    >>> from hyperbolix.manifolds import Stereographic
-    >>> m = Stereographic(dtype=jnp.float64)
-    >>> x, y = jnp.array([0.1, 0.2]), jnp.array([0.3, 0.4])
-    >>> d_hyp = m.dist(x, y, c=1.0)     # hyperbolic  (Poincare's dist, to rounding)
-    >>> d_sph = m.dist(x, y, c=-1.0)    # spherical
-    >>> dist_batched = jax.vmap(m.dist, in_axes=(0, 0, None))   # batch over points
-
-Note: ``c`` is kept dynamic (a traced value works) so learnable curvature via
-:class:`~hyperbolix.utils.LearnableCurvature` and ``jax.grad`` w.r.t. ``c`` are supported. For a *signed*
-learnable curvature that spans all three regimes, use
-``LearnableCurvature(init_c=c0, parameterization="identity")`` with a signed starting value ``c0``
-(``c = raw``, with a symmetric default clamp); the ``softplus``/``log`` parameterizations stay positive
-(hyperbolic-only).
+The model of Bachmann, Bécigneul & Ganea (2020) interpolates across zero curvature through the
+κ-generalized trigonometric functions. hyperbolix uses ``c = -κ``, the opposite sign of the paper
+and geoopt, so that ``c > 0`` is hyperbolic as in every other hyperbolix manifold: ``c > 0`` is the
+Poincaré ball ``‖x‖ < 1/√c``, ``c = 0`` flat space with metric ``4·I``, and ``c < 0`` the
+stereographic projection of the sphere, all of R^d. The private functions set ``k = -c`` once and
+then follow the paper's formulas. For ``c > 0``, ``addition``, ``gyration``, ``proj``,
+``conformal_factor``, ``ptransp``, ``ptransp_0``, ``tangent_inner``, ``tangent_norm``,
+``egrad2rgrad``, ``retraction`` and ``dist_0`` are identical to ``Poincare``'s; ``dist``,
+``logmap``, ``expmap``, ``expmap_0``, ``logmap_0`` and ``scalar_mul`` agree with it to rounding.
 
 References:
     Bachmann, Bécigneul & Ganea. "Constant Curvature Graph Convolutional Networks." ICML 2020.
-    (arXiv:1911.05076). Eq. numbers below refer to this paper.
-    geoopt ``geoopt/manifolds/stereographic/math.py`` — the PyTorch reference this ports.
+    (arXiv:1911.05076). Equation numbers below refer to this paper.
+    geoopt ``geoopt/manifolds/stereographic/math.py``, the PyTorch reference this ports.
 """
 
 import jax.numpy as jnp
@@ -106,59 +51,38 @@ from ._gyrovector_core import (
 )
 from .protocol import ScalarCurvature
 
-# Switch the κ-trig functions to their (analytic, signed-κ) Taylor series when |κ| falls below this.
-# For |κ| above it the closed forms use the true √|κ| (never the floor), so value AND gradient w.r.t.
-# both the argument and κ are correct; the Taylor branch only carries the neighborhood of κ = 0 where
-# the floored √|κ| would otherwise zero out the κ-gradient. Kept well above MIN_NORM (the √|κ| floor)
-# and well below any realistic curvature so the series never diverges (needs |κ|·x² ≳ 1).
-#
-# The cutover is DTYPE-DEPENDENT. In float64 the closed forms stay accurate down to |κ| ~ 1e-9, but in
-# float32 the closed-form κ-gradient `d/dκ [atanh(√|κ|·x)/√|κ|]` loses all significant digits to
-# catastrophic cancellation for |κ| up to ~1e-5 (and is even wrong-SIGNED below ~1e-8). So float32 must
-# hand over to the (cancellation-free polynomial) Taylor branch ~4 decades earlier — otherwise a signed
-# `LearnableCurvature` crossing zero receives a corrupted curvature gradient in the library's DEFAULT
-# dtype. `K_ZERO_EPS` is retained as the float64 value (and public/back-compat name).
+# Below this |κ| the κ-trig functions switch to their Taylor series in the signed κ, where the floored
+# √|κ| of the closed forms would zero the κ-gradient. The cutover depends on the dtype: in float32 the
+# closed-form κ-gradient of `atanh(√|κ|·x)/√|κ|` cancels for |κ| up to ~1e-5 (and is wrong-signed below
+# ~1e-8), so float32 hands over four decades earlier than float64, or a signed `LearnableCurvature`
+# crossing zero gets a corrupted gradient.
 K_ZERO_EPS = 1e-9  # float64
 _K_ZERO_EPS_F32 = 1e-5  # float32 (and any dtype with ≤ 32 significand+exponent bits)
 
-# The |κ| cutover alone is NOT a sufficient gate: the series' convergence variable is u = κ·x², and some
-# callers feed x ~ 1/√|κ| (the antipode's half great-circle t = π/√|κ|; far-field spherical points, whose
-# chart norm scales exactly as 1/√|κ|), making |u| ≳ 1 for EVERY |κ| below the cutover — there the series
-# diverges (garbage values, even negative distances) and its x**-power terms overflow float32 into
-# 0·inf = NaN. The gate therefore also requires |u| < `_TAYLOR_MAX_U`, routing those arguments to the
-# closed forms — which are well-conditioned exactly there: the closed-form κ-gradient's catastrophic
-# cancellation is confined to |u| ≪ 1 (relative error ~ 3·eps/|u|, i.e. ≲ 4e-5 in float32 at this gate),
-# so the two hazard regions do not overlap. At |u| = 0.01 the order-5 truncation error (~|u|⁶/13 ≈ 8e-14
-# relative) is below float32 resolution, keeping the u-seam value-continuous.
+# The series also needs |u| = |κ|·x² < _TAYLOR_MAX_U. Some callers feed x ~ 1/√|κ| (the spherical
+# antipode, far spherical points), where the series diverges at every small |κ|; those go to the closed
+# forms, whose κ-gradient cancels only for |u| ≪ 1 (relative error ~3·eps/|u|, ≲ 4e-5 in float32 at this
+# gate). At |u| = 0.01 the series' truncation error is below float32 resolution, so the seam is continuous.
 _TAYLOR_MAX_U = 0.01
-# Clamp on u inside the series helpers: keeps the UNSELECTED Taylor branch of the jnp.where finite for
-# any argument (u⁵ overflows float32 for |u| ≳ 5e7, and jnp.where's VJP turns a 0-cotangent times inf
-# into a NaN that leaks into the SELECTED branch's gradient). Far above the gate, so selected values are
-# never affected.
+# Clamp on u inside the series: keeps the unselected Taylor branch finite for any argument, or its
+# overflow leaks NaN into the selected branch's gradient through `jnp.where`. Far above the gate.
 _TAYLOR_U_CLIP = 1.0
 
 
 def _k_zero_eps(dtype: jnp.dtype) -> float:
-    """Dtype-aware Taylor-cutover magnitude for the κ-trig functions (float32 hands over ~4 decades
-    earlier than float64 to dodge catastrophic cancellation in the closed-form κ-gradient)."""
+    """Taylor cutover in ``|κ|`` for ``dtype``: ``_K_ZERO_EPS_F32`` up to 32 bits, else ``K_ZERO_EPS``."""
     return _K_ZERO_EPS_F32 if jnp.finfo(dtype).bits <= 32 else K_ZERO_EPS
 
 
-# Clamp the argument of the spherical `tan` branch to a large finite value: prevents ±inf feeding `tan`
-# (which would NaN the *unselected* branch's gradient), while still letting `tan` wrap through its poles
-# as spherical geometry requires. Mirrors geoopt's `scaled_x.clamp_max(1e38)`.
+# Finite clamp on the spherical `tan` argument: ±inf would NaN the unselected branch's gradient, while
+# `tan` still wraps through its poles as the sphere requires. Mirrors geoopt's `clamp_max(1e38)`.
 _TAN_ARG_CLAMP = 1e30
 
 
 # ---------------------------------------------------------------------------
-# Curvature-generalized ("κ-") trigonometry
-#
-# Each `_*_k(x, k)` takes the paper's signed curvature `k = κ` and returns the κ-generalized function:
-# a hyperbolic form for k < 0, a spherical form for k > 0, and the shared analytic Taylor series as
-# k → 0. The Taylor series is written in the *signed* k and equals BOTH branches in the limit (that is
-# exactly why the model is differentiable across zero — Bachmann et al. Thm. 3), so no |k| substitution
-# is needed. `√|k|` is floored (`_sqrt_abs_k`) so `1/√|k|` stays finite in the un-selected branch at
-# k = 0, keeping `jnp.where`'s two-sided gradient NaN-free.
+# κ-trigonometry. Each `_*_k(x, k)` takes the paper's signed `k = κ`: a hyperbolic form for k < 0, a
+# spherical one for k > 0, and a Taylor series in the signed k that equals both in the limit. `√|k|` is
+# floored so `1/√|k|` stays finite in the unselected branch at k = 0.
 # ---------------------------------------------------------------------------
 
 
@@ -168,31 +92,25 @@ def _sqrt_abs_k(k: ScalarCurvature) -> Float[Array, ""]:
 
 
 def _tan_k_zero_taylor(x: Float[Array, "..."], k: ScalarCurvature) -> Float[Array, "..."]:
-    """Order-5 Maclaurin series of ``tan_k`` in the signed ``u = k·x²`` (Horner form); equals both
-    branches as ``k → 0``.
+    """Order-5 series of ``tan_k`` in the signed ``u = k·x²`` (Horner form); equals both branches as ``k → 0``.
 
-    Evaluating in ``u`` rather than powers of ``x`` keeps the polynomial exact at ``k = 0`` for ANY
-    ``x`` (the x**-power form's ``x**11`` overflows float32 at ``x ≳ 3e3``, turning ``k⁵·x**11`` into
-    ``0·inf = NaN`` — a value NaN in flat space). The clamp keeps even *discarded* evaluations finite
-    under ``jnp.where``'s two-sided VJP; it sits far above the ``_TAYLOR_MAX_U`` gate, so selected
-    values are never affected."""
+    Written in ``u``, not in powers of ``x``: ``x**11`` overflows float32 from ``x ≈ 3e3`` and gives
+    ``0·inf = NaN`` at ``k = 0``. The clamp on ``u`` keeps discarded evaluations finite under
+    ``jnp.where``."""
     u = clamp_to(jnp.asarray(k) * x**2, -_TAYLOR_U_CLIP, _TAYLOR_U_CLIP)
     poly = 1.0 + u * (1.0 / 3.0 + u * (2.0 / 15.0 + u * (17.0 / 315.0 + u * (62.0 / 2835.0 + u * (1382.0 / 155925.0)))))
     return x * poly
 
 
 def _artan_k_zero_taylor(x: Float[Array, "..."], k: ScalarCurvature) -> Float[Array, "..."]:
-    """Order-5 Maclaurin series of ``artan_k`` in the signed ``u = k·x²`` (Horner form); equals both
-    branches as ``k → 0``. Same u-form/clamp rationale as :func:`_tan_k_zero_taylor`."""
+    """Order-5 series of ``artan_k`` in the signed ``u = k·x²``, written as ``_tan_k_zero_taylor``."""
     u = clamp_to(jnp.asarray(k) * x**2, -_TAYLOR_U_CLIP, _TAYLOR_U_CLIP)
     poly = 1.0 - u * (1.0 / 3.0 - u * (1.0 / 5.0 - u * (1.0 / 7.0 - u * (1.0 / 9.0 - u * (1.0 / 11.0)))))
     return x * poly
 
 
 def _use_taylor(x: Float[Array, "..."], k: ScalarCurvature) -> Array:
-    """Gate for the κ→0 Taylor branch: ``|k|`` below the dtype cutover AND inside the series'
-    convergence region ``|u| = |k|·x² < _TAYLOR_MAX_U`` (see the constants above for why the |k|
-    condition alone is insufficient). Elementwise in ``x``."""
+    """Taylor gate, elementwise in ``x``: ``|k|`` below the dtype cutover and ``|k|·x² < _TAYLOR_MAX_U``."""
     k_arr = jnp.asarray(k)
     small_k = jnp.abs(k_arr) < _k_zero_eps(jnp.asarray(x).dtype)
     return small_k & (jnp.abs(k_arr * x**2) < _TAYLOR_MAX_U)
@@ -219,27 +137,18 @@ def _artan_k(x: Float[Array, "..."], k: ScalarCurvature) -> Float[Array, "..."]:
 
 
 def _artan_k_pair(r: Float[Array, "..."], s: Float[Array, "..."], k: ScalarCurvature) -> Float[Array, "..."]:
-    """``tan_κ⁻¹(r)`` of a Möbius-difference norm ``r = ‖(-x) ⊕_κ y‖``, far-pair safe for ``c > 0``.
+    """``tan_κ⁻¹(r)`` of a Möbius-difference norm ``r = ‖(-x) ⊕_κ y‖``, accurate for far pairs at ``c > 0``.
 
-    :func:`_artan_k` with its hyperbolic branch (``k < 0``, i.e. ``c > 0``) spelled
-    ``asinh(√c·s)/√c``, where the caller passes ``s = ‖x - y‖/√(B_x·B_y)``, ``B = 1 - c‖·‖²``,
-    formed from the two input points rather than from ``r``. With ``G²`` the Möbius denominator
-    ``1 - 2c⟨x,y⟩ + c²‖x‖²‖y‖² = B_x·B_y + c‖x - y‖²``, the norm is ``r = ‖x - y‖/G``, so
-    ``1 - c·r² = B_x·B_y/G²`` and ``s = r/√(1 - c·r²)`` exactly, at every sign of ``c``; that makes
-    ``atanh(√c·r) = asinh(√c·s)``. With ``d`` the pair distance, ``√c·r = tanh(√c·d/2)`` is stuck
-    below 1, and ``atanh`` of it needs the ``1 - √c·r`` that float32 stops resolving well inside the
-    chart: at ``√c·d ≈ 12.66`` (c = 1) the Möbius difference reaches the ball's representation
-    ceiling although both points are far from it. ``√c·s = sinh(√c·d/2)`` has no ceiling.
-
-    The other two branches and the gate are :func:`_artan_k`'s, on ``r``, unchanged: the Taylor
-    series near ``c = 0`` (κ-gradient rationale at ``_K_ZERO_EPS_F32`` and ``_TAYLOR_MAX_U``) and
-    ``arctan(√|c|·r)/√|c|`` for ``c < 0``. There ``s = r/√(1 + |c|·r²)`` would give the ``asin``
-    form, which loses accuracy near antipodal points, so the spherical branch keeps ``r``.
-
-    Each branch is finite at every ``c``, so the ``where`` pair never meets a NaN or ``inf`` in the
-    branch it discards, in value or gradient: ``√|k|`` is floored (:func:`_sqrt_abs_k`), the series
-    clamps its ``u``, and ``s`` is finite because both ``B`` factors are floored positive for ``c > 0``
-    and are ``≥ 1`` for ``c ≤ 0`` (:func:`_one_minus_c_sqnorm`).
+    ``_artan_k`` with its ``c > 0`` branch spelled ``asinh(√c·s)/√c``, where the caller passes
+    ``s = ‖x - y‖/√(B_x·B_y)``, ``B = 1 - c‖·‖²``, from the two input points. Since
+    ``r = ‖x - y‖/√(B_x·B_y + c‖x - y‖²)``, ``s = r/√(1 - c·r²)`` exactly and
+    ``atanh(√c·r) = asinh(√c·s)``. Do not return to ``atanh(√c·r)``: ``√c·r = tanh(√c·d/2)``
+    reaches the ball's float32 ceiling at pair distance ``√c·d ≈ 12.66`` although both points lie well
+    inside, while ``√c·s = sinh(√c·d/2)`` has no ceiling. The Taylor branch and the ``c < 0`` branch
+    ``arctan(√|c|·r)/√|c|`` stay on ``r``; the ``asin`` form from ``s`` loses accuracy near antipodes.
+    Every branch is finite at every ``c``, so the discarded ones put no NaN into the gradient; ``s``
+    is finite because both ``B`` factors are floored positive for ``c > 0`` and are ``≥ 1`` for
+    ``c ≤ 0`` (``_one_minus_c_sqnorm``).
     """
     sqrt_abs_k = _sqrt_abs_k(k)
     neg = asinh(sqrt_abs_k * s) / sqrt_abs_k
@@ -249,32 +158,22 @@ def _artan_k_pair(r: Float[Array, "..."], s: Float[Array, "..."], k: ScalarCurva
 
 
 def _one_minus_c_sqnorm(sqnorm: Float[Array, ""], x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
-    """``B = 1 - c·sqnorm``, floored like :func:`_conformal_factor`'s divisor (``x`` gives the dtype).
+    """``B = 1 - c·sqnorm``, floored like ``_conformal_factor``'s divisor (``x`` gives the dtype).
 
-    For ``c > 0`` the floor sits below the cap's rounding band (:func:`_boundary_divisor_floor`), so
-    an unprojected point cannot drive the divisor to 0 while a capped one keeps its gradient; for
-    ``c ≤ 0``, ``B ≥ 1`` and the ``MIN_NORM`` floor never binds.
+    For ``c ≤ 0``, ``B ≥ 1`` and the ``MIN_NORM`` floor never binds.
     """
     floor_b = jnp.where(jnp.asarray(c) > 0, _boundary_divisor_floor(x, c), MIN_NORM)
     return floor_at(1.0 - c * sqnorm, floor_b)
 
 
 def _sin_k_half_dist(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
-    """``s = ‖x - y‖/√(B_x·B_y)``, floored at ``MIN_NORM``, for :func:`_artan_k_pair` in the op that
-    also builds ``(-x) ⊕_κ y`` (:func:`_geodesic`; :func:`_logmap` has its own form since 1.7.0).
+    """``s = ‖x - y‖/√(B_x·B_y)``, floored at ``MIN_NORM``, for ``_artan_k_pair`` in ``_geodesic``.
 
-    ``‖y - x‖²``, ``‖x‖²`` and ``‖y‖²`` are reduced exactly as :func:`_addition` reduces them for
-    ``(-x) ⊕ y`` (the sum ``(-x) + y``, dots at ``MATMUL_PRECISION``), so XLA computes each once for
-    both. A ``safe_norm`` of ``y - x`` would add two passes over the inputs, and neither of its
-    guards matters here: ``_addition`` squares ``y - x`` anyway, and the floor below absorbs the
-    underflow.
-
-    The floor is there because the caller divides by the Möbius-difference norm, floored at
-    ``MIN_NORM`` itself: at ``y = x`` both then sit on ``MIN_NORM``, the hyperbolic
-    ``tan_κ⁻¹(r)/r`` is 1 as it was, and the Jacobian in ``y`` keeps its value (``t·I`` for the
-    geodesic) instead of 0. It is applied to the square so that the
-    square root never meets an exact 0, whose infinite derivative would reach the gradient as
-    ``0·inf``.
+    The three squared norms are reduced exactly as ``_addition`` reduces them for ``(-x) ⊕ y``, so
+    XLA computes each once for both. The caller divides by the Möbius-difference norm floored at
+    ``MIN_NORM``; flooring ``s`` the same way keeps ``tan_κ⁻¹(r)/r = 1`` and the Jacobian in ``y``
+    (``t·I`` for the geodesic) at ``y = x``. The floor is on the square, so the root never meets an
+    exact 0, whose infinite derivative would reach the gradient as ``0·inf``.
     """
     neg_x = -x
     diff_D = neg_x + y
@@ -286,25 +185,18 @@ def _sin_k_half_dist(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCu
 
 
 # ---------------------------------------------------------------------------
-# Manifold operations (single point, shape (dim,)). Each takes signed `c` and bridges to k = -c.
-# For c > 0 the shared gyrovector core (_addition/_gyration/_proj/_conformal_factor) is bit-identical to
-# `hyperbolix.manifolds.poincare` (same function objects); the κ-trig-based maps (expmap/logmap/dist/…)
-# agree with Poincaré's direct tanh forms only to float tolerance (clamped tanh, different association
-# order), not bit-for-bit.
+# Manifold operations (single point, shape (dim,)). Each takes the signed `c` and sets k = -c.
 # ---------------------------------------------------------------------------
 
 
 def _origin_norms(v: Float[Array, "... dim"], c: ScalarCurvature) -> tuple[Float[Array, "..."], Float[Array, "..."]]:
     """``(c‖v‖², √|c|·‖v‖)`` for the origin maps: the signed series argument and the closed-form root.
 
-    ``c‖v‖²`` is a polynomial in ``v`` and ``c``, which is what makes the ratios of
-    :func:`~hyperbolix.utils.math_utils._tanhc` and its siblings smooth at ``v = 0`` and across
-    ``c = 0``. The root is ``√|c|`` times the max-scaled ``safe_norm``, because ``v`` is unbounded
-    (a tangent vector, or a point of the ``c < 0`` chart, whose radius diverges near the antipode)
-    and ``‖v‖²`` overflows float32 past coordinate 1.8e19 while the norm does not. ``|c|`` is set to
-    1 wherever the series is selected, so the root never differentiates ``√|c|`` at ``c = 0``.
-    Both come from one rescaled reduction (:func:`~hyperbolix.utils.math_utils._safe_sq_norm_and_norm`)
-    and keep the last axis, so a ``(B, dim)`` input gets per-row scalars.
+    ``c‖v‖²`` is a polynomial in ``v`` and ``c``, which keeps ``_tanhc`` and its siblings smooth at
+    ``v = 0`` and across ``c = 0``. The root uses the max-scaled norm because ``v`` is unbounded (a
+    tangent vector, or a point of the ``c < 0`` chart near the antipode) and ``‖v‖²`` overflows float32
+    past coordinate 1.8e19. ``|c|`` is set to 1 wherever the series is selected, so ``√|c|`` is never
+    differentiated at ``c = 0``. Both keep the last axis: a ``(B, dim)`` input gets per-row scalars.
     """
     v_sq, v_norm = _safe_sq_norm_and_norm(v)
     z_sq = c * v_sq[..., None]
@@ -317,9 +209,8 @@ def _signed_origin_ratio(
 ) -> Float[Array, "..."]:
     """``hyperbolic(c‖v‖²)`` for ``c > 0``, ``spherical(-c‖v‖²)`` for ``c ≤ 0``: one ratio smooth across ``c = 0``.
 
-    The two series in ``c‖v‖²`` are each other's reflection (``_tanc(w) = _tanhc(-w)``), so the
-    selected value and every derivative agree from both sides of ``c = 0``. Each branch is handed 0
-    where the other is selected, so it never sees an argument of the wrong sign.
+    The two series are reflections of each other (``_tanc(w) = _tanhc(-w)``), so value and every
+    derivative agree from both sides of ``c = 0``. Each branch gets 0 where the other is selected.
     """
     hyp = jnp.asarray(c) > 0
     zero = jnp.zeros_like(z_sq)
@@ -329,11 +220,10 @@ def _signed_origin_ratio(
 def _scalar_mul(r: float | Float[Array, ""], x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
     """κ-scalar multiplication ``r ⊗_κ x = tan_κ(r·tan_κ⁻¹(‖x‖))·x/‖x‖`` (paper Eq. 3, ``κ = -c``).
 
-    Near ``x = 0`` the factor is the smooth ``r·g(z²)·f(r²·z²·g(z²)²)`` of ``r`` and the signed
-    ``z² = c‖x‖²`` (``f``/``g`` = ``_tanhc``/``_artanhc`` for ``c > 0``, ``_tanc``/``_arctanc`` for ``c ≤ 0``;
-    :func:`~hyperbolix.utils.math_utils._scalar_mul_ratio`), so every derivative in ``x``, ``r`` and ``c``
-    is finite and right at ``x = 0``, at ``r = 0`` and across ``c = 0``. Past the series seam it is the
-    closed form ``tan_κ(r·tan_κ⁻¹(‖x‖))/‖x‖`` (to rounding the value of the floored spelling this replaced).
+    Near ``x = 0`` the factor is the series ``r·g(z²)·f(r²·z²·g(z²)²)`` in the signed ``z² = c‖x‖²``
+    (``f``, ``g`` = ``_tanhc``, ``_artanhc`` for ``c > 0`` and ``_tanc``, ``_arctanc`` for ``c ≤ 0``), so
+    every derivative in ``x``, ``r`` and ``c`` is right at ``x = 0``, ``r = 0`` and across ``c = 0``.
+    Past the series seam it is the closed form.
     """
     z_sq, z = _origin_norms(x, c)
     r = jnp.asarray(r, dtype=x.dtype)
@@ -353,40 +243,27 @@ def _hyperbolic_scale(r: Float[Array, "..."], z: Float[Array, "..."]) -> Float[A
 
 
 def _spherical_scale(r: Float[Array, "..."], z: Float[Array, "..."]) -> Float[Array, "..."]:
-    """``tan(r·arctan(z))/z``, the ``c < 0`` factor at ``z = √|c|‖x‖`` (``tan`` argument clamped as in :func:`_tan_k`)."""
+    """``tan(r·arctan(z))/z``, the ``c < 0`` factor at ``z = √|c|‖x‖`` (``tan`` argument clamped as in ``_tan_k``)."""
     return jnp.tan(clamp_to(r * jnp.arctan(z), -_TAN_ARG_CLAMP, _TAN_ARG_CLAMP)) / z
 
 
 def _dist(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
     """Geodesic distance ``d_κ(x, y) = 2·tan_κ⁻¹(‖(-x) ⊕_κ y‖)`` (paper Eq. 4, ``κ = -c``).
 
-    Reduces to ``2‖x - y‖`` as ``c → 0`` (the metric is ``4·I`` at the origin — see module docstring).
-
-    The Möbius difference is never formed as a point. Its norm is ``r = ‖x - y‖/G`` with ``G²``
-    the Möbius denominator, and for ``c > 0`` the distance is ``2·asinh(√c‖x - y‖/√(B_x·B_y))/√c``,
-    ``B = 1 - c‖·‖²`` (:func:`_artan_k_pair`), the expression ``Poincare``'s slot 0 evaluates. The
-    point ``(-x) ⊕ y`` sits at the full pair distance from the origin, so for a far pair float32
-    could not store it even with both inputs well inside the chart: two points at scaled radius 7.2
-    on opposite sides (true ``√c·d = 14.4``, c = 1) came back 12.656 with a gradient norm of 0.037
-    instead of 671, and at 9 each (true 18) 12.628. Now they give 14.39999 and 18.00020, as
-    ``Poincare`` does; what is left is the chart's own floor, the float32 rounding of ``B_x`` and
-    ``B_y`` (``eps/B`` relative). ``c ≤ 0`` and the Taylor band near ``c = 0`` keep
-    :func:`_artan_k`'s forms, on ``r``.
-
-    It is also cheaper: ``(-x) ⊕ y`` and its norm took seven reductions over the inputs with a
-    static ``c > 0`` and eight with a traced ``c``; this takes four (``‖y - x‖`` as a ``safe_norm``,
-    which is two passes, ``‖x‖²`` and ``‖y‖²``) and six (plus the chord and the sum of
-    :func:`_mobius_denominator`, which only the ``r`` branches read). ``dist(x, x)`` is an exact 0
-    with an exactly-zero gradient: ``‖y - x‖`` is a ``safe_norm`` and nothing is floored.
+    Reduces to ``2‖x - y‖`` as ``c → 0``, since the metric at the origin is ``4·I``. The Möbius
+    difference is never formed as a point: it lies at the full pair distance from the origin, which
+    float32 cannot store for a far pair even with both inputs well inside the chart. Its norm is
+    ``r = ‖x - y‖/G`` with ``G²`` the Möbius denominator, and for ``c > 0`` the distance is
+    ``2·asinh(√c‖x - y‖/√(B_x·B_y))/√c``, ``B = 1 - c‖·‖²`` (``_artan_k_pair``), the expression of
+    ``Poincare.dist``. What is left is the chart's own floor, the float32 rounding of ``B_x`` and
+    ``B_y`` (``eps/B`` relative). ``dist(x, x)`` is an exact 0 with an exactly zero gradient.
     """
-    # `safe_norm`: exact 0 and exactly-zero VJP at x == y, and no overflow in the unbounded c < 0
-    # chart; not a divisor, so no floor.
+    # `safe_norm`: exact 0 and zero VJP at x == y, and no overflow in the unbounded c < 0 chart.
     num = safe_norm(y - x)
     x_sqnorm = jnp.dot(x, x, precision=MATMUL_PRECISION)
     y_sqnorm = jnp.dot(y, y, precision=MATMUL_PRECISION)
-    # G from `_mobius_denominator`: no cancellation at either sign of c (for c < 0 it is 0 at the
-    # antipode, where B_x·B_y + c‖x - y‖² would cancel), and the literal slope dG²/dc = -2⟨x,y⟩ at c = 0.
-    # Its c > 0 closed form takes ‖x - y‖² from `num`, a scalar square instead of another reduction.
+    # G² from `_mobius_denominator`: no cancellation at either sign of c, and the literal slope in c at
+    # c = 0. It takes ‖x - y‖² from `num` instead of another reduction.
     denom = jnp.sqrt(_mobius_denominator(x, y, c, sign=-1, x_sqnorm=x_sqnorm, y_sqnorm=y_sqnorm, signed_sum_sqnorm=num * num))
     sqrt_bb = jnp.sqrt(_one_minus_c_sqnorm(x_sqnorm, x, c) * _one_minus_c_sqnorm(y_sqnorm, x, c))
     return 2.0 * _artan_k_pair(num / denom, num / sqrt_bb, -c)
@@ -403,29 +280,19 @@ def _dist_0(x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
 def _expmap(v: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
     """Exponential map ``exp^κ_x(v) = x ⊕_κ (tan_κ(λ^κ_x‖v‖/2)·v/‖v‖)`` (paper Eq. 6, ``κ = -c``).
 
-    Evaluated by the shared body :func:`~hyperbolix.manifolds._gyrovector_core._expmap_polar`, the same one
-    as ``Poincare.expmap``: a series in the signed ``c‖v‖²/B_x²`` for short steps (smooth at ``v = 0`` and
-    across ``c = 0``, no κ→0 Taylor band needed), the orthogonal-frame form for long steps at ``c > 0`` (no
-    saturation) and a half-angle form at ``c < 0`` that has no ``tan`` pole at step angle π.
+    Evaluated by ``_expmap_polar``, the body of ``Poincare.expmap`` too: a series for short steps,
+    smooth at ``v = 0`` and across ``c = 0``; a form that does not saturate for long steps at ``c > 0``;
+    and a half-angle form with no ``tan`` pole at step angle π for ``c < 0``.
     """
-    # Before 1.7.0: `x ⊕ tan_κ(λ_x‖v‖/2)·v̂` with `_tan_k` and `_addition`. It saturated like Poincaré's for
-    # long steps at c > 0, had the `tan` pole at step angle π at c < 0, and NaN or wrong second derivatives
-    # at small v (the floored norm and the normalised direction).
     return _expmap_polar(v, x, c)
 
 
 def _expmap_0(v: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
     """Exponential map at the origin ``exp^κ_0(v) = tan_κ(‖v‖)·v/‖v‖``. Reduces to ``v`` as ``c → 0``.
 
-    Evaluated as ``_tanhc(c‖v‖²)·v`` for ``c > 0`` and ``_tanc(-c‖v‖²)·v`` for ``c ≤ 0``
-    (:func:`_signed_origin_ratio`), smooth in every derivative at ``v = 0`` and across ``c = 0``.
-    The κ→0 Taylor band of :func:`_tan_k` is subsumed: the series in ``c‖v‖²`` is used wherever
-    ``|c|‖v‖² < 1/16``, whatever ``c``.
+    Evaluated as ``_tanhc(c‖v‖²)·v`` for ``c > 0`` and ``_tanc(-c‖v‖²)·v`` for ``c ≤ 0``, smooth in
+    every derivative at ``v = 0`` and across ``c = 0``; the series is used wherever ``|c|‖v‖² < 1/16``.
     """
-    # `v` is a tangent vector (unbounded): the closed form's root is max-scaled (see _origin_norms).
-    # Unlike Poincare this module takes a *signed* curvature -- for c < 0 the chart is the sphere
-    # minus a point, whose radius diverges near the antipode, so no site here can assume a bounded
-    # input.
     z_sq, z = _origin_norms(v, c)
     return _proj(_signed_origin_ratio(z_sq, z, c, _tanhc, _tanc) * v, c)
 
@@ -438,36 +305,28 @@ def _retraction(v: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvatu
 def _logmap(y: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
     """Logarithmic map ``log^κ_x(y) = (2/λ^κ_x)·tan_κ⁻¹(‖s‖)·s/‖s‖`` with ``s = (-x) ⊕_κ y`` (paper Eq. 7).
 
-    Evaluated without forming ``s`` or normalising a direction. With ``d = y - x``, ``B = 1 - c‖·‖²``,
-    ``rho = √(B_x/B_y)``, ``q = c‖d‖²/B_x`` and the signed ``u² = q/B_y = c‖d‖²/(B_x·B_y)`` (``sinh²`` of half
-    the scaled distance for ``c > 0``, ``-sin²`` of half the angle for ``c < 0``; rational in ``(x, y, c)``)::
+    Evaluated without forming ``s`` or normalizing a direction. With ``d = y - x``, ``B = 1 - c‖·‖²``,
+    ``rho = √(B_x/B_y)``, ``q = c‖d‖²/B_x`` and the signed ``u² = q/B_y`` (``sinh²`` of half the scaled
+    distance for ``c > 0``, ``-sin²`` of half the angle for ``c < 0``; rational in ``(x, y, c)``)::
 
         log_x(y) = rho·coef·n,        n = rho·(d - q·x)
 
-    ``n`` is the numerator ``B_x·d - c‖d‖²·x`` of ``s`` divided by ``√(B_x·B_y)``; its norm is ``‖d‖·cosh``
-    (``cos`` on the sphere) of half the angle, never above ``‖d‖`` on the sphere, so no intermediate overflows
-    before ``‖d‖²`` does. Two regions, both evaluated on every input and each fed a sanitised argument where
-    the other is selected:
+    ``n`` is the numerator of ``s`` over ``√(B_x·B_y)``. Both regions run on every input, each fed a
+    safe argument where the other is selected:
 
-    - main (every ``c ≥ 0``; ``c < 0`` while ``u² > -1/16``, pairs closer than 0.505 rad):
-      ``coef = arsinhc(u²)/√(1 + u²)``, with :func:`~hyperbolix.utils.math_utils._arsinhc` in its series for
-      ``|u²| < 1/16`` (``arcsin(w)/w`` at ``u² = -w²``). Nothing is a root of a quantity that vanishes at
-      ``y = x``, so every derivative is finite and right at ``y = x``, at ``x = y = 0`` and across ``c = 0``.
-    - far on the sphere (``u² ≤ -1/16``): ``coef = arctanc(-u²·S)·S`` with ``S = ‖d‖²/‖n‖²`` (``1/cos²`` of
-      half the angle, so the argument is ``tan²``). ``1 + u²`` cancels towards the antipode; ``‖n‖²`` reduced
-      from the vector does not. Exactly at the antipode ``n = 0`` and the result is NaN: the map is singular
-      there (before 1.7.0 the floored denominators returned the zero vector).
+    - main (``c ≥ 0``, and ``c < 0`` while ``u² > -1/16``): ``coef = arsinhc(u²)/√(1 + u²)``, with
+      ``_arsinhc`` in its series for ``|u²| < 1/16``. No root of a quantity that vanishes at ``y = x``,
+      so every derivative is right at ``y = x``, at ``x = y = 0`` and across ``c = 0``.
+    - far on the sphere (``u² ≤ -1/16``): ``coef = arctanc(-u²·S)·S`` with ``S = ‖d‖²/‖n‖²``, because
+      ``1 + u²`` cancels towards the antipode. At the antipode itself ``n = 0`` and the result is NaN:
+      the map is singular there.
 
-    For ``c < 0`` with ``4‖y‖² < ‖x‖²`` the direction is spelled ``y - p·x`` with ``p = 1 + q =
-    (1 + c(‖y‖² - 2⟨x,y⟩))/B_x`` from its own dot product: for a base point far out in the sphere chart
-    ``q → -1`` and ``d - q·x`` cancels by up to ``B_x``. The two spellings are one function, so the switch is
-    no seam for derivatives.
+    For ``c < 0`` with ``4‖y‖² < ‖x‖²`` the direction is spelled ``y - p·x``, ``p = 1 + q`` from its own
+    dot product, because ``d - q·x`` cancels for a base point far out in the sphere chart. The two
+    spellings are one function, so the switch is no seam for derivatives.
 
     Dimension key: D manifold dimension.
     """
-    # Before 1.7.0: `(2/λ_x)·tan_κ⁻¹(‖s‖)·s/‖s‖` with `s = (-x) ⊕ y` formed and normalised. Its second derivatives
-    # were NaN (float32) or wrong (float64) at and near y = x, and on the sphere a far-out base point and the
-    # neighbourhood of the antipode lost accuracy (float32: 3e-3 relative at chart radius 1e4).
     c = jnp.asarray(c, dtype=x.dtype)  # the points' dtype decides, also for a Python or float64 c
     diff_D = y - x
     diff_sq = jnp.sum(diff_D * diff_D)
@@ -486,10 +345,9 @@ def _logmap(y: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) 
     # n = rho·(d - q·x); for c < 0 and 4‖y‖² < ‖x‖² as rho·(y - p·x), p = 1 + q from its own dot product
     xy = jnp.dot(x, y, precision=MATMUL_PRECISION)
     use_y = (c < 0) & (4.0 * y_sq < x_sq)
-    # 1 + q without the cancellation of 1 - k|d|^2/B_x. c*y_sq is not formed here: sharing that product with
-    # gap_y = 1 - c*y_sq lets the compiler fuse it into a multiply-add in one use and round it in the other (FMA
-    # contraction, seen on XLA's CPU backend), which costs float32 accuracy in the forward-over-reverse d2/(dc dy)
-    # at far pairs near the boundary. The effect depends on the backend.
+    # 1 + q without its cancellation. Do not share c*y_sq with gap_y: XLA's CPU backend then fuses it
+    # into a multiply-add in one use only, which costs float32 accuracy in the mixed d2/(dc dy) at far
+    # pairs near the boundary. The effect depends on the backend.
     p = (1.0 + c * (y_sq - 2.0 * xy)) / gap_x
     num_D = rho * jnp.where(use_y, y, diff_D) - (rho * jnp.where(use_y, p, q)) * x
 
@@ -508,7 +366,7 @@ def _logmap(y: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) 
 def _logmap_0(y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
     """Logarithmic map at the origin ``log^κ_0(y) = tan_κ⁻¹(‖y‖)·y/‖y‖``. Reduces to ``y`` as ``c → 0``.
 
-    ``_artanhc(c‖y‖²)·y`` for ``c > 0``, ``_arctanc(-c‖y‖²)·y`` for ``c ≤ 0``; smooth as :func:`_expmap_0`.
+    ``_artanhc(c‖y‖²)·y`` for ``c > 0``, ``_arctanc(-c‖y‖²)·y`` for ``c ≤ 0``; smooth as ``_expmap_0``.
     """
     # The chart radius is unbounded for c < 0, so the root is max-scaled (see _origin_norms).
     z_sq, z = _origin_norms(y, c)
@@ -559,10 +417,8 @@ def _tangent_proj(v: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurva
 def _is_in_manifold(x: Float[Array, "dim"], c: ScalarCurvature, atol: float | None = None) -> Array:
     """Membership test: ``c‖x‖² < 1 + atol`` for ``c > 0`` (ball); finiteness for ``c ≤ 0`` (all of R^d).
 
-    Written in the dimensionless form ``c‖x‖² < 1`` (like ``Poincare._is_in_manifold``) so a
-    single tolerance means the same thing at every curvature. ``atol`` defaults to
-    :func:`~hyperbolix.manifolds._base.default_atol` for ``x.dtype``; it has no effect on the
-    ``c ≤ 0`` branch, which is unconstrained.
+    The dimensionless form ``c‖x‖² < 1`` gives one tolerance the same meaning at every curvature.
+    ``atol`` defaults to ``default_atol(x.dtype)`` and has no effect for ``c ≤ 0``.
     """
     x2 = jnp.dot(x, x, precision=MATMUL_PRECISION)
     c_arr = jnp.asarray(c)
@@ -577,8 +433,7 @@ def _is_in_tangent_space(
 ) -> Array:
     """Every finite vector is a valid tangent vector (tangent space = ambient space = R^d).
 
-    ``atol`` is accepted for signature uniformity; a finiteness test has no tolerance to
-    slacken. (This used to return the constant ``True``, which accepted NaN and Inf.)
+    ``atol`` is accepted for a uniform signature and ignored.
     """
     del x, c, atol
     return jnp.all(jnp.isfinite(v))
@@ -587,18 +442,12 @@ def _is_in_tangent_space(
 def _geodesic(t: Float[Array, ""], x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
     """Point at time ``t`` on the geodesic ``x → y``: ``gamma(t) = x ⊕_κ (t ⊗_κ ((-x) ⊕_κ y))`` (paper Eq. 5).
 
-    ``t ⊗ v = tan_κ(t·tan_κ⁻¹(‖v‖))·v/‖v‖`` for ``v = (-x) ⊕ y`` is :func:`_scalar_mul` written out,
-    with the half distance ``tan_κ⁻¹(‖v‖)`` taken from :func:`_artan_k_pair`, whose ``c > 0``
-    branch reads ``‖x - y‖/√(B_x·B_y)`` (:func:`_sin_k_half_dist`) instead of ``‖v‖``. ``v`` sits
-    at the full pair distance ``d`` from the origin and is capped at float32's ceiling for a far
-    pair, which put the midpoint of two points at scaled radius 7.2 on opposite sides (c = 1) 0.87
-    away from the float64 one, and 2.7 at radius 9 each. The direction stays ``v/‖v‖``, which the
-    cap does not change; ``c ≤ 0`` and the Taylor band near ``c = 0`` are unchanged.
-
-    What remains is the intermediate ``t ⊗ v``, a point at radius ``t·d``: past the ceiling
-    (``√c·t·d ≈ 12.6`` in float32 at every c) it is capped too, and no spelling of this formula can
-    store it. ``t = 1/2`` stays inside for every pair of representable points; ``t`` near 1 or past it
-    on a far pair does not.
+    ``t ⊗ v`` for ``v = (-x) ⊕ y`` is ``_scalar_mul`` written out, with the half distance
+    ``tan_κ⁻¹(‖v‖)`` from ``_artan_k_pair``, which for ``c > 0`` reads ``‖x - y‖/√(B_x·B_y)`` instead
+    of ``‖v‖``: ``v`` lies at the full pair distance ``d`` and is capped in float32 for a far pair, and
+    only its direction survives the cap. The intermediate ``t ⊗ v`` lies at radius ``t·d`` and is
+    capped past the ceiling (``√c·t·d ≈ 12.6`` in float32 at every ``c``); ``t = 1/2`` stays inside
+    for every pair of representable points, ``t`` near 1 or past it on a far pair does not.
     """
     k = -c
     v = _addition(-x, y, c)
@@ -621,28 +470,19 @@ def _geodesic_unit(
 
 
 def _antipode(x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
-    """Antipode. Spherical (``c < 0``): the point diametrically opposite ``x`` (distance ``π/√|κ|`` away).
-    In the stereographic chart this is the closed-form inversion ``x/(c·‖x‖²) = -x/(κ‖x‖²)`` through the
-    circle of radius ``R = 1/√|κ|`` — an exact involution whose sphere lift is the negated lift of ``x``.
-    (The equivalent ``geodesic_unit(π·R, x, x/‖x‖)`` route evaluates ``tan`` at its pole and, for ``|c|``
-    below the κ-trig Taylor cutover, fed the series an argument ``∝ 1/√|c|`` outside its convergence
-    region — NaN/garbage antipodes.) Non-spherical (``c ≥ 0``): ``-x``.
+    """Antipode: for ``c < 0`` the point diametrically opposite ``x``, for ``c ≥ 0`` simply ``-x``.
 
-    Note: ``dist(x, antipode(x))`` is numerically unreliable — antipodal points are the coordinate
-    singularity of the stereographic chart where the geodesic-distance formula is an unavoidable ``0/0``
-    (shared with the geoopt reference). The chart antipode of the ORIGIN is the point at infinity and is
-    not representable; the safe-norm floor returns ``0`` there instead. As ``c → 0⁻`` the antipode
-    genuinely diverges (the sphere flattens), so very small ``|c|`` yields correspondingly huge outputs."""
+    On the sphere it is the inversion ``x/(c·‖x‖²)`` through the circle of radius ``1/√|c|``, an exact
+    involution. Do not route it through ``geodesic_unit``: that evaluates ``tan`` at its pole and feeds
+    the Taylor series an argument outside its range for small ``|c|``. ``dist(x, antipode(x))`` is an
+    unavoidable ``0/0`` of the chart (as in geoopt). The antipode of the origin is the point at
+    infinity, returned as 0; as ``c → 0⁻`` the antipode diverges."""
     c_arr = jnp.asarray(c)
     is_spherical = c_arr < 0
-    # x/(c·‖x‖²) is evaluated below as (x/r)/(c·r) with r = ‖x‖: algebraically identical, but
-    # nothing is squared, so the inversion of a far-out point no longer overflows float32 (the old
-    # `sum(x**2) + MIN_NORM**2` returned inf past coordinate 1.8e19, i.e. antipode = 0). The
-    # MIN_NORM floor is deliberate and unchanged: r is a divisor, and the chart antipode of the
-    # ORIGIN is the point at infinity, which the floor renders as 0 (see the docstring).
+    # (x/r)/(c·r) with r = ‖x‖: nothing is squared, so a far point does not overflow float32. The floor
+    # on the divisor r renders the origin's antipode as 0.
     r = floor_at(safe_norm(x)[..., None], MIN_NORM)
-    # Substitute a benign curvature in the DISCARDED inversion for c ≥ 0 so 1/(c·r²) cannot divide by
-    # zero at c = 0 and leak a NaN gradient through the jnp.where into the selected -x branch.
+    # A benign curvature in the discarded inversion for c ≥ 0, so no NaN gradient leaks through the `where`.
     safe_c = jnp.where(is_spherical, c_arr, -jnp.ones_like(c_arr))
     spherical = (x / r) / (safe_c * r)
     return jnp.where(is_spherical, spherical, -x)
@@ -654,25 +494,30 @@ def _antipode(x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]
 
 
 class Stereographic(ManifoldBase):
-    """κ-Stereographic manifold (Bachmann et al. 2020) with automatic dtype casting.
+    """κ-stereographic model (Bachmann et al. 2020): one manifold for every sign of the curvature.
 
-    A single constant-curvature manifold spanning hyperbolic, Euclidean, and spherical geometry via a
-    **signed** curvature ``c`` (sectional curvature ``= -c``): ``c > 0`` hyperbolic (the geometry of
-    :class:`~hyperbolix.manifolds.Poincare`; some ops agree with it only to rounding), ``c = 0`` Euclidean
-    (with the gyrovector factor-2 metric — see the module docstring), ``c < 0`` spherical. See the module
-    docstring for the full convention table, which ops match ``Poincare`` bit for bit, the Euclidean-limit
-    factor-2 gotcha, and precision notes.
+    The signed curvature ``c`` gives sectional curvature ``-c``: ``c > 0`` is the Poincaré ball
+    ``‖x‖ < 1/√c``, ``c = 0`` flat space, ``c < 0`` the stereographic projection of the sphere (all
+    of R^d). The paper's ``κ`` is ``-c``. The metric is ``(2/(1 - c‖x‖²))²·I``, so at ``c = 0`` it is
+    ``4·I``: ``dist``, ``dist_0`` and ``tangent_norm`` tend to twice their Euclidean values, while
+    ``addition``, ``expmap`` and ``logmap`` tend to ``x + y``, ``x + v`` and ``y - x``. Use
+    ``Euclidean`` for flat geometry without the factor. Bachmann et al. recommend float64; prefer it
+    for distances ≳ 7 near the hyperbolic boundary or for spherical points near the ``tan`` pole,
+    while float32 is fine for moderate points.
 
-    Args:
-        dtype: Target JAX dtype for computations (default: ``jnp.float32``; float64 recommended).
+    Parameters
+    ----------
+    dtype : jnp.dtype, optional
+        Dtype of every computation (default: ``jnp.float32``; float64 recommended).
 
-    Examples:
-        >>> import jax.numpy as jnp
-        >>> from hyperbolix.manifolds import Stereographic
-        >>> m = Stereographic(dtype=jnp.float64)
-        >>> x, y = jnp.array([0.1, 0.2]), jnp.array([0.3, 0.4])
-        >>> d_hyp = m.dist(x, y, c=1.0)      # hyperbolic
-        >>> d_sph = m.dist(x, y, c=-1.0)     # spherical
+    Examples
+    --------
+    >>> import jax.numpy as jnp
+    >>> from hyperbolix.manifolds import Stereographic
+    >>> m = Stereographic(dtype=jnp.float64)
+    >>> x, y = jnp.array([0.1, 0.2]), jnp.array([0.3, 0.4])
+    >>> d_hyp = m.dist(x, y, c=1.0)      # hyperbolic
+    >>> d_sph = m.dist(x, y, c=-1.0)     # spherical
     """
 
     def origin(self, c: ScalarCurvature, *, dim: int) -> Float[Array, "dim"]:
@@ -704,14 +549,11 @@ class Stereographic(ManifoldBase):
     def gyro_difference(self, x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
         """κ-Möbius gyro-difference ``(⊖x) ⊕ y`` with ``⊖x = -x``: the point ``y`` seen from ``x`` moved to the origin.
 
-        ``addition`` at ``(-x, y)``. Its numerator is already regrouped in ``s = y - x``
-        (``B_x·s - c‖s‖²·x``, ``B_x = 1 - c‖x‖²``) and its denominator is ``B_x·B_y + c‖x - y‖²`` for
-        ``c > 0`` (the factored or literal form for ``c ≤ 0``, see ``_mobius_denominator``),
-        so two close points give a small result without the ``1 - c⟨x, y⟩`` cancellation. At ``c = 0`` it is ``y - x``.
-        For ``c > 0`` its norm is ``tanh(√c·d(x, y)/2)/√c`` up to the ball chart's ceiling, a scaled distance
-        ``√c·d(x, y)`` of about 12.65 in float32 and 27.73 in float64 at every ``c``: for a pair farther apart the
-        result is a point capped at that radius, so ``dist_0(gyro_difference(x, y)) < dist(x, y)``, and no error
-        is raised.
+        ``addition`` at ``(-x, y)``, regrouped so that two close points give a small result without the
+        ``1 - c⟨x, y⟩`` cancellation; at ``c = 0`` it is ``y - x``. For ``c > 0`` its norm is
+        ``tanh(√c·d(x, y)/2)/√c`` up to the ball's ceiling, a scaled distance ``√c·d(x, y)`` of about
+        12.65 in float32 and 27.73 in float64 at every ``c``. A pair farther apart gives a point capped at
+        that radius, so ``dist_0(gyro_difference(x, y)) < dist(x, y)``, and no error is raised.
         """
         return _addition(-self._cast(x), self._cast(y), self._cast_c(c))
 
@@ -781,7 +623,7 @@ class Stereographic(ManifoldBase):
         return _tangent_proj(self._cast(v), self._cast(x), self._cast_c(c))
 
     def is_in_manifold(self, x: Float[Array, "dim"], c: ScalarCurvature, atol: float | None = None) -> Array:
-        """Check whether ``x`` lies on the manifold (``atol`` default: :func:`default_atol`)."""
+        """Check whether ``x`` lies on the manifold (``atol`` default: ``default_atol``)."""
         return _is_in_manifold(self._cast(x), self._cast_c(c), atol)
 
     def is_in_tangent_space(

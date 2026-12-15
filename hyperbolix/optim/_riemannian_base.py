@@ -1,45 +1,29 @@
-"""Shared scaffolding for Riemannian optimizers.
+"""Shared init/update loop of the Riemannian optimizers.
 
-Provides the common init/update loop for Riemannian optimization:
-- Learning rate resolution (static or schedule)
-- Pytree traversal with manifold detection
-- Euclidean gradient → Riemannian gradient conversion
-- Exponential map / retraction for manifold moves
-- Parallel transport of first moments
-- vmap over leading axes so (N, dim) embedding tables work with the
-  single-point manifold API
-
-Each optimizer (SGD, Adam) supplies algorithm-specific callbacks
-for moment updates and direction computation.
+``make_riemannian_optimizer`` resolves the learning rate, walks the parameter tree, converts the
+Euclidean gradient of each manifold leaf to a Riemannian one, moves the leaf by ``expmap`` or
+retraction, transports its moments, and vmaps the single-point manifold API over leading axes,
+so that ``(N, D)`` tables work. SGD and Adam supply the per-leaf moment and direction rules.
 
 Manifold detection
 ------------------
-``ManifoldParam`` metadata is captured by ``init_fn``, NOT detected inside
-``update_fn``. Flax's ``nnx.Optimizer`` (>= 0.12.5) strips Variables to raw
-arrays before calling the optax update, so ``isinstance(leaf, ManifoldParam)``
-inside ``update_fn`` can never fire on that path — it would silently apply
-Euclidean updates to every parameter. ``init_fn`` still receives the intact
-Variables, so the (manifold, curvature) info is recorded there, positionally
-aligned with the flattened parameter tree, and resolved at update time.
-Live Variables in ``update_fn`` (direct ``tx.update(grad, state, param)``
-usage) take precedence over the captured metadata.
+``ManifoldParam`` metadata is captured by ``init_fn``, not detected in ``update_fn``:
+``nnx.Optimizer`` strips the Variables to raw arrays before the optax update, where an
+``isinstance`` check never fires and every parameter would silently get a Euclidean update. The
+metadata is stored positionally against the flattened parameter tree. Live Variables passed to
+``update_fn`` (a direct ``tx.update(grad, state, param)``) take precedence.
 
 Learnable curvature
 -------------------
-A ``ManifoldParam`` whose ``curvature`` is a ``LearnableCurvature`` is linked to
-that module's ``raw`` parameter, which must be among the leaves the optimizer
-updates: ``init_fn`` finds the Variable by identity (``nnx.Optimizer``,
-``optax.chain`` and ``optax.MultiSteps`` pass the model's own Variables; for
-``optax.masked``, which rebuilds them, by the identity of the array they hold)
-and records its flat index with the module's pure ``eval_from_raw``. Each update
-then evaluates ``c`` from the parameter tree it is given, which under ``jit`` is
-the live traced value: ``c_old`` from ``raw`` and ``c_new`` from ``raw`` plus the
-update this optimizer computes for it. The manifold leaf takes its Riemannian
-step at ``c_old`` (the curvature its gradient was computed with), and the result
-is carried onto the manifold of ``c_new``: the point by ``proj(·, c_new)``, the
-transported moments by the derivative of that same map. A curvature the
-optimizer cannot see raises ``ValueError`` at init, because reading it any other
-way (a closure over the module) yields the value from trace time under ``jit``.
+A ``ManifoldParam`` whose ``c`` is a ``LearnableCurvature`` is linked at init to that module's
+``raw`` parameter, which must be among the leaves this optimizer updates. It is found by Variable
+identity, or, for ``optax.masked``, which rebuilds the Variables, by the identity of the array they
+hold. Each update evaluates ``c_old`` from ``raw`` and ``c_new`` from ``raw`` plus this optimizer's
+update of it, both live under ``jit``. The manifold leaf steps at ``c_old``, the curvature its
+gradient was computed with, and the result is carried onto the manifold of ``c_new``: the point by
+``proj(·, c_new)``, the transported moments by the derivative of that map. A curvature the
+optimizer cannot see raises ``ValueError`` at init, because any other way of reading it returns its
+trace-time value under ``jit``.
 """
 
 from collections.abc import Callable
@@ -72,15 +56,14 @@ class _LeafInfo(NamedTuple):
 def _is_leaf(x: Any) -> bool:
     """Variables and ``None`` are leaves; a Variable that wraps an ``optax.MaskedNode`` is not.
 
-    ``None`` must be a leaf, not an empty subtree: a frozen parameter has a ``None`` update, and
-    flattening it away shifts every later gradient against its parameter, moments and manifold.
+    ``None`` must be a leaf: a frozen parameter has a ``None`` update, and flattening it away shifts
+    every later gradient against its parameter, moments and manifold.
 
-    A masked-out position must flatten to nothing at init exactly as at update. ``nnx.Optimizer``
-    initializes with the model's Variables, so ``optax.masked`` (and ``optax.multi_transform``,
-    built on it) hands ``init`` a Variable wrapping a ``MaskedNode`` there, while the pure-array
-    trees seen at update hold a bare ``MaskedNode``, an empty subtree. Descending into the Variable
-    makes both empty; the moment trees then keep the ``MaskedNode`` in place, as optax's own
-    transforms do.
+    A masked-out position must flatten to nothing at init as at update. ``optax.masked`` (and
+    ``optax.multi_transform``, built on it) hands ``init`` a Variable wrapping a ``MaskedNode``, while
+    the pure-array trees seen at update hold a bare ``MaskedNode``, an empty subtree. Descending into
+    the Variable makes both empty, and the moment trees keep the ``MaskedNode`` in place, as optax's
+    own transforms do.
     """
     if x is None:
         return True
@@ -155,16 +138,14 @@ def _apply_manifold_move(direction, param_value, manifold_module, c, use_expmap)
 
 
 def _carry_to_curvature(point_D, moments_D: list, indices, manifold_module, c_new) -> tuple[Any, list]:
-    """Carry a point onto the manifold of ``c_new`` and the tangent moments at ``indices`` with it.
+    """Carry a point onto the manifold of ``c_new``, and the tangent moments at ``indices`` with it.
 
-    The point goes by ``proj(·, c_new)`` and each tangent moment by the derivative of that same map,
-    which is tangent at the new point by construction. On the ball models (inside the new ball)
-    both are the identity. On the hyperboloid ``proj`` keeps the spatial part and recomputes the
-    time slot, and its derivative keeps the moment's spatial part and rebuilds its time slot,
-    ``m₀ = ⟨x_s, m_s⟩/x₀`` (``_time_slot``'s JVP), with no cancellation. The Minkowski projection
-    ``tangent_proj(m, x, c_new)`` would subtract two O(x₀²) terms instead: its float32 error
-    against float64 is 5e-4 at scaled radius 5 and 2e-1 at 8, against 7e-7 and 3e-7 here
-    (``logs/2026-12-03_gemini-audit/1a-optim/probe_moment_remap.out``).
+    The point goes by ``proj(·, c_new)`` and each tangent moment by the derivative of that map, which
+    is tangent at the new point by construction. On the ball models (inside the new ball) both are the
+    identity. On the hyperboloid ``proj`` keeps the spatial part and rebuilds the time coordinate, and
+    its derivative rebuilds the moment's time coordinate as ``m₀ = ⟨x_s, m_s⟩/x₀``, without
+    cancellation. Do not use ``tangent_proj(m, x, c_new)``: it subtracts two ``O(x₀²)`` terms and loses
+    float32 accuracy at moderate radius.
     """
     if not indices:
         return manifold_module.proj(point_D, c_new), moments_D
@@ -242,10 +223,10 @@ def _init_moments(rule: _Rule, params: Any) -> tuple[tuple | None, tuple]:
 def _finish_point(new_param_D, final_moments_K, param_D, moments_K):
     """(update, moments) cast back to the storage dtypes.
 
-    Manifold methods compute in manifold.dtype (egrad2rgrad/expmap/ptransp _cast their inputs),
-    but the returned update must match the param dtype (optax convention; a float32 param next to
-    a float64 manifold must not promote) and moment buffers must keep their init dtype — without
-    the casts, optimizer state silently turns float64 after one step.
+    Manifold methods compute in ``manifold.dtype``, but the update must match the parameter's dtype
+    (the optax convention; a float32 parameter next to a float64 manifold must not promote) and each
+    moment buffer must keep its init dtype. Without the casts the optimizer state silently turns
+    float64 after one step.
     """
     update_D = (new_param_D - param_D).astype(param_D.dtype)
     moments_out_K = tuple(m.astype(m_in.dtype) for m, m_in in zip(final_moments_K, moments_K, strict=True))
@@ -353,61 +334,37 @@ def make_riemannian_optimizer(
     tangent_moments: tuple[int, ...] = (),
     point_scalar_moments: tuple[int, ...] = (),
 ) -> optax.GradientTransformation:
-    """Build a Riemannian optimizer GradientTransformation.
+    """Build a Riemannian optimizer as an optax ``GradientTransformation``.
 
-    Parameters
-    ----------
-    n_moments : int
-        Number of moment terms per parameter (1 for SGD, 2 for Adam).
-    state_cls : NamedTuple subclass
-        State class constructor. Called as ``state_cls(*moment_trees, count)``.
-    manifold_leaf_fn : callable
-        ``(rgrad, moments, param_value, manifold_module, c, lr, count)``
-        ``-> (direction, new_moments, ptransp_indices)``
-        Operates on a SINGLE manifold point of shape (D,); the base vmaps it
-        over any leading axes. Returns step direction, updated moments, and
-        indices to parallel-transport. ``count`` here is the POST-increment
-        step count (1-indexed), for Adam-style bias correction — distinct
-        from (and one step ahead of) the count the schedule in ``lr`` was
-        resolved against.
-    euclidean_leaf_fn : callable
-        ``(grad, moments, lr, count) -> (param_update, new_moments)``
-        Returns the parameter update and updated moments for Euclidean params.
-        ``count`` is the same post-increment step count described above. The
-        base casts the update to the parameter's dtype and each moment to its
-        buffer's dtype.
-    learning_rate : float or optax.Schedule
-        Learning rate, resolved at the PRE-increment count (matching optax's
-        ``scale_by_schedule``): the first ``update()`` call reads ``schedule(0)``.
-    use_expmap : bool
-        Use exponential map (True) or retraction (False).
-    tangent_moments : tuple of int
-        Moments that are tangent vectors at the point (the ones ``manifold_leaf_fn`` transports).
-        When a linked learnable curvature changes while a manifold leaf has no gradient, the point
-        is still carried onto the new manifold, and these moments with it.
-    point_scalar_moments : tuple of int
-        Moments that hold one scalar per manifold point. On manifold leaves they are stored with
-        shape ``(..., 1)`` instead of the parameter's ``(..., D)``; Euclidean leaves keep the
-        parameter's shape.
+    Do not reuse one instance across models: ``init_fn`` captures the manifold metadata of the tree it
+    is initialized with, and a second ``init`` overwrites it. With a linked learnable curvature, the
+    move is computed against this optimizer's own update of that curvature, so put the Riemannian
+    optimizer last in an ``optax.chain``, after any transform that rescales or clips.
 
-    Returns
-    -------
-    optax.GradientTransformation
+    Args:
+        n_moments: Number of moment terms per parameter (1 for SGD, 2 for Adam).
+        state_cls: State class, called as ``state_cls(*moment_trees, count)``.
+        manifold_leaf_fn: ``(rgrad, moments, param_value, manifold_module, c, lr, count) -> (direction, new_moments,
+            ptransp_indices)`` on a single manifold point of shape ``(D,)``; the base vmaps it over leading axes.
+            ``count`` is the post-increment (1-indexed) step count, for bias correction, one ahead of the count the
+            learning-rate schedule was read at.
+        euclidean_leaf_fn: ``(grad, moments, lr, count) -> (param_update, new_moments)`` for Euclidean parameters,
+            with the same ``count``. The base casts the update and the moments back to their dtypes.
+        learning_rate: Learning rate, read at the pre-increment count as in optax's ``scale_by_schedule``: the first
+            ``update()`` reads ``schedule(0)``.
+        use_expmap: Move by the exponential map (True) or by the retraction (False).
+        tangent_moments: Moments that are tangent vectors at the point. When a linked learnable curvature changes
+            while a manifold leaf has no gradient, the point is still carried onto the new manifold, and these
+            moments with it.
+        point_scalar_moments: Moments with one scalar per manifold point, stored with shape ``(..., 1)`` on manifold
+            leaves; Euclidean leaves keep the parameter's shape.
 
-    Notes
-    -----
-    Do not reuse one GradientTransformation instance across different models:
-    ``init_fn`` captures per-leaf manifold metadata for the parameter tree it
-    is initialized with, and a second ``init`` overwrites it.
-
-    The manifold updates are exact moves on the manifold, and with a linked learnable curvature
-    the move is computed against this optimizer's own update of that curvature: put the
-    Riemannian optimizer last in an ``optax.chain``, after any transform that rescales or clips.
+    Returns:
+        The optimizer.
     """
     rule = _Rule(n_moments, manifold_leaf_fn, euclidean_leaf_fn, use_expmap, tangent_moments, point_scalar_moments)
-    # Manifold metadata captured at init time (see module docstring). A plain
-    # closure cell: nnx.Optimizer calls tx.init eagerly at construction, while
-    # the model's Variables are still intact.
+    # Manifold metadata captured at init (module docstring). nnx.Optimizer calls tx.init eagerly at
+    # construction, while the model's Variables are still intact.
     captured: dict[str, tuple | None] = {"infos": None}
 
     def init_fn(params: Any) -> Any:
@@ -423,16 +380,12 @@ def make_riemannian_optimizer(
         if params is None:
             raise ValueError("Riemannian optimizer requires params to be provided in update step")
 
-        # Extract moments and count from state (moments are first n_moments fields, count is last)
+        # The moments are the first n_moments fields of the state, the count is the last.
         moment_states = tuple(state[i] for i in range(n_moments))
         count_inc = state[-1] + 1
 
-        # Schedules are read at the PRE-increment count, matching optax's
-        # scale_by_schedule.update_fn (`step_size_fn(state.count)`, then increment).
-        # The post-increment `count_inc` is still used below for Adam-style bias
-        # correction (`1 - beta**count`), which optax's scale_by_adam evaluates
-        # against the incremented count — schedule timing and bias-correction
-        # timing are deliberately different counters in optax and here.
+        # The schedule reads the pre-increment count (optax's scale_by_schedule); bias correction uses
+        # count_inc, as optax's scale_by_adam does. The two counters differ on purpose.
         lr = _resolve_lr(learning_rate, state[-1])
 
         # Flatten all pytrees in lock-step, None leaves included (see _is_leaf).

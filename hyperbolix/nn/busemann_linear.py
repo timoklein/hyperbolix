@@ -6,16 +6,9 @@ Dimension key:
   Ai: in_ambient (Hyperboloid in_dim = I + 1)
   Ao: out_ambient (Hyperboloid out_dim = O + 1)
 
-Each output coordinate is a Busemann logit ``u_k(x) = -alpha_k·B^{v_k}(x) + b_k`` (optionally
-passed through an activation ``φ``), then mapped back to the manifold in closed form
-(Chen et al. 2026, Thms. 4.1/4.2):
-
-  - Lorentz (Thm. 4.2):  ``y_s = sinh(√c·φ(u))/√c``, ``y_t = √(1/c + ‖y_s‖²)`` — the same
-    ``sinh_lift_to_hyperboloid`` output map as the PLFC layer.
-  - Poincaré (Thm. 4.1): ``ω = sinh(√c·φ(u))/√c``, ``y = ω / (1 + √(1 + c‖ω‖²))``.
-
-An optional intrinsic gyro-bias ``y ← y ⊕ exp_0(b)`` is available (default off), matching the
-paper's Sec. 4.2 generalization and ``HyperboloidPLFCLinear``'s gyro-bias convention.
+Each output coordinate is an activated Busemann logit ``φ(u_k(x))``,
+``u_k(x) = -alpha_k·B^{v_k}(x) + b_k``, mapped back to the manifold in closed form (Chen et al.
+2026, Thms. 4.1/4.2). An optional gyro-bias ``y ← y ⊕ exp_0(b)`` follows the paper's Sec. 4.2.
 """
 
 import operator
@@ -36,13 +29,12 @@ from .hyperboloid_linear import _assert_v_max_safe
 
 
 class HyperboloidBusemannLinear(nnx.Module):
-    """Busemann fully connected (BFC) layer (Hyperboloid / Lorentz model).
+    """Busemann fully connected (BFC) layer on the hyperboloid (Chen et al. 2026, Thm. 4.2).
 
-    Maps a hyperboloid point to a hyperboloid point (Chen et al. 2026, Thm. 4.2). Each output
-    spatial coordinate is the activated Busemann logit ``φ(-alpha_k·B^{v_k}(x) + b_k)``; the point
-    is recovered via the shared ``sinh_lift_to_hyperboloid`` output map (the same closed form
-    as ``HyperboloidPLFCLinear``, but with a point-to-horosphere score instead of
-    point-to-hyperplane).
+    Each output spatial coordinate is the activated Busemann logit
+    ``y_s,k = sinh(√c·φ(u_k))/√c`` with ``u_k = -alpha_k·B^{v_k}(x) + b_k``, and the time coordinate is
+    ``√(1/c + ‖y_s‖²)``: the output map of ``HyperboloidPLFCLinear`` with a point-to-horosphere
+    score in place of the point-to-hyperplane one.
 
     Parameters
     ----------
@@ -51,42 +43,36 @@ class HyperboloidBusemannLinear(nnx.Module):
     out_dim : int
         Output ambient dimension (``d_out + 1``, time included).
     input_space : str
-        ``"manifold"`` or ``"tangent"``: a tangent vector at the origin, ``(0, v_s)`` (the
-        time slot is not read), scored where ``expmap_0`` would place it without forming the
-        hyperboloid point, whose float32 lift overflows at ``√c‖v_s‖ ≈ 45`` (c = 1); on CPU
-        with jax 0.9.1 the input gradient through it degrades from ``≈ 43``
-        (``Hyperboloid._busemann_tangent``). Static for JIT.
+        ``"manifold"`` or ``"tangent"``: a tangent vector at the origin, ``(0, v_s)`` (the time
+        slot is not read), scored where ``expmap_0`` would place it without forming the point,
+        whose float32 time coordinate overflows at ``√c‖v_s‖ ≈ 45`` (``c = 1``). Static.
     rngs : nnx.Rngs
         Random number generators for parameter initialization.
     activation : Callable or None
-        Optional Euclidean activation ``φ`` applied to the Busemann logits (default: None, identity).
-        With the default init, a stack of these layers contracts to the manifold origin at init
-        when the activation is ``tanh`` or None and nothing normalizes between the layers. The init
-        gives kernel rows of norm ``(2·out_spatial)^{-0.5}``, and a square layer shrinks the scaled
-        radius by about that factor (30 times at 512 dimensions, 12 times at 64): eight layers of
-        512 dimensions have scaled radius 0.87, 0.24, 0.022 and 6.9e-4 at the first four layer
-        inputs and 0 at the last in float32, and the first layer's gradient vanishes (about 1e-13
-        for a linear readout). No init scale alone gives a stack that keeps its inputs apart:
-        every logit carries the same direction-independent term ``alpha·log(cosh a)/√c``, which
-        grows quadratically with the input's scaled radius ``a`` near the origin. Below a critical
-        scale a stack contracts to the origin; above it every input is driven to one common radius
-        and the distances between inputs collapse; near the critical scale the outcome depends on
-        the input's radius and on the depth. Two remedies were measured. A normalization layer
-        between the layers: ``HyperboloidGyroBatchNorm`` followed by ``hyperboloid_tanh`` keeps the radius
-        between 0.34 and 0.98 and the first layer's kernel gradient at 0.1 to 0.2, although the
-        distance between two inputs still shrinks 13 to 23 times over the eight layers. Or an
-        activation gain that offsets the init scale: ``tanh(4u)`` keeps the radius between 0.3 and
-        1.7, in a narrow window (``tanh(3u)`` still contracts to the origin, ``tanh(8u)`` maps the
-        batch onto one far point). Avoid ``relu`` on the logits: at a random
-        weight-normalized direction init, the Busemann score is positive for all but a narrow cone
-        of directions, so ``relu`` can zero every output unit at once and collapse the whole layer
-        to the manifold origin — a fixed point that self-reinforces through later layers.
+        Euclidean activation ``φ`` on the Busemann logits (default: None, the identity). With
+        ``tanh`` or None, a stack of these layers with nothing normalizing between them contracts
+        to the origin at init. The default init gives kernel rows of norm
+        ``(2·out_spatial)^-0.5``, and in float32 a square layer shrinks the scaled radius by about
+        that factor (30 times at 512 dimensions, 12 times at 64), so the first layer's gradient
+        vanishes. No init scale alone keeps the inputs of a stack apart, because every logit
+        carries the direction-independent term ``alpha·log(cosh a)/√c``: below a critical scale the
+        stack contracts, above it every input is driven to one common radius, and near the
+        critical scale the outcome depends on the input's radius and on the depth. Put
+        ``HyperboloidGyroBatchNorm`` followed by ``hyperboloid_tanh`` between the layers (it keeps
+        the radius between 0.34 and 0.98, although the distance between two inputs still shrinks
+        13 to 23 times over eight layers), or use an activation gain that offsets the init scale:
+        ``tanh(4u)`` keeps the radius between 0.3 and 1.7, in a narrow window, while ``tanh(3u)``
+        still contracts to the origin and ``tanh(8u)`` maps the batch onto one far point. Avoid
+        ``relu``: at init the Busemann score is positive for all but a
+        narrow cone of directions, so ``relu`` can zero every output and collapse the layer to the
+        origin, a fixed point for the layers after it. See
+        ``docs/user-guide/nn-layers.md#initialization-scales``.
     v_max : float
-        Output-side guard: ``√c·φ(u)`` is hard-clipped to ``±v_max`` before the sinh
-        diffeomorphism (default: 10.0, the Shi et al. 2026 reference value).
+        Output-side guard: ``√c·φ(u)`` is clipped to ``±v_max`` before the ``sinh`` (default:
+        10.0, the Shi et al. 2026 reference value).
     use_gyro_bias : bool
-        If True, add a learnable intrinsic bias ``y ← y ⊕ exp_0([0, b])`` via Lorentz
-        gyroaddition, ``b`` zero-initialized (gyrogroup identity ⇒ no-op at init) (default: False).
+        If True, add a learnable bias ``y ← y ⊕ exp_0([0, b])`` by Lorentz gyroaddition, with ``b``
+        initialized to 0, the identity (default: False).
     dtype : DTypeLike or None
         Compute and output dtype (default: None, the input's dtype).
     param_dtype : DTypeLike
@@ -132,7 +118,7 @@ class HyperboloidBusemannLinear(nnx.Module):
 
         in_spatial = in_dim - 1
         out_spatial = out_dim - 1
-        # van Spengler / reference BFC init, computed from the spatial dims.
+        # The reference BFC init, from the spatial dims.
         self.kernel, self.log_scale, self.bias = _init_weight_norm_params(
             rngs, out_spatial, in_spatial, std=(2 * in_spatial * out_spatial) ** -0.5, param_dtype=param_dtype
         )
@@ -155,8 +141,7 @@ class HyperboloidBusemannLinear(nnx.Module):
         y_BAo = sinh_lift_to_hyperboloid(u_BO, c, v_max=self.v_max)
 
         if self.gyro_bias is not None:
-            # Paper notation F(x) ⊕ b (Sec. 4.2), matching HyperboloidPLFCLinear's gyro-bias.
-            # (The reference code applies b ⊕ F(x); the two coincide at the zero-init identity.)
+            # The paper's F(x) ⊕ b (Sec. 4.2); the reference code applies b ⊕ F(x), equal at init.
             bias_tangent_Ao = manifold.embed_spatial_0(self.gyro_bias[...].astype(y_BAo.dtype))
             bias_point_Ao = manifold.expmap_0(bias_tangent_Ao, c)
             y_BAo = jax.vmap(manifold.addition, in_axes=(0, None, None))(y_BAo, bias_point_Ao, c)
@@ -165,11 +150,11 @@ class HyperboloidBusemannLinear(nnx.Module):
 
 
 class PoincareBusemannLinear(nnx.Module):
-    """Busemann fully connected (BFC) layer (Poincaré ball model).
+    """Busemann fully connected (BFC) layer on the Poincaré ball (Chen et al. 2026, Thm. 4.1).
 
-    Maps a Poincaré ball point to a Poincaré ball point (Chen et al. 2026, Thm. 4.1). Each
-    output coordinate is the activated Busemann logit ``φ(-alpha_k·B^{v_k}(x) + b_k)``; the point is
-    recovered via ``ω = sinh(√c·φ(u))/√c``, ``y = ω / (1 + √(1 + c‖ω‖²))``, then projected.
+    With the activated Busemann logits ``φ(u_k)``, ``u_k = -alpha_k·B^{v_k}(x) + b_k``, the output
+    is ``ω = sinh(√c·φ(u))/√c``, ``y = ω/(1 + √(1 + c‖ω‖²))``, then projected
+    (``busemann_fc_poincare_output``).
 
     Parameters
     ----------
@@ -178,24 +163,22 @@ class PoincareBusemannLinear(nnx.Module):
     out_dim : int
         Output spatial dimension.
     input_space : str
-        ``"manifold"`` or ``"tangent"``: a tangent vector at the origin, scored where
-        ``expmap_0`` would place it without forming the ball point, whose float32 lift stops at the
-        ceiling ``√c‖v‖ ≈ 6.32`` at c = 1 (``Poincare._busemann_tangent``). Static for JIT.
+        ``"manifold"`` or ``"tangent"``: a tangent vector at the origin, scored where ``expmap_0``
+        would place it without forming the ball point, whose float32 lift stops at the ceiling
+        ``√c‖v‖ ≈ 6.32`` (``c = 1``). Static.
     rngs : nnx.Rngs
         Random number generators for parameter initialization.
     activation : Callable or None
-        Optional Euclidean activation ``φ`` applied to the Busemann logits (default: None, identity).
-        A stack of these layers without a normalization layer between them contracts to the origin
-        at init in the same way as one of :class:`HyperboloidBusemannLinear` (see its ``activation``
-        doc; measured for eight layers of 64 and 512 dimensions with ``tanh``), and no init scale
-        alone repairs it for every input radius and depth. Avoid ``relu`` on the logits, for the
-        reason given there.
+        Euclidean activation ``φ`` on the Busemann logits (default: None, the identity). With
+        ``tanh``, a stack of these layers with nothing normalizing between them contracts to the
+        origin at init, as one of ``HyperboloidBusemannLinear`` does (see its ``activation``;
+        measured for eight layers of 64 and 512 dimensions), and no init scale alone repairs it for
+        every input radius and depth. Avoid ``relu``, for the reason given there.
     v_max : float
-        Output-side guard: ``√c·φ(u)`` is hard-clipped to ``±v_max`` before the sinh map
-        (default: 10.0).
+        Output-side guard: ``√c·φ(u)`` is clipped to ``±v_max`` before the ``sinh`` (default: 10.0).
     use_gyro_bias : bool
-        If True, add a learnable intrinsic bias ``y ← y ⊕ exp_0(b)`` via Möbius addition,
-        ``b`` zero-initialized (gyrogroup identity ⇒ no-op at init) (default: False).
+        If True, add a learnable bias ``y ← y ⊕ exp_0(b)`` by Möbius addition, with ``b``
+        initialized to 0, the identity (default: False).
     dtype : DTypeLike or None
         Compute and output dtype (default: None, the input's dtype).
     param_dtype : DTypeLike
@@ -260,12 +243,11 @@ class PoincareBusemannLinear(nnx.Module):
         if self.activation is not None:
             u_BO = self.activation(u_BO)
         y_BO = busemann_fc_poincare_output(u_BO, c, v_max=self.v_max)
-        # The closed form lands strictly inside the ball in exact arithmetic, but a saturated float32
-        # row can round onto or just past the boundary (√c·‖y‖ ≥ 1); proj pulls it back inside.
+        # A saturated float32 row can round onto or past the boundary.
         y_BO = jax.vmap(manifold.proj, in_axes=(0, None))(y_BO, c)
 
         if self.gyro_bias is not None:
-            # Paper notation F(x) ⊕ b (Sec. 4.2): Möbius addition with the bias point on the right.
+            # The paper's F(x) ⊕ b (Sec. 4.2).
             bias_point_O = manifold.expmap_0(self.gyro_bias[...].astype(y_BO.dtype), c)
             y_BO = jax.vmap(manifold.addition, in_axes=(0, None, None))(y_BO, bias_point_O, c)
 

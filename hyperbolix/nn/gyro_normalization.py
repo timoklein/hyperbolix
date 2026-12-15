@@ -1,59 +1,25 @@
-"""Gyrogroup normalization layers for the Hyperboloid, Proper Velocity, and Poincaré manifolds.
+"""Gyrogroup normalization on the hyperboloid, in proper velocity and on the Poincaré ball.
 
-This module implements two *intrinsic* normalization families that operate directly
-on manifold points via gyrovector operations (``addition``, ``scalar_mul``) — no
-tangent-space round trips for the affine part. The Batch-Norm family covers the
-Lorentz/Hyperboloid and Proper Velocity (PV) models (the Poincaré ball already has the
-tangent-space :class:`PoincareBatchNorm2D`); the per-sample radial RMSNorm family covers
-all three, since it relies only on gyro ``scalar_mul`` (which scales geodesic radius
-``dist_0(x) -> |r|·dist_0(x)`` identically on every gyrovector space).
+Both families normalize manifold points with gyrovector operations, without a tangent-space round
+trip for the affine part. GyroBN (``HyperboloidGyroBatchNorm``, ``PVGyroBatchNorm``) centers a
+batch at its mean point ``mu``, scales by its Fréchet variance and adds a learned bias point
+``w = expmap_0(bias)``,
 
-1. **Gyrogroup Batch Normalization** (``HyperboloidGyroBatchNorm``,
-   ``PVGyroBatchNorm``). Port of GyroBN (Chen et al., "Gyrogroup Batch
-   Normalization", ICLR 2025; "Riemannian Batch Normalization: A Gyro Approach",
-   arXiv:2509.07115, 2025). For a batch of points it computes a mean point ``mu`` and a scalar Fréchet
-   variance, then::
+    y = w ⊕ ((gamma / sqrt(var + norm_eps)) ⊗ ((⊖mu) ⊕ x)).
 
-       y = w ⊕ ( (gamma / sqrt(var + norm_eps)) ⊗ ( (⊖mu) ⊕ x ) )
+The gyro radial RMSNorm (``HyperboloidGyroRMSNorm``, ``PVGyroRMSNorm``, ``PoincareGyroRMSNorm``)
+is per-sample: it rescales each point's geodesic radius to a learned ``gamma``,
 
-   i.e. *center* by gyro-translating with the inverse batch mean, *scale* by a
-   gyro-scalar-multiplication with the inverse Fréchet standard deviation, and *bias*
-   by gyro-translating with a learned manifold point ``w = expmap_0(weight)``. Running
-   statistics are kept for evaluation, mirroring :class:`PoincareBatchNorm2D`.
+    y = (gamma / (dist_0(x) + norm_eps)) ⊗ x      (optionally then w ⊕ y),
 
-2. **Gyro radial RMSNorm** (``HyperboloidGyroRMSNorm``, ``PVGyroRMSNorm``, ``PoincareGyroRMSNorm``).
-   A *per-sample*, batch-independent normalizer (no running statistics, identical in
-   train and eval, valid at batch size 1 — the properties RL workloads want). Each
-   point's geodesic radius is rescaled to a learned target ``gamma`` via a single
-   gyro-scalar-multiplication::
-
-       y = (gamma / (dist_0(x) + norm_eps)) ⊗ x      (optionally then  w ⊕ y)
-
-   Because ``scalar_mul`` maps the geodesic radius ``dist_0(x) -> |r| * dist_0(x)``,
-   choosing ``r = gamma / (dist_0(x) + norm_eps)`` sends every sample to radius ≈ ``gamma``.
-   This is the manifold analog of (Euclidean) RMSNorm: it normalizes magnitude (the
-   hierarchy *depth*) while preserving direction; the optional gyro-bias reintroduces
-   a learned offset.
-
-Design notes
-------------
-- A feature-axis LayerNorm/RMSNorm does **not** reuse the GyroBN machinery: GyroBN
-  reduces over a *batch of manifold points* to obtain a single mean *point*, whereas
-  RMS/LN reduces *per-sample*. The two families therefore share only small helpers
-  (manifold storage, the spatial⇄ambient adapter, output projection), not a base.
-- The single per-manifold asymmetry is the time coordinate: a Hyperboloid point is
-  ambient ``(D+1,)`` while a PV point is spatial ``(D,)``. This collapses to one
-  integer ``_time_dims`` (1 for Hyperboloid, 0 for PV) plus the manifold's own
-  ``embed_spatial_0`` lift, so the concrete subclasses are tiny.
-- ``dim`` is the last axis of an input point, as on every layer: ambient ``D+1``
-  (Hyperboloid) or ``D`` (PV, Poincaré). The layers subtract the time dimension themselves.
+because ``r ⊗ x`` has radius ``|r|·dist_0(x)`` in every gyrovector space. It keeps no running
+statistics, behaves the same in training and evaluation, and works at batch size 1.
 
 Dimension key
 -------------
-  B: batch size (and any extra leading dims; flattened together)
   N: flattened number of points (product of all leading dims)
-  F: feature dim of an input point  (ambient: D+1 for Hyperboloid, D for PV)
-  D: spatial feature dim (``dim`` minus the time dimension)
+  F: last axis of an input point (``dim``: D+1 on the hyperboloid, D in PV and on the ball)
+  D: spatial dimension
   A: ambient dim D+1 of a hyperboloid point (or of a PV point lifted to the hyperboloid)
 
 References
@@ -98,9 +64,7 @@ from hyperbolix.utils.math_utils import (
 
 from .hyperboloid_core import hyperboloid_midpoint
 
-# ======================================================================================
-# Family 1 — Gyrogroup Batch Normalization
-# ======================================================================================
+# Gyrogroup batch normalization
 
 
 def _with_time_slot(s_ND: Float[Array, "N D"], c: Float[Array, ""]) -> Float[Array, "N A"]:
@@ -115,8 +79,8 @@ def _sinh_ray(
     """Scaled radius ``a = √c·d₀ = asinh(√c·‖x_s‖)``, ``z² = c·‖x_s‖²`` and ``z`` of hyperboloid/PV spatial parts.
 
     One reduction pair over ``x_s`` (``_safe_sq_norm_and_norm``, max-scaled, so ``‖x_s‖`` is finite up to the float32
-    coordinate ceiling). ``z`` is formed for :func:`~hyperbolix.utils.math_utils._scalar_mul_ratio` (its root is
-    differentiated with a zero cotangent below the series seam, also at ``c = 0``).
+    coordinate ceiling). ``z`` is formed for ``_scalar_mul_ratio``, whose root is differentiated with a zero cotangent
+    below the series seam, also at ``c = 0``.
     """
     sq_N, rho_N = _safe_sq_norm_and_norm(x_s_ND)
     sq_N1, rho_N1 = sq_N[:, None], rho_N[:, None]
@@ -133,12 +97,12 @@ def _sinh_scale(
     z_N1: Float[Array, "N 1"],
     x_s_ND: Float[Array, "N D"],
 ) -> Float[Array, "N D"]:
-    """Spatial part of ``f ⊗ x`` on the hyperboloid and in proper velocity, given :func:`_sinh_ray` of ``x_s``.
+    """Spatial part of ``f ⊗ x`` on the hyperboloid and in proper velocity, given ``_sinh_ray`` of ``x_s``.
 
     The gyro scaling keeps the direction and maps ``a`` to ``f·a``: ``sinh(f·a)/(√c·‖x_s‖)·x_s``. That ratio is the
-    PV ``scalar_mul`` factor (:func:`~hyperbolix.utils.math_utils._scalar_mul_ratio` with ``sinh``/``asinh``): below
-    the series seam the smooth composite of ``f`` and ``z²``, so every derivative is finite and right at ``x_s = 0``;
-    above it the closed form takes the same ``a`` the radius was read from.
+    PV ``scalar_mul`` factor (``_scalar_mul_ratio`` with ``sinh``/``asinh``): below the series seam the smooth
+    composite of ``f`` and ``z²``, so every derivative is finite and right at ``x_s = 0``; above it the closed form
+    takes the same ``a`` the radius was read from.
     """
 
     # Evaluated only past the seam, where z = √c·‖x_s‖ and a = asinh(z); `_scalar_mul_ratio` hands it z = 1 below
@@ -151,43 +115,34 @@ def _sinh_scale(
 
 
 class _GyroBatchNormBase(nnx.Module):
-    """Shared GyroBN logic. Not instantiated directly — use the manifold subclasses.
+    """Shared GyroBN logic; use the manifold subclasses.
 
-    Subclasses set ``_manifold_cls``, ``_time_dims`` (1 for Hyperboloid, 0 for PV) and override
-    :meth:`_batch_mean` with the manifold's batch-mean estimator, :meth:`_lift_points` with the map
-    of their points to the hyperboloid (on which the centring is computed) and :meth:`_add_bias`.
+    Subclasses set ``_manifold_cls`` and ``_time_dims`` (1 for the hyperboloid, 0 for PV) and override
+    ``_batch_mean``, ``_lift_points`` (the map to the hyperboloid, where the centering is computed) and
+    ``_add_bias``. The batch variance is floored at ``min_var``, so a batch of near-identical points cannot
+    blow up the scale factor or pull the running variance toward 0.
 
     Parameters
     ----------
     dim : int
-        Last axis of an input point: ambient ``D + 1`` on the Hyperboloid, ``D`` in PV.
+        Last axis of an input point: ambient ``D + 1`` on the hyperboloid, ``D`` in PV.
     use_running_average : bool
-        If True, use running statistics instead of batch statistics (default: False).
+        If True, use the running statistics instead of the batch statistics (default: False).
         Overridable at call time.
     momentum : float
-        EMA retention factor for running statistics (``new = momentum * old +
-        (1 - momentum) * batch``; default: 0.9, matching :class:`PoincareBatchNorm2D`).
-        Note this differs from ``HyperboloidHRCBatchNorm`` and ``HyperboloidFGGBatchNorm``
-        (both in ``hyperboloid_regularization.py``), which default to ``momentum=0.99`` — GyroBN
-        intentionally matches ``PoincareBatchNorm2D``'s faster-adapting 0.9, not the
-        HRC/FGG family's 0.99.
+        Retention factor of the running statistics, ``new = momentum * old + (1 - momentum) * batch``
+        (default: 0.9, as ``PoincareBatchNorm2D``; the HRC and FGG batch norms use 0.99).
     norm_eps : float
         The epsilon of ``gamma / sqrt(var + norm_eps)`` (default: 1e-6).
     min_var : float
-        Hard floor on the Fréchet variance itself (default: 1e-2) — distinct from
-        ``norm_eps``. A batch of (near-)identical points drives the raw Fréchet variance
-        to 0, which (a) saturates the scale factor at ``gamma / sqrt(norm_eps)``
-        (unboundedly large as ``norm_eps`` shrinks) and (b) feeds that collapsed value
-        into the running-variance EMA, poisoning eval-mode normalization for every
-        future call. ``min_var`` bounds the scale factor by ``gamma / sqrt(min_var)``
-        and keeps a collapsed batch from ever polluting ``running_var``. This is a
-        floor, not a smoothing epsilon: it clips the statistic, not the arithmetic
-        near it.
+        Floor on the Fréchet variance (default: 1e-2), which bounds the scale factor by
+        ``gamma / sqrt(min_var)`` and also applies to the value entering the running variance.
+        ``0.0`` disables it.
     dtype : DTypeLike or None
         Compute and output dtype (default: None, the input's dtype).
     param_dtype : DTypeLike
-        Storage dtype of learnable parameters and running statistics, the latter never below
-        float32 (default: ``jnp.float32``).
+        Storage dtype of the parameters and the running statistics, the latter never below float32
+        (default: ``jnp.float32``).
     """
 
     # The model of the points, and the number of leading (time) coordinates that are NOT spatial features.
@@ -213,15 +168,12 @@ class _GyroBatchNormBase(nnx.Module):
         self.dtype = dtype
         spatial_dim = dim - self._time_dims
 
-        # Learnable affine parameters (spatial tangent / scalar). The bias is a
-        # spatial tangent-at-origin vector; lifting it keeps its time coordinate
-        # pinned to 0 (so expmap_0 is a clean origin-rooted translation).
+        # The bias is a spatial tangent vector at the origin; its lift has time coordinate 0.
         self.bias = nnx.Param(jnp.zeros((spatial_dim,), dtype=param_dtype))  # GyroBN "shift" (target mean)
         self.gamma = nnx.Param(jnp.ones((), dtype=param_dtype))  # GyroBN "weight" (scale gain)
 
-        # Running statistics (spatial tangent-at-origin mean + scalar variance), in param_dtype but
-        # never below float32: a bfloat16 moving average stops moving once the update falls under
-        # its resolution (as HyperboloidHRCBatchNorm). Float32 and float64 parameters are unchanged.
+        # Running statistics (spatial tangent mean at the origin, scalar variance), never below float32:
+        # a bfloat16 moving average stops moving once the update falls under its resolution.
         stats_dtype = jnp.promote_types(param_dtype, jnp.float32)
         self.running_mean = nnx.BatchStat(jnp.zeros((spatial_dim,), dtype=stats_dtype))
         self.running_var = nnx.BatchStat(jnp.ones((), dtype=stats_dtype))
@@ -239,7 +191,7 @@ class _GyroBatchNormBase(nnx.Module):
         return v_F[..., self._time_dims :]
 
     def _lift_points(self, x_NF: Float[Array, "N F"], c: Float[Array, ""]) -> Float[Array, "N A"]:
-        """Points -> hyperboloid points (the identity on the Hyperboloid, the exact lift for PV)."""
+        """Points -> hyperboloid points (the identity on the hyperboloid, the exact lift for PV)."""
         raise NotImplementedError
 
     def _add_bias(
@@ -262,38 +214,32 @@ class _GyroBatchNormBase(nnx.Module):
         use_running_average: bool | None = None,
         update_running_stats: bool = True,
     ) -> Float[Array, "... F"]:
-        """Apply gyrogroup batch normalization to on-manifold points.
+        """Apply gyrogroup batch normalization to points on the manifold.
 
-        Centers each point with ``(⊖mu) ⊕ x`` (on the hyperboloid, or on PV's exact lift),
-        computes the Fréchet variance from the centered geodesic radii, applies gyro-scaling
-        ``(gamma / sqrt(var + norm_eps)) ⊗ ·``, and adds the learned gyro-bias ``w ⊕ ·``.
-        The output lies on the manifold by construction.
-
-        The variance reads only the spatial part of each centered point (matching ``dist_0``),
-        so for on-sheet inputs it equals ``frechet_variance`` while remaining twice
-        differentiable at the origin.
+        Centers each point with ``(⊖mu) ⊕ x`` (on the hyperboloid, or on PV's exact lift), takes the
+        Fréchet variance from the centered radii, scales by ``(gamma / sqrt(var + norm_eps)) ⊗`` and adds
+        the bias ``w ⊕``. The variance reads only the spatial part of each centered point, so it equals
+        ``frechet_variance`` on the sheet and stays twice differentiable at the origin.
 
         Parameters
         ----------
         x : Array, shape (..., F)
-            On-manifold points. Last axis is ``dim``: ambient ``D+1`` (Hyperboloid) or ``D`` (PV).
+            Points on the manifold; the last axis is ``dim``.
         c : float
             Curvature (positive).
         use_running_average : bool or None
-            Override the constructor setting. None uses the constructor value.
+            Overrides the constructor's setting; None uses it.
         update_running_stats : bool
-            If False, a training-mode call normalizes with the batch statistics but leaves the
-            running statistics untouched; ignored when the running statistics are used
-            (default: True). Use it to freeze the statistics while training, or where the module
-            is called inside a JAX transform that does not carry it as state (e.g. closed over in
-            ``nnx.fori_loop``), where the in-place write raises flax's ``TraceContextError``.
+            If False, a training-mode call leaves the running statistics untouched (default: True). Use
+            it to freeze them, or inside a JAX transform that does not carry the module as state (e.g.
+            closed over in ``nnx.fori_loop``), where the in-place write raises ``TraceContextError``.
         """
         if use_running_average is None:
             use_running_average = self.use_running_average
 
         orig_shape = x.shape
-        # A wrong width (a spatial `dim` carried over from 1.7 on the hyperboloid) would otherwise fail deep
-        # inside the computation, with a shape error that does not name the cause.
+        # A wrong width (e.g. a spatial `dim` on the hyperboloid) would otherwise fail deep inside the
+        # computation, with a shape error that does not name the cause.
         if orig_shape[-1] != self.dim:
             ambient = " (dim is ambient: spatial + 1 on the hyperboloid)" if self._time_dims else ""
             raise ValueError(f"x must have dim={self.dim} coordinates on its last axis{ambient}, got shape {orig_shape}")
@@ -350,17 +296,13 @@ class _GyroBatchNormBase(nnx.Module):
 
 
 class HyperboloidGyroBatchNorm(_GyroBatchNormBase):
-    """GyroBN for the Hyperboloid (Lorentz) model.
+    """GyroBN on the hyperboloid.
 
-    Inputs are ambient ``(..., D+1)`` hyperboloid points; ``dim = D + 1``. The batch mean is
-    the closed-form Lorentz centroid
-    (HELM, He et al. 2025) via :func:`hyperboloid_midpoint` — exact and JIT-friendly,
-    matching the estimator the ILNN GyroBN reference uses in practice.
-
-    Centering uses :meth:`Hyperboloid.gyro_difference`, avoiding the large-radius
-    cancellation of an ambient inverse Lorentz boost while preserving derivatives
-    at the origin. The bias ``w ⊕ x`` uses the spatial part of :meth:`Hyperboloid.addition`,
-    rebuilding the time coordinate once from the output's spatial part.
+    Inputs are ambient points ``(..., D+1)``, ``dim = D + 1``. The batch mean is the closed-form
+    Lorentz centroid (``hyperboloid_midpoint``), the estimator the ILNN GyroBN reference uses.
+    Centering uses ``gyro_difference``, which avoids the large-radius cancellation of an ambient
+    inverse Lorentz boost; the bias uses the spatial part of ``Hyperboloid.addition`` and rebuilds
+    the time coordinate once.
     """
 
     _manifold_cls = Hyperboloid
@@ -389,18 +331,12 @@ class HyperboloidGyroBatchNorm(_GyroBatchNormBase):
 
 
 class PVGyroBatchNorm(_GyroBatchNormBase):
-    """GyroBN for the Proper Velocity (PV) model.
+    """GyroBN in the proper velocity model.
 
-    Inputs are ``(..., D)`` PV points; ``dim = D``. PV coordinates are the
-    spatial part of a hyperboloid point, so the batch mean is the closed-form Lorentz
-    centroid :class:`HyperboloidGyroBatchNorm` uses, taken on the exact lift
-    :func:`~hyperbolix.manifolds.isometry_mappings.pv_to_hyperboloid` and mapped back.
-    Because the centroid commutes with the centering gyro-translation, the normalized
-    output's Fréchet mean stays close to the learned bias with spread close to ``gamma``.
-
-    Centering uses :meth:`ProperVelocity.gyro_difference`, avoiding large-radius
-    cancellation while preserving derivatives at the origin. The bias ``w ⊕ x`` uses
-    :meth:`ProperVelocity.addition`.
+    Inputs are PV points ``(..., D)``, ``dim = D``. PV coordinates are the spatial part of a
+    hyperboloid point, so the batch mean is the Lorentz centroid of ``HyperboloidGyroBatchNorm``,
+    taken on the exact lift ``pv_to_hyperboloid`` and mapped back. Centering uses
+    ``ProperVelocity.gyro_difference``; the bias uses ``ProperVelocity.addition``.
     """
 
     _manifold_cls = ProperVelocity
@@ -428,9 +364,7 @@ class PVGyroBatchNorm(_GyroBatchNormBase):
         return jax.vmap(manifold.addition, in_axes=(None, 0, None))(bias_F, s_ND, c)
 
 
-# ======================================================================================
-# Family 2 — Gyro radial RMSNorm
-# ======================================================================================
+# Gyro radial RMSNorm
 
 
 def _rms_factor(
@@ -438,10 +372,8 @@ def _rms_factor(
 ) -> Float[Array, "N 1"]:
     """``gamma / (r + eps)``, formed in the promoted dtype of ``gamma`` and ``r`` and then cast to ``dtype``.
 
-    ``eps`` is the layer's ``norm_eps``.
-
-    This is what ``scalar_mul(gamma / (dist_0(x) + eps), x)`` did before 1.7: the quotient promoted against the
-    ``param_dtype`` gain, the manifold's ``scalar_mul`` cast the factor to the point's dtype.
+    ``eps`` is the layer's ``norm_eps``. The quotient is promoted against the ``param_dtype`` gain and the factor
+    cast to the point's dtype, as ``scalar_mul(gamma / (dist_0(x) + eps), x)`` would do.
     """
     return jnp.asarray(gamma / (r_N1 + eps), dtype=dtype)
 
@@ -451,16 +383,11 @@ def _sinh_ray_rescale(
 ) -> Float[Array, "N D"]:
     """Spatial part of ``(gamma / (d₀(x) + eps)) ⊗ x`` on the hyperboloid and in proper velocity, in one pass.
 
-    Both models share the spatial coordinates ``x_s`` (PV coordinates are the hyperboloid's spatial part) and the
-    radius ``a = √c·d₀(x) = asinh(√c·‖x_s‖)``. The gyro scaling by ``f`` keeps the direction and maps ``a`` to
-    ``f·a``, so the result is ``sinh(f·a)/(√c·‖x_s‖)·x_s``. That ratio is the PV ``scalar_mul`` factor
-    (:func:`~hyperbolix.utils.math_utils._scalar_mul_ratio` with ``sinh``/``asinh``): below the series seam it is
-    the smooth composite of ``f`` and ``c·‖x_s‖²``, so every derivative is finite and right at the origin; above it
-    the closed form takes the same ``a`` the radius was read from (:func:`_sinh_ray`, :func:`_sinh_scale`). One
-    reduction pair over ``x_s`` (``_safe_sq_norm_and_norm``, max-scaled, so ``‖x_s‖`` is finite up to the float32
-    coordinate ceiling) and one ``asinh``, where the composition ``dist_0``, ``logmap_0``, ``expmap_0``, ``proj``
-    reduced ``x_s`` or its image four to five times and took two ``asinh``. The hyperboloid passes its ambient points
-    with the time coordinate set to 0, which the rescale keeps at exactly 0.
+    Both models share the spatial coordinates ``x_s`` and the radius ``a = √c·d₀(x) = asinh(√c·‖x_s‖)``; the gyro
+    scaling by ``f`` maps ``a`` to ``f·a`` (``_sinh_ray``, ``_sinh_scale``). One reduction pair over ``x_s`` and one
+    ``asinh`` replace the composition ``dist_0``, ``logmap_0``, ``expmap_0``, ``proj``, which reduced ``x_s`` four to
+    five times. The hyperboloid passes its ambient points with the time coordinate set to 0, which the rescale keeps
+    at exactly 0.
     """
     a_N1, z_sq_N1, z_N1 = _sinh_ray(x_s_ND, c)
     f_N1 = _rms_factor(gamma, a_N1 / jnp.sqrt(c), eps, x_s_ND.dtype)
@@ -473,11 +400,10 @@ def _tanh_ray_rescale(
     """``(gamma / (d₀(x) + eps)) ⊗ x`` on the Poincaré ball in one pass, clamped to the ball as ``proj`` does.
 
     ``a = √c·d₀(x)/2 = atanh(√c·‖x‖)`` and the Möbius scaling maps ``a`` to ``f·a``, so the result is
-    ``tanh(f·a)/(√c·‖x‖)·x``, the Poincaré ``scalar_mul`` factor (``_scalar_mul_ratio`` with ``tanh``/``atanh``)
-    with the closed form on the shared ``a``. One plain sum of squares (``x`` is a ball point, as in ``dist_0`` and
+    ``tanh(f·a)/(√c·‖x‖)·x``, the Poincaré ``scalar_mul`` factor (``_scalar_mul_ratio`` with ``tanh``/``atanh``) with
+    the closed form on the shared ``a``. One plain sum of squares (``x`` is a ball point, as in ``dist_0`` and
     ``scalar_mul``). The boundary clamp is ``proj``'s (``_clamp_norm``), given the result's squared norm
-    ``scale²·‖x‖²`` as a scalar instead of a second reduction over the result; ``scalar_mul`` and the trailing
-    ``proj`` of the composition each reduced the result once.
+    ``scale²·‖x‖²`` as a scalar instead of a second reduction over the result.
     """
     sq_N1 = jnp.sum(x_ND**2, axis=-1, keepdims=True)
     sqrt_c = jnp.sqrt(c)
@@ -494,32 +420,30 @@ def _tanh_ray_rescale(
 
 
 class _GyroRMSNormBase(nnx.Module):
-    """Shared gyro radial RMSNorm logic. Not instantiated directly.
-
-    Per-sample, batch-independent: no running statistics, no train/eval distinction.
+    """Shared gyro radial RMSNorm logic; use the manifold subclasses.
 
     Parameters
     ----------
     dim : int
-        Last axis of an input point: ambient ``D + 1`` on the Hyperboloid, ``D`` in PV and on the
+        Last axis of an input point: ambient ``D + 1`` on the hyperboloid, ``D`` in PV and on the
         Poincaré ball. An input of another width raises ``ValueError``.
     use_bias : bool
-        If True, apply a learned gyro-bias after the radial rescale (default: False,
-        matching Euclidean RMSNorm which has a gain but no bias).
+        If True, add a learned gyro bias after the radial rescale (default: False, as Euclidean
+        RMSNorm has a gain but no bias).
     norm_eps : float
         The epsilon of ``gamma / (dist_0(x) + norm_eps)`` (default: 1e-6).
     dtype : DTypeLike or None
         Compute and output dtype (default: None, the input's dtype).
     param_dtype : DTypeLike
-        Storage dtype of learnable parameters (default: ``jnp.float32``).
+        Storage dtype of the parameters (default: ``jnp.float32``).
     """
 
     # The model of the points, and the number of leading (time) coordinates that are NOT spatial features.
     _manifold_cls: type[Hyperboloid] | type[ProperVelocity] | type[Poincare]
     _time_dims: int = 0
     # Whether the gyro-bias result is projected again (the Poincaré ball only: its addition clamps from the
-    # input reductions, the trailing ``proj`` re-clamps on the result as before 1.7). The hyperboloid's addition
-    # rebuilds the time slot itself and PV's ``proj`` is the identity.
+    # input reductions, the trailing ``proj`` re-clamps on the result). The hyperboloid's addition rebuilds the
+    # time slot itself and PV's ``proj`` is the identity.
     _proj_after_bias: bool = False
 
     def __init__(
@@ -536,7 +460,7 @@ class _GyroRMSNormBase(nnx.Module):
         self.norm_eps = norm_eps
         self.dtype = dtype
 
-        # Learned target geodesic radius (gain). Bias created only when requested.
+        # Learned target geodesic radius (gain).
         self.gamma = nnx.Param(jnp.ones((), dtype=param_dtype))
         if use_bias:
             self.bias = nnx.Param(jnp.zeros((dim - self._time_dims,), dtype=param_dtype))
@@ -546,18 +470,17 @@ class _GyroRMSNormBase(nnx.Module):
         raise NotImplementedError
 
     def __call__(self, x: Float[Array, "... F"], c: float) -> Float[Array, "... F"]:
-        """Apply gyro radial RMS normalization to on-manifold points.
+        """Apply gyro radial RMS normalization to points on the manifold.
 
-        Each row is ``(gamma / (dist_0(x) + norm_eps)) ⊗ x``, evaluated in one pass along the ray of ``x``
-        (one reduction over the input, one ``asinh``/``atanh``; see :func:`_sinh_ray_rescale` and
-        :func:`_tanh_ray_rescale`), equal to the composition ``dist_0``, ``scalar_mul``, ``proj`` to
-        rounding, with the same derivatives at and near the origin. With ``use_bias`` the result is
-        then gyro-translated by ``expmap_0(bias)`` (and projected again on the Poincaré ball).
+        Each row is ``(gamma / (dist_0(x) + norm_eps)) ⊗ x``, computed in one pass along the ray of ``x``;
+        it equals the composition ``dist_0``, ``scalar_mul``, ``proj`` to rounding, with the same
+        derivatives at and near the origin. With ``use_bias`` the result is then gyro-translated by
+        ``expmap_0(bias)`` (and projected again on the Poincaré ball).
 
         Parameters
         ----------
         x : Array, shape (..., F)
-            On-manifold points. Last axis is ``dim``: ambient ``D+1`` (Hyperboloid) or ``D`` (PV, Poincaré).
+            Points on the manifold; the last axis is ``dim``.
         c : float
             Curvature (positive).
         """
@@ -583,30 +506,28 @@ class _GyroRMSNormBase(nnx.Module):
 
 
 class HyperboloidGyroRMSNorm(_GyroRMSNormBase):
-    """Gyro radial RMSNorm for the Hyperboloid (Lorentz) model.
+    """Gyro radial RMSNorm on the hyperboloid.
 
-    Inputs are ambient ``(..., D+1)`` hyperboloid points; ``dim = D + 1``.
+    Inputs are ambient points ``(..., D+1)``, ``dim = D + 1``. A row with a non-finite time coordinate
+    comes out NaN in every coordinate.
     """
 
     _manifold_cls = Hyperboloid
     _time_dims = 1
 
     def _rescale(self, x_NA: Float[Array, "N A"], c: Float[Array, ""]) -> Float[Array, "N A"]:
-        """Spatial part by :func:`_sinh_ray_rescale`, time slot rebuilt on the sheet from it (as ``expmap_0`` does).
+        """Spatial part by ``_sinh_ray_rescale``, time slot rebuilt from it on the sheet (as ``expmap_0`` does).
 
-        The time coordinate is zeroed in place rather than sliced off: the rescale of a zero coordinate is exactly
-        zero, the norms and the time slot's sum of squares are unchanged by it, and the input is read only through
-        its spatial part, as ``dist_0`` and ``logmap_0`` read it. Slicing ``x[:, 1:]`` gave the same values but made
-        the backward pass 4-5x slower on CPU (the transposed slice, a pad into the ambient width, did not fuse;
-        ``logs/2026-12-04_v1.7/C-norms/n1_hyp_variants.out``).
+        The time coordinate is zeroed in place, not sliced off: the rescale keeps a zero coordinate at exactly zero and
+        the input is read only through its spatial part, as ``dist_0`` and ``logmap_0`` read it. Slicing ``x[:, 1:]``
+        gives the same values but a slower backward pass on CPU, because the transposed slice does not fuse.
 
-        A non-finite time coordinate still reaches the output: the gain is ``gamma + 0·x_0`` per row, which is
-        ``gamma`` exactly for a finite ``x_0`` (the same bits) and NaN for an ``inf`` or NaN one, so such a row
-        comes out NaN in every coordinate instead of as a finite point (loud divergence).
+        A non-finite time coordinate still reaches the output: the gain is ``gamma + 0·x_0`` per row, which is ``gamma``
+        exactly for a finite ``x_0`` and NaN for an ``inf`` or NaN one, so such a row comes out NaN instead of as a
+        finite point.
         """
         spatial_A = jnp.arange(x_NA.shape[-1]) >= 1
-        # Through the gain, not as a `0·x` time slot in the `where` below: that spelling measured slower on CPU
-        # (`logs/2026-12-07_v2.0/B-fixes/F2_probe_variants.out`).
+        # Through the gain, not as a `0·x` time slot in the `where` below: that spelling measured slower on CPU.
         gamma_N1 = self.gamma[...] + 0.0 * x_NA[:, :1]  # (N, 1); gamma, or NaN where x_0 is not finite
         out_NA = _sinh_ray_rescale(jnp.where(spatial_A, x_NA, 0.0), gamma_N1, self.norm_eps, c)
         inv_c = jnp.asarray(1.0, dtype=x_NA.dtype) / c
@@ -614,36 +535,28 @@ class HyperboloidGyroRMSNorm(_GyroRMSNormBase):
 
 
 class PVGyroRMSNorm(_GyroRMSNormBase):
-    """Gyro radial RMSNorm for the Proper Velocity (PV) model.
+    """Gyro radial RMSNorm in the proper velocity model.
 
-    Inputs are ``(..., D)`` PV points; ``dim = D``.
+    Inputs are PV points ``(..., D)``, ``dim = D``.
     """
 
     _manifold_cls = ProperVelocity
 
     def _rescale(self, x_ND: Float[Array, "N D"], c: Float[Array, ""]) -> Float[Array, "N D"]:
-        """:func:`_sinh_ray_rescale`; PV is all of R^D, so nothing is projected."""
+        """``_sinh_ray_rescale``; PV is all of R^D, so nothing is projected."""
         return _sinh_ray_rescale(x_ND, self.gamma[...], self.norm_eps, c)
 
 
 class PoincareGyroRMSNorm(_GyroRMSNormBase):
-    """Gyro radial RMSNorm for the Poincaré ball model.
+    """Gyro radial RMSNorm on the Poincaré ball.
 
-    Inputs are on-ball points ``(..., D)`` (no time coordinate); ``dim = D``.
-    The Poincaré ball has no time dimension, so ``embed_spatial_0`` is the identity and
-    the ambient/spatial distinction collapses. The radial rescale uses Möbius
-    ``scalar_mul`` exactly as the Hyperboloid/PV variants use Lorentz/PV ``scalar_mul``;
-    all three scale the geodesic radius ``dist_0(x) -> |r|·dist_0(x)`` linearly, so a
-    single ``r = gamma / (dist_0(x) + norm_eps)`` sends every sample to radius ≈ ``gamma``.
-
-    This is the per-sample, batch-independent counterpart to the (tangent-space,
-    batch-statistics) :class:`PoincareBatchNorm2D` — valid at batch size 1 and identical
-    in train and eval.
+    Inputs are ball points ``(..., D)``, ``dim = D``. It is the per-sample counterpart of the
+    tangent-space batch norm ``PoincareBatchNorm2D``.
     """
 
     _manifold_cls = Poincare
     _proj_after_bias = True
 
     def _rescale(self, x_ND: Float[Array, "N D"], c: Float[Array, ""]) -> Float[Array, "N D"]:
-        """:func:`_tanh_ray_rescale`, clamped to the ball on the scalar norm."""
+        """``_tanh_ray_rescale``, clamped to the ball on the scalar norm."""
         return _tanh_ray_rescale(x_ND, self.gamma[...], self.norm_eps, c)

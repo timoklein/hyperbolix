@@ -1,30 +1,6 @@
-"""Riemannian SGD optimizer for JAX/Flax NNX.
+"""Riemannian SGD with momentum (Bécigneul and Ganea, ICLR 2019, arXiv:1810.00760).
 
-This module implements Riemannian Stochastic Gradient Descent (RSGD) as a
-standard Optax GradientTransformation. It automatically detects manifold
-parameters via metadata and applies appropriate Riemannian operations,
-while treating Euclidean parameters with standard SGD.
-
-The optimizer supports:
-- Momentum with parallel transport
-- Both exponential map (exact) and retraction (first-order approximation)
-- Mixed Euclidean/Riemannian parameter optimization
-
-Algorithm (for manifold parameters):
-    1. Convert Euclidean gradient to Riemannian gradient: grad = manifold.egrad2rgrad(grad, param, c)
-    2. Update momentum: m = momentum * m + grad
-    3. Move on manifold: new_param = manifold.expmap(-lr * m, param, c)  # or retraction
-    4. Transport momentum: m = manifold.ptransp(m, param, new_param, c)
-
-For Euclidean parameters, standard SGD is applied.
-
-Note: Tensor variables in update_single_leaf match the parameter shape (P),
-which varies per leaf. Scalars (lr, count) have no suffix.
-
-References
-----------
-Bécigneul, Gary, and Octavian-Eugen Ganea. "Riemannian adaptive optimization methods."
-    ICLR 2019, arXiv:1810.00760.
+Dimension key: P the parameter's shape, which varies per leaf; scalars carry no suffix.
 """
 
 from typing import Any, NamedTuple
@@ -36,14 +12,14 @@ from ._riemannian_base import make_riemannian_optimizer
 
 
 class RSGDState(NamedTuple):
-    """State for Riemannian SGD optimizer.
+    """State of ``riemannian_sgd``.
 
     Attributes
     ----------
     momentum : Any
-        Pytree of momentum terms, same structure as parameters
+        Pytree of momentum terms, with the structure of the parameters.
     count : Array
-        Step count for schedule handling
+        Step count, for the learning-rate schedule.
     """
 
     momentum: Any
@@ -56,61 +32,51 @@ def riemannian_sgd(
     momentum: float = 0.0,
     use_expmap: bool = True,
 ) -> optax.GradientTransformation:
-    """Create a Riemannian SGD optimizer as an Optax GradientTransformation.
+    """Riemannian SGD with momentum, as an optax ``GradientTransformation``.
 
-    This optimizer automatically detects manifold parameters via metadata and
-    applies Riemannian operations (egrad2rgrad, expmap/retraction, parallel transport),
-    while treating Euclidean parameters with standard SGD.
+    For a ``ManifoldParam`` ``x`` with Euclidean gradient ``g``, one step is
+
+        m ← momentum·m + egrad2rgrad(g, x, c),    x' = expmap(-lr·m, x, c),    m ← ptransp(m, x, x', c),
+
+    with ``retraction`` in place of ``expmap`` when ``use_expmap=False``; every other parameter gets
+    plain SGD with momentum. Each step ends on the manifold. A ``ManifoldParam`` whose curvature is a
+    ``LearnableCurvature`` steps at the curvature before this update and is then carried onto the
+    manifold of the updated curvature, whose raw parameter must be updated by this same optimizer.
+    Works with ``nnx.Optimizer``, schedules and ``optax.chain``.
 
     Parameters
     ----------
     learning_rate : float or optax.Schedule
-        Learning rate (static or scheduled)
+        Learning rate, static or scheduled.
     momentum : float, default=0.0
-        Momentum coefficient (0 for no momentum, typically 0.9)
+        Momentum coefficient; 0 disables momentum, 0.9 is typical.
     use_expmap : bool, default=True
-        If True, use exponential map (exact geodesic).
-        If False, use retraction (first-order approximation, faster).
+        Move by the exponential map (True) or by the first-order retraction (False), which is cheaper.
 
     Returns
     -------
-    optimizer : optax.GradientTransformation
-        An Optax GradientTransformation that can be used with nnx.Optimizer
+    optax.GradientTransformation
+        The optimizer, for use with ``nnx.Optimizer``.
 
-    Example
-    -------
+    Examples
+    --------
     >>> import jax
     >>> import jax.numpy as jnp
     >>> from flax import nnx
     >>> from hyperbolix.optim import riemannian_sgd
     >>> from hyperbolix.nn import PoincareGaneaLinear
     >>>
-    >>> # Create model with manifold parameters
     >>> layer = PoincareGaneaLinear(in_dim=10, out_dim=5, input_space="manifold", c=1.0, rngs=nnx.Rngs(0))
-    >>>
-    >>> # Create Riemannian optimizer
     >>> tx = riemannian_sgd(learning_rate=0.01, momentum=0.9, use_expmap=True)
     >>> optimizer = nnx.Optimizer(layer, tx, wrt=nnx.Param)
     >>>
-    >>> # Training step
     >>> def loss_fn(model, x):
     ...     y = model(x, 1.0)
     ...     return jnp.sum(y ** 2)
     >>>
     >>> x = 0.1 * jax.random.normal(jax.random.key(1), (32, 10))  # points inside the unit ball
     >>> grads = nnx.grad(loss_fn)(layer, x)
-    >>> _ = optimizer.update(layer, grads)  # Automatically handles manifold parameters
-
-    Notes
-    -----
-    - Compatible with Optax combinators (optax.chain, schedules, etc.)
-    - Momentum is parallel transported for manifold parameters
-    - A ``ManifoldParam`` whose curvature is a ``LearnableCurvature`` takes its step at the curvature
-      before this update and is then carried onto the manifold of the updated curvature (see
-      :class:`~hyperbolix.optim.ManifoldParam`); the curvature's raw parameter must be updated by
-      this same optimizer
-    - Works seamlessly with nnx.Optimizer wrapper
-    - Parameters stay on manifold after updates (via expmap/retraction + projection)
+    >>> _ = optimizer.update(layer, grads)
     """
 
     def manifold_leaf_fn(rgrad, moments, param_value, manifold_module, c, lr, count):
@@ -118,7 +84,6 @@ def riemannian_sgd(
         new_mom = momentum * mom_value + rgrad
         lr_cast = lr.astype(new_mom.dtype)
         direction = -lr_cast * new_mom
-        # Parallel transport momentum only if momentum > 0
         ptransp_indices = (0,) if momentum > 0.0 else ()
         return direction, (new_mom,), ptransp_indices
 

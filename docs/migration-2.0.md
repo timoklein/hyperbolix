@@ -1,15 +1,23 @@
 # Migrating from 1.7 to 2.0
 
-## What changed and why
+This page maps every name, signature and default that changed from 1.7 to 2.0, and says how to
+restore the 1.7 behaviour where that is possible.
 
-Hyperbolix 2.0 standardizes names, dimensions, curvature passing, and initialization across the library.
-The neural network package `hyperbolix.nn_layers` is now `hyperbolix.nn`, and every layer class is named geometry-first (`Hyperboloid*`, `Poincare*`, `PV*`).
-Manifolds no longer store curvature (`c`), and layers no longer accept a `manifold_module` argument because each class fixes its own geometry; instead, every layer accepts `dtype` (compute and output dtype, with `None` matching the input) beside `param_dtype`.
-Curvature `c` is now passed positionally at every manifold method, layer call, and distribution call with no default, including `Euclidean`.
-All layer constructors are keyword-only, and every call takes tensors and `c` positionally followed by keyword-only options.
-Every Hyperboloid layer, norm, positional encoding, and `Hyperboloid.origin` takes the ambient dimension `d + 1` (time coordinate included) so every dimension argument equals the tensor's last axis.
-Width, initialization, and epsilon names are unified across layers (`in_dim`/`out_dim`/`dim`, `init`/`init_scale`/`init_gain`, `norm_eps`/`eps`), and several layers switch to norm-preserving default initializations.
-Parameter names, parameter shapes, and seeded draws (with the restored 1.7 init options) are unchanged, so 1.7 checkpoints load directly into 2.0 layers.
+## What changed
+
+The package `hyperbolix.nn_layers` is now `hyperbolix.nn`, and every layer class is named
+geometry-first (`Hyperboloid*`, `Poincare*`, `PV*`). Manifolds no longer store a curvature, and
+layers no longer take a `manifold_module`, because each class fixes its own geometry; every
+layer takes `dtype` (compute and output dtype, `None` follows the input) beside `param_dtype`.
+The curvature `c` is a required positional argument of every manifold method, layer call and
+distribution call, `Euclidean` included. Layer constructors are keyword-only, and every call
+takes its tensors and `c` positionally, followed by keyword-only options. Every Hyperboloid
+layer, norm, positional encoding and `Hyperboloid.origin` takes the ambient dimension `d + 1`,
+so every dimension argument equals the tensor's last axis. Width, initialization and epsilon
+names are unified (`in_dim`/`out_dim`/`dim`, `init`/`init_scale`/`init_gain`, `norm_eps`/`eps`),
+and several layers default to norm-preserving initializations. Parameter names, parameter
+shapes and seeded draws (with the restored 1.7 init options) are unchanged, so 1.7 checkpoints
+load directly into 2.0 layers.
 
 ## Package and submodule renames
 
@@ -109,11 +117,9 @@ Classes and functions that keep their 1.7 name still move from `hyperbolix.nn_la
 
 ## Keyword-only constructors and positional order changes
 
-Every layer constructor in `hyperbolix.nn` is keyword-only (`*`) and takes no manifold argument.
-Every layer call takes its input tensor(s) and curvature `c` positionally, with every argument after `c` keyword-only: `layer(x, c, *, ...)`.
-The only layer calls with a different positional prefix are `HyperboloidResidual(x, y, c, *, weight=None)`, `HyperboloidRoPE(x, positions, c)`, `HyperboloidEmbedding(ids, c)`, `HyperboloidMoEGate(x)`, and `PoincareVQEmbedding.ema_update(z, indices, c, *, reset_key=None)`.
+Layer calls follow `layer(x, c, *, ...)`. The only layer calls with a different positional prefix are `HyperboloidResidual(x, y, c, *, weight=None)`, `HyperboloidRoPE(x, positions, c)`, `HyperboloidEmbedding(ids, c)`, `HyperboloidMoEGate(x)`, and `PoincareVQEmbedding.ema_update(z, indices, c, *, reset_key=None)`.
 
-The callables below changed positional argument order or moved previously positional arguments to keyword-only:
+The callables below changed their positional order or made positional arguments keyword-only:
 
 | Callable (2.0) | 1.7 signature | 2.0 signature |
 |---|---|---|
@@ -184,10 +190,8 @@ The callables below changed positional argument order or moved previously positi
 
 ## Dimensions that are ambient now
 
-Every dimension argument in 2.0 equals the last axis of the tensor passed to or returned by the layer.
-On the hyperboloid, a point of spatial dimension `d` has ambient shape `(..., d + 1)` (time coordinate first), so every Hyperboloid layer, norm, positional encoding, and `Hyperboloid.origin` now accepts `d + 1`.
-
-The eight groups below shifted by `+1` relative to 1.7:
+On the hyperboloid, a point of spatial dimension `d` has ambient shape `(..., d + 1)`, time
+coordinate first. The eight groups below shifted by `+1`:
 
 | 1.7 callable | 1.7 argument (spatial `d`) | 2.0 callable | 2.0 argument (ambient `d + 1`) |
 |---|---|---|---|
@@ -268,7 +272,7 @@ h = attn(h, c, causal=False)
 
 ## Arguments that lost their default
 
-Each argument below is required in 2.0. Pass the 1.7 value listed in the right column to preserve existing call sites.
+Each argument below is required in 2.0. Pass the 1.7 default in the right column to keep the behaviour of an existing call site.
 
 | 2.0 callable | Argument | 1.7 default |
 |---|---|---|
@@ -311,7 +315,7 @@ Each argument below is required in 2.0. Pass the 1.7 value listed in the right c
 | `focus_transform` | Returns `x.dtype` even if `temperature` has another dtype | Cast `x` if higher precision is required |
 | `HyperboloidGyroRMSNorm` | A non-finite time coordinate produces a NaN row (was a finite point in 1.7) | Ensure inputs are finite on the sheet before normalizing |
 | `PoincareGaneaLinear`, `PoincareGaneaMLR`, `HyperboloidEmbedding` | The `ManifoldParam` tags use `Poincare` / `Hyperboloid` in `jnp.promote_types(param_dtype, jnp.float32)` | No action needed unless inspecting `.manifold.dtype` with half-precision `param_dtype` |
-| `compute_hyperbolic_delta`, `get_delta` | Reject any `version` other than `"average"` or `"smallest"` with `ValueError` | Pass `"average"` or `"smallest"` |
+| `compute_hyperbolic_delta`, `get_delta` | `version="smallest"` (which returned the maximum δ) is renamed `"max"`; any other value than `"average"` or `"max"` raises `ValueError` | Pass `"max"` for `"smallest"` |
 
 ## Removed variants and what to use instead
 

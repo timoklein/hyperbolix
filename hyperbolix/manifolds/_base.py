@@ -12,33 +12,19 @@ from .protocol import ScalarCurvature
 
 
 def default_atol(dtype: DTypeLike) -> float:
-    """Default absolute tolerance for a manifold constraint check, ``sqrt(finfo(dtype).eps)``.
+    """Default tolerance of the manifold constraint checks, ``sqrt(finfo(dtype).eps)``.
 
-    **This is the library-wide convention.** Every ``is_in_manifold`` / ``is_in_tangent_space``
-    takes ``atol: float | None = None`` and resolves ``None`` through this function, using the
-    dtype of the array being checked. Passing an explicit ``atol`` always wins — no manifold
-    floors, clamps, or ignores it.
-
-    ==========  =============  ===========
-    dtype       ``eps``        ``atol``
-    ==========  =============  ===========
-    float32     1.19e-7        3.45e-4
-    float64     2.22e-16       1.49e-8
-    ==========  =============  ===========
-
-    ``sqrt(eps)`` is the standard slack for a quantity accumulated by a dot product: a
-    constraint residual such as ``c‖x‖² - 1`` on the ball is a difference of same-magnitude
-    sums, so it carries roughly half the mantissa. Half the mantissa is exactly ``sqrt(eps)``.
-
-    On the hyperboloid the check compares the stored ``x₀`` with ``√(1/c + ‖x_s‖²)`` and uses
-    the tolerance as both ``rtol`` and ``atol``, so on-sheet points pass the default at any
-    radius.
+    Every ``is_in_manifold`` and ``is_in_tangent_space`` resolves ``atol=None`` through this
+    function with the dtype of the checked array: 3.45e-4 in float32, 1.49e-8 in float64. A
+    constraint residual such as ``c‖x‖² - 1`` is a difference of sums of the same size and keeps
+    about half the mantissa, which is ``sqrt(eps)``. On the hyperboloid the tolerance serves as both
+    ``rtol`` and ``atol``, so a point on the sheet passes at any radius.
 
     Args:
         dtype: dtype of the array being validated (e.g. ``x.dtype``).
 
     Returns:
-        Absolute tolerance as a Python float (static, so it is safe under ``jit``).
+        The tolerance as a Python float, static under ``jit``.
     """
     return float(jnp.finfo(dtype).eps) ** 0.5
 
@@ -60,8 +46,7 @@ class ManifoldBase:
         dtype: Target JAX dtype for computations (default: jnp.float32)
     """
 
-    # The shortest point the model has: 1 for a chart of R^n (the 1-dimensional model is a line),
-    # 2 on the hyperboloid, whose point carries the time coordinate in addition to the spatial ones.
+    # The shortest point of the model: 1 for a chart of R^n, 2 on the hyperboloid (time coordinate).
     _MIN_POINT_DIM: int = 1
 
     def __init__(self, dtype: DTypeLike = jnp.float32) -> None:

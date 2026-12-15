@@ -1,7 +1,7 @@
 # Embedding
 
-`HyperboloidEmbedding` is a token embedding table whose rows are points on the hyperboloid; it is
-the `LorentzEmbeddings` table of HELM (He et al. 2025). It has two parameterizations:
+`HyperboloidEmbedding` is a token embedding table whose rows are points on the hyperboloid, the
+`LorentzEmbeddings` table of HELM (He et al. 2025). It has two parameterizations:
 
 | `parameterization` | Stored table | Optimizer |
 |---|---|---|
@@ -9,9 +9,9 @@ the `LorentzEmbeddings` table of HELM (He et al. 2025). It has two parameterizat
 | `"spatial"` | a Euclidean table of spatial coordinates; the forward pass rebuilds the time coordinate | any Euclidean optimizer |
 
 Under `parameterization="manifold"`, `emb(ids, c)` scales the looked-up ambient rows by
-`sqrt(c_table / c)`. When `c` is a traced array, for example the output of `LearnableCurvature`,
-`c` receives a gradient through the embedding even where `c == c_table`. Passing the table's
-Python float `emb.c` returns the stored rows unchanged, with no dependence on the curvature.
+`sqrt(c_table / c)`. A traced `c`, for example the output of `LearnableCurvature`, receives a
+gradient through the embedding even where `c == c_table`; the table's Python float `emb.c`
+returns the stored rows unchanged, with no dependence on the curvature.
 
 !!! note "Differs from the reference"
     `hyperboloid_embedding_init` draws the direction over the `dim - 1` spatial coordinates and returns `expmap_0((0, radius·u))`, so every row lies at geodesic radius `radius` (`init_radius=1.0` in `HyperboloidEmbedding`), where HELM normalizes over all `dim` coordinates, time included, and passes a non-tangent vector to `expmap0`.

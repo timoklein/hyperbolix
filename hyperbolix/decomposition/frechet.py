@@ -1,23 +1,7 @@
-"""Fréchet (Karcher) mean on Riemannian manifolds via fixed-point iteration.
+"""Fréchet (Karcher) mean on Riemannian manifolds by fixed-point iteration.
 
-Manifold-generic weighted-uniform Fréchet mean: the point minimizing the sum of squared
-geodesic distances to a set of points. Computed by the Karcher fixed-point iteration —
-repeatedly average the log-map tangents at the current estimate and step along the
-exponential map — inside a ``jax.lax.while_loop``.
-
-This is the data-centering primitive for HoroPCA (Chami et al. 2021), which assumes
-Fréchet-mean-zero data before fitting horospherical components.
-
-Dimension key:
-  N: number of points
-  R: manifold representation dim (ambient d+1 for Hyperboloid, spatial d for
-     Poincare / ProperVelocity / Klein / HalfSpace / Euclidean)
-
-References:
-    Karcher, H. "Riemannian center of mass and mollifier smoothing." Comm. Pure Appl.
-        Math. 1977.
-    Chami et al. "HoroPCA: Hyperbolic dimensionality reduction via horospherical
-        projections." ICML 2021.
+Dimension key: N number of points; R representation dim (ambient d+1 for Hyperboloid, spatial d
+for the other models).
 """
 
 from typing import cast
@@ -46,58 +30,56 @@ def frechet_mean(
     max_iters: int = 100,
     init_D: Float[Array, "R"] | None = None,
 ) -> Float[Array, "R"]:
-    """Compute the weighted-uniform Fréchet mean of ``x_NR`` via Karcher iteration.
+    """Uniformly weighted Fréchet mean of ``x_NR`` by Karcher iteration.
 
-    Minimizes ``Σ_i d(μ, x_i)²`` over the manifold. Each iteration averages the log-map
-    tangents at the current estimate and steps along the exponential map::
+    Minimizes ``Σ_i d(μ, x_i)²``. Each iteration averages the log-map tangents at the current
+    estimate and steps along the exponential map::
 
         a_i = √c · ‖logmap(x_i, μ)‖_μ                 # scaled distance to each point
         η   = step_size / mean_i(a_i · coth(a_i))     # curvature-aware step (a·coth(a) = 1 at a = 0)
         v   = η · mean_i logmap(x_i, μ)               # tangent at μ
         μ   ← proj(expmap(v, μ))
-        δ   = ‖v‖_μ                                   # Riemannian tangent norm
+        δ   = ‖v‖_μ
 
-    stopping when ``δ ≤ tol`` or ``max_iters`` is reached. The Hessian of ``½d(·, x_i)²`` has
-    eigenvalues between 1 (radial) and ``a_i·coth(a_i)``, so a fixed Karcher step ``η = 1``
-    overshoots once the batch spreads past ``√c·d ≈ 2``; dividing by the mean
-    ``a_i·coth(a_i)`` avoids overshooting and reduces to ``η = step_size`` for a tight batch
-    (or ``c = 0``). A negative ``c`` is treated as ``0`` in ``a_i``.
-    On a ProductManifold, ½d² is a sum over factors, so the mean is the tuple of the factor means: each
-    factor runs its own iteration (initial estimate, ``c``, step and stopping test), and the results are
-    concatenated. A single step for the whole product, scaled by its largest curvature, slowed the flat
-    and low-``c`` factors by the high-``c`` factor's ``a·coth(a)`` and left them far from their mean.
-    The loop is not differentiated (``while_loop`` is not reverse-mode differentiable) — used
-    purely as a numerical solver.
+    until ``δ ≤ tol`` or ``max_iters``. The Hessian of ``½d(·, x_i)²`` has eigenvalues between 1 and
+    ``a_i·coth(a_i)``, so the plain Karcher step ``η = 1`` overshoots once the batch spreads past
+    ``√c·d ≈ 2``; dividing by the mean ``a_i·coth(a_i)`` prevents that and reduces to
+    ``η = step_size`` for a tight batch or ``c = 0``. A negative ``c`` counts as 0 in ``a_i``. On a
+    ``ProductManifold`` each factor runs its own iteration (initial estimate, ``c``, step and stopping
+    test), since ``½d²`` is a sum over factors. The loop is a ``while_loop`` and cannot be
+    differentiated in reverse mode.
 
-    The initial estimate is dispatched by manifold type: Hyperboloid uses the closed-form
-    Lorentz centroid (:func:`hyperboloid_midpoint` with uniform weights); Poincaré uses the
-    projected Euclidean mean; every other manifold uses the first point (on a ProductManifold,
-    each factor by its own type). Pass ``init_D`` to override (a point in the manifold's
-    representation space; on a ProductManifold it is split per factor).
+    The initial estimate is the uniform Lorentz centroid (``hyperboloid_midpoint``) on the
+    hyperboloid, the projected Euclidean mean on the Poincaré ball, and the first point on every other
+    manifold. The function is not jitted because ``manifold`` is unhashable; compile a closure,
+    ``jax.jit(functools.partial(frechet_mean, manifold=H, c=1.0))``. In float32 the update norm stalls
+    near 1e-6, so a smaller ``tol`` runs to ``max_iters`` with the estimate already converged.
 
-    Not JIT-decorated here (the ``manifold`` argument is unhashable). To compile, wrap a
-    closure::
+    Parameters
+    ----------
+    x_NR : Array
+        Points on the manifold, shape ``(N, R)``.
+    manifold : Manifold
+        Any manifold satisfying the ``Manifold`` protocol.
+    c : ScalarCurvature
+        Curvature: a positive scalar, or the per-factor sequence for a ``ProductManifold``.
+    step_size : float, optional
+        Multiplier on the curvature-aware step ``η`` (default: 1.0).
+    tol : float, optional
+        Tolerance on the Riemannian norm of the update (default: 1e-8).
+    max_iters : int, optional
+        Maximum number of iterations (default: 100).
+    init_D : Array or None, optional
+        Initial estimate, shape ``(R,)``; on a ``ProductManifold`` it is split per factor.
 
-        fmean = jax.jit(functools.partial(frechet_mean, manifold=H, c=1.0))
+    Returns
+    -------
+    Array
+        The Fréchet mean, shape ``(R,)``.
 
-    Args:
-        x_NR: Points on the manifold, shape (N, R). ``R`` is the ambient dim (d+1) for
-            Hyperboloid, the spatial dim (d) for the other models.
-        manifold: Manifold instance (satisfies the ``Manifold`` protocol).
-        c: Curvature: a positive scalar for single manifolds, or the per-factor sequence for a
-            ``ProductManifold`` (each factor's iteration uses its own curvature).
-        step_size: Multiplier on the curvature-aware step ``η`` (default 1.0).
-        tol: Convergence tolerance on the Riemannian tangent-update norm (default 1e-8).
-        max_iters: Maximum iterations (default 100).
-        init_D: Optional explicit initial estimate, shape (R,), in representation space.
-
-    Returns:
-        Fréchet mean, shape (R,), on the manifold.
-
-    Notes:
-        In float32 the update norm stalls around ``≈1e-6`` (the boundary of f32
-        resolution), so a ``tol`` below that just runs the loop to ``max_iters`` — harmless,
-        the estimate is already converged to f32 precision.
+    References
+    ----------
+    Karcher, H. "Riemannian center of mass and mollifier smoothing." Comm. Pure Appl. Math. 1977.
     """
     x_NR = manifold._cast(x_NR)
     dtype = manifold.dtype
@@ -115,21 +97,18 @@ def frechet_mean(
         ]
         return manifold.combine(*factor_means)
 
-    # -- Initial estimate (Python-level dispatch on manifold type) -----------------------
+    # Initial estimate, dispatched on the manifold type.
     if init_D is not None:
         mean_R = jnp.asarray(init_D, dtype=dtype)
     elif isinstance(manifold, Hyperboloid):
-        # Closed-form Lorentz centroid with uniform weights (M = N points → 1 midpoint).
         weights_1N = jnp.full((1, num_points), 1.0 / num_points, dtype=dtype)
         mean_R = hyperboloid_midpoint(x_NR, weights_1N, c)[0]
     elif isinstance(manifold, Poincare):
-        # Projected Euclidean mean (the ball is convex, so the mean stays inside it).
+        # The ball is convex, so the Euclidean mean stays inside it.
         mean_R = manifold.proj(jnp.mean(x_NR, axis=0), c)
     else:
-        # Euclidean / ProperVelocity / Klein / HalfSpace and any other manifold: first point is a valid start.
         mean_R = x_NR[0]
 
-    # -- Karcher fixed-point iteration (lax.while_loop) ---------------------------------
     logmap_batched = jax.vmap(manifold.logmap, in_axes=(0, None, None))  # log_μ(x_i) for all i
     norm_batched = jax.vmap(manifold.tangent_norm, in_axes=(0, None, None))  # d(x_i, μ) for all i
     # A negative (spherical) c counts as 0, which gives the plain step η = step_size.

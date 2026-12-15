@@ -1,15 +1,8 @@
-"""Hyperboloid activation functions for JAX.
+"""Activations on the hyperboloid.
 
-This module implements activation functions for the Hyperboloid manifold that apply
-activations directly to space components and reconstruct the time component using
-the manifold constraint. This approach avoids frequent logarithmic and exponential
-maps, providing better numerical stability than the tangent space approach.
-
-Every activation is one call of :func:`~hyperbolix.nn.hyperboloid_core.hyperboloid_hrc`
-(the Hyperbolic Regularization Component) with the curvature ``c`` of the input and an
-optional output curvature ``c_out`` (default: ``c``, curvature-preserving).
-
-For HRC NNX modules (dropout, normalization), see the hyperboloid_regularization module.
+Each activation is one ``hyperboloid_hrc`` call: it applies the function to the spatial
+components and rebuilds the time coordinate from the hyperboloid constraint, with no log or exp
+map. For the HRC modules (dropout, normalization), see ``hyperboloid_regularization``.
 """
 
 import jax
@@ -26,38 +19,35 @@ def hyperboloid_relu(
     c_out: float | None = None,
     eps: float = 1e-7,
 ) -> Float[Array, "... dim_plus_1"]:
-    """Apply ReLU to the space components of hyperboloid point(s).
+    """Apply ReLU to the spatial components of hyperboloid points.
 
-    Equivalent to ``hyperboloid_hrc(x, jax.nn.relu, c, c_out=c_out, eps=eps)``. With
-    ``c_out = c`` (the default) the formula is::
+    Equals ``hyperboloid_hrc(x, jax.nn.relu, c, c_out=c_out, eps=eps)``. At ``c_out = c``,
 
-        y = [sqrt(||ReLU(x_s)||^2 + 1/c), ReLU(x_s)]
+        y = [sqrt(||ReLU(x_s)||^2 + 1/c), ReLU(x_s)],
 
-    where ``x_s = x[..., 1:]`` are the spatial components. With a different ``c_out`` the
-    spatial part is scaled by ``sqrt(c/c_out)`` before the time coordinate is rebuilt on the
-    ``c_out`` sheet.
+    with ``x_s = x[..., 1:]``. A different ``c_out`` scales the spatial part by ``sqrt(c / c_out)``
+    before the time coordinate is rebuilt on the ``c_out`` sheet.
 
     Parameters
     ----------
     x : Array of shape (..., dim+1)
-        Input point(s) on the hyperboloid with curvature ``c``, time coordinate first. Any
-        leading axes are batch axes.
+        Points on the hyperboloid with curvature ``c``, time coordinate first.
     c : float
         Curvature of the input (positive).
     c_out : float or None, optional
         Curvature of the output (positive); ``None`` (default) keeps ``c``.
     eps : float, optional
-        Numerical stability floor of the time reconstruction (default: 1e-7).
+        Floor of the time rebuild (default: 1e-7).
 
     Returns
     -------
     y : Array of shape (..., dim+1)
-        Output point(s) on the hyperboloid with curvature ``c_out``.
+        Points on the hyperboloid with curvature ``c_out``.
 
     References
     ----------
-    Ahmad Bdeir, Kristian Schwethelm, and Niels Landwehr. "Fully hyperbolic
-    convolutional neural networks for computer vision." ICLR 2024, arXiv:2303.15919.
+    Ahmad Bdeir, Kristian Schwethelm, and Niels Landwehr. "Fully hyperbolic convolutional neural
+    networks for computer vision." ICLR 2024, arXiv:2303.15919.
 
     Examples
     --------
@@ -82,15 +72,12 @@ def hyperboloid_leaky_relu(
     c_out: float | None = None,
     eps: float = 1e-7,
 ) -> Float[Array, "... dim_plus_1"]:
-    """Apply LeakyReLU to the space components of hyperboloid point(s).
-
-    Equivalent to ``hyperboloid_hrc(x, lambda z: jax.nn.leaky_relu(z, negative_slope), c,
-    c_out=c_out, eps=eps)``; see :func:`hyperboloid_relu` for the formula.
+    """Apply LeakyReLU to the spatial components of hyperboloid points (see ``hyperboloid_relu``).
 
     Parameters
     ----------
     x : Array of shape (..., dim+1)
-        Input point(s) on the hyperboloid with curvature ``c``, time coordinate first.
+        Points on the hyperboloid with curvature ``c``, time coordinate first.
     c : float
         Curvature of the input (positive).
     negative_slope : float, optional
@@ -98,26 +85,12 @@ def hyperboloid_leaky_relu(
     c_out : float or None, optional
         Curvature of the output (positive); ``None`` (default) keeps ``c``.
     eps : float, optional
-        Numerical stability floor of the time reconstruction (default: 1e-7).
+        Floor of the time rebuild (default: 1e-7).
 
     Returns
     -------
     y : Array of shape (..., dim+1)
-        Output point(s) on the hyperboloid with curvature ``c_out``.
-
-    References
-    ----------
-    Ahmad Bdeir, Kristian Schwethelm, and Niels Landwehr. "Fully hyperbolic
-    convolutional neural networks for computer vision." ICLR 2024, arXiv:2303.15919.
-
-    Examples
-    --------
-    >>> import jax.numpy as jnp
-    >>> from hyperbolix.nn import hyperboloid_leaky_relu
-    >>>
-    >>> x = jnp.array([1.05, 0.1, -0.2, 0.15])
-    >>> hyperboloid_leaky_relu(x, 1.0, negative_slope=0.1).shape
-    (4,)
+        Points on the hyperboloid with curvature ``c_out``.
     """
 
     def f_r(z):
@@ -133,32 +106,25 @@ def hyperboloid_tanh(
     c_out: float | None = None,
     eps: float = 1e-7,
 ) -> Float[Array, "... dim_plus_1"]:
-    """Apply tanh to the space components of hyperboloid point(s).
+    """Apply tanh to the spatial components of hyperboloid points (see ``hyperboloid_relu``).
 
-    Equivalent to ``hyperboloid_hrc(x, jnp.tanh, c, c_out=c_out, eps=eps)``; see
-    :func:`hyperboloid_relu` for the formula. The spatial components of the output are
-    bounded by ``sqrt(c/c_out)`` in absolute value.
+    The output's spatial components are bounded by ``sqrt(c / c_out)`` in absolute value.
 
     Parameters
     ----------
     x : Array of shape (..., dim+1)
-        Input point(s) on the hyperboloid with curvature ``c``, time coordinate first.
+        Points on the hyperboloid with curvature ``c``, time coordinate first.
     c : float
         Curvature of the input (positive).
     c_out : float or None, optional
         Curvature of the output (positive); ``None`` (default) keeps ``c``.
     eps : float, optional
-        Numerical stability floor of the time reconstruction (default: 1e-7).
+        Floor of the time rebuild (default: 1e-7).
 
     Returns
     -------
     y : Array of shape (..., dim+1)
-        Output point(s) on the hyperboloid with curvature ``c_out``.
-
-    References
-    ----------
-    Ahmad Bdeir, Kristian Schwethelm, and Niels Landwehr. "Fully hyperbolic
-    convolutional neural networks for computer vision." ICLR 2024, arXiv:2303.15919.
+        Points on the hyperboloid with curvature ``c_out``.
 
     Examples
     --------
@@ -179,39 +145,23 @@ def hyperboloid_swish(
     c_out: float | None = None,
     eps: float = 1e-7,
 ) -> Float[Array, "... dim_plus_1"]:
-    """Apply Swish/SiLU (``z * sigmoid(z)``) to the space components of hyperboloid point(s).
-
-    Equivalent to ``hyperboloid_hrc(x, jax.nn.swish, c, c_out=c_out, eps=eps)``; see
-    :func:`hyperboloid_relu` for the formula.
+    """Apply Swish/SiLU (``z * sigmoid(z)``) to the spatial components of hyperboloid points (see ``hyperboloid_relu``).
 
     Parameters
     ----------
     x : Array of shape (..., dim+1)
-        Input point(s) on the hyperboloid with curvature ``c``, time coordinate first.
+        Points on the hyperboloid with curvature ``c``, time coordinate first.
     c : float
         Curvature of the input (positive).
     c_out : float or None, optional
         Curvature of the output (positive); ``None`` (default) keeps ``c``.
     eps : float, optional
-        Numerical stability floor of the time reconstruction (default: 1e-7).
+        Floor of the time rebuild (default: 1e-7).
 
     Returns
     -------
     y : Array of shape (..., dim+1)
-        Output point(s) on the hyperboloid with curvature ``c_out``.
-
-    References
-    ----------
-    Ahmad Bdeir, Kristian Schwethelm, and Niels Landwehr. "Fully hyperbolic
-    convolutional neural networks for computer vision." ICLR 2024, arXiv:2303.15919.
-
-    Examples
-    --------
-    >>> import jax.numpy as jnp
-    >>> from hyperbolix.nn import hyperboloid_swish
-    >>>
-    >>> hyperboloid_swish(jnp.ones((8, 5)), 1.0).shape
-    (8, 5)
+        Points on the hyperboloid with curvature ``c_out``.
     """
     return hyperboloid_hrc(x, jax.nn.swish, c, c_out=c_out, eps=eps)
 
@@ -223,33 +173,22 @@ def hyperboloid_gelu(
     c_out: float | None = None,
     eps: float = 1e-7,
 ) -> Float[Array, "... dim_plus_1"]:
-    """Apply GELU to the space components of hyperboloid point(s).
-
-    Equivalent to ``hyperboloid_hrc(x, jax.nn.gelu, c, c_out=c_out, eps=eps)``; see
-    :func:`hyperboloid_relu` for the formula.
+    """Apply GELU to the spatial components of hyperboloid points (see ``hyperboloid_relu``).
 
     Parameters
     ----------
     x : Array of shape (..., dim+1)
-        Input point(s) on the hyperboloid with curvature ``c``, time coordinate first.
+        Points on the hyperboloid with curvature ``c``, time coordinate first.
     c : float
         Curvature of the input (positive).
     c_out : float or None, optional
         Curvature of the output (positive); ``None`` (default) keeps ``c``.
     eps : float, optional
-        Numerical stability floor of the time reconstruction (default: 1e-7).
+        Floor of the time rebuild (default: 1e-7).
 
     Returns
     -------
     y : Array of shape (..., dim+1)
-        Output point(s) on the hyperboloid with curvature ``c_out``.
-
-    Examples
-    --------
-    >>> import jax.numpy as jnp
-    >>> from hyperbolix.nn import hyperboloid_gelu
-    >>>
-    >>> hyperboloid_gelu(jnp.ones((4, 16, 16, 10)), 1.0).shape
-    (4, 16, 16, 10)
+        Points on the hyperboloid with curvature ``c_out``.
     """
     return hyperboloid_hrc(x, jax.nn.gelu, c, c_out=c_out, eps=eps)

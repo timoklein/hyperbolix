@@ -1,24 +1,6 @@
-"""Riemannian-uniform distribution on a geodesic ball in the Poincaré model.
+"""Riemannian-uniform distribution on a geodesic ball ``B(center, R)`` of the Poincaré ball.
 
-Samples points uniformly (w.r.t. the Riemannian volume element) within a
-geodesic ball B(center, R) of finite radius R. Uses geodesic polar
-coordinates: sample a direction on S^{n-1}, sample a radius from the
-hyperbolic radial density, form a tangent vector, and map to the ball.
-
-The radial density is p(r) ∝ sinh^{n-1}(√c·r) on [0, R].  A substitution
-u = cosh(√c·r) - 1 = 2·sinh²(√c·r/2) (evaluated in the half-angle form, and inverted as
-r = 2·asinh(√(u/2))/√c, so small radii do not round away) simplifies sampling:
-  - n = 1: no sinh factor, r is uniform on [0, R]
-  - n = 2: u is uniform on [0, cosh(√c·R) - 1]  (closed-form)
-  - n ≥ 3: rejection sampling with acceptance ∝ (u·(u+2))^{(n-2)/2}. Where the loop cannot accept
-    a draw (u_max is not a normal float, or u_max·(u_max+2) overflows), the radius is drawn in
-    closed form instead, from V ~ U(0, 1]: the flat limit r = R·V^{1/n}, or the exponential tail.
-
-Dimension key:
-  S: sample dimensions (from sample_shape)
-  D: spatial/manifold dimension (n)
-  Q: quadrature points (64 for GL)
-  T: total flattened points (rejection sampling, and log_prob's flattened leading axes)
+Dimension key: S sample axes, D dimension ``n``, Q quadrature points (64), T flattened points.
 """
 
 import operator
@@ -33,14 +15,9 @@ from hyperbolix.utils.math_utils import safe_normalize, safe_sqrt
 from hyperbolix.utils.math_utils import sinh as safe_sinh
 
 # ---------------------------------------------------------------------------
-# 64-point Gauss-Legendre quadrature nodes/weights on [-1, 1].
-# Precomputed with numpy.polynomial.legendre.leggauss(64).
-#
-# Stored as plain Python tuples, not ``jnp.array(..., dtype=float64)``: a module-level
-# float64 array warns (and silently truncates to float32) on every import when
-# ``jax_enable_x64`` is off, and it pins the quadrature — and therefore ``volume``'s
-# return dtype — to one precision regardless of what the caller asked for. ``volume``
-# materializes them at its own working dtype instead.
+# 64-point Gauss-Legendre nodes and weights on [-1, 1], from numpy.polynomial.legendre.leggauss(64).
+# Python tuples, not a float64 jnp.array, which would warn on import without x64 and pin `volume`'s
+# dtype; `volume` materializes them in its own working dtype.
 # fmt: off
 # ---------------------------------------------------------------------------
 _GL_NODES = (
@@ -84,12 +61,24 @@ _GL_WEIGHTS = (
 
 
 def _default_float_dtype() -> jnp.dtype:
-    """JAX's current default float dtype — float64 when ``jax_enable_x64`` is set, else float32.
+    """JAX's default float dtype: float64 under ``jax_enable_x64``, else float32.
 
-    Used as the fallback when neither an explicit ``dtype`` nor a ``center`` says what precision the
-    caller wants.
+    The fallback when neither ``dtype`` nor ``center`` gives the caller's precision.
     """
     return jnp.dtype(jnp.result_type(float))
+
+
+def _check_dim(n) -> None:
+    """Raise ``ValueError`` unless ``n`` is a positive integer (a ``bool`` is not one).
+
+    Anything ``operator.index`` takes is an integer, 0-d integer arrays included.
+    """
+    try:
+        value = operator.index(n)
+    except TypeError:
+        value = None
+    if isinstance(n, bool) or value is None or value < 1:
+        raise ValueError(f"dim must be a positive integer, got {n!r}")
 
 
 def _check_radius(R) -> None:
@@ -114,26 +103,31 @@ _SHIFT_DECAY = 40.0
 # Volume of geodesic ball
 # ---------------------------------------------------------------------------
 def volume(c: float, *, dim: int, radius: float, dtype=None) -> Float[Array, ""]:
-    """Riemannian volume of a geodesic ball B^n_c(R) in n-dim hyperbolic space.
+    """Riemannian volume of a geodesic ball of radius ``R`` in ``n``-dimensional hyperbolic space.
 
-    Vol = ω_{n-1} / c^{(n-1)/2} · ∫₀ᴿ sinh^{n-1}(√c·r) dr
+    ``Vol = ω_{n-1}/c^{(n-1)/2} · ∫₀ᴿ sinh^{n-1}(√c·r) dr``, with ``ω_{n-1}`` the surface area of
+    the unit ``(n-1)``-sphere, computed as the exponential of a 64-point Gauss-Legendre quadrature in
+    log space. The log space keeps factors such as ``Γ(n/2)`` from overflowing where the volume
+    itself is representable; it costs a relative error of ``eps·|log Vol|``, about 6e-8 per unit of
+    log-volume in float32.
 
-    where ω_{n-1} is the surface area of the unit (n-1)-sphere.
+    Parameters
+    ----------
+    c : float
+        Curvature, positive.
+    dim : int
+        Dimension ``n`` of the Poincaré ball, a positive integer; anything else raises ``ValueError``.
+    radius : float
+        Geodesic radius ``R``, non-negative; a concrete negative value raises ``ValueError``.
+    dtype : dtype or None, optional
+        Working and output dtype (default: JAX's default float dtype).
 
-    Computed as ``exp(_log_volume(...))``, the 64-point Gauss-Legendre quadrature in log space. The
-    direct product overflowed in its factors although the volume itself is representable: in float32
-    ``Γ(n/2)`` passes the float32 maximum at n = 71 and the volume came out 0 (or NaN) from there on.
-    The cost is a relative error of ``eps·|log Vol|`` (in float32 about 6e-8 per unit of log-volume).
-
-    Args:
-        c: Positive curvature parameter.
-        dim: Dimension of the Poincaré ball.
-        radius: Geodesic radius of the ball (non-negative; a concrete negative value raises ``ValueError``).
-        dtype: Working/output dtype. Default: JAX's default float dtype.
-
-    Returns:
-        Scalar volume, of dtype ``dtype``.
+    Returns
+    -------
+    Array
+        The volume, a scalar of dtype ``dtype``.
     """
+    _check_dim(dim)
     # A Python int: a NumPy-integer dim made `(n - 1) * log_sinh` float64 under x64.
     n, R = operator.index(dim), radius
     _check_radius(R)
@@ -142,36 +136,31 @@ def volume(c: float, *, dim: int, radius: float, dtype=None) -> Float[Array, ""]
 
 
 def _log_volume(c: float, n: int, R: float, dtype) -> Float[Array, ""]:
-    """``log(volume(c, n, R))`` computed in log space, so it stays finite where the volume overflows.
+    """``log(volume(c, n, R))`` in log space, finite where the volume overflows.
 
-    64-point Gauss-Legendre quadrature of the radial integral, summed with ``logsumexp`` over
-    ``log(w_q) + log f(node_q)``. In float32 the volume itself passes the float32 maximum at n = 11,
-    R = 10 (log-volume 93.8), and ``log(volume)`` was ``inf`` there. ``log(sinh(x))`` is formed as
-    ``x + log(-expm1(-2x)) - log 2``, which neither overflows for large ``x`` nor cancels for small ``x``.
+    A 64-point Gauss-Legendre rule, summed with ``logsumexp`` over ``log(w_q) + log f(node_q)``.
+    ``log(sinh(x))`` is formed as ``x + log(-expm1(-2x)) - log 2``, which neither overflows for large
+    ``x`` nor cancels for small ``x``.
 
-    The rule runs on one of two variables:
+    Where the integrand ``sinh^{n-1}(√c·r)`` is a spike at ``r = R`` (large ``k·R`` with
+    ``k = (n-1)·√c``), the plain rule on ``[0, R]`` misses it, also at small radius in high dimension,
+    where ``sinh^{n-1}`` is a polynomial of degree ``n - 1`` past the rule's exact degree 127. There the
+    rule runs on the shifted variable ``r = R - u/k``::
 
-    * ``r ∈ [0, R]``, the plain rule, where the integrand ``sinh^{n-1}(√c·r)`` is smooth on that scale.
-    * The exponential shift ``r = R - u/k``, ``k = (n-1)·√c``, where it is a spike at ``r = R``. With
-      ``x = √c·r``, ``sinh^{n-1}(x) = e^{kR - u}·(1 - e^{-2x})^{n-1}/2^{n-1}``, so
+        ∫₀ᴿ sinh^{n-1}(√c·r) dr = e^{kR}/(2^{n-1}·k) · ∫₀^{kR} e^{-u}·(1 - e^{-2x(u)})^{n-1} du,
 
-          ∫₀ᴿ sinh^{n-1}(√c·r) dr = e^{kR}/(2^{n-1}·k) · ∫₀^{kR} e^{-u}·(1 - e^{-2x(u)})^{n-1} du.
-
-      The log-slope of the new integrand is ``-coth(x(u)) ≤ -coth(√c·R)``, so it has fallen below
-      e^{-40} of its value at u = 0 by ``u_cap = 40·tanh(√c·R)``; the rule runs on ``[0, u_cap]``. The
-      shift is taken where it truncates, ``kR > u_cap``. On the plain rule the spike was missed: the
-      float64 log-volume was 1.29e-2 low at n = 256, √c·R = 10, and in high dimension also at small
-      radius, where ``sinh^{n-1}`` is a polynomial of degree n - 1 past the rule's exact degree 127
-      (0.12 at n = 4096, √c·R = 0.001). Where ``kR ≤ u_cap`` the plain rule is unchanged.
+    with ``x = √c·r``. The new integrand's log-slope is at most ``-coth(√c·R)``, so it has fallen below
+    ``e^{-40}`` by ``u_cap = 40·tanh(√c·R)``, and the rule runs on ``[0, u_cap]``; the shift is taken
+    where ``kR > u_cap``.
 
     Args:
-        c: Positive curvature parameter.
-        n: Ambient dimension of the Poincaré ball.
-        R: Geodesic radius of the ball.
-        dtype: Working/output dtype.
+        c: Curvature, positive.
+        n: Dimension of the Poincaré ball.
+        R: Geodesic radius.
+        dtype: Working and output dtype.
 
     Returns:
-        Scalar log-volume, of dtype ``dtype``.
+        The log-volume, a scalar of dtype ``dtype``.
     """
     working_dtype = jnp.dtype(dtype)
     log_2 = jnp.log(jnp.asarray(2.0, dtype=working_dtype))
@@ -228,9 +217,7 @@ def _sample_uniform_direction(
 ) -> Float[Array, "... n"]:
     """Sample directions uniformly on S^{n-1} via the Muller method."""
     z_SD = jax.random.normal(key, shape=(*shape, n), dtype=dtype)
-    # `safe_normalize` is exactly this three-line idiom, max-scaled: unit rows for every non-zero
-    # z (including magnitudes whose square would overflow) and the exact zero vector at z = 0,
-    # which is what `z / MIN_NORM` produced anyway.
+    # Unit rows for every non-zero z, and the zero vector at z = 0.
     return safe_normalize(z_SD)
 
 
@@ -244,25 +231,19 @@ def _sample_radial_n2(
     shape: tuple[int, ...],
     dtype,
 ) -> Float[Array, "..."]:
-    """Closed-form radial sampling for n = 2.
+    """Closed-form radii for ``n = 2``, where ``u = cosh(√c·r) - 1`` is uniform on ``[0, u_max]``.
 
-    u = cosh(√c·r) - 1 is uniform on [0, u_max] when n = 2.
-
-    In float32, u_max overflows past √c·R ≈ 89.42, so every radius is inf and every point NaN: the
-    intended loud failure (the old cosh form returned finite, saturated radii). Below √c·R ≈ 2.2e-19
-    (float64: 3.0e-154) u_max flushes to 0 on XLA:CPU and every radius is exactly 0. Near that limit
-    part of the draws flush too and give r = 0 exactly: 5 % of the samples at √c·R = 1e-18 and 53 %
-    at 3e-19 (float32).
+    In float32 ``u_max`` overflows past ``√c·R ≈ 89.42``, so every radius is ``inf`` and every point
+    NaN, the intended loud failure. Below ``√c·R ≈ 2.2e-19`` (float64: ``3.0e-154``) ``u_max`` flushes
+    to 0 on XLA:CPU and every radius is exactly 0; near that limit part of the draws flush too.
     """
     sqrt_c = jnp.sqrt(jnp.asarray(c, dtype=dtype))
-    # u_max = cosh(√c·R) - 1 in the half-angle form 2·sinh²(√c·R/2), which does not cancel: the
-    # literal difference rounds to 0 in float32 below √c·R ≈ 3.5e-4. safe_sinh: expm1-form accuracy
-    # fix over XLA's CPU jnp.sinh (up to ~17-496 ulps off for |x| >= 16).
+    # u_max = cosh(√c·R) - 1 in the half-angle form 2·sinh²(√c·R/2): the literal difference rounds to 0 in
+    # float32 below √c·R ≈ 3.5e-4.
     u_max = 2.0 * safe_sinh(0.5 * sqrt_c * R) ** 2
     u_S = jax.random.uniform(key, shape=shape, dtype=dtype, minval=0.0, maxval=u_max)
-    # r = acosh(1 + u)/√c as 2·asinh(√(u/2))/√c: 1 + u rounds in float32, and acosh's domain clamp at
-    # 1 + 10·eps turned every radius below ≈1.5e-3/√c into exactly that — at √c·R = 1e-3 all samples
-    # landed at 1.54·R. safe_sqrt gives a u_S == 0 draw r = 0 with a zero (not infinite) derivative.
+    # r = acosh(1 + u)/√c as 2·asinh(√(u/2))/√c: 1 + u rounds in float32, and acosh's clamp at 1 + 10·eps
+    # would lift every radius below ≈1.5e-3/√c to that value. safe_sqrt gives u = 0 a zero derivative.
     r_S = 2.0 * safe_asinh(safe_sqrt(0.5 * u_S)) / sqrt_c
     return r_S
 
@@ -275,34 +256,31 @@ def _sample_radial_rejection(
     shape: tuple[int, ...],
     dtype,
 ) -> Float[Array, "..."]:
-    """Rejection sampling for radial component when n ≥ 3.
+    """Rejection sampling of the radius for ``n ≥ 3``.
 
-    Proposal: u ~ Uniform[0, u_max] where u = cosh(√c·r) - 1.
-    Acceptance: (u·(u+2) / (u_max·(u_max+2)))^{(n-2)/2}.
-
-    Uses jax.lax.while_loop for JIT compatibility. Where u_max is not a normal float or u_max·(u_max+2)
-    overflows, the loop could never accept a draw; there the radius comes from the flat limit or the
-    exponential tail of p(r), both exact at the working precision. The loop itself is exact only above
-    the range where its draws flush to 0: at √c·R = 1e-18 (float32, n = 3) every radius below 0.153·R
-    comes out as exactly 0, 2564 of 400000 draws where the law puts 1442.
+    Proposal ``u ~ U[0, u_max]`` with ``u = cosh(√c·r) - 1``; acceptance
+    ``(u·(u+2) / (u_max·(u_max+2)))^{(n-2)/2}``, in a ``jax.lax.while_loop`` so that it compiles.
+    Where ``u_max`` is not a normal float or ``u_max·(u_max+2)`` overflows, the loop could never
+    accept a draw, so the radius comes from the flat limit or the exponential tail of ``p(r)``, both
+    exact at the working precision. The loop itself is exact only above the range where its draws
+    flush to 0: at ``√c·R = 1e-18`` (float32, ``n = 3``) every radius below ``0.153·R`` comes out as
+    exactly 0.
     """
     sqrt_c = jnp.sqrt(jnp.asarray(c, dtype=dtype))  # cast first, as in `_sample_radial_n2`
-    # Half-angle form, as in `_sample_radial_n2`. The literal cosh(√c·R) - 1 rounded to 0 in float32
-    # below √c·R ≈ 3.5e-4, where the acceptance ratio below became 0/0 = NaN and this loop never ended.
+    # Half-angle form, as in `_sample_radial_n2`: the literal cosh(√c·R) - 1 rounds to 0 in float32 below
+    # √c·R ≈ 3.5e-4, where the acceptance ratio is 0/0 = NaN and the loop never ends.
     u_max = 2.0 * safe_sinh(0.5 * sqrt_c * R) ** 2
     # Maximum of u*(u+2) over [0, u_max] is at u = u_max
     ref_val = u_max * (u_max + 2.0)
     exponent = (n - 2) / 2.0
-    # The loop accepts nothing outside this range, and it has no other exit. Below √c·R = 2.2e-19 (float32;
-    # 3.0e-154 in float64) u_max flushes to 0 on XLA:CPU and every acceptance ratio is 0/0; from √c·R = 45.05
-    # (355.6) ref_val overflows, and from 89.42 (710.5) u_max itself, so every ratio is 0 or NaN. `timeout 60`
-    # killed all three (logs/2026-09-29_cancellation-free/samplerhang/). A NaN c or R lands outside too and
-    # comes out as NaN radii.
+    # The loop accepts nothing outside this range and has no other exit, so it would hang. Below
+    # √c·R = 2.2e-19 (float32; 3.0e-154 in float64) u_max flushes to 0 on XLA:CPU and every ratio is 0/0;
+    # from √c·R = 45.05 (355.6) ref_val overflows, and from 89.42 (710.5) u_max itself. A NaN c or R lands
+    # outside too and gives NaN radii.
     finfo = jnp.finfo(dtype)
     flat = u_max < finfo.tiny
     loop_range = (u_max >= finfo.tiny) & (ref_val <= finfo.max)
 
-    # Flatten shape for the while_loop, then reshape at the end
     total = 1
     for s in shape:
         total *= s
@@ -314,7 +292,6 @@ def _sample_radial_rejection(
         alpha_T = jax.random.uniform(k2, shape=(total,), dtype=dtype)
         accept_prob_T = ((u_T * (u_T + 2.0)) / ref_val) ** exponent
         accept_mask_T = alpha_T < accept_prob_T
-        # Fill in not-yet-accepted positions
         new_mask_T = accept_mask_T & ~accepted_T
         samples_T = jnp.where(new_mask_T, u_T, samples_T)
         accepted_T = accepted_T | accept_mask_T
@@ -361,9 +338,8 @@ def _sample_radial(
 ) -> Float[Array, "..."]:
     """Sample geodesic radii from p(r) ∝ sinh^{n-1}(√c·r) on [0, R]."""
     if n == 1:
-        # sinh⁰ = 1: the radius is uniform on [0, R]. The rejection sampler's exponent (n-2)/2 = -1/2
-        # accepted every proposal and made u = cosh(√c·r) - 1 uniform instead (mean radius 2.23 at
-        # R = 3, not 1.5), and its exponential tail divided by n - 1 = 0 (radii -inf in float32 at R = 50).
+        # sinh⁰ = 1: the radius is uniform on [0, R]. The rejection sampler would be wrong here (its
+        # exponent (n-2)/2 is negative and its tail divides by n - 1 = 0).
         return jnp.asarray(R, dtype=dtype) * jax.random.uniform(key, shape=shape, dtype=dtype)
     if n == 2:
         return _sample_radial_n2(key, c, R, shape, dtype)
@@ -384,46 +360,49 @@ def sample(
     center: Float[Array, "n"] | None = None,
     dtype=None,
 ) -> Float[Array, "... n"]:
-    """Sample uniformly from a geodesic ball in the Poincaré model.
+    """Sample uniformly, with respect to the Riemannian volume, from a geodesic ball of the Poincaré ball.
 
-    Draws points that are Riemannian-uniform within B(center, R).
+    Draws a direction ``u`` uniform on ``S^{n-1}`` and a radius ``r ~ p(r) ∝ sinh^{n-1}(√c·r)`` on
+    ``[0, R]``, maps the tangent vector ``(r/2)·u`` to the ball with ``expmap_0`` (the ``/2``
+    accounts for ``λ(0) = 2``), and moves it to ``center`` by Möbius addition. In float32 and
+    ``n = 2``, every point is NaN once ``√c·R`` passes 89.42.
 
-    Algorithm:
-        1. Sample direction u ~ Uniform(S^{n-1})
-        2. Sample geodesic radius r ~ p(r) ∝ sinh^{n-1}(√c·r) on [0, R]
-        3. Form tangent vector t = (r/2)·u  (the /2 accounts for λ(0)=2)
-        4. Map to ball: x₀ = expmap_0(t, c)
-        5. Move to center: x = center ⊕ x₀  (Möbius addition)
+    Parameters
+    ----------
+    key : PRNGKeyArray
+        Random key.
+    c : float
+        Curvature, positive.
+    dim : int
+        Dimension ``n`` of the Poincaré ball, a positive integer; anything else raises ``ValueError``.
+    radius : float
+        Geodesic radius ``R``, non-negative; a concrete negative value raises ``ValueError``.
+    sample_shape : tuple of int, optional
+        Shape of the samples (default: ``()``, a single sample).
+    center : Array or None, optional
+        Center of the ball, shape ``(n,)`` (default: the origin).
+    dtype : dtype or None, optional
+        Output dtype (default: the dtype of ``center``, else JAX's default float dtype).
 
-    Args:
-        key: JAX PRNG key.
-        c: Positive curvature parameter.
-        dim: Dimension of the Poincaré ball (keyword-only).
-        radius: Geodesic radius of the ball (keyword-only; non-negative, a concrete negative value raises
-            ``ValueError``).
-        sample_shape: Batch shape of samples. Default: () → single sample.
-        center: Center of the geodesic ball, shape (n,). Default: origin.
-        dtype: Output dtype. Default: ``center``'s dtype, else JAX's default float dtype.
-
-    Returns:
+    Returns
+    -------
+    Array
         Samples on the Poincaré ball, shape ``sample_shape + (n,)``.
 
-    Examples:
-        >>> import jax
-        >>> import jax.numpy as jnp
-        >>> from hyperbolix.distributions import uniform_poincare
-        >>>
-        >>> key = jax.random.PRNGKey(0)
-        >>> x = uniform_poincare.sample(key, 1.0, dim=2, radius=1.0, sample_shape=(100,))
-        >>> x.shape
-        (100, 2)
+    Examples
+    --------
+    >>> import jax
+    >>> import jax.numpy as jnp
+    >>> from hyperbolix.distributions import uniform_poincare
+    >>>
+    >>> key = jax.random.PRNGKey(0)
+    >>> x = uniform_poincare.sample(key, 1.0, dim=2, radius=1.0, sample_shape=(100,))
+    >>> x.shape
+    (100, 2)
     """
-    # Resolve the working dtype the same way the wrapped-normal siblings do: an explicit
-    # ``dtype`` wins, otherwise it is inferred from the caller's own array (``center`` here,
-    # ``mu`` there). Only when the caller supplies neither does JAX's default float dtype apply.
-    # Hardcoding float64 here silently upcast float32 pipelines and warned whenever
-    # ``jax_enable_x64`` was off.
+    # An explicit dtype wins, then the dtype of center, then JAX's default float dtype.
     n, R = dim, radius
+    _check_dim(n)
     _check_radius(R)
     if dtype is not None:
         dtype = jnp.dtype(dtype)
@@ -438,25 +417,20 @@ def sample(
 
     k1, k2 = jax.random.split(key)
 
-    # 1. Direction on S^{n-1}
     directions_SD = _sample_uniform_direction(k1, n, sample_shape, dtype)
 
-    # 2. Geodesic radii
     radii_S = _sample_radial(k2, c, n, R, sample_shape, dtype)
 
-    # 3. Tangent vectors: t = (r/2) · u
-    # The /2 compensates for expmap_0 mapping ||v|| → geodesic distance 2·||v||
+    # t = (r/2)·u: expmap_0 maps ||v|| to geodesic distance 2·||v||.
     tangents_SD = (radii_S[..., None] / 2.0) * directions_SD  # (*S, 1) * (*S, D)
 
-    # 4-5. Map to ball and translate to center
     def _map_single(t_D):
         x0_D = manifold.expmap_0(t_D, c)
         if center is not None:
             return manifold.addition(center, x0_D, c)
         return x0_D
 
-    # vmap over all sample dimensions. With an empty ``sample_shape`` the loop leaves
-    # ``mapped_fn is _map_single``, so the single-sample case needs no branch of its own.
+    # One vmap per sample axis; an empty sample_shape leaves _map_single as is.
     mapped_fn = _map_single
     for _ in sample_shape:
         mapped_fn = jax.vmap(mapped_fn)
@@ -471,19 +445,25 @@ def log_prob(
     radius: float,
     center: Float[Array, "n"] | None = None,
 ) -> Float[Array, "..."]:
-    """Log-probability of the Riemannian-uniform distribution on B(center, R).
+    """Log-density of the Riemannian-uniform distribution on ``B(center, R)``.
 
-    Returns -log Vol(B^n_c(R)) for points inside the geodesic ball, -∞ outside.
+    ``-log Vol(B)`` for points inside the geodesic ball, ``-inf`` outside.
 
-    Args:
-        x: Point(s) on the Poincaré ball, shape (..., n).
-        c: Positive curvature parameter.
-        radius: Geodesic radius of the ball (keyword-only; non-negative, a concrete negative value raises
-            ``ValueError``).
-        center: Center of the geodesic ball, shape (n,). Default: origin.
+    Parameters
+    ----------
+    x : Array
+        Points on the Poincaré ball, shape ``(..., n)`` with ``n >= 1``; a width of 0 raises ``ValueError``.
+    c : float
+        Curvature, positive.
+    radius : float
+        Geodesic radius ``R``, non-negative; a concrete negative value raises ``ValueError``.
+    center : Array or None, optional
+        Center of the ball, shape ``(n,)`` (default: the origin).
 
-    Returns:
-        Log-probability, shape (...), in ``x``'s dtype.
+    Returns
+    -------
+    Array
+        Log-density, shape ``(...)``, in the dtype of ``x``.
     """
     R = radius
     _check_radius(R)
@@ -497,6 +477,7 @@ def log_prob(
         center = manifold._cast(center)
 
     n = x.shape[-1]
+    _check_dim(n)
     leading_shape = x.shape[:-1]
 
     def _dist_single(x_D):
@@ -504,19 +485,14 @@ def log_prob(
             return manifold.dist(x_D, center, c)
         return manifold.dist_0(x_D, c)
 
-    # ``manifold.dist``/``dist_0`` are single-point ops, so one vmap covers exactly one leading
-    # axis. Flattening every leading axis into a single one (and restoring the shape afterwards)
-    # is what makes the documented ``(..., n) -> (...)`` contract hold for ndim > 2 as well; the
-    # old two-branch form raised a dot_general shape error there.
+    # dist/dist_0 take single points: flatten every leading axis into one, vmap, and restore the shape.
     x_flat_TD = x.reshape(-1, n)
     d_flat_T = jax.vmap(_dist_single)(x_flat_TD)
     d_S = d_flat_T.reshape(leading_shape)
 
-    # Quadrature at the manifold's precision: a float64 log-volume would upcast the whole result and
-    # hand a float32 caller a float64 array. In log space, because the volume itself overflows
-    # float32 (n = 11, R = 10) long before its log does.
+    # In the manifold's dtype, so a float32 caller gets float32; in log space, because the volume itself
+    # overflows float32 (n = 11, R = 10) long before its log does.
     log_vol = _log_volume(c, n, R, dtype=dtype)
 
-    # -log(vol) inside ball, -inf outside
     inside_S = d_S <= R
     return jnp.where(inside_S, -log_vol, jnp.asarray(-jnp.inf, dtype=dtype))
