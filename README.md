@@ -32,7 +32,7 @@ dimensionality reduction.
 
 ## Installation
 
-Hyperbolix needs Python 3.12 or higher, JAX 0.9 or higher, Flax 0.12.5 or higher and Optax
+Hyperbolix needs Python 3.12 or higher, JAX 0.12.1 or higher, Flax 0.12.10 or higher and Optax
 0.2.6 or higher.
 
 ```bash

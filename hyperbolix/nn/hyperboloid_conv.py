@@ -267,10 +267,9 @@ def _hcat_conv_product(
 
     Below float32 (bfloat16, float16) the convolution keeps the input dtype (its accumulation is
     the backend's, as for the matmul it replaces) and the time term is added to it in float32, so
-    the sum is rounded once more than the one matmul, not twice. Do not accumulate the convolution
-    in float32 through ``preferred_element_type`` (no transpose rule for mixed dtypes in JAX 0.9,
-    which ``pyproject.toml`` still allows) or by upcasting its operands (moves a half-precision
-    layer off the GPU's half-precision units). float32 and float64 compute in their own dtype.
+    the sum is rounded once more than the one matmul, not twice. Do not upcast the convolution's
+    operands to float32: that moves a half-precision layer off the GPU's half-precision units.
+    float32 and float64 compute in their own dtype.
     """
     # Dimension key: A hcat ambient (1 + K*D), K kernel positions (kh*kw), D input spatial dim,
     # O output columns, B batch, P/Q padded height/width
