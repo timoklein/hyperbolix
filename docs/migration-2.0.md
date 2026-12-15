@@ -315,7 +315,7 @@ Each argument below is required in 2.0. Pass the 1.7 default in the right column
 | `focus_transform` | Returns `x.dtype` even if `temperature` has another dtype | Cast `x` if higher precision is required |
 | `HyperboloidGyroRMSNorm` | A non-finite time coordinate produces a NaN row (was a finite point in 1.7) | Ensure inputs are finite on the sheet before normalizing |
 | `PoincareGaneaLinear`, `PoincareGaneaMLR`, `HyperboloidEmbedding` | The `ManifoldParam` tags use `Poincare` / `Hyperboloid` in `jnp.promote_types(param_dtype, jnp.float32)` | No action needed unless inspecting `.manifold.dtype` with half-precision `param_dtype` |
-| `compute_hyperbolic_delta`, `get_delta` | Reject any `version` other than `"average"` or `"smallest"` with `ValueError` | Pass `"average"` or `"smallest"` |
+| `compute_hyperbolic_delta`, `get_delta` | `version="smallest"` (which returned the maximum δ) is renamed `"max"`; any other value than `"average"` or `"max"` raises `ValueError` | Pass `"max"` for `"smallest"` |
 
 ## Removed variants and what to use instead
 

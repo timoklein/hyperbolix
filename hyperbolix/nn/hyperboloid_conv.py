@@ -85,6 +85,8 @@ class HyperboloidHRCConv2D(nnx.Module):
         Stride of the convolution (default: 1).
     padding : str or int or tuple
         ``"SAME"``, ``"VALID"`` or explicit padding (default: ``"SAME"``).
+    eps : float, optional
+        Floor of the time rebuild (default: 1e-7). It binds only when ``1/c < eps``.
     dtype : DTypeLike or None
         Compute and output dtype; None (default) uses the input's dtype.
     param_dtype : DTypeLike
@@ -105,6 +107,7 @@ class HyperboloidHRCConv2D(nnx.Module):
         rngs: nnx.Rngs,
         stride: int | tuple[int, int] = 1,
         padding: str | int | tuple = "SAME",
+        eps: float = 1e-7,
         dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
     ):
@@ -113,6 +116,7 @@ class HyperboloidHRCConv2D(nnx.Module):
         stride = stride if isinstance(stride, tuple | list) else operator.index(stride)  # Flax stretches only a Python int
         self.in_channels = in_channels
         self.out_channels = out_channels
+        self.eps = eps
         self.dtype = dtype
 
         # Spatial channels only; the time coordinate is rebuilt from the constraint.
@@ -156,7 +160,7 @@ class HyperboloidHRCConv2D(nnx.Module):
         def conv_fn(x_space):
             return self.conv(x_space)
 
-        return hyperboloid_hrc(x, conv_fn, c, c_out=c, eps=1e-8)
+        return hyperboloid_hrc(x, conv_fn, c, c_out=c, eps=self.eps)
 
 
 # --------------------------------------------------------------------------- #
@@ -263,10 +267,9 @@ def _hcat_conv_product(
 
     Below float32 (bfloat16, float16) the convolution keeps the input dtype (its accumulation is
     the backend's, as for the matmul it replaces) and the time term is added to it in float32, so
-    the sum is rounded once more than the one matmul, not twice. Do not accumulate the convolution
-    in float32 through ``preferred_element_type`` (no transpose rule for mixed dtypes in JAX 0.9,
-    which ``pyproject.toml`` still allows) or by upcasting its operands (moves a half-precision
-    layer off the GPU's half-precision units). float32 and float64 compute in their own dtype.
+    the sum is rounded once more than the one matmul, not twice. Do not upcast the convolution's
+    operands to float32: that moves a half-precision layer off the GPU's half-precision units.
+    float32 and float64 compute in their own dtype.
     """
     # Dimension key: A hcat ambient (1 + K*D), K kernel positions (kh*kw), D input spatial dim,
     # O output columns, B batch, P/Q padded height/width

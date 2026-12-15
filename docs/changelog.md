@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Every `Hyperboloid` layer, normalization, pooling and positional encoding takes the ambient dimension `d + 1`. Hyperboloid layers and product factors raise `ValueError` for an ambient dimension below 2.
 - `Hyperboloid.sqdist` returns the squared geodesic distance; 1.7's squared Lorentzian distance is `Hyperboloid.lorentzian_sqdist`.
 - `version_idx` is removed. `Hyperboloid.dist` and `dist_0` take `smoothed: bool = False` instead.
+- `compute_hyperbolic_delta` and `get_delta` call the maximum δ `version="max"`; `"smallest"`, which returned it, raises `ValueError`.
 - Removed without replacement: the wrapped normal's `sigma=`, `ProductManifold.curvatures`, `poincare_weighted_midpoint(..., eps=)` and `hyperbolix.utils.delta`.
 - Changed defaults: `pad_mode="origin"` on the four HCat and LogCat convolutions, `deterministic=False` on the FHNN layers, and `update_running_stats` on all five batch norms.
 - `PoincareVQEmbedding` computes and returns in its `dtype`.
@@ -27,6 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `HyperboloidEmbedding` raises `ValueError` for a non-finite `c` or `init_radius`.
 
 ### Added
+- `HyperboloidHRCConv2D` takes `eps` (default `1e-7`), the floor of the time rebuild, as the other HRC layers do; it replaces a fixed `1e-8`, and outputs are unchanged for `c` below 1e7 (below 65504 in float16).
+- `uniform_poincare.sample`, `log_prob` and `volume` raise `ValueError` for a dimension that is not a positive integer, `bool` included.
 - `Hyperboloid.compute_mlr` and `HyperboloidFHCNNMLR` take `score_form="combined"`, whose float32 error does not grow with the hyperplane offset: near a hyperplane at scaled radius 10 and scaled offset 4, the largest logit error falls from 0.15 to below 1e-4 on an A100. It costs 1 to 3 % of a ResNet-18 training step as a classification head and 2.5 to 12 times the direct form inside stacked hyperplane layers, so the default stays `score_form="direct"`.
 - `score_form="combined"` is also on `ProperVelocity.compute_mlr` and `PVMLR`, `Poincare.compute_mlr_pp` and `PoincarePPMLR` (ball and tangent input), `PoincareVQMLR` and `HyperboloidFGGMLR`; the default stays `"direct"`, bit for bit. Near a hyperplane at scaled radius 10 and scaled offset 4, the largest float32 logit error on an A100, direct against combined, is 0.15 against 8.0e-5 for `PVMLR`, 0.30 against 4.1e-4 for `HyperboloidFGGMLR`, 0.13 against 6.3e-4 for `PoincarePPMLR` with ball input and 0.14 against 7.6e-5 with tangent input. With ball input `PoincarePPMLR` keeps an error that grows with the input's radius. `PoincareGaneaMLR`, the Busemann heads and the stacked hyperplane layers do not take the option.
 - As a ResNet-18 head on an A100, `score_form="combined"` costs 1.0 to 1.4 % of a training step at 100 classes and 2.9 to 3.0 % at 1,000 classes, about the same for every head; the head alone takes 1.2 to 5.8 times as long as with the direct form.
