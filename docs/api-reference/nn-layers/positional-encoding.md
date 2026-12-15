@@ -1,15 +1,13 @@
 # Positional Encoding
 
-Position-aware layers for hyperbolic Transformers on the hyperboloid. HOPE (`hope`,
-`HyperboloidRoPE`) is a deterministic rotary encoding with no learnable parameters. It preserves
+Positional encodings and the residual connection for transformers on the hyperboloid. HOPE
+(`hope`, `HyperboloidRoPE`) is a rotary encoding with no learnable parameters that preserves
 relative position: `⟨HOPE(q,i), HOPE(k,j)⟩_L` depends only on `i - j`.
 `HyperboloidPositionalEncoding` is learnable: a `HyperboloidHTCLinear` followed by a Lorentzian
-residual. For when to prefer each, see the
-[NN Layers guide](../../user-guide/nn-layers.md#attention-normalization-positional-encoding).
-
-The functions `hyperboloid_residual` and `hyperboloid_scale` behind the residual connection are
-documented under [Primitives](primitives.md); their NNX module wrapper, `HyperboloidResidual`,
-is on this page.
+residual. Which to prefer is in the
+[layers guide](../../user-guide/nn-layers.md#attention-normalization-positional-encoding). The
+functions behind the residual connection, `hyperboloid_residual` and `hyperboloid_scale`, are
+under [Primitives](primitives.md).
 
 ## HOPE (Hyperbolic Rotary Positional Encoding)
 

@@ -1,13 +1,11 @@
 # Regression & MLR
 
-Single-layer hyperbolic classifiers: multinomial logistic regression heads. For which head to
-pair with which backbone, see the
-[NN Layers guide](../../user-guide/nn-layers.md#regression-classification-head).
-
-The heads use one of two decision geometries. Point-to-hyperplane heads score the signed
-distance of a point to a hyperplane. Busemann heads (Chen et al. 2026) score point-to-horosphere
-distances; their logits are $u_k(x) = -\alpha_k B^{v_k}(x) + b_k$, from the
-closed-form Busemann function (`Hyperboloid.busemann`, `Poincare.busemann`).
+Hyperbolic classification heads (multinomial logistic regression). Which head to pair with which
+backbone is in the [layers guide](../../user-guide/nn-layers.md#regression-classification-head).
+Point-to-hyperplane heads score the signed distance of a point to a hyperplane. Busemann heads
+(Chen et al. 2026) score point-to-horosphere distances: their logits are
+$u_k(x) = -\alpha_k B^{v_k}(x) + b_k$, from the closed-form Busemann function
+(`Hyperboloid.busemann`, `Poincare.busemann`).
 
 | Class | Decision geometry | Method |
 |---|---|---|
@@ -47,8 +45,9 @@ their score has no hyperplane offset to split off. See
 ## Poincaré
 
 `PoincareGaneaMLR` evaluates the Möbius sum in an expanded form that builds no `(B, P, D)`
-tensor and never forms the sum as a ball point, so it does not saturate at the ball's ceiling. `PoincarePPMLR` scores `input_space="tangent"` input in closed form.
-`PoincareBusemannMLR` initializes `kernel` from a normal with std `in_dim^-0.5`, sets
+tensor and never forms the sum as a ball point, so it does not saturate at the ball's ceiling.
+`PoincarePPMLR` scores `input_space="tangent"` input in closed form. `PoincareBusemannMLR`
+initializes `kernel` from a normal with std `in_dim^-0.5`, sets
 `log_scale = log‖row‖`, and starts the bias at zero.
 
 !!! note "Differs from the reference"
@@ -94,8 +93,8 @@ FGG linear layers. `HyperboloidBusemannMLR` initializes `kernel` from a normal w
 ## Proper Velocity
 
 `PVMLR` (Chen et al. 2026, Thm. 5.2 / Eq. 19) returns the Euclidean signed margin to each PV
-hyperplane; feed it to a standard softmax cross-entropy loss. Its kernel is drawn from
-`N(0, 1e-2²)` and its bias from `U(-1e-3, 1e-3)`.
+hyperplane, for a standard softmax cross-entropy loss. Its kernel is drawn from `N(0, 1e-2²)` and
+its bias from `U(-1e-3, 1e-3)`.
 
 ::: hyperbolix.nn.PVMLR
     options:

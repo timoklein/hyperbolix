@@ -1,6 +1,6 @@
-"""Math utils functions for hyperbolic operations with numerically stable limits.
+"""Guarded transcendentals, overflow-free norms and smooth clamps for hyperbolic operations.
 
-Direct JAX port of PyTorch math_utils.py with type annotations using jaxtyping.
+Dimension key: B leading (batch) axes, any number including none; D spatial dimension.
 """
 
 import functools
@@ -18,148 +18,132 @@ from .precision import MATMUL_PRECISION
 
 
 def _jit[**P, R](fun: Callable[P, R], **jit_kwargs) -> Callable[P, R]:
-    """``jax.jit`` with the wrapped function's declared return type kept intact.
+    """``jax.jit`` that keeps the wrapped function's declared return type.
 
-    ``jax.jit`` is annotated as returning ``jax.stages.Wrapped``, whose ``__call__`` returns
-    ``Any``, so every ``@jax.jit``-decorated helper in this module used to hand its callers an
-    untyped value. That is invisible where it happens and surfaces somewhere else: a
-    ``jnp.where(cond, a, safe_norm(x))`` three modules away widens to
-    ``Array | tuple[Array, ...]`` (pyright unions every overload when an argument is ``Any``)
-    and the error lands on whatever declared type that union eventually reaches.
-
-    This is a re-annotation and nothing else: it returns exactly the object ``jax.jit``
-    returns, so tracing, the compilation cache, ``__name__``, ``__doc__`` and
-    ``lower``/``trace`` are all untouched. ``**jit_kwargs`` is forwarded verbatim, which is
-    what the ``static_argnames`` decorators below need.
+    ``jax.jit`` is annotated to return ``jax.stages.Wrapped``, whose ``__call__`` returns ``Any``, and
+    pyright then widens expressions far from the call site. This returns exactly the object
+    ``jax.jit`` returns and forwards ``jit_kwargs`` unchanged.
     """
     return jax.jit(fun, **jit_kwargs)
 
 
-# Canonical gradient-safety floor for norms and denominators, shared library-wide
-# (`manifolds/`, `nn/`, `distributions/`, `decomposition/` all import this name).
-# Two uses, both about derivatives rather than values:
-#   * `sqrt(sum(x**2) + MIN_NORM**2)` has a finite VJP at x = 0, unlike `linalg.norm`, whose
-#     VJP there is 0/0 = NaN.
-#   * `floor_at(denom, MIN_NORM)` keeps a division finite when the denominator collapses.
-# 1e-15 is small enough to be invisible next to any float32 or float64 quantity the library
-# works with (float64 eps is 2.2e-16), and `MIN_NORM**2 = 1e-30` is still normal in both
-# dtypes (float32's smallest normal is 1.2e-38), so squaring it does not flush to zero.
+# Gradient-safety floor for norms and denominators, used library-wide: `sqrt(sum(x**2) + MIN_NORM**2)`
+# has a finite VJP at x = 0, and `floor_at(denom, MIN_NORM)` keeps a division finite. `MIN_NORM**2 = 1e-30`
+# is still a normal float32 number (smallest normal 1.2e-38), so squaring it does not flush to zero.
 MIN_NORM = 1e-15
 
 
 def floor_at(x: Float[Array, "..."], min_value: ArrayLike) -> Float[Array, "..."]:
     """``max(x, min_value)`` written as a ``where``, for floors on differentiated paths.
 
-    Returns the same value as ``jnp.maximum(x, min_value)`` for every input, including
-    ``NaN`` and ``±inf`` (because ``NaN < min_value`` is False, a ``NaN`` passes through).
+    Same value as ``jnp.maximum(x, min_value)`` for every input; a NaN passes through. At a tie the
+    whole cotangent goes to ``x``. Comparing ``x`` with ``min_value`` directly, rather than testing
+    ``x == max(x, min_value)``, avoids a silently zeroed gradient under XLA GPU recomputation on
+    JAX ``<= 0.11.1``.
 
-    Using ``jnp.where(x < min_value, min_value, x)`` compares ``x`` directly against
-    ``min_value`` rather than testing ``x == max(x, min_value)``, avoiding silent gradient
-    zeroing under XLA GPU recomputation on JAX ``<= 0.11.1``. At an exact tie
-    ``x == min_value``, the full cotangent routes to ``x`` (rather than splitting 0.5/0.5).
+    Parameters
+    ----------
+    x : Array
+        Input of any shape.
+    min_value : ArrayLike
+        Lower bound, a constant or an array broadcastable against ``x``.
 
-    Args:
-        x: Input array of any shape
-        min_value: Lower bound (a Python/NumPy constant, or an array broadcastable against ``x``)
-
-    Returns:
-        ``x`` where it exceeds ``min_value``, ``min_value`` elsewhere
+    Returns
+    -------
+    Array
+        ``x`` where it exceeds ``min_value``, ``min_value`` elsewhere.
     """
     return jnp.where(x < min_value, min_value, x)
 
 
 def cap_at(x: Float[Array, "..."], max_value: ArrayLike) -> Float[Array, "..."]:
-    """``min(x, max_value)`` written as a ``where``. Mirror of :func:`floor_at`; same rationale.
+    """``min(x, max_value)`` written as a ``where``; the mirror of ``floor_at``.
 
-    NaN-preserving for the same reason (``NaN > max_value`` is false, so ``x`` is selected), and
-    the same version story: ``jnp.minimum``'s JVP shared ``_balanced_eq`` on jax <= 0.11.1 and
-    shares ``_balanced_cmp`` after jax-ml/jax#40578.
+    A NaN passes through. On JAX ``<= 0.11.1``, ``jnp.minimum``'s gradient carries the same hazard
+    as ``jnp.maximum``'s (see ``floor_at``); this spelling avoids it.
 
-    Args:
-        x: Input array of any shape
-        max_value: Upper bound (a Python/NumPy constant, or an array broadcastable against ``x``)
+    Parameters
+    ----------
+    x : Array
+        Input of any shape.
+    max_value : ArrayLike
+        Upper bound, a constant or an array broadcastable against ``x``.
 
-    Returns:
-        ``x`` where it is below ``max_value``, ``max_value`` elsewhere
+    Returns
+    -------
+    Array
+        ``x`` where it is below ``max_value``, ``max_value`` elsewhere.
     """
     return jnp.where(x > max_value, max_value, x)
 
 
 def clamp_to(x: Float[Array, "..."], min_value: ArrayLike, max_value: ArrayLike) -> Float[Array, "..."]:
-    """``jnp.clip(x, min_value, max_value)`` written as two ``where``s. See :func:`floor_at`.
+    """``jnp.clip(x, min_value, max_value)`` written as two ``where`` calls; see ``floor_at``.
 
-    Composed in ``clip``'s own order, ``min(max(x, lo), hi)``, so the two agree bit-for-bit even
-    for the degenerate ``lo > hi`` (both return ``hi``). ``jnp.clip`` is ``minimum(maximum(...))``
-    underneath, so it carried the jax <= 0.11.1 gradient hazard described in :func:`floor_at` and
-    is covered by the same upstream fix.
+    Composed in ``clip``'s order, ``min(max(x, lo), hi)``, so it agrees with ``jnp.clip`` bit for
+    bit, also for ``lo > hi`` (both return ``hi``). ``jnp.clip`` is ``minimum(maximum(...))``
+    underneath, so it carries the gradient hazard on JAX ``<= 0.11.1`` that ``floor_at`` describes.
 
-    Args:
-        x: Input array of any shape
-        min_value: Lower bound
-        max_value: Upper bound
+    Parameters
+    ----------
+    x : Array
+        Input of any shape.
+    min_value : ArrayLike
+        Lower bound.
+    max_value : ArrayLike
+        Upper bound.
 
-    Returns:
-        ``x`` clamped into ``[min_value, max_value]``
+    Returns
+    -------
+    Array
+        ``x`` clamped into ``[min_value, max_value]``.
     """
     return cap_at(floor_at(x, min_value), max_value)
 
 
 def _softplus_tail(u: Float[Array, "..."], smoothing_factor: float) -> Float[Array, "..."]:
-    """``log(1 + exp(-beta*|u|)) / beta`` — the bounded remainder of the scaled softplus.
+    """``log(1 + exp(-beta·|u|))/beta``, the bounded remainder of the scaled softplus.
 
-    Writing ``sp(u) = log(1 + exp(beta*u))/beta`` for the scaled softplus (``beta =
-    smoothing_factor``), the exact hinge/remainder split is::
+    With ``sp(u) = log(1 + exp(beta·u))/beta`` and ``beta = smoothing_factor``, the split
+    ``sp(u) = max(u, 0) + _softplus_tail(u)`` is exact, and ``0 < tail <= log(2)/beta`` for every
+    ``u``. The smooth clamps add these bounded remainders to an exact hard clip instead of
+    evaluating ``sp``: the literal ``min + sp(x - min) - sp(x - max)`` subtracts two large, nearly
+    equal numbers once ``x >> max``, and its rounding error can exceed the width of a narrow window,
+    so the result can fall outside ``[min, max]``. Do not restore the literal form.
 
-        sp(u) = max(u, 0) + _softplus_tail(u)
+    ``-|u|`` is spelled ``minimum(u, -u)``: JAX splits ``minimum``'s derivative evenly at ``u = 0``,
+    so the clamp's derivative at its bound is the analytic ``sigmoid(0) = 1/2``. With ``-abs(u)``
+    it would be wrong by 1/2.
 
-    The first term is the hard hinge; this one is the smooth remainder, and ``0 < tail <=
-    log(2)/beta`` for **every** ``u``. All three clamps below are built from a hard ``jnp.clip`` /
-    ``maximum`` / ``minimum`` (which is exactly representable and exactly in range) plus these
-    bounded remainders, rather than from the scaled softplus directly. That is what makes the bound
-    hold in floating point: evaluating ``min + sp(x - min) - sp(x - max)`` literally subtracts two
-    nearly equal large numbers once ``x >> max``, and the cancellation error is unbounded relative
-    to a narrow window (measured: float32, window ``[0, 0.01]``, beta=50 -> the literal form returns
-    ``min`` at ``x = 1e6`` and overshoots ``max`` by 2.3e-7 elsewhere).
-
-    ``-|u|`` is spelled ``minimum(u, -u)`` rather than ``-abs(u)`` deliberately. The two agree in
-    value, but JAX's tie-breaking splits ``minimum``'s derivative evenly at ``u == 0``, so this term
-    contributes exactly 0 there and the hinge's own 1/2 is the whole derivative — which is
-    ``sigmoid(0) = 1/2``, the analytic value. ``-abs(u)`` has derivative ``+1`` at 0 in JAX, which
-    would make the derivative *at the clamp boundary* wrong by 1/2.
-
-    Caveat, first derivatives only: the split is exact in value and slope, not in curvature. At
-    exactly ``x == min_value`` (or ``max_value``) a *second* derivative taken by autodiff sees the
-    hinge's kink as flat and returns only the far bound's contribution, missing the near bound's
-    ``beta/4``. Everywhere else — including one ulp away from the bound — it is exact.
+    The split is exact in value and first derivative only. At exactly ``x == min_value`` (or
+    ``max_value``) an autodiff second derivative misses the near bound's ``beta/4``; one ulp away
+    it is exact.
     """
     return nn.softplus(smoothing_factor * jnp.minimum(u, -u)) / smoothing_factor
 
 
 @functools.partial(_jit, static_argnames=["smoothing_factor"])
 def smooth_clamp_min(x: Float[Array, "..."], min_value: float, smoothing_factor: float = 50.0) -> Float[Array, "..."]:
-    """Smoothly clamp array values to a minimum using softplus. Range=(min_value, inf).
+    """Smooth lower clamp ``min_value + sp(x - min_value)``, with ``sp(u) = log(1 + exp(beta·u))/beta``.
 
-    Implements the gate-free lower clamp (``beta = smoothing_factor``)::
+    ``beta`` is ``smoothing_factor``. The output is strictly above ``min_value`` and infinitely
+    differentiable, with derivative ``sigmoid(beta·(x - min_value))`` in ``(0, 1)``, exactly 1/2 at
+    the bound. Above the bound it exceeds ``x`` by about ``exp(-beta·d)/beta`` at distance ``d``; at
+    ``beta = 50`` that is below float32 rounding for ``d >~ 0.3``.
 
-        smooth_clamp_min(x) = min_value + sp(x - min_value),   sp(u) = log(1 + exp(beta*u)) / beta
+    Parameters
+    ----------
+    x : Array
+        Input of any shape.
+    min_value : float
+        Lower bound.
+    smoothing_factor : float, optional
+        ``beta``; larger values give a sharper transition (default: 50.0).
 
-    evaluated in the numerically stable hinge + remainder form (see ``_softplus_tail``). Properties,
-    for every ``beta > 0``:
-
-    * **Bounded**: ``sp > 0`` everywhere, so the output is strictly above ``min_value``.
-    * **Smooth and monotone**: ``C^inf`` with derivative ``sigmoid(beta*(x - min_value))`` in
-      ``(0, 1)`` — including *at* ``min_value``, where it is exactly 1/2.
-    * **Identity away from the bound**: above the bound the output exceeds ``x`` by
-      ``log(1 + exp(-beta*d))/beta ~ exp(-beta*d)/beta`` with ``d = x - min_value``; at ``beta=50``
-      that is below the float32 noise floor for ``d >~ 0.3``.
-
-    Args:
-        x: Input array of any shape
-        min_value: Minimum value to clamp to
-        smoothing_factor: Beta parameter for softplus (higher = sharper transition)
-
-    Returns:
-        Array with values smoothly clamped above min_value
+    Returns
+    -------
+    Array
+        ``x`` smoothly clamped above ``min_value``.
     """
     # max(x, min) + tail(x - min) == min + sp(x - min), without evaluating sp directly.
     return jnp.maximum(x, min_value) + _softplus_tail(x - min_value, smoothing_factor)
@@ -167,24 +151,24 @@ def smooth_clamp_min(x: Float[Array, "..."], min_value: float, smoothing_factor:
 
 @functools.partial(_jit, static_argnames=["smoothing_factor"])
 def smooth_clamp_max(x: Float[Array, "..."], max_value: float, smoothing_factor: float = 50.0) -> Float[Array, "..."]:
-    """Smoothly clamp array values to a maximum using softplus. Range=(-inf, max_value).
+    """Smooth upper clamp ``max_value - sp(max_value - x)``; the mirror of ``smooth_clamp_min``.
 
-    The mirror image of :func:`smooth_clamp_min` (``beta = smoothing_factor``)::
+    The output is strictly below ``max_value`` and infinitely differentiable, with derivative
+    ``sigmoid(beta·(max_value - x))`` in ``(0, 1)``.
 
-        smooth_clamp_max(x) = max_value - sp(max_value - x),  sp(u) = log(1 + exp(beta*u)) / beta
+    Parameters
+    ----------
+    x : Array
+        Input of any shape.
+    max_value : float
+        Upper bound.
+    smoothing_factor : float, optional
+        ``beta``; larger values give a sharper transition (default: 50.0).
 
-    so the output is strictly below ``max_value``, ``C^inf``, monotone increasing with derivative
-    ``sigmoid(beta*(max_value - x))`` in ``(0, 1)``, and falls short of ``x`` below the bound by
-    ``log(1 + exp(-beta*d))/beta`` with ``d = max_value - x``. Gate-free for the same reason as the
-    min-side clamp — see :func:`smooth_clamp_min`.
-
-    Args:
-        x: Input array of any shape
-        max_value: Maximum value to clamp to
-        smoothing_factor: Beta parameter for softplus (higher = sharper transition)
-
-    Returns:
-        Array with values smoothly clamped below max_value
+    Returns
+    -------
+    Array
+        ``x`` smoothly clamped below ``max_value``.
     """
     # min(x, max) - tail(x - max) == max - sp(max - x); tail is even, so the same helper serves.
     return jnp.minimum(x, max_value) - _softplus_tail(x - max_value, smoothing_factor)
@@ -194,44 +178,36 @@ def smooth_clamp_max(x: Float[Array, "..."], max_value: float, smoothing_factor:
 def smooth_clamp(
     x: Float[Array, "..."], min_value: float, max_value: float, smoothing_factor: float = 50.0
 ) -> Float[Array, "..."]:
-    """Smoothly clamp array values to a range [min_value, max_value]. Range=(min_value, max_value).
+    """Smooth two-sided clamp ``min_value + sp(x - min_value) - sp(x - max_value)``.
 
-    The two-sided clamp is a *difference* of scaled softplus terms, **not** a composition of
-    :func:`smooth_clamp_min` and :func:`smooth_clamp_max` (``beta = smoothing_factor``)::
+    ``sp(u) = log(1 + exp(beta·u))/beta`` with ``beta = smoothing_factor``. A difference of
+    softplus terms rather than a composition of ``smooth_clamp_min`` and ``smooth_clamp_max``: the
+    output stays strictly inside the window for every width and every ``beta``, while the
+    composition overshoots windows narrower than ``log(2)/beta``. The clamp is infinitely
+    differentiable and monotone, with derivative ``sigmoid(beta·(x - min_value)) -
+    sigmoid(beta·(x - max_value))`` in ``(0, 1)``. Inside the window it differs from ``x`` by about
+    ``(exp(-beta·d_min) - exp(-beta·d_max))/beta``, with ``d_min`` and ``d_max`` the distances to the
+    bounds; at ``beta = 50`` that is below float32 rounding once ``x`` is about 0.3 from both. Far
+    outside the window the output equals the bound exactly.
 
-        smooth_clamp(x) = min_value + sp(x - min_value) - sp(x - max_value)
+    Parameters
+    ----------
+    x : Array
+        Input of any shape.
+    min_value : float
+        Lower bound.
+    max_value : float
+        Upper bound.
+    smoothing_factor : float, optional
+        ``beta``; larger values give a sharper transition (default: 50.0).
 
-    with ``sp(u) = log(1 + exp(beta*u)) / beta``, evaluated in the stable hinge + remainder form
-    (see ``_softplus_tail``). For every window width ``w = max_value - min_value > 0`` and every
-    ``beta > 0``:
-
-    * **Bounded**: ``sp`` is increasing so the output is above ``min_value``, and
-      ``sp(u) - sp(u - beta*w) < w`` reduces to ``1 < exp(beta*w)`` — true for any positive window.
-      The output is therefore strictly inside the window, with no constraint linking ``w`` to
-      ``beta``.
-    * **Smooth and monotone**: ``C^inf`` with derivative ``sigmoid(beta*(x - min_value)) -
-      sigmoid(beta*(x - max_value))`` in ``(0, 1)``, exact at the two bounds as well.
-    * **Identity in the interior**: the output differs from ``x`` by ``[exp(-beta*d_min) -
-      exp(-beta*d_max)]/beta`` up to higher order, where ``d_min``/``d_max`` are the distances to
-      the two bounds; at ``beta=50`` that is below the float32 noise floor once ``x`` is ~0.3 from
-      both.
-
-    Using a difference of softplus terms guarantees the output stays inside ``[min_value, max_value]``
-    even for narrow windows ``w < log(2)/beta``, whereas composing two one-sided softplus clamps
-    overshoots the window. In floating point, the remainder terms underflow to 0 far outside the
-    window and the output equals the bound exactly.
-
-    Args:
-        x: Input array of any shape
-        min_value: Minimum value to clamp to
-        max_value: Maximum value to clamp to
-        smoothing_factor: Beta parameter for softplus (higher = sharper transition)
-
-    Returns:
-        Array with values smoothly clamped to [min_value, max_value]
+    Returns
+    -------
+    Array
+        ``x`` smoothly clamped into ``(min_value, max_value)``.
     """
-    # clip(x) + tail(x - min) - tail(x - max) == min + sp(x - min) - sp(x - max). The clip supplies
-    # the hinge part exactly (and exactly in range); the two remainders are each <= log(2)/beta.
+    # clip(x) + tail(x - min) - tail(x - max) == min + sp(x - min) - sp(x - max); the clip supplies the
+    # hinge part exactly and in range.
     return (
         jnp.clip(x, min_value, max_value)
         + _softplus_tail(x - min_value, smoothing_factor)
@@ -240,51 +216,26 @@ def smooth_clamp(
 
 
 def _pow2_divisor(m: Float[Array, "..."]) -> Float[Array, "..."]:
-    """The rescaling divisor the safe-norm family shares: ``2**floor(log2 m)``, the binade floor of ``m``.
+    """``2**floor(log2 m)``, the exact power-of-two divisor of the safe-norm family.
 
-    A **power of two**, not ``m`` itself. That is the whole point: dividing and multiplying by a
-    power of two only shifts the exponent, so both operations are exact and the rescale contributes
-    **no rounding of its own** — while still never forming a quantity that can overflow. (It is not
-    an unconditional bit-identity to ``sqrt(sum(v**2))``: XLA picks the association of a last-axis
-    reduction per fusion, so the two programs agree exactly at most dimensions and differ by 1 to 2
-    ulp at the rest. Measured mean ulp distance: 0.000 at dim 2/4/16/64 and 0.13-0.17 at dim 8,
-    against 0.34-0.62 at *every* dim for the divide-by-max scaler.)
+    Dividing and multiplying by a power of two only shifts the exponent, so the rescale adds no
+    rounding of its own and the scaled sum of squares cannot overflow. The safe norms therefore
+    match ``sqrt(sum(v**2))`` wherever that neither overflows nor underflows, up to the 1 to 2 ulp
+    by which XLA's reduction order can differ between two programs. Dividing by ``m`` itself would
+    add 1 to 2 ulp, which callers see when they recompute the same sum of squares (the hyperboloid
+    constraint ``-x₀² + ‖x_s‖² = -1/c``).
 
-    Dividing by ``m`` is inexact, and the 1 to 2 ulp it puts into the result is visible where the
-    caller's next step recomputes the same sum of squares: the
-    hyperboloid time slot ``x₀ = sqrt(‖s‖² + 1/c)`` is checked against ``-x₀² + ‖s‖² = -1/c``, where
-    at ``x₀ ≈ 34`` one ulp of ``x₀²`` is 1.2e-4 and the rounding no longer cancels.
-
-    The divisor is built by **masking the mantissa bits off** ``m``, which leaves
-    ``2**floor(log2 m)`` exactly on every backend. It is not built with ``jnp.ldexp``: ``ldexp``
-    computes ``m * 2**e`` and lowers to an XLA ``power``, which CUDA evaluates as a transcendental
-    accurate to ~1 ulp rather than exactly. In float64 on an A100 that is off by an ulp for 75 of
-    the 600 binades ``k ∈ [-300, 300)`` — ``ldexp(1.0, -33)`` returns one ulp *below* ``2**-33`` —
-    and an inexact divisor puts a rounding into every division it scales, which is the whole thing
-    this helper exists to avoid. (float32 is exact on both backends; the measurements are in
-    ``logs/2026-09-06_numerics_review_followup/gpu_norm_rescale/``.)
-
-    ``2**floor(log2 m)``, never ``2 * 2**floor(log2 m)``: the larger choice is ``+inf`` for an ``m``
-    in the top binade (float32 ``m ≥ 2**127``) while ``2**floor(log2 m) ≤ 2**127`` is always
-    representable. Scaled magnitudes then land in ``[1, 2)`` rather than ``[0.5, 1)``, so the sum of
-    squares sits in ``[1, 4n)`` — as overflow-free as before.
-
-    The divisor is floored at the smallest **normal** power of two (``finfo.tiny``): a subnormal
-    ``m`` has all its significant bits in the mantissa field, so masking leaves 0 and the division
-    would be ``0/0``. Below that floor the scaled values are simply ``< 1``, which overflows
-    nothing.
-
-    ``m`` is sanitized to ``1.0`` where it is zero or non-finite, which reproduces the previous
-    ``jnp.where((scale > 0) & isfinite(scale), scale, 1)`` guard exactly: 0 would give ``0/0`` and
-    ``inf`` would give ``inf/inf``, whereas with divisor 1 the ``inf`` case flows through as
-    ``sum(v**2) = inf -> inf``, the library's convention for keeping a degenerate point visible.
+    The divisor masks the mantissa bits off ``m``, which is exact on every backend. Do not use
+    ``jnp.ldexp``: it lowers to an XLA ``power``, which CUDA evaluates only to about 1 ulp in
+    float64. The exponent is ``floor(log2 m)``, not one higher, which would be ``inf`` in the top
+    binade. The divisor is floored at ``finfo.tiny``, since masking a subnormal leaves 0. Where
+    ``m`` is zero or non-finite the divisor is 1, so an ``inf`` input passes through as ``inf``.
 
     Args:
-        m: Largest magnitude of the operands, any shape. Callers pass it already
-            ``stop_gradient``-ed; nothing here is differentiated.
+        m: Largest magnitude of the operands, any shape, already ``stop_gradient``-ed.
 
     Returns:
-        An exact power of two in ``[finfo.tiny, 2**(finfo.maxexp - 1)]``, same shape as ``m``
+        An exact power of two in ``[finfo.tiny, 2**(finfo.maxexp - 1)]``, of the shape of ``m``.
     """
     m_safe = jnp.where((m > 0.0) & jnp.isfinite(m), m, jnp.ones_like(m))
     uint_dtype = jnp.dtype(f"uint{8 * m.dtype.itemsize}")
@@ -296,66 +247,49 @@ def _pow2_divisor(m: Float[Array, "..."]) -> Float[Array, "..."]:
 
 @_jit
 def safe_norm(v: Float[Array, "... n"]) -> Float[Array, "..."]:
-    """Euclidean norm over the last axis, computed on a rescaled vector. Domain=R^n, Range=[0, inf).
+    """Euclidean norm over the last axis, without overflow, underflow or a NaN gradient at zero.
 
-    Divides by the power of two just below ``max|v|`` (:func:`_pow2_divisor`) before squaring, so
-    the sum of squares always sits in ``[1, 4n)`` no matter how large or small ``v`` is. The
-    divisor being a power of two is what keeps this **bit-identical to** ``sqrt(sum(v**2))``
-    wherever that neither overflows nor underflows -- see :func:`_pow2_divisor`. The common
-    ``sqrt(sum(v**2) + MIN_NORM**2)`` idiom fails in both directions:
+    The vector is divided by the power of two just below ``max|v|`` before squaring, so the result
+    matches ``sqrt(sum(v**2))`` wherever that neither overflows nor underflows. The common
+    ``sqrt(sum(v**2) + MIN_NORM**2)`` fails both ways: ``sum(v**2)`` overflows float32 once
+    ``|v| > 1.8e19``, which the spatial part of a hyperboloid point reaches at geodesic radius about
+    45 (``c = 1``), and the ``1e-30`` floor turns a float32 norm of ``1e-34`` into ``1e-15``.
 
-    * **Overflow**: ``sum(v**2)`` overflows float32 once ``|v| > 1.8e19`` — reached by the spatial
-      part of a hyperboloid point at geodesic radius ~45 (``arcsinh(1.8e19) = 45.03`` at ``c = 1``;
-      radius 44 is only coordinate ``6.4e18``), while the norm itself, ``1.8e19``, is perfectly
-      representable.
-    * **Underflow**: the ``+ MIN_NORM**2 = 1e-30`` floor *dominates* any genuinely small vector.
-      A float32 chord of ``1e-34`` (a legitimate angular separation between two nearly parallel
-      unit vectors) comes back as ``1e-15``, i.e. 19 orders of magnitude too large.
+    The VJP is exactly ``v/‖v‖``. At ``v = 0`` the value and the VJP are exactly 0: a double
+    ``where`` keeps ``sqrt``'s infinite derivative at 0 out of the VJP. An ``inf`` entry returns
+    ``inf``, not NaN.
 
-    The scale is wrapped in ``stop_gradient``, which makes the VJP exactly ``v/‖v‖`` — the analytic
-    derivative, with no contribution from differentiating the scaling itself.
+    Parameters
+    ----------
+    v : Array
+        Input, reduced over the last axis.
 
-    At ``v == 0`` the result is exactly ``0`` and the VJP is exactly ``0`` (the derivative does not
-    exist there; zero is the finite, direction-free choice). Both need the **double** ``where``
-    below: sanitizing only the output leaves ``sqrt(0)``'s infinite derivative inside the VJP,
-    where it meets the outer ``where``'s zero cotangent as ``0 * inf = NaN``. The first ``where``
-    replaces the *argument* of the ``sqrt`` so the infinite derivative is never created.
-
-    Non-finite inputs are passed through rather than turned into NaN: a vector holding an ``inf``
-    returns ``inf``. Callers use that to keep an out-of-range point visibly degenerate instead of
-    silently NaN-poisoning everything downstream.
-
-    Args:
-        v: Input array, norm taken over the last axis
-
-    Returns:
-        ``‖v‖₂`` over the last axis, shape ``v.shape[:-1]``
+    Returns
+    -------
+    Array
+        ``‖v‖₂`` over the last axis, of shape ``v.shape[:-1]``.
     """
     return _safe_sq_norm_and_norm(v)[1]
 
 
 def _safe_sq_norm_and_norm(v: Float[Array, "... n"]) -> tuple[Float[Array, "..."], Float[Array, "..."]]:
-    """``(‖v‖², ‖v‖)`` over the last axis from one rescaled reduction: the norm is :func:`safe_norm`'s.
+    """``(‖v‖², ‖v‖)`` over the last axis from one rescaled reduction; the norm is ``safe_norm``'s.
 
-    The squared norm is ``divisor²·Σ(v/divisor)²`` with the same power-of-two ``divisor``, a
-    constant under differentiation, so it is the polynomial ``Σv²`` in every derivative (``2v``,
-    ``2I``, …, finite and exact at ``v = 0``) and bit-identical to ``sum(v**2)`` wherever that
-    neither overflows nor underflows. The origin maps take it as their series argument next to the
-    overflow-free norm; reading ``v`` once for both keeps them at the cost of :func:`safe_norm`
-    alone (a second ``sum(v*v)`` reduction cost up to 1.7x on the ``expmap_0`` forward on CPU).
+    The squared norm is ``divisor²·Σ(v/divisor)²`` with a constant power-of-two divisor, so every
+    derivative is that of the polynomial ``Σv²``, finite and exact at ``v = 0``. The origin maps use
+    it as their series argument next to the overflow-free norm, reading ``v`` once for both.
 
     Where ``‖v‖²`` overflows (float32 past ``‖v‖ ≈ 1.8e19``) it is returned as ``finfo.max``, not
-    ``inf``. The callers only use it as the series argument ``c·‖v‖²``, which there is far past the
-    seam, so its value only has to stay large; but it is differentiated with a zero cotangent, and an
-    ``inf`` (or the ``divisor² = inf`` it comes from once ``max|v| ≥ 2**64``) would meet that zero as
-    ``0·inf = NaN`` in the ``v``- and ``c``-gradients, where ``‖v‖`` itself is finite.
+    ``inf``. Callers only need it to stay large there, but it is differentiated with a zero
+    cotangent, and an ``inf`` would meet that zero as ``0·inf = NaN`` in the gradients although
+    ``‖v‖`` is finite.
 
     Args:
-        v: Input array, reduced over the last axis
+        v: Input, reduced over the last axis.
 
     Returns:
-        ``(‖v‖², ‖v‖)``, each of shape ``v.shape[:-1]``; ``‖v‖²`` is ``finfo.max`` where it would
-        overflow (an ``inf`` entry included), while ``‖v‖`` keeps :func:`safe_norm`'s range
+        ``(‖v‖², ‖v‖)``, each of shape ``v.shape[:-1]``; ``‖v‖²`` is ``finfo.max`` where it would overflow, ``‖v‖``
+            keeps ``safe_norm``'s range.
     """
     scale = jax.lax.stop_gradient(jnp.max(jnp.abs(v), axis=-1))
     is_zero = scale == 0.0
@@ -375,21 +309,23 @@ def _safe_sq_norm_and_norm(v: Float[Array, "... n"]) -> tuple[Float[Array, "..."
 
 @_jit
 def safe_hypot(p: Float[Array, "..."], q: Float[Array, "..."]) -> Float[Array, "..."]:
-    """``sqrt(p² + q²)`` without intermediate overflow or underflow. Range=[0, inf).
+    """``sqrt(p² + q²)`` without intermediate overflow or underflow.
 
-    The two-argument form of :func:`safe_norm`, with the same power-of-two rescaling and the same double
-    ``where``: exact ``0`` and exactly-zero gradient at ``p == q == 0``, no ``p**2`` materialized
-    (so ``safe_hypot(1e30, 1.0)`` is finite in float32 even though ``1e30**2`` is not), and
-    non-finite inputs pass through as ``inf`` rather than NaN.
+    The two-argument ``safe_norm``, with the same power-of-two rescale (``safe_hypot(1e30, 1.0)`` is
+    finite in float32) and the same exact 0 value and gradient at ``p = q = 0``. A non-finite input
+    returns ``inf``, not NaN.
 
-    Use it where the squares of the two legs can span the dtype's whole exponent range.
+    Parameters
+    ----------
+    p : Array
+        First leg, broadcast against ``q``.
+    q : Array
+        Second leg.
 
-    Args:
-        p: First leg (any shape, broadcast against ``q``)
-        q: Second leg
-
-    Returns:
-        ``sqrt(p² + q²)``
+    Returns
+    -------
+    Array
+        ``sqrt(p² + q²)``.
     """
     scale = jax.lax.stop_gradient(jnp.maximum(jnp.abs(p), jnp.abs(q)))
     is_zero = scale == 0.0
@@ -401,39 +337,37 @@ def safe_hypot(p: Float[Array, "..."], q: Float[Array, "..."]) -> Float[Array, "
 
 @_jit
 def safe_hypot_norm(v: Float[Array, "... n"], q: Float[Array, "..."]) -> Float[Array, "..."]:
-    """``sqrt(‖v‖² + q²)`` over the last axis, in **one** reduction. Range=[0, inf).
+    """``sqrt(‖v‖² + q²)`` over the last axis, in one reduction.
 
-    Not ``safe_hypot(safe_norm(v), q)``. That spelling rounds ``‖v‖`` to the dtype and then squares
-    it again, so the ``sum(v**2)`` it started from is not recoverable: ``r = round(sqrt(S))`` gives
-    ``r² = S(1 + 2δ)``, an error of up to one ulp *of S*. This form keeps the sum of squares intact
-    and appends ``q²`` to it, exactly as the plain ``sqrt(sum(v**2) + q**2)`` does,
-    so it is bit-identical to that form wherever it neither overflows nor underflows — the same
-    guarantee :func:`_pow2_divisor` gives :func:`safe_norm`, and for the same reason.
+    Not ``safe_hypot(safe_norm(v), q)``, which rounds ``‖v‖`` and squares it again. This appends
+    ``q²`` to the rescaled sum of squares and matches ``sqrt(sum(v**2) + q**2)`` wherever that
+    neither overflows nor underflows. Callers rely on it: a hyperboloid time coordinate
+    ``x₀ = sqrt(‖x_s‖² + 1/c)`` built from the same sum of squares as the constraint check
+    ``-x₀² + ‖x_s‖² = -1/c`` leaves a residual of one rounding of ``x₀``. Built from a re-squared
+    norm it does not cancel, and at ``x₀ ≈ 34`` in float32 one ulp of ``x₀²`` is 1.2e-4, above a
+    membership tolerance of 1e-4.
 
-    That matters because the library's callers **recompute the same sum of squares** right after.
-    The hyperboloid time slot is ``x₀ = sqrt(‖x_s‖² + 1/c)`` and its own constraint is
-    ``-x₀² + ‖x_s‖² = -1/c``: when ``x₀`` is built from the same ``sum(x_s**2)`` the check forms,
-    the rounding cancels and the residual is one rounding of ``x₀``; when it is built from a
-    re-squared ``‖x_s‖`` the two do not cancel. At ``x₀ ≈ 34`` in float32 one ulp of ``x₀²`` is
-    1.2e-4, already larger than a membership tolerance of 1e-4.
+    As in ``safe_norm``, nothing overflows (a float32 spatial part of norm 1e20 gives a finite
+    ``x₀``), the value and VJP are exactly 0 where ``v`` and ``q`` are both zero, and an ``inf``
+    input returns ``inf``.
 
-    Overflow-free in the same way as :func:`safe_norm`: nothing is squared before the exact
-    power-of-two rescale, so a spatial part at float32 radius 1e20 still returns a finite ``x₀``.
-    Same double ``where``: exact ``0`` and an exactly-zero VJP where ``v`` and ``q`` are both zero,
-    and a non-finite input passes through as ``inf`` rather than becoming NaN.
+    Parameters
+    ----------
+    v : Array
+        Vector leg, reduced over the last axis.
+    q : Array
+        Scalar leg, broadcast against ``v.shape[:-1]``.
 
-    Args:
-        v: Vector leg, norm taken over the last axis
-        q: Scalar leg, broadcast against ``v.shape[:-1]``
-
-    Returns:
-        ``sqrt(‖v‖₂² + q²)``, shape ``broadcast(v.shape[:-1], q.shape)``
+    Returns
+    -------
+    Array
+        ``sqrt(‖v‖₂² + q²)``, of shape ``broadcast(v.shape[:-1], q.shape)``.
     """
     scale = jax.lax.stop_gradient(jnp.maximum(jnp.max(jnp.abs(v), axis=-1), jnp.abs(q)))
     is_zero = scale == 0.0
     divisor = _pow2_divisor(scale)
-    # `sum(...) + (q/divisor)**2`, not one reduction over the concatenation: this reproduces the
-    # association of the idiom it replaces, `sum(v**2) + q**2`, which is what makes it bit-identical.
+    # `sum(...) + (q/divisor)**2`, not one reduction over the concatenation: this association matches
+    # `sum(v**2) + q**2` bit for bit.
     sq = jnp.sum((v / divisor[..., None]) ** 2, axis=-1) + (q / divisor) ** 2
     sq_safe = jnp.where(is_zero, jnp.ones_like(sq), sq)
     return jnp.where(is_zero, jnp.zeros_like(sq), divisor * jnp.sqrt(sq_safe))
@@ -441,36 +375,30 @@ def safe_hypot_norm(v: Float[Array, "... n"], q: Float[Array, "..."]) -> Float[A
 
 @_jit
 def safe_sqrt(x: Float[Array, "..."]) -> Float[Array, "..."]:
-    """``sqrt(x)`` with an exactly-zero derivative at ``x == 0`` instead of ``inf``. Range=[0, inf).
+    """``sqrt(x)`` with an exactly zero derivative at ``x = 0`` instead of ``inf``.
 
-    The scalar counterpart of :func:`safe_norm`, for the quantities that are already a squared
-    magnitude when they arrive: a Minkowski or Riemannian quadratic form ``g_x(v, v)``, a sum of
-    per-factor squared distances. Those cannot be routed through ``safe_norm`` (its input is the
-    *vector*, and a Minkowski form is not a Euclidean norm), yet they hit the same wall: at
-    ``x = 0`` the true derivative ``1/(2*sqrt(x))`` is infinite, and reverse-mode AD multiplies it
-    by the incoming cotangent — which for the usual ``v = 0`` case is exactly ``0``, giving
-    ``0 * inf = NaN`` for the whole row.
+    For quantities that arrive already squared, such as a Minkowski or Riemannian quadratic form
+    ``g_x(v, v)``, which cannot go through ``safe_norm``. At ``x = 0`` the derivative
+    ``1/(2·sqrt(x))`` is infinite and meets the zero cotangent of the usual ``v = 0`` case as
+    ``0·inf = NaN``; a double ``where`` prevents that. Adding ``MIN_NORM**2`` under the root
+    instead would turn a form of ``1e-40`` into ``1e-15``.
 
-    Adding ``MIN_NORM**2`` under the ``sqrt`` instead has the same two defects
-    :func:`safe_norm` documents: the ``1e-30`` floor dominates a genuinely small ``x``
-    (a form of ``1e-40`` comes back as ``1e-15``), and it does nothing about a large one.
+    A negative ``x`` gives NaN, as in ``jnp.sqrt``: wrap a form that rounding can make slightly
+    negative in ``floor_at(x, 0.0)`` first. ``inf`` passes through.
 
-    Same **double** ``where`` as :func:`safe_norm`: the first replaces the *argument* so the
-    infinite derivative is never created, the second restores the exact ``0`` forward value. A
-    negative ``x`` still yields NaN (as ``jnp.sqrt`` does) — callers that can produce a slightly
-    negative form from rounding wrap the argument in ``floor_at(x, 0.0)`` first, which is the
-    honest place for that decision. ``inf`` passes through as ``inf``.
+    Parameters
+    ----------
+    x : Array
+        Non-negative input of any shape.
 
-    Args:
-        x: Non-negative input array of any shape
-
-    Returns:
-        ``sqrt(x)``, with derivative ``0`` (not ``inf``) wherever ``x == 0``; a subnormal ``x`` counts as zero
-        on every backend
+    Returns
+    -------
+    Array
+        ``sqrt(x)``, with derivative 0 wherever ``x`` is zero; a subnormal ``x`` counts as zero on
+        every backend.
     """
-    # Zero test below the smallest normal, not `x == 0`: a float32 subnormal (a squared norm of 1e-20, say) is
-    # flushed to zero by XLA:CPU but kept by a GPU, where sqrt'(x) ~ 1/sqrt(1e-40) then turned second derivatives
-    # downstream inf/NaN. `abs`, so a negative x still yields NaN.
+    # Zero test below the smallest normal, not `x == 0`: XLA:CPU flushes a float32 subnormal to zero but a GPU
+    # keeps it, and sqrt' of a subnormal made second derivatives inf/NaN there. `abs`, so a negative x stays NaN.
     is_zero = jnp.abs(x) < jnp.finfo(x.dtype).tiny
     # Double-where, first half: sqrt'(0) = inf would become 0*inf = NaN in the VJP below.
     x_safe = jnp.where(is_zero, jnp.ones_like(x), x)
@@ -480,25 +408,22 @@ def safe_sqrt(x: Float[Array, "..."]) -> Float[Array, "..."]:
 
 @_jit
 def safe_normalize(v: Float[Array, "... n"]) -> Float[Array, "... n"]:
-    """``v/‖v‖`` over the last axis, returning the **exact zero vector** at ``v == 0``.
+    """``v/‖v‖`` over the last axis, and the exact zero vector at ``v = 0``.
 
-    Same power-of-two-rescaled, double-``where`` construction as :func:`safe_norm`, so the result is a unit
-    vector for every non-zero ``v`` (including magnitudes that would overflow or flush a
-    sum-of-squares) and exactly ``0`` with a finite (zero) gradient at ``v == 0``.
+    Built like ``safe_norm``, so the result is a unit vector for every nonzero ``v``, however large
+    or small, and the gradient at ``v = 0`` is finite (zero). The denominator has no ``MIN_NORM``
+    floor on purpose: callers normalize the angular direction of a geodesic frame, whose length
+    ``sin(ψ)`` can be ``1e-19``, and a ``1e-15`` floor would shrink that direction ``1e4``-fold.
 
-    There is deliberately **no** ``maximum(‖v‖, MIN_NORM)`` floor on the denominator. This is used
-    to build the *angular* unit vector of a geodesic frame, whose pre-normalization length is
-    ``sin(ψ)`` for the angle ``ψ`` between two points; a ``1e-15`` floor against a genuine
-    ``sin(ψ) = 1e-19`` would shrink the resulting direction by a factor of ``1e4`` instead of
-    returning a unit vector. The exact-zero return at ``v == 0`` is the well-defined case
-    (``ψ = 0``: no angular direction exists, and the frame's angular coefficient is zero there),
-    which is why the floor is not needed.
+    Parameters
+    ----------
+    v : Array
+        Input, normalized over the last axis.
 
-    Args:
-        v: Input array, normalized over the last axis
-
-    Returns:
-        ``v/‖v‖₂``, or the zero vector where ``v`` is zero
+    Returns
+    -------
+    Array
+        ``v/‖v‖₂``, or the zero vector where ``v`` is zero.
     """
     scale = jax.lax.stop_gradient(jnp.max(jnp.abs(v), axis=-1, keepdims=True))
     is_zero = scale == 0.0
@@ -513,40 +438,30 @@ def safe_normalize(v: Float[Array, "... n"]) -> Float[Array, "... n"]:
 def radial_perp_decomposition(
     v_s_BD: Float[Array, "... n"], x_s_BD: Float[Array, "... n"]
 ) -> tuple[Float[Array, "..."], Float[Array, "... n"]]:
-    """Split ``v_s`` into the component along ``x_s`` and the remainder orthogonal to it.
+    """Split ``v_s`` into its component along ``x_s`` and the remainder orthogonal to it.
 
-    Dimension key:
-        B: leading (batch) axes, any number including none    D: spatial dim (the reduced axis)
+    With ``x̂ = x_s/‖x_s‖``, ``radial = ⟨v_s, x̂⟩`` and ``perp = v_s - radial·x̂``. On the upper sheet a
+    tangent vector's time coordinate depends only on its radial part (``v₀·x₀ = ⟨v_s, x_s⟩``), so in
+    this split every Minkowski quadratic form is a sum of non-negative radial and perpendicular
+    terms, not a difference of two ``O(cosh² a)`` numbers, which loses float32 accuracy from
+    geodesic radius about 9. ``Hyperboloid``'s ``tangent_norm``, ``tangent_inner`` and ``ptransp``,
+    the Lorentz midpoint and the proper-velocity metric are written in it.
 
-    With ``x̂ = x_s/‖x_s‖``::
+    Acts on the last axis and broadcasts over leading axes. The dot is pinned to
+    ``MATMUL_PRECISION``. At ``x_s = 0`` the floored divisor makes ``x̂`` the zero vector, so
+    ``radial = 0`` and ``perp = v_s``, the right limit.
 
-        radial = ⟨v_s, x̂⟩            perp = v_s - radial·x̂
+    Parameters
+    ----------
+    v_s_BD : Array
+        Spatial vectors to decompose, reduced over the last axis.
+    x_s_BD : Array
+        Spatial part of the base point, broadcast against ``v_s_BD``.
 
-    This is the one decomposition every cancellation-free hyperboloid tangent formula is written
-    in. On the upper sheet a tangent vector's time slot is determined by its radial part alone
-    (``v₀·x₀ = ⟨v_s, x_s⟩``), so once ``v_s`` is split this way every Minkowski quadratic form
-    becomes a sum of non-negative terms — the radial and the perpendicular contribution — instead
-    of the difference of two ``O(cosh² a)`` numbers that loses float32 at geodesic radius ~9. Its
-    callers are ``Hyperboloid``'s ``tangent_norm`` / ``tangent_inner`` / ``ptransp``, the Lorentz
-    midpoint and the proper-velocity metric.
-
-    Operates on the **last** axis and broadcasts over leading axes, so batched callers need no
-    ``vmap``. The reduction is pinned to :data:`~hyperbolix.utils.precision.MATMUL_PRECISION`, like
-    every other dot product that computes geometry.
-
-    ``x_s = 0`` (the base point at the origin, where no radial direction exists) is handled by the
-    same ``floor_at(‖x_s‖, MIN_NORM)`` guard the hyperboloid's ``tangent_norm`` has always used:
-    ``x̂`` is then the exact zero vector, giving ``radial = 0`` and ``perp = v_s``, which is the
-    right limit — at the origin the whole of ``v_s`` is "perpendicular" and the radial term of the
-    metric drops out. The floor is on the divisor only; ``safe_norm`` itself returns an exact 0
-    with an exactly-zero VJP there, so nothing differentiates through a ``0/0``.
-
-    Args:
-        v_s_BD: Spatial vector(s) to decompose, reduced over the last axis
-        x_s_BD: Spatial part of the base point, broadcast against ``v_s_BD``
-
-    Returns:
-        ``(radial, perp)`` with shapes ``v_s_BD.shape[:-1]`` and ``v_s_BD.shape``
+    Returns
+    -------
+    tuple of Array
+        ``(radial, perp)``, of shapes ``v_s_BD.shape[:-1]`` and ``v_s_BD.shape``.
     """
     x_hat_BD = x_s_BD / floor_at(safe_norm(x_s_BD), MIN_NORM)[..., None]
     radial_B = jnp.einsum("...d,...d->...", v_s_BD, x_hat_BD, precision=MATMUL_PRECISION)
@@ -556,25 +471,25 @@ def radial_perp_decomposition(
 
 @_jit
 def capped_exp(x: Float[Array, "..."]) -> Float[Array, "..."]:
-    """Exponential with an overflow cap on the argument. Domain=(-inf, inf).
+    """``exp`` with its argument capped at ``0.99·log(finfo.max)``, so the result is always finite.
 
-    Computes ``exp(minimum(x, 0.99*log(finfo.max)))`` (cap ≈ 87.8 for f32, ≈ 702.7 for f64), so the
-    result cannot overflow to ``+inf``. The argument is capped rather than the output
-    (``clip(exp(x), max)``): an output clip still materializes ``exp(x) = inf`` in the forward pass
-    and ``inf`` in its VJP.
+    The cap is about 87.8 in float32 and 702.7 in float64. Capping the argument rather than the
+    output keeps ``inf`` out of the forward pass and the VJP. Below the cap the value and gradient
+    equal ``jnp.exp``'s bit for bit. Above it the gradient is exactly 0, so a parameter past the cap
+    gets no signal to come back and the divergence is hidden. ``LearnableCurvature``'s ``"log"``
+    parameterization caps its exponent the same way. The library's layers do not use
+    ``capped_exp``: their scale parameters go through plain ``jnp.exp``, so a runaway scale
+    overflows to ``inf`` and shows up as a NaN loss.
 
-    Below the cap this is a bitwise value- and gradient-identity to ``jnp.exp``. Above the cap the
-    gradient is exactly 0 (the ``minimum`` selects the constant side), so a parameter past the cap
-    receives no gradient signal to come back down: the saturation hides the divergence and is not
-    recoverable. ``LearnableCurvature``'s ``"log"`` parameterization caps its exponent the same
-    way. The library's layers do not use ``capped_exp``: their scale parameters go through plain
-    ``jnp.exp``, so a runaway scale overflows to ``inf`` and shows up as a NaN loss.
+    Parameters
+    ----------
+    x : Array
+        Input of any shape.
 
-    Args:
-        x: Input array of any shape
-
-    Returns:
-        exp(x) with the argument capped so the result is always finite
+    Returns
+    -------
+    Array
+        ``exp(x)`` with the argument capped.
     """
     clamp = jnp.log(jnp.finfo(x.dtype).max) * 0.99
     return jnp.exp(cap_at(x, clamp))
@@ -593,71 +508,55 @@ def _cosh_stable_jvp(primals, tangents):
 
 @_jit
 def cosh(x: Float[Array, "..."]) -> Float[Array, "..."]:
-    """Hyperbolic cosine with overflow protection. Domain=(-inf, inf).
+    """Hyperbolic cosine with its argument clipped at ``±0.99·log(finfo.max)`` against overflow.
 
-    Hard-clips the input to ``±0.99*log(finfo.max)`` (≈±87.8 for f32, ±702.7 for f64) before
-    computing the value so the result cannot overflow the dtype. This is a *pure overflow guard*:
-    for any input that is not about to overflow the clip is a value- and gradient-identity, so the
-    forward pass and the VJP match an unguarded ``cosh`` throughout the entire valid regime.
+    The clip (about ±87.8 in float32, ±702.7 in float64) is the identity in value and gradient
+    wherever the result does not overflow; past it the gradient is 0. A hard clip rather than
+    ``smooth_clamp`` costs nothing and matches the domain guards of ``acosh`` and ``atanh``. The
+    value is ``(exp(x) + exp(-x))/2``, more accurate than XLA:CPU's ``jnp.cosh``, and a custom JVP
+    takes the derivative from the cancellation-free ``(expm1(x) - expm1(-x))/2``.
 
-    A hard ``jnp.clip`` is used deliberately rather than a softplus ``smooth_clamp``: it matches the
-    domain guards in ``acosh``/``atanh`` below, is free on accelerators, and avoids the ~2 extra
-    ``exp`` per call that the smooth clamp evaluated on every element with no benefit. The only
-    difference is in the saturated tail (|x| ≥ clamp), where the clip's gradient is 0 instead of a
-    tiny nonzero value — acceptable, because that regime is already degenerate (the output is ~1e37)
-    and you never want gradients pushing further into overflow.
+    Parameters
+    ----------
+    x : Array
+        Input of any shape.
 
-    Evaluated as ``0.5 * (exp(x) + exp(-x))`` with a custom JVP routing the derivative to
-    the cancellation-free ``0.5 * (expm1(x) - expm1(-x))``, avoiding XLA CPU inaccuracies in
-    ``jnp.cosh`` while keeping the derivative accurate near zero.
-
-    Args:
-        x: Input array of any shape
-
-    Returns:
-        cosh(x) with overflow protection
+    Returns
+    -------
+    Array
+        ``cosh(x)`` with the argument clipped.
     """
     # cosh(x) ≈ exp(x)/2 for large x, so the overflow boundary is x = log(max).
     clamp = jnp.log(jnp.finfo(x.dtype).max) * 0.99
     x = clamp_to(x, -clamp, clamp)
-    # exp-form value (≤1.8 ulps f64 / ≤1.4 ulps f32 vs XLA CPU cosh's 17-496 / 24.5 ulps); the
-    # custom_jvp above keeps the gradient on the accurate expm1-form sinh instead of the naive
-    # cancelling exp-form derivative.
+    # Exp-form value, more accurate than XLA:CPU's cosh; the custom_jvp above keeps the derivative on the
+    # expm1-form sinh instead of the cancelling exp-form derivative.
     return _cosh_stable(x)
 
 
 @_jit
 def sinh(x: Float[Array, "..."]) -> Float[Array, "..."]:
-    """Hyperbolic sine with overflow protection. Domain=(-inf, inf).
+    """Hyperbolic sine with its argument clipped at ``±0.99·log(finfo.max)`` against overflow.
 
-    Hard-clips the input to ``±0.99*log(finfo.max)`` (≈±87.8 for f32, ±702.7 for f64) before
-    computing the value so the result cannot overflow the dtype. This is a *pure overflow guard*:
-    for any input that is not about to overflow the clip is a value- and gradient-identity, so the
-    forward pass and the VJP match an unguarded ``sinh`` throughout the entire valid regime.
+    The clip behaves as in ``cosh``. The value is the cancellation-free
+    ``(expm1(x) - expm1(-x))/2``, accurate near zero and more accurate than XLA:CPU's ``jnp.sinh``;
+    its autodiff derivative is the exp-form ``cosh``.
 
-    A hard ``jnp.clip`` is used deliberately rather than a softplus ``smooth_clamp``: it matches the
-    domain guards in ``acosh``/``atanh`` below, is free on accelerators, and avoids the ~2 extra
-    ``exp`` per call that the smooth clamp evaluated on every element with no benefit. The only
-    difference is in the saturated tail (|x| ≥ clamp), where the clip's gradient is 0 instead of a
-    tiny nonzero value — acceptable, because that regime is already degenerate (the output is ~1e37)
-    and you never want gradients pushing further into overflow.
+    Parameters
+    ----------
+    x : Array
+        Input of any shape.
 
-    Evaluated via the cancellation-free identity ``0.5 * (expm1(x) - expm1(-x))``, which avoids
-    XLA CPU inaccuracies in ``jnp.sinh`` and cancellation near zero; its autodiff derivative is
-    the accurate ``0.5 * (exp(x) + exp(-x))``.
-
-    Args:
-        x: Input array of any shape
-
-    Returns:
-        sinh(x) with overflow protection
+    Returns
+    -------
+    Array
+        ``sinh(x)`` with the argument clipped.
     """
     # sinh(x) ≈ exp(x)/2 for large x, so the overflow boundary is x = log(max).
     clamp = jnp.log(jnp.finfo(x.dtype).max) * 0.99
     x = clamp_to(x, -clamp, clamp)
-    # expm1-form: cancellation-free everywhere (opposite-signed terms), ≤3.9 ulps f64 vs XLA CPU
-    # sinh's 17-496 ulps, and faster than the builtin. Autodiff of this expression is already the
-    # accurate exp-form cosh, so no custom_jvp is needed here (contrast cosh above).
+    # expm1 form: cancellation-free everywhere. Its autodiff derivative is already the accurate exp-form
+    # cosh, so no custom_jvp is needed (contrast cosh above).
     return 0.5 * (jnp.expm1(x) - jnp.expm1(-x))
 
 
@@ -675,18 +574,21 @@ def _asinh_stable_jvp(primals, tangents):
 
 @_jit
 def asinh(x: Float[Array, "..."]) -> Float[Array, "..."]:
-    """Inverse hyperbolic sine with an overflow-free derivative. Domain=(-inf, inf).
+    """Inverse hyperbolic sine with a derivative that does not overflow.
 
-    Forward value is ``jnp.arcsinh`` unchanged. A custom JVP evaluates the derivative as
-    ``1 / safe_hypot(1, x)`` instead of JAX's ``rsqrt(x * x + 1)``, avoiding overflow of
-    ``x * x`` (which silently zeroes the float32 derivative past ``|x| > 1.84e19`` while
-    ``1 / |x|`` is still normal down to ``|x| ≈ 8.5e37``).
+    The value is ``jnp.arcsinh``'s. A custom JVP takes the derivative as ``1/safe_hypot(1, x)``
+    instead of JAX's ``rsqrt(x·x + 1)``, whose ``x·x`` overflows and silently zeroes the float32
+    derivative past ``|x| > 1.84e19``.
 
-    Args:
-        x: Input array of any shape
+    Parameters
+    ----------
+    x : Array
+        Input of any shape.
 
-    Returns:
-        ``asinh(x)``, with a derivative that does not overflow at large ``|x|``
+    Returns
+    -------
+    Array
+        ``asinh(x)``.
     """
     return _asinh_stable(x)
 
@@ -705,26 +607,25 @@ def _acosh_stable_jvp(primals, tangents):
 
 @_jit
 def acosh(x: Float[Array, "..."]) -> Float[Array, "..."]:
-    """Inverse hyperbolic cosine with domain clamping. Domain=[1, inf).
+    """Inverse hyperbolic cosine with its argument floored at ``1 + 10·eps``.
 
-    Clamps to ``1 + 10*machine_eps`` — NOT exactly 1.0. ``acosh'(1) = inf``,
-    so a hard clip at 1.0 lets inputs that land exactly on 1.0 (e.g. the
-    distance argument at x == y) reach the singular derivative and produce
-    NaN gradients; post-hoc ``jnp.where`` guards cannot remove them because
-    the NaN cotangent already exists inside the VJP (0*inf = NaN). The
-    margin bounds the derivative at ~1/sqrt(2*margin) and keeps the forward
-    error sqrt(2*margin) below test tolerances (f32: ~1.5e-3, f64: ~6.6e-8).
+    ``eps`` is the dtype's machine epsilon. The floor sits above 1 because ``acosh'(1) = inf``: an
+    argument exactly at 1, such as the distance argument at ``x == y``, would put a NaN into the
+    VJP that no later ``where`` removes. The margin bounds the derivative at about
+    ``1/sqrt(2·margin)`` and costs a forward error of ``sqrt(2·margin)``, about 1.5e-3 in float32
+    and 6.6e-8 in float64. A custom JVP takes the derivative as
+    ``1/(safe_sqrt(x - 1)·safe_sqrt(x + 1))`` instead of JAX's ``rsqrt(x·x - 1)``, which overflows
+    past ``x > 1.84e19`` in float32.
 
-    The forward value is ``jnp.acosh`` on the floored argument. A custom JVP evaluates the
-    derivative as ``1 / (safe_sqrt(x - 1) * safe_sqrt(x + 1))`` instead of JAX's
-    ``rsqrt(x * x - 1)``, avoiding overflow of ``x * x`` past ``x > 1.84e19`` in float32
-    while keeping ``x = 1`` free of ``0 * inf = NaN``.
+    Parameters
+    ----------
+    x : Array
+        Input of any shape.
 
-    Args:
-        x: Input array of any shape
-
-    Returns:
-        acosh(x) with domain and gradient protection
+    Returns
+    -------
+    Array
+        ``acosh(x)`` of the floored argument.
     """
     eps = 10.0 * float(jnp.finfo(x.dtype).eps)
     x = floor_at(x, 1.0 + eps)
@@ -732,144 +633,113 @@ def acosh(x: Float[Array, "..."]) -> Float[Array, "..."]:
 
 
 def _is_low_precision(dtype) -> bool:
-    """True for float32 and narrower, False for float64. Static: ``dtype`` is known at trace time.
+    """True for float32 and narrower dtypes, False for float64; static at trace time.
 
-    Both accuracy rewrites below (``atanh``'s truncated series, ``tanh``'s ``expm1`` seam) are
-    profitable only when the working precision is coarse enough to hide their extra error, so both
-    gate on this. The 1e-10 threshold sits in the empty gap between float32's eps (1.2e-7) and
-    float64's (2.2e-16); float16/bfloat16 land on the float32 side, which is the correct side for
-    them (their eps is coarser still).
+    ``atanh``'s series and ``tanh``'s ``expm1`` seam gate on it: both rewrites pay off only where
+    the working precision hides their extra error. The ``1e-10`` threshold lies between float32's
+    eps (1.2e-7) and float64's (2.2e-16); float16 and bfloat16 fall on the float32 side.
     """
     return float(jnp.finfo(dtype).eps) > 1e-10
 
 
-# Below |x| = 1/8 the odd Maclaurin series `x + x^3/3 + ... + x^9/9` is exact to float32 rounding:
-# the first dropped term is x^11/11, i.e. 1.1e-11 relative to x at x = 1/8 (float32 eps is 1.2e-7),
-# and smaller for smaller x. It is NOT below float64 eps, hence the `_is_low_precision` gate.
+# Below |x| = 1/8 the odd Maclaurin series `x + x^3/3 + ... + x^9/9` is exact to float32 rounding (first
+# dropped term 1.1e-11 relative at x = 1/8), but not to float64 rounding, hence the `_is_low_precision` gate.
 _ATANH_SERIES_SEAM = 0.125
 
 
 @_jit
 def atanh(x: Float[Array, "..."]) -> Float[Array, "..."]:
-    """Inverse hyperbolic tangent with domain clamping. Domain=(-1, 1).
+    """Inverse hyperbolic tangent with its argument clamped to ``±(1 - 10·eps)``.
 
-    Clamps input to ``±(1 - 10*machine_eps)``. The factor 10 keeps the
-    clamped value safely representable away from ±1.0 (where the float grid
-    is coarsest) and bounds ``atanh'`` at ~1/(2*margin) instead of letting
-    inputs ride the last representable value before the singularity.
+    ``eps`` is the dtype's machine epsilon. The margin keeps the clamped value representable away
+    from ±1, where the float grid is coarsest, and bounds ``atanh'`` at about ``1/(2·margin)``. The
+    value is ``sign(x)·log1p(2|x|/(1 - |x|))/2``, which keeps the ``log1p`` argument non-negative
+    and so avoids the inaccuracy of XLA's CPU float64 ``log1p`` on negative arguments; the sign is
+    restored with a ``where``, so the derivative at 0 is 1. In float32 and narrower dtypes,
+    ``|x| < 1/8`` uses the odd Maclaurin polynomial through ``x**9``.
 
-    Evaluated as ``sign(x) * 0.5 * log1p(2|x| / (1 - |x|))`` (sign restored via ``jnp.where``
-    so the derivative at ``x = 0`` stays 1), keeping the ``log1p`` argument non-negative to avoid
-    XLA CPU float64 inaccuracies in ``log1p`` on negative arguments. In float32 and narrower
-    dtypes, inputs with ``|x| < 1/8`` use the odd Maclaurin polynomial through ``x**9`` for
-    higher accuracy near zero.
+    Parameters
+    ----------
+    x : Array
+        Input of any shape.
 
-    Args:
-        x: Input array of any shape
-
-    Returns:
-        atanh(x) with domain and gradient protection
+    Returns
+    -------
+    Array
+        ``atanh(x)`` of the clamped argument.
     """
     eps = 10.0 * float(jnp.finfo(x.dtype).eps)
     x = clamp_to(x, -1.0 + eps, 1.0 - eps)
-    # XLA evaluates jnp.atanh as 0.5*(log1p(x) - log1p(-x)), and XLA's float64 log1p is up to
-    # ~129 ulps off for arguments in [-0.53, -0.28] (numpy's: <1 ulp) — jnp.atanh inherits this
-    # for x in ~[0.28, 0.53], peaking at sqrt(2)-1. The single-log1p identity
-    # atanh(|x|) = 0.5*log1p(2|x|/(1 - |x|)) keeps the log1p argument non-negative (outside the
-    # bad window) for either sign of x; restoring the sign via where (not sign(x)*...) keeps
-    # the gradient at x == 0 exact. Measured: 129 -> 2.8 ulps max (f64), value- and
-    # gradient-identical at the clip boundary, and ~1.7x faster (one log1p instead of two).
+    # jnp.atanh is 0.5*(log1p(x) - log1p(-x)), and XLA's float64 log1p is inaccurate on [-0.53, -0.28].
+    # The single-log1p form keeps the argument non-negative for either sign of x; restoring the sign with
+    # `where` (not sign(x)*...) keeps the gradient at x == 0 exact.
     abs_x = jnp.abs(x)
-    # The clip above IS the sanitised argument this branch needs: it leaves 1 - abs_x >= 10*eps
-    # (1.19e-6 in f32, 2.2e-15 in f64), so the quotient, the log1p and their gradients are finite
-    # for every real input — required because jnp.where below evaluates BOTH branches and their
-    # gradients, and a NaN in the unselected one would leak into the selected one's cotangent.
+    # The clip above is also this branch's sanitized argument: 1 - abs_x >= 10*eps keeps the quotient, the
+    # log1p and their gradients finite, since jnp.where below would leak a NaN from the unselected branch.
     half_log1p = 0.5 * jnp.log1p(2.0 * abs_x / (1.0 - abs_x))
     out = jnp.where(x >= 0, half_log1p, -half_log1p)
     if not _is_low_precision(x.dtype):
         return out
-    # Odd Maclaurin series through x**9, Horner in x**2. Needs no sanitising of its own: a
-    # degree-9 polynomial on |x| <= 1 is bounded (|series| <= 1.788), as is its derivative.
+    # Odd Maclaurin series through x**9, Horner in x**2; bounded with its derivative on |x| <= 1, so it needs
+    # no sanitizing.
     x2 = x * x
     series = x * (1.0 + x2 * (1.0 / 3.0 + x2 * (1.0 / 5.0 + x2 * (1.0 / 7.0 + x2 / 9.0))))
     return jnp.where(abs_x >= _ATANH_SERIES_SEAM, out, series)
 
 
-# Where `tanh(x) = expm1(2x)/(expm1(2x) + 2)` takes over, per precision. Below the seam float32
-# uses the odd Maclaurin series (see the comment under the constants) and float64 uses `jnp.tanh`.
-# Measured with exact bit-pattern ulps on 20k log-uniform inputs per cell against a
-# correctly-rounded reference (XLA GPU jax 0.9.1 and 0.11.0; XLA CPU), max ulp `jnp.tanh` ->
-# `expm1` form:
-#   float32  [1e-4, 0.0625] 4 -> 6 (CPU, a REGRESSION), [0.0625, 0.125] 4 -> 4,
-#            [0.125, 0.25] 4 -> 4, [0.25, 0.5] 3 -> 2, [0.5, 0.9] 2 -> 1, [0.9, 7] 4 -> 1 (CPU);
-#            [0.9, 8] 4 -> 2 (GPU). So float32 hands over at 1/8: the last bin that is a wash and
-#            the first one above the regression.
-#   float64  XLA's own tanh is already <= 1 ulp on GPU across the whole range, and the expm1 form
-#            is 2 ulp below 0.5 there (a regression); from 0.5 up it ties on GPU (max 1, mean
-#            0.055 -> 0.053 on [0.9, 7]) and strictly wins on CPU ([0.5, 0.9] 3 -> 2,
-#            [0.9, 7] 5 -> 1). So float64 hands over at 1/2, not 1/8.
+# Where `tanh(x) = expm1(2x)/(expm1(2x) + 2)` takes over. Below the seam float32 uses the odd Maclaurin
+# series and float64 `jnp.tanh`. The expm1 form is less accurate than `jnp.tanh` below 1/16 in float32
+# (CPU) and below 1/2 in float64 (GPU), and at least as accurate above the seams.
 _TANH_EXPM1_SEAM_LOW_PRECISION = 0.125
 _TANH_EXPM1_SEAM_FLOAT64 = 0.5
 
-# Below the float32 seam neither kernel above is used: the odd Maclaurin series
-# `x - x^3/3 + 2x^5/15 - 17x^7/315` is exact to float32 rounding there. The first dropped term is
-# `62 x^9 / 2835`, i.e. 1.6e-10 absolute (1.3e-9 relative) at x = 1/8 against a float32 eps of
-# 1.2e-7, and smaller for smaller x. It is NOT below float64 eps (1.3e-9 relative is ~6e6 float64
-# ulps), hence the `_is_low_precision` gate, exactly as for `atanh`'s series above.
+# Below the float32 seam the odd Maclaurin series `x - x^3/3 + 2x^5/15 - 17x^7/315` is exact to float32
+# rounding (first dropped term 1.3e-9 relative at x = 1/8), but not to float64 rounding, hence the
+# `_is_low_precision` gate.
 
 
 @_jit
 def tanh(x: Float[Array, "..."]) -> Float[Array, "..."]:
-    """Hyperbolic tangent clamped so the output stays strictly inside (-1, 1). Domain=(-inf, inf).
+    """Hyperbolic tangent whose output stays strictly inside ``(-1, 1)``.
 
-    Clips the input to ``±0.5*log(2/machine_eps)`` (≈±8.3 for f32, ≈±18.4 for f64) AND clips the output to
-    ``±(1 - 10*machine_eps)``. The input clip is the analytic point where ``1 - tanh`` reaches ``eps``; the
-    output clip is required *in addition* because XLA's float32 ``tanh`` saturates to **exactly** ``1.0``
-    slightly earlier (≈ x = 8), which the input clip alone does not prevent — and an exact ``1.0`` would make
-    a downstream ``atanh`` singular. The output bound matches ``atanh``'s own ``±(1 - 10*eps)`` domain guard,
-    so ``atanh(tanh(x))`` can never reach the pole. Outside the saturated tail the guards are a value- and
-    gradient-identity (the tail's gradient is 0, as for ``cosh``/``sinh``). Mirrors the domain-guard
-    philosophy of ``acosh``/``atanh`` above and the ``tanh(clamp)`` guard in the geoopt κ-stereographic
-    reference.
+    The input is clipped at ``±0.5·log(2/eps)`` (about ±8.3 in float32, ±18.4 in float64), where
+    ``1 - tanh`` reaches the machine epsilon ``eps``, and the output at ``±(1 - 10·eps)``. The
+    output clip is needed as well because XLA's float32 ``tanh`` reaches exactly ``1.0`` near
+    ``x = 8``, a pole for a downstream ``atanh``; it matches ``atanh``'s domain guard, so
+    ``atanh(tanh(x))`` never reaches the pole. Outside the saturated tail, where the gradient is 0,
+    both clips are the identity in value and gradient.
 
-    Above a precision-dependent seam (``1/8`` in float32 and narrower, ``1/2`` in float64),
-    evaluated via the cancellation-free identity ``expm1(2|x|) / (expm1(2|x|) + 2)`` (sign
-    restored via ``jnp.where`` so the function is odd and its derivative at ``0`` is 1). Below
-    the seam, float32 uses the odd Maclaurin polynomial through ``x**7`` and float64 uses
-    ``jnp.tanh``.
+    Above ``|x| = 1/8`` in float32 and narrower dtypes, and above ``1/2`` in float64, the value is
+    the cancellation-free ``expm1(2|x|)/(expm1(2|x|) + 2)``. Below, float32 uses the odd Maclaurin
+    polynomial through ``x**7`` and float64 ``jnp.tanh``. The sign is restored with a ``where``, so
+    the function is odd bit for bit and its derivative at 0 is 1.
 
-    Args:
-        x: Input array of any shape
+    Parameters
+    ----------
+    x : Array
+        Input of any shape.
 
-    Returns:
-        tanh(x) clamped strictly inside (-1, 1)
+    Returns
+    -------
+    Array
+        ``tanh(x)``, strictly inside ``(-1, 1)``.
     """
-    # 1 - tanh(x) ≈ 2*exp(-2x); require it ≥ eps ⇒ x ≤ 0.5*log(2/eps) is the analytic bound.
-    # A Python float, not `jnp.log(2.0 / finfo.eps)`: for bfloat16 `2.0 / finfo.eps` is a NumPy
-    # float32 scalar, and the strong float32 clamp promoted the whole bfloat16 computation and result
-    # to float32, with or without `jax_enable_x64`. The Python value rounds to the same float32 and
-    # float64 constant bit for bit.
+    # 1 - tanh(x) ≈ 2*exp(-2x) ≥ eps gives x ≤ 0.5*log(2/eps). A Python float, not
+    # `jnp.log(2.0 / finfo.eps)`: for bfloat16 that is a strong float32 scalar, which would promote the
+    # whole computation and result to float32.
     clamp = 0.5 * math.log(2.0 / float(jnp.finfo(x.dtype).eps))
-    # This clip is also the sanitised argument the expm1 branch needs. jnp.where evaluates BOTH
-    # branches and their gradients, and expm1(2x) overflows to inf for x > 44 (f32) / 355 (f64),
-    # where inf/inf = NaN would leak into the *selected* branch's cotangent. Clipping first bounds
-    # the branch argument at ±8.32 (f32) / ±18.4 (f64), so expm1(2x) tops out at 1.7e7 / 9.5e15 —
-    # finite in both dtypes, for every real input including ±inf.
+    # The clip is also the expm1 branch's sanitized argument: unclipped, expm1(2x) overflows past x = 44
+    # (f32) / 355 (f64), and jnp.where would leak the unselected branch's inf/inf = NaN into the cotangent.
     x_safe = clamp_to(x, -clamp, clamp)
     seam = _TANH_EXPM1_SEAM_LOW_PRECISION if _is_low_precision(x.dtype) else _TANH_EXPM1_SEAM_FLOAT64
-    # Evaluated on |x| with the sign restored via `where`, exactly as `atanh` above: `expm1(2x)`
-    # and `expm1(-2x)` are not negatives of each other, so the raw quotient is not an odd function
-    # to the last bit. Restoring the sign this way (rather than with `sign(x)*...`, whose
-    # product-rule gradient at x == 0 would collapse to 0) makes tanh(-x) == -tanh(x) bitwise for
-    # every input, and keeps the gradient at 0 exactly 1 (jnp.abs' VJP at 0 is +1). The two
-    # below-the-seam branches are odd on |x| for the same reason: XLA's own tanh is already
-    # bitwise odd, and the series' leading factor is abs_x.
+    # Evaluated on |x| with the sign restored by `where`, as in `atanh`: expm1(2x) and expm1(-2x) are not
+    # exact negatives, so this makes tanh(-x) == -tanh(x) bitwise, and `sign(x)*...` would give a zero
+    # gradient at x == 0 (jnp.abs' VJP at 0 is +1).
     abs_x = jnp.abs(x_safe)
     t = jnp.expm1(2.0 * abs_x)
     if _is_low_precision(x.dtype):
-        # Degree-7 odd Maclaurin series, Horner in abs_x**2. Needs no sanitising of its own: on
-        # the clipped |x| <= 8.32 the polynomial and its derivative are bounded (~1.5e5 and
-        # ~1.3e5), so the branch jnp.where does not select is still finite in value and cotangent.
+        # Degree-7 odd Maclaurin series, Horner in abs_x**2; finite with its derivative on the clipped
+        # |x| <= 8.32, so it needs no sanitizing.
         x2 = abs_x * abs_x
         below_seam = abs_x * (1.0 + x2 * (-1.0 / 3.0 + x2 * (2.0 / 15.0 - x2 * (17.0 / 315.0))))
     else:
@@ -886,41 +756,27 @@ def tanh(x: Float[Array, "..."]) -> Float[Array, "..."]:
 # ---------------------------------------------------------------------------------------------------
 #
 # The origin maps (`expmap_0`, `logmap_0`, `scalar_mul`) scale their argument by a ratio f(z)/z with
-# z = √c·‖v‖: tanh(z)/z, artanh(z)/z, sinh(z)/z, arsinh(z)/z, and tan/arctan in the spherical
-# chart. Each ratio is an even analytic function of z, hence an analytic function of z2 = c·‖v‖²,
-# which is a polynomial in v and c. Spelled f(z)/z with z = √c·max(‖v‖, MIN_NORM), the ratio has
-# the right value and first derivative at v = 0, but not the higher derivatives: the floored norm's
-# derivative there is 0 instead of the analytic value, and the c-derivative chain runs through
-# (1/MIN_NORM)**3 = 1e45, which is inf in float32 and reaches the result as 0·inf = NaN. A
-# second-order method with a learnable c (MAML) hits that at every exact-origin input: a
-# ReLU-zeroed row, origin padding, a zero-initialised branch.
+# z = √c·‖v‖ (tanh, artanh, sinh, arsinh, and tan/arctan in the spherical chart). Each ratio is even
+# and analytic in z, hence analytic in z2 = c·‖v‖², a polynomial in v and c. Spelled f(z)/z with a
+# floored norm, only the value and first derivative at v = 0 are right: the c-derivative runs through
+# (1/MIN_NORM)**3, inf in float32, and a second-order method with a learnable c (MAML) gets NaN at
+# every exact-origin input.
 #
-# The functions below take z2 itself. Below the seam |z2| < 1/16 they evaluate the Maclaurin series
-# in z2, a polynomial, so every derivative is finite and exact at 0. Above it they evaluate the
-# closed form f(z)/z. The series keeps as many terms as the dtype needs for its value, first and
-# second derivative to be accurate to eps/4 at the seam (`_series_terms`): 5 (`_sinhc`) to 10 terms
-# in float32, 8 to 17 in float64; below the seam all three are within 4 eps of the exact series.
-# The seam sits at z = 1/4 because the closed form's own derivatives cancel near 0 (d/dz of
-# tanh(z)/z is two O(1/z) terms whose difference is O(z)), so their error grows like eps/z2 in the
-# first derivative and eps/z2**2 in the second, about 45 times more for `_sinhc`, whose
-# numerator z·cosh(z) - sinh(z) cancels to z³/3. Measured just above the seam (z2 in
-# [1/16, 1.02/16], 400 points, against the exact series in longdouble), the closed form is within
-# 3 eps in value, 50 to 160 eps in the first derivative and 750 to 2600 eps in the second; `_sinhc`'s
-# second derivative is 30000 eps off (3.6e-3 in float32). The same holds in float64 in its own eps.
-# The second derivative therefore jumps by up to that much across the seam. Above the seam the
-# closed form is the one the origin maps used before the series, so its error is not new.
+# The functions below take z2. Below the seam |z2| < 1/16 they evaluate the Maclaurin series in z2, so
+# every derivative is finite and exact at 0; above it, the closed form f(z)/z. The series keeps as
+# many terms as value, first and second derivative need to be accurate to eps/4 at the seam
+# (`_series_terms`). The seam is not lower because the closed form's derivatives cancel near 0 (error
+# about eps/z2 in the first, eps/z2**2 in the second), so the second derivative jumps across the seam
+# by up to 2600 eps (30000 eps for `_sinhc`).
 #
-# Both branches are evaluated and one is selected with a double `where`: the series sees 0 where
-# the closed form is selected and the closed form sees z = 1 where the series is selected, so
-# neither branch forms a 0/0 or an overflowing polynomial whose infinite derivative would meet the
-# `where`'s zero cotangent as 0·inf = NaN.
+# Both branches are evaluated and one is selected with a double `where`: the series sees 0 where the
+# closed form is selected and the closed form sees z = 1 where the series is, so neither forms a 0/0
+# or an overflowing polynomial whose infinite derivative would meet the zero cotangent as 0·inf = NaN.
 #
-# The closed form takes its root z from the optional argument `z` when the caller passes one, else
-# from sqrt(|z2|). A caller passes `z` when z2 can overflow while z cannot (a `safe_norm`-based
-# root of an unbounded tangent vector), or to keep its existing closed-form spelling. `z` is
-# differentiated everywhere, with a zero cotangent below the seam, so its own derivatives must stay
-# finite as z → 0: build it from `safe_norm`, or from the sqrt of an argument that cannot be 0
-# there, never from the sqrt of a value that can be 0.
+# The closed form takes its root from the optional argument `z`, else from sqrt(|z2|). Pass `z` when z2
+# can overflow while z cannot, or to keep a call site's spelling. `z` is differentiated everywhere,
+# with a zero cotangent below the seam, so its derivatives must stay finite as z → 0: build it from
+# `safe_norm`, never from the sqrt of a value that can be 0.
 
 _ORIGIN_SERIES_SEAM = 0.0625
 _ORIGIN_SERIES_MAX_TERMS = 40
@@ -962,8 +818,8 @@ def _series_terms(name: str, eps: float) -> int:
     """Fewest terms whose dropped tail at the seam is below ``eps/4`` in value, first and second derivative.
 
     The bound for derivative order ``j`` is ``Σ_{k ≥ N} k!/(k-j)!·|a_k|·U^(k-j) ≤ (eps/4)·j!·|a_j|``
-    with ``U`` the seam, i.e. relative to the derivative's own value at 0. Static: ``eps`` comes from
-    the dtype at trace time.
+    with ``U`` the seam, so it is relative to the derivative's own value at 0. Static: ``eps``
+    comes from the dtype at trace time.
     """
     coeffs = _EVEN_RATIO_COEFFS[name]
     seam = _ORIGIN_SERIES_SEAM
@@ -990,9 +846,9 @@ def _horner(z2: Float[Array, "..."], coeffs: Sequence[float]) -> Float[Array, ".
 def _origin_series_mask(z2: Float[Array, "..."]) -> Bool[Array, "..."]:
     """True where the ``*c`` ratios below evaluate their series (``|z2| < 1/16``), False elsewhere and on NaN.
 
-    For a caller that computes its own closed-form root ``z``: it sanitises the argument of its
-    ``sqrt`` with this mask (``sqrt(where(mask, 1, s))``), so the root's derivative stays finite
-    where the series is selected.
+    A caller that computes its own closed-form root ``z`` sanitizes the argument of its ``sqrt``
+    with this mask (``sqrt(where(mask, 1, s))``), so the root's derivative stays finite where the
+    series is selected.
     """
     return jnp.abs(z2) < _ORIGIN_SERIES_SEAM
 
@@ -1032,19 +888,18 @@ def _even_ratio(
 def _tanhc(z2: Float[Array, "..."], z: Float[Array, "..."] | None = None, cap: ArrayLike | None = None) -> Float[Array, "..."]:
     """``tanh(z)/z`` as a smooth function of ``z2 = z²``, with every derivative finite and exact at 0.
 
-    Maclaurin series in ``z2`` below ``z2 = 1/16``, the clamped :func:`tanh` over ``z`` above it.
-    The section comment above this function gives the seam, the term counts and the rules for ``z``.
+    Maclaurin series in ``z2`` below ``z2 = 1/16``, the clamped ``tanh`` over ``z`` above it. The
+    section comment above gives the seam, the term counts and the rules for ``z``.
 
     Args:
-        z2: Squared argument, ``z2 ≥ 0``
-        z: Optional ``√z2`` for the closed form: an overflow-free root, or a call site's existing
-            spelling. Its derivatives must stay finite as ``z → 0``.
-        cap: Optional upper bound on ``tanh(z)`` in the closed form, which then returns
-            ``min(tanh(z), cap)/z``: the Poincaré ball's radius cap. It must not bind below the seam
-            (``tanh(1/4) ≈ 0.245``).
+        z2: Squared argument, ``z2 ≥ 0``.
+        z: ``√z2`` for the closed form: an overflow-free root, or a call site's existing spelling. Its derivatives
+            must stay finite as ``z → 0``.
+        cap: Upper bound on ``tanh(z)`` in the closed form, which then returns ``min(tanh(z), cap)/z``: the Poincaré
+            ball's radius cap. It must not bind below the seam (``tanh(1/4) ≈ 0.245``).
 
     Returns:
-        ``tanh(√z2)/√z2``, 1 at ``z2 = 0``
+        ``tanh(√z2)/√z2``, 1 at ``z2 = 0``.
     """
     if cap is None:
         return _even_ratio("_tanhc", z2, z, lambda z_far: tanh(z_far) / z_far)
@@ -1052,14 +907,14 @@ def _tanhc(z2: Float[Array, "..."], z: Float[Array, "..."] | None = None, cap: A
 
 
 def _tanhc_series(w: Float[Array, "..."]) -> Float[Array, "..."]:
-    """The Maclaurin series of :func:`_tanhc` in the **signed** ``w``, without its closed-form branch.
+    """The Maclaurin series of ``_tanhc`` in the signed ``w``, without the closed-form branch.
 
-    ``tanh(√w)/√w`` for ``w ≥ 0`` and ``tan(√-w)/√-w`` for ``w < 0``: the two are one entire function of
-    ``w`` (``_tanc(w) = _tanhc(-w)``). Same coefficients and term count as :func:`_tanhc`, so it is right to
-    ``eps/4`` in value, first and second derivative only for ``|w| < 1/16`` (``_ORIGIN_SERIES_SEAM``); a caller
-    that selects it below the seam with a ``where`` feeds it 0 elsewhere. A polynomial: every derivative is
-    finite everywhere and exact at 0. Used by the near region of
-    :func:`~hyperbolix.manifolds._gyrovector_core._expmap_polar`, whose argument has either sign.
+    ``tanh(√w)/√w`` for ``w ≥ 0`` and ``tan(√-w)/√-w`` for ``w < 0`` are one entire function of
+    ``w`` (``_tanc(w) = _tanhc(-w)``). Same coefficients and term count as ``_tanhc``, so it is
+    accurate to ``eps/4`` in value, first and second derivative only for ``|w| < 1/16``; a caller
+    that selects it there with a ``where`` feeds it 0 elsewhere. A polynomial: every derivative is
+    finite everywhere and exact at 0. Used by the near region of ``_gyrovector_core._expmap_polar``,
+    whose argument has either sign.
     """
     coeffs = _EVEN_RATIO_COEFFS["_tanhc"][: _series_terms("_tanhc", float(jnp.finfo(w.dtype).eps))]
     return _horner(w, coeffs)
@@ -1069,18 +924,17 @@ def _tanhc_series(w: Float[Array, "..."]) -> Float[Array, "..."]:
 def _tanc(z2: Float[Array, "..."], z: Float[Array, "..."] | None = None) -> Float[Array, "..."]:
     """``tan(z)/z`` as a smooth function of ``z2 = z²``, with every derivative finite and exact at 0.
 
-    The spherical counterpart of :func:`_tanhc`: their series are reflections of each other,
-    ``_tanc(w) = _tanhc(-w)``, so ``where(c > 0, _tanhc(c·r²), _tanc(-c·r²))`` is smooth across
-    ``c = 0``. The closed form caps the ``tan`` argument at ``1e30``, as the κ-stereographic
-    ``tan_κ`` does, so an infinite ``z`` stays out of ``tan``; past ``π/2`` it wraps through the
-    poles, as the spherical chart requires.
+    The spherical counterpart of ``_tanhc``: the series are reflections, ``_tanc(w) = _tanhc(-w)``,
+    so ``where(c > 0, _tanhc(c·r²), _tanc(-c·r²))`` is smooth across ``c = 0``. The closed form caps
+    the ``tan`` argument at ``1e30``, as the κ-stereographic ``tan_κ`` does, so an infinite ``z``
+    stays out of ``tan``; past ``π/2`` it wraps through the poles, as the spherical chart requires.
 
     Args:
-        z2: Squared argument, ``z2 ≥ 0``
-        z: Optional ``√z2`` for the closed form (see :func:`_tanhc`)
+        z2: Squared argument, ``z2 ≥ 0``.
+        z: ``√z2`` for the closed form (see ``_tanhc``).
 
     Returns:
-        ``tan(√z2)/√z2``, 1 at ``z2 = 0``
+        ``tan(√z2)/√z2``, 1 at ``z2 = 0``.
     """
     return _even_ratio("_tanc", z2, z, lambda z_far: jnp.tan(cap_at(z_far, 1e30)) / z_far)
 
@@ -1089,29 +943,29 @@ def _tanc(z2: Float[Array, "..."], z: Float[Array, "..."] | None = None) -> Floa
 def _artanhc(z2: Float[Array, "..."], z: Float[Array, "..."] | None = None) -> Float[Array, "..."]:
     """``artanh(z)/z`` as a smooth function of ``z2 = z²``, with every derivative finite and exact at 0.
 
-    The closed form is the clamped :func:`atanh`, so ``z ≥ 1`` returns the clamped value, as
+    The closed form is the clamped ``atanh``, so ``z ≥ 1`` returns the clamped value, as
     ``atanh(z)/z`` does.
 
     Args:
-        z2: Squared argument, ``0 ≤ z2 < 1``
-        z: Optional ``√z2`` for the closed form (see :func:`_tanhc`)
+        z2: Squared argument, ``0 ≤ z2 < 1``.
+        z: ``√z2`` for the closed form (see ``_tanhc``).
 
     Returns:
-        ``artanh(√z2)/√z2``, 1 at ``z2 = 0``
+        ``artanh(√z2)/√z2``, 1 at ``z2 = 0``.
     """
     return _even_ratio("_artanhc", z2, z, lambda z_far: atanh(z_far) / z_far)
 
 
 @_jit
 def _arctanc(z2: Float[Array, "..."], z: Float[Array, "..."] | None = None) -> Float[Array, "..."]:
-    """``arctan(z)/z`` as a smooth function of ``z2 = z²``; the reflection of :func:`_artanhc`, ``_arctanc(w) = _artanhc(-w)``.
+    """``arctan(z)/z`` as a smooth function of ``z2 = z²``; the reflection ``_arctanc(w) = _artanhc(-w)``.
 
     Args:
-        z2: Squared argument, ``z2 ≥ 0``
-        z: Optional ``√z2`` for the closed form (see :func:`_tanhc`)
+        z2: Squared argument, ``z2 ≥ 0``.
+        z: ``√z2`` for the closed form (see ``_tanhc``).
 
     Returns:
-        ``arctan(√z2)/√z2``, 1 at ``z2 = 0``
+        ``arctan(√z2)/√z2``, 1 at ``z2 = 0``.
     """
     return _even_ratio("_arctanc", z2, z, lambda z_far: jnp.arctan(z_far) / z_far)
 
@@ -1120,16 +974,16 @@ def _arctanc(z2: Float[Array, "..."], z: Float[Array, "..."] | None = None) -> F
 def _sinhc(z2: Float[Array, "..."], z: Float[Array, "..."] | None = None) -> Float[Array, "..."]:
     """``sinh(z)/z`` as a smooth function of ``z2 = z²``, with every derivative finite and exact at 0.
 
-    The closed form is the clamped :func:`sinh` (input clip at ``±0.99·log(finfo.max)``). Its
-    numerator therefore stays finite, so ``z2 = inf`` returns ``0`` rather than ``inf``: callers
-    multiply the ratio by the vector whose norm overflowed, and ``0·inf = NaN`` keeps that loud.
+    The closed form is the clamped ``sinh``, whose numerator stays finite, so ``z2 = inf`` returns
+    0 rather than ``inf``: callers multiply the ratio by the vector whose norm overflowed, and
+    ``0·inf = NaN`` keeps that loud.
 
     Args:
-        z2: Squared argument, ``z2 ≥ 0``
-        z: Optional ``√z2`` for the closed form (see :func:`_tanhc`)
+        z2: Squared argument, ``z2 ≥ 0``.
+        z: ``√z2`` for the closed form (see ``_tanhc``).
 
     Returns:
-        ``sinh(√z2)/√z2``, 1 at ``z2 = 0``
+        ``sinh(√z2)/√z2``, 1 at ``z2 = 0``.
     """
     return _even_ratio("_sinhc", z2, z, lambda z_far: sinh(z_far) / z_far)
 
@@ -1138,16 +992,16 @@ def _sinhc(z2: Float[Array, "..."], z: Float[Array, "..."] | None = None) -> Flo
 def _cosh_sqrt(z2: Float[Array, "..."], z: Float[Array, "..."] | None = None) -> Float[Array, "..."]:
     """``cosh(z)`` as a smooth function of ``z2 = z²``, with every derivative finite and exact at 0.
 
-    Not a ratio, but the same construction as the ``*c`` ratios above: ``cosh`` is even, so
-    ``cosh(√z2) = Σ z2^n/(2n)!`` is analytic in ``z2``. Spelled ``cosh(√z2)``, its derivatives in
-    ``z2`` run through ``sqrt``'s infinite ones at 0. The closed form is the clamped :func:`cosh`.
+    Not a ratio, but built like the ``*c`` ratios: ``cosh(√z2) = Σ z2^n/(2n)!`` is analytic in
+    ``z2``, while the spelling ``cosh(√z2)`` differentiates through ``sqrt``'s infinite derivative
+    at 0. The closed form is the clamped ``cosh``.
 
     Args:
-        z2: Squared argument, ``z2 ≥ 0``
-        z: Optional ``√z2`` for the closed form (see :func:`_tanhc`)
+        z2: Squared argument, ``z2 ≥ 0``.
+        z: ``√z2`` for the closed form (see ``_tanhc``).
 
     Returns:
-        ``cosh(√z2)``, 1 at ``z2 = 0``
+        ``cosh(√z2)``, 1 at ``z2 = 0``.
     """
     return _even_ratio("_cosh_sqrt", z2, z, cosh)
 
@@ -1156,38 +1010,34 @@ def _cosh_sqrt(z2: Float[Array, "..."], z: Float[Array, "..."] | None = None) ->
 def _arsinhc(z2: Float[Array, "..."], z: Float[Array, "..."] | None = None) -> Float[Array, "..."]:
     """``arsinh(z)/z`` as a smooth function of ``z2 = z²``, with every derivative finite and exact at 0.
 
-    The closed form is :func:`asinh`, whose derivative does not overflow. A negative ``z2`` with
-    ``-1/16 < z2 < 0`` is valid too: the series gives ``arcsin(w)/w`` at ``z2 = -w²``, the same analytic
-    function (the closed form would be wrong for ``z2 ≤ -1/16``).
+    The closed form is ``asinh``, whose derivative does not overflow. A negative ``z2`` with
+    ``-1/16 < z2 < 0`` is valid too: the series gives ``arcsin(w)/w`` at ``z2 = -w²``, the same
+    analytic function (the closed form would be wrong for ``z2 ≤ -1/16``).
 
     Args:
-        z2: Squared argument, ``z2 ≥ 0``, or ``-1/16 < z2 < 0``
-        z: Optional ``√z2`` for the closed form (see :func:`_tanhc`)
+        z2: Squared argument, ``z2 ≥ 0``, or ``-1/16 < z2 < 0``.
+        z: ``√z2`` for the closed form (see ``_tanhc``).
 
     Returns:
-        ``arsinh(√z2)/√z2``, 1 at ``z2 = 0``
+        ``arsinh(√z2)/√z2``, 1 at ``z2 = 0``.
     """
     return _even_ratio("_arsinhc", z2, z, lambda z_far: asinh(z_far) / z_far)
 
 
 @_jit
 def _arsinhc_series(z2: Float[Array, "..."]) -> Float[Array, "..."]:
-    """The Maclaurin series of :func:`_arsinhc` in ``z2``, without its closed-form branch.
+    """The Maclaurin series of ``_arsinhc`` in ``z2``, without the closed-form branch.
 
-    Same coefficients and term count as :func:`_arsinhc`. Valid only for ``|z2| < 1/16`` (``_ORIGIN_SERIES_SEAM``),
-    where :func:`_arsinhc` selects its series: above the seam the truncated series is wrong without any signal, so a
-    caller masks its argument first. Below the seam the value and the reverse-mode gradient are those of
-    :func:`_arsinhc` bit for bit (checked through ``Hyperboloid.sqdist`` on CPU), and forward-mode derivatives agree
-    to a few ulp.
+    Same coefficients and term count as ``_arsinhc``, and valid only for ``|z2| < 1/16``: above the
+    seam the truncated series is wrong without any signal, so a caller masks its argument first.
+    Below the seam the value and the reverse-mode gradient are ``_arsinhc``'s bit for bit (checked
+    through ``Hyperboloid.sqdist`` on CPU), and forward-mode derivatives agree to a few ulp. It
+    spares a caller whose argument is already below the seam the mask, root and closed form that
+    ``_arsinhc`` computes for every element.
 
-    For a caller whose argument is already below the seam it spares the mask, root and closed form, which
-    :func:`_arsinhc` computes for every element before it selects. Measured on an A100 (batch 2,048, width 64,
-    float32): an embedding training step with a ``sqdist`` loss takes 0.91 of the time it takes through
-    :func:`_arsinhc`, with or without the checkpoint around the caller.
-
-    ``_jit`` like :func:`_arsinhc`: the call boundary fixes the order in which reverse mode sums the cotangents of
-    ``z2`` from the Horner steps (inlined, the gradients differed by up to thousands of ulp in float32 where the sum
-    cancels).
+    Jitted like ``_arsinhc``: the call boundary fixes the order in which reverse mode sums the
+    cotangents of ``z2`` from the Horner steps. Inlined, the float32 gradients differed by up to
+    thousands of ulp where the sum cancels.
     """
     coeffs = _EVEN_RATIO_COEFFS["_arsinhc"][: _series_terms("_arsinhc", float(jnp.finfo(z2.dtype).eps))]
     return _horner(z2, coeffs)
@@ -1207,30 +1057,28 @@ def _scalar_mul_ratio(
 ) -> Float[Array, "..."]:
     """The factor ``(r ⊗ x)/x = F(r·G(z))/z`` of a gyrovector scalar multiplication, smooth at ``x = 0`` and ``r = 0``.
 
-    ``F`` is the model's forward function and ``G`` its inverse (``tanh``/``artanh`` on the
-    Poincaré ball, ``sinh``/``arsinh`` for proper velocity, ``tan``/``arctan`` on the sphere), and
+    ``F`` is the model's forward function and ``G`` its inverse (``tanh``/``artanh`` on the Poincaré
+    ball, ``sinh``/``arsinh`` for proper velocity, ``tan``/``arctan`` on the sphere), and
     ``z = √c·‖x‖``. With ``ratio(w²) = F(w)/w`` and ``inverse_ratio(z²) = G(z)/z`` the factor is::
 
         F(r·G(z))/z = r·g·ratio(r²·z²·g²),      g = inverse_ratio(z²)
 
-    a composition of smooth functions of ``r`` and ``z²``. That form is used below the seam in
-    ``z²``; above it ``closed_form(r, z)``, the caller's existing ``F(r·G(z))/z`` (its value to rounding).
-    ``ratio``'s own closed form takes the root ``|w| = |r|·g·√(z²)`` (the ``sqrt`` sanitised to 1
-    wherever ``ratio`` uses its series), not ``√(w²)``, so a large ``|r|`` does not overflow ``w²``
-    into a zero factor.
+    a composition of smooth functions of ``r`` and ``z²``, used below the seam in ``z²``; above it
+    ``closed_form(r, z)`` gives the same value to rounding. ``ratio``'s closed form takes the root
+    ``|w| = |r|·g·√(z²)``, not ``√(w²)``, so a large ``|r|`` does not overflow ``w²`` into a zero
+    factor.
 
     Args:
-        r: Scalar factor, broadcast against ``z_sq``
-        z_sq: ``c·‖x‖²``
-        z: ``√c·‖x‖`` for ``closed_form``. It is replaced by 1 wherever ``z_sq`` is below the seam, so
-            ``closed_form`` never divides by a zero or tiny root there; its own derivatives must stay
-            finite as ``z → 0`` (see the section comment above :func:`_tanhc`)
-        ratio: Forward ratio ``(w2, w) -> F(w)/w`` (e.g. :func:`_tanhc`)
-        inverse_ratio: Inverse ratio ``z2 -> G(z)/z`` (e.g. :func:`_artanhc`)
-        closed_form: ``(r, z) -> F(r·G(z))/z``, evaluated on ``z`` only where ``z²`` is past the seam
+        r: Scalar factor, broadcast against ``z_sq``.
+        z_sq: ``c·‖x‖²``.
+        z: ``√c·‖x‖`` for ``closed_form``, replaced by 1 wherever ``z_sq`` is below the seam. Its own derivatives
+            must stay finite as ``z → 0`` (see the section comment above ``_tanhc``).
+        ratio: Forward ratio ``(w2, w) -> F(w)/w``, e.g. ``_tanhc``.
+        inverse_ratio: Inverse ratio ``z2 -> G(z)/z``, e.g. ``_artanhc``.
+        closed_form: ``(r, z) -> F(r·G(z))/z``, evaluated only where ``z²`` is past the seam.
 
     Returns:
-        ``F(r·G(z))/z``, equal to ``r`` at ``x = 0``
+        ``F(r·G(z))/z``, equal to ``r`` at ``x = 0``.
     """
     r = jnp.asarray(r, dtype=z_sq.dtype)
     near = _origin_series_mask(z_sq)
@@ -1241,9 +1089,8 @@ def _scalar_mul_ratio(
     # the closed-form rows cannot reach its derivatives as 0·NaN.
     z_sq_near = jnp.where(near, z_sq, jnp.zeros_like(z_sq))
     g = inverse_ratio(z_sq_near)
-    # w² = r·(r·(z²·g²)), not (r·r)·z²·g²: r·r overflows float32 for |r| ≥ 1.8e19, which gave
-    # inf·0 = NaN at a z² that underflows to 0 and 0·inf = NaN in the VJP elsewhere. In this order a
-    # partial product overflows only where w² itself does, and every VJP factor is r or z²·g².
+    # w² = r·(r·(z²·g²)), not (r·r)·z²·g²: r·r overflows float32 for |r| ≥ 1.8e19 and gives NaN in the
+    # value or VJP. In this order a partial product overflows only where w² itself does.
     w_sq = r * (r * (z_sq_near * (g * g)))
     w_root = jnp.abs(r) * g * jnp.sqrt(jnp.where(_origin_series_mask(w_sq), jnp.ones_like(z_sq), z_sq_near))
     return jnp.where(near, r * g * ratio(w_sq, w_root), far)

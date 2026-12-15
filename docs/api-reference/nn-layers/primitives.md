@@ -2,17 +2,16 @@
 
 The functions on this page back the layers on the other pages: the HTC and HRC components of
 the Hyperboloid, helpers that assemble and concatenate points, midpoints, residuals, and the
-statistical reductions of the normalization layers. Each helper is documented here once, not on
-every page that uses it.
+statistical reductions of the normalization layers.
 
 ## HTC / HRC components
 
-The Hyperbolic Transformation Component (HTC) applies a Euclidean function to the full point. The
-Hyperbolic Regularization Component (HRC) applies it to the spatial coordinates only and then
-rebuilds the time coordinate. Both can change the curvature from `c` to `c_out`. They underpin
-`HyperboloidHTCLinear`, the `HyperboloidHRC*` norms and `HyperboloidHRCConv2D`.
+The Hyperbolic Transformation Component (HTC) applies a Euclidean function to the full point;
+the Hyperbolic Regularization Component (HRC) applies it to the spatial coordinates only and
+then rebuilds the time coordinate. Both can change the curvature from `c` to `c_out`, and they
+underpin `HyperboloidHTCLinear`, the `HyperboloidHRC*` norms and `HyperboloidHRCConv2D`.
 `hyperboloid_htc(..., return_space=True)` returns only the spatial part, bit for bit
-`hyperboloid_htc(...)[..., 1:]`, without computing the time coordinate.
+`hyperboloid_htc(...)[..., 1:]`, without computing the time coordinate;
 `HyperboloidHTCLinear(return_space=True)` uses it to skip the time coordinate's zero cotangent in
 the backward pass.
 
@@ -28,8 +27,8 @@ the backward pass.
 
 These helpers build valid hyperboloid points from spatial or tangent data, and extract
 convolution patches. `busemann_fc_poincare_output` is the Poincaré counterpart of
-`sinh_lift_to_hyperboloid`. Both clip `sqrt(c)·u` to `±v_max` and let non-finite scores through
-as NaN. `busemann_fc_poincare_output` does not form `‖ω‖²` before it projects with
+`sinh_lift_to_hyperboloid`: both clip `sqrt(c)·u` to `±v_max` and let non-finite scores through
+as NaN, and `busemann_fc_poincare_output` does not form `‖ω‖²` before it projects with
 `Poincare.proj`. `hcat_ambient_dim` gives the ambient width that HCat or LogCat produce over a
 receptive field, which sizes the layer after a concatenating convolution.
 
@@ -80,8 +79,8 @@ receptive field, which sizes the layer after a concatenating convolution.
 
 ## Attention focus transform
 
-`focus_transform` returns the input's dtype even when `temperature` has a different
-dtype, and gives the same float32 results with and without `jax_enable_x64`.
+`focus_transform` returns the input's dtype even when `temperature` has a different dtype, and
+gives the same float32 results with and without `jax_enable_x64`.
 
 ::: hyperbolix.nn.focus_transform
     options:
@@ -89,18 +88,18 @@ dtype, and gives the same float32 results with and without `jax_enable_x64`.
 
 ## Poincaré statistics & midpoints
 
-These reductions serve `PoincareBatchNorm2D` and the Poincaré VQ codebook. `frechet_variance`
-works on any manifold: it is the mean squared geodesic distance. `poincare_weighted_midpoint` is
-the weighted gyromidpoint of GGBall, the Poincaré analogue of `hyperboloid_midpoint`. Only a row
-of total weight exactly `0` maps to the origin. Rows with a tiny positive total weight get the
-midpoint to float32 accuracy down to a total weight of `1e-30`, in both forms; there is no `eps`
-keyword.
+These reductions serve `PoincareBatchNorm2D` and the Poincaré VQ codebook. `frechet_variance`,
+the mean squared geodesic distance, works on any manifold. `poincare_weighted_midpoint` is the
+weighted gyromidpoint of GGBall, the Poincaré analogue of `hyperboloid_midpoint`. Only a row of
+total weight exactly `0` maps to the origin; rows with a tiny positive total weight get the
+midpoint to float32 accuracy down to a total weight of `1e-30`, in both forms, and there is no
+`eps` keyword.
 
-The default `centroid_form="variance"` is exact far out. It builds an `(N, M, C)` deviation
+The default `centroid_form="variance"` is exact far out; it builds an `(N, M, C)` deviation
 tensor, in row blocks when the tensor is large. The opt-in `centroid_form="gemm"` uses matrix
-products only and is cheaper for clouds at moderate radius. Past scaled radius about `8`, its
-float32 tail error and its second derivatives in the points degrade (see
-[the batch mean](../../user-guide/numerical-stability/limits-by-layer.md#midpoints-residuals-and-batch-statistics)).
+products only and is cheaper for clouds at moderate radius, but past scaled radius about `8` its
+float32 tail error and its second derivatives in the points degrade
+([Midpoints, residuals and batch statistics](../../user-guide/numerical-stability/limits-by-layer.md#midpoints-residuals-and-batch-statistics)).
 
 ::: hyperbolix.nn.poincare_midpoint
     options:

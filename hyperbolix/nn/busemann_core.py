@@ -1,20 +1,13 @@
-"""Shared core for Busemann neural-network layers (Chen et al. 2026).
+"""Shared core of the four Busemann layers (Chen et al. 2026): parameters, logits and the Poincaré output map.
 
-These helpers are the functional core behind the four Busemann layers
-(``{Hyperboloid,Poincare}BusemannMLR`` and ``{Hyperboloid,Poincare}BusemannLinear``). Keeping the parameterization, the
-Busemann-logit computation, and the Poincaré output map here means the geometry
-lives in one place and the per-model ``nnx.Module`` classes stay thin shells that
-only document their channel convention — mirroring how ``hyperboloid_core`` backs
-the hyperboloid layer family.
+The Busemann logit (Eq. 8) is ``u_k(x) = -alpha_k·B^{v_k}(x) + b_k`` with
+``alpha_k = exp(log_scale_k) > 0`` and the unit ideal direction ``v_k = kernel_k/‖kernel_k‖``, the
+weight-normalization split of the reference's ``weight_v``/``weight_g``.
 
 Dimension key:
   B: batch size      I: in_spatial (direction dim)
   K: n_out (out_dim for BMLR, out_spatial for BFC)
   Ai: in_ambient (Hyperboloid in_dim = in_spatial + 1)
-
-The BMLR logit (Chen et al. 2026, Eq. 8) is ``u_k(x) = -alpha_k·B^{v_k}(x) + b_k`` with
-``alpha_k = exp(log_scale_k) > 0`` and ``v_k = kernel_k / ‖kernel_k‖`` a unit ideal direction
-(the Salimans-Kingma weight-normalization split, matching the reference ``weight_v``/``weight_g``).
 """
 
 from typing import cast
@@ -28,9 +21,6 @@ from jaxtyping import Array, Float
 from hyperbolix.manifolds import Manifold
 from hyperbolix.manifolds.hyperboloid import Hyperboloid
 from hyperbolix.manifolds.poincare import Poincare
-
-# MIN_NORM is the library-wide floor for the init-time log-magnitude; the row normalization
-# itself uses ``safe_normalize``. Imported (not redefined) so there is one value library-wide.
 from hyperbolix.utils.math_utils import MIN_NORM, clamp_to, safe_norm, safe_normalize
 from hyperbolix.utils.math_utils import sinh as safe_sinh
 
@@ -46,9 +36,8 @@ def _init_weight_norm_params(
 ) -> tuple[nnx.Param, nnx.Param, nnx.Param]:
     """Initialize the (direction, log-scale, bias) weight-normalization parameters.
 
-    Shared by all four Busemann layers; they differ only in ``std`` and ``in_spatial``.
-    The ``log_scale`` is seeded so the initial magnitude ``alpha = exp(log_scale) = ‖kernel_row‖``,
-    exactly reproducing the reference ``weight_g = log(‖weight_v‖)`` init.
+    ``log_scale = log(‖kernel_row‖)``, so ``alpha`` starts at the row norm, as the reference's
+    ``weight_g`` does.
 
     Parameters
     ----------
@@ -67,13 +56,10 @@ def _init_weight_norm_params(
     -------
     tuple[nnx.Param, nnx.Param, nnx.Param]
         ``(kernel, log_scale, bias)`` with shapes ``(n_out, in_spatial)``, ``(n_out,)``,
-        ``(n_out,)``. Exposed as plain ``nnx.Param`` for research workflows (weight resets,
-        param-norm logging).
+        ``(n_out,)``.
     """
     kernel_KI = std * jax.random.normal(rngs.params(), (n_out, in_spatial), dtype=param_dtype)
-    # `safe_norm`, not `jnp.linalg.norm`: max-scaled, so a large-std kernel cannot overflow the
-    # sum of squares. The MIN_NORM floor stays — `log` needs a positive argument, and an
-    # all-zero row is a legitimate draw. (Init-time only; nothing is differentiated here.)
+    # The floor: `log` needs a positive argument, and an all-zero row is a legitimate draw.
     log_scale_K = jnp.log(jnp.maximum(safe_norm(kernel_KI), MIN_NORM))
     bias_K = jnp.zeros((n_out,), dtype=param_dtype)
     return nnx.Param(kernel_KI), nnx.Param(log_scale_K), nnx.Param(bias_K)
@@ -90,10 +76,9 @@ def _busemann_score(
 ) -> Float[Array, "batch n_out"]:
     """Per-output Busemann logit ``u_k(x) = -alpha_k·B^{v_k}(x) + b_k`` (Chen et al. 2026, Eq. 8).
 
-    Used directly by the BMLR heads (which return it as the classification logit) and by the
-    BFC layers (which apply an activation, then a model-specific output map). The direction
-    weights are row-normalized to the unit sphere here, so callers store unconstrained
-    ``kernel`` rows.
+    The BMLR heads return it; the BFC layers activate it and map it back to the manifold. The
+    kernel rows are normalized here (a zero row stays the zero direction), so callers store them
+    unconstrained.
 
     Parameters
     ----------
@@ -111,40 +96,30 @@ def _busemann_score(
     c : float
         Curvature (positive).
     input_space : str
-        ``"manifold"`` (default usage) or ``"tangent"`` — when ``"tangent"``, the input is
-        scored where ``expmap_0`` places it, from the tangent vector itself
-        (:meth:`Poincare._busemann_tangent`, :meth:`Hyperboloid._busemann_tangent`).
+        ``"manifold"``, or ``"tangent"``: the input is scored where ``expmap_0`` places it, from the
+        tangent vector itself (``Poincare._busemann_tangent``, ``Hyperboloid._busemann_tangent``).
 
     Returns
     -------
     Array, shape (B, K)
         The Busemann logits.
     """
-    # `busemann` and `_busemann_tangent` are defined on Hyperboloid and Poincare but are not part
-    # of the `Manifold` protocol (Euclidean, ProperVelocity and Stereographic have no horosphere).
+    # `busemann` is not part of the `Manifold` protocol.
     horo_manifold = cast("Hyperboloid | Poincare", manifold)
-    # The manifold's dtype decides: a float64 input to a float32 manifold must not promote the
-    # params, alpha and bias below (`busemann` itself already casts).
+    # The manifold's dtype decides: a float64 input must not promote the parameters below.
     x_BI = x_BI.astype(horo_manifold.dtype)
     busemann = horo_manifold.busemann
     if input_space == "tangent":
-        # Scored without forming the point `expmap_0` would give: the float32 ball lift stops at
-        # the ceiling t = √c‖x‖ ≈ 6.32 at c = 1 (see `poincare._busemann_tangent`); the float32
-        # hyperboloid lift overflows at t ≈ 45 (c = 1), and on CPU with jax 0.9.1 the score's input
-        # gradient through it degrades from t ≈ 40 (MLR head) or 43 (linear layer); see
-        # `hyperboloid._busemann_tangent`.
+        # Scored without forming the point `expmap_0` would give, whose float32 lift stops at the
+        # ball's ceiling and overflows on the hyperboloid.
         busemann = horo_manifold._busemann_tangent
 
     work_dtype = x_BI.dtype
     kernel_KI = kernel_KI.astype(work_dtype)
-    # Row-normalize directions to the unit sphere. `safe_normalize` is exactly the old
-    # `k / sqrt(sum(k**2) + MIN_NORM**2)` idiom, max-scaled: it returns the same exact zero row
-    # for a dead output channel, with an exactly-zero VJP instead of a 1e-15-floored one, and it
-    # cannot overflow the sum of squares.
+    # `safe_normalize`: an exact zero row, with a zero VJP, for a dead output channel.
     v_unit_KI = safe_normalize(kernel_KI)
-    # Plain `jnp.exp`: log_scale_K is unconstrained, and a runaway param past ~88.7 (float32)
-    # overflows alpha to inf, so the logits and the loss go non-finite at that step -- the intended
-    # signal, rather than a finite saturation with zero gradient.
+    # Plain `jnp.exp`: a runaway log_scale past ~88.7 (float32) overflows alpha to inf, and the loss
+    # goes non-finite at that step, the intended signal.
     alpha_K = jnp.exp(log_scale_K.astype(work_dtype))
     bias_K = bias_K.astype(work_dtype)
 
@@ -163,25 +138,18 @@ def busemann_fc_poincare_output(
     *,
     v_max: float,
 ) -> Float[Array, "*batch out_spatial"]:
-    """Poincaré BFC output map (Chen et al. 2026, Thm. 4.1).
+    """Poincaré BFC output map (Chen et al. 2026, Thm. 4.1) from activated Busemann logits to ball points.
 
-    Maps the (activated) Busemann logits to a Poincaré ball point::
+    ::
 
         ω   = sinh(clip(√c · u, ±v_max)) / √c
         y   = ω / (1 + √(1 + c·‖ω‖²))
 
-    The ``clip`` is the same output-side overflow guard as the hyperboloid path
-    (:func:`hyperboloid_core.sinh_lift_to_hyperboloid`); callers must
-    ``_assert_v_max_safe(v_max)``. The second line is evaluated by
-    :func:`~hyperbolix.nn.poincare_linear._poincare_sinh_lift` without forming ``‖ω‖²``,
-    so it cannot overflow float32 for any ``v_max``, ``O`` or ``c``; saturated rows land at the
-    ball's edge, not the origin. In exact arithmetic the closed form lands strictly inside the
-    ball (``√c·‖y‖ < 1``); in float32 a saturated row can round onto or past the boundary, and the
-    caller's ``proj`` pulls it back.
-
-    The clip bounds *finite* logits only: an ``inf`` or NaN ``√c · u`` gives a NaN row, so a
-    runaway ``log_scale`` (``exp`` overflow) shows up as a NaN loss rather than a finite point at the
-    ball's edge with a zero gradient.
+    The clip is the output-side overflow guard of ``sinh_lift_to_hyperboloid``; callers must call
+    ``_assert_v_max_safe(v_max)``. The second line never forms ``‖ω‖²``, so it cannot overflow
+    float32 for any ``v_max``, width or ``c``. A saturated float32 row can round onto or past the
+    boundary, so the caller applies ``proj``. The clip bounds finite logits only: an ``inf`` or NaN
+    ``√c·u`` gives a NaN row, so a runaway ``log_scale`` shows up as a NaN loss.
 
     Parameters
     ----------
@@ -202,12 +170,9 @@ def busemann_fc_poincare_output(
     u_BO = u
     sqrt_c = jnp.sqrt(jnp.asarray(c, dtype=u_BO.dtype))
     arg_BO = sqrt_c * u_BO  # (B, O)
-    # `+ 0·arg` makes the clip loud: 0·(±inf) is NaN, so an overflowed logit (e.g. alpha = exp(log_scale)
-    # = inf) gives a NaN output instead of a finite point at ±v_max with a zero gradient. For finite
-    # arg, 0·arg is a zero with arg's sign, so value and gradient are bit-identical to the plain clip.
-    # (A NaN arg was already passed through by `clamp_to`.)
+    # `+ 0·arg` makes the clip loud: 0·(±inf) is NaN, so an overflowed logit gives a NaN output, not a
+    # finite point at ±v_max with a zero gradient. For finite arg it changes neither value nor gradient.
     clipped_BO = clamp_to(arg_BO, -v_max, v_max) + 0.0 * arg_BO  # (B, O)
-    # safe_sinh: expm1-form is an accuracy fix over XLA's CPU jnp.sinh (up to ~17-496 ulps off for
-    # |x| >= 16), not just a clamp — the ±v_max clip here is still the output-side overflow guard.
+    # The math_utils `sinh`: more accurate than XLA's CPU jnp.sinh for large |x|.
     s_BO = safe_sinh(clipped_BO)  # (B, O), s = √c·ω
     return _poincare_sinh_lift(s_BO, c)

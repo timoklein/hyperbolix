@@ -1,31 +1,7 @@
-"""Euclidean manifold - class-based API with dtype control.
+"""Euclidean manifold: flat space with the same interface as the curved models.
 
-JAX port with vmap-native API. All functions operate on single points/vectors
-with shape (dim,). Use jax.vmap for batch operations.
-
-JIT Compilation & Batching
----------------------------
-All functions work with single points and return scalars or vectors.
-Use jax.vmap for batching:
-
-    >>> import jax
-    >>> import jax.numpy as jnp
-    >>> from hyperbolix.manifolds.euclidean import Euclidean
-    >>>
-    >>> # Single point operations
-    >>> x = jnp.array([1.0, 2.0])
-    >>> y = jnp.array([3.0, 4.0])
-    >>> manifold = Euclidean(dtype=jnp.float32)
-    >>> distance = manifold.dist(x, y, 0.0)  # Returns scalar
-    >>>
-    >>> # Batch operations with vmap
-    >>> x_batch = jnp.array([[1.0, 2.0], [0.5, 1.5]])  # (batch, dim)
-    >>> y_batch = jnp.array([[3.0, 4.0], [1.0, 2.0]])
-    >>> dist_batched = jax.vmap(manifold.dist, in_axes=(0, 0, None))
-    >>> distances = dist_batched(x_batch, y_batch, 0.0)  # Returns (batch,)
-
-See the Batching & JIT user guide (docs/user-guide/batching-jit.md) for
-comprehensive usage patterns.
+Every function takes a single point of shape ``(dim,)``; batch with ``jax.vmap``. The curvature
+``c`` is accepted for a uniform signature and ignored.
 """
 
 import jax.numpy as jnp
@@ -38,42 +14,33 @@ from .protocol import ScalarCurvature
 
 
 def _proj(x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
-    """Project point onto Euclidean space (identity operation).
+    """Identity: every point of R^n is on the manifold.
 
     Args:
-        x: Point in Euclidean space, shape (dim,)
-        c: Curvature (ignored, kept for consistency with other manifolds)
-
-    Returns:
-        Projected point (identity), shape (dim,)
+        x: Point, shape (dim,).
+        c: Curvature (ignored).
     """
     return x
 
 
 def _addition(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
-    """Add Euclidean points x and y.
+    """``x + y``.
 
     Args:
-        x: Euclidean point, shape (dim,)
-        y: Euclidean point, shape (dim,)
-        c: Curvature (ignored, kept for consistency with other manifolds)
-
-    Returns:
-        Sum x + y, shape (dim,)
+        x: Point, shape (dim,).
+        y: Point, shape (dim,).
+        c: Curvature (ignored).
     """
     return x + y
 
 
 def _scalar_mul(r: float | Float[Array, ""], x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
-    """Multiply Euclidean point x with scalar r.
+    """``r * x``.
 
     Args:
-        r: Scalar factor
-        x: Euclidean point, shape (dim,)
-        c: Curvature (ignored, kept for consistency with other manifolds)
-
-    Returns:
-        Product r * x, shape (dim,)
+        r: Scalar factor.
+        x: Point, shape (dim,).
+        c: Curvature (ignored).
     """
     return r * x
 
@@ -83,114 +50,75 @@ def _dist(
     y: Float[Array, "dim"],
     c: ScalarCurvature,
 ) -> Float[Array, ""]:
-    """Compute geodesic distance between Euclidean points x and y.
+    """``‖x - y‖``. ``safe_norm``, because ``jnp.linalg.norm`` has a NaN gradient at ``x == y``.
 
     Args:
-        x: Euclidean point, shape (dim,)
-        y: Euclidean point, shape (dim,)
-        c: Curvature (ignored, kept for consistency with other manifolds)
-
-    Returns:
-        Euclidean distance ||x - y||, scalar
-
-    Notes:
-        ``safe_norm``, not ``jnp.linalg.norm``: the latter's VJP at ``x == y`` is ``0/0 = NaN``,
-        and ``0-cotangent * NaN`` stays NaN, so ``jax.grad(dist)(x, x)`` was NaN. Reachable
-        through a ``ProductManifold`` with a Euclidean factor.
+        x: Point, shape (dim,).
+        y: Point, shape (dim,).
+        c: Curvature (ignored).
     """
     return safe_norm(x - y)
 
 
 def _dist_0(x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
-    """Compute geodesic distance from Euclidean origin to x.
+    """``‖x‖``. ``safe_norm``, because ``jnp.linalg.norm`` has a NaN gradient at the origin.
 
     Args:
-        x: Euclidean point, shape (dim,)
-        c: Curvature (ignored, kept for consistency with other manifolds)
-
-    Returns:
-        Euclidean distance ||x||, scalar
-
-    Notes:
-        ``safe_norm``, not ``jnp.linalg.norm``: the latter's VJP at the origin is ``0/0 = NaN``.
+        x: Point, shape (dim,).
+        c: Curvature (ignored).
     """
     return safe_norm(x)
 
 
 def _expmap(v: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
-    """Exponential map: map tangent vector v at point x to manifold.
-
-    In Euclidean space, this is simply addition.
+    """``x + v``.
 
     Args:
-        v: Tangent vector at x, shape (dim,)
-        x: Euclidean point, shape (dim,)
-        c: Curvature (ignored, kept for consistency with other manifolds)
-
-    Returns:
-        Point x + v, shape (dim,)
+        v: Tangent vector at x, shape (dim,).
+        x: Point, shape (dim,).
+        c: Curvature (ignored).
     """
     return x + v
 
 
 def _expmap_0(v: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
-    """Exponential map from origin: map tangent vector v at origin to manifold.
-
-    In Euclidean space, this is identity.
+    """Identity.
 
     Args:
-        v: Tangent vector at origin, shape (dim,)
-        c: Curvature (ignored, kept for consistency with other manifolds)
-
-    Returns:
-        Point v, shape (dim,)
+        v: Tangent vector at the origin, shape (dim,).
+        c: Curvature (ignored).
     """
     return v
 
 
 def _retraction(v: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
-    """Retraction: first-order approximation of exponential map.
-
-    In Euclidean space, retraction equals exponential map (addition).
+    """``x + v``, the same as the exponential map.
 
     Args:
-        v: Tangent vector at x, shape (dim,)
-        x: Euclidean point, shape (dim,)
-        c: Curvature (ignored, kept for consistency with other manifolds)
-
-    Returns:
-        Point x + v, shape (dim,)
+        v: Tangent vector at x, shape (dim,).
+        x: Point, shape (dim,).
+        c: Curvature (ignored).
     """
     return x + v
 
 
 def _logmap(y: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
-    """Logarithmic map: map point y to tangent space at point x.
-
-    In Euclidean space, this is subtraction.
+    """``y - x``.
 
     Args:
-        y: Euclidean point, shape (dim,)
-        x: Euclidean point, shape (dim,)
-        c: Curvature (ignored, kept for consistency with other manifolds)
-
-    Returns:
-        Tangent vector y - x, shape (dim,)
+        y: Point, shape (dim,).
+        x: Base point, shape (dim,).
+        c: Curvature (ignored).
     """
     return y - x
 
 
 def _logmap_0(y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
-    """Logarithmic map from origin: map point y to tangent space at origin.
-
-    In Euclidean space, this is identity.
+    """Identity.
 
     Args:
-        y: Euclidean point, shape (dim,)
-        c: Curvature (ignored, kept for consistency with other manifolds)
-
-    Returns:
-        Tangent vector y, shape (dim,)
+        y: Point, shape (dim,).
+        c: Curvature (ignored).
     """
     return y
 
@@ -201,34 +129,24 @@ def _ptransp(
     y: Float[Array, "dim"],
     c: ScalarCurvature,
 ) -> Float[Array, "dim"]:
-    """Parallel transport tangent vector v from point x to point y.
-
-    In Euclidean space, tangent spaces are identical everywhere (identity).
+    """Identity: all tangent spaces are the same.
 
     Args:
-        v: Tangent vector at x, shape (dim,)
-        x: Euclidean point (ignored), shape (dim,)
-        y: Euclidean point (ignored), shape (dim,)
-        c: Curvature (ignored, kept for consistency with other manifolds)
-
-    Returns:
-        Tangent vector v (unchanged), shape (dim,)
+        v: Tangent vector at x, shape (dim,).
+        x: Source point (ignored), shape (dim,).
+        y: Target point (ignored), shape (dim,).
+        c: Curvature (ignored).
     """
     return v
 
 
 def _ptransp_0(v: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
-    """Parallel transport tangent vector v from origin to point y.
-
-    In Euclidean space, tangent spaces are identical everywhere (identity).
+    """Identity: all tangent spaces are the same.
 
     Args:
-        v: Tangent vector at origin, shape (dim,)
-        y: Euclidean point (ignored), shape (dim,)
-        c: Curvature (ignored, kept for consistency with other manifolds)
-
-    Returns:
-        Tangent vector v (unchanged), shape (dim,)
+        v: Tangent vector at the origin, shape (dim,).
+        y: Target point (ignored), shape (dim,).
+        c: Curvature (ignored).
     """
     return v
 
@@ -239,86 +157,57 @@ def _tangent_inner(
     x: Float[Array, "dim"],
     c: ScalarCurvature,
 ) -> Float[Array, ""]:
-    """Compute inner product of tangent vectors u and v at point x.
-
-    In Euclidean space, this is the standard dot product.
+    """The dot product ``⟨u, v⟩``.
 
     Args:
-        u: Tangent vector at x, shape (dim,)
-        v: Tangent vector at x, shape (dim,)
-        x: Euclidean point (ignored), shape (dim,)
-        c: Curvature (ignored, kept for consistency with other manifolds)
-
-    Returns:
-        Inner product <u, v>, scalar
+        u: Tangent vector, shape (dim,).
+        v: Tangent vector, shape (dim,).
+        x: Point (ignored), shape (dim,).
+        c: Curvature (ignored).
     """
     return jnp.dot(u, v, precision=MATMUL_PRECISION)
 
 
 def _tangent_norm(v: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
-    """Compute norm of tangent vector v at point x.
-
-    In Euclidean space, this is the standard L2 norm.
+    """``‖v‖``. ``safe_norm``, because ``jnp.linalg.norm`` has a NaN gradient at ``v = 0``.
 
     Args:
-        v: Tangent vector at x, shape (dim,)
-        x: Euclidean point (ignored), shape (dim,)
-        c: Curvature (ignored, kept for consistency with other manifolds)
-
-    Returns:
-        Norm ||v||, scalar
-
-    Notes:
-        ``safe_norm``, not ``jnp.linalg.norm``: the latter's VJP at ``v = 0`` is ``0/0 = NaN``.
+        v: Tangent vector, shape (dim,).
+        x: Point (ignored), shape (dim,).
+        c: Curvature (ignored).
     """
     return safe_norm(v)
 
 
 def _egrad2rgrad(grad: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
-    """Convert Euclidean gradient to Riemannian gradient.
-
-    In Euclidean space, these are identical.
+    """Identity: the Riemannian gradient is the Euclidean one.
 
     Args:
-        grad: Euclidean gradient, shape (dim,)
-        x: Euclidean point (ignored), shape (dim,)
-        c: Curvature (ignored, kept for consistency with other manifolds)
-
-    Returns:
-        Riemannian gradient (same as Euclidean gradient), shape (dim,)
+        grad: Euclidean gradient, shape (dim,).
+        x: Point (ignored), shape (dim,).
+        c: Curvature (ignored).
     """
     return grad
 
 
 def _tangent_proj(v: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
-    """Project vector v onto tangent space at point x.
-
-    In Euclidean space, tangent space is the entire space (identity).
+    """Identity: the tangent space is all of R^n.
 
     Args:
-        v: Vector to project, shape (dim,)
-        x: Euclidean point (ignored), shape (dim,)
-        c: Curvature (ignored, kept for consistency with other manifolds)
-
-    Returns:
-        Projected vector v (unchanged), shape (dim,)
+        v: Vector, shape (dim,).
+        x: Point (ignored), shape (dim,).
+        c: Curvature (ignored).
     """
     return v
 
 
 def _is_in_manifold(x: Float[Array, "dim"], c: ScalarCurvature, atol: float | None = None) -> Array:
-    """Check if point x lies in Euclidean manifold.
-
-    Every finite point in R^n is a valid Euclidean point; NaN/Inf entries are not.
+    """True iff every entry of ``x`` is finite.
 
     Args:
-        x: Point to check, shape (dim,)
-        c: Curvature (ignored, kept for consistency with other manifolds)
-        atol: Accepted for signature uniformity across manifolds. R^n has no constraint to
-            slacken — the check is exact finiteness — so it is unused.
-
-    Returns:
-        True iff every entry of x is finite.
+        x: Point, shape (dim,).
+        c: Curvature (ignored).
+        atol: Accepted for a uniform signature and ignored.
     """
     del c, atol
     return jnp.all(jnp.isfinite(x))
@@ -327,21 +216,13 @@ def _is_in_manifold(x: Float[Array, "dim"], c: ScalarCurvature, atol: float | No
 def _is_in_tangent_space(
     v: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature, atol: float | None = None
 ) -> Array:
-    """Check if vector v lies in tangent space at point x.
-
-    T_x R^n = R^n, so every finite vector is a valid tangent vector; NaN/Inf entries are not.
-    (This used to return the constant ``True``, which accepted both — the same defect fixed
-    for ``_is_in_manifold`` in commit 68c05e3.)
+    """True iff every entry of ``v`` is finite.
 
     Args:
-        v: Vector to check, shape (dim,)
-        x: Euclidean point (ignored — the tangent space does not depend on it), shape (dim,)
-        c: Curvature (ignored, kept for consistency with other manifolds)
-        atol: Accepted for signature uniformity; a finiteness test has no tolerance to
-            slacken, so it is unused.
-
-    Returns:
-        True iff every entry of v is finite.
+        v: Vector, shape (dim,).
+        x: Point (ignored), shape (dim,).
+        c: Curvature (ignored).
+        atol: Accepted for a uniform signature and ignored.
     """
     del x, c, atol
     return jnp.all(jnp.isfinite(v))
@@ -353,22 +234,25 @@ def _is_in_tangent_space(
 
 
 class Euclidean(ManifoldBase):
-    """Euclidean manifold with automatic dtype casting.
+    """Flat space R^n with the interface of the curved manifolds.
 
-    Provides all manifold operations with automatic casting of array inputs
-    to the specified dtype. Curvature is always fixed at 0.0.
+    Every operation is the Euclidean one, and ``c`` is accepted and ignored. Unlike
+    ``Stereographic`` at ``c = 0``, the metric is ``I``, so ``dist`` carries no factor of 2.
 
-    Args:
-        dtype: Target JAX dtype for computations (default: jnp.float32)
+    Parameters
+    ----------
+    dtype : jnp.dtype, optional
+        Dtype of every computation (default: ``jnp.float32``).
 
-    Examples:
-        >>> import jax.numpy as jnp
-        >>> from hyperbolix.manifolds.euclidean import Euclidean
-        >>>
-        >>> manifold = Euclidean(dtype=jnp.float64)
-        >>> x = jnp.array([1.0, 2.0])
-        >>> y = jnp.array([3.0, 4.0])
-        >>> d = manifold.dist(x, y, 0.0)
+    Examples
+    --------
+    >>> import jax.numpy as jnp
+    >>> from hyperbolix.manifolds.euclidean import Euclidean
+    >>>
+    >>> manifold = Euclidean(dtype=jnp.float64)
+    >>> x = jnp.array([1.0, 2.0])
+    >>> y = jnp.array([3.0, 4.0])
+    >>> d = manifold.dist(x, y, 0.0)
     """
 
     def origin(self, c: ScalarCurvature, *, dim: int) -> Float[Array, "dim"]:

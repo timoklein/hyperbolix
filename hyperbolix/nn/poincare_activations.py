@@ -1,13 +1,6 @@
-"""Poincaré ball activation functions for JAX.
+"""Activations on the Poincaré ball, applied in the tangent space at the origin.
 
-This module implements activation functions for the Poincaré ball model that apply
-activations in the tangent space at the origin via logarithmic and exponential maps.
-
-The Poincaré version of a pointwise nonlinearity f is:
-    f_P = exp_0^c o f o log_0^c
-
-where exp_0^c and log_0^c are the exponential and logarithmic maps at the origin
-of the Poincaré ball with curvature c.
+A pointwise nonlinearity ``f`` becomes ``f_P = expmap_0 ∘ f ∘ logmap_0`` at curvature ``c``.
 
 References
 ----------
@@ -27,39 +20,33 @@ def _apply_in_tangent_space(
     activation_fn,
     c: float,
 ) -> Float[Array, "... dim"]:
-    """Apply an activation function in the tangent space at the origin.
-
-    Implements f_P = exp_0^c o f o log_0^c for arbitrary batch dimensions.
+    """``expmap_0 ∘ activation_fn ∘ logmap_0`` over any leading axes, in the input's dtype.
 
     Parameters
     ----------
     x : Array of shape (..., dim)
-        Input point(s) on the Poincaré ball.
+        Points on the Poincaré ball.
     activation_fn : callable
-        Pointwise activation function to apply in tangent space.
+        Pointwise activation applied in the tangent space.
     c : float
-        Curvature parameter (positive).
+        Curvature (positive).
 
     Returns
     -------
     y : Array of shape (..., dim)
-        Output point(s) on the Poincaré ball.
+        Points on the Poincaré ball.
     """
     # The input's dtype decides: manifold methods cast to the manifold's dtype.
     manifold = Poincare(dtype=x.dtype)
 
-    # Flatten all leading dims: (..., dim) -> (N, dim)
     orig_shape = x.shape
     dim = orig_shape[-1]
     x_flat = x.reshape(-1, dim)  # (N, dim)
 
-    # logmap_0: manifold -> tangent space at origin
     t_flat = jax.vmap(manifold.logmap_0, in_axes=(0, None))(x_flat, c)  # (N, dim)
 
-    # Apply activation in tangent space
     t_act = activation_fn(t_flat)  # (N, dim)
 
-    # expmap_0: tangent space -> manifold
     y_flat = jax.vmap(manifold.expmap_0, in_axes=(0, None))(t_act, c)  # (N, dim)
 
     return y_flat.reshape(orig_shape)
@@ -69,25 +56,19 @@ def poincare_relu(
     x: Float[Array, "... dim"],
     c: float,
 ) -> Float[Array, "... dim"]:
-    """Poincaré ReLU activation: exp_0^c ∘ ReLU ∘ log_0^c.
-
-    Applies ReLU in the tangent space at the origin of the Poincaré ball,
-    then maps back to the manifold. This is the standard nonlinearity for
-    Poincaré ball neural networks.
+    """Poincaré ReLU, ``expmap_0 ∘ ReLU ∘ logmap_0``, the standard nonlinearity of Poincaré networks.
 
     Parameters
     ----------
     x : Array of shape (..., dim)
-        Input point(s) on the Poincaré ball. Supports arbitrary batch
-        dimensions (e.g., (batch, H, W, channels) for feature maps). The activation computes
-        in their dtype.
+        Points on the Poincaré ball, any leading axes; the activation computes in their dtype.
     c : float
-        Curvature parameter (positive).
+        Curvature (positive).
 
     Returns
     -------
     y : Array of shape (..., dim)
-        Output point(s) on the Poincaré ball.
+        Points on the Poincaré ball.
 
     References
     ----------
@@ -98,16 +79,11 @@ def poincare_relu(
     >>> import jax.numpy as jnp
     >>> from hyperbolix.nn import poincare_relu
     >>>
-    >>> # Single point
     >>> x = jnp.array([0.1, -0.2, 0.15])
-    >>> y = poincare_relu(x, 1.0)
-    >>> y.shape
+    >>> poincare_relu(x, 1.0).shape
     (3,)
-    >>>
-    >>> # Batch of feature maps
-    >>> x_batch = jnp.ones((4, 14, 14, 8)) * 0.1
-    >>> y_batch = poincare_relu(x_batch, 1.0)
-    >>> y_batch.shape
+    >>> x_batch = jnp.ones((4, 14, 14, 8)) * 0.1  # feature maps
+    >>> poincare_relu(x_batch, 1.0).shape
     (4, 14, 14, 8)
     """
     return _apply_in_tangent_space(x, jax.nn.relu, c)
@@ -119,21 +95,21 @@ def poincare_leaky_relu(
     *,
     negative_slope: float = 0.01,
 ) -> Float[Array, "... dim"]:
-    """Poincaré LeakyReLU activation: exp_0^c ∘ LeakyReLU ∘ log_0^c.
+    """Poincaré LeakyReLU, ``expmap_0 ∘ LeakyReLU ∘ logmap_0``.
 
     Parameters
     ----------
     x : Array of shape (..., dim)
-        Input point(s) on the Poincaré ball.
+        Points on the Poincaré ball, any leading axes; the activation computes in their dtype.
     c : float
-        Curvature parameter (positive).
+        Curvature (positive).
     negative_slope : float, optional
-        Negative slope coefficient (default: 0.01).
+        Slope for negative inputs (default: 0.01).
 
     Returns
     -------
     y : Array of shape (..., dim)
-        Output point(s) on the Poincaré ball.
+        Points on the Poincaré ball.
     """
 
     def f(z):
@@ -146,18 +122,18 @@ def poincare_tanh(
     x: Float[Array, "... dim"],
     c: float,
 ) -> Float[Array, "... dim"]:
-    """Poincaré tanh activation: exp_0^c ∘ tanh ∘ log_0^c.
+    """Poincaré tanh, ``expmap_0 ∘ tanh ∘ logmap_0``.
 
     Parameters
     ----------
     x : Array of shape (..., dim)
-        Input point(s) on the Poincaré ball.
+        Points on the Poincaré ball, any leading axes; the activation computes in their dtype.
     c : float
-        Curvature parameter (positive).
+        Curvature (positive).
 
     Returns
     -------
     y : Array of shape (..., dim)
-        Output point(s) on the Poincaré ball.
+        Points on the Poincaré ball.
     """
     return _apply_in_tangent_space(x, jnp.tanh, c)

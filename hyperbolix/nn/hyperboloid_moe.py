@@ -1,20 +1,8 @@
-"""Mixture of curvature experts (MiCE) from HELM.
+"""Mixture of curvature experts (MiCE), the feed-forward block of HELM (He et al. 2025).
 
-:class:`HyperboloidMoE` is the feed-forward block of HELM-MiCE (He et al. 2025): a DeepSeek-style
-mixture of experts on the hyperboloid in which every routed expert works on its own hyperboloid
-sheet, with its own (learnable) curvature. A token is mapped onto an expert's sheet by scaling,
-passed through that expert's Lorentzian SwiGLU (:class:`HyperboloidSwiGLU`), and mapped back; the
-gate-weighted routed outputs and the shared-expert outputs are merged by one weighted Lorentzian
-centroid. The Lorentzian residual with the block input is left to the caller (the decoder block),
-as in HELM.
-
-:class:`HyperboloidMoEGate` is the router, with DeepSeek-V3's auxiliary-loss-free load balancing
-(a non-gradient routing bias, updated by :meth:`HyperboloidMoEGate.update_bias`), and
-:func:`moe_sequence_balance_loss` is DeepSeek-V3's complementary sequence-wise balance loss.
-
-Curvature convention: the paper writes the curvature as ``K < 0``; hyperbolix uses ``c = -K > 0``
-with ``<x, x>_L = -1/c``. The HELM code's manifold parameter ``k`` (``<x, x>_L = -k``) is
-``1/c``.
+Each routed expert of this DeepSeek-style mixture works on its own hyperboloid sheet with its own
+curvature. HELM's curvature ``K < 0`` is ``-c`` here, and the HELM code's manifold parameter
+``k`` (``<x, x>_L = -k``) is ``1/c``.
 
 Dimension key
 -------------
@@ -74,11 +62,11 @@ def _helm_xavier_bound(in_features: int, out_features: int) -> float:
 
 
 class RoutingBias(nnx.Variable):
-    """Per-expert routing bias of :class:`HyperboloidMoEGate`: state, not a parameter.
+    """Per-expert routing bias of ``HyperboloidMoEGate``: state, not a parameter.
 
-    It only shifts the top-k selection, which has no gradient, and it moves only through
-    :meth:`HyperboloidMoEGate.update_bias`. Being an ``nnx.Variable`` and not an ``nnx.Param``,
-    ``nnx.grad`` and ``nnx.Optimizer(..., wrt=nnx.Param)`` skip it.
+    It only shifts the top-k selection, which has no gradient, and moves only through
+    ``HyperboloidMoEGate.update_bias``. As an ``nnx.Variable``, not an ``nnx.Param``, it is skipped
+    by ``nnx.grad`` and ``nnx.Optimizer(..., wrt=nnx.Param)``.
     """
 
 
@@ -88,11 +76,11 @@ class MoERoutingStats(NamedTuple):
     Attributes
     ----------
     affinity : Array, shape (..., E)
-        Gate scores normalised to sum to 1 over the experts of each token (DeepSeek-V3's
-        ``s'_{i,t}``), in at least float32. Differentiable with respect to the gate kernel.
+        Gate scores normalized to sum to 1 per token (DeepSeek-V3's ``s'_{i,t}``), in at least
+        float32; differentiable in the gate kernel.
     mask : Array, shape (..., E)
-        1.0 where the expert is among the token's selected ``top_k`` experts (selection on the
-        biased scores), else 0.0. Same dtype as ``affinity``; no gradient.
+        1.0 for the token's ``top_k`` experts, selected on the biased scores, else 0.0. Same dtype
+        as ``affinity``; no gradient.
     """
 
     affinity: Float[Array, "... E"]
@@ -100,20 +88,15 @@ class MoERoutingStats(NamedTuple):
 
 
 class HyperboloidMoEGate(nnx.Module):
-    """Top-k router of HELM-MiCE, in the HELM paper's form, with DeepSeek-V3's balancing bias.
+    """Top-k router of HELM-MiCE, with DeepSeek-V3's load-balancing bias.
 
-    For a token ``x`` on the hyperboloid with spatial part ``x_s``, following the HELM paper (not
-    the released code, which renormalises the weights only for sigmoid scores):
-
-    1. Scores ``s_j = act(<x_s, y_j>)``, with ``y_j`` the column ``j`` of :attr:`kernel` and
-       ``act`` a softmax over the experts or an elementwise sigmoid, in at least float32.
-    2. Selection: the ``top_k`` experts by ``s_j + b_j``, ``b`` the routing bias.
-    3. Weights: the *unbiased* scores of the selected experts, always renormalised (softmax and
-       sigmoid alike) to sum to 1 over the selection, times ``route_scale``: ``g_i = route_scale * s_i / sum_{j in TopK} s_j``.
-
-    The bias only changes which experts are chosen, never their weights, and it is not trained by
-    gradient descent: call :meth:`update_bias` once per training step with the step's routing
-    mask (DeepSeek-V3's auxiliary-loss-free load balancing).
+    For a token with spatial part ``x_s``, the scores are ``s_j = act(<x_s, y_j>)``, with ``y_j``
+    column ``j`` of ``kernel`` and ``act`` a softmax over the experts or an elementwise sigmoid, in
+    at least float32. The ``top_k`` experts by ``s_j + b_j`` are selected, ``b`` the routing bias,
+    and weighted by their unbiased scores, ``g_i = route_scale * s_i / sum_{j in TopK} s_j``. The
+    weights are renormalized for both score functions, as in the HELM paper; HELM's code does so
+    only for sigmoid. The bias changes which experts are chosen, never their weights, and has no
+    gradient: call ``update_bias`` once per training step.
 
     Parameters
     ----------
@@ -130,22 +113,20 @@ class HyperboloidMoEGate(nnx.Module):
     route_scale : float, optional
         Positive factor on the routing weights (default: 1.0, HELM's config).
     dtype : DTypeLike or None, optional
-        Output dtype of the routing weights; ``None`` (the default) leaves them in the score dtype.
-        The input is cast to ``dtype`` before routing, and the scores and weights are computed in
-        that dtype (the input's when ``dtype`` is None) promoted to at least float32. The routing
-        statistics stay in the score dtype.
+        Dtype the input is cast to and the routing weights are returned in. Scores are computed in
+        this dtype (the input's when None, the default) promoted to at least float32; the routing
+        statistics stay in that score dtype.
     param_dtype : DTypeLike, optional
-        Storage dtype of the kernel (default: jnp.float32). The routing bias is stored in the same
-        dtype, and in float32 for half-precision parameters: its sign-rule steps of size ``speed``
-        round away in bfloat16 (at DeepSeek-V3's 0.001, a bfloat16 bias stops moving at 0.5).
+        Storage dtype of the kernel (default: jnp.float32). The routing bias is stored in this
+        dtype promoted to at least float32, because a bfloat16 bias stops moving at 0.5 under
+        steps of 0.001.
 
     Attributes
     ----------
     kernel : nnx.Param
-        Gate vectors, shape ``(A - 1, E)`` (HELM's ``weight`` transposed to the Flax layout),
-        Xavier-uniform with gain 1 as in HELM.
+        Gate vectors, shape ``(A - 1, E)``, Xavier-uniform with gain 1 as in HELM.
     bias : RoutingBias
-        Routing bias, shape ``(E,)``, init 0, in ``param_dtype`` promoted to at least float32.
+        Routing bias, shape ``(E,)``, initialized at 0.
     """
 
     def __init__(
@@ -188,14 +169,13 @@ class HyperboloidMoEGate(nnx.Module):
         Parameters
         ----------
         x : Array, shape (N, A)
-            Tokens on the hyperboloid (any curvature: the gate reads the spatial part only, so
-            the call takes no curvature).
+            Tokens on the hyperboloid of any curvature; the gate reads only the spatial part.
 
         Returns
         -------
         weights_NK : Array, shape (N, K)
-            Routing weights of the selected experts, renormalised over the selection and scaled by
-            ``route_scale``. In ``dtype``, or in the score dtype (at least float32) when it is None.
+            Routing weights of the selected experts, in ``dtype`` or, when it is None, in the
+            score dtype.
         indices_NK : int Array, shape (N, K)
             Selected experts, in descending order of biased score.
         stats : MoERoutingStats
@@ -228,23 +208,18 @@ class HyperboloidMoEGate(nnx.Module):
     def update_bias(self, mask: Float[Array, "... E"], speed: float) -> None:
         """Auxiliary-loss-free bias update from the step's routing mask.
 
-        ``load_i`` is the number of tokens routed to expert ``i`` in ``mask``. The update is the
-        sign rule of Wang et al. (2024, arXiv:2408.15664, Alg. 1),
-        ``b_i += speed * sign(mean(load) - load_i)``. An overloaded expert's bias drops by
-        ``speed``, an underloaded one's rises by ``speed``, and an exactly average one's is
-        unchanged. DeepSeek-V3 (Sec. 2.1.2) adopts this strategy and applies it at the end of each
-        training step, over all tokens of the step (gather ``mask`` across data shards first); its
-        ``speed`` (``gamma``) was 0.001 for the first 14.3T tokens. The HELM paper takes its
-        auxiliary-loss-free balancing from DeepSeek-V3 and describes it as dynamically updating a
-        bias term; it states neither the rule nor the speed. HELM's code sets the speed to 0.005
-        (``config/args.py``, ``bias_update_speed``).
+        Applies the sign rule of Wang et al. (2024, Alg. 1), ``b_i += speed * sign(mean(load) -
+        load_i)``, with ``load_i`` the number of tokens routed to expert ``i``. DeepSeek-V3 applies
+        it at the end of each training step over all tokens of the step, so gather ``mask`` across
+        data shards first.
 
         Parameters
         ----------
         mask : Array, shape (..., E)
-            The routing mask of the step (:attr:`MoERoutingStats.mask`), any leading shape.
+            The step's routing mask (``MoERoutingStats.mask``), any leading shape.
         speed : float
-            Bias update speed ``gamma``.
+            Bias update speed ``gamma``: 0.001 in DeepSeek-V3 (its first 14.3T tokens), 0.005 in
+            HELM's code.
         """
         if mask.shape[-1] != self.num_experts:
             raise ValueError(f"mask must have {self.num_experts} experts on its last axis, got shape {mask.shape}")
@@ -254,24 +229,15 @@ class HyperboloidMoEGate(nnx.Module):
 
 
 class HyperboloidSwiGLU(nnx.Module):
-    """HELM's Lorentzian SwiGLU feed-forward (HFFN) in the paper's form, run on an expert's own hyperboloid sheet.
+    """HELM's Lorentzian SwiGLU feed-forward (HFFN), run on an expert's own hyperboloid sheet.
 
-    For an input ``x`` on the model sheet (curvature ``c``) and an expert curvature ``c_e``:
-
-    1. Map onto the expert sheet, ``x_e = sqrt(c / c_e) x`` (the paper's ``sqrt(K / K_e) x``),
-       computed as the spatial scaling with the time coordinate rebuilt at ``c_e``
-       (:func:`spatial_to_hyperboloid`), which equals the scaled ambient vector for on-sheet ``x``.
-    2. ``h = silu(w1(x_e)_s) * w3(x_e)_s``, the spatial outputs of two HTC linear maps at ``c_e``.
-    3. ``h`` gets its time coordinate at ``c_e``.
-    4. ``w2`` maps the hidden point to ``A - 1`` spatial coordinates and :func:`hyperboloid_htc` scales them by
-       ``sqrt(c_e / c)`` and rebuilds the time at ``c``, which is the paper's map back
-       ``sqrt(K_e / K) HFFN_e(x_e)`` (the ambient point on the ``c_e`` sheet, scaled).
-
-    With ``c_e = c`` this is the paper's dense Lorentzian feed-forward: the forward map is the same
-    as HELM's ``LorentzFeedForward``, but the code is not a copy of HELM's. The input time
-    coordinate is rebuilt from the space part (step 1) and not read from ``x``, so the ambient
-    input gradient differs from HELM's only along the hyperboloid normal. The tangential part and
-    the Riemannian gradient are the same as HELM's up to rounding.
+    For ``x`` on the model sheet of curvature ``c`` and an expert curvature ``c_e``, the layer maps
+    ``x`` onto the expert sheet, ``x_e = sqrt(c / c_e) x``, forms the hidden point with spatial
+    part ``h_s = silu(w1(x_e)_s) * w3(x_e)_s`` at ``c_e``, and maps it back with ``w2``, whose
+    output is scaled by ``sqrt(c_e / c)`` onto the ``c`` sheet. With ``c_e = c`` this is the
+    forward map of HELM's ``LorentzFeedForward``. The input's time coordinate is rebuilt from its
+    spatial part, so the ambient input gradient differs from HELM's along the hyperboloid normal
+    only; the Riemannian gradient agrees up to rounding.
 
     Parameters
     ----------
@@ -283,8 +249,8 @@ class HyperboloidSwiGLU(nnx.Module):
         Random number generators for parameter initialization.
     init_scale : float or None, optional
         Uniform init bound shared by the three maps. ``None`` (the default) gives each HELM's
-        reference init, Xavier-uniform with gain ``sqrt(2)``: ``sqrt(12 / (in + out))`` with
-        ambient ``in`` and spatial ``out``. Biases start at 0.
+        Xavier-uniform init with gain ``sqrt(2)``, the bound ``sqrt(12 / (in + out))`` for ambient
+        input width ``in`` and spatial output width ``out``. Biases start at 0.
     eps : float, optional
         Numerical floor of the time rebuilds (default: 1e-7).
     dtype : DTypeLike or None, optional
@@ -381,7 +347,7 @@ def _stacked_experts(
     param_dtype: DTypeLike,
     eps: float,
 ) -> HyperboloidSwiGLU:
-    """``num`` independent :class:`HyperboloidSwiGLU` experts stacked on a leading parameter axis."""
+    """``num`` independent ``HyperboloidSwiGLU`` experts stacked on a leading parameter axis."""
 
     @nnx.split_rngs(splits=num)
     @nnx.vmap(in_axes=(0,), out_axes=0)
@@ -401,10 +367,10 @@ def _run_stacked_experts(
 ) -> Float[Array, "E N A"]:
     """Run each stacked expert, at its own curvature, on every token: ``(E,) x (N, A) -> (E, N, A)``.
 
-    The functional route (split once, plain ``jax.vmap`` over the stacked state, merge inside), not
-    an ``nnx.vmap``: an NNX transform raises "Cannot extract graph node from different trace level"
-    when the enclosing module is closed over inside a plain ``jax.jit``/``jax.vmap``/``lax.scan``.
-    The experts hold parameters only and never write state, so nothing has to be merged back.
+    Uses a plain ``jax.vmap`` over the split state, not ``nnx.vmap``: an NNX transform raises
+    "Cannot extract graph node from different trace level" when the enclosing module is closed over
+    inside a plain ``jax.jit``/``jax.vmap``/``lax.scan``. The experts never write state, so nothing
+    is merged back.
     """
     graphdef, state = nnx.split(experts)
 
@@ -417,119 +383,48 @@ def _run_stacked_experts(
 class HyperboloidMoE(nnx.Module):
     """HELM's mixture of curvature experts (MiCE), in the paper's form.
 
-    For a token ``x`` on the hyperboloid with curvature ``c`` (paper, Sec. 4, with ``K = -c``):
+    For a token ``x`` on the hyperboloid of curvature ``c``, the gate (``HyperboloidMoEGate``)
+    selects ``top_k`` of the ``E`` routed experts with weights ``g_i`` (0 for the others). Routed
+    expert ``i`` runs on its own sheet, ``y_i = sqrt(c_i / c) HFFN_i(sqrt(c / c_i) x)``, and each
+    of the ``R`` shared experts runs at ``c``, ``z_j = HFFN_j(x)`` (``HyperboloidSwiGLU``). The
+    output is their weighted Lorentzian centroid (``hyperboloid_midpoint``),
 
-    1. The gate (:class:`HyperboloidMoEGate`) selects ``top_k`` of the ``E`` routed experts and gives
-       them weights ``g_i`` (renormalised over the selection; ``g_i = 0`` for the others).
-    2. Routed expert ``i`` has its own curvature ``c_i``: ``y_i = sqrt(c_i / c)
-       HFFN_i(sqrt(c / c_i) x)``, a :class:`HyperboloidSwiGLU` on the ``c_i`` sheet, mapped back.
-    3. Each of the ``R`` shared experts gives ``z_j = HFFN_j(x)`` at the model curvature ``c``.
-    4. Output: the weighted Lorentzian centroid ::
+        MiCE(x) = (sum_i g_i y_i + sum_j z_j) / (sqrt(c) ||sum_i g_i y_i + sum_j z_j||_L).
 
-           MiCE(x) = (sum_i g_i y_i + sum_j z_j) / (sqrt(c) ||sum_i g_i y_i + sum_j z_j||_L)
+    The residual ``x ⊕_L MiCE(x)`` is left to the caller, as in HELM's decoder block; HELM's
+    configuration is ``HyperboloidResidual(scale=True, init_gamma=math.sqrt(dim))``. For load
+    balancing, add ``moe_sequence_balance_loss(stats, alpha)`` to the loss (HELM: ``alpha =
+    1e-4``) and call ``update_bias(stats.mask, speed)`` after each optimizer step.
 
-       computed by :func:`hyperboloid_midpoint` (its cancellation-free default form) over the
-       ``E + R`` outputs with weights ``[g, 1, ..., 1]``.
+    The routed curvatures start at ``linspace(0.1, 2.0, E)`` or at ``expert_curvatures``. When
+    learnable, each is a ``LearnableCurvature`` clamped by default to ``[c_i / 10, c_i * 10]``; the
+    clamp passes only gradients that point back inside. The clamp is a custom VJP, so forward-mode
+    autodiff (``jax.jvp``, ``jax.jacfwd``) through it raises; ``c_min=None, c_max=None`` gives plain
+    autodiff. Weight decay on ``curvatures[i].raw`` is up to the caller's optimizer (under ``log``
+    it pulls ``c_i`` toward 1).
 
-    The block's Lorentzian residual ``x ⊕_L MiCE(x)`` is not part of this module; HELM applies it
-    in the decoder block. With :class:`~hyperbolix.nn.HyperboloidResidual` in HELM's block
-    configuration (learnable softplus weight, fixed ``sqrt(dim)`` output scale)::
+    Every routed expert runs on every token, stacked on a leading parameter axis, and unselected
+    experts enter the centroid with weight 0. This costs ``E / top_k`` times a sparse dispatch,
+    fine for small ``E``. A non-finite output of an unselected expert still turns the token's
+    output NaN (``0 * inf``).
 
-        self.moe = HyperboloidMoE(dim=dim, inter_dim=inter_dim, num_routed=8, num_shared=1, top_k=2, rngs=rngs)
-        self.ffn_res = HyperboloidResidual(scale=True, init_gamma=math.sqrt(dim))
-        ...
-        moe_out_BSA, stats = self.moe(h_BSA, c)  # h_BSA: the normalised block input
-        x_BSA = self.ffn_res(x_BSA, moe_out_BSA, c)
-
-    Load balancing, as the paper takes it from DeepSeek-V3, uses the returned ``stats``: add
-    ``moe_sequence_balance_loss(stats, alpha)`` to the loss (HELM's ``alpha = 1e-4``), and after
-    the optimizer step call ``moe.update_bias(stats.mask, speed)`` (the sign rule of Wang et al. 2024; see
-    :meth:`HyperboloidMoEGate.update_bias`).
-
-    Curvatures
-    ----------
-    The routed experts start at ``c_i = linspace(0.1, 2.0, E)`` (the paper: "curvature initiated
-    uniformly from -0.1 to -2.0"), or at ``expert_curvatures``. With ``learnable_curvature=True``
-    each routed expert has its own :class:`~hyperbolix.utils.curvature.LearnableCurvature`,
-    clamped to ``[c_min, c_max]``. By default these are LearnableCurvature's own bounds, set per
-    expert: ``[c_i / 10, c_i * 10]`` for ``log``/``softplus``, so with the paper's
-    ``linspace(0.1, 2.0, E)`` the first expert is held to ``[0.01, 1]`` and the last to
-    ``[0.2, 20]``. On a bound the clamp passes only a gradient that points back inside, so no
-    ``c_i`` gets pinned there. The forward reads each expert's curvature once
-    (:meth:`routed_curvatures`) and reuses it. Forward-mode autodiff (``jax.jvp``,
-    ``jax.jacfwd``) through learnable curvatures raises, because the clamp is a custom VJP;
-    ``jax.grad`` works, and ``c_min=None, c_max=None`` gives plain autodiff.
-    HELM trains the raw curvatures with its AdamW weight decay (0.01); here decay of
-    ``curvatures[i].raw`` is up to the caller's optax chain (under ``log`` it pulls ``c_i`` toward 1).
-
-    Dispatch
-    --------
-    Dense: every routed expert runs on every token (the experts are stacked on a leading
-    parameter axis and applied with ``jax.vmap`` over their split state), and unselected
-    outputs enter the centroid with weight 0, so they get zero gradient for that token. Cost is ``E / top_k`` times that of a
-    sparse dispatch, fine for small ``E``; large ``E`` needs a gather or ragged dispatch. One
-    difference from a sparse dispatch: a non-finite output of an *unselected* expert still
-    reaches the centroid (``0 * inf``) and turns the token's output NaN.
-
-    Differences from the HELM code
-    ------------------------------
-    The paper's form is implemented, not the released code. Where the two differ, the paper (or
-    the intended math) is followed, and the layer does not reproduce the released code:
-
-    - **Weights always renormalised.** The code renormalises the top-k weights only for
-      sigmoid (``if self.score_func == "sigmoid": weights /= weights.sum(dim=-1, keepdim=True)``);
-      the paper renormalises in both cases, and so does :class:`HyperboloidMoEGate`, for either
-      score function.
-    - **One centroid, order-free.** The code merges routed outputs one expert at a time with an
-      LResNet that rescales the space part by a fixed 2 (``y[idx] = self.weighted_sum(y[idx],
-      expert(x[idx]), weight=weights[idx, top, None])``), then merges the shared output with a
-      second LResNet with a learnable log-scale (``out = self.add_experts(z, y)``), so the result
-      depends on expert order and carries two extra scales. The two LResNets are also built under
-      crossed conditions (``add_experts`` under ``n_activated_experts == 2``, used under
-      ``n_shared_experts == 1``). Here the output is the paper's single centroid
-      (:func:`hyperboloid_midpoint`) of the ``E + R`` outputs, with no extra scale. Its curvature is
-      the model curvature ``c`` passed at call time, and the routed experts' curvatures enter
-      only through their own maps onto and back from their sheets.
-    - **Curvature init.** The code builds every expert at ``Lorentz(c=1.0, learnable=args.train_curv)``;
-      its ``np.linspace(0.1, 2.0, ...)`` list is unused. Here ``c_i = linspace(0.1, 2.0, E)``.
-      The released HELM 120M checkpoint (Zenodo record 18729608) follows the code: with its one
-      optimizer step after training undone, every expert curvature is exactly ``k = 1``
-      (``c = 1``), so the published run kept the curvatures fixed. To match that checkpoint pass
-      ``expert_curvatures=[1.0] * num_routed, learnable_curvature=False``.
-    - **Shared experts** are ``R`` separate SwiGLU experts, each with weight 1 in the centroid
-      (the paper's ``sum_j z_j``); the code has one ``LorentzFeedForward`` of width
-      ``n_shared_experts * moe_inter_dim``. They agree for ``R = 1``.
-    - **Routing bias.** The code's bias is an ``nn.Parameter`` that no gradient reaches and whose
-      update is commented out of the training loop. Here it is a :class:`RoutingBias` updated by
-      :meth:`update_bias` with the sign rule of Wang et al. (2024), which DeepSeek-V3 uses and the
-      paper takes from it. The code's proportional
-      ``update_bias`` (``self.bias += self.bias_update_spd * (mean - util)``), which its training
-      loop never calls, is not offered.
-    - **Balance loss.** The code's ``sequence_balance_loss`` fixes ``k=2``, overwrites the
-      expert counts with the index tensor (``freq = indices * (E / (k * N))``, a shape error) and
-      averages over all tokens of the batch; :func:`moe_sequence_balance_loss` is DeepSeek-V3's
-      per-sequence form.
-    - **Curvature parameterization.** The routed curvatures are trained through
-      :class:`~hyperbolix.utils.curvature.LearnableCurvature` with the default
-      ``curvature_parameterization="log"``: ``c_i = exp(raw_i)``, with ``raw_i`` initialised to
-      ``log(c_i)`` and trained by the optimizer. This keeps ``c_i > 0``. The released code trains
-      the curvature parameter ``k`` of its geoopt-based ``Lorentz`` manifold directly
-      (``Lorentz(c=1.0, learnable=args.train_curv)``).
-    - **Library forms** replace the code's ``clamp_min(1e-8)`` time rebuilds and centroid
-      normalizer: :func:`spatial_to_hyperboloid` and :func:`hyperboloid_midpoint`.
-    - **Shared-expert curvature.** The paper's equations give each shared expert its own curvature
-      ``K_{s,j}`` (``z_j = sqrt(K_{s,j}/K) HFFN_j(sqrt(K/K_{s,j}) x)``) but state no init for it;
-      here, as in the code, the shared experts run at the model curvature ``c``.
-    - **Not implemented:** expert groups (``n_expert_groups``/``n_limited_groups``; HELM's config
-      uses one group, where they are a no-op).
+    Where HELM's code differs from the paper, the paper is followed. The routing weights are
+    renormalized for both score functions. One order-free centroid replaces the code's two
+    pairwise ``LResNet`` merges and their extra scales. The ``R`` shared experts are separate
+    experts at ``c`` (the code has one of width ``R * inter_dim``; they agree for ``R = 1``). The
+    routing bias is updated by the sign rule, which the code never calls, and the balance loss is
+    DeepSeek-V3's per-sequence form, where the code's has a shape error. The code builds every
+    expert at ``c = 1``, and the released HELM 120M checkpoint kept them there; to match it, pass
+    ``expert_curvatures=[1.0] * num_routed, learnable_curvature=False``. Expert groups are not
+    implemented (HELM's config uses one group, a no-op).
 
     Parameters
     ----------
     dim : int
         Model ambient dimension ``A``.
     inter_dim : int
-        Spatial hidden width ``I`` of every expert (HELM's ``mice_inter_dim`` is ambient: HELM's
-        1820 is ``inter_dim = 1819`` here).
+        Spatial hidden width ``I`` of every expert (HELM's ``mice_inter_dim`` is ambient: its 1820
+        is ``inter_dim = 1819``).
     num_routed : int
         Number of routed experts ``E``.
     num_shared : int
@@ -539,8 +434,8 @@ class HyperboloidMoE(nnx.Module):
     rngs : nnx.Rngs
         Random number generators for parameter initialization.
     route_scale : float, optional
-        Positive factor on the routing weights, i.e. the routed experts' total weight against
-        each shared expert's 1 (default: 1.0).
+        Positive factor on the routing weights: the routed experts' total weight against each
+        shared expert's 1 (default: 1.0).
     score_func : {"softmax", "sigmoid"}, optional
         Gate score activation (default: "softmax").
     expert_curvatures : sequence of float or None, optional
@@ -552,14 +447,12 @@ class HyperboloidMoE(nnx.Module):
         Passed to each ``LearnableCurvature`` (default: "log").
     c_min, c_max : float, None or AUTO, optional
         Clamp of each learnable expert curvature, passed to ``LearnableCurvature``. The default,
-        :data:`~hyperbolix.utils.curvature.AUTO`, is LearnableCurvature's own, per expert:
-        ``[c_i / 10, c_i * 10]`` for ``log``/``softplus`` (see "Curvatures" above),
-        ``[-10, 10]`` for ``identity``. The expert maps need
-        ``c_i > 0``, so with ``identity`` pass a positive ``c_min``. A float is used as given
-        for every expert; ``None`` disables that side.
+        ``AUTO``, is ``[c_i / 10, c_i * 10]`` for ``log``/``softplus`` and ``[-10, 10]`` for
+        ``identity``, where the expert maps need a positive ``c_min``. A float applies to every
+        expert; ``None`` disables that side.
     init_scale : float or None, optional
         Uniform init bound of every expert projection; ``None`` (the default) is HELM's
-        ``sqrt(12 / (in + out))`` per projection (see :class:`HyperboloidSwiGLU`).
+        ``sqrt(12 / (in + out))`` per projection (see ``HyperboloidSwiGLU``).
     eps : float, optional
         Numerical floor of the time rebuilds and the centroid (default: 1e-7).
     dtype : DTypeLike or None, optional
@@ -652,17 +545,16 @@ class HyperboloidMoE(nnx.Module):
     def routed_curvatures(self, dtype: DTypeLike | None = None) -> Float[Array, "E"]:
         """Current curvatures ``c_i`` of the routed experts, shape ``(E,)``.
 
-        Calls each expert's ``LearnableCurvature`` once. Call this once per forward and reuse the
-        result: the clamp masks each call's gradient separately.
+        Call this once per forward and reuse the result: the clamp masks each call's gradient
+        separately.
 
         Parameters
         ----------
         dtype : DTypeLike or None, optional
-            Dtype of the result; learnable curvatures are cast to it. Fixed curvatures
-            (``learnable_curvature=False``) are rounded from their Python values to float32, or to
-            float64 for a float64 ``dtype``, and then cast to it, so a float64 forward gets them
-            unrounded. None (the default) returns learnable curvatures in their own dtype and fixed
-            ones in float32, or in float64 for a float64 ``param_dtype``.
+            Dtype of the result. Fixed curvatures are rounded from their Python values to float32,
+            or to float64 for a float64 ``dtype``, so a float64 forward gets them unrounded. None
+            (the default) keeps learnable curvatures in their own dtype and returns fixed ones in
+            float32, or float64 for a float64 ``param_dtype``.
         """
         if self.curvatures is None:
             target_dtype = dtype if dtype is not None else init_dtype(self.param_dtype)
@@ -671,7 +563,7 @@ class HyperboloidMoE(nnx.Module):
         return c_E if dtype is None else c_E.astype(dtype)
 
     def update_bias(self, mask: Float[Array, "... E"], speed: float) -> None:
-        """Auxiliary-loss-free bias update of the gate; see :meth:`HyperboloidMoEGate.update_bias`."""
+        """Auxiliary-loss-free bias update of the gate; see ``HyperboloidMoEGate.update_bias``."""
         self.gate.update_bias(mask, speed)
 
     def __call__(
@@ -691,11 +583,11 @@ class HyperboloidMoE(nnx.Module):
         Returns
         -------
         out : Array, shape (..., A)
-            The weighted Lorentzian centroid of the expert outputs, on the hyperboloid with
-            curvature ``c`` (no residual; see the class docstring).
+            Weighted Lorentzian centroid of the expert outputs, on the hyperboloid with
+            curvature ``c``, without the residual.
         stats : MoERoutingStats
             ``affinity`` and ``mask``, each of shape ``(..., E)``, for
-            :func:`moe_sequence_balance_loss` and :meth:`update_bias`.
+            ``moe_sequence_balance_loss`` and ``update_bias``.
         """
         if self.dtype is not None:
             x = x.astype(self.dtype)
@@ -741,21 +633,12 @@ def moe_sequence_balance_loss(stats: MoERoutingStats, alpha: float) -> Float[Arr
         f_i   = E / (k T) * sum_t 1[expert i in the top-k of token t]
         P_i   = 1 / T * sum_t s'_{i,t},   s'_{i,t} = s_{i,t} / sum_j s_{j,t}
 
-    ``f_i`` is the expert's load relative to a uniform share (it has no gradient) and ``P_i`` its
-    mean normalised affinity (differentiable in the gate kernel). ``k`` is read off the mask:
-    ``k T = sum_{i,t} mask``. HELM's config sets ``alpha = 1e-4``.
-
-    Values. Balanced routing (every expert in the top-k of ``k T / E`` tokens) gives
-    ``f_i = 1`` and ``L = alpha`` for any affinities, and so does any routing when the affinities
-    are uniform. All tokens routed to the same ``k`` experts gives ``L >= alpha``, with equality
-    only for uniform affinities, since the selected experts' affinities sum to at least ``k / E``
-    per token. ``alpha`` is not a lower bound in general, though: a token routed to an expert it
-    barely prefers lowers ``sum_i f_i P_i`` below 1 (``E = 2``, ``k = 1``, two tokens at
-    ``s' = (0.6, 0.4)`` on expert 0 and one at ``(0, 1)`` on expert 1 give ``14/15 alpha``).
-
-    Selection. DeepSeek-V3 writes the indicator with the top-k of the unbiased scores; here the
-    mask is the routing actually used, selected on the biased scores, so ``f_i`` is the load that
-    the bias is balancing. The two coincide while the bias is zero.
+    ``f_i`` is the expert's load relative to a uniform share (no gradient), ``P_i`` its mean
+    normalized affinity (differentiable in the gate kernel), and ``k T`` the sum of the mask.
+    Balanced routing gives ``L_bal = alpha`` for any affinities, but ``alpha`` is not a lower
+    bound. DeepSeek-V3 selects the indicator on the unbiased scores; here the mask is the routing
+    actually used, selected on the biased scores, so ``f_i`` is the load the bias balances. The two
+    agree while the bias is zero.
 
     Parameters
     ----------
@@ -764,7 +647,7 @@ def moe_sequence_balance_loss(stats: MoERoutingStats, alpha: float) -> Float[Arr
         every leading axis indexes sequences (``(B, S, E)`` from a ``(B, S, A)`` input, or
         ``(S, E)`` for one sequence).
     alpha : float
-        Balance factor.
+        Balance factor (HELM's config: 1e-4).
 
     Returns
     -------

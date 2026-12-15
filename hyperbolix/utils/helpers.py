@@ -1,8 +1,4 @@
-"""Helper utilities for hyperbolic geometry computations.
-
-This module provides utilities for computing pairwise distances, delta-hyperbolicity
-metrics, and other geometric measures on hyperbolic manifolds.
-"""
+"""Pairwise distances and delta-hyperbolicity of point sets on a manifold."""
 
 import jax
 import jax.numpy as jnp
@@ -16,63 +12,48 @@ def compute_pairwise_distances(
     manifold: Manifold,
     c: ScalarCurvature,
 ) -> Float[Array, "n_points n_points"]:
-    """Compute pairwise geodesic distances between points on a manifold.
+    """Pairwise geodesic distance matrix of a point set.
 
-    This function computes the full distance matrix efficiently by leveraging
-    JAX's vmap for vectorization. The computation is NOT chunked - the entire
-    distance matrix is computed in a single pass using nested vmap operations.
+    Computed with two nested ``vmap`` calls in one pass, without chunking, so the full
+    ``(n_points, n_points)`` matrix is held in memory; for more than 5,000 to 10,000 points,
+    depending on available memory, subsample first.
 
-    Memory Considerations:
-        For n points, this computes an n-by-n distance matrix in memory. For very
-        large point sets (>5000-10000 points depending on available memory),
-        consider subsampling or implementing a chunked version. The current
-        implementation prioritizes simplicity and leverages XLA's automatic
-        memory optimizations.
+    Parameters
+    ----------
+    points : Array
+        Points on the manifold, shape ``(n_points, dim)``: ambient coordinates on the hyperboloid,
+        ball coordinates on the Poincaré ball.
+    manifold : Manifold
+        Any manifold satisfying the ``Manifold`` protocol.
+    c : ScalarCurvature
+        Curvature, a positive scalar; a per-factor sequence for ``ProductManifold``.
 
-    Args:
-        points: Points on the manifold, shape (n_points, dim)
-            For Hyperboloid: dim is ambient dimension (dim+1)
-            For PoincareBall: dim is intrinsic dimension
-        manifold: Manifold instance (anything satisfying the ``Manifold`` protocol)
-        c: Curvature parameter (positive scalar; a per-factor sequence for ``ProductManifold``)
+    Returns
+    -------
+    Array
+        Symmetric distance matrix of shape ``(n_points, n_points)``, zero on the diagonal.
 
-    Returns:
-        Symmetric distance matrix of shape (n_points, n_points)
-
-    Examples:
-        >>> import jax
-        >>> from hyperbolix.manifolds import Hyperboloid
-        >>> from hyperbolix.utils.helpers import compute_pairwise_distances
-        >>>
-        >>> # Generate random hyperboloid points
-        >>> manifold = Hyperboloid()
-        >>> key = jax.random.PRNGKey(0)
-        >>> points = jax.random.normal(key, (100, 11))
-        >>> points = jax.vmap(manifold.proj, in_axes=(0, None))(points, 1.0)
-        >>>
-        >>> # Compute pairwise distances
-        >>> distmat = compute_pairwise_distances(points, manifold, 1.0)
-        >>> distmat.shape
-        (100, 100)
-
-    Notes:
-        - The PyTorch reference implementation used explicit chunking for memory
-          management. This JAX version uses vmap and relies on XLA optimization.
-        - The distance matrix is symmetric: distmat[i, j] == distmat[j, i]
-        - Diagonal elements are zero: distmat[i, i] == 0
-        - For large datasets, consider subsampling before calling this function
+    Examples
+    --------
+    >>> import jax
+    >>> from hyperbolix.manifolds import Hyperboloid
+    >>> from hyperbolix.utils.helpers import compute_pairwise_distances
+    >>>
+    >>> manifold = Hyperboloid()
+    >>> key = jax.random.PRNGKey(0)
+    >>> points = jax.random.normal(key, (100, 11))
+    >>> points = jax.vmap(manifold.proj, in_axes=(0, None))(points, 1.0)
+    >>> distmat = compute_pairwise_distances(points, manifold, 1.0)
+    >>> distmat.shape
+    (100, 100)
     """
 
-    # We need to compute dist for all pairs (i, j)
     def dist_fn(x, y):
         return manifold.dist(x, y, c)
 
-    # Use vmap to vectorize over both dimensions
-    # First vmap over y (columns), then over x (rows)
     dist_col = jax.vmap(dist_fn, in_axes=(None, 0))  # Broadcasts x over all y
     dist_matrix_fn = jax.vmap(dist_col, in_axes=(0, None))  # Broadcasts over all x
 
-    # Compute full distance matrix
     distmat = dist_matrix_fn(points, points)
 
     return distmat
@@ -88,81 +69,61 @@ def _check_delta_version(version: str) -> None:
 
 
 def compute_hyperbolic_delta(distmat: Float[Array, "n_points n_points"], *, version: str = "average") -> Float[Array, ""]:
-    """Compute the delta-hyperbolicity value from a distance matrix.
+    """Gromov delta-hyperbolicity of a finite metric space, from its distance matrix.
 
-    Delta-hyperbolicity is a metric space property that quantifies how "tree-like"
-    or "hyperbolic" a metric space is. It is based on the Gromov 4-point condition.
+    For four points ``w, x, y, z`` form the sums ``d(w,x) + d(y,z)``, ``d(w,y) + d(x,z)`` and
+    ``d(w,z) + d(x,y)``; the space is δ-hyperbolic when the two largest always differ by at most
+    ``2δ``, and a smaller δ means a more tree-like space. The computation fixes the first point
+    ``w`` as reference and uses the Gromov products ``(x|y)_w = (d(w,x) + d(w,y) - d(x,y))/2``: δ at
+    a pair is ``max_k min((x|k)_w, (k|y)_w) - (x|y)_w``. The result is twice the requested
+    statistic over all pairs, which accounts for the fixed reference point.
 
-    For any four points w, x, y, z in a metric space, define:
-        S1 = d(w,x) + d(y,z)
-        S2 = d(w,y) + d(x,z)
-        S3 = d(w,z) + d(x,y)
+    Parameters
+    ----------
+    distmat : Array
+        Symmetric distance matrix, shape ``(n_points, n_points)``.
+    version : {"average", "smallest"}, optional
+        ``"average"`` (the default) returns the mean δ, ``"smallest"`` the maximum δ (the worst
+        case). Any other value raises ``ValueError``.
 
-    The 4-point condition requires that the two largest of these sums differ by at
-    most 2δ. A space is δ-hyperbolic if this holds for all quadruples.
+    Returns
+    -------
+    Array
+        The delta-hyperbolicity, a scalar.
 
-    This implementation uses a reference point (the first point) to compute
-    Gromov products efficiently:
-        (x|y)_w = [d(w,x) + d(w,y) - d(x,y)] / 2
+    References
+    ----------
+    Gromov, M. (1987). "Hyperbolic groups." Essays in group theory.
+    Chami, I., et al. (2021). "HoroPCA: Hyperbolic dimensionality reduction via horospherical
+    projections." ICML 2021.
 
-    Args:
-        distmat: Symmetric distance matrix, shape (n_points, n_points)
-        version: Which delta statistic to compute (default: "average"); any other value raises ``ValueError``
-            - "average": Mean of delta values over all point quadruples
-            - "smallest": Maximum delta (worst-case over all quadruples)
-
-    Returns:
-        Delta-hyperbolicity value (scalar)
-
-    References:
-        Gromov, M. (1987). "Hyperbolic groups." Essays in group theory.
-        Chami, I., et al. (2021). "HoroPCA: Hyperbolic dimensionality reduction
-            via horospherical projections." ICML 2021.
-
-    Examples:
-        >>> import jax.numpy as jnp
-        >>> from hyperbolix.utils.helpers import compute_hyperbolic_delta
-        >>>
-        >>> # Create a distance matrix (should be symmetric)
-        >>> distmat = jnp.array([
-        ...     [0.0, 1.0, 2.0, 3.0],
-        ...     [1.0, 0.0, 1.5, 2.5],
-        ...     [2.0, 1.5, 0.0, 1.0],
-        ...     [3.0, 2.5, 1.0, 0.0]
-        ... ])
-        >>>
-        >>> delta_avg = compute_hyperbolic_delta(distmat, version="average")
-        >>> delta_max = compute_hyperbolic_delta(distmat, version="smallest")
-
-    Notes:
-        - The result is scaled by 2 because we fix a reference point
-        - Lower delta values indicate more hyperbolic (tree-like) structure
-        - Euclidean spaces have unbounded delta; hyperbolic spaces have bounded delta
+    Examples
+    --------
+    >>> import jax.numpy as jnp
+    >>> from hyperbolix.utils.helpers import compute_hyperbolic_delta
+    >>>
+    >>> distmat = jnp.array([
+    ...     [0.0, 1.0, 2.0, 3.0],
+    ...     [1.0, 0.0, 1.5, 2.5],
+    ...     [2.0, 1.5, 0.0, 1.0],
+    ...     [3.0, 2.5, 1.0, 0.0]
+    ... ])
+    >>> delta_avg = compute_hyperbolic_delta(distmat, version="average")
+    >>> delta_max = compute_hyperbolic_delta(distmat, version="smallest")
     """
     _check_delta_version(version)
-    # Set the first point as reference and compute pairwise Gromov products
-    # Gromov product: (x|y)_w = [d(w,x) + d(w,y) - d(x,y)] / 2
-    # We use point 0 as reference: (i|j)_0 = [d(0,i) + d(0,j) - d(i,j)] / 2
-
+    # Gromov products with point 0 as reference: (i|j)_0 = [d(0,i) + d(0,j) - d(i,j)] / 2
     # distmat_i0[i, j] = d(i, 0) for all j (broadcast column 0 across columns)
     distmat_i0 = jnp.tile(distmat[:, 0:1], (1, distmat.shape[0]))  # shape: (n, n)
     # distmat_0j[i, j] = d(0, j) for all i (broadcast row 0 across rows)
     distmat_0j = jnp.tile(distmat[0:1, :], (distmat.shape[0], 1))  # shape: (n, n)
 
-    # Compute Gromov product matrix: (i|j)_0 for all pairs (i, j)
     gromov_prod_mat = (distmat_i0 + distmat_0j - distmat) / 2.0  # shape: (n, n)
 
-    # (max, min)-matrix product of the Gromov product matrix with itself:
-    #     (G ⊠ G)[i, j] = max_k min( (i|k)_0 , (k|j)_0 )
-    # The two operands must be indexed on DIFFERENT rows — the first on i, the second on the
-    # summation index k. Indexing both on row i (the historical bug) gives
-    # max_k min(G[i,k], G[i,j]) == G[i,j] whenever k = j is admissible, so `delta_matrix` was
-    # identically 0 for every input and `get_delta` always reported 0.
-
-    # Computed as a scan over k with a running elementwise maximum, NOT as one broadcast
-    # jnp.minimum((n, 1, n), (1, n, n)): that materializes an (n, n, n) buffer — 27 GB in
-    # float64 at get_delta's default sample_size=1500 — while the scan needs O(n^2) memory
-    # (one (n, n) candidate per step, executed as a compiled loop even when called eagerly).
+    # (max, min)-matrix product (G ⊠ G)[i, j] = max_k min((i|k)_0, (k|j)_0). The second operand is indexed
+    # on k, not i: max_k min(G[i,k], G[i,j]) is G[i,j], which makes delta identically 0.
+    # A scan over k with a running maximum, not one broadcast jnp.minimum, which materializes an (n, n, n)
+    # buffer (27 GB in float64 at sample_size=1500); the scan needs O(n^2) memory.
     def _step(running_max_NN, gromov_k):
         col_N, row_N = gromov_k  # G[:, k] = (i|k)_0 and G[k, :] = (k|j)_0
         cand_NN = jnp.minimum(col_N[:, None], row_N[None, :])  # (i, j) -> min((i|k)_0, (k|j)_0)
@@ -172,17 +133,14 @@ def compute_hyperbolic_delta(distmat: Float[Array, "n_points n_points"], *, vers
     # xs leading axis is k: (gromov_prod_mat.T)[k] = G[:, k], (gromov_prod_mat)[k] = G[k, :]
     max_min_prod, _ = jax.lax.scan(_step, init_NN, (gromov_prod_mat.T, gromov_prod_mat))
 
-    # Compute delta for each pair: max_k{min((i|k)_0, (k|j)_0)} - (i|j)_0
     delta_matrix = max_min_prod - gromov_prod_mat  # shape: (n, n)
 
-    # Compute the requested statistic
     if version == "average":
         delta = jnp.mean(delta_matrix)
     else:  # "smallest" (which is actually the maximum delta value; checked above)
         delta = jnp.max(delta_matrix)
 
-    # Rescale delta since a reference point was fixed
-    # The factor of 2 accounts for the fact that we fixed one point
+    # The factor 2 accounts for the fixed reference point.
     res = 2.0 * delta
 
     return res
@@ -197,75 +155,67 @@ def get_delta(
     version: str = "average",
     key: Key[Array, ""] | None = None,
 ) -> tuple[Float[Array, ""], Float[Array, ""], Float[Array, ""]]:
-    """Compute delta-hyperbolicity and related metrics for a point set.
+    """Delta-hyperbolicity, diameter and relative delta of a point set.
 
-    This function subsamples points (if needed), computes the pairwise distance
-    matrix, and then calculates the delta-hyperbolicity value along with the
-    diameter and relative delta (delta normalized by diameter).
+    Subsamples at most ``sample_size`` points without replacement, computes their distance matrix,
+    and returns δ (``compute_hyperbolic_delta``), the diameter (the largest pairwise distance) and
+    the scale-invariant ratio δ / diameter.
 
-    Args:
-        points: Points on the manifold, shape (n_points, dim)
-        manifold: Manifold instance (anything satisfying the ``Manifold`` protocol)
-        c: Curvature parameter (positive scalar; a per-factor sequence for ``ProductManifold``)
-        sample_size: Maximum number of points to use for delta computation
-            (default: 1500). If n_points > sample_size, randomly subsample.
-        version: Which delta statistic to compute (default: "average"); any other value raises ``ValueError``
-            - "average": Mean of delta values
-            - "smallest": Maximum delta (worst-case)
-        key: JAX random key for subsampling (required if n_points > sample_size)
+    Parameters
+    ----------
+    points : Array
+        Points on the manifold, shape ``(n_points, dim)``.
+    manifold : Manifold
+        Any manifold satisfying the ``Manifold`` protocol.
+    c : ScalarCurvature
+        Curvature, a positive scalar; a per-factor sequence for ``ProductManifold``.
+    sample_size : int, optional
+        Largest number of points used (default: 1500); larger sets are subsampled at random.
+    version : {"average", "smallest"}, optional
+        The δ statistic, as in ``compute_hyperbolic_delta`` (default: ``"average"``). Any other
+        value raises ``ValueError``.
+    key : PRNGKey or None, optional
+        Random key for the subsampling, required when ``n_points > sample_size``.
 
-    Returns:
-        Tuple of (delta, diameter, relative_delta):
-            - delta: Delta-hyperbolicity value
-            - diameter: Maximum pairwise distance in the point set
-            - relative_delta: delta / diameter (scale-invariant measure)
+    Returns
+    -------
+    tuple of Array
+        ``(delta, diameter, relative_delta)``.
 
-    Examples:
-        >>> import jax
-        >>> from hyperbolix.manifolds import Hyperboloid
-        >>> from hyperbolix.utils.helpers import get_delta
-        >>>
-        >>> # Generate random hyperboloid points
-        >>> manifold = Hyperboloid()
-        >>> key = jax.random.PRNGKey(42)
-        >>> points = jax.random.normal(key, (400, 11))
-        >>> points = jax.vmap(manifold.proj, in_axes=(0, None))(points, 1.0)
-        >>>
-        >>> # Compute delta metrics (subsampling 200 of the 400 points)
-        >>> key, subkey = jax.random.split(key)
-        >>> delta, diam, rel_delta = get_delta(
-        ...     points, manifold, c=1.0, sample_size=200, key=subkey
-        ... )
-        >>> bool(delta > 0.0) and bool(0.0 < rel_delta < 1.0)
-        True
-
-    Notes:
-        - Subsampling draws without replacement, with ``jax.random.permutation``
-        - For reproducibility, always provide the same random key
+    Examples
+    --------
+    >>> import jax
+    >>> from hyperbolix.manifolds import Hyperboloid
+    >>> from hyperbolix.utils.helpers import get_delta
+    >>>
+    >>> manifold = Hyperboloid()
+    >>> key = jax.random.PRNGKey(42)
+    >>> points = jax.random.normal(key, (400, 11))
+    >>> points = jax.vmap(manifold.proj, in_axes=(0, None))(points, 1.0)
+    >>> key, subkey = jax.random.split(key)
+    >>> delta, diam, rel_delta = get_delta(
+    ...     points, manifold, c=1.0, sample_size=200, key=subkey
+    ... )
+    >>> bool(delta > 0.0) and bool(0.0 < rel_delta < 1.0)
+    True
     """
     _check_delta_version(version)  # before the O(n²) distance matrix
     n_points = points.shape[0]
 
-    # Subsample points if necessary
     if n_points > sample_size:
         if key is None:
             raise ValueError(f"Random key required for subsampling (n_points={n_points} > sample_size={sample_size})")
-        # Random permutation of indices
         indices = jax.random.permutation(key, n_points)[:sample_size]
         sub_points = points[indices]
     else:
         sub_points = points
 
-    # Compute pairwise distances
     distmat = compute_pairwise_distances(sub_points, manifold, c)
 
-    # Compute delta-hyperbolicity
     delta = compute_hyperbolic_delta(distmat, version=version)
 
-    # Compute diameter (maximum distance)
     diam = jnp.max(distmat)
 
-    # Compute relative delta (scale-invariant)
     rel_delta = delta / diam
 
     return delta, diam, rel_delta

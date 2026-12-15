@@ -1,4 +1,4 @@
-"""Hyperbolix JAX backend - pure functional implementation."""
+"""Hyperbolic deep learning in JAX and Flax NNX."""
 
 from importlib.metadata import version as _version
 

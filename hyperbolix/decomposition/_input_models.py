@@ -1,14 +1,13 @@
-"""Input-model routing shared by :class:`HoroPCA` and :class:`CoSNE`.
+"""Input-model routing shared by ``HoroPCA`` and ``CoSNE``.
 
-One table maps each supported manifold type to the maps both classes route through: hygiene on
-the raw input, the direct isometry onto the hyperboloid (HoroPCA's working space), the one onto
-the Poincaré ball (CO-SNE's), and the one that returns the K-dimensional Poincaré result in the
-input's model. ``None`` means the identity. The isometries do not project, so the hygiene runs
-first (none is needed for ProperVelocity, which is all of ℝᵈ).
+One table maps each supported manifold type to its maps: hygiene on the raw input, the isometry
+onto the hyperboloid (HoroPCA's working space), the one onto the Poincaré ball (CO-SNE's), and
+the one that returns the K-dimensional Poincaré result in the input's model; ``None`` is the
+identity. The isometries do not project, so the hygiene runs first (ProperVelocity, all of ℝᵈ,
+needs none).
 
-Dimension key:
-  N: number of points
-  R: input representation dim (ambient D + 1 for Hyperboloid, spatial D otherwise)
+Dimension key: N number of points; R representation dim (ambient D + 1 for Hyperboloid, spatial D
+otherwise).
 """
 
 from collections.abc import Callable

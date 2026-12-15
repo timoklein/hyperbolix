@@ -1,10 +1,8 @@
-"""Shared helpers for hyperbolic nn layer modules.
+"""Shared helpers for the hyperbolic layers.
 
-Note on manifolds in layers: no layer in ``hyperbolix.nn`` takes or stores a
-manifold. A layer builds the manifold object it needs at call time, in its
-``dtype`` (the input's dtype when ``dtype`` is ``None``). Manifolds are plain
-Python classes without state — not ``nnx.Module`` — so this adds no
-parameters and nothing to the NNX state pytree.
+No layer takes or stores a manifold: each builds the manifold it needs at call time, in its
+``dtype`` (the input's when ``dtype`` is ``None``). Manifolds are stateless plain classes, so this
+adds nothing to the NNX state.
 """
 
 import operator
@@ -21,12 +19,11 @@ from jax.typing import DTypeLike
 def _cast_params_to_input_dtype(args: TupleArg, /, *, dtype: Any = None, inexact: bool = True) -> TupleArg:
     """``promote_dtype`` hook for a wrapped Flax module: cast its parameters to the input's dtype.
 
-    Flax's default promotes the input and the parameters to a common dtype, so float32
-    parameters would lift a bfloat16/float16 input to float32, and float64 parameters a float32
-    input to float64. Casting the parameters to the input's dtype at use, as :class:`HyperboloidHTCLinear`
-    does, keeps compute in the input dtype. For a float32 or float64 input with float32
-    parameters it is the cast Flax does. An integer input follows Flax's own rule (promoted to the
-    parameters' dtype, at least float32).
+    Flax's default promotes input and parameters to a common dtype, so float32 parameters would lift a
+    bfloat16 input to float32, and float64 parameters a float32 input to float64. Casting the parameters
+    to the input's dtype, as ``HyperboloidHTCLinear`` does, keeps compute in the input dtype; for a float32
+    or float64 input with float32 parameters it is the cast Flax does. An integer input follows Flax's own
+    rule (promoted to the parameters' dtype, at least float32).
     """
     inputs, *params = args
     target_dtype = inputs.dtype if dtype is None else dtype
@@ -41,13 +38,11 @@ def _cast_params_to_input_dtype(args: TupleArg, /, *, dtype: Any = None, inexact
 def _cast_batchnorm_args_to_input_dtype(args: TupleArg, /, *, dtype: Any = None, inexact: bool = True) -> TupleArg:
     """``promote_dtype`` hook for a wrapped ``nnx.BatchNorm``: the input's dtype, statistics at least float32.
 
-    ``nnx.BatchNorm`` passes ``(x, running_mean, running_var, scale, bias)``. The input, scale and
-    bias go to the input's dtype as in :func:`_cast_params_to_input_dtype`. The running statistics
-    go to the input's dtype promoted to at least float32: the batch statistics of a training step
-    are computed in at least float32 anyway, and an eval step then normalizes with the same
-    float32 statistics instead of bfloat16-rounded ones. The output is still the input's dtype.
-    For float32 and float64 inputs every argument gets the input's dtype; an integer input follows
-    Flax's own rule.
+    ``nnx.BatchNorm`` passes ``(x, running_mean, running_var, scale, bias)``. The input, scale and bias go to
+    the input's dtype as in ``_cast_params_to_input_dtype``. The running statistics go to the input's dtype
+    promoted to at least float32, the dtype the training step computes the batch statistics in, so an eval
+    step normalizes with float32 statistics instead of bfloat16-rounded ones. The output is still the
+    input's dtype. An integer input follows Flax's own rule.
     """
     inputs, mean, var, scale, bias = args
     target_dtype = inputs.dtype if dtype is None else dtype
@@ -76,14 +71,13 @@ def _is_host_number(value: Any) -> bool:
 def quotient_in_input_dtype(numerator: Any, denominator: Any, dtype: DTypeLike) -> jax.Array:
     """``numerator / denominator`` (curvature arithmetic such as ``1/c``) returned in ``dtype``.
 
-    The division runs in the wider of ``dtype`` and the dtype of the plain quotient, and is
-    rounded to ``dtype`` once. Dividing first and casting after ran ``1/c`` in a float32
-    curvature's dtype for a float64 input (off by ~1e-8); casting ``c`` first would round a float64
-    ``c`` twice for a float32 input. Host values (Python numbers, NumPy scalars and arrays) divide
-    on the host, in double precision for Python and NumPy float64 numbers, as
-    ``jnp.asarray(1.0 / c, dtype)`` did; JAX would canonicalize a NumPy float64 to float32 first
-    when x64 is off. So every case whose quotient dtype was not narrower than ``dtype`` gives the
-    value it gave before, bit for bit.
+    The division runs in the wider of ``dtype`` and the plain quotient's dtype and is rounded to ``dtype``
+    once. Dividing first and casting after would run ``1/c`` in a float32 curvature's dtype for a float64
+    input (off by ~1e-8); casting ``c`` first would round a float64 ``c`` twice for a float32 input. Host
+    values (Python numbers, NumPy scalars and arrays) divide on the host, in double precision for Python and
+    NumPy float64 numbers, where JAX with x64 off would canonicalize a NumPy float64 to float32 first.
+    Whenever the quotient's dtype is not narrower than ``dtype``, the result equals
+    ``jnp.asarray(numerator / denominator, dtype)`` bit for bit.
     """
     if _is_host_number(numerator) and _is_host_number(denominator):
         quotient = np.true_divide(numerator, denominator)
@@ -99,11 +93,11 @@ def quotient_in_input_dtype(numerator: Any, denominator: Any, dtype: DTypeLike) 
 def init_dtype(param_dtype: DTypeLike) -> jnp.dtype:
     """Dtype an init computes its scale in: float64 for float64 parameters, float32 otherwise.
 
-    An init scale spelled as a JAX op on Python numbers (``jnp.sqrt(5.0 / fan_in)``) runs in
-    float64 under ``jax_enable_x64`` and in float32 without it, and the two round differently at
-    12-23 % of layer sizes, so the same seed gave weights 1 ulp apart. Computing the scale on an
-    array of this dtype gives the values a float32 process always gave, with x64 on or off. A
-    scale that is a Python float (``(2.0 / fan_in) ** 0.5``) does not depend on x64 either.
+    An init scale spelled as a JAX op on Python numbers (``jnp.sqrt(5.0 / fan_in)``) runs in float64 under
+    ``jax_enable_x64`` and in float32 without it, and the two round differently for some layer sizes, so the
+    same seed would give weights 1 ulp apart. Computing the scale on an array of this dtype gives the values
+    of a float32 process with x64 on or off. A scale that is a Python float (``(2.0 / fan_in) ** 0.5``) does
+    not depend on x64 either.
     """
     return jnp.dtype(jnp.float64) if jnp.dtype(param_dtype) == jnp.float64 else jnp.dtype(jnp.float32)
 

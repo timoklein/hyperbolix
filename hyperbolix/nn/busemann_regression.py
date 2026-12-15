@@ -5,11 +5,9 @@ Dimension key:
   I: in_spatial (direction dim)        K: out_dim
   Ai: in_ambient (Hyperboloid in_dim = I + 1)
 
-Both heads return Euclidean logits via the Busemann point-to-horosphere distance
-(Chen et al. 2026, Eq. 8): ``u_k(x) = -alpha_k·B^{v_k}(x) + b_k``. This is the
-point-to-*horosphere* lineage (Chen/Atigh/Fan), distinct from the point-to-*hyperplane*
-MLRs ``HyperboloidFHCNNMLR`` (Bdeir et al. 2024) and ``PoincarePPMLR``
-(Shimizu et al. 2021). The Lorentz BMLR is the fastest hyperbolic MLR in the paper.
+Both heads return the Euclidean logits ``u_k(x) = -alpha_k·B^{v_k}(x) + b_k`` of the Busemann
+(point-to-horosphere) coordinate (Chen et al. 2026, Eq. 8), where ``HyperboloidFHCNNMLR`` and
+``PoincarePPMLR`` score the distance to a hyperplane.
 """
 
 import operator
@@ -26,10 +24,10 @@ from .busemann_core import _busemann_score, _init_weight_norm_params
 
 
 class HyperboloidBusemannMLR(nnx.Module):
-    """Busemann MLR classification head (Hyperboloid / Lorentz model).
+    """Busemann MLR classification head on the hyperboloid (Chen et al. 2026, Sec. 3).
 
-    Computes per-class logits ``u_k(x) = -alpha_k·B^{v_k}(x) + b_k`` from the Lorentz Busemann
-    function (point-to-horosphere distance), returning Euclidean logits — not manifold points.
+    Returns the Euclidean logits ``u_k(x) = -alpha_k·B^{v_k}(x) + b_k``, with ``B`` the Lorentz
+    Busemann function, ``alpha = exp(log_scale)`` and ``v_k`` the normalized ``kernel`` row.
 
     Parameters
     ----------
@@ -38,22 +36,15 @@ class HyperboloidBusemannMLR(nnx.Module):
     out_dim : int
         Number of classes.
     input_space : str
-        ``"manifold"`` or ``"tangent"``: a tangent vector at the origin, ``(0, v_s)`` (the
-        time slot is not read), scored where ``expmap_0`` would place it without forming the
-        hyperboloid point, whose float32 lift overflows at ``√c‖v_s‖ ≈ 45`` (c = 1); on CPU
-        with jax 0.9.1 the input gradient through it degrades from ``≈ 40``
-        (``Hyperboloid._busemann_tangent``). Static for JIT.
+        ``"manifold"`` or ``"tangent"``: a tangent vector at the origin, ``(0, v_s)`` (the time
+        slot is not read), scored where ``expmap_0`` would place it without forming the point,
+        whose float32 time coordinate overflows at ``√c‖v_s‖ ≈ 45`` (``c = 1``). Static.
     rngs : nnx.Rngs
         Random number generators for parameter initialization.
     dtype : DTypeLike or None
         Compute and output dtype (default: None, the input's dtype).
     param_dtype : DTypeLike
         Storage dtype of the trainable parameters (default: jnp.float32).
-
-    Notes
-    -----
-    Parameters use the weight-normalization split (``kernel`` directions, ``log_scale``
-    log-magnitudes ``alpha = exp(log_scale)``, ``bias``); see :func:`busemann_core._busemann_score`.
 
     References
     ----------
@@ -101,10 +92,10 @@ class HyperboloidBusemannMLR(nnx.Module):
 
 
 class PoincareBusemannMLR(nnx.Module):
-    """Busemann MLR classification head (Poincaré ball model).
+    """Busemann MLR classification head on the Poincaré ball (Chen et al. 2026, Sec. 3).
 
-    Computes per-class logits ``u_k(x) = -alpha_k·B^{v_k}(x) + b_k`` from the Poincaré Busemann
-    function (point-to-horosphere distance), returning Euclidean logits — not manifold points.
+    Returns the Euclidean logits ``u_k(x) = -alpha_k·B^{v_k}(x) + b_k``, with ``B`` the Poincaré
+    Busemann function, ``alpha = exp(log_scale)`` and ``v_k`` the normalized ``kernel`` row.
 
     Parameters
     ----------
@@ -113,9 +104,9 @@ class PoincareBusemannMLR(nnx.Module):
     out_dim : int
         Number of classes.
     input_space : str
-        ``"manifold"`` or ``"tangent"``: a tangent vector at the origin, scored where
-        ``expmap_0`` would place it without forming the ball point, whose float32 lift stops at the
-        ceiling ``√c‖v‖ ≈ 6.32`` at c = 1 (``Poincare._busemann_tangent``). Static for JIT.
+        ``"manifold"`` or ``"tangent"``: a tangent vector at the origin, scored where ``expmap_0``
+        would place it without forming the ball point, whose float32 lift stops at the ceiling
+        ``√c‖v‖ ≈ 6.32`` (``c = 1``). Static.
     rngs : nnx.Rngs
         Random number generators for parameter initialization.
     dtype : DTypeLike or None
