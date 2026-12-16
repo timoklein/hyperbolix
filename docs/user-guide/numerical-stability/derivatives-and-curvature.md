@@ -52,8 +52,9 @@ of `dist`. Its Hessian at a coincident pair is twice the metric, at every `c`, `
 `Klein.sqdist` is built the same way. On `Poincare`, `Stereographic` (both signs of `c`) and
 `Klein`, the first and second derivatives of `sqdist`, `logmap`, `ptransp`, `gyro_difference`
 and `addition`, and of `dist` away from a coincident pair, mixed derivatives in `c` included,
-are right at the origin, at coincident pairs, on one ray and at equal radii, for points up to
-scaled radius 4 (2 in `Klein` and on the sphere).
+are right at the origin, at coincident pairs, on one ray and at equal radii. The tests place
+these pairs near scaled radius 1 (the partner at about 1.3, in `Klein` 1.85), and pair the origin
+with one point at scaled radius 4 (2 in `Klein` and on the sphere).
 
 | Operation | What happens | From where | What to do |
 |---|---|---|---|
