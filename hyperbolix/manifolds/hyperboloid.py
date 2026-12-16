@@ -1121,8 +1121,8 @@ def _ptransp(
     radius ~8 in float32; ``_ptransp_spatial`` reads the scale off the polar frame and returns the spatial
     part ``w_s``. The time slot is read off tangency at ``y``, ``w₀ = ⟨y_s/y₀, w_s⟩``, and ``v₀`` is never
     read. Do not carry the time slot through ``v₀ + scale·(x₀ + y₀)``: for a target closer to the origin it
-    cancels like the coordinate along ``x̂``, and the result leaves the tangent space at ``y`` (a residual of
-    order 1 relative to ``‖w_s‖`` for a transport from scaled radius 16 to the origin in float32).
+    cancels like the coordinate along ``x̂``, and the result leaves the tangent space at ``y`` (in float32, a
+    residual of order 1 relative to ``‖w_s‖`` for a transport from scaled radius 16 to scaled radius 1).
 
     Every first and second derivative is right, at ``y = x``, on one ray and at the origin included. The
     float32 error is the rounding of the stored tangent for short steps, outward transports and transports
