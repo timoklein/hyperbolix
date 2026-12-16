@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.1] - 2026-12-16
+
 ### Added
 - `Poincare.sqdist(x, y, c)` returns the squared geodesic distance, with the Hessian of a squared distance at a coincident pair: twice the metric, `2·λ_x²·I`. `dist(x, y, c) ** 2` has a zero Hessian there. Close pairs take a series in `c·‖x − y‖²/((1 − c‖x‖²)(1 − c‖y‖²))` and farther pairs the square of `dist`'s expression, so the value keeps the accuracy of `dist`; at `c = 0` it is `4‖x − y‖²`.
 - `Stereographic.sqdist(x, y, c)` does the same at both signs of `c` and at `c = 0`, and its derivatives in `c` are continuous across zero.
