@@ -19,6 +19,7 @@ enables float64).
 
 from __future__ import annotations
 
+import functools
 import math
 
 import jax
@@ -938,6 +939,230 @@ def test_float32_grads_match_float64(c):
         g32_BD, g64_BD = np.asarray(g32, np.float64)[keep], np.asarray(g64)[keep]
         rel_B = np.linalg.norm(g32_BD - g64_BD, axis=-1) / np.linalg.norm(g64_BD, axis=-1)
         assert rel_B.max() <= 1e-4, rel_B.max()
+
+
+# ---------------------------------------------------------------------------
+# 8b. sqdist: the square of dist, with the Hessian of a squared distance at a coincident pair
+# ---------------------------------------------------------------------------
+#
+# A case is z = (x, y, c), D = 3 (two horizontal coordinates and the height). Coincident and near-coincident pairs put
+# y = x + off·x_n·u, a scaled separation of about `off`, at o and at two sampled points; far pairs are sampled at scaled
+# radius up to 3, and a vertical pair from o is 8 apart (scaled). Oracles: dist ** 2; the closed-form metric
+# I/(c·x_n²); fourth-order central differences of the float64 value, without autodiff; float64 at the same stored
+# inputs for float32.
+
+_SQ_D = 3
+_SQ_OFFSETS = (0.0, 1e-12, 1e-9, 1e-6, 1e-3)
+_SQ_CS = (0.1, 1.0, 4.0)
+
+# Measured on CPU / an A100: sqdist against dist ** 2 at most 3.4 / 3.0 ulp; the Hessian at a coincident pair against
+# twice the metric 4.1e-16 / 4.1e-16 (float64) and 1.8e-7 / 2.0e-7 (float32); the float64 Hessian against finite
+# differences 1.2e-9 on both (far pairs; 1.2e-10 near a coincident pair); float32 against float64 at most 3.3e-7 / 3.2e-7
+# (value), 2.0e-7 / 2.6e-7 (gradient) and 2.7e-7 / 3.6e-7 (Hessian).
+_SQDIST_ULPS = 16
+_SQDIST_COINCIDENT_HESS = {"float64": 2e-15, "float32": 1e-6}
+_SQDIST_FD_HESS = 1e-8
+_SQDIST_F32 = (2e-6, 2e-6, 2e-6)  # value, gradient, Hessian
+
+
+def _sqdist_cases() -> tuple[np.ndarray, list[str]]:
+    """(N, 2·D + 1) float64 rows ``z = (x, y, c)`` and the kind of each row: coincident, near or far."""
+    gen = np.random.default_rng(21)
+    rows, kinds = [], []
+    for c in _SQ_CS:
+        pts_BD, _ = _sample_halfspace(c, _SQ_D, 6, gen, a_max=3.0)
+        o_D = _o64(c, _SQ_D)
+        for x_D in (o_D, pts_BD[0], pts_BD[1]):
+            u_D = gen.normal(size=_SQ_D)
+            u_D /= np.linalg.norm(u_D)
+            for off in _SQ_OFFSETS:
+                rows.append(np.concatenate([x_D, x_D + off * x_D[-1] * u_D, [c]]))
+                kinds.append("coincident" if off == 0.0 else "near")
+        for x_D, y_D in ((pts_BD[2], pts_BD[3]), (pts_BD[4], pts_BD[5]), (o_D, o_D * math.exp(8.0))):
+            rows.append(np.concatenate([x_D, y_D, [c]]))
+            kinds.append("far")
+    return np.stack(rows), kinds
+
+
+@functools.cache
+def _sqdist_compiled(dtype_name: str, order: int):
+    """``jit(vmap)`` of ``sqdist`` (order 0), its gradient (1) or its Hessian (2) as a function of ``z = (x, y, c)``."""
+    m = HalfSpace(dtype=jnp.dtype(dtype_name))
+
+    def fn(z):
+        return m.sqdist(z[:_SQ_D], z[_SQ_D : 2 * _SQ_D], z[2 * _SQ_D])
+
+    return jax.jit(jax.vmap((fn, jax.grad(fn), jax.hessian(fn))[order]))
+
+
+def _sqdist_eval(z_NZ: np.ndarray, order: int) -> np.ndarray:
+    """Value, gradient or Hessian of ``sqdist`` at the rows, in the dtype of ``z_NZ``, returned as float64."""
+    return np.asarray(_sqdist_compiled(z_NZ.dtype.name, order)(jnp.asarray(z_NZ)), np.float64)
+
+
+def _fd_hessian_of_values(fn, z_NZ: np.ndarray, step_NZ: np.ndarray) -> np.ndarray:
+    """Fourth-order central differences of the float64 value ``fn`` (rows in, values out), no autodiff.
+
+    The diagonal takes the five-point stencil; an off-diagonal entry takes Richardson's combination
+    ``(4·D(h) - D(2h))/3`` of the four-point mixed stencil ``D``.
+    """
+    n, nz = z_NZ.shape
+    probes: list[np.ndarray] = []
+
+    def probe(*moves: tuple[int, int]) -> int:
+        zp = z_NZ.copy()
+        for i, k in moves:
+            zp[:, i] += k * step_NZ[:, i]
+        probes.append(zp)
+        return len(probes) - 1
+
+    center = probe()
+    plan = {}
+    for i in range(nz):
+        plan[i, i] = [probe((i, k)) for k in (-2, -1, 1, 2)]
+        for j in range(i + 1, nz):
+            plan[i, j] = [probe((i, si * k), (j, sj * k)) for k in (1, 2) for si, sj in ((1, 1), (1, -1), (-1, 1), (-1, -1))]
+    f = np.asarray(fn(np.concatenate(probes)), np.float64).reshape(len(probes), n)
+    hess_NZZ = np.zeros((n, nz, nz))
+    for (i, j), idx in plan.items():
+        if i == j:
+            fm2, fm1, fp1, fp2 = (f[k] for k in idx)
+            hess_NZZ[:, i, i] = (-fm2 + 16.0 * fm1 - 30.0 * f[center] + 16.0 * fp1 - fp2) / (12.0 * step_NZ[:, i] ** 2)
+        else:
+            d_h, d_2h = (
+                (f[idx[4 * m]] - f[idx[4 * m + 1]] - f[idx[4 * m + 2]] + f[idx[4 * m + 3]])
+                / (4.0 * (m + 1) ** 2 * step_NZ[:, i] * step_NZ[:, j])
+                for m in (0, 1)
+            )
+            hess_NZZ[:, i, j] = hess_NZZ[:, j, i] = (4.0 * d_h - d_2h) / 3.0
+    return hess_NZZ
+
+
+def _sq_rel(got, want) -> float:
+    """``max|got - want| / max|want|``; 0 when both are exactly 0, inf when ``got`` is not finite."""
+    got, want = np.asarray(got, np.float64), np.asarray(want, np.float64)
+    if not np.all(np.isfinite(got)):
+        return np.inf
+    scale = float(np.max(np.abs(want)))
+    err = float(np.max(np.abs(got - want)))
+    return err / scale if scale > 0 else (0.0 if err == 0 else np.inf)
+
+
+def _sq_failures(errs: list[float], kinds: list[str], bound: float) -> list[tuple[str, int, float]]:
+    return [(kinds[i], i, e) for i, e in enumerate(errs) if not e <= bound]
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64], ids=["f32", "f64"])
+def test_sqdist_is_the_squared_distance(dtype):
+    """``sqdist`` equals ``dist ** 2`` to a few ulp on the coincident, near and far cases and on 300 pairs from 1e-6 to
+    8 apart (scaled); at a coincident pair the value and the gradient in ``(x, y, c)`` are exactly 0."""
+    m = HalfSpace(dtype=dtype)
+    z_NZ, _ = _sqdist_cases()
+    x_ND, y_ND, c_N = z_NZ[:, :_SQ_D], z_NZ[:, _SQ_D : 2 * _SQ_D], z_NZ[:, 2 * _SQ_D]
+    gen = np.random.default_rng(22)
+    for c in _SQ_CS:  # pairs along random geodesics from points at scaled radius <= 3
+        pts_BD, _ = _sample_halfspace(c, _SQ_D, 100, gen, a_max=3.0)
+        dirs_BD = gen.normal(size=pts_BD.shape)
+        tang_BD = dirs_BD / np.linalg.norm(dirs_BD, axis=-1, keepdims=True) * pts_BD[:, -1:]  # metric norm 1/√c
+        sep_B1 = 10 ** gen.uniform(-6, math.log10(8.0), size=(100, 1))
+        expmap_B = jax.vmap(_H64.expmap, in_axes=(0, 0, None))
+        ends_BD = np.asarray(expmap_B(jnp.asarray(sep_B1 * tang_BD), jnp.asarray(pts_BD), c))
+        x_ND, y_ND = np.concatenate([x_ND, pts_BD]), np.concatenate([y_ND, ends_BD])
+        c_N = np.concatenate([c_N, np.full(100, c)])
+    np_dtype = _np_dtype(dtype)
+    x_ND, y_ND, c_N = (jnp.asarray(a.astype(np_dtype)) for a in (x_ND, y_ND, c_N))
+    sq_N = np.asarray(jax.jit(jax.vmap(m.sqdist))(x_ND, y_ND, c_N), np.float64)
+    d_N = np.asarray(jax.jit(jax.vmap(m.dist))(x_ND, y_ND, c_N), np.float64)
+    eps = float(jnp.finfo(dtype).eps)
+    ulps = np.abs(sq_N - d_N**2) / np.maximum(d_N**2, np.finfo(np.float64).tiny) / eps
+    assert np.all((sq_N == d_N**2) | (ulps <= _SQDIST_ULPS)), ulps.max()
+    value_and_grad = jax.jit(jax.vmap(jax.value_and_grad(m.sqdist, argnums=(0, 1, 2))))
+    leaves = jax.tree.leaves(value_and_grad(x_ND, x_ND, c_N))
+    assert all(np.all(np.asarray(leaf) == 0.0) for leaf in leaves), leaves
+
+
+def _halfspace_twice_the_metric(z_Z: np.ndarray) -> np.ndarray:
+    """``2·[[G, -G], [-G, G]]`` in ``(x, y)`` with ``G = I/(c·x_n²)``, and 0 in every ``c`` entry."""
+    x_D, c = z_Z[:_SQ_D], z_Z[2 * _SQ_D]
+    g_DD = np.eye(_SQ_D) / (c * x_D[-1] ** 2)
+    hess = np.zeros((2 * _SQ_D + 1, 2 * _SQ_D + 1))
+    hess[:_SQ_D, :_SQ_D] = hess[_SQ_D : 2 * _SQ_D, _SQ_D : 2 * _SQ_D] = 2.0 * g_DD
+    hess[:_SQ_D, _SQ_D : 2 * _SQ_D] = hess[_SQ_D : 2 * _SQ_D, :_SQ_D] = -2.0 * g_DD
+    return hess
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64], ids=["f32", "f64"])
+def test_sqdist_hessian_at_a_coincident_pair_is_twice_the_metric(dtype):
+    """At ``y = x`` the Hessian of ``sqdist`` in ``(x, y, c)`` is ``2·I/(c·x_n²)`` in each point, minus that across
+    them, and 0 in every ``c`` entry; ``dist(x, y, c) ** 2`` has Hessian 0 there."""
+    z_NZ, kinds = _sqdist_cases()
+    z_NZ = z_NZ[np.asarray(kinds) == "coincident"].astype(_np_dtype(dtype))
+    got_NZZ = _sqdist_eval(z_NZ, 2)
+    errs = [_sq_rel(got, _halfspace_twice_the_metric(z)) for got, z in zip(got_NZZ, z_NZ.astype(np.float64), strict=True)]
+    assert max(errs) <= _SQDIST_COINCIDENT_HESS[jnp.dtype(dtype).name], max(errs)
+    dist_sq = jax.hessian(lambda z: _H64.dist(z[:_SQ_D], z[_SQ_D : 2 * _SQ_D], z[2 * _SQ_D]) ** 2)
+    assert np.all(np.asarray(dist_sq(jnp.asarray(z_NZ[0], jnp.float64))) == 0.0)
+
+
+def _sqdist_steps(z_NZ: np.ndarray) -> np.ndarray:
+    """Difference steps: 1e-3 of the height for the coordinates of each point, 1e-3 of ``c`` for ``c``."""
+    step_NZ = np.empty_like(z_NZ)
+    step_NZ[:, :_SQ_D] = 1e-3 * z_NZ[:, _SQ_D - 1 : _SQ_D]
+    step_NZ[:, _SQ_D : 2 * _SQ_D] = 1e-3 * z_NZ[:, 2 * _SQ_D - 1 : 2 * _SQ_D]
+    step_NZ[:, 2 * _SQ_D] = 1e-3 * z_NZ[:, 2 * _SQ_D]
+    return step_NZ
+
+
+def test_sqdist_hessian_matches_finite_differences():
+    """Float64 Hessian in ``(x, y, c)`` at the coincident, near and far cases against fourth-order central differences
+    of the float64 value."""
+    z_NZ, kinds = _sqdist_cases()
+    got_NZZ = _sqdist_eval(z_NZ, 2)
+    want_NZZ = _fd_hessian_of_values(lambda z: _sqdist_eval(z, 0), z_NZ, _sqdist_steps(z_NZ))
+    errs = [_sq_rel(a, b) for a, b in zip(got_NZZ, want_NZZ, strict=True)]
+    assert not _sq_failures(errs, kinds, _SQDIST_FD_HESS), _sq_failures(errs, kinds, _SQDIST_FD_HESS)
+
+
+def test_sqdist_float32_matches_float64():
+    """Float32 value, gradient and Hessian in ``(x, y, c)`` against float64 at the same stored inputs."""
+    z32_NZ, kinds = _sqdist_cases()
+    z32_NZ = z32_NZ.astype(np.float32)
+    z64_NZ = z32_NZ.astype(np.float64)
+    failures = []
+    for order, bound in enumerate(_SQDIST_F32):
+        got, want = _sqdist_eval(z32_NZ, order), _sqdist_eval(z64_NZ, order)
+        errs = [_sq_rel(a, b) for a, b in zip(got, want, strict=True)]
+        failures += [(order, *f) for f in _sq_failures(errs, kinds, bound)]
+    assert not failures, failures
+
+
+def test_sqdist_curvature_derivative_is_minus_sqdist_over_c():
+    """``∂(d²)/∂c = -d²/c``, since ``d ∝ 1/√c`` in the fixed chart: the float64 gradient in ``c`` against that closed
+    form and against a central difference of the value, at every case."""
+    z_NZ, kinds = _sqdist_cases()
+    c_N = z_NZ[:, 2 * _SQ_D]
+    got_N = _sqdist_eval(z_NZ, 1)[:, 2 * _SQ_D]
+    value_N = _sqdist_eval(z_NZ, 0)
+    h_N = 1e-4 * c_N
+    zp, zm = z_NZ.copy(), z_NZ.copy()
+    zp[:, 2 * _SQ_D] += h_N
+    zm[:, 2 * _SQ_D] -= h_N
+    fd_N = (_sqdist_eval(zp, 0) - _sqdist_eval(zm, 0)) / (2.0 * h_N)
+    np.testing.assert_allclose(got_N, -value_N / c_N, rtol=1e-14, atol=0.0)
+    np.testing.assert_allclose(got_N, fd_N, rtol=1e-7, atol=0.0)
+    assert np.all(got_N[np.asarray(kinds) == "coincident"] == 0.0)
+
+
+@pytest.mark.parametrize("c", [0.0, -0.5])
+def test_sqdist_at_nonpositive_curvature_is_not_finite_like_dist(c):
+    """``dist`` needs ``c > 0`` (it divides by ``√c``): at ``c = 0`` it is ``inf``, or NaN at a coincident pair, and at
+    ``c < 0`` NaN. ``sqdist`` returns the same, never a finite (negative) value."""
+    z_NZ, _ = _sqdist_cases()
+    x_ND, y_ND = jnp.asarray(z_NZ[:, :_SQ_D]), jnp.asarray(z_NZ[:, _SQ_D : 2 * _SQ_D])
+    sq_N = np.asarray(jax.vmap(_H64.sqdist, in_axes=(0, 0, None))(x_ND, y_ND, c))
+    d_N = np.asarray(jax.vmap(_H64.dist, in_axes=(0, 0, None))(x_ND, y_ND, c))
+    assert not np.any(np.isfinite(sq_N))
+    assert np.array_equal(np.isnan(sq_N), np.isnan(d_N)) and np.array_equal(np.isinf(sq_N), np.isinf(d_N))
 
 
 # ---------------------------------------------------------------------------

@@ -407,6 +407,40 @@ class ProductManifold:
         # `safe_norm`: exact 0 with a zero gradient at x == y, where `sqrt(sum(d**2))` has an infinite one.
         return safe_norm(d_per_factor)
 
+    def sqdist(
+        self,
+        x: Float[Array, "total_dim"],
+        y: Float[Array, "total_dim"],
+        c: Curvature,
+    ) -> Float[Array, ""]:
+        """Squared product distance ``Σ d_i²``, the sum of the factors' ``sqdist``: the square of ``dist``.
+
+        Use it for squared distances in losses and second-order methods. Each factor's ``sqdist`` has the
+        Hessian of a squared distance at a coincident pair, twice that factor's metric, so the product's
+        Hessian there is twice the block-diagonal product metric; ``dist(x, y, c) ** 2`` has Hessian 0 there.
+
+        Parameters
+        ----------
+        x : Array, shape (total_dim,)
+            Product point.
+        y : Array, shape (total_dim,)
+            Product point.
+        c : sequence of float or Array
+            One curvature per factor, as in ``dist``.
+
+        Returns
+        -------
+        Array, scalar
+            ``d(x, y)²``.
+        """
+        cs = self._validate_c(c)
+        x, y = self._cast(x), self._cast(y)
+        x_parts, y_parts = self.split(x), self.split(y)
+        sq_per_factor = jnp.stack(
+            [m.sqdist(xp, yp, c_i) for m, xp, yp, c_i in zip(self._factors, x_parts, y_parts, cs, strict=True)]
+        )
+        return jnp.sum(sq_per_factor)
+
     def dist_0(
         self,
         x: Float[Array, "total_dim"],

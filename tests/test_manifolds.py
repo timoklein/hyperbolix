@@ -733,6 +733,76 @@ def test_dist_0(manifold_and_c, tolerance: tuple[float, float], uniform_points: 
     assert jnp.allclose(d1, d2, atol=atol, rtol=rtol)
 
 
+def test_sqdist_is_the_squared_distance(manifold_and_c, uniform_points: jnp.ndarray) -> None:
+    """``sqdist`` equals ``dist ** 2`` to a few ulp on every manifold of the fixture, and is exactly 0 at ``x == y``."""
+    manifold, c = manifold_and_c
+    x, y = _split(uniform_points, 2)
+    sq = np.asarray(jax.jit(jax.vmap(manifold.sqdist, in_axes=(0, 0, None)))(x, y, c), np.float64)
+    d = np.asarray(jax.jit(jax.vmap(manifold.dist, in_axes=(0, 0, None)))(x, y, c), np.float64)
+    eps = float(jnp.finfo(uniform_points.dtype).eps)
+    # Measured at most 4.1 ulp on CPU and 4.8 on an A100 (float32 Hyperboloid, dim 2).
+    assert np.all(np.abs(sq - d**2) <= 16 * eps * d**2), float(np.max(np.abs(sq - d**2) / d**2) / eps)
+    assert np.all(np.asarray(jax.vmap(manifold.sqdist, in_axes=(0, 0, None))(x, x, c)) == 0.0)
+
+
+def _euclidean_sqdist_cases() -> tuple[np.ndarray, list[str]]:
+    """(N, 2·D + 1) float64 rows ``z = (x, y, c)``, D = 4: coincident pairs, pairs 1e-12 to 1e-3 apart, far pairs."""
+    gen = np.random.default_rng(31)
+    rows, kinds = [], []
+    for scale in (1.0, 100.0):
+        x_D = scale * gen.normal(size=4)
+        u_D = gen.normal(size=4)
+        u_D /= np.linalg.norm(u_D)
+        for off in (0.0, 1e-12, 1e-9, 1e-6, 1e-3):
+            rows.append(np.concatenate([x_D, x_D + off * scale * u_D, [0.0]]))
+            kinds.append("coincident" if off == 0.0 else "near")
+        rows.append(np.concatenate([x_D, scale * gen.normal(size=4), [1.0]]))
+        kinds.append("far")
+    return np.stack(rows), kinds
+
+
+def test_euclidean_sqdist_hessian_is_twice_the_metric_everywhere() -> None:
+    """``Euclidean.sqdist`` has Hessian ``2·[[I, -I], [-I, I]]`` in ``(x, y)`` and 0 in ``c``, at coincident, near and
+    far pairs, in float32 and float64; second differences of the float64 value (exact for a quadratic, step 1/2)
+    agree; ``dist ** 2`` has Hessian 0 at a coincident pair. Float32 values match float64 at the same stored inputs."""
+    z_NZ, kinds = _euclidean_sqdist_cases()
+    n_z = z_NZ.shape[1]
+    want = np.zeros((n_z, n_z))
+    want[:8, :8] = 2.0 * np.block([[np.eye(4), -np.eye(4)], [-np.eye(4), np.eye(4)]])
+    values = {}
+    for dtype in (jnp.float32, jnp.float64):
+        m = hj.manifolds.Euclidean(dtype=dtype)
+
+        def fn(z, m=m):
+            return m.sqdist(z[:4], z[4:8], z[8])
+
+        z_cast = jnp.asarray(z_NZ, dtype)
+        hess = np.asarray(jax.jit(jax.vmap(jax.hessian(fn)))(z_cast))
+        assert np.array_equal(hess, np.broadcast_to(want, hess.shape)), (dtype, kinds)
+        values[dtype] = np.asarray(jax.vmap(fn)(z_cast), np.float64)
+    fn64 = jax.jit(jax.vmap(lambda z: hj.manifolds.Euclidean(dtype=jnp.float64).sqdist(z[:4], z[4:8], z[8])))
+    h = 0.5
+    for z_Z, kind in zip(z_NZ, kinds, strict=True):
+        fd = np.zeros((n_z, n_z))
+        for i in range(n_z):
+            for j in range(n_z):
+                probes = []
+                for si, sj in ((1, 1), (1, -1), (-1, 1), (-1, -1)):
+                    zp = z_Z.copy()
+                    zp[i] += si * h
+                    zp[j] += sj * h
+                    probes.append(zp)
+                f = np.asarray(fn64(jnp.asarray(np.stack(probes))))
+                fd[i, j] = (f[0] - f[1] - f[2] + f[3]) / (4.0 * h * h)
+        np.testing.assert_allclose(fd, want, rtol=0.0, atol=1e-9 * max(1.0, float(z_Z @ z_Z)), err_msg=kind)
+    z32_64 = jnp.asarray(z_NZ, jnp.float32).astype(jnp.float64)
+    stored64 = np.asarray(jax.vmap(lambda z: hj.manifolds.Euclidean(dtype=jnp.float64).sqdist(z[:4], z[4:8], z[8]))(z32_64))
+    eps32 = float(jnp.finfo(jnp.float32).eps)
+    assert np.all(np.abs(values[jnp.float32] - stored64) <= 4 * eps32 * stored64)
+    dist_sq = jax.hessian(lambda z: hj.manifolds.Euclidean(dtype=jnp.float64).dist(z[:4], z[4:8], z[8]) ** 2)
+    assert np.all(np.asarray(dist_sq(jnp.asarray(z_NZ[0]))) == 0.0)
+
+
 def test_hyperboloid_lorentzian_sqdist(
     hyperboloid_and_c, tolerance: tuple[float, float], hyperboloid_points: jnp.ndarray
 ) -> None:

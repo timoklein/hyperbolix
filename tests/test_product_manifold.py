@@ -23,7 +23,9 @@ from flax import nnx
 from hyperbolix import LearnableCurvature
 from hyperbolix.manifolds import (
     Euclidean,
+    HalfSpace,
     Hyperboloid,
+    Klein,
     Manifold,
     Poincare,
     ProductManifold,
@@ -271,18 +273,20 @@ class TestCurvatureSequenceValidation:
             dtype=jnp.float64,
         )
 
-    def test_scalar_c_raises(self, fixed_product, rng):
+    @pytest.mark.parametrize("method", ["dist", "sqdist"])
+    def test_scalar_c_raises(self, fixed_product, rng, method):
         x = _make_product_point(fixed_product, rng, FIXED_CS)
         y = _make_product_point(fixed_product, rng, FIXED_CS)
         with pytest.raises(TypeError, match="sequence"):
-            fixed_product.dist(x, y, 0.0)  # type: ignore[arg-type]
+            getattr(fixed_product, method)(x, y, 0.0)
 
-    def test_wrong_length_raises(self, fixed_product, rng):
+    @pytest.mark.parametrize("method", ["dist", "sqdist"])
+    def test_wrong_length_raises(self, fixed_product, rng, method):
         x = _make_product_point(fixed_product, rng, FIXED_CS)
         y = _make_product_point(fixed_product, rng, FIXED_CS)
         too_short = (1.0,) * (fixed_product.n_factors + 1)
         with pytest.raises(ValueError, match="curvatures"):
-            fixed_product.dist(x, y, too_short)
+            getattr(fixed_product, method)(x, y, too_short)
 
     def test_satisfies_manifold_protocol(self, fixed_product):
         """ProductManifold satisfies the structural ``Manifold`` protocol.
@@ -609,6 +613,193 @@ class TestDistMinIsNotAMetric:
         assert d_xz > d_xy + d_yz, "dist_min unexpectedly satisfies the triangle inequality here"
         # The L2 aggregator on the same triple does satisfy it — the defect is the aggregator's.
         assert float(two_factor.dist(x, z, cs)) <= float(two_factor.dist(x, y, cs)) + float(two_factor.dist(y, z, cs)) + 1e-9
+
+
+# ===========================================================================
+# 5c. sqdist: the sum of the factors' sqdist, the square of dist
+#
+# The second-derivative checks use a product of chart models, Poincare(2) x Klein(2) x HalfSpace(2) x Euclidean(2),
+# whose metrics have closed forms in the stored coordinates, as a function of z = (x, y, c) with one curvature per
+# factor. Cases: coincident pairs, pairs 1e-12 to 1e-3 apart, and far pairs. Oracles: the block-diagonal metric,
+# fourth-order central differences of the float64 value (no autodiff), float64 at the same stored inputs.
+# ===========================================================================
+
+_SQ_DIMS = (2, 2, 2, 2)
+_SQ_TOTAL = sum(_SQ_DIMS)
+_SQ_CS = ((1.0, 0.5, 2.0, 0.0), (0.1, 2.0, 0.3, 0.0))
+
+
+def _sq_chart_product(dtype) -> ProductManifold:
+    return ProductManifold(
+        (Poincare(dtype=dtype), 2),
+        (Klein(dtype=dtype), 2),
+        (HalfSpace(dtype=dtype), 2),
+        (Euclidean(dtype=dtype), 2),
+        dtype=dtype,
+    )
+
+
+def _sq_chart_point(gen: np.random.Generator, cs) -> np.ndarray:
+    """A point of the chart product: ball points at scaled radius below 1, a half-space height in [0.5, 2]."""
+    ball = [gen.normal(size=2) for _ in range(2)]
+    ball = [0.4 * b / np.linalg.norm(b) * gen.uniform(0.2, 1.0) / np.sqrt(c) for b, c in zip(ball, cs[:2], strict=True)]
+    half = np.array([gen.normal(), gen.uniform(0.5, 2.0)])
+    return np.concatenate([*ball, half, gen.normal(size=2)])
+
+
+def _sq_chart_cases() -> tuple[np.ndarray, list[str]]:
+    """(N, 2·T + 4) float64 rows ``z = (x, y, c_1..c_4)`` and the kind of each row: coincident, near or far."""
+    gen = np.random.default_rng(41)
+    rows, kinds = [], []
+    for cs in _SQ_CS:
+        for _ in range(2):
+            x_T = _sq_chart_point(gen, cs)
+            u_T = gen.normal(size=_SQ_TOTAL)
+            u_T /= np.linalg.norm(u_T)
+            for off in (0.0, 1e-12, 1e-9, 1e-6, 1e-3):
+                rows.append(np.concatenate([x_T, x_T + off * u_T, cs]))
+                kinds.append("coincident" if off == 0.0 else "near")
+            rows.append(np.concatenate([x_T, _sq_chart_point(gen, cs), cs]))
+            kinds.append("far")
+    return np.stack(rows), kinds
+
+
+def _sq_chart_fn(dtype):
+    product = _sq_chart_product(dtype)
+    return lambda z: product.sqdist(z[:_SQ_TOTAL], z[_SQ_TOTAL : 2 * _SQ_TOTAL], tuple(z[2 * _SQ_TOTAL + i] for i in range(4)))
+
+
+def _sq_chart_eval(z_NZ: np.ndarray, order: int) -> np.ndarray:
+    fn = _sq_chart_fn(jnp.dtype(z_NZ.dtype))
+    fn = (fn, jax.grad(fn), jax.hessian(fn))[order]
+    return np.asarray(jax.jit(jax.vmap(fn))(jnp.asarray(z_NZ)), np.float64)
+
+
+def _sq_chart_metric(x_T: np.ndarray, cs) -> np.ndarray:
+    """The block-diagonal product metric at ``x`` in the stored coordinates."""
+    g = np.zeros((_SQ_TOTAL, _SQ_TOTAL))
+    p, k, h, _ = (x_T[2 * i : 2 * i + 2] for i in range(4))
+    g[0:2, 0:2] = (2.0 / (1.0 - cs[0] * p @ p)) ** 2 * np.eye(2)
+    gap = 1.0 - cs[1] * k @ k
+    g[2:4, 2:4] = np.eye(2) / gap + cs[1] * np.outer(k, k) / gap**2
+    g[4:6, 4:6] = np.eye(2) / (cs[2] * h[-1] ** 2)
+    g[6:8, 6:8] = np.eye(2)
+    return g
+
+
+def _sq_fd_hessian_of_values(fn, z_NZ: np.ndarray, step_NZ: np.ndarray) -> np.ndarray:
+    """Fourth-order central differences of the float64 value ``fn`` (rows in, values out), no autodiff: the five-point
+    stencil on the diagonal, Richardson's ``(4·D(h) - D(2h))/3`` of the four-point mixed stencil ``D`` off it."""
+    n, nz = z_NZ.shape
+    probes: list[np.ndarray] = []
+
+    def probe(*moves: tuple[int, int]) -> int:
+        zp = z_NZ.copy()
+        for i, k in moves:
+            zp[:, i] += k * step_NZ[:, i]
+        probes.append(zp)
+        return len(probes) - 1
+
+    center = probe()
+    plan = {}
+    for i in range(nz):
+        plan[i, i] = [probe((i, k)) for k in (-2, -1, 1, 2)]
+        for j in range(i + 1, nz):
+            plan[i, j] = [probe((i, si * k), (j, sj * k)) for k in (1, 2) for si, sj in ((1, 1), (1, -1), (-1, 1), (-1, -1))]
+    f = np.asarray(fn(np.concatenate(probes)), np.float64).reshape(len(probes), n)
+    hess_NZZ = np.zeros((n, nz, nz))
+    for (i, j), idx in plan.items():
+        if i == j:
+            fm2, fm1, fp1, fp2 = (f[k] for k in idx)
+            hess_NZZ[:, i, i] = (-fm2 + 16.0 * fm1 - 30.0 * f[center] + 16.0 * fp1 - fp2) / (12.0 * step_NZ[:, i] ** 2)
+        else:
+            d_h, d_2h = (
+                (f[idx[4 * m]] - f[idx[4 * m + 1]] - f[idx[4 * m + 2]] + f[idx[4 * m + 3]])
+                / (4.0 * (m + 1) ** 2 * step_NZ[:, i] * step_NZ[:, j])
+                for m in (0, 1)
+            )
+            hess_NZZ[:, i, j] = hess_NZZ[:, j, i] = (4.0 * d_h - d_2h) / 3.0
+    return hess_NZZ
+
+
+def _sq_rel(got, want) -> float:
+    """``max|got - want| / max|want|``; 0 when both are exactly 0, inf when ``got`` is not finite."""
+    got, want = np.asarray(got, np.float64), np.asarray(want, np.float64)
+    if not np.all(np.isfinite(got)):
+        return np.inf
+    scale, err = float(np.max(np.abs(want))), float(np.max(np.abs(got - want)))
+    return err / scale if scale > 0 else (0.0 if err == 0 else np.inf)
+
+
+# Measured on CPU / an A100: sqdist against dist ** 2 at most 1.9 / 2.3 ulp over the fixture's products; the Hessian
+# at a coincident pair against twice the metric 1.8e-16 / 1.8e-16 (float64) and 7.8e-8 / 1.3e-7 (float32); the float64
+# Hessian against finite differences 7.1e-8 / 7.5e-8 (far pairs, the differences' rounding; 6.3e-13 near a coincident
+# pair); float32 against float64 at most 1.3e-7 / 1.3e-7 (value), 4.3e-7 / 9.6e-7 (gradient) and 2.5e-6 / 3.8e-6
+# (Hessian, far pairs).
+_SQ_PRODUCT_ULPS = 16
+_SQ_PRODUCT_COINCIDENT_HESS = {"float64": 2e-15, "float32": 1e-6}
+_SQ_PRODUCT_FD_HESS = 5e-7
+_SQ_PRODUCT_F32 = (1e-6, 4e-6, 1.5e-5)  # value, gradient, Hessian
+
+
+class TestSqdist:
+    def test_sqdist_is_the_sum_of_the_factors_and_the_square_of_dist(self, product, rng, cs):
+        """``sqdist`` is the sum of the factors' ``sqdist`` (bit for bit) and equals ``dist ** 2`` to a few ulp; at
+        ``x == y`` its value and gradient are exactly 0."""
+        eps = float(jnp.finfo(product.dtype).eps)
+        for _ in range(8):
+            x = _make_product_point(product, rng, cs)
+            y = _make_product_point(product, rng, cs)
+            sq = product.sqdist(x, y, cs)
+            pairs = zip(product.factors, product.split(x), product.split(y), cs, strict=True)
+            parts = [m.sqdist(a, b, c) for m, a, b, c in pairs]
+            assert sq == jnp.sum(jnp.stack(parts))
+            d = float(product.dist(x, y, cs))
+            assert abs(float(sq) - d**2) <= _SQ_PRODUCT_ULPS * eps * d**2, (float(sq), d**2)
+        value, grad = jax.value_and_grad(product.sqdist, argnums=(0, 1))(x, x, cs)
+        assert value == 0.0 and all(np.all(np.asarray(g) == 0.0) for g in grad)
+
+    @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64], ids=["f32", "f64"])
+    def test_sqdist_hessian_at_a_coincident_pair_is_twice_the_product_metric(self, dtype):
+        """At ``y = x`` the Hessian in ``(x, y, c)`` is ``2·[[G, -G], [-G, G]]`` with ``G`` the block-diagonal metric
+        of Poincare x Klein x HalfSpace x Euclidean, and 0 in every curvature entry; ``dist ** 2`` has Hessian 0."""
+        z_NZ, kinds = _sq_chart_cases()
+        z_NZ = z_NZ[np.asarray(kinds) == "coincident"].astype(np.dtype(jnp.dtype(dtype).name))
+        got_NZZ = _sq_chart_eval(z_NZ, 2)
+        for z_Z, got_ZZ in zip(z_NZ.astype(np.float64), got_NZZ, strict=True):
+            g = _sq_chart_metric(z_Z[:_SQ_TOTAL], z_Z[2 * _SQ_TOTAL :])
+            want = np.zeros_like(got_ZZ)
+            want[: 2 * _SQ_TOTAL, : 2 * _SQ_TOTAL] = 2.0 * np.block([[g, -g], [-g, g]])
+            assert _sq_rel(got_ZZ, want) <= _SQ_PRODUCT_COINCIDENT_HESS[jnp.dtype(dtype).name], (z_Z, _sq_rel(got_ZZ, want))
+        product = _sq_chart_product(jnp.float64)
+        z = jnp.asarray(z_NZ[0], jnp.float64)
+        cs = tuple(z[2 * _SQ_TOTAL + i] for i in range(4))
+        dist_sq = jax.hessian(lambda p: product.dist(p[:_SQ_TOTAL], p[_SQ_TOTAL:], cs) ** 2)
+        assert np.all(np.asarray(dist_sq(z[: 2 * _SQ_TOTAL])) == 0.0)
+
+    def test_sqdist_hessian_matches_finite_differences(self):
+        """Float64 Hessian in ``(x, y, c)`` at the coincident, near and far cases against fourth-order central
+        differences of the float64 value."""
+        z_NZ, kinds = _sq_chart_cases()
+        step_NZ = np.full_like(z_NZ, 5e-4)  # the ball points are at scaled radius below 1, the heights at least 0.5
+        c_NF = z_NZ[:, 2 * _SQ_TOTAL :]
+        step_NZ[:, 2 * _SQ_TOTAL :] = np.where(c_NF > 0, 1e-3 * c_NF, 1e-3)  # Euclidean's c = 0 is ignored
+        got_NZZ = _sq_chart_eval(z_NZ, 2)
+        want_NZZ = _sq_fd_hessian_of_values(lambda z: _sq_chart_eval(z, 0), z_NZ, step_NZ)
+        errs = [_sq_rel(a, b) for a, b in zip(got_NZZ, want_NZZ, strict=True)]
+        bad = [(kinds[i], i, e) for i, e in enumerate(errs) if not e <= _SQ_PRODUCT_FD_HESS]
+        assert not bad, bad
+
+    def test_sqdist_float32_matches_float64(self):
+        """Float32 value, gradient and Hessian in ``(x, y, c)`` against float64 at the same stored inputs."""
+        z32_NZ, kinds = _sq_chart_cases()
+        z32_NZ = z32_NZ.astype(np.float32)
+        bad = []
+        for order, bound in enumerate(_SQ_PRODUCT_F32):
+            got, want = _sq_chart_eval(z32_NZ, order), _sq_chart_eval(z32_NZ.astype(np.float64), order)
+            errs = [_sq_rel(a, b) for a, b in zip(got, want, strict=True)]
+            bad += [(order, kinds[i], i, e) for i, e in enumerate(errs) if not e <= bound]
+        assert not bad, bad
 
 
 # ===========================================================================

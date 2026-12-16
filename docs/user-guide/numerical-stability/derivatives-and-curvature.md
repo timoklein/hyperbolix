@@ -49,10 +49,11 @@ points and tiny separations, at every `c`.
 `sqdist` returns the squared distance as one smooth function: near a coincident pair it is a
 series in `c·s²`, with `s² = ‖x − y‖² / ((1 − c‖x‖²)(1 − c‖y‖²))`, and farther apart the square
 of `dist`. Its Hessian at a coincident pair is twice the metric, at every `c`, `c = 0` included.
-`Klein.sqdist` is built the same way. On `Poincare`, `Stereographic` (both signs of `c`) and
-`Klein`, the first and second derivatives of `sqdist`, `logmap`, `ptransp`, `gyro_difference`
-and `addition`, and of `dist` away from a coincident pair, mixed derivatives in `c` included,
-are right at the origin, at coincident pairs, on one ray and at equal radii. The tests place
+`Klein.sqdist` and `HalfSpace.sqdist` are built the same way, `Euclidean.sqdist` is
+`‖x − y‖²`, and `ProductManifold.sqdist` is the sum of its factors' `sqdist`. On `Poincare`,
+`Stereographic` (both signs of `c`) and `Klein`, the first and second derivatives of `sqdist`,
+`logmap`, `ptransp`, `gyro_difference` and `addition`, and of `dist` away from a coincident
+pair, mixed derivatives in `c` included, are right at the origin, at coincident pairs, on one ray and at equal radii. The tests place
 these pairs near scaled radius 1 (the partner at about 1.3, in `Klein` 1.85), and pair the origin
 with one point at scaled radius 4 (2 in `Klein` and on the sphere).
 
