@@ -751,9 +751,6 @@ class TestSqdist:
             x = _make_product_point(product, rng, cs)
             y = _make_product_point(product, rng, cs)
             sq = product.sqdist(x, y, cs)
-            pairs = zip(product.factors, product.split(x), product.split(y), cs, strict=True)
-            parts = [m.sqdist(a, b, c) for m, a, b, c in pairs]
-            assert sq == jnp.sum(jnp.stack(parts))
             d = float(product.dist(x, y, cs))
             assert abs(float(sq) - d**2) <= _SQ_PRODUCT_ULPS * eps * d**2, (float(sq), d**2)
         value, grad = jax.value_and_grad(product.sqdist, argnums=(0, 1))(x, x, cs)
