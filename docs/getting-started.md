@@ -60,8 +60,8 @@ d2 = dist_jit(x, y, 1.0)  # no recompilation
 
 A manifold stores no curvature, so every call takes `c`. A positive `c` means sectional
 curvature `-c`: a larger `c` is more curved, and the geometry approaches Euclidean space as `c`
-approaches 0. The hyperbolic models require `c > 0` (`Poincare().dist` returns NaN at `c = 0`);
-only `Stereographic` also accepts `c = 0` and `c < 0`. Start with a curvature between 0.1 and
+approaches 0. The hyperbolic models require `c > 0`; only `Stereographic` also accepts `c = 0`
+and `c < 0`. Start with a curvature between 0.1 and
 1.0, since the best value depends on the problem, or learn it with `LearnableCurvature`
 ([Working with curvature](user-guide/manifolds.md#working-with-curvature)).
 
