@@ -326,8 +326,9 @@ def _ptransp(
     With the tangent lift of ``_expmap``, ``PT^PV_{x→y}(v) = PT^H_{X→Y}(V)[1:]`` exactly, and
     ``hyperboloid._ptransp_spatial`` takes ``(v, X, Y)`` without forming ``V₀``. It uses the
     closed form when either point has scaled radius ``≤ 0.1`` and the polar frame of the pair
-    otherwise; both have correct first and second derivatives. A long transport toward the origin
-    keeps a float32 error of about ``eps·cosh(a)`` relative to ``‖v‖``, ``a`` the scaled radius of ``x``.
+    otherwise; both have correct first and second derivatives. Where the geodesic passes closer to the
+    origin than ``x`` (a long inward transport, or two far points at a wide angle), the float32 error is of
+    order ``eps·cosh(a)`` relative to ``‖v‖``, ``a`` the larger scaled radius of the two points.
 
     Args:
         v: PV tangent vector at x, shape (dim,)

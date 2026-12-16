@@ -1069,9 +1069,10 @@ def _ptransp_spatial(
     * Do not use the closed form for every pair: for two far points its denominator ``1/c + x₀y₀ - ⟨x_s, y_s⟩``
       cancels from ``O(cosh²a)`` operands and can reach zero, an ``inf`` result, at scaled radius 10 in float32.
 
-    For a target closer to the origin than ``x`` the sum ``v_s + scale·(x_s + y_s)`` cancels along ``x̂``, so a
-    long inward transport keeps a float32 error of about ``eps·cosh(a)`` relative to ``‖v‖``, ``a`` the scaled
-    radius of ``x``. Short steps and transports along a sphere or outward are not affected.
+    The sum ``v_s + scale·(x_s + y_s)`` cancels along ``x̂`` whenever the geodesic from ``x`` to ``y`` passes
+    closer to the origin than ``x``: for a target closer to the origin, and for two far points at a wide angle.
+    There the float32 error is of order ``eps·cosh(a)`` relative to ``‖v‖``, ``a`` the larger scaled radius of
+    the two points. Short steps and radially outward transports keep the rounding of the stored tangent.
 
     Args:
         v_s_D: Spatial part of a tangent vector at x, shape (dim,)
@@ -1125,9 +1126,9 @@ def _ptransp(
     residual of order 1 relative to ``‖w_s‖`` for a transport from scaled radius 16 to scaled radius 1).
 
     Every first and second derivative is right, at ``y = x``, on one ray and at the origin included. The
-    float32 error is the rounding of the stored tangent for short steps, outward transports and transports
-    along a sphere, and about ``eps·cosh(a)`` relative to ``‖v‖`` for a long transport toward the origin
-    from scaled radius ``a``.
+    float32 error is the rounding of the stored tangent for short steps and radially outward transports. Where
+    the geodesic passes closer to the origin than ``x`` (a long inward transport, or two far points at a wide
+    angle) it is of order ``eps·cosh(a)`` relative to ``‖v‖``, ``a`` the larger scaled radius of the two points.
 
     Args:
         v: Tangent vector at x, shape (dim+1,); the time slot is ignored
