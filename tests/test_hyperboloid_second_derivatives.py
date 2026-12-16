@@ -837,6 +837,73 @@ def test_curvature_derivative_is_continuous_at_scaled_radius_0_1(name: str, c: f
         assert abs(raw[1] - raw[0]) <= 1e-6 * abs(raw[0]), raw
 
 
+def _ptransp_loss(model: str, dtype):
+    """``<g, PT(v; x, y)_s>`` as a function of ``z = (v_s, x_s, y_s, c)``, the time slots rebuilt from ``c``."""
+    g_D = jnp.asarray(_G_D, dtype=dtype)
+    if model == "pv":
+        return lambda z: g_D @ pv_impl._ptransp(z[:D], z[D : 2 * D], z[2 * D : 3 * D], z[3 * D])
+
+    def loss(z):
+        v_s, x_s, y_s, c = z[:D], z[D : 2 * D], z[2 * D : 3 * D], z[3 * D]
+        x_A, y_A = _lift(x_s, c), _lift(y_s, c)
+        return g_D @ hyp_impl._ptransp(jnp.concatenate([(x_s @ v_s / x_A[0])[None], v_s]), x_A, y_A, c)[1:]
+
+    return loss
+
+
+@pytest.mark.parametrize("model", ["hyperboloid", "pv"])
+@pytest.mark.parametrize("which", ["x", "y"])
+def test_ptransp_is_smooth_across_scaled_radius_0_1(model: str, which: str) -> None:
+    """Float64: ``x`` (or ``y``) at ``√c·‖p_s‖ = 0.1·(1 ∓ 1e-6)``, where the closed form near the origin meets the
+    polar frame, the partner at scaled radius 1 or 5 off the ray, ``c`` in ``CURVATURES``. The value, gradient and
+    Hessian of ``<g, PT_s>`` in ``(v_s, x_s, y_s, c)`` change across the seam by at most twice what the same step
+    changes them on the near side (measured: the same to two digits)."""
+    fn = _ptransp_loss(model, jnp.float64)
+    evals = (jax.jit(fn), jax.jit(jax.grad(fn)), jax.jit(jax.hessian(fn)))
+    v_D = np.array([0.3, -0.7, 0.5])
+    for c in CURVATURES:
+        for partner in (1.0, 5.0):
+            far_s = np.sinh(partner) / np.sqrt(c) * _unit(_E + 2 * _E2)
+            if which == "y":  # a tangent of unit size at the far x: its radial part scaled by cosh
+                x_hat = far_s / np.linalg.norm(far_s)
+                t_D = (v_D - (v_D @ x_hat) * x_hat) + (v_D @ x_hat) * np.cosh(partner) * x_hat
+            else:
+                t_D = v_D
+            out = {}
+            for side, s in (("inner2", 1 - 3e-6), ("inner", 1 - 1e-6), ("outer", 1 + 1e-6)):
+                seam_s = 0.1 * s / np.sqrt(c) * _E
+                x_s, y_s = (seam_s, far_s) if which == "x" else (far_s, seam_s)
+                z = jnp.asarray(np.concatenate([t_D, x_s, y_s, [c]]))
+                out[side] = [np.asarray(f(z)) for f in evals]
+            for k, name in enumerate(("value", "gradient", "hessian")):
+                jump = np.max(np.abs(out["outer"][k] - out["inner"][k]))
+                step = np.max(np.abs(out["inner"][k] - out["inner2"][k]))
+                assert jump <= 2.0 * step + 1e-12 * np.max(np.abs(out["inner"][k])), (c, partner, name, jump, step)
+
+
+@pytest.mark.parametrize("model", ["hyperboloid", "pv"])
+def test_float32_ptransp_derivatives_are_finite_with_one_point_near_the_origin_and_one_far(model: str) -> None:
+    """One point at scaled radius 0, 1e-20 or 0.05, the other at 30 to 43, in both orders, ``c`` in ``CURVATURES``:
+    the float32 value, gradient and Hessian of ``<g, PT_s>`` in ``(v_s, x_s, y_s, c)`` are finite. The closed form is
+    selected; the polar frame's arm is computed too and must not put an overflow into the value or its derivatives.
+    At ``c = 0.1`` the lift's ``‖p_s‖²`` overflows from scaled radius 43.9, so 43 is the largest radius."""
+    fn = _ptransp_loss(model, jnp.float32)
+    value, grad, hess = (jax.jit(jax.vmap(f)) for f in (fn, jax.grad(fn), jax.hessian(fn)))
+    rows = []
+    for c in CURVATURES:
+        for near in (0.0, 1e-20, 0.05):
+            for far in (30.0, 37.0, 43.0):
+                near_s, far_s = near / np.sqrt(c) * _U, np.sinh(far) / np.sqrt(c) * _E
+                rows.append(np.concatenate([_G_D, near_s, far_s, [c]]))
+                x_hat = _E
+                t_D = (_G_D - (_G_D @ x_hat) * x_hat) + (_G_D @ x_hat) * np.cosh(far) * x_hat
+                rows.append(np.concatenate([t_D, far_s, near_s, [c]]))
+    z_NZ = jnp.asarray(np.stack(rows), dtype=jnp.float32)
+    for name, f in (("value", value), ("gradient", grad), ("hessian", hess)):
+        got = np.asarray(f(z_NZ))
+        assert np.all(np.isfinite(got)), (name, np.argwhere(~np.isfinite(got.reshape(len(rows), -1)))[:, 0])
+
+
 @pytest.mark.parametrize("c", [1.0, 0.1])
 def test_float32_lorentzian_sqdist_gradient_is_finite_for_a_far_partner(c: float) -> None:
     """A near point (scaled radius 0.05) against partners at scaled radius 20 to 80 in 64 directions: the float32

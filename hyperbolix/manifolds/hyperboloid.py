@@ -502,13 +502,9 @@ class _PolarFrame(NamedTuple):
     """
 
     sqrt_c: Float[Array, ""]
-    # --- per point; `_ptransp_spatial` reads these, each only for a point outside the near region
+    # --- per point
     r_x: Float[Array, ""]  # ‖x_s‖ = sinh(a)/√c
-    r_y: Float[Array, ""]
-    r_x_pos: Float[Array, ""]  # max(r_x, MIN_NORM)
-    r_y_pos: Float[Array, ""]
-    x_hat_D: Float[Array, "dim"]  # x_s / r_x_pos (zero vector at the origin)
-    y_hat_D: Float[Array, "dim"]
+    x_hat_D: Float[Array, "dim"]  # x_s / max(r_x, MIN_NORM) at every radius (zero vector at the origin)
     x_time: Float[Array, ""]  # x₀ = cosh(a)/√c, the stored time coordinate
     sinh_half_gap: Float[Array, ""]  # P = sinh((a - b)/2); ±inf or NaN for an overflowed time coordinate
     # --- regions
@@ -518,7 +514,7 @@ class _PolarFrame(NamedTuple):
     x_dir_D: Float[Array, "dim"]  # x_s / r_x_dir
     y_dir_D: Float[Array, "dim"]
     w_D: Float[Array, "dim"]  # x̂ - ŷ
-    r_x_dir: Float[Array, ""]  # r_x_pos, or 1 where near_sel and x is near the origin
+    r_x_dir: Float[Array, ""]  # max(r_x, MIN_NORM), or 1 where near_sel and x is near the origin
     r_y_dir: Float[Array, ""]
     q_scale: Float[Array, ""]  # k = √c·√r_x·√r_y/2
     chord_sq: Float[Array, ""]  # ‖x̂ - ŷ‖² as a sum of squares
@@ -597,7 +593,6 @@ def _polar_frame(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c
         0.5 * u_gap / (jnp.sqrt(u_x) * jnp.sqrt(u_y)),
     )
     x_hat_D = x_s_D / r_x_pos
-    y_hat_D = y_s_D / r_y_pos
 
     # --- unit vectors and chord; divisor 1 in a pair that every reader takes elsewhere ------------------------
     near_sel = pair_near & ~overflowed
@@ -622,11 +617,7 @@ def _polar_frame(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c
     return _PolarFrame(
         sqrt_c=sqrt_c,
         r_x=r_x,
-        r_y=r_y,
-        r_x_pos=r_x_pos,
-        r_y_pos=r_y_pos,
         x_hat_D=x_hat_D,
-        y_hat_D=y_hat_D,
         x_time=x_time,
         sinh_half_gap=sinh_half_gap,
         pair_near=pair_near,
@@ -1050,19 +1041,37 @@ def _ptransp_spatial(
 ) -> Float[Array, "dim"]:
     """Spatial part of ``PT_{x→y}(v)``; ``_ptransp`` adds the time slot, proper velocity returns this as is.
 
-    The closed form is ``v + scale·(x + y)``, ``scale = ⟨v, y⟩_L/(1/c - ⟨x, y⟩_L)``. Split ``v_s = rho·x̂ + perp``.
-    For a target closer to the origin than ``x``, the coordinate along ``x̂`` cancels; its value is
-    ``rad_rem = (rho/x₀)·(x₀ + y₀)/(2·C²)``, ``C = cosh(θ/2)``. Where ``rad_rem/rho ≥ 1/2`` the closed form
-    ``v_s + scale·(y_s + x_s)`` is kept; elsewhere the coordinate along ``x̂`` is set to ``rad_rem`` explicitly,
-    removing its ``eps·|rho|`` rounding. Three regions for the scalars (threshold ``_NEAR_ORIGIN``):
+    Dimension key:
+        D: spatial dim
 
-    1. ``x`` near the origin: the Cartesian closed form, where nothing cancels.
-    2. ``x`` far, ``y`` near: ``x``'s radial split and plain products with ``y``, exact derivatives at ``y`` = 0.
-    3. both far: ``_polar_frame``'s gap and directions, with ``C² = 1 + g² + q²`` and the chord, ``q``, ``S``
-       and ``C`` as sums of squares, never squared norms (zero Hessian on a pair on one ray).
+    The transport is ``v + scale·(x + y)`` with ``scale = ⟨v, y⟩_L/(1/c - ⟨x, y⟩_L)``. For two far points both
+    Minkowski products cancel from ``O(cosh²a)`` operands, so the scale is read off the polar frame. Write
+    ``θ = √c·d(x, y)``, ``S = sinh(θ/2)``, ``C = cosh(θ/2)``, split ``v_s = rho·x̂ + perp(v)``, and take ``S·cos φ``
+    and ``perp_y`` from ``_logmap_direction``. Since ``1/c - ⟨x, y⟩_L = 2·C²/c`` and ``⟨v, y⟩_L`` is
+    ``sinh(θ)/√c`` times the component of ``v`` along the geodesic, eliminating ``v₀`` through tangency gives::
 
-    Regions 1 and 2 are fed the origin where they are not selected, so their unselected branches pass no NaN
-    into the gradient.
+        scale = -(S·cos φ/C)·rho/x₀ + (c/2)·⟨perp(v), perp_y⟩/C²
+
+    Every factor is bounded and no ``S`` is divided by. Where either point is within ``_NEAR_ORIGIN`` of the
+    origin the literal closed form is taken instead, with ``v₀ = ⟨x_s/x₀, v_s⟩``: nothing cancels there, and
+    the frame's unit directions have derivatives that grow like ``1/r`` at a point near the origin.
+    Invariants:
+
+    * ``perp_y`` meets ``perp(v)``, never ``v_s``: below angular resolution ``perp_y`` carries a radial
+      component of rounding size, which ``v``'s radial part would amplify into the scale.
+    * The angular term divides by ``C`` twice: ``C² ≈ e^θ/4`` is at the edge of the float32 range for the
+      farthest pairs whose time coordinates are representable.
+    * The closed form is fed the origin and ``v_s = 0`` where it is not selected, so its products stay finite
+      at any radius and pass no NaN into the gradient.
+    * The selection is ``near_sel``, not ``pair_near``: an overflowed time coordinate on a small spatial part
+      goes to the frame, which propagates it, instead of the closed form, which divides by it and returns
+      ``v_s``.
+    * Do not use the closed form for every pair: for two far points its denominator ``1/c + x₀y₀ - ⟨x_s, y_s⟩``
+      cancels from ``O(cosh²a)`` operands and can reach zero, an ``inf`` result, at scaled radius 10 in float32.
+
+    For a target closer to the origin than ``x`` the sum ``v_s + scale·(x_s + y_s)`` cancels along ``x̂``, so a
+    long inward transport keeps a float32 error of about ``eps·cosh(a)`` relative to ``‖v‖``, ``a`` the scaled
+    radius of ``x``. Short steps and transports along a sphere or outward are not affected.
 
     Args:
         v_s_D: Spatial part of a tangent vector at x, shape (dim,)
@@ -1072,89 +1081,32 @@ def _ptransp_spatial(
     """
     dtype = x_A.dtype
     c = jnp.asarray(c, dtype=dtype)
-    sqrt_c = jnp.sqrt(c)
     inv_c = jnp.asarray(1.0, dtype=dtype) / c
     x_s_D, y_s_D = x_A[1:], y_A[1:]
-    x_near = sqrt_c * safe_norm(x_s_D) <= _NEAR_ORIGIN
-    y_near = sqrt_c * safe_norm(y_s_D) <= _NEAR_ORIGIN
-    origin_A = _create_origin(c, x_A.shape[0] - 1, dtype=dtype)
+    frame = _polar_frame(x_A, y_A, c)
+    near = frame.near_sel
 
-    # --- region 1: Cartesian ------------------------------------------------------------------------
-    # Fed the origin where it is not selected, so its products stay finite at any radius.
-    cart_x_A = jnp.where(x_near, x_A, origin_A)
-    cart_y_A = jnp.where(x_near, y_A, origin_A)
-    cart_v_s_D = jnp.where(x_near, v_s_D, jnp.zeros_like(v_s_D))
-    cart_v0 = jnp.dot(cart_x_A[1:] / cart_x_A[0], cart_v_s_D, precision=MATMUL_PRECISION)
+    # Either point near the origin: the literal closed form, fed the origin where it is not selected.
+    origin_A = _create_origin(c, x_A.shape[0] - 1, dtype=dtype)
+    cart_x_A = jnp.where(near, x_A, origin_A)
+    cart_y_A = jnp.where(near, y_A, origin_A)
+    cart_v_s_D = jnp.where(near, v_s_D, jnp.zeros_like(v_s_D))
+    cart_v0 = jnp.dot(cart_x_A[1:] / cart_x_A[0], cart_v_s_D, precision=MATMUL_PRECISION)  # tangency at x
     cart_xy = jnp.dot(cart_x_A[1:], cart_y_A[1:], precision=MATMUL_PRECISION)
-    cart_vy = -cart_v0 * cart_y_A[0] + jnp.dot(cart_v_s_D, cart_y_A[1:], precision=MATMUL_PRECISION)
+    cart_vy = -cart_v0 * cart_y_A[0] + jnp.dot(cart_v_s_D, cart_y_A[1:], precision=MATMUL_PRECISION)  # ⟨v, y⟩_L
     cart_scale = cart_vy / (inv_c + cart_x_A[0] * cart_y_A[0] - cart_xy)
     cartesian_s_D = cart_v_s_D + cart_scale * (cart_x_A[1:] + cart_y_A[1:])
 
-    # --- shared by regions 2 and 3: the split of v along and across x_hat ------------------------
-    # `perp_D` only ever meets another vector in a dot product; the result keeps `v_s_D` itself.
-    frame = _polar_frame(x_A, y_A, c)
-    x_hat_D = frame.x_hat_D  # x_s / floor_at(r_x, MIN_NORM)
+    # Elsewhere: the scale from the polar frame. x_dir_D is x̂ wherever this arm is selected.
+    s_cos_phi, perp_y_D = _logmap_direction(frame)
+    rho = jnp.dot(v_s_D, frame.x_dir_D, precision=MATMUL_PRECISION)
+    perp_v_D = v_s_D - rho * frame.x_dir_D
+    angular_v = jnp.dot(perp_v_D, perp_y_D, precision=MATMUL_PRECISION)
     x_time_pos = floor_at(frame.x_time, MIN_NORM)
-    rho = jnp.dot(v_s_D, x_hat_D, precision=MATMUL_PRECISION)
-    perp_D = v_s_D - rho * x_hat_D
+    scale = -(s_cos_phi / frame.cosh_half) * rho / x_time_pos + (0.5 * c) * (angular_v / frame.cosh_half) / frame.cosh_half
+    frame_s_D = v_s_D + scale * (x_s_D + y_s_D)
 
-    rho_over_time = rho / x_time_pos  # tau = sqrt(c) * (intrinsic radial component)
-
-    # --- region 2 scalars: x far, y near the origin ----------------------------------------------
-    use_hybrid = (~x_near) & y_near
-    hyb_y_A = jnp.where(use_hybrid, y_A, origin_A)
-    hyb_y_time, hyb_y_s_D = hyb_y_A[0], hyb_y_A[1:]
-    hyb_xy = jnp.dot(x_hat_D, hyb_y_s_D, precision=MATMUL_PRECISION)  # <x_hat, y_s>
-    hyb_denom = inv_c + frame.x_time * hyb_y_time - frame.r_x * hyb_xy  # 1/c - <x, y>_L > 0.9*x0*y0
-    hyb_perp_y = jnp.dot(perp_D, hyb_y_s_D, precision=MATMUL_PRECISION)
-    hyb_scale_perp = hyb_perp_y / hyb_denom
-    # <v, y>_L = rho*(<x_hat, y_s> - (r_x/x0)*y0) + <perp, y_s>, after eliminating v0 through tangency.
-    hyb_scale = (rho * hyb_xy - rho_over_time * (frame.r_x * hyb_y_time) + hyb_perp_y) / hyb_denom
-    hyb_cosh_half_sq = (0.5 * c) * hyb_denom  # C**2 = c*denom/2
-    hyb_rad_rem = rho_over_time * (0.5 * (frame.x_time + hyb_y_time) / hyb_cosh_half_sq)
-
-    # --- region 3 scalars: both far --------------------------------------------------------------
-    # From sums of squares, not squared norms (zero Hessian on a pair on one ray):
-    # C**2 = 1 + g**2 + q**2 and S*cos(phi)*C = g*sqrt(1 + g**2) + q**2*x0/r_x.
-    gap = frame.sinh_half_gap  # g = sinh((a - b)/2), cancellation-free
-    diff_D = frame.y_hat_D - x_hat_D
-    sum_D = x_hat_D + frame.y_hat_D
-    chord_sq = _sqnorm(diff_D)  # 4*sin^2(psi/2)
-    csum_sq = _sqnorm(sum_D)  # 4*cos^2(psi/2)
-    q_half = (0.5 * sqrt_c) * (jnp.sqrt(frame.r_x_pos) * jnp.sqrt(frame.r_y_pos))
-    q_sq = (q_half * q_half) * chord_sq  # sinh(a)*sinh(b)*sin^2(psi/2)
-    cosh_half_sq = 1.0 + gap * gap + q_sq  # C**2 = cosh^2(theta/2) >= 1
-    # S*cos(phi)/C, a ratio of sums bounded by coth(a) <= 10 in this region.
-    s_cos_phi_over_cosh = (gap * jnp.sqrt(1.0 + gap * gap) + q_sq * (frame.x_time / frame.r_x_pos)) / cosh_half_sq
-    # perp_y = r_y*[(csum^2/4)*(y_hat - x_hat) + (chord^2/4)*(x_hat + y_hat)] (`_logmap_direction`'s form).
-    perp_y_D = frame.r_y_pos * ((0.25 * csum_sq) * diff_D + (0.25 * chord_sq) * sum_D)
-    # `perp_y` must meet `perp(v)`, never `v_s`: below angular resolution `perp_y` can carry a
-    # rounding-sized radial component, which v's radial part would amplify into the scale.
-    angular_v = jnp.dot(perp_D, perp_y_D, precision=MATMUL_PRECISION)
-    scale_perp = (0.5 * c) * angular_v / cosh_half_sq
-    scale = -s_cos_phi_over_cosh * rho_over_time + scale_perp
-    rad_rem = rho_over_time * (0.5 * (frame.x_time + y_A[0]) / cosh_half_sq)  # (rho/x0)*(x0 + y0)/(2*C^2)
-
-    # --- regions 2 and 3: select the scalars, assemble once ----------------------------------------
-    far_scale_perp = jnp.where(y_near, hyb_scale_perp, scale_perp)
-    far_scale = jnp.where(y_near, hyb_scale, scale)
-    far_rad_rem = jnp.where(y_near, hyb_rad_rem, rad_rem)
-    far_cosh_half_sq = jnp.where(y_near, hyb_cosh_half_sq, cosh_half_sq)
-    # rad_rem/rho = (x0 + y0)/(2*C^2*x0) >= 1/2: the closed form v_s + scale*(x_s + y_s) loses at most
-    # a factor 2 along x_hat and is kept. Written so that a NaN takes the other arm.
-    keep_closed = (frame.x_time + y_A[0]) >= frame.x_time * far_cosh_half_sq
-    zero, one = jnp.zeros_like(rho), jnp.ones_like(rho)
-    shift = jnp.where(keep_closed, zero, far_rad_rem - rho)
-    kept_D = v_s_D + shift * x_hat_D  # v_s itself where the closed form is kept
-    measured = jnp.dot(kept_D, x_hat_D, precision=MATMUL_PRECISION)
-    correction = jnp.where(keep_closed, zero, far_rad_rem - measured)
-    # Closed form kept:  v_s + scale*(y_s + x_s)
-    # otherwise:         t + (rad_rem - <t, x_hat>)*x_hat + scale_perp*x_s + scale*y_s
-    x_alone = jnp.where(keep_closed, zero, far_scale_perp)
-    x_with_y = jnp.where(keep_closed, one, zero)
-    far_s_D = kept_D + correction * x_hat_D + x_alone * x_s_D + far_scale * (y_s_D + x_with_y * x_s_D)
-
-    return jnp.where(x_near, cartesian_s_D, far_s_D)
+    return jnp.where(near, cartesian_s_D, frame_s_D)
 
 
 def _ptransp(
@@ -1166,9 +1118,16 @@ def _ptransp(
     """Parallel transport of the tangent vector ``v`` from ``x`` to ``y`` (Lou et al. 2020).
 
     ``PT_{x→y}(v) = v + ⟨v, y⟩_L/(1/c - ⟨x, y⟩_L)·(x + y)``. The literal spelling cancels from geodesic
-    radius ~8 in float32; ``_ptransp_spatial`` evaluates the spatial part without it. The time slot is read
-    off tangency at ``y``, ``w₀ = ⟨y_s/y₀, w_s⟩``. ``v₀`` is never read. The remaining float32 error is the
-    rounding of the stored tangent itself, and every second derivative is right, at ``y = x`` included.
+    radius ~8 in float32; ``_ptransp_spatial`` reads the scale off the polar frame and returns the spatial
+    part ``w_s``. The time slot is read off tangency at ``y``, ``w₀ = ⟨y_s/y₀, w_s⟩``, and ``v₀`` is never
+    read. Do not carry the time slot through ``v₀ + scale·(x₀ + y₀)``: for a target closer to the origin it
+    cancels like the coordinate along ``x̂``, and the result leaves the tangent space at ``y`` (a residual of
+    order 1 relative to ``‖w_s‖`` for a transport from scaled radius 16 to the origin in float32).
+
+    Every first and second derivative is right, at ``y = x``, on one ray and at the origin included. The
+    float32 error is the rounding of the stored tangent for short steps, outward transports and transports
+    along a sphere, and about ``eps·cosh(a)`` relative to ``‖v‖`` for a long transport toward the origin
+    from scaled radius ``a``.
 
     Args:
         v: Tangent vector at x, shape (dim+1,); the time slot is ignored
@@ -1179,8 +1138,8 @@ def _ptransp(
     res_s_D = _ptransp_spatial(v[1:], x, y, c)
     # Divide first: the unscaled dot product can overflow while the tangent is representable.
     res0 = jnp.dot(y[1:] / y[0], res_s_D, precision=MATMUL_PRECISION)
-    # An x₀ = inf on a small spatial part divides every scale by inf and returns v_s, a finite wrong
-    # result; keep such an input loud. (y₀ = inf already gives NaN on its own.)
+    # An overflowed x₀ already gives a NaN spatial part (the frame takes such a pair, see `near_sel`); the closed
+    # form would divide every scale by it and return v_s, finite and wrong. Keep the time slot loud regardless.
     res0 = jnp.where(jnp.isfinite(x[0]), res0, jnp.nan)
     return jnp.concatenate([res0[None], res_s_D])
 

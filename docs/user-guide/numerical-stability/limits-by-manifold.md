@@ -25,13 +25,15 @@ or the proper-velocity model, which have no ceiling.
 
 Below these limits, `dist`, `sqdist`, `logmap`, `expmap`, `ptransp`, `tangent_inner`,
 `tangent_norm`, `busemann` and `gyro_difference` lose no digits to cancellation, also for two far
-points that lie close together.
+points that lie close together. The one exception is a long transport toward the origin, the
+`ptransp` row below.
 
 | Operation | What happens | From where | What to do |
 |---|---|---|---|
 | any operation on a stored point | Storing rounds the point: a displacement below `eps · sinh(a) / √c` is lost, and no formula recovers it. | float32: a distance of 1 between two points at the same radius in different directions is off by a median 4e-4 at `a = 12` and a few percent at `a = 16.6` | float64 for points this far out |
 | your own formula with `minkowski_inner(x, y)` | It subtracts two huge numbers; every digit of the result is noise. | `√c · (d(0,x) + d(0,y) − d(x,y))` above 15.9 (float32) or 36.0 (float64) | build it from `dist`, `logmap`, `ptransp`, `gyro_difference` or `busemann` |
 | `addition(neg(x), y)` for far `x ≈ y` | The error is `eps · cosh²(a) / √c`, however close the two points are. | float32: 0.9 to 2.6 at `a = 9` | `gyro_difference(x, y, c)` |
+| `ptransp(v, x, y)` with `y` much closer to the origin than `x` | The part of `v` along `x`'s direction cancels: the error is about `eps · cosh(a)` relative to `‖v‖`. Short steps are not affected. | float32, `c = 1`, A100: 1.2e-3 from `a = 10` to the origin, 1.6e-2 from `a = 12` | float64 for long transports from far points |
 | `tangent_proj`, `egrad2rgrad` on an arbitrary ambient vector | They lose digits at large radius; the digits were never in the vector, so no formula does better. | large `a` | pass a vector that is tangent already: the output of `logmap` or `ptransp` |
 | `proj`, `dist_0` | The time coordinate, or the distance, becomes `inf`. | `a ≈ 45` (float32), 356 (float64) | a model that gets here has diverged: bound what feeds the layer |
 | `logmap_0` | The result becomes `inf`. | `a ≈ 89` (float32), 710 (float64) | as above |
