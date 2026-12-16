@@ -30,7 +30,17 @@ Ungar. "A Gyrovector Space Approach to Hyperbolic Geometry." 2009.
 import jax.numpy as jnp
 from jaxtyping import Array, Float
 
-from ..utils.math_utils import _arsinhc, _origin_far_c, asinh, floor_at, safe_hypot_norm, safe_norm, safe_sqrt
+from ..utils.math_utils import (
+    _arsinhc,
+    _arsinhc_series,
+    _origin_far_c,
+    _origin_series_mask,
+    asinh,
+    floor_at,
+    safe_hypot_norm,
+    safe_norm,
+    safe_sqrt,
+)
 from ..utils.precision import MATMUL_PRECISION
 from ._base import ManifoldBase, _point_dim, default_atol
 from ._gyrovector_core import _boundary_divisor_floor, _proj, _proj_batch
@@ -151,6 +161,33 @@ def _dist(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) ->
     """
     _, _, _, s2 = _pair(x, y, c)
     return asinh(safe_sqrt(s2)) / jnp.sqrt(c)
+
+
+def _sqdist(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
+    """Squared geodesic distance ``d(x, y)² = q·arsinhc(S²)²``, with ``q = N/(g_x·g_y)`` and ``S² = c·q``.
+
+    ``_dist`` is ``arsinh(S)/√c``, and ``arsinh(S)² = S²·arsinhc(S²)²``, so ``d² = q·arsinhc(S²)²`` without a
+    division by ``c``. Below the series seam (``S² < 1/16``) the value is the rational ``q``, a sum of
+    non-negative terms over the gaps, times the Maclaurin series of ``arsinh(S)/S``, squared: no root, so it is
+    exactly 0 at ``x == y`` and its Hessian there is twice the Klein metric. Above the seam it is ``_dist``
+    squared, from ``_pair``'s pieces in ``_pair``'s spelling, so far pairs keep ``dist``'s accuracy. A double
+    ``where`` gives the unselected closed form ``S² = 1`` and ``c = 1``, so ``sqrt`` is never differentiated at 0,
+    at a coincident pair or at ``c = 0``, where the value is the flat ``‖x - y‖²``.
+    """
+    g_x = _gap(x, c)
+    g_y = _gap(y, c)
+    w_D = y - x
+    w2 = jnp.dot(w_D, w_D, precision=MATMUL_PRECISION)
+    xw = jnp.dot(x, w_D, precision=MATMUL_PRECISION)
+    n = g_x * w2 + c * xw * xw
+    g_prod = g_x * g_y
+    s2 = c * n / g_prod
+    series = _origin_series_mask(s2)  # False on NaN: a NaN pair takes the closed form and stays NaN
+    zero = jnp.zeros_like(s2)
+    ratio = _arsinhc_series(jnp.where(series, s2, zero))  # its argument is below the seam
+    near = (jnp.where(series, n / g_prod, zero) * ratio) * ratio
+    far_dist = asinh(jnp.sqrt(jnp.where(series, jnp.ones_like(s2), s2))) / jnp.sqrt(_origin_far_c(s2, c))
+    return jnp.where(series, near, far_dist * far_dist)
 
 
 def _dist_0(x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
@@ -438,6 +475,32 @@ class Klein(ManifoldBase):
     def dist_0(self, x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
         """Geodesic distance from the origin."""
         return _dist_0(self._cast(x), self._cast_c(c))
+
+    def sqdist(self, x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
+        """Squared geodesic distance ``d(x, y)²``.
+
+        Computes ``q·arsinhc(c·q)²`` with ``q = (g_x‖y - x‖² + c⟨x, y - x⟩²)/(g_x·g_y)``, ``g_x = 1 - c‖x‖²``
+        and ``arsinhc(t) = arcsinh(√t)/√t``, which is the square of ``dist``. Use it for squared distances in
+        losses and second-order methods. At a coincident pair its Hessian is twice the Klein metric, while
+        ``dist(x, y, c) ** 2`` has Hessian 0 there, because ``dist`` has a kink at ``x == y`` where its value
+        and gradient are 0. Close pairs take a series without a root; farther pairs take ``dist``'s
+        cancellation-free expression, squared, so the accuracy is ``dist``'s up to the ball's ceiling.
+
+        Parameters
+        ----------
+        x : Array, shape (dim,)
+            Point of the Klein ball.
+        y : Array, shape (dim,)
+            Point of the Klein ball.
+        c : float or Array
+            Curvature (positive).
+
+        Returns
+        -------
+        Array, scalar
+            ``d(x, y)²``.
+        """
+        return _sqdist(self._cast(x), self._cast(y), self._cast_c(c))
 
     # -- Exp / log maps ------------------------------------------------------
 

@@ -46,8 +46,18 @@ derivatives in `(v, x, c)` are right at `v = 0` and at tiny tangents, and across
 `Stereographic`. `logmap` normalizes no direction, so its derivatives are right at coincident
 points and tiny separations, at every `c`.
 
+`sqdist` returns the squared distance as one smooth function: near a coincident pair it is a
+series in `c·s²`, with `s² = ‖x − y‖² / ((1 − c‖x‖²)(1 − c‖y‖²))`, and farther apart the square
+of `dist`. Its Hessian at a coincident pair is twice the metric, at every `c`, `c = 0` included.
+`Klein.sqdist` is built the same way. On `Poincare`, `Stereographic` (both signs of `c`) and
+`Klein`, the first and second derivatives of `sqdist`, `logmap`, `ptransp`, `gyro_difference`
+and `addition`, and of `dist` away from a coincident pair, mixed derivatives in `c` included,
+are right at the origin, at coincident pairs, on one ray and at equal radii, for points up to
+scaled radius 4 (2 in `Klein` and on the sphere).
+
 | Operation | What happens | From where | What to do |
 |---|---|---|---|
+| `dist(x, y, c)` at a coincident pair, on `Poincare`, `Stereographic` and `Klein` | The distance has a kink, so `dist ** 2` has a zero Hessian. | `y = x` exactly | `sqdist(x, y, c)` for second derivatives |
 | Jacobian of `Poincare.expmap` in the tangent, below the ceiling | The relative error is of the order of `eps · λ_x`, with `λ_x` the conformal factor at the base point; for long steps `eps · sinh(θ) / 2`, with `θ` the scaled step length. | float32, median 7.8e-5 to 9.6e-5 at `a = 10` | float64 for far base points |
 | gradients at points on the `proj` cap: `Poincare.expmap` and `Klein.expmap` in the base point, `Poincare.addition` in `y`, `Klein.addition` with one capped point | Some float32 gradients are wrong, from the rounding of the capped inputs. | relative error up to 1.0 (1.3 for `Klein.addition`) | keep points below the ceiling: float64, or the hyperboloid |
 | derivative in `c` of `dist_0` at a capped point | The cap is a relative margin, so `∂d_0/∂c = −atanh(1 − eps^0.75) / c^1.5`. | | nothing |

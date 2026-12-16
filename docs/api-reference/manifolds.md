@@ -72,6 +72,14 @@ $$d(x, y) = \frac{2}{\sqrt{c}}\operatorname{arcsinh}\!\left(\frac{\sqrt{c}\,\lVe
 It is accurate up to the ceiling of the ball, beyond which a stored point cannot be told from
 the boundary ([Poincaré ball limits](../user-guide/numerical-stability/limits-by-manifold.md#poincare-ball)).
 
+`sqdist(x, y, c)` returns the squared distance $d(x, y)^2$. Take second derivatives of a
+squared distance through it: at a coincident pair its Hessian is twice the metric,
+$2\lambda_x^2 I$ with $\lambda_x = 2/(1-c\lVert x\rVert^2)$, while `dist(x, y, c) ** 2` has a
+zero Hessian there, because `dist` has a kink at $x = y$. Near a coincident pair `sqdist` is a
+series in $c\,s^2$, with $s^2 = \lVert x-y\rVert^2/\big((1-c\lVert x\rVert^2)(1-c\lVert y\rVert^2)\big)$;
+farther apart it is the square of the expression above, so it keeps the accuracy of `dist`.
+`Stereographic`, `Klein` and `ProperVelocity` have the same method.
+
 `busemann(x, v, c)` returns the point-to-horosphere coordinate $B^v(x)$ in closed form, for a
 unit ideal direction $v\in\mathbb{S}^{n-1}$ (Chen et al. 2026, "Hyperbolic Busemann Neural
 Networks"), the horosphere counterpart of the point-to-hyperplane scores `compute_mlr` and
@@ -128,8 +136,10 @@ form for $c > 0$ and another for $c \le 0$, and at $c=0$ both have the value and
 in `c` of the plain polynomial, also when an operand is zero
 ([Curvature near zero](../user-guide/numerical-stability/derivatives-and-curvature.md#curvature-near-zero)).
 
-Beyond the protocol, `Stereographic` provides `conformal_factor`, `gyration`, `geodesic`,
-`geodesic_unit` and `antipode`. The $\kappa$-GCN layers of Bachmann et al. and their building
+Beyond the protocol, `Stereographic` provides `sqdist`, `conformal_factor`, `gyration`,
+`geodesic`, `geodesic_unit` and `antipode`. `sqdist` is the squared distance with the Hessian
+of a squared distance at a coincident pair, as on `Poincare`, at every sign of `c`; at $c = 0$
+it is $4\lVert x-y\rVert^2$, and its derivatives in `c` are continuous across zero. The $\kappa$-GCN layers of Bachmann et al. and their building
 blocks (`mobius_matvec`, the weighted gyromidpoint, `dist2plane`, `sproj`, `inv_sproj`) are not
 included. To train a signed curvature, use `LearnableCurvature(parameterization="identity")`.
 Bachmann et al. recommend double precision: `Stereographic(dtype=jnp.float64)`.
@@ -204,7 +214,7 @@ that isomorphism an isometry, with sectional curvature $-c$. A PV point is any v
 $\mathbb{R}^n$: there is no boundary and no constraint to drift from, so no projection is needed
 after an update, and the retraction is $x + v$.
 
-`dist`, `logmap`, `expmap`, `addition`, `gyro_difference` and `ptransp` are computed on the
+`dist`, `sqdist`, `logmap`, `expmap`, `addition`, `gyro_difference` and `ptransp` are computed on the
 hyperboloid, through the isometry $x\mapsto(\sqrt{1/c+\lVert x\rVert^2},x)$; a tangent vector
 $v\in T_x$ lifts to $(\langle x,v\rangle/X_0,v)$, with $X_0$ the time coordinate of the lifted
 point. The PV result is the spatial part of the hyperboloid result, so the accuracy and the
@@ -253,7 +263,9 @@ $$d(x, y) = \frac{1}{\sqrt{c}}\,\operatorname{arsinh}\sqrt{\frac{c\,\big[g_x\lVe
 whose numerator is a sum of non-negative terms: the formula never forms
 $1 - c\langle x, y\rangle$ and needs no `acosh` or `atanh` near 1. `logmap` and `ptransp` are
 built from the same quantity, and `expmap` is also evaluated without cancellation (Mao et al.
-2024; Zhang et al. 2026).
+2024; Zhang et al. 2026). `sqdist(x, y, c)` returns $d(x, y)^2$ from the same quantity, as a
+series near a coincident pair, so its Hessian there is twice the metric; `dist(x, y, c) ** 2`
+has a zero Hessian there.
 
 Beyond the protocol, `Klein` provides three Einstein operations:
 

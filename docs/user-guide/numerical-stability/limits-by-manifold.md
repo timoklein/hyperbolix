@@ -47,12 +47,12 @@ result, so a diverged model shows.
 
 Every operation converts to the hyperboloid, computes there and converts back, and the
 conversion is exact. The hyperboloid table therefore holds for `ProperVelocity` too, except that
-`ProperVelocity.dist_0` stays correct when every coordinate is below 1.1e-19. `dist(x, x)` and
-`logmap(x, x)` are exactly zero with a finite gradient.
+`ProperVelocity.dist_0` stays correct when every coordinate is below 1.1e-19. `dist(x, x)`,
+`sqdist(x, x)` and `logmap(x, x)` are exactly zero with a finite gradient.
 
 ## Poincaré ball
 
-Below the ceiling, `dist`, `logmap`, `addition`, `expmap` and `ptransp` lose no digits near
+Below the ceiling, `dist`, `sqdist`, `logmap`, `addition`, `expmap` and `ptransp` lose no digits near
 the boundary. `addition`, `expmap` and the layers already project their result.
 
 | Operation | What happens | From where | What to do |
@@ -74,11 +74,11 @@ represent: the antipode of the origin.
 | Operation | What happens | From where | What to do |
 |---|---|---|---|
 | `logmap(y, x, c)` with `y` the antipode of `x` | NaN: the map has no value there. | exactly antipodal | none needed 0.01 rad short of it |
-| `dist` of a nearly antipodal pair | The distance saturates at `π / √|c|` and its gradient vanishes. | approaching antipodal | do not optimize through nearly antipodal pairs |
+| `dist` and `sqdist` of a nearly antipodal pair | The distance saturates at `π / √|c|` and its gradient vanishes. | approaching antipodal | do not optimize through nearly antipodal pairs |
 
 ## Klein
 
-`dist`, `logmap`, `ptransp` and `gyro_difference` lose no digits to cancellation, and their
+`dist`, `sqdist`, `logmap`, `ptransp` and `gyro_difference` lose no digits to cancellation, and their
 error does not depend on how close the two points are.
 
 | Operation | What happens | From where | What to do |

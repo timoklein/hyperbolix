@@ -39,6 +39,7 @@ from jaxtyping import Array, Float
 from ..utils.math_utils import (
     MIN_NORM,
     _arsinhc,
+    _arsinhc_series,
     _artanhc,
     _cosh_sqrt,
     _origin_far_c,
@@ -157,6 +158,40 @@ def _dist(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) ->
         c: Curvature (positive)
     """
     return _dist_mobius_direct(x, y, c)
+
+
+def _sqdist(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
+    """Squared geodesic distance ``d(x, y)² = 4·s²·arsinhc(c·s²)²``, with ``s² = ‖x - y‖²/(B_x·B_y)``.
+
+    ``_dist_mobius_direct`` is ``d = 2·arcsinh(√t)/√c`` with ``t = c·s²``, and ``arcsinh(√t)² = t·arsinhc(t)²``.
+    Below the series seam (``t < 1/16``) the value is the rational ``s²`` times the Maclaurin series of
+    ``arcsinh(√t)/√t``, squared: no root, so it is exactly 0 at ``x == y`` and its Hessian there is ``2·λ_x²·I``,
+    twice the metric. Above the seam it is ``_dist_mobius_direct``'s expression squared, built from the same
+    ``‖x - y‖²`` and floored ``B_x``, ``B_y``, so far pairs keep ``dist``'s accuracy; do not form ``1 - c⟨x, y⟩``.
+    A double ``where`` gives the unselected closed form ``‖x - y‖² = 1`` and ``c = 1``, so ``sqrt`` is never
+    differentiated at 0, at a coincident pair or at ``c = 0``, where the value is the flat ``4‖x - y‖²``.
+
+    Args:
+        x: Poincaré ball point, shape (dim,)
+        y: Poincaré ball point, shape (dim,)
+        c: Curvature (positive)
+    """
+    # The pieces of `_dist_mobius_direct`, in its spelling.
+    diff_sq = jnp.sum((y - x) ** 2)
+    floor_b = _boundary_divisor_floor(x, c)
+    one_minus_cx = floor_at(1.0 - c * jnp.dot(x, x, precision=MATMUL_PRECISION), floor_b)
+    one_minus_cy = floor_at(1.0 - c * jnp.dot(y, y, precision=MATMUL_PRECISION), floor_b)
+    gap_prod = one_minus_cx * one_minus_cy
+    s_sq = diff_sq / gap_prod
+    t = c * s_sq
+    series = _origin_series_mask(t)  # False on NaN: a NaN pair takes the closed form and stays NaN
+    zero = jnp.zeros_like(t)
+    ratio = _arsinhc_series(jnp.where(series, t, zero))  # its argument is below the seam
+    near = 4.0 * ((jnp.where(series, s_sq, zero) * ratio) * ratio)
+    sqrt_c = jnp.sqrt(_origin_far_c(t, c))
+    num = jnp.sqrt(jnp.where(series, jnp.ones_like(diff_sq), diff_sq))
+    far_dist = 2.0 * asinh(sqrt_c * num / jnp.sqrt(gap_prod)) / sqrt_c
+    return jnp.where(series, near, far_dist * far_dist)
 
 
 def _dist_0_mobius(x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
@@ -999,6 +1034,33 @@ class Poincare(ManifoldBase):
     def dist_0(self, x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
         """Geodesic distance from the origin, ``2·atanh(√c‖x‖)/√c``."""
         return _dist_0(self._cast(x), self._cast_c(c))
+
+    def sqdist(self, x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
+        """Squared geodesic distance ``d(x, y)²``.
+
+        Computes ``4·s²·arsinhc(c·s²)²`` with ``s² = ‖x - y‖²/((1 - c‖x‖²)(1 - c‖y‖²))`` and
+        ``arsinhc(t) = arcsinh(√t)/√t``, which is the square of ``dist``. Use it for squared distances in
+        losses and second-order methods. At a coincident pair its Hessian is twice the metric,
+        ``2·λ_x²·I``, while ``dist(x, y, c) ** 2`` has Hessian 0 there, because ``dist`` has a kink at
+        ``x == y`` where its value and gradient are 0. Close pairs take a series without a root; farther
+        pairs take ``dist``'s cancellation-free expression, squared, so the accuracy is ``dist``'s up to
+        the ball's ceiling.
+
+        Parameters
+        ----------
+        x : Array, shape (dim,)
+            Point of the ball.
+        y : Array, shape (dim,)
+            Point of the ball.
+        c : float or Array
+            Curvature (positive).
+
+        Returns
+        -------
+        Array, scalar
+            ``d(x, y)²``.
+        """
+        return _sqdist(self._cast(x), self._cast(y), self._cast_c(c))
 
     def expmap(self, v: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
         """Exponential map: map tangent vector v at point x to manifold."""

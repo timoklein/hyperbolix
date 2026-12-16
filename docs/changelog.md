@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `Poincare.sqdist(x, y, c)` returns the squared geodesic distance, with the Hessian of a squared distance at a coincident pair: twice the metric, `2·λ_x²·I`. `dist(x, y, c) ** 2` has a zero Hessian there. Close pairs take a series in `c·‖x − y‖²/((1 − c‖x‖²)(1 − c‖y‖²))` and farther pairs the square of `dist`'s expression, so the value keeps the accuracy of `dist`; at `c = 0` it is `4‖x − y‖²`.
+- `Stereographic.sqdist(x, y, c)` does the same at both signs of `c` and at `c = 0`, and its derivatives in `c` are continuous across zero.
+- `Klein.sqdist(x, y, c)` does the same for the Klein metric, built from the cancellation-free quantity of `Klein.dist`.
+- `ProperVelocity.sqdist(x, y, c)` lifts both points to the hyperboloid, as `ProperVelocity.dist` does, and returns the hyperboloid's squared distance. The 2.0.0 notes below listed this method, but 2.0.0 did not have it.
+- New tests take first and second derivatives of `dist`, `sqdist`, `logmap`, `ptransp`, `gyro_difference` and `addition` on `Poincare`, `Stereographic` (both signs of `c`), `Klein` and `ProperVelocity`, at the origin, at coincident pairs, on one ray and at equal radii. On CPU and on an A100, the float64 Hessians agree with finite differences to 8.7e-9, float32 derivatives agree with float64 to 1.5e-3 (the largest error, in a mixed derivative in `c` of `ProperVelocity.sqdist` near a coincident pair), and the Hessian of `sqdist` at a coincident pair agrees with twice the metric to 4.3e-16 in float64 and 2.6e-7 in float32.
+
 ## [2.0.0] - 2026-12-15
 
 2.0 redesigns the API of the manifolds, the layers and the utilities. [Migration to 2.0](migration-2.0.md) lists every rename, default and dimension change, with the argument that reproduces the 1.7 behaviour where one exists.

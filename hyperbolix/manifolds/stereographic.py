@@ -24,6 +24,7 @@ from ..utils.math_utils import (
     MIN_NORM,
     _arctanc,
     _arsinhc,
+    _arsinhc_series,
     _artanhc,
     _origin_series_mask,
     _safe_sq_norm_and_norm,
@@ -267,6 +268,38 @@ def _dist(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) ->
     denom = jnp.sqrt(_mobius_denominator(x, y, c, sign=-1, x_sqnorm=x_sqnorm, y_sqnorm=y_sqnorm, signed_sum_sqnorm=num * num))
     sqrt_bb = jnp.sqrt(_one_minus_c_sqnorm(x_sqnorm, x, c) * _one_minus_c_sqnorm(y_sqnorm, x, c))
     return 2.0 * _artan_k_pair(num / denom, num / sqrt_bb, -c)
+
+
+def _sqdist(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
+    """Squared geodesic distance ``d_κ(x, y)² = 4·s²·arsinhc(c·s²)²``, ``s² = ‖x - y‖²/(B_x·B_y)``, at every sign of ``c``.
+
+    With ``u² = c·s²``: for ``c > 0``, ``u² = sinh²(√c·d/2)`` and ``d = 2·arcsinh(u)/√c``; for ``c < 0``,
+    ``u² = -sin²(√|c|·d/2)``, and ``arsinhc(-w²) = arcsin(w)/w`` is the same analytic function; at ``c = 0`` the
+    value is ``4‖x - y‖²``. Below the series seam (``|u²| < 1/16``) it is the rational ``s²`` times the Maclaurin
+    series of ``arsinhc``, squared: no root, so it is exactly 0 at ``x == y``, its Hessian there is ``2·λ_x²·I``, twice
+    the metric, and every derivative in ``c`` is smooth across ``c = 0``. Above the seam it is ``_dist``'s
+    expression squared, from the same pieces: ``asinh`` of ``s`` for ``c > 0``, which has no ceiling, and
+    ``arctan`` of the Möbius-difference norm for ``c < 0``, which stays accurate next to the antipode where
+    ``arcsin`` does not. A double ``where`` gives the unselected closed form ``‖x - y‖ = 1``, so ``sqrt`` is never
+    differentiated at 0. ``_mobius_denominator`` reads the true ``‖x - y‖²``: with 1 in its place it could be
+    negative for ``c < 0``. Where the series is selected the true value is positive, since ``|u²| < 1/16`` keeps
+    the pair away from the antipode.
+    """
+    diff_D = y - x
+    diff_sq = jnp.dot(diff_D, diff_D, precision=MATMUL_PRECISION)
+    x_sqnorm = jnp.dot(x, x, precision=MATMUL_PRECISION)
+    y_sqnorm = jnp.dot(y, y, precision=MATMUL_PRECISION)
+    b_prod = _one_minus_c_sqnorm(x_sqnorm, x, c) * _one_minus_c_sqnorm(y_sqnorm, x, c)
+    s_sq = diff_sq / b_prod
+    u_sq = c * s_sq  # signed
+    series = _origin_series_mask(u_sq)  # False on NaN: a NaN pair takes the closed form and stays NaN
+    zero = jnp.zeros_like(u_sq)
+    ratio = _arsinhc_series(jnp.where(series, u_sq, zero))  # its argument is inside the seam
+    near = 4.0 * ((jnp.where(series, s_sq, zero) * ratio) * ratio)
+    num = jnp.sqrt(jnp.where(series, jnp.ones_like(diff_sq), diff_sq))
+    denom = jnp.sqrt(_mobius_denominator(x, y, c, sign=-1, x_sqnorm=x_sqnorm, y_sqnorm=y_sqnorm, signed_sum_sqnorm=diff_sq))
+    far_dist = 2.0 * _artan_k_pair(num / denom, num / jnp.sqrt(b_prod), -c)
+    return jnp.where(series, near, far_dist * far_dist)
 
 
 def _dist_0(x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
@@ -573,6 +606,33 @@ class Stereographic(ManifoldBase):
         Note ``→ 2‖x‖`` as ``c → 0``.
         """
         return _dist_0(self._cast(x), self._cast_c(c))
+
+    def sqdist(self, x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
+        """Squared geodesic distance ``d_κ(x, y)²``, at every sign of ``c``.
+
+        Computes ``4·s²·arsinhc(c·s²)²`` with ``s² = ‖x - y‖²/((1 - c‖x‖²)(1 - c‖y‖²))`` and
+        ``arsinhc(t) = arcsinh(√t)/√t``, extended analytically to ``t < 0``, where it is ``arcsin(√-t)/√-t``.
+        This is the square of ``dist`` for ``c > 0`` and ``c < 0``, and ``4‖x - y‖²`` at ``c = 0``. Use it for
+        squared distances in losses and second-order methods. At a coincident pair its Hessian is twice the
+        metric, ``2·λ^κ_x²·I``, while ``dist(x, y, c) ** 2`` has Hessian 0 there, because ``dist`` has a kink at
+        ``x == y`` where its value and gradient are 0. Close pairs take a series without a root, which is
+        smooth in ``c`` across 0; farther pairs take ``dist``'s expression, squared, with its accuracy.
+
+        Parameters
+        ----------
+        x : Array, shape (dim,)
+            Point of the model.
+        y : Array, shape (dim,)
+            Point of the model.
+        c : float or Array
+            Signed curvature: hyperbolic for ``c > 0``, flat at 0, spherical for ``c < 0``.
+
+        Returns
+        -------
+        Array, scalar
+            ``d_κ(x, y)²``.
+        """
+        return _sqdist(self._cast(x), self._cast(y), self._cast_c(c))
 
     def expmap(self, v: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
         """Exponential map ``exp^κ_x(v)`` (paper Eq. 6)."""
