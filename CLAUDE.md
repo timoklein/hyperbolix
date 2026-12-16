@@ -63,7 +63,7 @@ Full table: `docs/user-guide/nn-layers.md#initialization-scales`.
 - **Pairwise ops are cancellation-free**, down to the stored point's own rounding or the chart's ceiling. Build new ones from the existing forms, not the textbook ones:
   - the Poincaré `asinh` distance `2·asinh(√c‖x−y‖/√(B_x·B_y))/√c`, `B_x = 1 − c‖x‖²`;
   - the gyration regrouped in `s = x + y`;
-  - the hyperboloid primitives (`dist`, `logmap`, `ptransp`, `gyro_difference`, `busemann`), never the literal `minkowski_inner`;
+  - the hyperboloid primitives (`dist`, `logmap`, `gyro_difference`, `busemann`), never the literal `minkowski_inner`; `ptransp` reads its scale off the same polar frame but, by the maintainer's choice, keeps the 1.5.2 sum, which loses `eps·cosh(a)` on long inward transports;
   - `floor_at` on divisors, `safe_sqrt` at zero.
 
   A layer with tangent input and output computes in closed form from the tangent vector, not through a round trip via a stored ball point.
