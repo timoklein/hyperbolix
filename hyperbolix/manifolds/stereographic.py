@@ -26,6 +26,7 @@ from ..utils.math_utils import (
     _arsinhc,
     _arsinhc_series,
     _artanhc,
+    _artanhc_series,
     _origin_series_mask,
     _safe_sq_norm_and_norm,
     _scalar_mul_ratio,
@@ -258,16 +259,29 @@ def _dist(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) ->
     ``2·asinh(√c‖x - y‖/√(B_x·B_y))/√c``, ``B = 1 - c‖·‖²`` (``_artan_k_pair``), the expression of
     ``Poincare.dist``. What is left is the chart's own floor, the float32 rounding of ``B_x`` and
     ``B_y`` (``eps/B`` relative). ``dist(x, x)`` is an exact 0 with an exactly zero gradient.
+
+    Below the series seam (``|c|·s² < 1/16``, ``s = ‖x - y‖/√(B_x·B_y)``) the value is ``2·s·arsinhc(c·s²)``
+    with the Maclaurin series, which ``sqdist`` squares: ``arsinhc(-w²) = arcsin(w)/w`` covers ``c < 0``, and
+    ``2‖x - y‖`` is ``c = 0``. The closed forms' derivative in ``c`` is a difference of two terms near 1, with
+    relative error about ``eps/(|c|·s²)``, and the Taylor branch of ``_artan_k_pair`` takes over only below
+    ``|c| = 1e-5`` (float32). Above the seam that branch is never selected, since there ``|c|·r² ≥ 1/17``.
     """
     # `safe_norm`: exact 0 and zero VJP at x == y, and no overflow in the unbounded c < 0 chart.
     num = safe_norm(y - x)
+    num_sq = num * num
     x_sqnorm = jnp.dot(x, x, precision=MATMUL_PRECISION)
     y_sqnorm = jnp.dot(y, y, precision=MATMUL_PRECISION)
     # G² from `_mobius_denominator`: no cancellation at either sign of c, and the literal slope in c at
     # c = 0. It takes ‖x - y‖² from `num` instead of another reduction.
-    denom = jnp.sqrt(_mobius_denominator(x, y, c, sign=-1, x_sqnorm=x_sqnorm, y_sqnorm=y_sqnorm, signed_sum_sqnorm=num * num))
-    sqrt_bb = jnp.sqrt(_one_minus_c_sqnorm(x_sqnorm, x, c) * _one_minus_c_sqnorm(y_sqnorm, x, c))
-    return 2.0 * _artan_k_pair(num / denom, num / sqrt_bb, -c)
+    denom = jnp.sqrt(_mobius_denominator(x, y, c, sign=-1, x_sqnorm=x_sqnorm, y_sqnorm=y_sqnorm, signed_sum_sqnorm=num_sq))
+    b_prod = _one_minus_c_sqnorm(x_sqnorm, x, c) * _one_minus_c_sqnorm(y_sqnorm, x, c)
+    sqrt_bb = jnp.sqrt(b_prod)
+    u_sq = c * (num_sq / b_prod)  # signed
+    series = _origin_series_mask(u_sq)  # False on NaN: a NaN pair takes the closed form and stays NaN
+    near = 2.0 * (num / sqrt_bb) * _arsinhc_series(jnp.where(series, u_sq, jnp.zeros_like(u_sq)))
+    # Every branch of `_artan_k_pair` has finite derivatives where the series is selected (its √|c| is
+    # floored), so it needs no safe arguments; the Möbius denominator is positive there (|u²| < 1/16).
+    return jnp.where(series, near, 2.0 * _artan_k_pair(num / denom, num / sqrt_bb, -c))
 
 
 def _sqdist(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
@@ -303,11 +317,19 @@ def _sqdist(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) 
 
 
 def _dist_0(x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
-    """Geodesic distance to the origin ``d_κ(0, x) = 2·tan_κ⁻¹(‖x‖)``. Reduces to ``2‖x‖`` as ``c → 0``."""
+    """Geodesic distance to the origin ``d_κ(0, x) = 2·tan_κ⁻¹(‖x‖)``. Reduces to ``2‖x‖`` as ``c → 0``.
+
+    Below the series seam (``|c|·‖x‖² < 1/16``) it is ``2‖x‖·artanhc(c‖x‖²)`` with the Maclaurin series in the
+    signed ``c‖x‖²`` (``arctan(w)/w`` for ``c < 0``), as in ``_dist``; above it, ``_artan_k``'s closed forms.
+    """
     k = -c
-    # `safe_norm`: exact 0 at the origin, and no 1e-15 floor on a genuinely small radius.
-    x_norm = safe_norm(x)
-    return 2.0 * _artan_k(x_norm, k)
+    # `safe_norm`: exact 0 at the origin, and no 1e-15 floor on a genuinely small radius. Its square is
+    # max-scaled too: the c < 0 chart is unbounded.
+    x_sq, x_norm = _safe_sq_norm_and_norm(x)
+    z_sq = c * x_sq  # signed
+    series = _origin_series_mask(z_sq)
+    near = 2.0 * x_norm * _artanhc_series(jnp.where(series, z_sq, jnp.zeros_like(z_sq)))
+    return jnp.where(series, near, 2.0 * _artan_k(x_norm, k))
 
 
 def _expmap(v: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:

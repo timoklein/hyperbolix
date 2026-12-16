@@ -41,6 +41,7 @@ from ..utils.math_utils import (
     _arsinhc,
     _arsinhc_series,
     _artanhc,
+    _artanhc_series,
     _cosh_sqrt,
     _origin_far_c,
     _origin_series_mask,
@@ -134,19 +135,31 @@ def _dist_mobius_direct(x: Float[Array, "dim"], y: Float[Array, "dim"], c: Scala
     domain clip (two points at scaled radius 7.2 on opposite sides give 14.333 for 14.4, with a zero
     gradient), and the ``acosh`` one pins every pair with ``t < 5·eps`` to a constant with a zero
     gradient. ``arcsinh`` has no domain to clip; what is left is the rounding of ``B_x`` and ``B_y``.
+
+    Below the series seam (``t < 1/16``) the value is ``2·s·arsinhc(t)``, ``s = ‖x - y‖/√(B_x·B_y)``,
+    with the Maclaurin series of ``arsinhc``: ``c`` enters only through ``t`` and the gaps. The closed
+    form's derivative in ``c`` is a difference of two terms near 1, with relative error about
+    ``eps/t``; do not use it below the seam. At ``c = 0`` the series gives the flat ``2‖x - y‖``. A
+    double ``where`` gives the closed form ``c = 1`` where the series is selected, so ``√c`` is never
+    differentiated at 0.
     """
-    sqrt_c = jnp.sqrt(c)
     # `safe_sqrt`, not `safe_norm`: a difference of two ball points has a sum of squares <= 4/c, so
     # max-scaling is not needed. A numerator, so no floor: `dist(x, x)` is an exact 0 with a zero gradient.
-    num = safe_sqrt(jnp.sum((y - x) ** 2))
+    diff_sq = jnp.sum((y - x) ** 2)
+    num = safe_sqrt(diff_sq)
     # B_x, B_y floored below the cap's rounding band (`_boundary_divisor_floor`): an unprojected point
     # cannot drive the divisor to 0, and a capped one keeps its gradient (a floor inside the band
     # zeroes the dominant 2c·x/B_x term). Taken directly, not as `2/λ`, which would round twice.
     floor_b = _boundary_divisor_floor(x, c)
     one_minus_cx = floor_at(1.0 - c * jnp.dot(x, x, precision=MATMUL_PRECISION), floor_b)
     one_minus_cy = floor_at(1.0 - c * jnp.dot(y, y, precision=MATMUL_PRECISION), floor_b)
-    sqrt_t = sqrt_c * num / jnp.sqrt(one_minus_cx * one_minus_cy)
-    return 2.0 * asinh(sqrt_t) / sqrt_c
+    gap_prod = one_minus_cx * one_minus_cy
+    t = c * (diff_sq / gap_prod)
+    series = _origin_series_mask(t)  # False on NaN: a NaN pair takes the closed form and stays NaN
+    near = 2.0 * (num / jnp.sqrt(gap_prod)) * _arsinhc_series(jnp.where(series, t, jnp.zeros_like(t)))
+    sqrt_c = jnp.sqrt(_origin_far_c(t, c))
+    sqrt_t = sqrt_c * num / jnp.sqrt(gap_prod)
+    return jnp.where(series, near, 2.0 * asinh(sqrt_t) / sqrt_c)
 
 
 def _dist(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
@@ -195,13 +208,22 @@ def _sqdist(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) 
 
 
 def _dist_0_mobius(x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
-    """Möbius distance from origin, ``2·atanh(√c‖x‖)/√c``."""
-    sqrt_c = jnp.sqrt(c)
+    """Möbius distance from origin, ``2·atanh(√c‖x‖)/√c``.
+
+    Below the series seam (``z² = c‖x‖² < 1/16``) it is ``2‖x‖·artanhc(z²)`` with the Maclaurin series,
+    whose derivative in ``c`` does not cancel as the closed form's does (see ``_dist_mobius_direct``),
+    and the flat ``2‖x‖`` at ``c = 0``.
+    """
     # `safe_sqrt`, not `safe_norm`: a ball point cannot overflow the sum of squares. No floor on
     # the value: a floor collapses every smaller radius onto one value.
-    x_norm = safe_sqrt(jnp.sum(x**2))
+    x_sq = jnp.sum(x**2)
+    x_norm = safe_sqrt(x_sq)
+    z_sq = c * x_sq
+    series = _origin_series_mask(z_sq)
+    near = 2.0 * x_norm * _artanhc_series(jnp.where(series, z_sq, jnp.zeros_like(z_sq)))
+    sqrt_c = jnp.sqrt(_origin_far_c(z_sq, c))
     dist_c = atanh(sqrt_c * x_norm)
-    return 2 * dist_c / sqrt_c
+    return jnp.where(series, near, 2 * dist_c / sqrt_c)
 
 
 def _dist_0(x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:

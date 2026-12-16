@@ -110,6 +110,7 @@ def _op(model: str, op: str, dtype) -> Callable:
 
     fns = {
         "dist": lambda z: m.dist(z[:D], z[D : 2 * D], z[2 * D]),
+        "dist_0": lambda z: m.dist_0(z[:D], z[2 * D]),  # y unused
         "sqdist": lambda z: m.sqdist(z[:D], z[D : 2 * D], z[2 * D]),
         "logmap": lambda z: contract(m.logmap(z[D : 2 * D], z[:D], z[2 * D])),
         "ptransp": lambda z: contract(m.ptransp(t_D, z[:D], z[D : 2 * D], z[2 * D])),
@@ -444,3 +445,157 @@ def test_ball_sqdist_at_zero_curvature_is_the_flat_limit(model: str) -> None:
                 assert abs(g[2 * D] - want_c) <= 8 * eps * max(abs(want_c), ww * (xx + yy + ww)), (dtype, g, want_c)
                 if y is x_D:
                     assert _rel(h, _twice_the_metric(model, z64)) <= _COINCIDENT_HESS_BOUNDS[dtype], (dtype, z64, h)
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# dist and dist_0 at a small scaled separation: the derivative in c
+# ---------------------------------------------------------------------------------------------------------------
+
+_BALL_VARIANTS = ("Poincare", "Stereographic c>0", "Stereographic c<0", "Klein")
+# Measured at most 2.9e-7 on CPU (Klein dist_0) and 3.9e-7 on an A100 (Poincaré dist, |c| = 1e-6). Before the series,
+# every model lost 3e-2 to 0.5 on some case (CPU).
+_F32_SMALL_C_BOUND = 2e-6
+# Measured at most 5.2e-12 ((x, y) entries), 8.2e-8 (derivative in c), 2.0e-8 (mixed in c) and 7.7e-8 (second in c),
+# on CPU and on an A100: the differences' rounding in the c entries, whose step is 0.1·|c|.
+_FD64_SMALL_C_GRAD_BOUND = 4e-7
+_FD64_SMALL_C_HESS_BOUND = 4e-7
+
+
+def _small_scaled_cases_Z(model: str) -> np.ndarray:
+    """(N, Z) cases far below the series seam of ``dist`` and ``dist_0``: ``x`` at radius 0.4 and ``y`` 0.1 or 0.01
+    from it at ``|c|`` = 1e-4 and 1e-6, and ``x``, ``y`` at radius 1e-3 at ``|c| = 1``; ``c`` takes the model's sign."""
+    sign = float(np.sign(MODELS[model][2][0]))
+    x_D = 0.4 * _E
+    rows = [np.concatenate([x_D, x_D + sep * _U, [sign * c]]) for c in (1e-4, 1e-6) for sep in (1e-1, 1e-2)]
+    rows.append(np.concatenate([1e-3 * _E, 1e-3 * _E2, [sign]]))
+    return np.stack(rows)
+
+
+@pytest.mark.parametrize("op", ["dist", "dist_0"])
+@pytest.mark.parametrize("model", _BALL_VARIANTS)
+def test_float32_dist_derivative_in_c_at_a_small_scaled_separation(model: str, op: str) -> None:
+    """The float32 derivative in ``c`` of ``dist`` and ``dist_0`` against float64 at the same stored inputs, where
+    ``|c|·s²`` is 1e-10 to 2e-5: relative error of the ``c`` entry alone, with no floor. The closed form
+    ``2·asinh(√c·s)/√c`` differentiates in ``c`` to a difference of two terms near 1 and lost 1e-4 to 1 there."""
+    z32_NZ = _small_scaled_cases_Z(model).astype(np.float32)
+    g32_N = _eval(model, op, z32_NZ, 1)[:, 2 * D]
+    g64_N = _eval(model, op, z32_NZ.astype(np.float64), 1)[:, 2 * D]
+    errs_N = np.abs(g32_N - g64_N) / np.abs(g64_N)
+    assert np.all(errs_N <= _F32_SMALL_C_BOUND), (errs_N, z32_NZ[:, 2 * D])
+
+
+def _fixed_scale_cases_Z(model: str, op: str, curvatures: tuple[float, ...]) -> tuple[np.ndarray, list[str]]:
+    """(N, Z) cases of the sets at fixed coordinates (``rho(a) = 0.3·a``), so that at a small ``|c|`` the pairs sit far
+    below the series seam; the sets on which ``op`` has its kink are left out."""
+    kinks = _COINCIDENT_SETS if op == "dist" else ("x at origin", "both at origin", "x at origin, y far")
+    far = MODELS[model][3]
+    rows, names = [], []
+    for set_name in _SETS:
+        if set_name in kinks:
+            continue
+        for c in curvatures:
+            for off in OFFSETS:
+                x, y = _SETS[set_name](lambda a: 0.3 * a, far, off)
+                rows.append(np.concatenate([x, y, [c]]))
+                names.append(set_name)
+    return np.stack(rows), names
+
+
+def _fixed_scale_differences(model: str, op: str, z_NZ: np.ndarray, order: int) -> np.ndarray:
+    """Fourth-order central differences as ``_central_differences``, with steps 1e-4 in each coordinate and
+    ``0.1·|c|`` in ``c``: the points do not scale with ``1/√|c|`` here, and ``dist`` varies in ``c`` on the scale
+    ``1/s²``, so the larger ``c`` step only lowers the rounding error."""
+    n, nz = z_NZ.shape
+    step_NZ = np.full((n, nz), 1e-4)
+    step_NZ[:, 2 * D] = 0.1 * np.abs(z_NZ[:, 2 * D])
+    probes = []
+    for i in range(nz):
+        for s in (-2.0, -1.0, 1.0, 2.0):
+            zp = z_NZ.copy()
+            zp[:, i] += s * step_NZ[:, i]
+            probes.append(zp)
+    values = _eval(model, op, np.concatenate(probes), order).reshape(nz, 4, n, *([] if order == 0 else [nz]))
+    out = np.zeros((n, *values.shape[3:], nz))
+    for i in range(nz):
+        d = (values[i, 0] - 8.0 * values[i, 1] + 8.0 * values[i, 2] - values[i, 3]) / 12.0
+        out[..., i] = d / step_NZ[:, i].reshape(n, *([1] * (d.ndim - 1)))
+    if order == 1:
+        out = 0.5 * (out + np.swapaxes(out, 1, 2))
+    return out
+
+
+@pytest.mark.parametrize("op", ["dist", "dist_0"])
+@pytest.mark.parametrize("model", _BALL_VARIANTS)
+def test_dist_derivatives_at_a_small_curvature_match_finite_differences(model: str, op: str) -> None:
+    """Float64 gradient and Hessian of ``dist`` and ``dist_0`` in ``(x, y, c)`` at ``|c|`` = 1e-4 and 1e-6, points at
+    fixed coordinates of size 0.3 to 1.2 (``|c|·s²`` below 3e-4, the series), against fourth-order central
+    differences. The derivative in ``c``, the mixed partials in ``c`` and the second derivative in ``c`` are each
+    compared on their own scale, without a floor: they are orders of magnitude below the ``(x, y)`` entries."""
+    sign = float(np.sign(MODELS[model][2][0]))
+    z_NZ, names = _fixed_scale_cases_Z(model, op, (sign * 1e-4, sign * 1e-6))
+    xy, cc = slice(0, 2 * D), 2 * D
+    failures = []
+    for order, bound in ((1, _FD64_SMALL_C_GRAD_BOUND), (2, _FD64_SMALL_C_HESS_BOUND)):
+        got, want = _eval(model, op, z_NZ, order), _fixed_scale_differences(model, op, z_NZ, order - 1)
+        for i, (a, b) in enumerate(zip(got, want, strict=True)):
+            if order == 1:
+                errs = {"xy": _rel(a[xy], b[xy]), "c": abs(a[cc] - b[cc]) / abs(b[cc])}
+            else:
+                mixed = float(np.max(np.abs(a[xy, cc] - b[xy, cc])) / np.max(np.abs(b[xy, cc])))
+                errs = {"xy": _rel(a[xy, xy], b[xy, xy]), "c,xy": mixed, "c,c": abs(a[cc, cc] - b[cc, cc]) / abs(b[cc, cc])}
+            failures += [(order, kind, names[i], i, e) for kind, e in errs.items() if not e <= bound]
+    assert not failures, failures
+
+
+@pytest.mark.parametrize("op", ["dist", "dist_0"])
+@pytest.mark.parametrize("model", _BALL_VARIANTS)
+def test_dist_is_smooth_across_the_series_seam(model: str, op: str) -> None:
+    """Float64, the pair (or for ``dist_0`` the point) at ``1 - 3e-6``, ``1 - 1e-6`` and ``1 + 1e-6`` times the seam's
+    scaled distance, ``x`` at scaled radius 0 or 1, the model's curvatures and ``|c| = 1e-4``: the value, gradient and
+    Hessian in ``(x, y, c)`` change across the seam by at most twice what the same step changes them on the near
+    side, the test of ``test_ptransp_is_smooth_across_scaled_radius_0_1``. A series and a closed form that were not
+    one function would jump there by far more than the step."""
+    cls, radius, curvatures, _ = MODELS[model]
+    m = cls(dtype=jnp.float64)
+    fn = _op(model, op, jnp.float64)
+    evals = (jax.jit(fn), jax.jit(jax.grad(fn)), jax.jit(jax.hessian(fn)))
+    gen = np.random.default_rng(5)
+    sign = float(np.sign(curvatures[0]))
+    for c in (*curvatures, sign * 1e-4):
+        for a in (0.0, 1.0):
+            x_D = radius(a) / np.sqrt(abs(c)) * _unit(gen.normal(size=D))
+            v_D = m.tangent_proj(jnp.asarray(gen.normal(size=D)), jnp.asarray(x_D), c)
+            v_D = v_D / m.tangent_norm(v_D, jnp.asarray(x_D), c)
+            out = {}
+            for side, s in (("inner2", 1 - 3e-6), ("inner", 1 - 1e-6), ("outer", 1 + 1e-6)):
+                if op == "dist":
+                    y_D = np.asarray(m.expmap(s * _SEAM_DISTANCE[model] / np.sqrt(abs(c)) * v_D, jnp.asarray(x_D), c))
+                    z = np.concatenate([x_D, y_D, [c]])
+                else:  # dist_0's seam: c‖x‖² = 1/16, in Klein c‖x‖²/(1 - c‖x‖²) = 1/16
+                    seam_norm = (0.25 if model != "Klein" else 1.0 / np.sqrt(17.0)) / np.sqrt(abs(c))
+                    z = np.concatenate([s * seam_norm * _unit(x_D + _E), np.zeros(D), [c]])
+                out[side] = [np.asarray(f(jnp.asarray(z))) for f in evals]
+            for k, name in enumerate(("value", "gradient", "hessian")):
+                jump = np.max(np.abs(out["outer"][k] - out["inner"][k]))
+                step = np.max(np.abs(out["inner"][k] - out["inner2"][k]))
+                assert jump <= 2.0 * step + 1e-12 * np.max(np.abs(out["inner"][k])), (c, a, name, jump, step)
+
+
+@pytest.mark.parametrize("model", ["Poincare", "Klein"])
+def test_ball_dist_at_zero_curvature_is_the_flat_limit(model: str) -> None:
+    """``Poincare`` and ``Klein`` ``dist`` and ``dist_0`` at ``c = 0`` return the flat limit (``2‖x - y‖`` and
+    ``‖x - y‖``), with a finite gradient in ``(x, y, c)``. The documented contract stays ``c > 0``; this pins the
+    limit the series gives, where the closed form divided by ``√c``."""
+    scale = 2.0 if model == "Poincare" else 1.0
+    gen = np.random.default_rng(6)
+    for dtype in (jnp.float32, jnp.float64):
+        eps = float(jnp.finfo(dtype).eps)
+        for op in ("dist", "dist_0"):
+            fn = _op(model, op, dtype)
+            for _ in range(5):
+                z = jnp.asarray(np.concatenate([gen.normal(size=D), gen.normal(size=D), [0.0]]), dtype)
+                z64 = np.asarray(z, np.float64)
+                diff = z64[:D] - (z64[D : 2 * D] if op == "dist" else 0.0)
+                want = scale * np.linalg.norm(diff)
+                assert abs(float(fn(z)) - want) <= 4 * eps * want, (dtype, op, z64)
+                assert np.all(np.isfinite(np.asarray(jax.grad(fn)(z)))), (dtype, op, z64)

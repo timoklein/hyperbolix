@@ -158,9 +158,24 @@ def _dist(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) ->
     hyperboloid ``arcosh(-c⟨X, Y⟩_L)/√c``; see the module docstring for the derivation. ``arsinh``
     needs no domain clamp and ``S`` is linear in ``‖w‖``, so short distances keep full relative
     accuracy. ``safe_sqrt`` gives ``d(x, x) = 0`` exactly with a zero (finite) gradient.
+
+    Below the series seam (``S² < 1/16``) the value is ``√q·arsinhc(S²)``, ``q = N/(g_x·g_y)``, with the
+    Maclaurin series of ``arsinhc``, and ``‖x - y‖`` at ``c = 0``: the closed form's derivative in ``c`` is a
+    difference of two terms near 1, with relative error about ``eps/S²``. A double ``where`` gives the closed
+    form ``S² = 1`` and ``c = 1`` where the series is selected, so ``sqrt`` is never differentiated at 0.
     """
-    _, _, _, s2 = _pair(x, y, c)
-    return asinh(safe_sqrt(s2)) / jnp.sqrt(c)
+    g_x = _gap(x, c)
+    g_y = _gap(y, c)
+    w_D = y - x
+    w2 = jnp.dot(w_D, w_D, precision=MATMUL_PRECISION)
+    xw = jnp.dot(x, w_D, precision=MATMUL_PRECISION)
+    n = g_x * w2 + c * xw * xw
+    g_prod = g_x * g_y
+    s2 = c * n / g_prod
+    series = _origin_series_mask(s2)  # False on NaN: a NaN pair takes the closed form and stays NaN
+    near = safe_sqrt(n / g_prod) * _arsinhc_series(jnp.where(series, s2, jnp.zeros_like(s2)))
+    far = asinh(jnp.sqrt(jnp.where(series, jnp.ones_like(s2), s2))) / jnp.sqrt(_origin_far_c(s2, c))
+    return jnp.where(series, near, far)
 
 
 def _sqdist(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
@@ -191,9 +206,18 @@ def _sqdist(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) 
 
 
 def _dist_0(x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
-    """Distance from the origin, ``arsinh(√c‖x‖/√g_x)/√c`` (``= artanh(√c‖x‖)/√c``, ``_dist`` at ``0``)."""
-    sqrt_c = jnp.sqrt(c)
-    return asinh(sqrt_c * safe_norm(x) / jnp.sqrt(_gap(x, c))) / sqrt_c
+    """Distance from the origin, ``arsinh(√c‖x‖/√g_x)/√c`` (``= artanh(√c‖x‖)/√c``, ``_dist`` at ``0``).
+
+    Below the series seam (``s² = c‖x‖²/g_x < 1/16``) it is ``(‖x‖/√g_x)·arsinhc(s²)`` with the series, as
+    in ``_dist``, and ``‖x‖`` at ``c = 0``.
+    """
+    x_norm = safe_norm(x)
+    g_x = _gap(x, c)
+    s_sq = c * jnp.dot(x, x, precision=MATMUL_PRECISION) / g_x
+    series = _origin_series_mask(s_sq)
+    near = x_norm / jnp.sqrt(g_x) * _arsinhc_series(jnp.where(series, s_sq, jnp.zeros_like(s_sq)))
+    sqrt_c = jnp.sqrt(_origin_far_c(s_sq, c))
+    return jnp.where(series, near, asinh(sqrt_c * x_norm / jnp.sqrt(g_x)) / sqrt_c)
 
 
 # ---------------------------------------------------------------------------
