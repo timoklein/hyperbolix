@@ -10,10 +10,11 @@ The ``make_poincare_points`` / ``make_tangent_input`` factories come from
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 import pytest
 from flax import nnx
 
-from hyperbolix.manifolds import Poincare
+from hyperbolix.manifolds import Euclidean, HalfSpace, Klein, Poincare
 from hyperbolix.nn.poincare_batchnorm import (
     PoincareBatchNorm2D,
     frechet_variance,
@@ -137,6 +138,66 @@ def test_frechet_variance_identical_points(make_poincare_points, dtype):
 
     var = frechet_variance(repeated_NC, single, manifold, c)
     assert var < 1e-6
+
+
+# A point equal to the mean, the mean, and the metric there in the stored coordinates, per model (c, then the points).
+_VARIANCE_MODELS = {
+    "Poincare": (Poincare, lambda m, c: (2.0 / (1.0 - c * m @ m)) ** 2 * np.eye(m.size)),
+    "Klein": (Klein, lambda m, c: np.eye(m.size) / (1.0 - c * m @ m) + c * np.outer(m, m) / (1.0 - c * m @ m) ** 2),
+    "HalfSpace": (HalfSpace, lambda m, c: np.eye(m.size) / (c * m[-1] ** 2)),
+    "Euclidean": (Euclidean, lambda m, c: np.eye(m.size)),
+}
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64], ids=["f32", "f64"])
+@pytest.mark.parametrize(
+    ("model", "c"),
+    [("Poincare", 0.5), ("Poincare", 1.0), ("Poincare", 2.0), ("Klein", 1.0), ("HalfSpace", 1.0), ("Euclidean", 0.0)],
+)
+def test_frechet_variance_hessian_where_a_point_equals_the_mean(model, c, dtype):
+    """The Hessian of the variance in a point that equals the mean is ``2·g/N``, ``g`` the metric there.
+
+    Regression guard: the mean of ``dist ** 2`` gives the same value and gradient but a zero Hessian at that point,
+    because ``dist`` has a kink at a coincident pair. Checked against the closed-form metric and against second
+    differences of the float64 value.
+    """
+    cls, metric = _VARIANCE_MODELS[model]
+    manifold = cls(dtype=dtype)
+    gen = np.random.default_rng(5)
+    n, dim = 8, 4
+    if model == "HalfSpace":
+        pts_ND = np.concatenate([gen.normal(size=(n, dim - 1)), gen.uniform(0.5, 2.0, size=(n, 1))], axis=1)
+    else:
+        pts_ND = 0.3 * gen.normal(size=(n, dim)) / np.sqrt(max(c, 1.0))
+    mean_D = pts_ND[0].copy()
+    pts_ND, mean_D = pts_ND.astype(np.dtype(jnp.dtype(dtype).name)), mean_D.astype(np.dtype(jnp.dtype(dtype).name))
+
+    def variance_in_first(p_D, x_ND, m_D, man):
+        return frechet_variance(jnp.asarray(x_ND).at[0].set(p_D), m_D, man, c)
+
+    hess_DD = jax.hessian(variance_in_first)(jnp.asarray(mean_D), pts_ND, jnp.asarray(mean_D), manifold)
+    hess_DD = np.asarray(hess_DD, np.float64)
+    want_DD = 2.0 * metric(mean_D.astype(np.float64), c) / n
+    rtol = 1e-6 if dtype == jnp.float32 else 1e-13
+    np.testing.assert_allclose(hess_DD, want_DD, rtol=rtol, atol=rtol * np.max(np.abs(want_DD)))
+
+    # Second differences of the float64 value, no autodiff: the four-point mixed stencil, step 1e-4 of the point scale.
+    m64 = cls(dtype=jnp.float64)
+    x64_ND, mean64_D = pts_ND.astype(np.float64), mean_D.astype(np.float64)
+    h = 1e-4 * (mean64_D[-1] if model == "HalfSpace" else 1.0)
+    f = jax.jit(jax.vmap(lambda p: variance_in_first(p, x64_ND, jnp.asarray(mean64_D), m64)))
+    fd_DD = np.zeros((dim, dim))
+    for i in range(dim):
+        for j in range(dim):
+            probes = []
+            for si, sj in ((1, 1), (1, -1), (-1, 1), (-1, -1)):
+                p_D = mean64_D.copy()
+                p_D[i] += si * h
+                p_D[j] += sj * h
+                probes.append(p_D)
+            v = np.asarray(f(jnp.asarray(np.stack(probes))))
+            fd_DD[i, j] = (v[0] - v[1] - v[2] + v[3]) / (4.0 * h * h)
+    np.testing.assert_allclose(fd_DD, want_DD, rtol=1e-5, atol=1e-5 * np.max(np.abs(want_DD)))
 
 
 # ============================================================================

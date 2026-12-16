@@ -337,7 +337,9 @@ def frechet_variance(
 ) -> Float[Array, ""]:
     """Fréchet variance: the mean squared geodesic distance to ``mean_C``.
 
-    Uses only ``manifold.dist``, so any ``Manifold`` works.
+    Computes ``mean_i sqdist(x_i, mean_C)`` and uses only ``manifold.sqdist``, so any ``Manifold`` works.
+    Where a point equals the mean, the Hessian in that point is ``2·g/N``, with ``g`` the metric there. The
+    mean of ``dist(x_i, mean_C) ** 2`` has the same value and gradient but a zero Hessian there.
 
     Parameters
     ----------
@@ -355,8 +357,8 @@ def frechet_variance(
     Array, scalar
         Mean of the squared geodesic distances.
     """
-    dists_N = jax.vmap(manifold.dist, in_axes=(0, None, None))(x_NC, mean_C, c)
-    return jnp.mean(dists_N**2)
+    sq_dists_N = jax.vmap(manifold.sqdist, in_axes=(0, None, None))(x_NC, mean_C, c)
+    return jnp.mean(sq_dists_N)
 
 
 class PoincareBatchNorm2D(nnx.Module):

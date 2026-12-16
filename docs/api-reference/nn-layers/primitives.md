@@ -89,11 +89,12 @@ gives the same float32 results with and without `jax_enable_x64`.
 ## Poincaré statistics & midpoints
 
 These reductions serve `PoincareBatchNorm2D` and the Poincaré VQ codebook. `frechet_variance`,
-the mean squared geodesic distance, works on any manifold. `poincare_weighted_midpoint` is the
-weighted gyromidpoint of GGBall, the Poincaré analogue of `hyperboloid_midpoint`. Only a row of
-total weight exactly `0` maps to the origin; rows with a tiny positive total weight get the
-midpoint to float32 accuracy down to a total weight of `1e-30`, in both forms, and there is no
-`eps` keyword.
+the mean of `manifold.sqdist` to a given mean, works on any manifold. In a point that equals the
+mean its Hessian is `2·g/N`, with `g` the metric there, where the mean of `dist ** 2` has a zero
+Hessian. `poincare_weighted_midpoint` is the weighted gyromidpoint of GGBall, the Poincaré
+analogue of `hyperboloid_midpoint`. Only a row of total weight exactly `0` maps to the origin;
+rows with a tiny positive total weight get the midpoint to float32 accuracy down to a total
+weight of `1e-30`, in both forms, and there is no `eps` keyword.
 
 The default `centroid_form="variance"` is exact far out; it builds an `(N, M, C)` deviation
 tensor, in row blocks when the tensor is large. The opt-in `centroid_form="gemm"` uses matrix
