@@ -1910,7 +1910,8 @@ or the proper-velocity model, which have no ceiling.</p>
 <h2 id="hyperboloid">Hyperboloid<a class="headerlink" href="#hyperboloid" title="Permanent link">&para;</a></h2>
 <p>Below these limits, <code>dist</code>, <code>sqdist</code>, <code>logmap</code>, <code>expmap</code>, <code>ptransp</code>, <code>tangent_inner</code>,
 <code>tangent_norm</code>, <code>busemann</code> and <code>gyro_difference</code> lose no digits to cancellation, also for two far
-points that lie close together.</p>
+points that lie close together. The one exception is <code>ptransp</code> between two points whose geodesic
+passes closer to the origin than the base point, the <code>ptransp</code> row below.</p>
 <table>
 <thead>
 <tr>
@@ -1938,6 +1939,12 @@ points that lie close together.</p>
 <td>The error is <code>eps · cosh²(a) / √c</code>, however close the two points are.</td>
 <td>float32: 0.9 to 2.6 at <code>a = 9</code></td>
 <td><code>gyro_difference(x, y, c)</code></td>
+</tr>
+<tr>
+<td><code>ptransp(v, x, y)</code> with <code>y</code> much closer to the origin than <code>x</code>, or two far points at a wide angle</td>
+<td>The part of <code>v</code> along <code>x</code>'s direction cancels: the error is of order <code>eps · cosh(a)</code> relative to <code>‖v‖</code>, <code>a</code> the larger scaled radius. Short steps and radially outward transports are not affected.</td>
+<td>float32, <code>c = 1</code>, A100: 1.2e-3 from <code>a = 10</code> to the origin, 1.7e-2 from <code>a = 12</code>; 4.1e-3 between two points at <code>a = 10</code>, 90° apart</td>
+<td>float64 for long transports between far points</td>
 </tr>
 <tr>
 <td><code>tangent_proj</code>, <code>egrad2rgrad</code> on an arbitrary ambient vector</td>
@@ -1983,10 +1990,10 @@ result, so a diverged model shows.</p>
 <h2 id="proper-velocity">Proper velocity<a class="headerlink" href="#proper-velocity" title="Permanent link">&para;</a></h2>
 <p>Every operation converts to the hyperboloid, computes there and converts back, and the
 conversion is exact. The hyperboloid table therefore holds for <code>ProperVelocity</code> too, except that
-<code>ProperVelocity.dist_0</code> stays correct when every coordinate is below 1.1e-19. <code>dist(x, x)</code> and
-<code>logmap(x, x)</code> are exactly zero with a finite gradient.</p>
+<code>ProperVelocity.dist_0</code> stays correct when every coordinate is below 1.1e-19. <code>dist(x, x)</code>,
+<code>sqdist(x, x)</code> and <code>logmap(x, x)</code> are exactly zero with a finite gradient.</p>
 <h2 id="poincare-ball">Poincaré ball<a class="headerlink" href="#poincare-ball" title="Permanent link">&para;</a></h2>
-<p>Below the ceiling, <code>dist</code>, <code>logmap</code>, <code>addition</code>, <code>expmap</code> and <code>ptransp</code> lose no digits near
+<p>Below the ceiling, <code>dist</code>, <code>sqdist</code>, <code>logmap</code>, <code>addition</code>, <code>expmap</code> and <code>ptransp</code> lose no digits near
 the boundary. <code>addition</code>, <code>expmap</code> and the layers already project their result.</p>
 <table>
 <thead>
@@ -2058,7 +2065,7 @@ represent: the antipode of the origin.</p>
 <td>none needed 0.01 rad short of it</td>
 </tr>
 <tr>
-<td><code>dist</code> of a nearly antipodal pair</td>
+<td><code>dist</code> and <code>sqdist</code> of a nearly antipodal pair</td>
 <td>The distance saturates at <code>π / √|c|</code> and its gradient vanishes.</td>
 <td>approaching antipodal</td>
 <td>do not optimize through nearly antipodal pairs</td>
@@ -2066,7 +2073,7 @@ represent: the antipode of the origin.</p>
 </tbody>
 </table>
 <h2 id="klein">Klein<a class="headerlink" href="#klein" title="Permanent link">&para;</a></h2>
-<p><code>dist</code>, <code>logmap</code>, <code>ptransp</code> and <code>gyro_difference</code> lose no digits to cancellation, and their
+<p><code>dist</code>, <code>sqdist</code>, <code>logmap</code>, <code>ptransp</code> and <code>gyro_difference</code> lose no digits to cancellation, and their
 error does not depend on how close the two points are.</p>
 <table>
 <thead>

@@ -2050,7 +2050,7 @@ numerics and weight-initialization rules are in <code>CLAUDE.md</code> at the re
 <ol>
 <li><strong>Implement the <code>Manifold</code> protocol</strong> (<code>hyperbolix/manifolds/protocol.py</code>) on a new class.
    The required methods are all single-point, <code>(dim,) → scalar</code> or <code>(dim,) → (dim,)</code>:<ul>
-<li><code>origin</code>, <code>proj</code>, <code>dist</code>, <code>dist_0</code></li>
+<li><code>origin</code>, <code>proj</code>, <code>dist</code>, <code>dist_0</code>, <code>sqdist</code></li>
 <li><code>expmap</code>, <code>expmap_0</code>, <code>logmap</code>, <code>logmap_0</code></li>
 <li><code>addition</code>, <code>gyro_difference</code>, <code>scalar_mul</code>, <code>retraction</code></li>
 <li><code>ptransp</code>, <code>ptransp_0</code></li>

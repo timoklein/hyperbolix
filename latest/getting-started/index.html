@@ -1830,8 +1830,8 @@ classes suits which task.</p>
 </span></code></pre></div>
 <p>A manifold stores no curvature, so every call takes <code>c</code>. A positive <code>c</code> means sectional
 curvature <code>-c</code>: a larger <code>c</code> is more curved, and the geometry approaches Euclidean space as <code>c</code>
-approaches 0. The hyperbolic models require <code>c &gt; 0</code> (<code>Poincare().dist</code> returns NaN at <code>c = 0</code>);
-only <code>Stereographic</code> also accepts <code>c = 0</code> and <code>c &lt; 0</code>. Start with a curvature between 0.1 and
+approaches 0. The hyperbolic models require <code>c &gt; 0</code>; only <code>Stereographic</code> also accepts <code>c = 0</code>
+and <code>c &lt; 0</code>. Start with a curvature between 0.1 and
 1.0, since the best value depends on the problem, or learn it with <code>LearnableCurvature</code>
 (<a href="../user-guide/manifolds/#working-with-curvature">Working with curvature</a>).</p>
 <h2 id="building-a-neural-network">Building a neural network<a class="headerlink" href="#building-a-neural-network" title="Permanent link">&para;</a></h2>
