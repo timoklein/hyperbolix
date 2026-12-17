@@ -25,13 +25,15 @@ or the proper-velocity model, which have no ceiling.
 
 Below these limits, `dist`, `sqdist`, `logmap`, `expmap`, `ptransp`, `tangent_inner`,
 `tangent_norm`, `busemann` and `gyro_difference` lose no digits to cancellation, also for two far
-points that lie close together.
+points that lie close together. The one exception is `ptransp` between two points whose geodesic
+passes closer to the origin than the base point, the `ptransp` row below.
 
 | Operation | What happens | From where | What to do |
 |---|---|---|---|
 | any operation on a stored point | Storing rounds the point: a displacement below `eps · sinh(a) / √c` is lost, and no formula recovers it. | float32: a distance of 1 between two points at the same radius in different directions is off by a median 4e-4 at `a = 12` and a few percent at `a = 16.6` | float64 for points this far out |
 | your own formula with `minkowski_inner(x, y)` | It subtracts two huge numbers; every digit of the result is noise. | `√c · (d(0,x) + d(0,y) − d(x,y))` above 15.9 (float32) or 36.0 (float64) | build it from `dist`, `logmap`, `ptransp`, `gyro_difference` or `busemann` |
 | `addition(neg(x), y)` for far `x ≈ y` | The error is `eps · cosh²(a) / √c`, however close the two points are. | float32: 0.9 to 2.6 at `a = 9` | `gyro_difference(x, y, c)` |
+| `ptransp(v, x, y)` with `y` much closer to the origin than `x`, or two far points at a wide angle | The part of `v` along `x`'s direction cancels: the error is of order `eps · cosh(a)` relative to `‖v‖`, `a` the larger scaled radius. Short steps and radially outward transports are not affected. | float32, `c = 1`, A100: 1.2e-3 from `a = 10` to the origin, 1.7e-2 from `a = 12`; 4.1e-3 between two points at `a = 10`, 90° apart | float64 for long transports between far points |
 | `tangent_proj`, `egrad2rgrad` on an arbitrary ambient vector | They lose digits at large radius; the digits were never in the vector, so no formula does better. | large `a` | pass a vector that is tangent already: the output of `logmap` or `ptransp` |
 | `proj`, `dist_0` | The time coordinate, or the distance, becomes `inf`. | `a ≈ 45` (float32), 356 (float64) | a model that gets here has diverged: bound what feeds the layer |
 | `logmap_0` | The result becomes `inf`. | `a ≈ 89` (float32), 710 (float64) | as above |
@@ -47,12 +49,12 @@ result, so a diverged model shows.
 
 Every operation converts to the hyperboloid, computes there and converts back, and the
 conversion is exact. The hyperboloid table therefore holds for `ProperVelocity` too, except that
-`ProperVelocity.dist_0` stays correct when every coordinate is below 1.1e-19. `dist(x, x)` and
-`logmap(x, x)` are exactly zero with a finite gradient.
+`ProperVelocity.dist_0` stays correct when every coordinate is below 1.1e-19. `dist(x, x)`,
+`sqdist(x, x)` and `logmap(x, x)` are exactly zero with a finite gradient.
 
 ## Poincaré ball
 
-Below the ceiling, `dist`, `logmap`, `addition`, `expmap` and `ptransp` lose no digits near
+Below the ceiling, `dist`, `sqdist`, `logmap`, `addition`, `expmap` and `ptransp` lose no digits near
 the boundary. `addition`, `expmap` and the layers already project their result.
 
 | Operation | What happens | From where | What to do |
@@ -74,11 +76,11 @@ represent: the antipode of the origin.
 | Operation | What happens | From where | What to do |
 |---|---|---|---|
 | `logmap(y, x, c)` with `y` the antipode of `x` | NaN: the map has no value there. | exactly antipodal | none needed 0.01 rad short of it |
-| `dist` of a nearly antipodal pair | The distance saturates at `π / √|c|` and its gradient vanishes. | approaching antipodal | do not optimize through nearly antipodal pairs |
+| `dist` and `sqdist` of a nearly antipodal pair | The distance saturates at `π / √|c|` and its gradient vanishes. | approaching antipodal | do not optimize through nearly antipodal pairs |
 
 ## Klein
 
-`dist`, `logmap`, `ptransp` and `gyro_difference` lose no digits to cancellation, and their
+`dist`, `sqdist`, `logmap`, `ptransp` and `gyro_difference` lose no digits to cancellation, and their
 error does not depend on how close the two points are.
 
 | Operation | What happens | From where | What to do |

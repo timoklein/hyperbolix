@@ -53,6 +53,7 @@ from ._base import ManifoldBase, _point_dim
 from ._mlr_common import _check_mlr_score_form
 from .hyperboloid import _addition as _hyperboloid_addition
 from .hyperboloid import _compute_mlr_combined as _hyperboloid_compute_mlr_combined
+from .hyperboloid import _dist_squared as _hyperboloid_dist_squared
 from .hyperboloid import _dist_stable as _hyperboloid_dist
 from .hyperboloid import _expmap_spatial as _hyperboloid_expmap_spatial
 from .hyperboloid import _gyro_difference_spatial as _hyperboloid_gyro_difference_spatial
@@ -195,6 +196,16 @@ def _dist(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) ->
     return _hyperboloid_dist(pv_to_hyperboloid(x, c), pv_to_hyperboloid(y, c), c)
 
 
+def _sqdist(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
+    """Squared geodesic distance ``d(x, y)²`` on PV, the hyperboloid's ``_dist_squared`` of the exact lifts.
+
+    ``d_PV(x, y) = d_H(X, Y)`` exactly (``_dist``), so the squared distance is the hyperboloid's: a series in the
+    polynomial ``sinh²(θ/2)`` near a coincident pair, with value 0 and Hessian twice the metric at ``x == y``, and
+    ``(4/c)·arcsinh(S)²`` farther out. Do not square ``_dist``: its Hessian at a coincident pair is 0.
+    """
+    return _hyperboloid_dist_squared(pv_to_hyperboloid(x, c), pv_to_hyperboloid(y, c), c)
+
+
 def _dist_0(x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
     """Geodesic distance from the PV origin, ``d(0, x) = (1/√c)·asinh(√c·‖x‖)`` (paper Thm 4.3).
 
@@ -313,10 +324,11 @@ def _ptransp(
     pointing backwards at ``a = 10`` and 12, finite and of plausible size. Do not restore it.
 
     With the tangent lift of ``_expmap``, ``PT^PV_{x→y}(v) = PT^H_{X→Y}(V)[1:]`` exactly, and
-    ``hyperboloid._ptransp_spatial`` takes ``(v, X, Y)`` without forming ``V₀``. It uses a
-    Cartesian closed form when ``x`` has scaled radius ``≤ 0.1``, a hybrid form when only ``y``
-    has, and the polar frame of the pair otherwise; every region has correct first and second
-    derivatives.
+    ``hyperboloid._ptransp_spatial`` takes ``(v, X, Y)`` without forming ``V₀``. It uses the
+    closed form when either point has scaled radius ``≤ 0.1`` and the polar frame of the pair
+    otherwise; both have correct first and second derivatives. Where the geodesic passes closer to the
+    origin than ``x`` (a long inward transport, or two far points at a wide angle), the float32 error is of
+    order ``eps·cosh(a)`` relative to ``‖v‖``, ``a`` the larger scaled radius of the two points.
 
     Args:
         v: PV tangent vector at x, shape (dim,)
@@ -626,6 +638,31 @@ class ProperVelocity(ManifoldBase):
     def dist_0(self, x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
         """Geodesic distance from the PV origin."""
         return _dist_0(self._cast(x), self._cast_c(c))
+
+    def sqdist(self, x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
+        """Squared geodesic distance ``d(x, y)²``, through the exact hyperboloid lift.
+
+        Computes ``Hyperboloid.sqdist`` of the lifts ``(√(1/c + ‖x‖²), x)`` and ``(√(1/c + ‖y‖²), y)``:
+        ``(4/c)·arcsinh(S)²`` with ``S = sinh(√c·d/2)`` formed without cancellation, which is the square of
+        ``dist``. Use it for squared distances in losses and second-order methods. At a coincident pair its
+        Hessian is twice the metric, while ``dist(x, y, c) ** 2`` has Hessian 0 there, because ``dist`` has a
+        kink at ``x == y`` where its value and gradient are 0. Accuracy and limits are the hyperboloid's.
+
+        Parameters
+        ----------
+        x : Array, shape (dim,)
+            PV point.
+        y : Array, shape (dim,)
+            PV point.
+        c : float or Array
+            Curvature (positive).
+
+        Returns
+        -------
+        Array, scalar
+            ``d(x, y)²``.
+        """
+        return _sqdist(self._cast(x), self._cast(y), self._cast_c(c))
 
     # -- Exp / log maps ------------------------------------------------------
 

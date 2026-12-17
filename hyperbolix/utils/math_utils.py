@@ -1043,6 +1043,18 @@ def _arsinhc_series(z2: Float[Array, "..."]) -> Float[Array, "..."]:
     return _horner(z2, coeffs)
 
 
+@_jit
+def _artanhc_series(z2: Float[Array, "..."]) -> Float[Array, "..."]:
+    """The Maclaurin series of ``_artanhc`` in ``z2``, without the closed-form branch.
+
+    Valid only for ``|z2| < 1/16``, like ``_arsinhc_series``, whose rules it follows. A negative
+    ``z2 = -w²`` gives ``arctan(w)/w`` (``_arctanc(w²) = _artanhc(-w²)``), so one call covers both
+    signs of a signed curvature.
+    """
+    coeffs = _EVEN_RATIO_COEFFS["_artanhc"][: _series_terms("_artanhc", float(jnp.finfo(z2.dtype).eps))]
+    return _horner(z2, coeffs)
+
+
 _RatioFn = Callable[..., Float[Array, "..."]]
 
 

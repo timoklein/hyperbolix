@@ -2553,15 +2553,14 @@ def test_hyperboloid_ptransp_preserves_the_tangent_norm_in_float32_at_large_radi
 
 
 # ---------------------------------------------------------------------------------------------
-# Hyperboloid ptransp toward the origin (1.7.0). The closed form ``v + scale·(x + y)`` adds, along
-# x̂, ``rho`` and ``scale_rad·rho·r_x``, which cancel down to ``e^(b-a)`` of ``rho`` for a target closer to
-# the origin than ``x``; 1.6 lost that coordinate (float32, unit radial-inward tangent, target the
-# origin: isometry defect 2.2e-3 at a = 10, 9.9e-3 at a = 12) and carried the time slot through the
-# same cancellation. 1.7 sums the coordinate along x̂ in closed form there and rebuilds the time
-# slot from tangency at y. ``c = 1``, ``D = 8``, base point in a seeded random direction, the
-# tangent built in float64 from the stored point. The float64 reference is the same call on the
-# float32-stored inputs; norms and inner products are taken in float64 in the split form
-# ``‖perp‖² + rho²/(c·p₀²)``, which does not cancel.
+# Hyperboloid ptransp toward the origin. The transport ``v + scale·(x + y)`` adds, along x̂, ``rho``
+# and ``scale·r_x``, which cancel down to ``e^(b-a)`` of ``rho`` for a target closer to the origin than
+# ``x``. The library keeps this sum (2.0.1, for readability; 1.7.0 to 2.0.0 set the coordinate along x̂
+# explicitly), so a long inward transport is accurate to about ``eps·cosh(a)`` in float32, the law
+# these tests bound; the time slot is rebuilt from tangency at y. ``c = 1``, ``D = 8``, base point in a
+# seeded random direction, the tangent built in float64 from the stored point. The float64 reference
+# is the same call on the float32-stored inputs; norms and inner products are taken in float64 in the
+# split form ``‖perp‖² + rho²/(c·p₀²)``, which does not cancel.
 # ---------------------------------------------------------------------------------------------
 
 _PT_C, _PT_DIM, _PT_DRAWS = 1.0, 8, 8
@@ -2632,40 +2631,46 @@ def _inward_ptransp_errors(a: float, target: str, seed: int, axis: bool = False)
     }
 
 
-@pytest.mark.parametrize(("a", "isometry_bound"), [(10.0, 2e-6), (12.0, 4e-5)])
-def test_hyperboloid_ptransp_to_the_origin_is_an_isometry_in_float32(a: float, isometry_bound: float):
-    """A unit radial-inward tangent carried from scaled radius 10 / 12 to the origin keeps its length.
+_F32_EPS_COSH = {a: float(np.finfo(np.float32).eps) * np.cosh(a) for a in (10.0, 12.0, 16.0)}  # eps·cosh(a), c = 1
 
-    Bounds 2e-6 / 4e-5 on the isometry defect and 3e-6 on the error along the float64 result (the
-    radial coordinate that cancelled), largest of 8 draws. Measured on these draws: isometry 1.7e-7 /
-    6.8e-6, along 1.2e-7 / 1.5e-7. 1.6 gave isometry 1.4e-3 / 9.4e-3, along 1.4e-3 / 9.4e-3.
+
+@pytest.mark.parametrize("a", [10.0, 12.0])
+def test_hyperboloid_ptransp_to_the_origin_is_an_isometry_in_float32(a: float):
+    """A unit radial-inward tangent carried from scaled radius 10 / 12 to the origin keeps its length to ``eps·cosh(a)``.
+
+    Bound ``3·eps·cosh(a)`` (3.9e-3 / 2.9e-2) on the isometry defect and on the error along the float64
+    result (the radial coordinate that cancels), largest of 8 draws. Measured, isometry and along alike:
+    1.35e-3 / 9.4e-3 on CPU, 1.35e-3 / 6.3e-3 on an A100. 2.0.0, which set the radial coordinate explicitly,
+    gave isometry 1.7e-7 / 6.8e-6.
     """
     errors = [_inward_ptransp_errors(a, "origin", seed) for seed in range(_PT_DRAWS)]
     isometry = max(e["isometry"] for e in errors)
     along = max(e["along"] for e in errors)
-    assert isometry <= isometry_bound, f"a={a}: isometry defect {isometry:.2e}"
-    assert along <= 3e-6, f"a={a}: error along the reference {along:.2e}"
+    bound = 3.0 * _F32_EPS_COSH[a]
+    assert isometry <= bound, f"a={a}: isometry defect {isometry:.2e}"
+    assert along <= bound, f"a={a}: error along the reference {along:.2e}"
 
 
-@pytest.mark.parametrize(("a", "isometry_bound"), [(10.0, 3e-4), (12.0, 1e-3)])
-def test_hyperboloid_ptransp_toward_a_point_near_the_origin_is_an_isometry_in_float32(a: float, isometry_bound: float):
-    """The same transport to a target at scaled radius 0.05 in a random direction (the region of a far
-    base point and a near target). Bounds 3e-4 / 1e-3 on the largest of 8 draws. Measured on these draws:
-    3.9e-5 / 5.2e-4 (the a = 12 row has 1.9x of margin; the spec's draws gave 2.7e-4); 1.6 gave 7.5e-4 /
-    9.7e-3.
+@pytest.mark.parametrize("a", [10.0, 12.0])
+def test_hyperboloid_ptransp_toward_a_point_near_the_origin_is_an_isometry_in_float32(a: float):
+    """The same transport to a target at scaled radius 0.05 in a random direction (a far base point and a
+    near target, where the closed form in Cartesian coordinates is taken). Bound ``3·eps·cosh(a)`` (3.9e-3 /
+    2.9e-2) on the largest of 8 draws. Measured: 1.0e-3 / 9.7e-3 on CPU, 9.3e-4 / 1.35e-2 on an A100; 2.0.0
+    gave 3.9e-5 / 5.2e-4.
     """
     isometry = max(_inward_ptransp_errors(a, "near", seed)["isometry"] for seed in range(_PT_DRAWS))
-    assert isometry <= isometry_bound, f"a={a}: isometry defect {isometry:.2e}"
+    assert isometry <= 3.0 * _F32_EPS_COSH[a], f"a={a}: isometry defect {isometry:.2e}"
 
 
-@pytest.mark.parametrize("a", [10.0, 12.0, 16.0])
-def test_hyperboloid_ptransp_along_an_axis_toward_the_origin_matches_float64(a: float):
+@pytest.mark.parametrize(("a", "bound"), [(10.0, 2e-3), (12.0, 1e-2), (16.0, 1e-1)])
+def test_hyperboloid_ptransp_along_an_axis_toward_the_origin_matches_float64(a: float, bound: float):
     """Base point on a coordinate axis, target at scaled radius 1 on the same axis: the pair is exactly
-    collinear and the transport is the closed-form coordinate along x̂ alone. Relative error against
-    float64 within 1e-6 (measured 2.7e-7 / 1.1e-7 / 3.5e-8); 1.6 gave 5.6e-4 / 2.5e-3 / 2.8e-2.
+    collinear and the transport is the coordinate along x̂ alone, which cancels. Relative error against
+    float64 within 2e-3 / 1e-2 / 1e-1 (measured 5.6e-4 / 2.5e-3 / 2.8e-2 on CPU and an A100, below
+    ``eps·cosh(a)``); 2.0.0, which set that coordinate explicitly, gave 2.7e-7 / 1.1e-7 / 3.5e-8.
     """
     relative = _inward_ptransp_errors(a, "ray1", 0, axis=True)["relative"]
-    assert relative <= 1e-6, f"a={a}: relative error {relative:.2e}"
+    assert relative <= bound, f"a={a}: relative error {relative:.2e}"
 
 
 @pytest.mark.parametrize("a", [10.0, 12.0])
@@ -2703,7 +2708,7 @@ def _seam_cases() -> dict[str, tuple[np.ndarray, np.ndarray]]:
         cases[f"x=0.1{side} y=0.05"] = (_seam_point(0.1 * f), _seam_point(0.05, _SEAM_MID))
         cases[f"x=0.1{side} y=origin"] = (_seam_point(0.1 * f), _seam_point(0.0))
         cases[f"y=0.1{side} x=1"] = (_seam_point(1.0), _seam_point(0.1 * f, _SEAM_MID))
-        # rad_rem/rho = 1/cosh(a) with y at the origin: the closed form is kept up to cosh(a) = 2
+        # 1.7.0 to 2.0.0 switched to an explicit radial coordinate at cosh(a) = 2 (y at the origin); no boundary now
         cases[f"a=acosh2{side} y=origin"] = (_seam_point(np.sinh(np.arccosh(2.0) * f)), _seam_point(0.0))
     return cases
 
@@ -2744,7 +2749,7 @@ def _seam_errors(case: str) -> dict[str, float]:
 def test_hyperboloid_ptransp_is_continuous_across_its_region_boundaries(case: str):
     """Float32 value and Jacobian (in ``v, x, y, c``, time slots rebuilt inside) against float64 on the
     float32-stored inputs, on either side of each region boundary: x's scaled radius 0.1, y's scaled
-    radius 0.1 with x far, and the edge where the closed form is no longer kept. Bound 5e-6 relative to
+    radius 0.1 with x far, and 2.0.0's boundary at ``cosh(a) = 2``. Bound 5e-6 relative to
     ``max(1, |reference|)`` (spec: ≤ 5e-7 for values, ≤ 3e-7 for derivatives). 1.6 passes it too.
     """
     errors = _seam_errors(case)

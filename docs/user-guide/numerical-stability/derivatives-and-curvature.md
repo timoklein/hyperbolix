@@ -17,10 +17,28 @@ correct Hessian at `v = 0` and at tiny tangents.
 |---|---|---|---|
 | `dist(x, y, c)` at a coincident pair | The distance has a kink: by convention value, gradient and Hessian are 0, so `dist ** 2` has a zero Hessian. | `y = x` exactly | `sqdist(x, y, c)` for second derivatives |
 | stored ambient points trained as free parameters | The raw derivatives depend on which coordinates an operation reads (below); the Riemannian gradient is right. | all ambient coordinates trained, for example under a Euclidean optimizer | a Riemannian optimizer, or `HyperboloidEmbedding(parameterization="spatial")` |
-| derivative in `c` of a distance at a small curvature | Its relative error is about `eps / c`: about 1e-3 at `c = 1e-4` in float32. | float32, `c` below about 1e-3 | keep `c` in the recommended range of 0.1 to 1, or use float64 |
+| derivative in `c` of `dist` and `sqdist` at a small curvature | Its relative error grows about as `eps / (c · r · sep)` (see below the table). | float32, `c` below about 1e-3 | keep `c` in the recommended range of 0.1 to 1, or use float64 |
 | `dist`, `sqdist`, `lorentzian_sqdist`, `logmap` at a tiny curvature, one point near the origin | The value and the gradient are NaN. | float32: `c` below 2e-13 when every spatial coordinate is below 2e-13; much smaller for farther points | keep the curvature away from 0 |
 | any operation at `c = 0` | The hyperboloid has no finite map at `c = 0`. | `c = 0` exactly | do not let a hyperboloid curvature reach 0 |
 | `Hyperboloid.hcat`, derivative in `c` at fixed inputs | It is `−1/(2c²t)`, with `t` the rebuilt time coordinate; the papers' spelling gives `(N−1)/(2c²t)` for `N` blocks. | inputs that do not depend on `c` | nothing; the Riemannian gradient is the same |
+
+In float32 the derivative in `c` of `dist` and `sqdist` loses accuracy at a small curvature, on
+`Hyperboloid` and on `ProperVelocity`, which lifts its points to the hyperboloid. Both are built
+from the product `x₀·y₀·‖w‖²`, in which the time coordinates grow as `1/√c` and `w`, the
+difference of the two points' Klein coordinates, shrinks as `√c`. The derivatives in `c` of the
+two factors nearly cancel and leave a much smaller true derivative. The relative error grows about
+as `eps / (c · r · sep)`, with `r` the norm of the spatial parts and `sep` their separation,
+within a factor of 4 while `√c · r` is below 1 (CPU, `r` from 0.037 to 3.7, `sep` from 0.001 to
+0.1, median over 16 directions). On an A100,
+for fixed spatial parts of norm 0.37 that are 0.01 apart, the relative error of the derivative of
+`sqdist` is 4.7e-5 at `c = 1`, 5.4e-3 at `c = 0.01` and 1.2 at `c = 1e-4`; for `dist` it is
+3.9e-6, 3.1e-3 and 0.49. Where the points sit near the origin the gradient in `c` is negligible
+anyway: a contrastive loss over the squared distances of 256 points at `c = 1`, with coordinates
+drawn uniformly from ±1e-3 in 16 dimensions, has `|dL/dc|` below 4e-13, far below Adam's `eps` of
+1e-8, and once the coordinates spread to ±0.1 its float32 error is 1.8e-5 (A100).
+`LearnableCurvature` with the `"log"` or `"softplus"` parameterization clamps `c` to
+`[init_c / 10, 10 · init_c]` by default, so with the recommended `init_c` of 0.1 to 1 the curvature
+stays at or above 0.01. Use float64 when a learned curvature goes below about 1e-3.
 
 For stored ambient points, `dist`, `sqdist` and `lorentzian_sqdist` differentiate through
 `proj(x, c)`, so the gradient in a stored time coordinate is 0. `logmap`, `gyro_difference` and
@@ -46,8 +64,24 @@ derivatives in `(v, x, c)` are right at `v = 0` and at tiny tangents, and across
 `Stereographic`. `logmap` normalizes no direction, so its derivatives are right at coincident
 points and tiny separations, at every `c`.
 
+`sqdist` returns the squared distance as one smooth function: near a coincident pair it is a
+series in `c·s²`, with `s² = ‖x − y‖² / ((1 − c‖x‖²)(1 − c‖y‖²))`, and farther apart the square
+of `dist`. Its Hessian at a coincident pair is twice the metric, at every `c`, `c = 0` included.
+`dist` and `dist_0` take the same kind of series near a coincident pair and near the origin, so
+in float32 their derivative in `c` stays within 7.6e-7 of float64, relative, for `|c|` from 1e-6
+to 1 (A100; pairs 0.1 and 0.01 apart at radius 0.37, a pair at radius 1e-3, and `dist_0` at radius
+0.37 and 1e-3; `Poincare`, `Klein` and `Stereographic` at both signs of `c`).
+`Klein.sqdist` and `HalfSpace.sqdist` are built the same way, `Euclidean.sqdist` is
+`‖x − y‖²`, and `ProductManifold.sqdist` is the sum of its factors' `sqdist`. On `Poincare`,
+`Stereographic` (both signs of `c`) and `Klein`, the first and second derivatives of `sqdist`,
+`logmap`, `ptransp`, `gyro_difference` and `addition`, and of `dist` away from a coincident
+pair, mixed derivatives in `c` included, are right at the origin, at coincident pairs, on one ray and at equal radii. The tests place
+these pairs near scaled radius 1 (the partner at about 1.3, in `Klein` 1.85), and pair the origin
+with one point at scaled radius 4 (2 in `Klein` and on the sphere).
+
 | Operation | What happens | From where | What to do |
 |---|---|---|---|
+| `dist(x, y, c)` at a coincident pair, on `Poincare`, `Stereographic` and `Klein` | The distance has a kink, so `dist ** 2` has a zero Hessian. | `y = x` exactly | `sqdist(x, y, c)` for second derivatives |
 | Jacobian of `Poincare.expmap` in the tangent, below the ceiling | The relative error is of the order of `eps · λ_x`, with `λ_x` the conformal factor at the base point; for long steps `eps · sinh(θ) / 2`, with `θ` the scaled step length. | float32, median 7.8e-5 to 9.6e-5 at `a = 10` | float64 for far base points |
 | gradients at points on the `proj` cap: `Poincare.expmap` and `Klein.expmap` in the base point, `Poincare.addition` in `y`, `Klein.addition` with one capped point | Some float32 gradients are wrong, from the rounding of the capped inputs. | relative error up to 1.0 (1.3 for `Klein.addition`) | keep points below the ceiling: float64, or the hyperboloid |
 | derivative in `c` of `dist_0` at a capped point | The cap is a relative margin, so `∂d_0/∂c = −atanh(1 − eps^0.75) / c^1.5`. | | nothing |
@@ -89,16 +123,16 @@ gradient at the zero vector and pass a non-finite input through as `inf`.
 
 ## Curvature near zero
 
-`Stereographic` covers negative, zero and positive curvature. Near `c = 0` its `tan_κ` and
-`tan_κ^{-1}` switch to a degree-5 Taylor series where `|c| · ‖x‖² < 0.01`, so points at extreme
-radii keep the closed form. The values stay accurate and the curvature gets a gradient of the
-right sign at exactly `c = 0`; the derivative in the curvature degrades. Float32 is fine at a
-fixed curvature with `|c| ≳ 1e-4` and moderate radii.
+`Stereographic` covers negative, zero and positive curvature. Its distances, origin maps,
+`expmap` and `logmap` evaluate a series in the signed curvature near zero, so their derivatives in
+`c` are smooth across `c = 0`. Only `geodesic` and `geodesic_unit` still switch their `tan_κ` and `tan_κ^{-1}` to a
+degree-5 Taylor series where `|c| · ‖x‖² < 0.01`, so points at extreme radii keep the closed form.
+There the values stay accurate and the curvature gets a gradient of the right sign at exactly
+`c = 0`, but the derivative in the curvature degrades.
 
 | Operation | What happens | From where | What to do |
 |---|---|---|---|
-| `Stereographic` near `c = 0` | The derivative in `c` degrades. | `|c| < 1e-5` (float32), `|c| < 1e-9` (float64) | `Stereographic(dtype=jnp.float64)` when a signed curvature is trained and may cross zero |
-| derivative in `c` while all points sit near the origin, for example at initialization (`Poincare`, and `Stereographic` above the Taylor branch) | Its relative error is up to about `3 · eps / u`, with `u = |c| · ‖x‖²`. | float32: 0.3 at `u = 1e-6`, 3e-3 at `u = 1e-4` | float64 while all points sit near the origin |
+| `Stereographic.geodesic` and `geodesic_unit` near `c = 0` | The derivative in `c` degrades. | `|c| < 1e-5` (float32), `|c| < 1e-9` (float64) | `Stereographic(dtype=jnp.float64)` when a signed curvature is trained and may cross zero |
 
 ## Learnable curvature
 

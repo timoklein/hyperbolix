@@ -27,7 +27,16 @@ Ungar. "A Gyrovector Space Approach to Hyperbolic Geometry." 2009.
 import jax.numpy as jnp
 from jaxtyping import Array, Float
 
-from ..utils.math_utils import _cosh_sqrt, _sinhc, asinh, floor_at, safe_hypot, safe_sqrt
+from ..utils.math_utils import (
+    _arsinhc_series,
+    _cosh_sqrt,
+    _origin_series_mask,
+    _sinhc,
+    asinh,
+    floor_at,
+    safe_hypot,
+    safe_sqrt,
+)
 from ..utils.precision import MATMUL_PRECISION
 from ._base import ManifoldBase, _point_dim
 from .hyperboloid import _asinhc
@@ -69,6 +78,30 @@ def _dist(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) ->
     c = jnp.asarray(c, dtype=x.dtype)
     r_D = ((y - x) / jnp.sqrt(x[..., -1:])) / jnp.sqrt(y[..., -1:])
     return 2.0 * asinh(0.5 * safe_sqrt(jnp.sum(r_D * r_D, axis=-1))) / jnp.sqrt(c)
+
+
+def _sqdist(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
+    """Squared geodesic distance ``d² = (‖r‖²/c)·arsinhc(‖r‖²/4)²``, ``r = ((y - x)/√x_n)/√y_n``.
+
+    ``_dist`` is ``2·arsinh(S)/√c`` with ``S = ‖r‖/2``, and ``arsinh(S)² = S²·arsinhc(S²)²``. Below the series seam
+    (``S² < 1/16``) the value is ``‖r‖²``, a plain sum of squares, times the Maclaurin series of ``arsinh(S)/S``,
+    squared: no root, so it is exactly 0 at ``x == y`` and its Hessian there is twice the metric, ``2·I/(c·x_n²)``.
+    Above the seam it is ``_dist`` squared, from the same ``r`` in ``_dist``'s spelling. A double ``where`` gives the
+    unselected closed form ``‖r‖² = 1``, so ``sqrt`` is never differentiated at 0. Both branches divide by ``√c``,
+    not by ``c``: at ``c ≤ 0`` the value is NaN or ``inf`` wherever ``_dist``'s is, never a finite negative number.
+    """
+    c = jnp.asarray(c, dtype=x.dtype)
+    # `_dist`'s chord: two sequential divisions, so `x_n·y_n` is never formed.
+    r_D = ((y - x) / jnp.sqrt(x[..., -1:])) / jnp.sqrt(y[..., -1:])
+    r_sq = jnp.sum(r_D * r_D, axis=-1)
+    s_sq = 0.25 * r_sq
+    series = _origin_series_mask(s_sq)  # False on NaN: a NaN pair takes the closed form and stays NaN
+    zero = jnp.zeros_like(s_sq)
+    sqrt_c = jnp.sqrt(c)
+    ratio_c = _arsinhc_series(jnp.where(series, s_sq, zero)) / sqrt_c  # its argument is below the seam
+    near = (jnp.where(series, r_sq, zero) * ratio_c) * ratio_c
+    far_dist = 2.0 * asinh(0.5 * jnp.sqrt(jnp.where(series, jnp.ones_like(r_sq), r_sq))) / sqrt_c
+    return jnp.where(series, near, far_dist * far_dist)
 
 
 def _dist_0(x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
@@ -379,6 +412,33 @@ class HalfSpace(ManifoldBase):
     ) -> Float[Array, ""]:
         """Geodesic distance ``(2/√c)·arsinh(‖r‖/2)`` (single implementation)."""
         return _dist(self._cast(x), self._cast(y), self._cast_c(c))
+
+    def sqdist(self, x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
+        """Squared geodesic distance ``d(x, y)²``.
+
+        Computes ``(‖r‖²/c)·arsinhc(‖r‖²/4)²`` with ``r = (y - x)/√(x_n·y_n)`` and
+        ``arsinhc(t) = arcsinh(√t)/√t``, which is the square of ``dist``. Use it for squared distances in
+        losses and second-order methods. At a coincident pair its Hessian is twice the metric,
+        ``2·I/(c·x_n²)``, while ``dist(x, y, c) ** 2`` has Hessian 0 there, because ``dist`` has a kink at
+        ``x == y`` where its value and gradient are 0. Close pairs take a series without a root; farther
+        pairs take ``dist``'s cancellation-free expression, squared, so the accuracy is ``dist``'s. Like
+        ``dist``, it needs ``c > 0``: at ``c ≤ 0`` it returns NaN or ``inf``.
+
+        Parameters
+        ----------
+        x : Array, shape (dim,)
+            Point of the half-space.
+        y : Array, shape (dim,)
+            Point of the half-space.
+        c : float or Array
+            Curvature (positive).
+
+        Returns
+        -------
+        Array, scalar
+            ``d(x, y)²``.
+        """
+        return _sqdist(self._cast(x), self._cast(y), self._cast_c(c))
 
     def dist_0(self, x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
         """Geodesic distance from the origin ``o = e_n/√c``."""

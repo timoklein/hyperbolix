@@ -60,6 +60,20 @@ def _dist(
     return safe_norm(x - y)
 
 
+def _sqdist(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
+    """``‖x - y‖²`` as a plain sum of squares, so its Hessian is ``2I`` in each point, also at ``x == y``.
+
+    Not ``_dist(x, y, c)**2``: ``safe_norm`` has a zero gradient at ``x == y``, which makes that Hessian 0 there.
+
+    Args:
+        x: Point, shape (dim,).
+        y: Point, shape (dim,).
+        c: Curvature (ignored).
+    """
+    w_D = y - x
+    return jnp.sum(w_D * w_D)
+
+
 def _dist_0(x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
     """``‖x‖``. ``safe_norm``, because ``jnp.linalg.norm`` has a NaN gradient at the origin.
 
@@ -284,6 +298,29 @@ class Euclidean(ManifoldBase):
     def dist(self, x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
         """Compute distance."""
         return _dist(self._cast(x), self._cast(y), self._cast_c(c))
+
+    def sqdist(self, x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
+        """Squared distance ``‖x - y‖²``, the square of ``dist``.
+
+        Use it for squared distances in losses and second-order methods. Its Hessian in each point is ``2I``,
+        twice the metric, everywhere; ``dist(x, y, c) ** 2`` has Hessian 0 at ``x == y``, because ``dist`` has
+        a kink there. ``c`` is accepted and ignored, as in ``dist``.
+
+        Parameters
+        ----------
+        x : Array, shape (dim,)
+            Point.
+        y : Array, shape (dim,)
+            Point.
+        c : float or Array
+            Curvature (ignored).
+
+        Returns
+        -------
+        Array, scalar
+            ``‖x - y‖²``.
+        """
+        return _sqdist(self._cast(x), self._cast(y), self._cast_c(c))
 
     def dist_0(self, x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
         """Distance from origin."""

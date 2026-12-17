@@ -28,10 +28,11 @@ class Manifold(Protocol):
     ``ProductManifold`` declares the wider ``Curvature`` and still satisfies the protocol; code that
     passes a per-factor sequence should annotate the manifold as ``ProductManifold``. The signatures
     are the common minimum, so model-specific options such as ``Hyperboloid.dist``'s ``smoothed`` do
-    not break it. ``is_in_manifold`` and ``is_in_tangent_space`` take a trailing
-    ``atol: float | None = None``, resolved through ``default_atol`` when ``None``; no implementation
-    floors, clamps or drops an explicit value, and the unconstrained models (``Euclidean``,
-    ``ProperVelocity``) ignore it.
+    not break it. ``sqdist`` is the squared distance, with the Hessian of a squared distance (twice the
+    metric) at a coincident pair, where ``dist ** 2`` has Hessian 0. ``is_in_manifold`` and
+    ``is_in_tangent_space`` take a trailing ``atol: float | None = None``, resolved through
+    ``default_atol`` when ``None``; no implementation floors, clamps or drops an explicit value, and
+    the unconstrained models (``Euclidean``, ``ProperVelocity``) ignore it.
     """
 
     dtype: Any
@@ -44,6 +45,8 @@ class Manifold(Protocol):
     def proj(self, x: Float[Array, ...], c: ScalarCurvature) -> Float[Array, ...]: ...
 
     def dist(self, x: Float[Array, ...], y: Float[Array, ...], c: ScalarCurvature) -> Float[Array, ""]: ...
+
+    def sqdist(self, x: Float[Array, ...], y: Float[Array, ...], c: ScalarCurvature) -> Float[Array, ""]: ...
 
     def dist_0(self, x: Float[Array, ...], c: ScalarCurvature) -> Float[Array, ""]: ...
 
