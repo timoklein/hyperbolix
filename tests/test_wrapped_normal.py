@@ -14,7 +14,7 @@ import pytest
 import scipy.stats
 
 from hyperbolix.distributions import wrapped_normal_hyperboloid, wrapped_normal_poincare
-from hyperbolix.distributions._common import gaussian_log_prob, sigma_to_cov
+from hyperbolix.distributions._common import tangent_noise_log_prob
 from hyperbolix.distributions._wrapped_normal_base import _log_det_jacobian_from_r, _taylor_gate_threshold
 from hyperbolix.manifolds import Hyperboloid, Poincare
 from hyperbolix.manifolds import isometry_mappings as iso
@@ -24,6 +24,12 @@ def _noise(sigma) -> dict:
     """The keyword for a noise value: an array of 2 or more axes is a covariance (``cov=``), anything else standard deviations
     (``scale=``). Many tests below draw their noise in this one variable."""
     return {"cov": sigma} if jnp.ndim(sigma) >= 2 else {"scale": sigma}
+
+
+def _cov_of(sigma, n: int) -> np.ndarray:
+    """The ``(n, n)`` covariance that ``_noise(sigma)`` means: a scalar or a vector holds standard deviations."""
+    sigma = np.asarray(sigma)
+    return sigma if sigma.ndim == 2 else np.diag(np.broadcast_to(sigma, (n,)) ** 2)
 
 
 # ---------------------------------------------------------------------------
@@ -495,7 +501,7 @@ tangent mean is sigma/sqrt(N) ≈ 2e-3 and of a covariance entry ≈ sigma²/sqr
 
 
 def _sigma_for(kind: str, n: int, dtype: jnp.dtype):
-    """Sigma in each of the three parameterizations ``sigma_to_cov`` accepts."""
+    """Noise in each of its three forms: a scalar or a vector of standard deviations, or a covariance."""
     if kind == "scalar":
         return jnp.asarray(0.3, dtype=dtype)
     if kind == "diag":
@@ -514,7 +520,7 @@ def _assert_tangent_moments(v_ND: jnp.ndarray, cov_DD: jnp.ndarray) -> None:
     mean_D = jnp.mean(v_ND, axis=0)
     assert jnp.all(jnp.abs(mean_D) < 3.0 * se_D), f"tangent mean {mean_D} outside 3 s.e. {3.0 * se_D}"
 
-    # (ii) Empirical covariance matches sigma_to_cov. The atol floor (5% of the largest
+    # (ii) Empirical covariance matches ``cov_DD``. The atol floor (5% of the largest
     # variance, ≈ 7 standard errors at N = 20k) is what makes the zero off-diagonals of the
     # scalar/diagonal parameterizations checkable at all.
     cov_emp_DD = jnp.cov(v_ND, rowvar=False, bias=True)
@@ -524,7 +530,7 @@ def _assert_tangent_moments(v_ND: jnp.ndarray, cov_DD: jnp.ndarray) -> None:
 
 @pytest.mark.parametrize("sigma_kind", ["scalar", "diag", "full"])
 def test_sample_hyperboloid_tangent_moments_match_sigma(sigma_kind: str) -> None:
-    """Samples transported back to the origin have moments (0, sigma_to_cov(sigma)).
+    """Samples transported back to the origin have moments (0, Sigma).
 
     ``sample`` is ``z = exp_mu(PT_{o→mu}([0, v]))`` with ``v ~ N(0, Sigma)``; both maps are
     invertible, so ``PT_{mu→o}(log_mu(z))`` recovers ``[0, v]`` exactly and its sample moments
@@ -543,12 +549,12 @@ def test_sample_hyperboloid_tangent_moments_match_sigma(sigma_kind: str) -> None
     v_NA = jax.vmap(hyperboloid.ptransp, in_axes=(0, None, None, None))(u_NA, mu, origin, c)
 
     assert jnp.allclose(v_NA[:, 0], 0.0, atol=1e-9), "transported tangent is not purely spatial at the origin"
-    _assert_tangent_moments(v_NA[:, 1:], sigma_to_cov(sigma, n, dtype))
+    _assert_tangent_moments(v_NA[:, 1:], jnp.asarray(_cov_of(sigma, n)))
 
 
 @pytest.mark.parametrize("sigma_kind", ["scalar", "diag", "full"])
 def test_sample_poincare_tangent_moments_match_sigma(sigma_kind: str) -> None:
-    """Samples mapped back to the origin tangent space have moments (0, sigma_to_cov(sigma)).
+    """Samples mapped back to the origin tangent space have moments (0, Sigma).
 
     ``sample`` is ``z = mu ⊕ exp_0(v/2)`` with ``v ~ N(0, Sigma)`` (the ``/2`` is the conformal
     factor at the origin), so ``v = 2·log_0(⊖mu ⊕ z)`` inverts it.
@@ -564,7 +570,7 @@ def test_sample_poincare_tangent_moments_match_sigma(sigma_kind: str) -> None:
     z0_ND = jax.vmap(poincare.addition, in_axes=(None, 0, None))(-mu, z_ND, c)
     v_ND = 2.0 * jax.vmap(poincare.logmap_0, in_axes=(0, None))(z0_ND, c)
 
-    _assert_tangent_moments(v_ND, sigma_to_cov(sigma, n, dtype))
+    _assert_tangent_moments(v_ND, jnp.asarray(_cov_of(sigma, n)))
 
 
 # =============================================================================================
@@ -1092,36 +1098,66 @@ def test_log_det_jacobian_curvature_derivative_at_c_0_matches_finite_differences
 
 
 @pytest.mark.parametrize("sigma_kind", ["scalar", "diag", "full"])
-def test_gaussian_log_prob_matches_scipy(sigma_kind: str) -> None:
-    """``gaussian_log_prob`` equals scipy's multivariate normal for all three sigma forms.
+def test_tangent_noise_log_prob_matches_scipy(sigma_kind: str) -> None:
+    """``tangent_noise_log_prob`` equals scipy's multivariate normal for all three forms of the noise.
 
-    Also pins the sigma → covariance convention: a scalar/diagonal sigma is a standard
-    *deviation* (squared into the covariance), a matrix is the covariance itself. Swapping those
-    readings leaves every shape and finiteness check in this file green.
+    Also pins their meaning: ``scale=`` holds standard *deviations* (squared into the covariance), ``cov=`` the
+    covariance itself. Swapping those readings leaves every shape and finiteness check in this file green.
     """
     n = 3
     sigma = _sigma_for(sigma_kind, n, _F64)
-    cov_DD = np.asarray(sigma_to_cov(sigma, n, _F64))
+    by_hand = {"scalar": 0.3**2 * np.eye(n), "diag": np.diag([0.2**2, 0.3**2, 0.4**2]), "full": np.asarray(sigma)}
+    expected_cov_DD = by_hand[sigma_kind]
+    np.testing.assert_allclose(_cov_of(sigma, n), expected_cov_DD, rtol=1e-14)
 
-    if sigma_kind == "scalar":
-        assert np.allclose(cov_DD, 0.3**2 * np.eye(n))
-    elif sigma_kind == "diag":
-        assert np.allclose(cov_DD, np.diag(np.asarray([0.2, 0.3, 0.4]) ** 2))
+    v_ND = np.random.default_rng(2).multivariate_normal(np.zeros(n), expected_cov_DD, size=6)
+    expected_N = scipy.stats.multivariate_normal(mean=np.zeros(n), cov=expected_cov_DD).logpdf(v_ND)
+    noise = {"scale": None, "cov": None} | _noise(sigma)
+    got_N = tangent_noise_log_prob(jnp.asarray(v_ND, dtype=_F64), noise["scale"], noise["cov"], n, _F64)
+    np.testing.assert_allclose(np.asarray(got_N), expected_N, atol=1e-12)
+
+
+def _poincare_log_prob_by_transport(z_D, mu_D, c, std_D):
+    """``wrapped_normal_poincare.log_prob`` of one point with the explicit transport of ``log_mu(z)`` to the origin."""
+    ball, n = Poincare(dtype=z_D.dtype), z_D.shape[-1]
+    c = jnp.asarray(c, dtype=z_D.dtype)
+    v_D = 2.0 * ball.ptransp(ball.logmap(z_D, mu_D, c), mu_D, jnp.zeros_like(mu_D), c)
+    v_sq = jnp.sum(v_D**2)
+    u = jnp.sqrt(c * v_sq)
+    log_gauss = -0.5 * jnp.sum((v_D / std_D) ** 2) - jnp.sum(jnp.log(std_D)) - 0.5 * n * jnp.log(2.0 * jnp.pi)
+    return log_gauss - (n - 1) * jnp.log(jnp.sinh(u) / u)
+
+
+@pytest.mark.parametrize("mu_radius", [0.3, 4.0, "cap"])
+@pytest.mark.parametrize("c", [0.1, 1.0])
+def test_log_prob_poincare_equals_the_explicit_transport_to_the_origin(c: float, mu_radius) -> None:
+    """``log_prob`` reads the noise as ``lambda(mu)·log_mu(z)``; the parallel transport of ``log_mu(z)`` to the origin
+    gives the same density and the same gradients in ``z``, ``mu`` and ``c``, for a mean near the origin, far out and
+    on the cap of ``proj``. Three points share one mean, so the sample axis broadcasts the conformal factor."""
+    ball = Poincare(dtype=_F64)
+    direction_D = jnp.asarray([0.6, -0.48, 0.64], dtype=_F64)
+    if mu_radius == "cap":
+        mu_D = ball.proj(direction_D * (2.0 / np.sqrt(c)), c)
     else:
-        assert np.allclose(cov_DD, np.asarray(sigma))
+        mu_D = ball.expmap_0(direction_D * (0.5 * mu_radius / np.sqrt(c)), c)
+    std_D = jnp.asarray([0.2, 0.3, 0.4], dtype=_F64)
+    if mu_radius == "cap":  # points well inside the chart: the far pairs carry the mean's conformal factor
+        z_SD = ball.expmap_0(direction_D * 0.2, c) * jnp.asarray([[0.5], [1.0], [-1.0]], dtype=_F64)
+    else:
+        z_SD = wrapped_normal_poincare.sample(jax.random.PRNGKey(3), mu_D, c, scale=std_D, sample_shape=(3,))
 
-    v_ND = np.random.default_rng(2).multivariate_normal(np.zeros(n), cov_DD, size=6)
-    expected_N = scipy.stats.multivariate_normal(mean=np.zeros(n), cov=cov_DD).logpdf(v_ND)
-    got_N = gaussian_log_prob(jnp.asarray(v_ND, dtype=_F64), sigma, n, _F64)
-    assert np.allclose(np.asarray(got_N), expected_N, atol=1e-12)
+    def got(z_SD, mu_D, c):
+        return wrapped_normal_poincare.log_prob(z_SD, mu_D, c, scale=std_D)
 
+    def expected(z_SD, mu_D, c):
+        return jax.vmap(_poincare_log_prob_by_transport, in_axes=(0, None, None, None))(z_SD, mu_D, c, std_D)
 
-def test_sigma_to_cov_rejects_mismatched_dimensions() -> None:
-    """Both validation branches raise: a diagonal of the wrong length and a non-(n, n) matrix."""
-    with pytest.raises(ValueError, match="Diagonal sigma must have length 3"):
-        sigma_to_cov(jnp.asarray([0.1, 0.2], dtype=_F64), 3, _F64)
-    with pytest.raises(ValueError, match=r"Covariance matrix must be \(3, 3\)"):
-        sigma_to_cov(jnp.eye(2, dtype=_F64), 3, _F64)
+    args = (z_SD, mu_D, jnp.asarray(c, dtype=_F64))
+    assert got(*args).shape == (3,)
+    np.testing.assert_allclose(np.asarray(got(*args)), np.asarray(expected(*args)), rtol=1e-11)
+    grads = [jax.grad(lambda *a, f=f: jnp.sum(f(*a)), argnums=(0, 1, 2))(*args) for f in (got, expected)]
+    for g, e in zip(*grads, strict=True):
+        np.testing.assert_allclose(np.asarray(g), np.asarray(e), rtol=1e-9, atol=1e-9 * float(jnp.max(jnp.abs(e))))
 
 
 # =============================================================================================
@@ -1449,7 +1485,6 @@ def test_stack_of_covariances_works_in_log_prob(module):
         v_BD = jnp.concatenate([jnp.zeros((2, 2, 1)), v_BD], axis=-1)
     mu_BD, z_BD = jax.vmap(jax.vmap(manifold.expmap_0, in_axes=(0, None)), in_axes=(0, None))(v_BD, c)
     cov_BDD = jnp.stack([jnp.eye(n), 2.0 * jnp.eye(n) + 0.1])
-    assert sigma_to_cov(cov_BDD, n, jnp.float64).shape == (2, n, n)
 
     batched = module.log_prob(z_BD, mu_BD, c, **_noise(cov_BDD))
     looped = jnp.stack([module.log_prob(z_BD[b], mu_BD[b], c, **_noise(cov_BDD[b])) for b in range(2)])
