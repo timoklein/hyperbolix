@@ -36,9 +36,11 @@ passes closer to the origin than the base point, the `ptransp` row below.
 | `ptransp(v, x, y)` with `y` much closer to the origin than `x`, or two far points at a wide angle | The part of `v` along `x`'s direction cancels: the error is of order `eps · cosh(a)` relative to `‖v‖`, `a` the larger scaled radius. Short steps and radially outward transports are not affected. | float32, `c = 1`, A100: 1.2e-3 from `a = 10` to the origin, 1.7e-2 from `a = 12`; 4.1e-3 between two points at `a = 10`, 90° apart | float64 for long transports between far points |
 | `tangent_proj`, `egrad2rgrad` on an arbitrary ambient vector | They lose digits at large radius; the digits were never in the vector, so no formula does better. | large `a` | pass a vector that is tangent already: the output of `logmap` or `ptransp` |
 | `proj`, `dist_0` | The time coordinate, or the distance, becomes `inf`. | `a ≈ 45` (float32), 356 (float64) | a model that gets here has diverged: bound what feeds the layer |
+| `dist`, `sqdist` between two points whose scaled radii add up to more than about 90 | The distance becomes `inf`. | float32 | as above |
 | `logmap_0` | The result becomes `inf`. | `a ≈ 89` (float32), 710 (float64) | as above |
 | `expmap_0(v, c)` with `‖v‖ > 1.84e19` | It returns the origin, with no error. | float32 | as above |
 | `dist_0` when every coordinate is tiny | It returns 0 with a zero gradient, on CPU. | float32, all coordinates below 1.1e-19 | `logmap_0`, or `ProperVelocity.dist_0` |
+| `dist(x, y)` for two points closer than about `2e-19 / √c`, or up to `√d` times that when the difference is spread over `d` coordinates | On CPU the distance can be lost: from a tiny point to the origin it is 0 with a zero gradient. On a GPU it is inexact. | float32; float64 below about `3e-154 / √c` | float64 |
 | `hyperboloid_midpoint` with negative weights | Not supported. A row of all-zero weights returns the origin. | | use non-negative weights |
 
 To build a point that lies exactly on the sheet, compute it from its spatial part with

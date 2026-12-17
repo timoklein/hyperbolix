@@ -460,15 +460,19 @@ def test_negative_infinite_time_coordinate_is_non_finite_in_every_two_point_op(d
                         assert not np.all(np.isfinite(np.asarray(out))), (dtype, c, name, k, spatial, partner, out)
 
 
-# A spatial part that is tiny but not zero: from the smallest subnormal through the band where its squared norm
-# underflows (float32 1e-37 to 1e-32, float64 1e-304 to 1e-258) and the band where the second derivative of its root
-# overflows (up to 1e-26 / 1e-210), to 1e-20.
+# A spatial part that is tiny but not zero: from the smallest subnormal through the band where its rescaled squared
+# norm underflows (float32 1e-37 to 1e-32, float64 1e-304 to 1e-258) and the band where the second derivative of its
+# root overflows (up to 1e-26 / 1e-210), to just above the floor of `dist`'s chord.
 _TINY_MAGNITUDES = {
-    jnp.float32: (1.4e-45, 1e-38, 1e-35, 1e-32, 1e-29, 1e-26, 1e-20),
-    jnp.float64: (5e-324, 1e-300, 1e-280, 1e-259, 1e-240, 1e-212, 1e-20),
+    jnp.float32: (1.4e-45, 1e-38, 1e-35, 1e-32, 1e-29, 1e-26, 1e-17),
+    jnp.float64: (5e-324, 1e-300, 1e-280, 1e-259, 1e-240, 1e-212, 1e-151),
 }
-# Below these `dist` against a point at the origin may lose its value (the squared norm underflows); above, it may not.
-_VALUE_KEPT_FROM = {jnp.float32: 1e-29, jnp.float64: 1e-240}
+# `dist` against a point at the origin squares its Klein chord ‖w‖ ≈ √c·m unscaled (K = 1 there): below about 1.1e-19
+# (float32; 1.5e-154 float64) the square is subnormal, and the value is 0 on CPU. A GPU keeps subnormals and gives an
+# inexact value and an overflowing Hessian down to about 3e-23 (2e-162), so the magnitudes above skip that band. From
+# these magnitudes on the value is kept at every curvature here: each entry of √c·m·_U (smallest |entry| 0.042) has a
+# normal square.
+_VALUE_KEPT_FROM = {jnp.float32: 1e-17, jnp.float64: 1e-151}
 
 
 def _tiny_cases_Z(dtype, name: str) -> tuple[np.ndarray, np.ndarray]:
@@ -532,15 +536,15 @@ def _fd_derivatives(name: str, z_NZ: np.ndarray, length_N: np.ndarray) -> tuple[
 
 @pytest.mark.parametrize("name", list(OPS))
 def test_derivatives_at_a_tiny_spatial_part(name: str) -> None:
-    """Gradient and Hessian (``jit(vmap)``) at a spatial part from the smallest subnormal to 1e-20 against a partner
-    at the origin, at scaled radius 0.03 or 2, or coincident, in both slots, float32 and float64. Oracle: finite
-    differences of the float64 value and gradient at the same pair with the tiny part set to 0 (the derivatives move
-    by a relative 1e-20 at most; a coincident pair goes to both at the origin), and for ``dist`` against the origin
-    the cone ``‖x_s - y_s‖``. Where ``dist`` against the origin loses its value (the squared norm underflows), it
-    returns 0 with derivatives exactly 0, the derivatives of the value returned. 1421c94 returned NaN in both bands:
-    the squared norm underflowed to 0 under a double ``where`` that tested the zero vector, and the second derivative
-    of its root overflowed in an unselected arm. The cone's Hessian (above 1e25 in float32 below 1e-26) is taken by
-    reverse over reverse: forward over reverse and forward over forward overflow in their intermediates there."""
+    """Gradient and Hessian (``jit(vmap)``) at a spatial part from the smallest subnormal to 1e-17 (float32; 1e-151
+    float64) against a partner at the origin, at scaled radius 0.03 or 2, or coincident, in both slots, float32 and
+    float64. Oracle: finite differences of the float64 value and gradient at the same pair with the tiny part set to 0
+    (the derivatives move by a relative 1e-17 at most; a coincident pair goes to both at the origin), and for ``dist``
+    against the origin the cone ``‖x_s - y_s‖``. Where ``dist`` against the origin loses its value (the chord's
+    square underflows), it returns 0 with derivatives exactly 0, the derivatives of the value returned. 1421c94
+    returned NaN in the bands of the point's own reductions: the squared norm underflowed to 0 under a double
+    ``where`` that tested the zero vector, and the second derivative of its root overflowed in an unselected arm.
+    The cone's Hessian is taken by reverse over reverse."""
     for dtype in (jnp.float32, jnp.float64):
         z_NZ, slot_N = _tiny_cases_Z(dtype, name)
         z64_NZ = z_NZ.astype(np.float64)
@@ -916,6 +920,64 @@ def test_float32_lorentzian_sqdist_gradient_is_finite_for_a_far_partner(c: float
         assert np.all(np.isfinite(np.asarray(y_NA))), b
         for g in grad(x_NA, y_NA, c32):
             assert np.all(np.isfinite(np.asarray(g))), (b, np.argwhere(~np.isfinite(np.asarray(g))))
+
+
+@pytest.mark.parametrize("c", [1.0, 0.1])
+def test_float32_far_pair_with_a_tiny_klein_chord(c: float) -> None:
+    """Two far points that differ by ``δ/√c`` in a coordinate of order ``1/√c``: ``x_s = (sinh a, 1, 0)/√c``, ``y_s``
+    with ``1 + δ`` there, scaled radius ``a`` from 31 to 43, ``δ`` 1e-3 or 0.1, so the Klein chord ``w`` is down to
+    4e-22. In float32 the values of ``dist``, ``sqdist`` and ``lorentzian_sqdist`` and the gradient in ``(x, y, c)`` of
+    ``logmap`` (both orders) match float64 at the same stored points (measured 1.2e-4 at most, CPU and A100; bound
+    1e-3). Fails with ``‖w‖²`` as a plain sum of squares, unscaled: the sum underflows (every value 0 from ``a = 43``)
+    and its cotangent, ``S²``'s times ``k² ≈ e^(2a)/16``, overflows (``logmap``'s gradient NaN from ``a = 31``)."""
+    g_A = np.array([0.3, -0.7, 1.1, 0.5])
+    fns = {
+        "dist": hyp_impl._dist_stable,
+        "sqdist": hyp_impl._dist_squared,
+        "lorentzian_sqdist": hyp_impl._sqdist,
+        "logmap(y, x)": lambda x, y, c: hyp_impl._logmap(y, x, c) @ jnp.asarray(g_A, x.dtype),
+        "logmap(x, y)": lambda x, y, c: hyp_impl._logmap(x, y, c) @ jnp.asarray(g_A, x.dtype),
+    }
+    rows_x, rows_y = [], []
+    for a in (31.0, 35.0, 40.0, 43.0):
+        for delta in (1e-3, 0.1):
+            for s in (np.array([np.sinh(a), 1.0, 0.0]), np.array([np.sinh(a), 1.0 + delta, 0.0])):
+                s = s / np.sqrt(c)
+                (rows_x if len(rows_x) == len(rows_y) else rows_y).append(np.r_[np.sqrt(1.0 / c + s @ s), s])
+    x32_NA, y32_NA = jnp.asarray(np.stack(rows_x), jnp.float32), jnp.asarray(np.stack(rows_y), jnp.float32)
+    x64_NA, y64_NA = x32_NA.astype(jnp.float64), y32_NA.astype(jnp.float64)
+    for name, fn in fns.items():
+        value_and_grad = jax.jit(jax.vmap(jax.value_and_grad(fn, argnums=(0, 1, 2)), in_axes=(0, 0, None)))
+        v32_N, g32 = value_and_grad(x32_NA, y32_NA, jnp.float32(c))
+        v64_N, g64 = value_and_grad(x64_NA, y64_NA, jnp.float64(c))
+        for i in range(len(rows_x)):
+            assert _rel(v32_N[i], v64_N[i]) <= 1e-3, (name, i, v32_N[i], v64_N[i])
+            if name.startswith("logmap"):
+                for p, q in zip(g32, g64, strict=True):
+                    assert _rel(p[i], q[i]) <= 1e-3, (name, i, p[i], q[i])
+
+
+@pytest.mark.parametrize("c", [1.0, 0.1])
+def test_float32_far_pair_distance_is_exact_or_inf(c: float) -> None:
+    """Opposite float32 pairs whose scaled radii add up to 90 to 92 (both at 45 to 46, or 80 and 10.5 to 12), past
+    the float32 ceiling of one point: under ``jit``, ``dist`` and ``sqdist`` are within 1e-3 of float64 at the same
+    stored points, or ``inf``, never a wrong finite number. Fails without the cap on ``half_lo``: XLA rewrites
+    ``(sq_v/half_lo)/half_lo`` into ``sq_v/half_lo²``, ``half_lo = 2^64`` squares to ``inf`` and the chord's term
+    drops out (``dist`` 0 for two points at radius 45.3)."""
+    direction = np.array([0.6, 0.8, 0.0])
+    pairs = [(a, a) for a in (45.0, 45.3, 45.6, 46.0)] + [(80.0, r) for r in (10.5, 11.0, 12.0)]
+    rows_x, rows_y = [], []
+    for a_x, a_y in pairs:
+        for rows, a, sign in ((rows_x, a_x, 1.0), (rows_y, a_y, -1.0)):
+            s = (sign * np.sinh(a) / np.sqrt(c)) * direction
+            rows.append(np.r_[np.sqrt(1.0 / c + s @ s), s])
+    x32_NA, y32_NA = jnp.asarray(np.stack(rows_x), jnp.float32), jnp.asarray(np.stack(rows_y), jnp.float32)
+    for name, fn in (("dist", hyp_impl._dist_stable), ("sqdist", hyp_impl._dist_squared)):
+        batched = jax.jit(jax.vmap(fn, in_axes=(0, 0, None)))
+        v32_N = np.asarray(batched(x32_NA, y32_NA, jnp.float32(c)), np.float64)
+        v64_N = np.asarray(batched(x32_NA.astype(jnp.float64), y32_NA.astype(jnp.float64), jnp.float64(c)))
+        for i, pair in enumerate(pairs):
+            assert v32_N[i] == np.inf or _rel(v32_N[i], v64_N[i]) <= 1e-3, (name, pair, v32_N[i], v64_N[i])
 
 
 @pytest.mark.parametrize("c", CURVATURES)
