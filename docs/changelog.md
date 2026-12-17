@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- `HyperboloidGyroBatchNorm` and `PVGyroBatchNorm` in training mode: the batch variance has the right second derivative in a row that lies exactly on the batch mean. Each row's term `d(μ, x)²` was `(asinh(√c·‖x_s‖)/√c)²`, read through the norm of the centered row, whose Hessian is 0 where that row is exactly 0, so the row dropped out of every second derivative of the variance. In float64 at `c = 1`, for the rows `0`, `e₁`, `−e₁` and the first output coordinate of the `e₁` row, the second derivative in the first row's `e₂` coordinate was −0.212 instead of −1.008, and the gap equals that row's missing variance term. The term is now `‖x_s‖²·arsinhc(c·‖x_s‖²)²`: the Maclaurin series below `c·‖x_s‖² = 1/16`, as `sqdist` does, and the previous closed form above. A row whose centered coordinates are not exactly 0 already had the right Hessian, even 1e-18 away from the mean. The float32 derivative in `c` of the term no longer cancels at a small `c·‖x_s‖²` (relative error 1.6e-2 before at `c = 1e-4` and radius 0.37); the layer's own derivative in `c` at a small `c` stays limited by the centering on the hyperboloid, as [Derivatives and curvature](user-guide/numerical-stability/derivatives-and-curvature.md) describes. Outputs move by at most 3.06 eps of a row's largest entry on CPU, in float32 and float64.
+
+### Tests
+- `test_bn_one_frame_second_derivatives` holds the pure second derivative at a coincident batch in training mode to central differences again. The `gyro_difference` defect it excluded no longer exists: the unexcluded test passes on 2.0.1.
+
 ## [2.0.1] - 2026-12-16
 
 ### Breaking changes

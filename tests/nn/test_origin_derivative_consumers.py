@@ -131,19 +131,8 @@ def _gyro_bn_oracle(spatial_ND: jax.Array, *, manifold_name: str, gamma: float, 
     return jax.vmap(_gyro_scale_spatial, in_axes=(0, None, None))(centered_ND, factor, C)
 
 
-@pytest.mark.parametrize("dtype", DTYPES)
-@pytest.mark.parametrize("manifold_name", ["hyperboloid", "pv"])
-@pytest.mark.parametrize("batch_kind", ["all_origin", "one_origin"])
-def test_gyro_batch_norm_origin_input_gradient_matches_closed_form_and_updates(dtype, manifold_name, batch_kind):
-    """Train-mode input gradients agree with the closed form and drive an SGD embedding step."""
-    D = 2
-    if batch_kind == "all_origin":
-        spatial_ND = jnp.zeros((3, D), dtype=dtype)
-    else:
-        spatial_ND = jnp.asarray([[0.0, 0.0], [0.45, -0.2], [-0.1, 0.3]], dtype=dtype)
-    coeff_ND = jnp.asarray([[0.7, -0.2], [-0.4, 0.9], [0.3, -0.6]], dtype=dtype)
-    gamma, min_var, eps = 0.8, 0.01, 1e-6
-
+def _gyro_bn_case(manifold_name: str, dtype: jnp.dtype, D: int, *, gamma: float, min_var: float, eps: float):
+    """The layer under test, the map from spatial rows to its input, and the slice of its output's spatial part."""
     if manifold_name == "hyperboloid":
         manifold = Hyperboloid(dtype=dtype)
         bn_cls = HyperboloidGyroBatchNorm
@@ -165,6 +154,22 @@ def test_gyro_batch_norm_origin_input_gradient_matches_closed_form_and_updates(d
 
     bn = bn_cls(dim=bn_dim, min_var=min_var, norm_eps=eps, dtype=manifold.dtype, param_dtype=dtype)
     bn.gamma[...] = jnp.asarray(gamma, dtype=dtype)
+    return bn, to_input, spatial_slice
+
+
+@pytest.mark.parametrize("dtype", DTYPES)
+@pytest.mark.parametrize("manifold_name", ["hyperboloid", "pv"])
+@pytest.mark.parametrize("batch_kind", ["all_origin", "one_origin"])
+def test_gyro_batch_norm_origin_input_gradient_matches_closed_form_and_updates(dtype, manifold_name, batch_kind):
+    """Train-mode input gradients agree with the closed form and drive an SGD embedding step."""
+    D = 2
+    if batch_kind == "all_origin":
+        spatial_ND = jnp.zeros((3, D), dtype=dtype)
+    else:
+        spatial_ND = jnp.asarray([[0.0, 0.0], [0.45, -0.2], [-0.1, 0.3]], dtype=dtype)
+    coeff_ND = jnp.asarray([[0.7, -0.2], [-0.4, 0.9], [0.3, -0.6]], dtype=dtype)
+    gamma, min_var, eps = 0.8, 0.01, 1e-6
+    bn, to_input, spatial_slice = _gyro_bn_case(manifold_name, dtype, D, gamma=gamma, min_var=min_var, eps=eps)
 
     def consumer_loss(model, spatial):
         out = model(to_input(spatial), C, use_running_average=False)
@@ -186,6 +191,44 @@ def test_gyro_batch_norm_origin_input_gradient_matches_closed_form_and_updates(d
     assert jnp.linalg.norm(expected_grad_ND) > jnp.asarray(0.1, dtype=dtype)
     assert jnp.allclose(after_ND, spatial_ND - learning_rate * expected_grad_ND, atol=atol, rtol=atol)
     assert not jnp.array_equal(after_ND, spatial_ND)
+
+
+@pytest.mark.parametrize("dtype", DTYPES)
+@pytest.mark.parametrize("manifold_name", ["hyperboloid", "pv"])
+def test_gyro_batch_norm_input_hessian_with_a_row_on_the_batch_mean_matches_closed_form(dtype, manifold_name):
+    """Train-mode input Hessian agrees with the closed form when one row sits exactly on the batch mean.
+
+    The rows ``0, v, -v`` have their Lorentz centroid at the origin, so the first row centers to 0 while the variance
+    stays above its floor. That row's squared radius enters the batch variance with Hessian ``2I``; read through a
+    norm it has Hessian 0 at exactly 0, which drops the row from every second derivative of the variance. The entries
+    of ``v`` are powers of two, so the centroid's weighted sum has no FMA residue and the centered row is exactly 0:
+    a row 1e-18 off the mean already gets the right Hessian from the norm.
+    """
+    D = 2
+    spatial_ND = jnp.asarray([[0.0, 0.0], [0.5, -0.25], [-0.5, 0.25]], dtype=dtype)
+    coeff_ND = jnp.asarray([[0.7, -0.2], [-0.4, 0.9], [0.3, -0.6]], dtype=dtype)
+    gamma, min_var, eps = 0.8, 0.01, 1e-6
+    bn, to_input, spatial_slice = _gyro_bn_case(manifold_name, dtype, D, gamma=gamma, min_var=min_var, eps=eps)
+
+    def consumer_loss(spatial):
+        out = bn(to_input(spatial), C, use_running_average=False, update_running_stats=False)
+        return jnp.sum(out[..., spatial_slice] * coeff_ND)
+
+    def oracle_loss(spatial):
+        out_ND = _gyro_bn_oracle(spatial, manifold_name=manifold_name, gamma=gamma, min_var=min_var, eps=eps)
+        return jnp.sum(out_ND * coeff_ND)
+
+    manifold = bn._manifold_cls(dtype=dtype)
+    mean_F = bn._batch_mean(manifold, to_input(spatial_ND), manifold._cast_c(C))
+    assert jnp.all(mean_F[spatial_slice] == 0.0), mean_F  # the case under test: a row exactly on the mean
+
+    got_H = jax.hessian(consumer_loss)(spatial_ND)  # (N, D, N, D)
+    expected_H = jax.hessian(oracle_loss)(spatial_ND)
+
+    atol = _tol(dtype)
+    assert jnp.allclose(got_H, expected_H, atol=atol, rtol=atol)
+    # the block of the row on the mean is not small, so a dropped variance term cannot hide in the tolerance
+    assert jnp.linalg.norm(expected_H[0, :, 0, :]) > jnp.asarray(0.1, dtype=dtype)
 
 
 def _set_attention_origin_projection_params(layer: HyperboloidFullAttention, value_kernel_AD: jax.Array) -> None:
