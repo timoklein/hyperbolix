@@ -490,12 +490,12 @@ def _half_angle(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c:
     # add up to about 89, for pairs whose distance is finite. It binds once they add up to about 86. There the sum's
     # cotangent is S²'s times E²: for `dist`, about E²/(√c·S²), which keeps it a normal number (CPU flushes a subnormal
     # one to 0, and the gradient with it); for a large cotangent of S² (`logmap`, `sqdist`) it overflows at a coincident
-    # pair from scaled radius about 58, and 2·v·inf with v = 0 makes the gradient NaN (2.0.1: from radius 44). P, K, E
-    # and half_lo are exact powers of two, so value and derivatives are those of the per-pair rescale to max|w|
-    # (`_scaled_sq`), without its max reduction, a large share of the cost of a pairwise distance matrix. The sum
-    # underflows below S of about 1e-19 (see the docstring). half_lo is capped at the largest power of two whose square
-    # is finite (2^63 float32): under `jit` XLA rewrites a division `(sq_v/half_lo)/half_lo` into
-    # `sq_v/(half_lo·half_lo)`, and a square that overflows silently zeroes the chord's term.
+    # pair from scaled radius about 58, and 2·v·inf with v = 0 makes the gradient NaN. P, K, E and half_lo are exact
+    # powers of two, so value and derivatives are those of the per-pair rescale to max|w| (`_scaled_sq`), without its
+    # max reduction, a large share of the cost of a pairwise distance matrix. The sum underflows below S of about 1e-19
+    # (see the docstring). half_lo is capped at the largest power of two whose square is finite (2^63 float32): under
+    # `jit` XLA rewrites a division `(sq_v/half_lo)/half_lo` into `sq_v/(half_lo·half_lo)`, and a square that overflows
+    # silently zeroes the chord's term.
     pow2_k = jnp.maximum(_pow2_divisor(sg(k)), one)
     k_cap = jnp.asarray(2.0 ** ((jnp.finfo(dtype).maxexp - 8) // 2), dtype=dtype)
     scale = jnp.minimum(pow2_k, k_cap)  # K
