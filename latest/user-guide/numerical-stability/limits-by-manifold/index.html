@@ -1977,6 +1977,12 @@ passes closer to the origin than the base point, the <code>ptransp</code> row be
 <td><code>logmap_0</code>, or <code>ProperVelocity.dist_0</code></td>
 </tr>
 <tr>
+<td><code>dist(x, y)</code> for two points closer than about <code>2e-19 / √c</code>, or up to <code>√d</code> times that when the difference is spread over <code>d</code> coordinates</td>
+<td>On CPU the distance can be lost: from a tiny point to the origin it is 0 with a zero gradient. On a GPU it is inexact.</td>
+<td>float32; float64 below about <code>3e-154 / √c</code></td>
+<td>float64</td>
+</tr>
+<tr>
 <td><code>hyperboloid_midpoint</code> with negative weights</td>
 <td>Not supported. A row of all-zero weights returns the origin.</td>
 <td></td>
