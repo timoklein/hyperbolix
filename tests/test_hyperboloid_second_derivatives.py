@@ -958,14 +958,15 @@ def test_float32_far_pair_with_a_tiny_klein_chord(c: float) -> None:
 
 
 @pytest.mark.parametrize("c", [1.0, 0.1])
-def test_float32_far_pair_distance_is_exact_or_inf(c: float) -> None:
-    """Opposite float32 pairs whose scaled radii add up to 90 to 92 (both at 45 to 46, or 80 and 10.5 to 12), past
-    the float32 ceiling of one point: under ``jit``, ``dist`` and ``sqdist`` are within 1e-3 of float64 at the same
-    stored points, or ``inf``, never a wrong finite number. Fails without the cap on ``half_lo``: XLA rewrites
-    ``(sq_v/half_lo)/half_lo`` into ``sq_v/half_lo²``, ``half_lo = 2^64`` squares to ``inf`` and the chord's term
-    drops out (``dist`` 0 for two points at radius 45.3)."""
+def test_float32_far_pair_distance_matches_float64(c: float) -> None:
+    """Opposite float32 pairs whose scaled radii add up to 90 to 169 (both at 45 to 60, 80 and 10.5 to 12, 85 and 84),
+    past the float32 ceiling of one point: under ``jit``, ``dist`` and ``sqdist`` are finite and within 1e-5 of float64
+    at the same stored points. Fails without either cap. Without the cap on ``K`` the chord's sum overflows and the
+    distance is ``inf``; without the cap on ``half_lo`` XLA rewrites ``(sq_v/half_lo)/half_lo`` into
+    ``sq_v/half_lo²``, ``half_lo = 2^64`` squares to ``inf`` and the chord's term drops out (``dist`` 0 for two points
+    at radius 45.3)."""
     direction = np.array([0.6, 0.8, 0.0])
-    pairs = [(a, a) for a in (45.0, 45.3, 45.6, 46.0)] + [(80.0, r) for r in (10.5, 11.0, 12.0)]
+    pairs = [(a, a) for a in (45.0, 45.3, 45.6, 46.0, 60.0)] + [(80.0, r) for r in (10.5, 11.0, 12.0)] + [(85.0, 84.0)]
     rows_x, rows_y = [], []
     for a_x, a_y in pairs:
         for rows, a, sign in ((rows_x, a_x, 1.0), (rows_y, a_y, -1.0)):
@@ -977,7 +978,29 @@ def test_float32_far_pair_distance_is_exact_or_inf(c: float) -> None:
         v32_N = np.asarray(batched(x32_NA, y32_NA, jnp.float32(c)), np.float64)
         v64_N = np.asarray(batched(x32_NA.astype(jnp.float64), y32_NA.astype(jnp.float64), jnp.float64(c)))
         for i, pair in enumerate(pairs):
-            assert v32_N[i] == np.inf or _rel(v32_N[i], v64_N[i]) <= 1e-3, (name, pair, v32_N[i], v64_N[i])
+            assert np.isfinite(v32_N[i]) and _rel(v32_N[i], v64_N[i]) <= 1e-5, (name, pair, v32_N[i], v64_N[i])
+
+
+@pytest.mark.parametrize("c", [1.0, 10.0])
+def test_float32_near_collinear_pairs_past_the_chord_scale_cap(c: float) -> None:
+    """Two points at scaled radius 88, offset by 1e10 or 2^63 along a second axis: the pair factor ``k`` is far above
+    the cap on the chord's scale ``K``, and the chord is small. Under ``jit``, ``dist`` is within 1e-5 of float64 at the
+    same stored points and its gradient in ``(x, y)`` is finite. Fails with the excess ``k/K`` folded into the per-pair
+    factor instead of the divisor ``half_lo``: the chord's term underflows and ``dist`` is 0 instead of 47.4."""
+    sinh88 = np.sinh(88.0) / np.sqrt(c)
+    rows_x, rows_y = [], []
+    for eps in (1e10, 2.0**63):
+        for rows, sign in ((rows_x, 1.0), (rows_y, -1.0)):
+            s = np.array([sinh88, sign * eps / np.sqrt(c), 0.0])
+            rows.append(np.r_[np.sqrt(1.0 / c + s @ s), s])
+    x32_NA, y32_NA = jnp.asarray(np.stack(rows_x), jnp.float32), jnp.asarray(np.stack(rows_y), jnp.float32)
+    batched = jax.jit(jax.vmap(hyp_impl._dist_stable, in_axes=(0, 0, None)))
+    v32_N = np.asarray(batched(x32_NA, y32_NA, jnp.float32(c)), np.float64)
+    v64_N = np.asarray(batched(x32_NA.astype(jnp.float64), y32_NA.astype(jnp.float64), jnp.float64(c)))
+    assert np.all(np.isfinite(v32_N)) and _rel(v32_N, v64_N) <= 1e-5, (v32_N, v64_N)
+    grad = jax.jit(jax.vmap(jax.grad(hyp_impl._dist_stable, argnums=(0, 1)), in_axes=(0, 0, None)))
+    for leaf in grad(x32_NA, y32_NA, jnp.float32(c)):
+        assert np.all(np.isfinite(np.asarray(leaf))), leaf
 
 
 @pytest.mark.parametrize("c", CURVATURES)
