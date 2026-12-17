@@ -439,7 +439,11 @@ _TRACING_ERRORS = (
 
 
 def _check_elementwise_activation(activation: Callable[[Array], Array], layer_name: str) -> None:
-    """Raise ``ValueError`` unless ``activation`` acts on each coordinate alone.
+    """Raise ``ValueError`` for an ``activation`` that visibly does not act on each coordinate alone.
+
+    A best-effort check of common mistakes, not a proof: a function that mixes coordinates only for other
+    shapes or values passes, and an elementwise function that needs a particular input shape is rejected. Do not
+    extend the probe to cover more functions; the contract is the caller's.
 
     Applies it to a fixed ``(2, 3)`` float32 array and to each of its entries as a ``(1, 1)`` array and
     compares (relative 1e-5: an elementwise function may round differently on another shape). The array is
@@ -515,9 +519,10 @@ class HyperboloidFHNNConv2D(nnx.Module):
     activation : callable or None
         Elementwise activation (``jax.nn.relu``, ``jnp.tanh``, ...) applied to every coordinate of
         the HCat point, time coordinate included, before the linear map, as in Chen et al.
-        (default: None). The constructor raises ``ValueError`` for a function of the whole point
-        (``hyperboloid_relu``, a softmax, a normalization); an activation that closes over a traced
-        value (a layer built inside ``jit`` with a traced slope, say) cannot be checked.
+        (default: None). It must act on each coordinate alone. The constructor tries it on a small
+        array and raises ``ValueError`` for common functions of the whole point
+        (``hyperboloid_relu``, a softmax, a normalization), but cannot detect every one; an
+        activation that closes over a traced value (a traced slope inside ``jit``) is not checked.
     dropout_rate : float or None
         Dropout rate applied before the linear map (default: None).
     deterministic : bool, optional

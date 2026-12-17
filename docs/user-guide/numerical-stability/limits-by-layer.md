@@ -192,7 +192,7 @@ shrinks each of the `N` blocks by about `1/√N` before it rebuilds the time coo
 spatial norms instead of building patches. A non-finite input time coordinate still makes every
 output that reads it NaN. In bfloat16 and float16 the window sums run in float32 and are rounded
 once. The activation of `HyperboloidFHNNConv2D` must act elementwise; the constructor raises
-`ValueError` otherwise.
+`ValueError` for common functions that do not.
 
 ## Wrapped normal and HoroPCA
 

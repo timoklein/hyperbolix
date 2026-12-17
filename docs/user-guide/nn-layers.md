@@ -62,8 +62,8 @@ The four HCat and LogCat convolutions (`HyperboloidFHCNNConv2D`, `HyperboloidFHN
 `HyperboloidFGGConv2D`, `HyperboloidILNNConv2D`) pad a `padding="SAME"` border with the manifold
 origin (`pad_mode="origin"`, the default); `pad_mode="edge"` repeats the border pixels instead.
 All four compute the convolution without building patch tensors, except `HyperboloidFHNNConv2D`
-under active dropout. `HyperboloidFHNNConv2D` accepts only elementwise activations; its
-constructor raises `ValueError` for any other. See the
+under active dropout. The activation of `HyperboloidFHNNConv2D` must act elementwise; its
+constructor rejects common functions that do not, but cannot detect every one. See the
 [convolutional API reference](../api-reference/nn-layers/convolutional.md#hyperboloid).
 
 ### Regression / classification head

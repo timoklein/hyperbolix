@@ -26,8 +26,10 @@ tensor: a convolution of the spatial coordinates with the kernel's spatial colum
 patch's time coordinate (a window sum) times the kernel's time column. `HyperboloidFHNNConv2D`
 keeps explicit patches while dropout is active (`dropout_rate` set and `deterministic=False`,
 the default), so that each patch receives its own mask. Its `activation` must act elementwise
-(`jax.nn.relu`, `jnp.tanh`, ...); the constructor raises `ValueError` for a function of the
-whole point, such as `hyperboloid_relu`, a softmax or a normalization. The four layers default
+(`jax.nn.relu`, `jnp.tanh`, ...). The constructor tries it on a small array and raises
+`ValueError` for common functions of the whole point, such as `hyperboloid_relu`, a softmax or a
+normalization. It cannot detect every one: a function that mixes coordinates only on
+four-dimensional inputs passes, and then gives a different layer without an error. The four layers default
 to `pad_mode="origin"`, which fills the border of `"SAME"` padding with the manifold origin;
 `pad_mode="edge"` replicates the border pixels instead. LogCat scales the radius by the shrink
 factor `exp(½(ψ(d/2) - ψ(Nd/2)))`.
