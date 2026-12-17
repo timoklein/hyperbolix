@@ -18,8 +18,8 @@ import numpy as np
 import pytest
 
 import hyperbolix.manifolds.proper_velocity as pv_impl
-from hyperbolix.manifolds import Hyperboloid, ProperVelocity
-from hyperbolix.manifolds.isometry_mappings import pv_to_hyperboloid
+from hyperbolix.manifolds import Hyperboloid, Poincare, ProperVelocity
+from hyperbolix.manifolds.isometry_mappings import pv_to_hyperboloid, pv_to_poincare
 
 # ---------------------------------------------------------------------------
 # Fixtures (local to PV tests)
@@ -682,23 +682,32 @@ def test_pv_beta_matches_formula(curvature: float, pv_points: jnp.ndarray) -> No
     assert jnp.allclose(got, expected, atol=1e-5, rtol=1e-5)
 
 
-def test_pv_dpi_norm_identity(curvature: float, pv_points: jnp.ndarray, pv_tangent_vectors: jnp.ndarray) -> None:
-    """((1+β_x)/β_x)² · ‖dπ_x(v)‖² = g_x(v, v).
+def _chart_differential(x_D: jnp.ndarray, v_D: jnp.ndarray, c: float) -> jnp.ndarray:
+    """Differential of the chart map PV -> Poincaré (Chen et al. 2026, Eq. 7 with ``K = -c``), transcribed from the paper:
+    ``dpi_x(v) = β_x/(1+β_x)·v - c·β_x³/(1+β_x)²·⟨x, v⟩·x``."""
+    beta = 1.0 / jnp.sqrt(1.0 + c * jnp.sum(x_D**2))
+    return beta / (1.0 + beta) * v_D - c * beta**3 / (1.0 + beta) ** 2 * jnp.sum(x_D * v_D) * x_D
 
-    This identity underlies the simplified expmap form; if it fails, the
-    closed-form expmap is wrong by a scalar factor.
-    """
-    beta = jax.vmap(pv_impl._beta, in_axes=(0, None))(pv_points, curvature)
-    dpi = jax.vmap(pv_impl._dpi_x, in_axes=(0, 0, None))(pv_points, pv_tangent_vectors, curvature)
-    dpi_sqnorm = jnp.sum(dpi**2, axis=-1)
 
-    scale = ((1.0 + beta) / beta) ** 2
-    lhs = scale * dpi_sqnorm
+def test_pv_to_poincare_pushes_tangents_forward_isometrically(
+    pv_manifold: ProperVelocity, curvature: float, pv_points: jnp.ndarray, pv_tangent_vectors: jnp.ndarray
+) -> None:
+    """The differential of ``pv_to_poincare`` is the paper's Eq. 7, and it carries the PV metric to the ball's:
+    ``λ(π(x))²·‖dπ_x(v)‖² = g_x(v, v)``, with ``λ(π(x)) = (1 + β_x)/β_x``."""
 
-    xv = jnp.sum(pv_points * pv_tangent_vectors, axis=-1)
-    rhs = jnp.sum(pv_tangent_vectors**2, axis=-1) - curvature * beta**2 * xv**2
+    def push_forward(x_D, v_D):
+        return jax.jvp(lambda p: pv_to_poincare(p, curvature), (x_D,), (v_D,))
 
-    assert jnp.allclose(lhs, rhs, atol=1e-4, rtol=1e-4)
+    y_ND, dpi_ND = jax.vmap(push_forward)(pv_points, pv_tangent_vectors)
+    expected_ND = jax.vmap(_chart_differential, in_axes=(0, 0, None))(pv_points, pv_tangent_vectors, curvature)
+    assert jnp.allclose(dpi_ND, expected_ND, atol=1e-5, rtol=1e-5)
+
+    ball = Poincare(dtype=pv_manifold.dtype)
+    ball_sq_N = jax.vmap(ball.tangent_inner, in_axes=(0, 0, 0, None))(dpi_ND, dpi_ND, y_ND, curvature)
+    pv_sq_N = jax.vmap(pv_manifold.tangent_inner, in_axes=(0, 0, 0, None))(
+        pv_tangent_vectors, pv_tangent_vectors, pv_points, curvature
+    )
+    assert jnp.allclose(ball_sq_N, pv_sq_N, atol=1e-4, rtol=1e-4)
 
 
 # ---------------------------------------------------------------------------
@@ -951,7 +960,7 @@ def test_pv_gyro_difference_is_accurate_at_large_radius_in_float32(a: float) -> 
 def test_pv_ptransp_is_an_isometry_at_large_radius_in_float32(a: float) -> None:
     """``‖PT_{x→y} v‖_y = ‖v‖_x`` and the transported direction, at ``√c·d`` ∈ {10, 14}, float32.
 
-    ``_ptransp`` used paper Eq. 12, which routes ``v`` through ``_dpi_x`` — whose two terms cancel
+    ``_ptransp`` used paper Eq. 12, which routes ``v`` through the chart differential ``dπ_x`` — whose two terms cancel
     to a factor ``β_x ≈ e^{-a}`` of the operands on a radial ``v`` — and then multiplies the
     survivor back up by ``(1+β_x)/β_x ≈ e^{a}``. It now transports the exact hyperboloid lift
     instead. Measured isometry defect ``|‖PT v‖_y/‖v‖_x - 1|`` of the old spelling on random-direction
@@ -1064,11 +1073,11 @@ def test_pv_distance_gradients_are_finite_at_coincident_points(
 
 
 @pytest.mark.parametrize("a", [10.0, 12.0])
-def test_pv_ptransp_to_the_origin_is_an_isometry_in_float32(a: float) -> None:
+def test_pv_ptransp_to_the_origin_has_a_bounded_inward_error_in_float32(a: float) -> None:
     """A unit radial-inward tangent carried from scaled radius ``a`` to the origin keeps its length to ``eps·cosh(a)``.
 
     The same construction as the hyperboloid's
-    ``tests/test_manifold_oracles.py::test_hyperboloid_ptransp_to_the_origin_is_an_isometry_in_float32``
+    ``tests/test_manifold_oracles.py::test_hyperboloid_ptransp_to_the_origin_has_a_bounded_inward_error_in_float32``
     (``c = 1``, ``D = 8``, 8 seeded base directions, PV coordinates being the lift's spatial part) and its bound,
     ``3·eps·cosh(a)`` (3.9e-3 / 2.9e-2) on the largest defect. ``‖·‖`` is taken in float64 in the split form
     ``‖perp‖² + rho²/(c·X₀²)``, which does not cancel. The transport's coordinate along ``x``'s ray cancels for a

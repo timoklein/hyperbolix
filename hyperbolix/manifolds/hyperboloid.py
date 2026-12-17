@@ -532,8 +532,6 @@ class _PolarFrame(NamedTuple):
 
     sqrt_c: Float[Array, ""]
     # --- per point
-    r_x: Float[Array, ""]  # ‖x_s‖ = sinh(a)/√c
-    x_hat_D: Float[Array, "dim"]  # x_s / max(r_x, MIN_NORM) at every radius (zero vector at the origin)
     x_time: Float[Array, ""]  # x₀ = cosh(a)/√c, the stored time coordinate
     sinh_half_gap: Float[Array, ""]  # P = sinh((a - b)/2); ±inf or NaN for an overflowed time coordinate
     # --- regions
@@ -621,7 +619,6 @@ def _polar_frame(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c
         jnp.where(u_x > u_y, jnp.inf, jnp.where(u_x < u_y, -jnp.inf, jnp.nan)),
         0.5 * u_gap / (jnp.sqrt(u_x) * jnp.sqrt(u_y)),
     )
-    x_hat_D = x_s_D / r_x_pos
 
     # --- unit vectors and chord; divisor 1 in a pair that every reader takes elsewhere ------------------------
     near_sel = pair_near & ~overflowed
@@ -645,8 +642,6 @@ def _polar_frame(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c
 
     return _PolarFrame(
         sqrt_c=sqrt_c,
-        r_x=r_x,
-        x_hat_D=x_hat_D,
         x_time=x_time,
         sinh_half_gap=sinh_half_gap,
         pair_near=pair_near,

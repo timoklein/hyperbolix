@@ -93,23 +93,6 @@ def _beta_inv(x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
     return safe_hypot_norm(sqrt_c * x, jnp.asarray(1.0, dtype=x.dtype))
 
 
-def _dpi_x(x: Float[Array, "dim"], v: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
-    """Differential of the chart map π: PV → Poincaré (paper Eq. 7 with ``K = -c``).
-
-        dπ_x(v) = β_x/(1+β_x)·v - c·β_x³/(1+β_x)²·⟨x, v⟩·x
-
-    Kept as the chart's differential only; no transport or exponential map may use it. For a radial
-    ``v`` the two terms cancel to a factor ``β_x ≈ e^{-a}`` of their size, so the relative error grows
-    as ``eps·e^a`` at scaled radius ``a``.
-    """
-    beta_x = _beta(x, c)
-    xv = jnp.dot(x, v, precision=MATMUL_PRECISION)
-    one_plus_beta = 1.0 + beta_x
-    term1 = (beta_x / one_plus_beta) * v
-    term2 = (c * beta_x**3 / one_plus_beta**2) * xv * x
-    return term1 - term2
-
-
 # ---------------------------------------------------------------------------
 # PV gyro-operations
 # ---------------------------------------------------------------------------
