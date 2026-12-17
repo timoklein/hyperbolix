@@ -32,6 +32,7 @@ from hyperbolix.nn import (
     PVGyroRMSNorm,
     frechet_variance,
 )
+from hyperbolix.nn.gyro_normalization import _sinh_ray, _sq_radius
 from hyperbolix.utils.math_utils import floor_at
 
 # ============================================================================
@@ -936,12 +937,8 @@ def test_bn_one_frame_second_derivatives(model, batch, use_running_average):
     """Mixed ``∂²L/∂c∂s``, ``∂²L/∂gamma∂s`` and pure ``∂²L/∂s²`` (along fixed directions) against central differences
     of the layer's own gradient and against the composition's autodiff, float64.
 
-    Two pre-existing defects of the manifold's ops are excluded, not hidden: at a coincident batch (each point equals
-    the mean, away from the origin) the pure second derivative of ``Hyperboloid.gyro_difference`` is wrong in both
-    spellings (6e-2 relative), so there the layer is only held to the composition; at a batch with one point exactly at
-    the origin, ``dist``'s pure second derivative is ~1e15 (``logs/2026-12-04_v1.7/C-norms/
-    n2_frame_origin_hessian.out``), which the 1.6 variance used and the layer no longer does, so there the layer is
-    only held to the differences.
+    At a batch with one point exactly at the origin, ``dist``'s pure second derivative is ~1e15, which the 1.6
+    variance used and the layer does not, so there the layer is not held to the composition.
     """
     dtype = jnp.float64
     c0 = 0.7
@@ -976,12 +973,44 @@ def test_bn_one_frame_second_derivatives(model, batch, use_running_average):
     ad_old, _ = quantities(_bn_loss_fn(model, dtype, False, use_running_average), with_fd=False)
     for k in ("d_cx", "d_gx", "d_xx"):
         assert np.isfinite(ad_new[k]), (k, ad_new)
-        broken_gyro_difference = batch == "coincident" and not use_running_average and k == "d_xx"
         broken_dist = batch == "mixed" and not use_running_average and k == "d_xx"
-        if not broken_gyro_difference:
-            assert abs(ad_new[k] - fd[k]) <= 1e-7 * (1 + abs(fd[k])), (k, ad_new[k], fd[k])
+        assert abs(ad_new[k] - fd[k]) <= 1e-7 * (1 + abs(fd[k])), (k, ad_new[k], fd[k])
         if not broken_dist:
             assert abs(ad_new[k] - ad_old[k]) <= 1e-12 * (1 + abs(ad_old[k])), (k, ad_new[k], ad_old[k])
+
+
+# (c, radius): c·radius² below the series seam 1/16, and one closed-form case far above it. Just above the seam the
+# closed form's float32 derivative in c still cancels (up to ~1e-5 relative), which this test does not cover.
+BN_VARIANCE_DC_CASES = [
+    (1.0, 1e-3),
+    (1e-2, 1e-3),
+    (1e-2, 0.37),
+    (1e-4, 0.37),
+    (1e-6, 0.37),
+    (1e-4, 3.0),
+    (1e-6, 3.0),
+    (1.0, 3.0),
+]
+
+
+@pytest.mark.parametrize(("c", "radius"), BN_VARIANCE_DC_CASES)
+def test_bn_variance_term_float32_derivative_in_c_matches_float64(c, radius):
+    """The batch variance's per-row term ``d₀²`` keeps its float32 derivative in ``c`` at a small ``c·‖x_s‖²``.
+
+    ``(asinh(√c·‖x_s‖)/√c)²`` makes that derivative a difference of two nearly equal terms (1.6e-2 relative error at
+    ``c = 1e-4``, radius 0.37), and so does ``z²·arsinhc(z²)²/c``; ``‖x_s‖²·arsinhc(c·‖x_s‖²)²`` does not. Compared with
+    float64 at the same stored float32 point.
+    """
+    x_D = np.asarray(np.linspace(-1.0, 0.8, 8), np.float32)
+    x_D = (x_D / np.linalg.norm(x_D) * radius).astype(np.float32)
+
+    def term(x, cc):
+        a_N1, z_sq_N1, _, sq_N1 = _sinh_ray(x[None], cc)
+        return _sq_radius(a_N1, z_sq_N1, sq_N1, cc)[0, 0]
+
+    g32 = float(jax.grad(term, argnums=1)(jnp.asarray(x_D, jnp.float32), jnp.asarray(c, jnp.float32)))
+    g64 = float(jax.grad(term, argnums=1)(jnp.asarray(x_D, jnp.float64), jnp.asarray(c, jnp.float64)))
+    assert abs(g32 - g64) <= 2e-6 * abs(g64), (g32, g64)
 
 
 # ============================================================================

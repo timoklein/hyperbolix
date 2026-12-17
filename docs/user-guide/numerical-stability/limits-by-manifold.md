@@ -39,6 +39,7 @@ passes closer to the origin than the base point, the `ptransp` row below.
 | `logmap_0` | The result becomes `inf`. | `a ≈ 89` (float32), 710 (float64) | as above |
 | `expmap_0(v, c)` with `‖v‖ > 1.84e19` | It returns the origin, with no error. | float32 | as above |
 | `dist_0` when every coordinate is tiny | It returns 0 with a zero gradient, on CPU. | float32, all coordinates below 1.1e-19 | `logmap_0`, or `ProperVelocity.dist_0` |
+| `dist(x, y)` for two points closer than about `2e-19 / √c`, or up to `√d` times that when the difference is spread over `d` coordinates | On CPU the distance can be lost: from a tiny point to the origin it is 0 with a zero gradient. On a GPU it is inexact. | float32; float64 below about `3e-154 / √c` | float64 |
 | `hyperboloid_midpoint` with negative weights | Not supported. A row of all-zero weights returns the origin. | | use non-negative weights |
 
 To build a point that lies exactly on the sheet, compute it from its spatial part with

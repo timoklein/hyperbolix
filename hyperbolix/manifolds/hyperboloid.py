@@ -417,14 +417,21 @@ def _half_angle(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c:
     * Each quotient ends in a division: a product with a reciprocal would be contracted into an FMA,
       breaking ``w(y, x) == -w(x, y)``. A coincident pair gives ``S = 0`` exactly.
 
-    A close pair is resolved to the stored points' own rounding. Under ``jit`` the value, and with it ``dist``
-    and its gradient, is NaN once ``c·lo²`` falls below the smallest normal number (``lo`` the power of two
-    near the largest spatial entry): in float32, ``c`` below 2.2e-13 for a point whose spatial entries are
-    all below 2.3e-13. For a spatial part
-    whose largest entry is below 2.5e-32 (float32; 1e-258 float64), ``dist`` against a point at the origin
-    returns 0 with every derivative 0. The Hessian of ``dist`` against a point at the origin overflows in its
-    intermediates under ``jax.hessian`` and ``jacfwd(jacfwd)`` for a spatial part from about 3e-32 to 6e-26
-    (float32; 1e-256 to 7e-206 float64), while reverse over reverse stays finite there.
+    A close pair is resolved to the stored points' own rounding while the entries of ``v = K·w`` stay above about
+    1.1e-19 (float32; 1.5e-154 float64), the root of the smallest normal number. ``K`` is the power of two at or below
+    ``k``, at least 1, so ``‖v‖`` is within a factor 2 of the chord's term ``k·‖w‖`` of ``S``: the floor is a distance
+    of about ``2e-19/√c`` along one axis, up to ``√d`` times that for a difference spread over ``d`` coordinates. Below
+    it the squares are subnormal. On CPU, which flushes subnormal results to 0, the chord's term is then lost and ``S``
+    keeps only the gap term; against a point at the origin ``S`` is 0 with every derivative 0, as at a coincident pair.
+    A GPU keeps them: down to about 3e-23 (2e-162 float64) the value loses accuracy gradually, and the Hessian overflows
+    under ``jax.hessian`` and reverse over reverse, while ``jacfwd(jacfwd)`` stays finite. ``K`` is capped at 2^60
+    (float32; 2^508 float64), so the sum stays finite for every pair of stored points. The cap binds only when the two
+    scaled radii add up to more than about 86. There a chord entry below about 1e-37 has a subnormal square: CPU drops
+    it, and a GPU keeps it inexactly, with a gradient that can overflow. Such a pair is far closer than the rounding of
+    points stored that far out in a generic direction; only a point with a small coordinate stored exactly can get
+    there. Under ``jit`` the value, and with it ``dist`` and its gradient, is NaN once ``c·lo²`` falls below the
+    smallest normal number (``lo`` the power of two near the largest spatial entry): in float32, ``c`` below 2.2e-13 for
+    a point whose spatial entries are all below 2.3e-13.
 
     Args:
         x: Hyperboloid point, shape (dim+1,)
@@ -466,18 +473,40 @@ def _half_angle(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c:
     inv_gap = jnp.where(same, inv_gap - sg(inv_gap), inv_gap)
     w_D = jnp.where(same, w_D - sg(w_D), w_D)
 
-    # ‖w‖² = (sq_w·lo)·lo, `lo` the constant power of two near max|w|
+    # S² = g² + k²·‖w‖², rescaled by the constant power of two `half_lo` near S. The gap's sign is not used.
     floor = jnp.asarray(_divisor_floor(dtype), dtype=dtype)
-    lo, _, sq_w = _scaled_sq(w_D)
-
-    # S² = g² + (k·lo)²·sq_w, rescaled by the constant power of two `half_lo` near S. The gap's sign is not used.
     root = jnp.sqrt(x0) * jnp.sqrt(y0)
     loud = jnp.where(x_time < y_time, jnp.inf, jnp.where(x_time > y_time, -jnp.inf, jnp.nan))
     gap = jnp.where(jnp.isfinite(x_time) & jnp.isfinite(y_time), (0.5 * root) * inv_gap, loud)
-    k_lo = ((0.5 * sqrt_c) * root) * lo
-    q_est = sg(k_lo * jnp.sqrt(sq_w))
-    half_lo = jnp.maximum(_pow2_divisor(jnp.maximum(q_est, jnp.abs(sg(gap)))), floor)
-    half_sq = (gap / half_lo) ** 2 + ((k_lo / half_lo) * sq_w) * (k_lo / half_lo)
+    k = (0.5 * sqrt_c) * root
+
+    # k²·‖w‖²/half_lo² = (k/P)²·‖v‖²·(E/half_lo)², with P the power of two at or below k (at least 1), v = K·w, K =
+    # min(P, k_cap) and E = P/K. k/P is in [1/2, 2), and below the cap (E = 1) ‖v‖ is of the order of S, so a far pair's
+    # small chord (w ≈ d/x₀) does not underflow and every cotangent is S²'s times O(1). Do not multiply an unnormalized
+    # ‖v‖² or ‖w‖² by (k/half_lo)², and do not move E into k/P: a factor above O(1) multiplies S²'s cotangent and
+    # overflows it in float32 (`logmap`'s gradient from radius 31, `lorentzian_sqdist`'s for a partner at radius 60 to
+    # 80), and it shrinks the chord's term below the smallest normal number for near-collinear far pairs. The cap (2^60
+    # float32) keeps the sum below 2^124, since ‖w‖ < 2; without it the sum overflows to inf once the two scaled radii
+    # add up to about 89, for pairs whose distance is finite. It binds once they add up to about 86. There the sum's
+    # cotangent is S²'s times E²: for `dist`, about E²/(√c·S²), which keeps it a normal number (CPU flushes a subnormal
+    # one to 0, and the gradient with it); for a large cotangent of S² (`logmap`, `sqdist`) it overflows at a coincident
+    # pair from scaled radius about 58, and 2·v·inf with v = 0 makes the gradient NaN. P, K, E and half_lo are exact
+    # powers of two, so value and derivatives are those of the per-pair rescale to max|w| (`_scaled_sq`), without its
+    # max reduction, a large share of the cost of a pairwise distance matrix. The sum underflows below S of about 1e-19
+    # (see the docstring). half_lo is capped at the largest power of two whose square is finite (2^63 float32): under
+    # `jit` XLA rewrites a division `(sq_v/half_lo)/half_lo` into `sq_v/(half_lo·half_lo)`, and a square that overflows
+    # silently zeroes the chord's term.
+    pow2_k = jnp.maximum(_pow2_divisor(sg(k)), one)
+    k_cap = jnp.asarray(2.0 ** ((jnp.finfo(dtype).maxexp - 8) // 2), dtype=dtype)
+    scale = jnp.minimum(pow2_k, k_cap)  # K
+    excess = pow2_k / scale  # power of two, 1 below the cap
+    sq_v = jnp.sum((scale * w_D) ** 2, axis=-1)
+    k_rest = k / pow2_k  # in [1/2, 2)
+    q_est = sg(k_rest * (excess * jnp.sqrt(sq_v)))
+    ceil = jnp.asarray(2.0 ** ((jnp.finfo(dtype).maxexp - 1) // 2), dtype=dtype)
+    half_lo = jnp.minimum(jnp.maximum(_pow2_divisor(jnp.maximum(q_est, jnp.abs(sg(gap)))), floor), ceil)
+    ratio = excess / half_lo  # power of two
+    half_sq = (gap / half_lo) ** 2 + (k_rest * ((sq_v * ratio) * ratio)) * k_rest
 
     sinh_half, sinh_half_rescaled, sinh_half_sq, cosh_half = _half_angle_scalars(half_lo, half_sq)
     return _HalfAngle(

@@ -47,6 +47,7 @@ from hyperbolix.manifolds.poincare import Poincare
 from hyperbolix.manifolds.proper_velocity import ProperVelocity
 from hyperbolix.utils.math_utils import (
     _arsinhc,
+    _arsinhc_series,
     _artanhc,
     _origin_far_c,
     _origin_series_mask,
@@ -75,19 +76,40 @@ def _with_time_slot(s_ND: Float[Array, "N D"], c: Float[Array, ""]) -> Float[Arr
 
 def _sinh_ray(
     x_s_ND: Float[Array, "N D"], c: Float[Array, ""]
-) -> tuple[Float[Array, "N 1"], Float[Array, "N 1"], Float[Array, "N 1"]]:
-    """Scaled radius ``a = √c·d₀ = asinh(√c·‖x_s‖)``, ``z² = c·‖x_s‖²`` and ``z`` of hyperboloid/PV spatial parts.
+) -> tuple[Float[Array, "N 1"], Float[Array, "N 1"], Float[Array, "N 1"], Float[Array, "N 1"]]:
+    """Scaled radius ``a = √c·d₀ = asinh(√c·‖x_s‖)``, ``z² = c·‖x_s‖²``, ``z`` and ``‖x_s‖²`` of hyperboloid/PV spatial parts.
 
     One reduction pair over ``x_s`` (``_safe_sq_norm_and_norm``, max-scaled, so ``‖x_s‖`` is finite up to the float32
-    coordinate ceiling). ``z`` is formed for ``_scalar_mul_ratio``, whose root is differentiated with a zero cotangent
-    below the series seam, also at ``c = 0``.
+    coordinate ceiling, and ``‖x_s‖²`` is the polynomial in value and derivatives). ``z`` is formed for
+    ``_scalar_mul_ratio``, whose root is differentiated with a zero cotangent below the series seam, also at ``c = 0``.
     """
     sq_N, rho_N = _safe_sq_norm_and_norm(x_s_ND)
     sq_N1, rho_N1 = sq_N[:, None], rho_N[:, None]
     a_N1 = asinh(jnp.sqrt(c) * rho_N1)  # √c·d₀(x)
     z_sq_N1 = c * sq_N1
     z_N1 = jnp.sqrt(_origin_far_c(z_sq_N1, c)) * rho_N1
-    return a_N1, z_sq_N1, z_N1
+    return a_N1, z_sq_N1, z_N1, sq_N1
+
+
+def _sq_radius(
+    a_N1: Float[Array, "N 1"], z_sq_N1: Float[Array, "N 1"], sq_N1: Float[Array, "N 1"], c: Float[Array, ""]
+) -> Float[Array, "N 1"]:
+    """``d₀² = (a/√c)²`` from ``_sinh_ray``'s outputs, twice differentiable at ``x_s = 0`` and in ``c``.
+
+    ``asinh(z)² = z²·arsinhc(z²)²`` with ``z² = c·‖x_s‖²``, so ``d₀² = ‖x_s‖²·arsinhc(c·‖x_s‖²)²``. Below the series
+    seam that is the polynomial ``‖x_s‖²`` times the Maclaurin series: its Hessian at ``x_s = 0`` is ``2I``, where
+    ``(a/√c)²`` read through the norm has Hessian 0, and its derivative in ``c`` does not cancel. Do not write it as
+    ``z²·arsinhc(z²)²/c``: autodiff of ``(c·‖x_s‖²)/c`` cancels in ``c``. Above the seam it is ``(a/√c)²``. A double
+    ``where`` hands both arms safe values: the series gets ``z² = 0`` and the closed form divides by ``√1`` where
+    the series is selected. The derivative in ``c`` is still NaN at ``c = 0``, through ``a``'s own ``√c``; the layers
+    need ``c > 0`` anyway, since the lift divides by ``c``.
+    """
+    series_N1 = _origin_series_mask(z_sq_N1)  # False on NaN: a NaN row takes the closed form and stays NaN
+    zero_N1 = jnp.zeros_like(z_sq_N1)
+    ratio_N1 = _arsinhc_series(jnp.where(series_N1, z_sq_N1, zero_N1))  # its argument is below the seam
+    near_N1 = (jnp.where(series_N1, sq_N1, zero_N1) * ratio_N1) * ratio_N1
+    far_N1 = a_N1 / jnp.sqrt(_origin_far_c(z_sq_N1, c))
+    return jnp.where(series_N1, near_N1, far_N1 * far_N1)
 
 
 def _sinh_scale(
@@ -257,13 +279,13 @@ class _GyroBatchNormBase(nnx.Module):
         x_NA = self._lift_points(x_NF, c_arr)
         cent_s_ND = jax.vmap(_gyro_difference_spatial, in_axes=(None, 0, None))(mu_A, x_NA, c_arr)
         # The gyro-translation is an isometry: d(mu, x) = d₀((⊖mu) ⊕ x), read with the radius the scaling acts on.
-        a_N1, z_sq_N1, z_N1 = _sinh_ray(cent_s_ND, c_arr)
+        a_N1, z_sq_N1, z_N1, sq_N1 = _sinh_ray(cent_s_ND, c_arr)
 
         if use_running_average:
             var = floor_at(self.running_var[...], self.min_var)
         else:
-            dist_N1 = a_N1 / jnp.sqrt(c_arr)  # d(mu, x)
-            var = floor_at(jnp.mean(dist_N1**2), self.min_var)
+            # d(mu, x)²; not (a/√c)², whose Hessian at a row on the batch mean is 0, not 2I (see _sq_radius)
+            var = floor_at(jnp.mean(_sq_radius(a_N1, z_sq_N1, sq_N1, c_arr)), self.min_var)
 
             if update_running_stats:
                 # EMA update (no gradient flow; cast back to the stat storage dtype).
@@ -389,7 +411,7 @@ def _sinh_ray_rescale(
     five times. The hyperboloid passes its ambient points with the time coordinate set to 0, which the rescale keeps
     at exactly 0.
     """
-    a_N1, z_sq_N1, z_N1 = _sinh_ray(x_s_ND, c)
+    a_N1, z_sq_N1, z_N1, _ = _sinh_ray(x_s_ND, c)
     f_N1 = _rms_factor(gamma, a_N1 / jnp.sqrt(c), eps, x_s_ND.dtype)
     return _sinh_scale(f_N1, a_N1, z_sq_N1, z_N1, x_s_ND)
 
