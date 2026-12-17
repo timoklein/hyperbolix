@@ -727,6 +727,28 @@ def test_embedding_squared_commitment(dtype, dim, c):
 
 
 @pytest.mark.parametrize("dtype", DTYPES, ids=["f32", "f64"])
+def test_embedding_squared_commitment_hessian_at_a_query_that_equals_its_code(dtype):
+    """The squared commitment loss has the Hessian of a squared distance at a query that lies exactly on its code.
+
+    There ``d(expmap_0(x), q)²`` is ``λ_q²·‖J·dx‖²`` to second order, ``J`` the Jacobian of ``expmap_0`` at ``x``, so
+    the Hessian of the loss is ``2·w·λ_q²·JᵀJ``. Built from ``dist ** 2`` it is exactly 0.
+    """
+    c, dim = 0.7, 3
+    manifold, layer = _embedding(dtype, dim, squared_commitment=True)
+    x_D = jnp.asarray([0.3, -0.2, 0.4], dtype=dtype)
+    q_D = manifold.expmap_0(x_D, c)
+    layer.codebook[...] = layer.codebook[...].at[0].set(q_D)
+
+    out = layer(x_D[None], c)
+    assert int(out.indices[0]) == 0 and jnp.array_equal(out.z[0], layer.codebook[...][0])  # exactly coincident
+    hess_DD = jax.hessian(lambda v_D: layer(v_D[None], c).loss)(x_D)
+    jac_DD = jax.jacfwd(lambda v_D: manifold.expmap_0(v_D, c))(x_D)
+    expected_DD = 2.0 * layer.commitment_weight * manifold.conformal_factor(q_D, c)[0] ** 2 * (jac_DD.T @ jac_DD)
+    rtol = 1e-5 if dtype == jnp.float32 else 1e-12
+    np.testing.assert_allclose(np.asarray(hess_DD), np.asarray(expected_DD), rtol=rtol, atol=rtol * float(expected_DD.max()))
+
+
+@pytest.mark.parametrize("dtype", DTYPES, ids=["f32", "f64"])
 @pytest.mark.parametrize("dim", [2, 8], ids=["dim2", "dim8"])
 @pytest.mark.parametrize("c", [0.1, 1.0], ids=["c0.1", "c1.0"])
 def test_embedding_batch_independence(dtype, dim, c):

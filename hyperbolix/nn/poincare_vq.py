@@ -201,9 +201,9 @@ class PoincareVQEmbedding(nnx.Module):
         quantized_NC = x_NC + jax.lax.stop_gradient(q_tangent_NC - x_NC)
 
         # Commitment loss. The codebook term E[d(sg(z), q)] is dropped: the EMA moves the codebook.
-        commit_N = jax.vmap(manifold.dist, in_axes=(0, 0, None))(z_NC, jax.lax.stop_gradient(q_NC), c)
-        if self.squared_commitment:
-            commit_N = commit_N**2
+        # `sqdist`, not `dist ** 2`, whose Hessian is 0 for a query that equals its code.
+        commit_fn = manifold.sqdist if self.squared_commitment else manifold.dist
+        commit_N = jax.vmap(commit_fn, in_axes=(0, 0, None))(z_NC, jax.lax.stop_gradient(q_NC), c)
         loss = self.commitment_weight * jnp.mean(commit_N)
 
         perplexity = _codebook_perplexity(indices_N, self.num_codes)
