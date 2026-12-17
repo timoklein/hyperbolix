@@ -120,6 +120,22 @@ def _embed_spatial_0(v_spatial: Float[Array, "... n"]) -> Float[Array, "... n"]:
 
 
 # Distance implementations
+def _pair_invariants(
+    x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature
+) -> tuple[Float[Array, ""], Float[Array, ""]]:
+    """``(‖x - y‖², B_x·B_y)``, ``B_x = 1 - c‖x‖²``, shared by ``_dist_mobius_direct`` and ``_sqdist``.
+
+    ``B_x`` and ``B_y`` are floored below the cap's rounding band (``_boundary_divisor_floor``): an unprojected
+    point cannot drive the divisor to 0, and a capped one keeps its gradient (a floor inside the band zeroes the
+    dominant ``2c·x/B_x`` term). They are taken directly, not as ``2/λ``, which would round twice.
+    """
+    diff_sq = jnp.sum((y - x) ** 2)
+    floor_b = _boundary_divisor_floor(x, c)
+    one_minus_cx = floor_at(1.0 - c * jnp.dot(x, x, precision=MATMUL_PRECISION), floor_b)
+    one_minus_cy = floor_at(1.0 - c * jnp.dot(y, y, precision=MATMUL_PRECISION), floor_b)
+    return diff_sq, one_minus_cx * one_minus_cy
+
+
 def _dist_mobius_direct(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
     """Geodesic distance in the ``arcsinh`` form ``2·arcsinh(√t)/√c``.
 
@@ -145,15 +161,8 @@ def _dist_mobius_direct(x: Float[Array, "dim"], y: Float[Array, "dim"], c: Scala
     """
     # `safe_sqrt`, not `safe_norm`: a difference of two ball points has a sum of squares <= 4/c, so
     # max-scaling is not needed. A numerator, so no floor: `dist(x, x)` is an exact 0 with a zero gradient.
-    diff_sq = jnp.sum((y - x) ** 2)
+    diff_sq, gap_prod = _pair_invariants(x, y, c)
     num = safe_sqrt(diff_sq)
-    # B_x, B_y floored below the cap's rounding band (`_boundary_divisor_floor`): an unprojected point
-    # cannot drive the divisor to 0, and a capped one keeps its gradient (a floor inside the band
-    # zeroes the dominant 2c·x/B_x term). Taken directly, not as `2/λ`, which would round twice.
-    floor_b = _boundary_divisor_floor(x, c)
-    one_minus_cx = floor_at(1.0 - c * jnp.dot(x, x, precision=MATMUL_PRECISION), floor_b)
-    one_minus_cy = floor_at(1.0 - c * jnp.dot(y, y, precision=MATMUL_PRECISION), floor_b)
-    gap_prod = one_minus_cx * one_minus_cy
     t = c * (diff_sq / gap_prod)
     series = _origin_series_mask(t)  # False on NaN: a NaN pair takes the closed form and stays NaN
     near = 2.0 * (num / jnp.sqrt(gap_prod)) * _arsinhc_series(jnp.where(series, t, jnp.zeros_like(t)))
@@ -180,7 +189,7 @@ def _sqdist(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) 
     Below the series seam (``t < 1/16``) the value is the rational ``s²`` times the Maclaurin series of
     ``arcsinh(√t)/√t``, squared: no root, so it is exactly 0 at ``x == y`` and its Hessian there is ``2·λ_x²·I``,
     twice the metric. Above the seam it is ``_dist_mobius_direct``'s expression squared, built from the same
-    ``‖x - y‖²`` and floored ``B_x``, ``B_y``, so far pairs keep ``dist``'s accuracy; do not form ``1 - c⟨x, y⟩``.
+    ``_pair_invariants``, so far pairs keep ``dist``'s accuracy; do not form ``1 - c⟨x, y⟩``.
     A double ``where`` gives the unselected closed form ``‖x - y‖² = 1`` and ``c = 1``, so ``sqrt`` is never
     differentiated at 0, at a coincident pair or at ``c = 0``, where the value is the flat ``4‖x - y‖²``.
 
@@ -189,12 +198,7 @@ def _sqdist(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) 
         y: Poincaré ball point, shape (dim,)
         c: Curvature (positive)
     """
-    # The pieces of `_dist_mobius_direct`, in its spelling.
-    diff_sq = jnp.sum((y - x) ** 2)
-    floor_b = _boundary_divisor_floor(x, c)
-    one_minus_cx = floor_at(1.0 - c * jnp.dot(x, x, precision=MATMUL_PRECISION), floor_b)
-    one_minus_cy = floor_at(1.0 - c * jnp.dot(y, y, precision=MATMUL_PRECISION), floor_b)
-    gap_prod = one_minus_cx * one_minus_cy
+    diff_sq, gap_prod = _pair_invariants(x, y, c)
     s_sq = diff_sq / gap_prod
     t = c * s_sq
     series = _origin_series_mask(t)  # False on NaN: a NaN pair takes the closed form and stays NaN
