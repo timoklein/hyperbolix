@@ -190,8 +190,8 @@ shrinks each of the `N` blocks by about `1/√N` before it rebuilds the time coo
 `HyperboloidFHCNNConv2D`, `HyperboloidFHNNConv2D` (dropout inactive), `HyperboloidFGGConv2D` and
 `HyperboloidILNNConv2D` compute the time coordinate of each patch from window sums of squared
 spatial norms instead of building patches. A non-finite input time coordinate still makes every
-output that reads it NaN. In bfloat16 and float16 the window sums run in float32 and are rounded
-once. The activation of `HyperboloidFHNNConv2D` must act elementwise; the constructor raises
+output that reads it NaN. `PoincarePPConv2D` takes the norm of each patch from a window sum in the
+same way. In bfloat16 and float16 the window sums run in float32 and are rounded once. The activation of `HyperboloidFHNNConv2D` must act elementwise; the constructor raises
 `ValueError` for common functions that do not.
 
 ## Wrapped normal and HoroPCA

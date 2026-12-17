@@ -226,17 +226,13 @@ def _poincare_pp_forward(
     manifold: Poincare,
     c: float,
     input_space: str,
-    *,
-    tangent_output: bool = False,
 ) -> Float[Array, "batch out_dim"]:
-    """HNN++ forward pass shared by ``PoincarePPLinear`` and ``PoincarePPConv2D``.
+    """HNN++ forward pass of ``PoincarePPLinear``.
 
     A tangent input is scored as ``expmap_0`` would place it, without forming the ball point
     (``Poincare._compute_mlr_pp_tangent``). The lift ``y = w / (1 + sqrt(1 + c‖w‖²))``, ``w = sinh(√c·v)/√c``,
     is evaluated on ``u = √c·v`` without forming ``sinh(u)`` (``_poincare_sinh_lift_from_u``), so the output
     direction is exact for every finite score ``v`` and a non-finite score gives a NaN row.
-    ``tangent_output=True`` returns ``logmap_0`` of the lift, again without the ball point
-    (``_poincare_sinh_logmap_0_from_u``).
     """
     if input_space == "tangent":
         v_BO = manifold._compute_mlr_pp_tangent(x_BI, kernel_OI, bias_O1, c)
@@ -244,8 +240,6 @@ def _poincare_pp_forward(
         v_BO = manifold.compute_mlr_pp(x_BI, kernel_OI, bias_O1, c)
 
     u_BO = jnp.sqrt(jnp.asarray(c, dtype=v_BO.dtype)) * v_BO  # (B, O)
-    if tangent_output:
-        return _poincare_sinh_logmap_0_from_u(u_BO, c)
     res_BO = _poincare_sinh_lift_from_u(u_BO, c)
 
     res_BO = jax.vmap(manifold.proj, in_axes=(0, None), out_axes=0)(res_BO, c)

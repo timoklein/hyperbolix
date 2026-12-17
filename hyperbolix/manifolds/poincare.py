@@ -694,9 +694,6 @@ def _compute_mlr_pp_tangent(
     Returns:
         MLR scores, shape (batch, out_dim)
     """
-    seam = _mlr_pp_log_seam(v.dtype)
-    sqrt_c = jnp.sqrt(c)
-    sqrt_c2r_1P = 2 * sqrt_c * r.T  # (1, P) — r is (P, 1), .T broadcasts
     z_norm_P1 = floor_at(safe_norm(z)[:, None], eps)  # (P, 1), as in `_compute_mlr_pp`
 
     # One reduction gives ‖v‖ and ‖v‖²: a power-of-two rescale D, clamped below at 1, of the unbounded
@@ -708,6 +705,41 @@ def _compute_mlr_pp_tangent(
     scale_B1 = jax.lax.stop_gradient(floor_at(jnp.max(jnp.abs(v), axis=-1, keepdims=True), one))  # (B, 1)
     divisor_B1 = _pow2_divisor(scale_B1)  # (B, 1), exact power of two >= 1
     q_B1 = jnp.sum((v / divisor_B1) ** 2, axis=-1, keepdims=True)  # (B, 1): ‖v‖²/D², < 4·I
+
+    # Pinned HIGHEST, as in `_compute_mlr_pp`.
+    z_unitv_BP = jnp.einsum("bi,oi->bo", v, z / z_norm_P1, precision=MATMUL_PRECISION)  # (B, P)
+    return _mlr_pp_tangent_from_products(z_unitv_BP, q_B1, divisor_B1, z_norm_P1, r, c)
+
+
+def _mlr_pp_tangent_from_products(
+    z_unitv_BP: Float[Array, "batch out_dim"],
+    q_B1: Float[Array, "batch 1"],
+    divisor_B1: Float[Array, "batch 1"],
+    z_norm_P1: Float[Array, "out_dim 1"],
+    r: Float[Array, "out_dim 1"],
+    c: ScalarCurvature,
+) -> Float[Array, "batch out_dim"]:
+    """The score of ``_compute_mlr_pp_tangent`` from the two reductions over the tangent vectors ``v``.
+
+    Dimension key: B batch, P hyperplanes (out_dim).
+
+    Split off so that ``PoincarePPConv2D`` can form the reductions over its patches without the patch tensor.
+
+    Args:
+        z_unitv_BP: ``⟨v, ẑ⟩`` for every vector and unit normal
+        q_B1: ``‖v‖²/D²``, a sum of squares
+        divisor_B1: ``D``, a gradient-free power of two, at least 1
+        z_norm_P1: Norms of the hyperplane normals, floored
+        r: Hyperplane translations, shape (out_dim, 1)
+        c: Manifold curvature (positive)
+
+    Returns:
+        MLR scores, shape (batch, out_dim)
+    """
+    seam = _mlr_pp_log_seam(q_B1.dtype)
+    sqrt_c = jnp.sqrt(c)
+    sqrt_c2r_1P = 2 * sqrt_c * r.T  # (1, P) — r is (P, 1), .T broadcasts
+    one = jnp.asarray(1.0, dtype=q_B1.dtype)
 
     # Rows with T < 1/4 (zero padding, zero-init branches) take sinh(T)/‖v‖ and cosh(T) from their
     # series in T² = 4c‖v‖², smooth through v = 0. Do not divide by the norm there: the ratio's
@@ -729,8 +761,6 @@ def _compute_mlr_pp_tangent(
     sinh_T_over_v_B1 = jnp.where(near_B1, 2 * sqrt_c * _sinhc(t2_B1), sinh_T_B1 / v_norm_B1)  # (B, 1)
     cosh_T_B1 = jnp.where(near_B1, _cosh_sqrt(t2_B1), cosh_T_B1)  # (B, 1)
 
-    # Pinned HIGHEST, as in `_compute_mlr_pp`.
-    z_unitv_BP = jnp.einsum("bi,oi->bo", v, z / z_norm_P1, precision=MATMUL_PRECISION)  # (B, P)
     # Ã = e^{-m}·A, the direct formula's own expression (A itself wherever m = 0).
     asinh_arg_BP = sinh_T_over_v_B1 * z_unitv_BP * cosh_d_1P - cosh_T_B1 * sinh_d_1P  # (B, P)
 

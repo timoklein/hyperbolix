@@ -492,6 +492,72 @@ def test_hypconv_poincare_matches_the_ball_route(c):
     assert _max_rel_err(g_new, g_old) < 1e-12, _max_rel_err(g_new, g_old)
 
 
+def _patch_route(layer, x_BHWC, c):
+    """The layer on its explicit patch vectors: the linear layer's tangent score of every patch, then the output map."""
+    from hyperbolix.nn.poincare_linear import _poincare_sinh_logmap_0_from_u
+
+    manifold = Poincare(dtype=layer.dtype)
+    patches_BHWK = _patches(layer, x_BHWC)
+    v_NO = manifold._compute_mlr_pp_tangent(
+        patches_BHWK.reshape(-1, patches_BHWK.shape[-1]), layer.kernel[...], layer.bias[...], c
+    )
+    c = jnp.asarray(c, dtype=layer.dtype)
+    return _poincare_sinh_logmap_0_from_u(jnp.sqrt(c) * v_NO, c).reshape(*patches_BHWK.shape[:3], -1)
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+@pytest.mark.parametrize(
+    ("kernel_size", "stride", "padding", "spatial"),
+    [
+        (3, 1, "SAME", (5, 6)),
+        (3, 2, "SAME", (6, 5)),
+        ((2, 3), (1, 2), "VALID", (6, 7)),
+        (1, 2, "VALID", (4, 4)),
+        (4, 1, "SAME", (5, 5)),
+    ],
+)
+def test_hypconv_poincare_native_convolution_matches_the_patch_route(kernel_size, stride, padding, spatial, dtype):
+    """The layer forms the patch products by a convolution and the patch norms by a window sum. Output and gradients in
+    the input, kernel, bias and ``c`` equal those of the layer on its explicit patches: strides, even and rectangular
+    kernels (a transposed patch order would show), both paddings, and an image with an all-zero patch."""
+    c = 0.7
+    layer = PoincarePPConv2D(
+        in_channels=3,
+        out_channels=5,
+        kernel_size=kernel_size,
+        stride=stride,
+        padding=padding,
+        rngs=nnx.Rngs(0),
+        input_space="tangent",
+        init="row_norm",
+        param_dtype=dtype,
+        dtype=dtype,
+    )
+    key_b, key_x, key_w = jax.random.split(jax.random.PRNGKey(0), 3)
+    layer.bias[...] = 0.2 * jax.random.normal(key_b, layer.bias[...].shape, dtype=dtype)
+    x_BHWC = jax.random.normal(key_x, (2, *spatial, 3), dtype=dtype)
+    x_BHWC = x_BHWC.at[1, :4, :4].set(0.0)
+    graphdef, params = nnx.split(layer)
+    w_BHWO = jax.random.normal(key_w, layer(x_BHWC, c).shape, dtype=dtype)
+
+    def out_and_grads(route):
+        def loss(params, x, c):
+            return jnp.sum(w_BHWO * route(nnx.merge(graphdef, params), x, c))
+
+        out = route(layer, x_BHWC, c)
+        return [out, *jax.tree.leaves(jax.grad(loss, argnums=(0, 1, 2))(params, x_BHWC, jnp.asarray(c, dtype=dtype)))]
+
+    tol = 5e-6 if dtype == jnp.float32 else 1e-13
+    got, want = out_and_grads(lambda layer, x, c: layer(x, c)), out_and_grads(_patch_route)
+    assert len(got) == len(want) == 5
+    for g, w in zip(got, want, strict=True):
+        assert g.dtype == w.dtype == dtype and g.shape == w.shape
+        # The gradient in c is one sum over all outputs with weights of both signs, so its rounding error is measured
+        # against those terms, not against the sum: a wider bound than for the arrays.
+        scale = 10.0 if g.ndim == 0 else 1.0
+        np.testing.assert_allclose(np.asarray(g), np.asarray(w), rtol=0, atol=scale * tol * float(jnp.max(jnp.abs(w))))
+
+
 def _decimal_sinh_logmap_0(u_BO, c):
     """asinh(‖s‖)/(2√c‖s‖)·s with s = sinh(u), in 50-digit decimal on the float64 values of u."""
     import decimal

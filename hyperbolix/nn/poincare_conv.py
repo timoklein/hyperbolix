@@ -2,40 +2,84 @@
 
 The layer takes and returns tangent vectors at the origin::
 
-    tangent input → beta-scale → unfold patches → expmap_0 → HNN++ FC → logmap_0 → tangent output
+    tangent input → beta-scale → patches → expmap_0 → HNN++ FC → logmap_0 → tangent output
 
-``expmap_0`` and ``logmap_0`` are evaluated in closed form on the tangent vectors, so the ball
-point is never formed; a stored float32 ball point would cap the patch vector and the output at
-``√c‖·‖ ≈ 6.32`` (``c = 1``) with a zero radial gradient.
+The patch vectors are never built (``_patch_reductions``). ``expmap_0`` and ``logmap_0`` are
+evaluated in closed form on the tangent vectors, so the ball point is never formed; a stored float32
+ball point would cap the patch vector and the output at ``√c‖·‖ ≈ 6.32`` (``c = 1``) with a zero
+radial gradient.
 
 Dimension key:
   B: batch size
   H: output height        W: output width
   C: channels (in/out)    K: kernel elements (kh*kw)
   N: flattened batch+spatial (B*H*W)
+  O: output channels      P: patch vector length (C_in*K)
 """
 
 import operator
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 from flax import nnx
 from jax.typing import DTypeLike
 from jaxtyping import Array, Float
 
-from hyperbolix.manifolds.poincare import Poincare, beta_concat_scale
+from hyperbolix.manifolds.poincare import Poincare, _mlr_pp_tangent_from_products, beta_concat_scale
+from hyperbolix.utils.math_utils import floor_at, safe_norm
 from hyperbolix.utils.precision import MATMUL_PRECISION
 
 from ._helpers import as_pair, init_dtype, normal_rows_of_norm
-from .poincare_linear import _poincare_pp_forward
+from .poincare_linear import _poincare_sinh_logmap_0_from_u
+
+
+def _patch_reductions(
+    x_BHWC: Float[Array, "batch height width in_channels"],
+    z_hat_OP: Float[Array, "out_channels patch_dim"],
+    kernel_size: tuple[int, int],
+    stride: tuple[int, int],
+    padding: str,
+) -> tuple[Float[Array, "N out_channels"], Float[Array, "N 1"], tuple[int, int, int, int]]:
+    """``(⟨v, ẑ⟩, ‖v‖², (B, H_out, W_out, O))`` for every patch vector ``v``, without building the patches.
+
+    The products are a convolution with the rows of ``z_hat_OP``, whose entry ``c·K² + k`` belongs to channel ``c``
+    at offset ``k`` (the channel-major order of the unfolded patch), and ``‖v‖²`` is a window sum of the pixels'
+    squared norms.
+    """
+    kernel_h, kernel_w = kernel_size
+    in_channels = x_BHWC.shape[-1]
+    product_BHWO = jax.lax.conv_general_dilated(
+        x_BHWC,
+        z_hat_OP.reshape(z_hat_OP.shape[0], in_channels, kernel_h, kernel_w),
+        window_strides=stride,
+        padding=padding,
+        dimension_numbers=("NHWC", "OIHW", "NHWC"),
+        precision=MATMUL_PRECISION,  # a geometry dot, pinned as in `_compute_mlr_pp_tangent`
+    )
+    # Below float32 both stages of the sum run in float32 and are rounded once.
+    sum_dtype = jnp.promote_types(x_BHWC.dtype, jnp.float32)
+    sq_BHW1 = jax.lax.reduce_window(
+        jnp.sum(x_BHWC.astype(sum_dtype) ** 2, axis=-1, keepdims=True),
+        # A concrete NumPy zero: under jit a `jnp.zeros` is a tracer, and the generic reduce_window that JAX then
+        # emits has no transpose rule.
+        np.zeros((), dtype=sum_dtype),
+        jax.lax.add,
+        window_dimensions=(1, kernel_h, kernel_w, 1),
+        window_strides=(1, *stride, 1),
+        padding=padding,
+    ).astype(x_BHWC.dtype)
+    batch, out_h, out_w, out_channels = product_BHWO.shape
+    return product_BHWO.reshape(-1, out_channels), sq_BHW1.reshape(-1, 1), (batch, out_h, out_w, out_channels)
 
 
 class PoincarePPConv2D(nnx.Module):
     """Poincaré 2D convolution: beta-concatenated patches through an HNN++ fully connected layer.
 
-    Each receptive field is scaled by the beta-concatenation ratio in tangent space, extracted with
-    zero padding, and mapped by the ``PoincarePPLinear`` forward from ``K²·C_in`` to ``C_out``
-    channels. Input and output are tangent vectors at the origin, so Euclidean activations such as
+    Each receptive field is scaled by the beta-concatenation ratio in tangent space, zero-padded, and
+    mapped by the ``PoincarePPLinear`` forward from ``K²·C_in`` to ``C_out`` channels. The layer never
+    builds the patches: the score needs only their products with the kernel rows, a convolution, and
+    their squared norms, a window sum. Input and output are tangent vectors at the origin, so Euclidean activations such as
     ``jax.nn.relu`` work between layers; apply ``expmap_0`` only where a ball point is needed (e.g.
     before a classification head).
 
@@ -165,35 +209,17 @@ class PoincarePPConv2D(nnx.Module):
             x = x_flat_NC.reshape(orig_shape)
 
         x = x * self.beta_scale  # (B, H, W, C_in), tangent
+        c_arr = manifold._cast_c(c)
+        kernel_OP = manifold._cast(self.kernel[...])  # (O, P), P = C_in*K² in the channel-major patch order
+        bias_O1 = manifold._cast(self.bias[...])
+        # The hyperplane norms, floored as in `_compute_mlr_pp_tangent`.
+        z_norm_O1 = floor_at(safe_norm(kernel_OP)[:, None], 1e-15)
 
-        kernel_h, kernel_w = self.kernel_size
-        stride_h, stride_w = self.stride
-
-        patches_BHWKC = jax.lax.conv_general_dilated_patches(
-            lhs=x,
-            filter_shape=(kernel_h, kernel_w),
-            window_strides=(stride_h, stride_w),
-            padding=self.padding,
-            dimension_numbers=("NHWC", "OIHW", "NHWC"),
-            # Pinned HIGHEST: the patch extraction is a convolution against a 0/1 filter, a pure copy
-            # that TF32 would round to a 10-bit mantissa.
-            precision=MATMUL_PRECISION,
-        )  # (B, H, W, K²·C_in)
-
-        batch, out_h, out_w, concat_dim = patches_BHWKC.shape
-
-        # expmap_0 → HNN++ FC → logmap_0 in closed form on the tangent vectors: (N, K²·C_in) → (N, C_out).
-        patches_flat_NKC = patches_BHWKC.reshape(-1, concat_dim)  # (N, K²·C_in) where N=B*H*W
-        tangent_out_NC = _poincare_pp_forward(
-            patches_flat_NKC,
-            self.kernel[...],
-            self.bias[...],
-            manifold,
-            c,
-            "tangent",
-            tangent_output=True,
-        )  # (N, C_out)
-
-        output_BHWC = tangent_out_NC.reshape(batch, out_h, out_w, self.out_channels)
-
-        return output_BHWC
+        # expmap_0 → HNN++ FC → logmap_0 in closed form on the tangent patch vectors, from the two reductions the
+        # score needs: no patch tensor.
+        product_NO, q_N1, out_shape = _patch_reductions(x, kernel_OP / z_norm_O1, self.kernel_size, self.stride, self.padding)
+        # D = 1: no rescale by a power of two, as in the linear layer. The sum of squares overflows past a patch norm
+        # of 1.8e19 (256 in float16), and the output is then NaN.
+        v_NO = _mlr_pp_tangent_from_products(product_NO, q_N1, jnp.ones_like(q_N1), z_norm_O1, bias_O1, c_arr)
+        tangent_out_NO = _poincare_sinh_logmap_0_from_u(jnp.sqrt(c_arr) * v_NO, c)  # (N, O)
+        return tangent_out_NO.reshape(out_shape)

@@ -67,7 +67,8 @@ init. Its `x @ V` product runs at `MATMUL_PRECISION` (`HIGHEST`).
 ## Poincaré
 
 `PoincarePPConv2D` beta-concatenates each receptive field (HNN++, Shimizu et al. 2020) and maps
-the concatenated `K²·C_in` patch to `C_out` with a `PoincarePPLinear` projection. `input_space`
+the concatenated `K²·C_in` patch to `C_out` with a `PoincarePPLinear` projection. It does not build
+the patches: their products with the kernel are one convolution, and their norms a window sum. `input_space`
 is required: `"tangent"` for Euclidean or tangent features, `"manifold"` for ball points. The
 output is always a tangent vector.
 
