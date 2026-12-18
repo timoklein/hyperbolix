@@ -53,8 +53,8 @@ from ._gyrovector_core import (
 )
 from .protocol import ScalarCurvature
 
-# Below this |κ| the κ-trig functions switch to their Taylor series in the signed κ, where the floored
-# √|κ| of the closed forms would zero the κ-gradient. The cutover depends on the dtype: in float32 the
+# Below this |κ| (and |κ|·x² below `_TAYLOR_MAX_U`) the κ-trig functions switch to their Taylor series in the
+# signed κ, whose κ-gradient is right where the closed forms' cancels. The cutover depends on the dtype: in float32 the
 # closed-form κ-gradient of `atanh(√|κ|·x)/√|κ|` cancels for |κ| up to ~1e-5 (and is wrong-signed below
 # ~1e-8), so float32 hands over four decades earlier than float64, or a signed `LearnableCurvature`
 # crossing zero gets a corrupted gradient.
@@ -78,8 +78,9 @@ def _k_zero_eps(dtype: jnp.dtype) -> float:
 
 # ---------------------------------------------------------------------------
 # κ-trigonometry. Each `_*_k(x, k)` takes the paper's signed `k = κ`: a hyperbolic form for k < 0, a
-# spherical one for k > 0, and a Taylor series in the signed k that equals both in the limit. `√|k|` is
-# floored so `1/√|k|` stays finite in the unselected branch at k = 0.
+# spherical one for k > 0, and a Taylor series in the signed k that equals both in the limit. The closed forms
+# take the true `√|k|`, and 1 where the series is selected (`_sqrt_abs_k`), so the unselected branch stays finite
+# at k = 0.
 # ---------------------------------------------------------------------------
 
 

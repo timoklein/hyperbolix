@@ -896,7 +896,7 @@ def _expmap_0(v: Float[Array, "dim_plus_1"], c: ScalarCurvature) -> Float[Array,
         c: Curvature (positive)
     """
     v_sqnorm = jnp.dot(v[1:], v[1:], precision=MATMUL_PRECISION)
-    # sinh(z)/z as `_sinhc` of the polynomial z² = c·‖v‖²_L, so every derivative in v and c is right at
+    # sinh(z)/z as `_sinhc` of the polynomial z² = c·‖v_s‖², so every derivative in v and c is right at
     # v = 0; do not floor z instead. The closed form's `sqrt` gets 1 where the series is selected.
     z_sq = c * v_sqnorm
     z = jnp.sqrt(c) * jnp.sqrt(jnp.where(_origin_series_mask(z_sq), jnp.ones_like(v_sqnorm), v_sqnorm))
