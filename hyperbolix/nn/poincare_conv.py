@@ -218,8 +218,8 @@ class PoincarePPConv2D(nnx.Module):
         # expmap_0 → HNN++ FC → logmap_0 in closed form on the tangent patch vectors, from the two reductions the
         # score needs: no patch tensor.
         product_NO, q_N1, out_shape = _patch_reductions(x, kernel_OP / z_norm_O1, self.kernel_size, self.stride, self.padding)
-        # D = 1: no rescale by a power of two, as in the linear layer. The sum of squares overflows past a patch norm
-        # of 1.8e19 (256 in float16), and the output is then NaN.
-        v_NO = _mlr_pp_tangent_from_products(product_NO, q_N1, jnp.ones_like(q_N1), z_norm_O1, bias_O1, c_arr)
+        # As in the linear layer, the sum of squares overflows past a patch norm of 1.8e19 (256 in float16), and the
+        # output is then NaN.
+        v_NO = _mlr_pp_tangent_from_products(product_NO, q_N1, z_norm_O1, bias_O1, c_arr)
         tangent_out_NO = _poincare_sinh_logmap_0_from_u(jnp.sqrt(c_arr) * v_NO, c)  # (N, O)
         return tangent_out_NO.reshape(out_shape)

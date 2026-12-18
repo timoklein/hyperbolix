@@ -45,7 +45,6 @@ from ..utils.math_utils import (
     _cosh_sqrt,
     _origin_far_c,
     _origin_series_mask,
-    _pow2_divisor,
     _safe_sq_norm_and_norm,
     _scalar_mul_ratio,
     _sinhc,
@@ -696,25 +695,18 @@ def _compute_mlr_pp_tangent(
     """
     z_norm_P1 = floor_at(safe_norm(z)[:, None], eps)  # (P, 1), as in `_compute_mlr_pp`
 
-    # One reduction gives ‖v‖ and ‖v‖²: a power-of-two rescale D, clamped below at 1, of the unbounded
-    # `v`. ‖v‖ = D·sqrt(q) equals `safe_norm`'s; ‖v‖² = D²·q is the polynomial Σv² in every derivative
-    # (D is a gradient-free constant >= 1), so nothing flushes or overflows down to v = 0. Do not use
-    # `_safe_sq_norm_and_norm` here: its divisor² is subnormal below ‖v‖ ≈ 1e-19 in float32, with a
-    # NaN second derivative.
-    one = jnp.asarray(1.0, dtype=v.dtype)
-    scale_B1 = jax.lax.stop_gradient(floor_at(jnp.max(jnp.abs(v), axis=-1, keepdims=True), one))  # (B, 1)
-    divisor_B1 = _pow2_divisor(scale_B1)  # (B, 1), exact power of two >= 1
-    q_B1 = jnp.sum((v / divisor_B1) ** 2, axis=-1, keepdims=True)  # (B, 1): ‖v‖²/D², < 4·I
+    # ‖v‖² as the plain sum of squares, the polynomial Σv² in every derivative down to v = 0. It overflows
+    # past ‖v‖ = 1.8e19 in float32 (256 in float16), where the score turns NaN; scores there are about 1e19.
+    q_B1 = jnp.sum(v**2, axis=-1, keepdims=True)  # (B, 1)
 
     # Pinned HIGHEST, as in `_compute_mlr_pp`.
     z_unitv_BP = jnp.einsum("bi,oi->bo", v, z / z_norm_P1, precision=MATMUL_PRECISION)  # (B, P)
-    return _mlr_pp_tangent_from_products(z_unitv_BP, q_B1, divisor_B1, z_norm_P1, r, c)
+    return _mlr_pp_tangent_from_products(z_unitv_BP, q_B1, z_norm_P1, r, c)
 
 
 def _mlr_pp_tangent_from_products(
     z_unitv_BP: Float[Array, "batch out_dim"],
     q_B1: Float[Array, "batch 1"],
-    divisor_B1: Float[Array, "batch 1"],
     z_norm_P1: Float[Array, "out_dim 1"],
     r: Float[Array, "out_dim 1"],
     c: ScalarCurvature,
@@ -727,8 +719,7 @@ def _mlr_pp_tangent_from_products(
 
     Args:
         z_unitv_BP: ``⟨v, ẑ⟩`` for every vector and unit normal
-        q_B1: ``‖v‖²/D²``, a sum of squares
-        divisor_B1: ``D``, a gradient-free power of two, at least 1
+        q_B1: ``‖v‖²``, a sum of squares
         z_norm_P1: Norms of the hyperplane normals, floored
         r: Hyperplane translations, shape (out_dim, 1)
         c: Manifold curvature (positive)
@@ -743,15 +734,13 @@ def _mlr_pp_tangent_from_products(
 
     # Rows with T < 1/4 (zero padding, zero-init branches) take sinh(T)/‖v‖ and cosh(T) from their
     # series in T² = 4c‖v‖², smooth through v = 0. Do not divide by the norm there: the ratio's
-    # Hessian loses eps/‖v‖, and cosh of a floored norm has no curvature at v = 0. D is replaced by 1
-    # on the other rows, where D² can overflow.
-    near_B1 = _origin_series_mask(4 * c * (divisor_B1 * divisor_B1) * q_B1)  # (B, 1)
-    divisor_near_B1 = jnp.where(near_B1, divisor_B1, one)  # (B, 1)
-    t2_B1 = jnp.where(near_B1, 4 * c * (divisor_near_B1 * divisor_near_B1) * q_B1, jnp.zeros_like(q_B1))  # (B, 1): T²
+    # Hessian loses eps/‖v‖, and cosh of a floored norm has no curvature at v = 0.
+    near_B1 = _origin_series_mask(4 * c * q_B1)  # (B, 1)
+    t2_B1 = jnp.where(near_B1, 4 * c * q_B1, jnp.zeros_like(q_B1))  # (B, 1): T²
 
     # The other rows, T >= 1/4. `sqrt` is kept off q = 0 on the near rows, whose T is set to 0 so
     # that their m_T is 0.
-    v_norm_B1 = divisor_B1 * jnp.sqrt(jnp.where(near_B1, one, q_B1))  # (B, 1): ‖v‖ where T >= 1/4
+    v_norm_B1 = jnp.sqrt(jnp.where(near_B1, one, q_B1))  # (B, 1): ‖v‖ where T >= 1/4
     two_t_B1 = jnp.where(near_B1, jnp.zeros_like(q_B1), 2 * sqrt_c * v_norm_B1)  # (B, 1): scaled radius of expmap_0(v)
 
     # Per-row and per-column factors, each scaled by e^{-m} past the seam (m = 0, bit-identical,
@@ -833,15 +822,13 @@ def _compute_mlr_pp_tangent_combined(
     deficit_1P = jnp.where(z_enorm_P1 < eps, 1.0 - zh_sq_P1, jnp.zeros_like(zh_sq_P1)).T  # (1, P)
     sign_1P = _offset_sign(d_1P)  # (1, P), +1 at d = 0
 
-    # ‖v‖, ‖v‖², the near mask and T exactly as in `_compute_mlr_pp_tangent` (see the comments there).
+    # ‖v‖², the near mask, T² and ‖v‖ exactly as in `_compute_mlr_pp_tangent` and
+    # `_mlr_pp_tangent_from_products` (see the comments there).
     one = jnp.asarray(1.0, dtype=dtype)
-    scale_B1 = jax.lax.stop_gradient(floor_at(jnp.max(jnp.abs(v), axis=-1, keepdims=True), one))  # (B, 1)
-    divisor_B1 = _pow2_divisor(scale_B1)  # (B, 1), exact power of two >= 1
-    q_B1 = jnp.sum((v / divisor_B1) ** 2, axis=-1, keepdims=True)  # (B, 1): ‖v‖²/D²
-    near_B1 = _origin_series_mask(4 * c * (divisor_B1 * divisor_B1) * q_B1)  # (B, 1): T < 1/4
-    divisor_near_B1 = jnp.where(near_B1, divisor_B1, one)  # (B, 1)
-    t2_B1 = jnp.where(near_B1, 4 * c * (divisor_near_B1 * divisor_near_B1) * q_B1, jnp.zeros_like(q_B1))  # (B, 1): T²
-    v_norm_B1 = divisor_B1 * jnp.sqrt(jnp.where(near_B1, one, q_B1))  # (B, 1): ‖v‖ where T >= 1/4
+    q_B1 = jnp.sum(v**2, axis=-1, keepdims=True)  # (B, 1): ‖v‖²
+    near_B1 = _origin_series_mask(4 * c * q_B1)  # (B, 1): T < 1/4
+    t2_B1 = jnp.where(near_B1, 4 * c * q_B1, jnp.zeros_like(q_B1))  # (B, 1): T²
+    v_norm_B1 = jnp.sqrt(jnp.where(near_B1, one, q_B1))  # (B, 1): ‖v‖ where T >= 1/4
     two_t_B1 = jnp.where(near_B1, jnp.zeros_like(q_B1), 2 * sqrt_c * v_norm_B1)  # (B, 1): T, 0 on near rows
 
     # Row factors scaled by e^{-m_T} and column factors by e^{-m_d} (m = 0, unscaled, at or below the seam).
