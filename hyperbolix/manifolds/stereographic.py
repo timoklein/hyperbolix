@@ -76,11 +76,6 @@ def _k_zero_eps(dtype: jnp.dtype) -> float:
     return _K_ZERO_EPS_F32 if jnp.finfo(dtype).bits <= 32 else K_ZERO_EPS
 
 
-# Finite clamp on the spherical `tan` argument: ±inf would NaN the unselected branch's gradient, while
-# `tan` still wraps through its poles as the sphere requires. Mirrors geoopt's `clamp_max(1e38)`.
-_TAN_ARG_CLAMP = 1e30
-
-
 # ---------------------------------------------------------------------------
 # κ-trigonometry. Each `_*_k(x, k)` takes the paper's signed `k = κ`: a hyperbolic form for k < 0, a
 # spherical one for k > 0, and a Taylor series in the signed k that equals both in the limit. `√|k|` is
@@ -123,7 +118,9 @@ def _tan_k(x: Float[Array, "..."], k: ScalarCurvature) -> Float[Array, "..."]:
     sqrt_abs_k = _sqrt_abs_k(k)
     scaled = sqrt_abs_k * x
     neg = tanh(scaled) / sqrt_abs_k
-    pos = jnp.tan(clamp_to(scaled, -_TAN_ARG_CLAMP, _TAN_ARG_CLAMP)) / sqrt_abs_k
+    # No clamp on the `tan` argument: a finite one wraps through the poles, as the sphere requires, and an
+    # infinite one gives NaN rather than a finite point.
+    pos = jnp.tan(scaled) / sqrt_abs_k
     nonzero = jnp.where(jnp.asarray(k) > 0, pos, neg)
     return jnp.where(_use_taylor(x, k), _tan_k_zero_taylor(x, k), nonzero)
 
@@ -245,8 +242,8 @@ def _hyperbolic_scale(r: Float[Array, "..."], z: Float[Array, "..."]) -> Float[A
 
 
 def _spherical_scale(r: Float[Array, "..."], z: Float[Array, "..."]) -> Float[Array, "..."]:
-    """``tan(r·arctan(z))/z``, the ``c < 0`` factor at ``z = √|c|‖x‖`` (``tan`` argument clamped as in ``_tan_k``)."""
-    return jnp.tan(clamp_to(r * jnp.arctan(z), -_TAN_ARG_CLAMP, _TAN_ARG_CLAMP)) / z
+    """``tan(r·arctan(z))/z``, the ``c < 0`` factor at ``z = √|c|‖x‖`` (``tan`` argument unclamped, as in ``_tan_k``)."""
+    return jnp.tan(r * jnp.arctan(z)) / z
 
 
 def _pair_invariants(

@@ -616,6 +616,15 @@ def test_geodesic_unit_contract(manifold, points, c, rng, dtype, tolerance):
     assert jnp.allclose(cos, 1.0, atol=atol, rtol=rtol)
 
 
+def test_geodesic_unit_at_infinite_time_is_not_finite():
+    """An infinite ``t`` on the sphere gives NaN; a clamp on the ``tan`` argument made it the point ``[1.53, -0.23]``."""
+    m = Stereographic(dtype=jnp.float32)
+    x = jnp.array([0.1, 0.2], jnp.float32)
+    u = jnp.array([1.0, -0.5], jnp.float32)
+    out = m.geodesic_unit(jnp.float32(jnp.inf), x, u, -1.0)
+    assert not bool(jnp.any(jnp.isfinite(out))), out
+
+
 def test_geodesic_midpoint_matches_sphere_midpoint(manifold, points, c):
     """Independent spherical oracle for the geodesic: the sphere lift of the constant-speed midpoint
     ``gamma(0.5, x, y)`` is the great-circle midpoint ``R·(X+Y)/‖X+Y‖`` of the endpoint lifts ``X, Y``

@@ -38,7 +38,7 @@ References:
 import jax.numpy as jnp
 from jaxtyping import Array, Float
 
-from ..utils.math_utils import MIN_NORM, floor_at, safe_hypot_norm
+from ..utils.math_utils import safe_hypot_norm
 from ..utils.precision import MATMUL_PRECISION
 from .protocol import ScalarCurvature
 
@@ -73,9 +73,8 @@ def hyperboloid_to_poincare(
     t = x[0]
     x_spatial = x[1:]
 
-    # √c·t ≥ 1 on the sheet, so the denominator is ≥ 2; the floor only guards an off-sheet input.
-    denominator = floor_at(sqrt_c * t + 1.0, MIN_NORM)
-    return x_spatial / denominator
+    # √c·t ≥ 1 on the sheet, so the denominator is ≥ 2; an off-sheet input may divide by 0.
+    return x_spatial / (sqrt_c * t + 1.0)
 
 
 def poincare_to_hyperboloid(
@@ -400,8 +399,8 @@ def hyperboloid_to_klein(
         True
     """
     sqrt_c = jnp.sqrt(jnp.asarray(c, dtype=x.dtype))
-    # √c·x₀ ≥ 1 on the sheet; the floor only guards an off-sheet input.
-    return x[1:] / floor_at(sqrt_c * x[0], MIN_NORM)
+    # √c·x₀ ≥ 1 on the sheet; an off-sheet input may divide by 0.
+    return x[1:] / (sqrt_c * x[0])
 
 
 def klein_to_pv(

@@ -2250,3 +2250,15 @@ def test_float64_c_keeps_float32_output(name: str, c_kind: str):
     out = fn(x, c_64)
     assert out.dtype == jnp.float32, f"{name}: {out.dtype}"
     np.testing.assert_array_equal(np.asarray(out), np.asarray(fn(x, c)))
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_off_sheet_points_do_not_map_to_finite_points(dtype):
+    """The maps out of the hyperboloid divide by ``√c·x₀`` and ``√c·x₀ + 1`` without a floor.
+
+    An all-zero ambient row has no Klein image (it gave the Klein origin), and a time coordinate of
+    ``-1/√c`` has no Poincaré image (it gave a finite point of norm 5e14).
+    """
+    assert not bool(jnp.any(jnp.isfinite(iso.hyperboloid_to_klein(jnp.zeros(3, dtype), 1.0))))
+    lower = jnp.array([-1.0, 0.5, 0.0], dtype)
+    assert not bool(jnp.all(jnp.isfinite(iso.hyperboloid_to_poincare(lower, 1.0))))

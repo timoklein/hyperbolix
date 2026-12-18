@@ -92,7 +92,7 @@ def _xcothx_minus_x(theta: Float[Array, "..."]) -> Float[Array, "..."]:
     falls under one rounding, the series ``1 - θ + θ²/3 - θ⁴/45`` is used; above it the exponential
     form, which only underflows. Do not use ``2θ/expm1(2θ)``: its derivative is NaN once ``expm1``
     overflows. The exponential form is ``0/0`` at ``θ = 0``, so its argument gets a safe value there
-    (double ``where``). At ``θ = inf`` the value is NaN; ``_expmap`` selects around it.
+    (double ``where``). At ``θ = inf`` the value is NaN, which ``_expmap`` returns for an overflowing step.
     """
     threshold = (945.0 / 2.0 * float(jnp.finfo(theta.dtype).eps)) ** (1.0 / 6.0)
     small = theta < threshold
@@ -222,7 +222,7 @@ def _expmap(v: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) 
 
     Zhang et al.'s reference code omits the ``c`` in the second denominator term, which is Mao et
     al.'s formula for ``c = 1``; this form holds at every ``c``. A tangent vector past coordinate
-    ~1.8e19 overflows float32 and returns the base point ``x`` with a NaN gradient.
+    ~1.8e19 overflows float32 and returns NaN.
     """
     g_x = _gap(x, c)
     xv = jnp.dot(x, v, precision=MATMUL_PRECISION)
@@ -233,7 +233,7 @@ def _expmap(v: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) 
     inward = xv < 0
     den_in = jnp.where(inward, r - m, jnp.ones_like(r))  # g_x·(θ - u), a sum of positives when inward
     b = jnp.where(inward, c * v2 / den_in, (r + m) / g_x)  # θ + u
-    den = jnp.where(theta < jnp.inf, _xcothx_minus_x(theta) + b, theta)
+    den = _xcothx_minus_x(theta) + b
     return _proj(x + v / den, c)
 
 

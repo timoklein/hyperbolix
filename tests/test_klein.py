@@ -1043,3 +1043,12 @@ def test_klein_as_product_factor(c, dtype, tolerance):
     np.testing.assert_allclose(comp[0], Klein(dtype=dtype).dist(x[:3], y[:3], c), atol=atol, rtol=rtol)
     np.testing.assert_allclose(product.dist(x, y, cs), jnp.sqrt(jnp.sum(comp**2)), atol=atol, rtol=rtol)
     np.testing.assert_allclose(product.logmap_0(x, cs), v, atol=atol, rtol=rtol)
+
+
+def test_expmap_of_an_overflowing_step_is_not_finite():
+    """A step whose ``‖v‖²`` overflows float32 gives NaN, not the base point it returned behind a ``θ < inf`` select."""
+    m = Klein(dtype=jnp.float32)
+    x = jnp.array([0.2, -0.1], jnp.float32)
+    v = jnp.array([3e19, 1e19], jnp.float32)
+    out = m.expmap(v, x, 1.0)
+    assert not bool(jnp.any(jnp.isfinite(out))), out
