@@ -10,7 +10,7 @@ from jaxtyping import Array, Float, PRNGKeyArray
 from ..manifolds.hyperboloid import Hyperboloid
 from ..manifolds.hyperboloid import _gyro_difference as _hyperboloid_gyro_difference
 from ..manifolds.protocol import ScalarCurvature
-from ..utils.math_utils import safe_norm
+from ..utils.math_utils import safe_sqrt
 from ._common import check_noise_arguments, sample_tangent_noise, tangent_noise_log_prob
 from ._wrapped_normal_base import _batched_transform, _log_det_jacobian_from_r, _vmap_sample_and_batch
 
@@ -193,10 +193,12 @@ def log_prob(
 
     log_p_v_SB = tangent_noise_log_prob(v_spatial_SBD, scale, cov, n, dtype)
 
-    # Log-det-Jacobian at r = ||v_bar||. `safe_norm` gives a zero gradient at z == mu without a floor on r;
-    # the Taylor branch reads the un-rooted sum(v**2), which keeps the second derivative at z == mu.
-    r_SB = safe_norm(v_spatial_SBD)
+    # Log-det-Jacobian at r = ||v_bar||, the root of the un-rooted sum(v**2) that the Taylor branch reads (which
+    # keeps the second derivative at z == mu). ||v_bar|| is the geodesic distance of two float32 points, so the
+    # sum cannot overflow. `safe_sqrt` gives a zero gradient at z == mu, and below the Taylor gate r only
+    # selects the branch.
     r_sq_SB = jnp.sum(v_spatial_SBD**2, axis=-1)
+    r_SB = safe_sqrt(r_sq_SB)
     log_det_jac_SB = _log_det_jacobian_from_r(r_SB, c, n, r_sq=r_sq_SB)
 
     log_p_z_SB = log_p_v_SB - log_det_jac_SB

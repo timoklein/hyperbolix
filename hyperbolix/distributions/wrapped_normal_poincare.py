@@ -6,8 +6,9 @@ Dimension key: S sample axes (``sample_shape``), B batch axes of the mean, D dim
 import jax.numpy as jnp
 from jaxtyping import Array, Float, PRNGKeyArray
 
+from hyperbolix.manifolds._gyrovector_core import _conformal_factor
 from hyperbolix.manifolds.protocol import ScalarCurvature
-from hyperbolix.utils.math_utils import safe_norm
+from hyperbolix.utils.math_utils import safe_sqrt
 
 from ._common import check_noise_arguments, sample_tangent_noise, tangent_noise_log_prob
 from ._wrapped_normal_base import _batched_transform, _log_det_jacobian_from_r, _vmap_sample_and_batch
@@ -113,8 +114,8 @@ def log_prob(
 ) -> Float[Array, "..."]:
     """Log-density of the wrapped normal on the Poincaré ball.
 
-    Maps ``z`` to ``u = log_μ(z)``, transports it to the origin, ``v = PT_{μ→0}(u)``, and returns
-    ``log p(z) = log p(v) - (n-1)·log(sinh(√c·r)/(√c·r))`` with ``r`` the Riemannian norm of ``v``.
+    Maps ``z`` to ``u = log_μ(z)``, transports it to the origin, where its Riemannian coordinates are
+    ``v = λ(μ)·u``, and returns ``log p(z) = log p(v) - (n-1)·log(sinh(√c·r)/(√c·r))`` with ``r = ‖v‖``.
 
     Parameters
     ----------
@@ -171,38 +172,29 @@ def log_prob(
     n = mu.shape[-1]
 
     # Batching layout: z is (*S, *B, D) and mu is (*B, D); mu's batch axes pair with z's trailing axes and
-    # the sample axes broadcast the mean. Both maps below must use this same layout. Both inputs are
-    # broadcast to it first: a z with fewer leading axes than mu would otherwise have its coordinate axis
-    # vmapped against mu's batch axis, silently wrong when the batch size equals the dimension.
+    # the sample axes broadcast the mean. Both inputs are broadcast to it first: a z with fewer leading axes
+    # than mu would otherwise have its coordinate axis vmapped against mu's batch axis, silently wrong when
+    # the batch size equals the dimension.
     full_shape = jnp.broadcast_shapes(z.shape, mu.shape)
     z = jnp.broadcast_to(z, full_shape)
     mu = jnp.broadcast_to(mu, full_shape[len(full_shape) - mu.ndim :])
     n_sample_dims = z.ndim - mu.ndim
     n_batch_dims = mu.ndim - 1
 
-    # u = log_μ(z), shape (..., D)
-    def _logmap_single(z_D, mu_D):
-        return manifold.logmap(z_D, mu_D, c)
+    # v = λ(0)·PT_{μ→0}(log_μ(z)) = λ(μ)·log_μ(z), shape (..., D), the Riemannian coordinates at the origin: the
+    # transport is gyr[0, -μ]u·λ(μ)/λ(0), and that gyration is the identity.
+    def _noise_single(z_D, mu_D):
+        return _conformal_factor(mu_D, c) * manifold.logmap(z_D, mu_D, c)
 
-    u_SBD = _vmap_sample_and_batch(_logmap_single, n_sample_dims, n_batch_dims)(z, mu)
+    v_SBD = _vmap_sample_and_batch(_noise_single, n_sample_dims, n_batch_dims)(z, mu)
+    log_p_v_SB = tangent_noise_log_prob(v_SBD, scale, cov, n, dtype)
 
-    # v = PT_{μ→0}(u)
-    mu_0_D = jnp.zeros(n, dtype=dtype)
-
-    def _ptransp_single(u_D, mu_D):
-        return manifold.ptransp(u_D, mu_D, mu_0_D, c)
-
-    v_SBD = _vmap_sample_and_batch(_ptransp_single, n_sample_dims, n_batch_dims)(u_SBD, mu)
-
-    # log p(v) in Riemannian coordinates at the origin, v_riem = λ(0)·v = 2·v
-    v_riem_SBD = v_SBD * 2.0
-    log_p_v_SB = tangent_noise_log_prob(v_riem_SBD, scale, cov, n, dtype)
-
-    # Log-det-Jacobian at the Riemannian norm r = 2·||v||. `safe_norm` gives a zero gradient at z == mu
-    # without a floor on r; the Taylor branch reads the un-rooted sum(v**2), which keeps the second
-    # derivative at z == mu.
-    r_SB = 2.0 * safe_norm(v_SBD)
-    r_sq_SB = 4.0 * jnp.sum(v_SBD**2, axis=-1)
+    # Log-det-Jacobian at the Riemannian norm r = ||v||, the root of the un-rooted sum(v**2) that the Taylor
+    # branch reads (which keeps the second derivative at z == mu). ||v|| is the geodesic distance of two float32
+    # points, so the sum cannot overflow. `safe_sqrt` gives a zero gradient at z == mu, and below the Taylor
+    # gate r only selects the branch.
+    r_sq_SB = jnp.sum(v_SBD**2, axis=-1)
+    r_SB = safe_sqrt(r_sq_SB)
     log_det_jac_SB = _log_det_jacobian_from_r(r_SB, c, n, r_sq=r_sq_SB)
 
     log_p_z_SB = log_p_v_SB - log_det_jac_SB

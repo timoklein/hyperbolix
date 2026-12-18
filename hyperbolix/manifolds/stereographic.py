@@ -23,6 +23,7 @@ from ..utils.math_utils import (
     _ORIGIN_SERIES_SEAM,
     MIN_NORM,
     _arctanc,
+    _arctanc_series,
     _arsinhc,
     _arsinhc_series,
     _artanhc,
@@ -231,10 +232,10 @@ def _scalar_mul(r: float | Float[Array, ""], x: Float[Array, "dim"], c: ScalarCu
     r = jnp.asarray(r, dtype=x.dtype)
 
     def hyperbolic(w_sq, w):
-        return _scalar_mul_ratio(r, w_sq, w, ratio=_tanhc, inverse_ratio=_artanhc, closed_form=_hyperbolic_scale)
+        return _scalar_mul_ratio(r, w_sq, w, ratio=_tanhc, inverse_series=_artanhc_series, closed_form=_hyperbolic_scale)
 
     def spherical(w_sq, w):
-        return _scalar_mul_ratio(r, w_sq, w, ratio=_tanc, inverse_ratio=_arctanc, closed_form=_spherical_scale)
+        return _scalar_mul_ratio(r, w_sq, w, ratio=_tanc, inverse_series=_arctanc_series, closed_form=_spherical_scale)
 
     return _proj(_signed_origin_ratio(z_sq, z, c, hyperbolic, spherical) * x, c)
 
@@ -247,6 +248,22 @@ def _hyperbolic_scale(r: Float[Array, "..."], z: Float[Array, "..."]) -> Float[A
 def _spherical_scale(r: Float[Array, "..."], z: Float[Array, "..."]) -> Float[Array, "..."]:
     """``tan(r·arctan(z))/z``, the ``c < 0`` factor at ``z = √|c|‖x‖`` (``tan`` argument clamped as in ``_tan_k``)."""
     return jnp.tan(clamp_to(r * jnp.arctan(z), -_TAN_ARG_CLAMP, _TAN_ARG_CLAMP)) / z
+
+
+def _pair_invariants(
+    x: Float[Array, "dim"], y: Float[Array, "dim"], diff_sq: Float[Array, ""], c: ScalarCurvature
+) -> tuple[Float[Array, ""], Float[Array, ""]]:
+    """``(B_x·B_y, G)`` of a pair, ``B = 1 - c‖·‖²`` and ``G²`` the Möbius denominator of ``(-x) ⊕ y``.
+
+    Shared by ``_dist`` and ``_sqdist``, which pass their own ``diff_sq = ‖x - y‖²``: ``_dist`` squares a
+    max-scaled norm, ``_sqdist`` needs the polynomial. ``G²`` comes from ``_mobius_denominator``, so it does
+    not cancel at either sign of ``c`` and has the literal slope in ``c`` at ``c = 0``.
+    """
+    x_sqnorm = jnp.dot(x, x, precision=MATMUL_PRECISION)
+    y_sqnorm = jnp.dot(y, y, precision=MATMUL_PRECISION)
+    b_prod = _one_minus_c_sqnorm(x_sqnorm, x, c) * _one_minus_c_sqnorm(y_sqnorm, x, c)
+    g_sq = _mobius_denominator(x, y, c, sign=-1, x_sqnorm=x_sqnorm, y_sqnorm=y_sqnorm, signed_sum_sqnorm=diff_sq)
+    return b_prod, jnp.sqrt(g_sq)
 
 
 def _dist(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
@@ -269,12 +286,7 @@ def _dist(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) ->
     # `safe_norm`: exact 0 and zero VJP at x == y, and no overflow in the unbounded c < 0 chart.
     num = safe_norm(y - x)
     num_sq = num * num
-    x_sqnorm = jnp.dot(x, x, precision=MATMUL_PRECISION)
-    y_sqnorm = jnp.dot(y, y, precision=MATMUL_PRECISION)
-    # G² from `_mobius_denominator`: no cancellation at either sign of c, and the literal slope in c at
-    # c = 0. It takes ‖x - y‖² from `num` instead of another reduction.
-    denom = jnp.sqrt(_mobius_denominator(x, y, c, sign=-1, x_sqnorm=x_sqnorm, y_sqnorm=y_sqnorm, signed_sum_sqnorm=num_sq))
-    b_prod = _one_minus_c_sqnorm(x_sqnorm, x, c) * _one_minus_c_sqnorm(y_sqnorm, x, c)
+    b_prod, denom = _pair_invariants(x, y, num_sq, c)
     sqrt_bb = jnp.sqrt(b_prod)
     u_sq = c * (num_sq / b_prod)  # signed
     series = _origin_series_mask(u_sq)  # False on NaN: a NaN pair takes the closed form and stays NaN
@@ -301,9 +313,7 @@ def _sqdist(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) 
     """
     diff_D = y - x
     diff_sq = jnp.dot(diff_D, diff_D, precision=MATMUL_PRECISION)
-    x_sqnorm = jnp.dot(x, x, precision=MATMUL_PRECISION)
-    y_sqnorm = jnp.dot(y, y, precision=MATMUL_PRECISION)
-    b_prod = _one_minus_c_sqnorm(x_sqnorm, x, c) * _one_minus_c_sqnorm(y_sqnorm, x, c)
+    b_prod, denom = _pair_invariants(x, y, diff_sq, c)
     s_sq = diff_sq / b_prod
     u_sq = c * s_sq  # signed
     series = _origin_series_mask(u_sq)  # False on NaN: a NaN pair takes the closed form and stays NaN
@@ -311,7 +321,6 @@ def _sqdist(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) 
     ratio = _arsinhc_series(jnp.where(series, u_sq, zero))  # its argument is inside the seam
     near = 4.0 * ((jnp.where(series, s_sq, zero) * ratio) * ratio)
     num = jnp.sqrt(jnp.where(series, jnp.ones_like(diff_sq), diff_sq))
-    denom = jnp.sqrt(_mobius_denominator(x, y, c, sign=-1, x_sqnorm=x_sqnorm, y_sqnorm=y_sqnorm, signed_sum_sqnorm=diff_sq))
     far_dist = 2.0 * _artan_k_pair(num / denom, num / jnp.sqrt(b_prod), -c)
     return jnp.where(series, near, far_dist * far_dist)
 

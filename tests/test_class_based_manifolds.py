@@ -33,13 +33,17 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from hyperbolix.manifolds._base import ManifoldBase
 from hyperbolix.manifolds.euclidean import Euclidean
 from hyperbolix.manifolds.halfspace import HalfSpace
 from hyperbolix.manifolds.hyperboloid import Hyperboloid
 from hyperbolix.manifolds.klein import Klein
 from hyperbolix.manifolds.poincare import Poincare
+from hyperbolix.manifolds.product import ProductManifold
 from hyperbolix.manifolds.proper_velocity import ProperVelocity
+from hyperbolix.manifolds.protocol import Manifold
 from hyperbolix.manifolds.stereographic import Stereographic
+from hyperbolix.nn import frechet_variance
 
 # ---------------------------------------------------------------------------
 # Independent distance oracles (NumPy transcriptions of the textbook closed forms).
@@ -596,3 +600,55 @@ def test_every_method_casts_numpy_points_to_the_manifold_dtype(name: str) -> Non
             elif not np.array_equal(np.asarray(leaf), np.asarray(ref), equal_nan=True):
                 wrong.append(f"{method}: values differ from the jax.Array call")
     assert not wrong, f"{name}(float32), NumPy float64 points: {wrong}"
+
+
+# A user's manifold written for 2.0: every method of the ball except ``sqdist``, which 2.1 added to the protocol.
+_BallWithoutSqdist = type("_BallWithoutSqdist", (ManifoldBase,), {k: v for k, v in vars(Poincare).items() if k != "sqdist"})
+
+
+class _BallWithMigratedSqdist(_BallWithoutSqdist):  # type: ignore[misc, valid-type]
+    """The same manifold with the ``sqdist`` of docs/migration-2.0.md."""
+
+    def sqdist(self, x, y, c):
+        u = self.logmap(y, x, c)
+        return self.tangent_inner(u, u, x, c)
+
+
+def test_custom_manifold_without_sqdist_fails_only_where_the_migration_guide_says() -> None:
+    """It is no ``Manifold``, and ``frechet_variance`` and ``ProductManifold.sqdist`` raise; building the product and its
+    other methods work."""
+    old = _BallWithoutSqdist(dtype=jnp.float64)
+    assert not isinstance(old, Manifold)
+    x_D, y_D = jnp.asarray([0.3, -0.2, 0.1]), jnp.asarray([-0.1, 0.4, 0.2])
+    with pytest.raises(AttributeError, match="sqdist"):
+        frechet_variance(jnp.stack([x_D, y_D]), x_D, old, 1.0)
+
+    product = ProductManifold((old, 3), dtype=jnp.float64)
+    expected = float(Poincare(dtype=jnp.float64).dist(x_D, y_D, 1.0))
+    np.testing.assert_allclose(float(product.dist(x_D, y_D, [1.0])), expected, rtol=1e-14)
+    with pytest.raises(AttributeError, match="sqdist"):
+        product.sqdist(x_D, y_D, [1.0])
+
+
+@pytest.mark.parametrize("pair", ["coincident", "close", "far"])
+def test_custom_manifold_with_the_migration_guides_sqdist(pair: str) -> None:
+    """The squared length of ``logmap`` has ``Poincare.sqdist``'s value, gradient and Hessian in both points, at a
+    coincident pair too, where ``dist ** 2`` has Hessian 0."""
+    ball, migrated, c = Poincare(dtype=jnp.float64), _BallWithMigratedSqdist(dtype=jnp.float64), 0.7
+    assert isinstance(migrated, Manifold)
+    x_D = jnp.asarray([0.3, -0.2, 0.1])
+    y_D = {"coincident": x_D, "close": x_D + 1e-4, "far": jnp.asarray([-0.9, 0.5, 0.3])}[pair]
+
+    for order in (lambda f: f, lambda f: jax.grad(f, argnums=(0, 1)), lambda f: jax.hessian(f, argnums=(0, 1))):
+        got = jax.tree.leaves(order(migrated.sqdist)(x_D, y_D, c))
+        want = jax.tree.leaves(order(ball.sqdist)(x_D, y_D, c))
+        for g, w in zip(got, want, strict=True):
+            np.testing.assert_allclose(
+                np.asarray(g), np.asarray(w), rtol=1e-8, atol=1e-8 * max(1.0, float(jnp.max(jnp.abs(w))))
+            )
+
+    if pair == "coincident":
+        hess_DD = jax.hessian(migrated.sqdist, argnums=1)(x_D, y_D, c)
+        np.testing.assert_allclose(
+            np.asarray(hess_DD), 2.0 * float(ball.conformal_factor(x_D, c)[0]) ** 2 * np.eye(3), atol=1e-12
+        )

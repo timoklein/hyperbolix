@@ -426,7 +426,7 @@ def _half_angle(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c:
     A GPU keeps them: down to about 3e-23 (2e-162 float64) the value loses accuracy gradually, and the Hessian overflows
     under ``jax.hessian`` and reverse over reverse, while ``jacfwd(jacfwd)`` stays finite. ``K`` is capped at 2^60
     (float32; 2^508 float64), so the sum stays finite for every pair of stored points. The cap binds only when the two
-    scaled radii add up to more than about 86. There a chord entry below about 1e-37 has a subnormal square: CPU drops
+    scaled radii add up to more than about 87.3. There a chord entry below about 1e-37 has a subnormal square: CPU drops
     it, and a GPU keeps it inexactly, with a gradient that can overflow. Such a pair is far closer than the rounding of
     points stored that far out in a generic direction; only a point with a small coordinate stored exactly can get
     there. Under ``jit`` the value, and with it ``dist`` and its gradient, is NaN once ``c·lo²`` falls below the
@@ -486,8 +486,10 @@ def _half_angle(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c:
     # ‖v‖² or ‖w‖² by (k/half_lo)², and do not move E into k/P: a factor above O(1) multiplies S²'s cotangent and
     # overflows it in float32 (`logmap`'s gradient from radius 31, `lorentzian_sqdist`'s for a partner at radius 60 to
     # 80), and it shrinks the chord's term below the smallest normal number for near-collinear far pairs. The cap (2^60
-    # float32) keeps the sum below 2^124, since ‖w‖ < 2; without it the sum overflows to inf once the two scaled radii
-    # add up to about 89, for pairs whose distance is finite. It binds once they add up to about 86. There the sum's
+    # float32) keeps the sum below 2^124, since ‖w‖ < 2. Without it the sum overflows to inf, for pairs whose distance
+    # is finite, only above c = 1: a point's ceiling is a = 45.05 + ½·ln c, so at c = 1 two stored points add up to at
+    # most about 90, where nothing overflows, while at c = 10 two points at 45.9 overflow. It binds once the two scaled
+    # radii add up to about 87.3, at any c. There the sum's
     # cotangent is S²'s times E²: for `dist`, about E²/(√c·S²), which keeps it a normal number (CPU flushes a subnormal
     # one to 0, and the gradient with it); for a large cotangent of S² (`logmap`, `sqdist`) it overflows at a coincident
     # pair from scaled radius about 58, and 2·v·inf with v = 0 makes the gradient NaN. P, K, E and half_lo are exact
@@ -532,8 +534,6 @@ class _PolarFrame(NamedTuple):
 
     sqrt_c: Float[Array, ""]
     # --- per point
-    r_x: Float[Array, ""]  # ‖x_s‖ = sinh(a)/√c
-    x_hat_D: Float[Array, "dim"]  # x_s / max(r_x, MIN_NORM) at every radius (zero vector at the origin)
     x_time: Float[Array, ""]  # x₀ = cosh(a)/√c, the stored time coordinate
     sinh_half_gap: Float[Array, ""]  # P = sinh((a - b)/2); ±inf or NaN for an overflowed time coordinate
     # --- regions
@@ -621,7 +621,6 @@ def _polar_frame(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c
         jnp.where(u_x > u_y, jnp.inf, jnp.where(u_x < u_y, -jnp.inf, jnp.nan)),
         0.5 * u_gap / (jnp.sqrt(u_x) * jnp.sqrt(u_y)),
     )
-    x_hat_D = x_s_D / r_x_pos
 
     # --- unit vectors and chord; divisor 1 in a pair that every reader takes elsewhere ------------------------
     near_sel = pair_near & ~overflowed
@@ -645,8 +644,6 @@ def _polar_frame(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c
 
     return _PolarFrame(
         sqrt_c=sqrt_c,
-        r_x=r_x,
-        x_hat_D=x_hat_D,
         x_time=x_time,
         sinh_half_gap=sinh_half_gap,
         pair_near=pair_near,

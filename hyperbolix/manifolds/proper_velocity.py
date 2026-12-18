@@ -36,6 +36,7 @@ from jaxtyping import Array, Float
 
 from ..utils.math_utils import (
     _arsinhc,
+    _arsinhc_series,
     _origin_far_c,
     _safe_sq_norm_and_norm,
     _scalar_mul_ratio,
@@ -91,23 +92,6 @@ def _beta_inv(x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
     """
     sqrt_c = jnp.sqrt(jnp.asarray(c, dtype=x.dtype))
     return safe_hypot_norm(sqrt_c * x, jnp.asarray(1.0, dtype=x.dtype))
-
-
-def _dpi_x(x: Float[Array, "dim"], v: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
-    """Differential of the chart map π: PV → Poincaré (paper Eq. 7 with ``K = -c``).
-
-        dπ_x(v) = β_x/(1+β_x)·v - c·β_x³/(1+β_x)²·⟨x, v⟩·x
-
-    Kept as the chart's differential only; no transport or exponential map may use it. For a radial
-    ``v`` the two terms cancel to a factor ``β_x ≈ e^{-a}`` of their size, so the relative error grows
-    as ``eps·e^a`` at scaled radius ``a``.
-    """
-    beta_x = _beta(x, c)
-    xv = jnp.dot(x, v, precision=MATMUL_PRECISION)
-    one_plus_beta = 1.0 + beta_x
-    term1 = (beta_x / one_plus_beta) * v
-    term2 = (c * beta_x**3 / one_plus_beta**2) * xv * x
-    return term1 - term2
 
 
 # ---------------------------------------------------------------------------
@@ -170,7 +154,7 @@ def _scalar_mul(t: Float[Array, ""] | float, x: Float[Array, "dim"], c: ScalarCu
     def closed_form(t_, z_):
         return sinh(t_ * asinh(z_)) / z_
 
-    scale = _scalar_mul_ratio(t, z_sq, z, ratio=_sinhc, inverse_ratio=_arsinhc, closed_form=closed_form)
+    scale = _scalar_mul_ratio(t, z_sq, z, ratio=_sinhc, inverse_series=_arsinhc_series, closed_form=closed_form)
     return scale * x
 
 
@@ -348,7 +332,7 @@ def _ptransp(
 
 
 def _tangent_at_origin_cartesian(
-    v: Float[Array, "dim"], x: Float[Array, "dim"], near_origin: Array, c: ScalarCurvature
+    v: Float[Array, "dim"], x: Float[Array, "dim"], beta_inv: Array, near_origin: Array, c: ScalarCurvature
 ) -> Float[Array, "dim"]:
     """``PT_{x→origin}(v)`` in the Cartesian chart, for a base point near the origin.
 
@@ -357,12 +341,13 @@ def _tangent_at_origin_cartesian(
     the origin, so Euclidean products of these vectors are the tangent inner products at ``x``.
     ``_tangent_norm`` and ``_tangent_inner`` use them for ``√c·‖x‖ ≤ 0.1``, where the
     radial/perpendicular split divides by ``‖x‖`` and its gradient in ``x`` loses about
-    ``eps/(√c·‖x‖)``. Where ``near_origin`` is false this arm gets the zero vector, so its
-    coefficients stay finite however far ``x`` is.
+    ``eps/(√c·‖x‖)``. Where ``near_origin`` is false this arm gets the zero vector and
+    ``1/β = 1``, the values at the origin, so its coefficients stay finite however far ``x`` is.
 
     Args:
         v: Tangent vector at x, shape (dim,)
         x: PV point, shape (dim,)
+        beta_inv: ``_beta_inv(x, c)``, the caller's own, so it is formed once
         near_origin: Scalar bool, whether ``x`` is inside the neighborhood
         c: Curvature (positive)
 
@@ -370,7 +355,8 @@ def _tangent_at_origin_cartesian(
         The transported vector, shape (dim,)
     """
     cartesian_x = jnp.where(near_origin, x, jnp.zeros_like(x))
-    beta_inv = _beta_inv(cartesian_x, c)
+    # `_beta_inv(cartesian_x, c)`, selected rather than recomputed: 1 at the zero vector.
+    beta_inv = jnp.where(near_origin, beta_inv, jnp.ones_like(beta_inv))
     xv = jnp.dot(cartesian_x, v, precision=MATMUL_PRECISION)
     # Cast c: a strongly typed float64 curvature must not promote float32 points (the split arm does not).
     return v - (jnp.asarray(c, dtype=x.dtype) * xv / (beta_inv * (beta_inv + 1.0))) * cartesian_x
@@ -413,8 +399,8 @@ def _tangent_inner(
     # see `_tangent_at_origin_cartesian`.
     near_origin = jnp.sqrt(jnp.asarray(c, dtype=x.dtype)) * safe_norm(x) <= 1e-1  # the hyperboloid's `_NEAR_ORIGIN`
     cartesian = jnp.dot(
-        _tangent_at_origin_cartesian(u, x, near_origin, c),
-        _tangent_at_origin_cartesian(v, x, near_origin, c),
+        _tangent_at_origin_cartesian(u, x, beta_inv, near_origin, c),
+        _tangent_at_origin_cartesian(v, x, beta_inv, near_origin, c),
         precision=MATMUL_PRECISION,
     )
     return jnp.where(near_origin, cartesian, polar)
@@ -438,12 +424,13 @@ def _tangent_norm(v: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurva
         Riemannian norm ‖v‖_x, scalar
     """
     radial, perp_D = radial_perp_decomposition(v, x)
-    polar = safe_hypot_norm(perp_D, radial / _beta_inv(x, c))
+    beta_inv = _beta_inv(x, c)
+    polar = safe_hypot_norm(perp_D, radial / beta_inv)
     # A base point near the origin takes the Cartesian chart, for the derivative with respect to x:
     # see `_tangent_at_origin_cartesian`. `safe_norm` keeps the exact zero and the zero gradient at
     # v = 0.
     near_origin = jnp.sqrt(jnp.asarray(c, dtype=x.dtype)) * safe_norm(x) <= 1e-1  # the hyperboloid's `_NEAR_ORIGIN`
-    cartesian = safe_norm(_tangent_at_origin_cartesian(v, x, near_origin, c))
+    cartesian = safe_norm(_tangent_at_origin_cartesian(v, x, beta_inv, near_origin, c))
     return jnp.where(near_origin, cartesian, polar)
 
 

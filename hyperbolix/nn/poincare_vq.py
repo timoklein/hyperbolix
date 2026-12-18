@@ -124,7 +124,8 @@ class PoincareVQEmbedding(nnx.Module):
         its magnitude stays about constant near the code.
     ema_decay : float
         ``β`` in Eq. 42, the weight of the code's old position, and the decay of the usage EMA
-        (default: 0.99).
+        (default: 0.99). Keep it in ``[0, 1]``: above 1 the new point gets a negative weight, and a
+        code can become NaN.
     dead_code_threshold : float
         Usage below which a code is revived (default: 1.0).
     dead_code_revival : bool
@@ -201,9 +202,9 @@ class PoincareVQEmbedding(nnx.Module):
         quantized_NC = x_NC + jax.lax.stop_gradient(q_tangent_NC - x_NC)
 
         # Commitment loss. The codebook term E[d(sg(z), q)] is dropped: the EMA moves the codebook.
-        commit_N = jax.vmap(manifold.dist, in_axes=(0, 0, None))(z_NC, jax.lax.stop_gradient(q_NC), c)
-        if self.squared_commitment:
-            commit_N = commit_N**2
+        # `sqdist`, not `dist ** 2`, whose Hessian is 0 for a query that equals its code.
+        commit_fn = manifold.sqdist if self.squared_commitment else manifold.dist
+        commit_N = jax.vmap(commit_fn, in_axes=(0, 0, None))(z_NC, jax.lax.stop_gradient(q_NC), c)
         loss = self.commitment_weight * jnp.mean(commit_N)
 
         perplexity = _codebook_perplexity(indices_N, self.num_codes)

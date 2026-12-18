@@ -35,7 +35,7 @@ from jaxtyping import Array, Float, PRNGKeyArray
 
 from ..manifolds import Manifold, Poincare
 from ..manifolds._gyrovector_core import _proj
-from ..manifolds.poincare import _dist, _egrad2rgrad
+from ..manifolds.poincare import _dist, _egrad2rgrad, _sqdist
 from ..manifolds.protocol import ScalarCurvature
 from ..utils.helpers import compute_pairwise_distances
 from ..utils.math_utils import cap_at, floor_at
@@ -194,11 +194,10 @@ def low_dim_probabilities(
     eps = _MACHINE_EPS
     n_points, n_components = y_NK.shape
 
-    dist_fn = functools.partial(_dist, c=c)
-    d_NN = jax.vmap(jax.vmap(dist_fn, in_axes=(None, 0)), in_axes=(0, None))(y_NK, y_NK)
-
-    gamma2 = jnp.asarray(gamma, dtype=dtype) ** 2
-    u_NN = d_NN**2 / gamma2 if exact_cauchy else d_NN / gamma2
+    # `_sqdist`, not `_dist ** 2`, whose Hessian is 0 for two points with the same coordinates.
+    pair_fn = functools.partial(_sqdist if exact_cauchy else _dist, c=c)
+    u_NN = jax.vmap(jax.vmap(pair_fn, in_axes=(None, 0)), in_axes=(0, None))(y_NK, y_NK)  # d² or d
+    u_NN = u_NN / jnp.asarray(gamma, dtype=dtype) ** 2
     dof = jnp.asarray(max(n_components - 1, 1), dtype=dtype)  # Student-t dof (static shape ⇒ concrete)
     kernel_NN = (1.0 + u_NN / dof) ** (-(dof + 1.0) / 2.0)
 

@@ -165,7 +165,8 @@ and `PVGyroBatchNorm`, the hyperboloid Fréchet mean and the centroid of `Hyperb
 | `HyperboloidGyroBatchNorm`, `PVGyroBatchNorm` | They read the variance from the spatial part, so points off the sheet of the call's `c` change it. | 32 points at `a = 9`: output error 4e-3 | pass points on the sheet of the call's `c` |
 
 In `poincare_weighted_midpoint`, a row of total weight exactly 0 returns the origin; a positive
-total weight down to 1e-30 still gives the midpoint. For `N`
+total weight down to 1e-30 still gives the midpoint. Negative weights are not supported: a row
+whose weighted sum has no midpoint returns NaN. For `N`
 weight rows over `M` points of dimension `C`, its default `centroid_form="variance"` builds an
 `(N, M, C)` tensor, in row blocks above 2^24 elements; `"gemm"` builds none. No library layer
 calls it with more than one weight row. Keep `"variance"` for tight groups past `a ≈ 8` and
@@ -190,9 +191,9 @@ shrinks each of the `N` blocks by about `1/√N` before it rebuilds the time coo
 `HyperboloidFHCNNConv2D`, `HyperboloidFHNNConv2D` (dropout inactive), `HyperboloidFGGConv2D` and
 `HyperboloidILNNConv2D` compute the time coordinate of each patch from window sums of squared
 spatial norms instead of building patches. A non-finite input time coordinate still makes every
-output that reads it NaN. In bfloat16 and float16 the window sums run in float32 and are rounded
-once. The activation of `HyperboloidFHNNConv2D` must act elementwise; the constructor raises
-`ValueError` otherwise.
+output that reads it NaN. `PoincarePPConv2D` takes the norm of each patch from a window sum in the
+same way. In bfloat16 and float16 the window sums run in float32 and are rounded once. The activation of `HyperboloidFHNNConv2D` must act elementwise; the constructor raises
+`ValueError` for common functions that do not.
 
 ## Wrapped normal and HoroPCA
 

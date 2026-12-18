@@ -168,6 +168,47 @@ def test_focus_norm_preserved():
     assert jnp.allclose(out_jit, out, atol=1e-12)
 
 
+def _hypformer_fp_D(x_TD: np.ndarray, power: float, eps: float) -> np.ndarray:
+    """Hypformer's ``fp`` on ``s = (relu(x) + eps) / (1 + eps)``, in float64 NumPy: plain norms, no floor."""
+    s_TD = (np.maximum(np.asarray(x_TD, np.float64), 0.0) + eps) / (1.0 + eps)
+    sp_TD = s_TD**power
+    return np.linalg.norm(s_TD, axis=-1, keepdims=True) / np.linalg.norm(sp_TD, axis=-1, keepdims=True) * sp_TD
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64], ids=["f32", "f64"])
+@pytest.mark.parametrize("eps", [1e-7, 1e-6])
+@pytest.mark.parametrize("power", [1.0, 2.0, 3.0])
+def test_focus_matches_hypformer_fp_from_tiny_to_huge_tokens(power, eps, dtype):
+    """``focus_transform`` equals Hypformer's ``fp`` (plain norms) for tokens whose ReLU part has norm 1e-3 to 1e10,
+    and for a token with no positive feature; its gradient is finite. Fails with ``sqrt(sum(.**2) + eps)`` norms at
+    power 2 and 3, which shrink a token below norm 0.1 (at norm 1e-3 and power 3 by a factor of about 1e-6), and with
+    an unscaled sum at norm 1e10, where the sum of sixth powers overflows float32."""
+    D = 16
+    g_TD = np.random.default_rng(0).standard_normal((8, D))
+    norms_T1 = np.array([1e-3, 1e-2, 3e-2, 0.1, 1.0, 1e3, 1e10])[:, None]
+    x_TD = np.concatenate(
+        [g_TD[:7] / np.linalg.norm(np.maximum(g_TD[:7], 0.0), axis=-1, keepdims=True) * norms_T1, -np.ones((1, D))]
+    )  # the last token has no positive feature
+    x = jnp.asarray(x_TD, dtype)
+    out_TD = np.asarray(focus_transform(x, temperature=jnp.asarray(1.0, dtype), power=power, eps=eps), np.float64)
+    ref_TD = _hypformer_fp_D(np.asarray(x, np.float64), power, eps)
+    rel_T = np.linalg.norm(out_TD - ref_TD, axis=-1) / np.linalg.norm(ref_TD, axis=-1)
+    assert np.all(rel_T <= (1e-5 if dtype == jnp.float32 else 1e-12)), rel_T
+
+    grad = jax.grad(lambda xx: jnp.sum(focus_transform(xx, temperature=jnp.asarray(1.0, dtype), power=power, eps=eps)))
+    assert bool(jnp.all(jnp.isfinite(grad(x))))
+
+
+@pytest.mark.parametrize("power", [3.0, 6.0])
+def test_focus_token_without_positive_feature_is_finite(power):
+    """A float32 token with no positive feature at the default ``eps = 1e-7``: ``s^6`` is ``1e-42``, below the smallest
+    normal number, and an unfloored ratio of norms is ``0/0``. The value and the gradient stay finite."""
+    x = -jnp.ones((2, 16), jnp.float32)
+    fn = lambda xx: focus_transform(xx, temperature=jnp.asarray(1.0), power=power)  # noqa: E731
+    assert bool(jnp.all(jnp.isfinite(fn(x))))
+    assert bool(jnp.all(jnp.isfinite(jax.grad(lambda xx: jnp.sum(fn(xx)))(x))))
+
+
 def test_focus_higher_power_concentrates():
     """Higher p concentrates mass (entropy decreases)."""
     x = jax.random.normal(jax.random.PRNGKey(7), (16,))
@@ -729,17 +770,15 @@ def test_linear_attention_has_no_temperature_parameter():
 
 
 @pytest.mark.parametrize("causal", [False, True])
-@pytest.mark.parametrize(("old_temperature", "atol"), [(1.0, 1e-12), (0.5, 1e-3), (2.0, 1e-3)])
-def test_linear_attention_matches_old_temperature_transcription(causal, old_temperature, atol):
-    """The layer without a temperature reproduces the float64 transcription of the old layer.
+@pytest.mark.parametrize("old_temperature", [1.0, 0.5, 2.0])
+def test_linear_attention_matches_old_temperature_transcription(causal, old_temperature):
+    """The layer without a temperature reproduces the float64 transcription of the layer with one.
 
-    At the old init ``t = 1`` the layer computes exactly what the old one did, so the gap is
-    float64 round-off (``atol=1e-12``; measured ≤ 1.4e-15). At ``t = 0.5`` and ``t = 2`` the old
-    output differs only through the ``sqrt(eps) ≈ 3.2e-4`` floors of the two norms inside
-    ``focus_transform``. That gap measured ≤ 1.2e-4 over four seeds with the old ``+ eps`` on the
-    kernel-ratio denominator in both (``logs/2026-09-30_attention-followups/measure_old_temperature_gap.out``)
-    and ≤ 1.9e-4 without it (``measure_den_floor_gap.out``, same directory), hence ``atol=1e-3``.
+    ``focus_transform`` takes plain norms, so the temperature scales ``φ(Q)`` and ``φ(K)`` exactly
+    and cancels in the kernel ratio: at ``t = 1``, ``0.5`` and ``2`` the gap is float64 round-off
+    (measured ≤ 2.8e-16), hence ``atol=1e-12``.
     """
+    atol = 1e-12
     c = 1.0
     model = HyperboloidLinearAttention(in_dim=5, out_dim=5, num_heads=2, power=2.0, param_dtype=jnp.float64, rngs=nnx.Rngs(0))
     raw = jax.random.normal(jax.random.PRNGKey(40), (2, 12, 5), dtype=jnp.float64) * 0.3
@@ -756,12 +795,14 @@ def test_linear_attention_matches_old_temperature_transcription(causal, old_temp
 _DEGENERATE_TOKEN, _DEGENERATE_HEAD = 2, 1
 
 
-def _degenerate_query_qkv(dtype):
+def _degenerate_query_qkv(dtype, *, small_keys: bool = False):
     """Per-head hyperboloid ``(q, k, v)`` at ``c = 1``, each ``(1, 6, 2, 6)``, for ``_attend``.
 
     The query at ``_DEGENERATE_TOKEN`` has a spatial part ``≤ 0`` (one entry exactly 0) on
-    ``_DEGENERATE_HEAD``, so ``φ(q) ≈ eps²`` per entry there and the kernel-ratio denominator is
-    ``≈ 1e-13``, far below ``eps = 1e-7``. Everything else is random.
+    ``_DEGENERATE_HEAD``, so ``φ(q) = eps/(1 + eps)`` in every entry there. With ``small_keys`` the
+    keys on that head are scaled to spatial norms of about 1e-3, so the kernel-ratio denominator,
+    about ``eps`` times the sum of the keys' ``φ`` entries, is 1.2e-9, far below ``eps = 1e-7``.
+    Everything else is random.
     """
     rng = np.random.default_rng(0)
     spatial_RBNHD = rng.normal(size=(3, 1, 6, 2, 5)) * 0.8  # (role, B, N, H, D)
@@ -769,6 +810,8 @@ def _degenerate_query_qkv(dtype):
         spatial_RBNHD[0, 0, _DEGENERATE_TOKEN, _DEGENERATE_HEAD]
     )
     spatial_RBNHD[0, 0, _DEGENERATE_TOKEN, _DEGENERATE_HEAD, 0] = 0.0
+    if small_keys:
+        spatial_RBNHD[1, :, :, _DEGENERATE_HEAD] *= 1e-3
     time_RBNH1 = np.sqrt((spatial_RBNHD**2).sum(-1, keepdims=True) + 1.0)
     points_RBNHA = np.concatenate([time_RBNH1, spatial_RBNHD], axis=-1)
     return tuple(jnp.asarray(p_BNHA, dtype) for p_BNHA in points_RBNHA)
@@ -779,14 +822,14 @@ def _degenerate_query_qkv(dtype):
 def test_linear_attention_degenerate_query_gets_attention_average(dtype, atol, causal):
     """A query with spatial part ``≤ 0`` on a head gets that head's kernel-ratio average ``num / den``.
 
-    Regression: the layer divided by ``den + eps``. There ``den ≈ 1e-13 ≪ eps``, so the head
+    Regression: the layer divided by ``den + eps``. There ``den ≈ 1e-9 ≪ eps``, so the head
     returned ``≈ num / eps ≈ 0`` instead of its attention average, an O(1) error in the output
     (float32 and float64 alike). The oracle is the float64 transcription of ``num / den`` with no
-    ``eps``; the float32 layer matches it to 1e-5 (measured 1.6e-7,
-    ``logs/2026-09-30_attention-followups/measure_den_floor_tests.out``).
+    ``eps``; the float32 layer matches it to 1e-5 (measured 2.0e-7 with the small keys,
+    ``logs/2026-12-18_safeguard-removal/focus_eps/``).
     """
     model = HyperboloidLinearAttention(in_dim=6, out_dim=6, num_heads=2, power=2.0, param_dtype=jnp.float64, rngs=nnx.Rngs(0))
-    q, k, v = _degenerate_query_qkv(dtype)
+    q, k, v = _degenerate_query_qkv(dtype, small_keys=True)
     reference = _ref_causal_linear_attend if causal else _ref_linear_attend
 
     got = model._attend(q, k, v, 1.0, 1.0, causal=causal)
@@ -834,9 +877,9 @@ def test_linear_attention_output_unchanged_where_denominator_is_large(causal):
 @pytest.mark.parametrize("causal", [False, True])
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64], ids=["float32", "float64"])
 def test_linear_attention_degenerate_query_gradients_finite(dtype, causal):
-    """Gradients w.r.t. q, k and v stay finite at the degenerate query (spatial part ``≤ 0``)."""
+    """Gradients w.r.t. q, k and v stay finite at the degenerate query (spatial part ``≤ 0``, ``den ≈ 1e-9``)."""
     model = HyperboloidLinearAttention(in_dim=6, out_dim=6, num_heads=2, power=2.0, param_dtype=jnp.float64, rngs=nnx.Rngs(0))
-    q, k, v = _degenerate_query_qkv(dtype)
+    q, k, v = _degenerate_query_qkv(dtype, small_keys=True)
 
     def loss(q, k, v):
         return jnp.sum(model._attend(q, k, v, 1.0, 1.0, causal=causal) ** 2)
@@ -850,16 +893,16 @@ def test_linear_attention_degenerate_query_key_value_gradient_matches_finite_dif
     """``d out / d(k, v)`` at the degenerate query matches central finite differences (float64).
 
     The loss reads only the degenerate token's output, whose head carries the kernel ratio at
-    ``den ≈ 1e-13``, so the floored division's derivative is checked where it acts. Step
-    ``h = 1e-6``: truncation ``O(h²)`` and round-off ``O(1e-16 / h)`` are both ~1e-10 here
-    (measured max gap 3.9e-10 against gradients of size ~0.5,
-    ``logs/2026-09-30_attention-followups/measure_den_floor_tests.out``), hence ``atol=1e-8``.
-    The nearest key entry to a ReLU kink sits at 3.9e-2 ≫ ``h``. The query is left out: its
-    spatial part includes an exact 0, a ReLU kink where central differences and autodiff
-    legitimately differ.
+    ``den ≈ 1e-9`` (small keys), so the division's derivative is checked far below ``eps``. The
+    keys' spatial entries are about 1e-3 and their gradients up to ~3e2, so they take the step
+    ``h = 1e-8`` and the values ``h = 1e-6``: the gaps measured 2.5e-8 and 3.1e-10
+    (``logs/2026-12-18_safeguard-removal/focus_eps/fd_small_keys.py``), against ``atol`` of 1e-8
+    times the largest gradient entry. The nearest key entry to a ReLU kink sits at 3.9e-5 ≫ ``h``.
+    The query is left out: its spatial part includes an exact 0, a ReLU kink where central
+    differences and autodiff legitimately differ.
     """
     model = HyperboloidLinearAttention(in_dim=6, out_dim=6, num_heads=2, power=2.0, param_dtype=jnp.float64, rngs=nnx.Rngs(0))
-    q, k, v = _degenerate_query_qkv(jnp.float64)
+    q, k, v = _degenerate_query_qkv(jnp.float64, small_keys=True)
     weights_A = jax.random.normal(jax.random.PRNGKey(50), (6,), dtype=jnp.float64)
 
     @jax.jit
@@ -868,8 +911,7 @@ def test_linear_attention_degenerate_query_key_value_gradient_matches_finite_dif
         return jnp.sum(out_BNA[:, _DEGENERATE_TOKEN] * weights_A)
 
     grad_k, grad_v = jax.grad(loss, argnums=(0, 1))(k, v)
-    h = 1e-6
-    for arg_index, (point, grad) in enumerate(((k, grad_k), (v, grad_v))):
+    for arg_index, (point, grad, h) in enumerate(((k, grad_k, 1e-8), (v, grad_v, 1e-6))):
         flat = np.asarray(point).ravel()
         fd = np.zeros_like(flat)
         for i in range(flat.size):
@@ -881,7 +923,7 @@ def test_linear_attention_degenerate_query_key_value_gradient_matches_finite_dif
             args_minus[arg_index] = jnp.asarray((flat - step).reshape(point.shape))
             fd[i] = (float(loss(*args_plus)) - float(loss(*args_minus))) / (2 * h)
         assert np.abs(fd).max() > 1e-3, "the loss must depend on the keys and values"
-        np.testing.assert_allclose(np.asarray(grad).ravel(), fd, rtol=0, atol=1e-8)
+        np.testing.assert_allclose(np.asarray(grad).ravel(), fd, rtol=0, atol=1e-8 * np.abs(fd).max())
 
 
 @pytest.mark.parametrize("cls", ATTN_CLASSES, ids=lambda c: c.__name__)

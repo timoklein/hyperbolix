@@ -301,7 +301,7 @@ Each argument below is required in 2.0. Pass the 1.7 default in the right column
 | `HyperboloidFHCNNLinear` | For `normalize=False`, `init=None` selects `"fan_out"` with uniform bound `sqrt(3 / (out_dim - 1))` (`normalize=True` keeps `"reference"`); `out_dim < 2` raises `ValueError`; `init_scale` renamed to `init_sigmoid_scale` | Pass `init="reference"` (`U(-0.02, 0.02)`) and `init_sigmoid_scale=...` for the sigmoid `scale` (default `2.3`) |
 | `HyperboloidFHCNNConv2D`, `HyperboloidFHNNConv2D`, `extract_patches` | `pad_mode="origin"` (same default as `HyperboloidFGGConv2D` and `HyperboloidILNNConv2D`) | Pass `pad_mode="edge"` |
 | `HyperboloidFHNNLinear`, `HyperboloidFHNNConv2D` | `deterministic=False` | Pass `deterministic=True` (or call `model.eval()`) |
-| `HyperboloidFHNNConv2D(activation=...)` | Runs the native convolution path and checks that `activation` is elementwise; raises `ValueError` otherwise | Pass an elementwise activation, or apply a non-elementwise function after the layer |
+| `HyperboloidFHNNConv2D(activation=...)` | Runs the native convolution path, which needs an elementwise `activation`; raises `ValueError` for common functions that are not, but cannot detect every one | Pass an elementwise activation, or apply a non-elementwise function after the layer |
 | `Hyperboloid.sqdist` | Returns the squared geodesic distance `d(x, y)²` | Call `Hyperboloid.lorentzian_sqdist(x, y, c)` for 1.7's squared Lorentzian distance |
 | `Hyperboloid.sqdist`, `Hyperboloid.lorentzian_sqdist` | At a coincident pair the Hessian is twice the metric; 1.7's `sqdist` had a zero Hessian there. `dist(x, y, c) ** 2` still has a zero Hessian there | No action needed; for second derivatives at coincident points use `sqdist`, not `dist(x, y, c) ** 2` |
 | `Hyperboloid.busemann`, `HyperboloidBusemannMLR` and `HyperboloidBusemannLinear` with `input_space="manifold"`, `horo_projection` with one component | The Busemann argument is computed in chord form. For points on the sheet of the call's `c`, float32 values move at rounding level at small radius and become more accurate far out near a class direction. For a stored point off that sheet, the gradient in the ambient point and in `c` differs from 1.7's | No argument restores the 1.7 form; pass points on the sheet (`proj(x, c)`) to compare with 1.7 |
@@ -330,3 +330,26 @@ Each argument below is required in 2.0. Pass the 1.7 default in the right column
 | `PoincareVQEmbedding` / `PoincareVQMLR` `out_dtype=` | Pass `dtype=` and cast `output.quantized` explicitly if a different output dtype is required |
 | `poincare_midpoint` / `poincare_weighted_midpoint` `eps=` | Omit `eps`; 2.0 replaces only an all-zero weight row with the origin (equivalent to 1.7 `eps=0.0`) |
 | `hrc_relu`, `hrc_gelu`, `hrc_swish`, `hrc_tanh`, `hrc_leaky_relu` | `hyperboloid_relu`, `hyperboloid_gelu`, `hyperboloid_swish`, `hyperboloid_tanh`, `hyperboloid_leaky_relu` with keyword-only `c_out=` |
+
+## From 2.0 to 2.1: a custom manifold needs `sqdist`
+
+2.1 adds the squared distance `sqdist(x, y, c)` to every manifold and to the `Manifold` protocol. Code
+that uses the library's manifolds needs no change. A manifold class of your own that has no
+`sqdist` still builds, and still works as a factor of a `ProductManifold`, until something asks for
+the squared distance:
+
+- `isinstance(m, Manifold)` is `False`;
+- `frechet_variance` and `ProductManifold.sqdist` raise `AttributeError`.
+
+Do not add `dist(x, y, c) ** 2`: its Hessian at two equal points is 0, where that of a squared
+distance is twice the metric. If your `logmap` is smooth at `y = x`, the squared length of the
+logarithmic map has the right value and derivatives:
+
+```python
+class MyManifold:
+    ...  # your existing methods
+
+    def sqdist(self, x, y, c):
+        u = self.logmap(y, x, c)
+        return self.tangent_inner(u, u, x, c)
+```

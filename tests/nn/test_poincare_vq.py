@@ -437,7 +437,7 @@ def _unfloored_gemm_and_floor_rows(points_MC, weights_NM, manifold, c):
     from hyperbolix.nn.poincare_batchnorm import _gemm_spread_sq_terms, _midpoint_from_spread, _weighted_moments
 
     moments = _weighted_moments(points_MC, weights_NM, manifold, c)
-    w_NM, _, inv_gamma_M, _, numerator_NC, denom_N, c_arr, scale_N = moments
+    w_NM, _, inv_gamma_M, _, numerator_NC, denom_N, c_arr, scale_N, _ = moments
     raw_N, floor_N = _gemm_spread_sq_terms(w_NM, inv_gamma_M, numerator_NC, denom_N, c_arr, scale_N)
     plain_NC = _midpoint_from_spread(numerator_NC, denom_N, jnp.sqrt(jnp.abs(raw_N)), manifold, c_arr)
     return plain_NC, raw_N < floor_N
@@ -610,8 +610,10 @@ def test_weighted_midpoint_gemm_c_derivative_where_nothing_cancels(dtype, c, rad
 
 @pytest.mark.parametrize("dtype", DTYPES, ids=["f32", "f64"])
 def test_weighted_midpoint_gemm_empty_row_and_negative_weights(dtype):
-    """An all-zero row maps to the origin with a finite gradient w.r.t. the points; negative weights
-    (unsupported) still give finite midpoints, as in the default form."""
+    """An all-zero row maps to the origin with a finite gradient w.r.t. the points. Negative weights are
+    unsupported: a row with no midpoint is NaN in both forms, here a single negative weight (``D_n < 0``) and
+    ``(1, -1)`` on two points at the same radius (``D_n = 0`` with ``A_n != 0``). The signed row ``(1, -0.5)``
+    on a point and a nearby one has a valid sum and a finite midpoint."""
     c = 1.0
     manifold = Poincare(dtype=dtype)
     pts = jax.vmap(manifold.expmap_0, in_axes=(0, None))(_inputs(3, 6, 4, dtype), c)
@@ -623,9 +625,32 @@ def test_weighted_midpoint_gemm_empty_row_and_negative_weights(dtype):
     assert jnp.array_equal(run(pts)[0], jnp.zeros(4, dtype))
     grad = jax.grad(lambda p: jnp.sum(run(p) ** 2))(pts)
     assert jnp.isfinite(grad).all()
-    signed_NM = jnp.asarray(np.random.default_rng(16).uniform(-0.5, 1.0, (4, 6)), dtype)
+    near_pts = pts.at[1].set(0.999 * pts[0]).at[4].set(jnp.asarray([0.1, 0.0, 0.0, 0.0], dtype))
+    near_pts = near_pts.at[5].set(jnp.asarray([0.0, 0.1, 0.0, 0.0], dtype))
+    signed_NM = jnp.zeros((3, 6), dtype).at[0, 0].set(1.0).at[0, 1].set(-0.5).at[1, 2].set(-1.0)
+    signed_NM = signed_NM.at[2, 4].set(1.0).at[2, 5].set(-1.0)
     for form in ("variance", "gemm"):
-        assert jnp.isfinite(poincare_weighted_midpoint(pts, signed_NM, c, centroid_form=form)).all(), form
+        out_NC = poincare_weighted_midpoint(near_pts, signed_NM, c, centroid_form=form)
+        assert jnp.isfinite(out_NC[0]).all(), form
+        assert jnp.isnan(out_NC[1:]).all(), (form, out_NC[1:])
+
+
+@pytest.mark.parametrize("centroid_form", ["variance", "gemm"])
+def test_weighted_midpoint_on_the_sphere_past_the_unit_radius(centroid_form):
+    """At ``c = -1`` (the sphere, as ``Stereographic`` uses these moments) points past radius ``1/sqrt|c|`` have
+    ``gamma < 0``, so ``D_n`` and ``var_n`` are both negative with non-negative weights, and the midpoint is right:
+    the normalized mean of the two sphere points, mapped back by stereographic projection (float64 NumPy). Fails
+    if the NaN test for rows without a midpoint also acted at ``c < 0``."""
+    pts_MC = jnp.asarray([[2.0, 0.0], [1.5, 0.5], [0.3, 0.1]], jnp.float64)
+    w_NM = jnp.asarray([[0.5, 0.5, 0.0]], jnp.float64)
+    got_C = np.asarray(poincare_weighted_midpoint(pts_MC, w_NM, -1.0, centroid_form=centroid_form))[0]
+    p_MC = np.asarray(pts_MC[:2])
+    sq_M1 = (p_MC**2).sum(-1, keepdims=True)
+    sphere_MD = np.concatenate([2.0 * p_MC, 1.0 - sq_M1], axis=-1) / (1.0 + sq_M1)  # inverse stereographic projection
+    m_D = sphere_MD.mean(0)
+    m_D = m_D / np.linalg.norm(m_D)
+    ref_C = m_D[:2] / (1.0 + m_D[2])
+    np.testing.assert_allclose(got_C, ref_C, rtol=1e-10)
 
 
 @pytest.mark.parametrize("dtype", DTYPES, ids=["f32", "f64"])
@@ -724,6 +749,28 @@ def test_embedding_squared_commitment(dtype, dim, c):
     # Everything except the loss is unaffected by the flag.
     assert jnp.array_equal(out.indices, out_sq.indices)
     assert jnp.allclose(out.quantized, out_sq.quantized, atol=atol, rtol=rtol)
+
+
+@pytest.mark.parametrize("dtype", DTYPES, ids=["f32", "f64"])
+def test_embedding_squared_commitment_hessian_at_a_query_that_equals_its_code(dtype):
+    """The squared commitment loss has the Hessian of a squared distance at a query that lies exactly on its code.
+
+    There ``d(expmap_0(x), q)²`` is ``λ_q²·‖J·dx‖²`` to second order, ``J`` the Jacobian of ``expmap_0`` at ``x``, so
+    the Hessian of the loss is ``2·w·λ_q²·JᵀJ``. Built from ``dist ** 2`` it is exactly 0.
+    """
+    c, dim = 0.7, 3
+    manifold, layer = _embedding(dtype, dim, squared_commitment=True)
+    x_D = jnp.asarray([0.3, -0.2, 0.4], dtype=dtype)
+    q_D = manifold.expmap_0(x_D, c)
+    layer.codebook[...] = layer.codebook[...].at[0].set(q_D)
+
+    out = layer(x_D[None], c)
+    assert int(out.indices[0]) == 0 and jnp.array_equal(out.z[0], layer.codebook[...][0])  # exactly coincident
+    hess_DD = jax.hessian(lambda v_D: layer(v_D[None], c).loss)(x_D)
+    jac_DD = jax.jacfwd(lambda v_D: manifold.expmap_0(v_D, c))(x_D)
+    expected_DD = 2.0 * layer.commitment_weight * manifold.conformal_factor(q_D, c)[0] ** 2 * (jac_DD.T @ jac_DD)
+    rtol = 1e-5 if dtype == jnp.float32 else 1e-12
+    np.testing.assert_allclose(np.asarray(hess_DD), np.asarray(expected_DD), rtol=rtol, atol=rtol * float(expected_DD.max()))
 
 
 @pytest.mark.parametrize("dtype", DTYPES, ids=["f32", "f64"])

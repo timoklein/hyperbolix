@@ -2555,7 +2555,7 @@ def test_hyperboloid_ptransp_preserves_the_tangent_norm_in_float32_at_large_radi
 # ---------------------------------------------------------------------------------------------
 # Hyperboloid ptransp toward the origin. The transport ``v + scale·(x + y)`` adds, along x̂, ``rho``
 # and ``scale·r_x``, which cancel down to ``e^(b-a)`` of ``rho`` for a target closer to the origin than
-# ``x``. The library keeps this sum (2.0.1, for readability; 1.7.0 to 2.0.0 set the coordinate along x̂
+# ``x``. The library keeps this sum (2.1.0, for readability; 1.7.0 to 2.0.0 set the coordinate along x̂
 # explicitly), so a long inward transport is accurate to about ``eps·cosh(a)`` in float32, the law
 # these tests bound; the time slot is rebuilt from tangency at y. ``c = 1``, ``D = 8``, base point in a
 # seeded random direction, the tangent built in float64 from the stored point. The float64 reference
@@ -2635,7 +2635,7 @@ _F32_EPS_COSH = {a: float(np.finfo(np.float32).eps) * np.cosh(a) for a in (10.0,
 
 
 @pytest.mark.parametrize("a", [10.0, 12.0])
-def test_hyperboloid_ptransp_to_the_origin_is_an_isometry_in_float32(a: float):
+def test_hyperboloid_ptransp_to_the_origin_has_a_bounded_inward_error_in_float32(a: float):
     """A unit radial-inward tangent carried from scaled radius 10 / 12 to the origin keeps its length to ``eps·cosh(a)``.
 
     Bound ``3·eps·cosh(a)`` (3.9e-3 / 2.9e-2) on the isometry defect and on the error along the float64
@@ -2652,7 +2652,7 @@ def test_hyperboloid_ptransp_to_the_origin_is_an_isometry_in_float32(a: float):
 
 
 @pytest.mark.parametrize("a", [10.0, 12.0])
-def test_hyperboloid_ptransp_toward_a_point_near_the_origin_is_an_isometry_in_float32(a: float):
+def test_hyperboloid_ptransp_toward_a_point_near_the_origin_has_a_bounded_inward_error_in_float32(a: float):
     """The same transport to a target at scaled radius 0.05 in a random direction (a far base point and a
     near target, where the closed form in Cartesian coordinates is taken). Bound ``3·eps·cosh(a)`` (3.9e-3 /
     2.9e-2) on the largest of 8 draws. Measured: 1.0e-3 / 9.7e-3 on CPU, 9.3e-4 / 1.35e-2 on an A100; 2.0.0
@@ -4575,22 +4575,24 @@ def _gyro_difference_1_6(x_A, y_A, c, close_pairs: bool = False):
     cart_y_A = jnp.where(use_cartesian, y_A, origin_A)
     cartesian_A = hyp_impl._addition(cart_x_A.at[1:].multiply(-1), cart_y_A, c)
     frame = hyp_impl._polar_frame(x_A, y_A, c)
+    r_x = safe_norm(x_A[1:])
+    x_hat_D = x_A[1:] / floor_at(r_x, MIN_NORM)
     s_cos_phi, perp_y_D = hyp_impl._logmap_direction(frame)
     radial_far = (-2.0 / frame.sqrt_c) * frame.cosh_half * s_cos_phi
     inv_c = jnp.asarray(1.0, dtype=x_A.dtype) / jnp.asarray(c, dtype=x_A.dtype)
     if not close_pairs:
-        res_s_D = radial_far * frame.x_hat_D + perp_y_D
+        res_s_D = radial_far * x_hat_D + perp_y_D
     else:
         close_pair = frame.sinh_half <= 0.5
         small_s = jnp.where(close_pair, frame.sinh_half, 0.0)
         diff_D = y_A[1:] - x_A[1:]
-        diff_radial = jnp.dot(diff_D, frame.x_hat_D, precision=MATMUL_PRECISION)
-        perp_close_D = diff_D - diff_radial * frame.x_hat_D
-        radial_close = (diff_radial - (2.0 * small_s**2) * frame.r_x) / floor_at(frame.sqrt_c * frame.x_time, MIN_NORM)
+        diff_radial = jnp.dot(diff_D, x_hat_D, precision=MATMUL_PRECISION)
+        perp_close_D = diff_D - diff_radial * x_hat_D
+        radial_close = (diff_radial - (2.0 * small_s**2) * r_x) / floor_at(frame.sqrt_c * frame.x_time, MIN_NORM)
         perp_D = jnp.where(close_pair & (frame.chord_sq > 0), perp_close_D, perp_y_D)
         radial = jnp.where(close_pair, radial_close, radial_far)
-        residue = jnp.dot(perp_D, frame.x_hat_D, precision=MATMUL_PRECISION)
-        res_s_D = perp_D + (radial - residue) * frame.x_hat_D
+        residue = jnp.dot(perp_D, x_hat_D, precision=MATMUL_PRECISION)
+        res_s_D = perp_D + (radial - residue) * x_hat_D
     frame_A = jnp.concatenate([hyp_impl._time_slot(res_s_D, inv_c)[None], res_s_D])
     return jnp.where(use_cartesian, cartesian_A, frame_A)
 

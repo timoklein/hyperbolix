@@ -119,7 +119,9 @@ numerics and weight-initialization rules are in `CLAUDE.md` at the repository ro
 
 1. **Implement the `Manifold` protocol** (`hyperbolix/manifolds/protocol.py`) on a new class.
    The required methods are all single-point, `(dim,) → scalar` or `(dim,) → (dim,)`:
-    - `origin`, `proj`, `dist`, `dist_0`, `sqdist`
+    - `origin`, `proj`, `dist`, `dist_0`, `sqdist` (not `dist ** 2`, whose Hessian is 0 at two
+      equal points; without a closed form, the squared length of `logmap`, as in the
+      [migration guide](https://timoklein.github.io/hyperbolix/latest/migration-2.0/#from-20-to-21-a-custom-manifold-needs-sqdist))
     - `expmap`, `expmap_0`, `logmap`, `logmap_0`
     - `addition`, `gyro_difference`, `scalar_mul`, `retraction`
     - `ptransp`, `ptransp_0`

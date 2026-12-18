@@ -149,11 +149,12 @@ def horo_projection(
     # -c⟨mp, mp⟩_L in closed form. n = x - mp is Minkowski-orthogonal to span(p_k), so n₀ = ⟨q_k, n_s⟩ for
     # every k and ‖n_s‖² = K·n₀² + ‖x_s^⊥‖²; with ⟨mp, mp⟩_L = ⟨x, x⟩_L - ⟨n, n⟩_L this gives
     # 1 + c(‖x_s^⊥‖² + (K-1)·n₀²), a sum of non-negative terms ≥ 1 without a difference of O(x₀) terms.
-    # No floor: an already non-finite input stays loud.
+    # No floor: an already non-finite input stays loud. ‖x_s^⊥‖² is the plain sum of squares, the polynomial in
+    # every derivative; it is used squared, so a rescaled norm would not widen its range.
     x_perp_D = x_A[1:] - jnp.matmul(r_x * g_K, q_ortho_KD, precision=MATMUL_PRECISION)  # (D,)
     # 1/(c(x₀ + r)) is x₀ - r on the sheet — the first term of the chord form `_busemann_arg` uses.
     n0 = -(1.0 / (c * (x_A[0] + r_x)) + r_x * (1.0 - jnp.sum(g_K))) / km1
-    neg_c_mp_inner = 1.0 + c * (safe_norm(x_perp_D) ** 2 + km1 * n0**2)
+    neg_c_mp_inner = 1.0 + c * (jnp.sum(x_perp_D**2) + km1 * n0**2)
     spine_A = mp_A / jnp.sqrt(neg_c_mp_inner)
     # Reflect onto the upper sheet before _proj, which rebuilds a positive time from the spatial part and
     # cannot flip a lower-sheet point back (spine_0 != 0).

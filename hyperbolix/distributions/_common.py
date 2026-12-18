@@ -89,61 +89,6 @@ def diagonal_gaussian_log_prob(v: Float[Array, "... n"], std: Float[Array, "..."
     return -0.5 * mahalanobis - log_det_half - 0.5 * n * math.log(2.0 * math.pi)
 
 
-def sigma_to_cov(
-    sigma: Float[Array, "..."] | float,
-    n: int,
-    dtype,
-) -> Float[Array, "n n"]:
-    """Covariance matrix from a scalar, diagonal or full ``sigma``.
-
-    Args:
-        sigma: A scalar gives ``sigma²·I``; a vector of length ``n`` gives ``diag(sigma²)``; an ``(n, n)`` matrix,
-            which must be symmetric positive definite, or a stack ``(..., n, n)`` of them, passes through unchanged.
-        n: Spatial dimension.
-        dtype: Output dtype.
-
-    Returns:
-        Covariance matrix of shape ``(n, n)``, or the given stack.
-
-    Raises:
-        ValueError: If the shape of ``sigma`` does not match ``n``.
-    """
-    sigma_arr = jnp.asarray(sigma, dtype=dtype)
-
-    if sigma_arr.ndim == 0:  # Scalar -> isotropic covariance sigma^2 I
-        return (sigma_arr**2) * jnp.eye(n, dtype=dtype)
-    elif sigma_arr.ndim == 1:  # Vector -> diagonal covariance
-        if sigma_arr.shape[0] != n:
-            raise ValueError(f"Diagonal sigma must have length {n}, got {sigma_arr.shape[0]}")
-        return jnp.diag(sigma_arr**2)
-    else:  # Matrix -> full covariance
-        if sigma_arr.shape[-2:] != (n, n):
-            raise ValueError(f"Covariance matrix must be ({n}, {n}), got {sigma_arr.shape}")
-        return sigma_arr
-
-
-def gaussian_log_prob(
-    v: Float[Array, "... n"],
-    sigma: Float[Array, "..."] | float,
-    n: int,
-    dtype,
-) -> Float[Array, "..."]:
-    """Log-density of ``N(0, Σ)``: ``-n/2·log(2π) - 1/2·log|Σ| - 1/2·vᵀΣ⁻¹v``.
-
-    Args:
-        v: Tangent vectors, shape ``(..., n)``.
-        sigma: Covariance as accepted by ``sigma_to_cov``.
-        n: Dimension.
-        dtype: Working dtype.
-
-    Returns:
-        Log-density, shape ``(...)``.
-    """
-    cov_DD = sigma_to_cov(sigma, n, dtype)
-    mean_D = jnp.zeros(n, dtype=dtype)
-    return jnp.asarray(multivariate_normal.logpdf(v, mean_D, cov_DD))
-
-
 def sample_tangent_noise(
     key: PRNGKeyArray,
     scale: Float[Array, "..."] | float | None,
@@ -194,9 +139,11 @@ def tangent_noise_log_prob(
 ) -> Float[Array, "..."]:
     """Log-density of the origin-tangent noise ``v`` under whichever of ``scale`` and ``cov`` is given.
 
-    ``scale`` uses the O(n) ``diagonal_gaussian_log_prob``, ``cov`` the Cholesky-based
-    ``gaussian_log_prob``. Batch axes broadcast against those of ``v``.
+    ``scale`` uses the O(n) ``diagonal_gaussian_log_prob``; ``cov`` gives
+    ``-n/2·log(2π) - 1/2·log|Σ| - 1/2·vᵀΣ⁻¹v`` through a Cholesky factorization. Batch axes broadcast
+    against those of ``v``.
     """
     if scale is not None:
         return diagonal_gaussian_log_prob(v, scale_to_std(scale, n, dtype))
-    return gaussian_log_prob(v, check_cov(cov, n, dtype), n, dtype)  # type: ignore[arg-type]  # cov is set here
+    cov_BDD = check_cov(cov, n, dtype)  # type: ignore[arg-type]  # check_noise_arguments: cov is set here
+    return jnp.asarray(multivariate_normal.logpdf(v, jnp.zeros(n, dtype=dtype), cov_BDD))

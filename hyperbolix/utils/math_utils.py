@@ -1055,6 +1055,17 @@ def _artanhc_series(z2: Float[Array, "..."]) -> Float[Array, "..."]:
     return _horner(z2, coeffs)
 
 
+@_jit
+def _arctanc_series(z2: Float[Array, "..."]) -> Float[Array, "..."]:
+    """The Maclaurin series of ``_arctanc`` in ``z2``, without the closed-form branch.
+
+    Valid only for ``|z2| < 1/16``, like ``_arsinhc_series``, whose rules it follows. Same coefficients and term
+    count as ``_arctanc``.
+    """
+    coeffs = _EVEN_RATIO_COEFFS["_arctanc"][: _series_terms("_arctanc", float(jnp.finfo(z2.dtype).eps))]
+    return _horner(z2, coeffs)
+
+
 _RatioFn = Callable[..., Float[Array, "..."]]
 
 
@@ -1064,16 +1075,16 @@ def _scalar_mul_ratio(
     z: Float[Array, "..."],
     *,
     ratio: _RatioFn,
-    inverse_ratio: _RatioFn,
+    inverse_series: Callable[[Float[Array, "..."]], Float[Array, "..."]],
     closed_form: Callable[[Float[Array, "..."], Float[Array, "..."]], Float[Array, "..."]],
 ) -> Float[Array, "..."]:
     """The factor ``(r ⊗ x)/x = F(r·G(z))/z`` of a gyrovector scalar multiplication, smooth at ``x = 0`` and ``r = 0``.
 
     ``F`` is the model's forward function and ``G`` its inverse (``tanh``/``artanh`` on the Poincaré
     ball, ``sinh``/``arsinh`` for proper velocity, ``tan``/``arctan`` on the sphere), and
-    ``z = √c·‖x‖``. With ``ratio(w²) = F(w)/w`` and ``inverse_ratio(z²) = G(z)/z`` the factor is::
+    ``z = √c·‖x‖``. With ``ratio(w²) = F(w)/w`` and ``g = G(z)/z``, a function of ``z²``, the factor is::
 
-        F(r·G(z))/z = r·g·ratio(r²·z²·g²),      g = inverse_ratio(z²)
+        F(r·G(z))/z = r·g·ratio(r²·z²·g²)
 
     a composition of smooth functions of ``r`` and ``z²``, used below the seam in ``z²``; above it
     ``closed_form(r, z)`` gives the same value to rounding. ``ratio``'s closed form takes the root
@@ -1085,8 +1096,10 @@ def _scalar_mul_ratio(
         z_sq: ``c·‖x‖²``.
         z: ``√c·‖x‖`` for ``closed_form``, replaced by 1 wherever ``z_sq`` is below the seam. Its own derivatives
             must stay finite as ``z → 0`` (see the section comment above ``_tanhc``).
-        ratio: Forward ratio ``(w2, w) -> F(w)/w``, e.g. ``_tanhc``.
-        inverse_ratio: Inverse ratio ``z2 -> G(z)/z``, e.g. ``_artanhc``.
+        ratio: Forward ratio ``(w2, w) -> F(w)/w``, e.g. ``_tanhc``. It keeps its own seam test: a large ``|r|``
+            takes ``w²`` past the seam although ``z²`` is below it.
+        inverse_series: Maclaurin series of the inverse ratio ``z2 -> G(z)/z`` (e.g. ``_artanhc_series``), with no
+            closed form: it only ever sees ``z²`` below the seam.
         closed_form: ``(r, z) -> F(r·G(z))/z``, evaluated only where ``z²`` is past the seam.
 
     Returns:
@@ -1100,7 +1113,7 @@ def _scalar_mul_ratio(
     # The composite only ever sees z² below the seam (0 elsewhere), so an overflowed or NaN z² of
     # the closed-form rows cannot reach its derivatives as 0·NaN.
     z_sq_near = jnp.where(near, z_sq, jnp.zeros_like(z_sq))
-    g = inverse_ratio(z_sq_near)
+    g = inverse_series(z_sq_near)
     # w² = r·(r·(z²·g²)), not (r·r)·z²·g²: r·r overflows float32 for |r| ≥ 1.8e19 and gives NaN in the
     # value or VJP. In this order a partial product overflows only where w² itself does.
     w_sq = r * (r * (z_sq_near * (g * g)))

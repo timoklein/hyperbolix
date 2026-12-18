@@ -26,8 +26,10 @@ tensor: a convolution of the spatial coordinates with the kernel's spatial colum
 patch's time coordinate (a window sum) times the kernel's time column. `HyperboloidFHNNConv2D`
 keeps explicit patches while dropout is active (`dropout_rate` set and `deterministic=False`,
 the default), so that each patch receives its own mask. Its `activation` must act elementwise
-(`jax.nn.relu`, `jnp.tanh`, ...); the constructor raises `ValueError` for a function of the
-whole point, such as `hyperboloid_relu`, a softmax or a normalization. The four layers default
+(`jax.nn.relu`, `jnp.tanh`, ...). The constructor tries it on a small array and raises
+`ValueError` for common functions of the whole point, such as `hyperboloid_relu`, a softmax or a
+normalization. It cannot detect every one: a function that mixes coordinates only on
+four-dimensional inputs passes, and then gives a different layer without an error. The four layers default
 to `pad_mode="origin"`, which fills the border of `"SAME"` padding with the manifold origin;
 `pad_mode="edge"` replicates the border pixels instead. LogCat scales the radius by the shrink
 factor `exp(½(ψ(d/2) - ψ(Nd/2)))`.
@@ -65,7 +67,8 @@ init. Its `x @ V` product runs at `MATMUL_PRECISION` (`HIGHEST`).
 ## Poincaré
 
 `PoincarePPConv2D` beta-concatenates each receptive field (HNN++, Shimizu et al. 2020) and maps
-the concatenated `K²·C_in` patch to `C_out` with a `PoincarePPLinear` projection. `input_space`
+the concatenated `K²·C_in` patch to `C_out` with a `PoincarePPLinear` projection. It does not build
+the patches: their products with the kernel are one convolution, and their norms a window sum. `input_space`
 is required: `"tangent"` for Euclidean or tangent features, `"manifold"` for ball points. The
 output is always a tangent vector.
 

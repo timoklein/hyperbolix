@@ -182,6 +182,31 @@ def test_kl_grad_matches_finite_differences(exact_cauchy, duplicate):
     assert np.allclose(grad, fd, atol=1e-5, rtol=1e-4)
 
 
+def test_exact_cauchy_kl_hessian_matches_finite_differences_at_a_duplicate_point():
+    """With ``exact_cauchy=True`` the KL loss is smooth where two embedding points coincide (its kernel reads ``d²``), so
+    its Hessian there equals central differences of its gradient. Built from ``dist ** 2`` the Hessian misses the
+    duplicate pair's ``d²`` term, whose own Hessian is then 0 instead of twice the metric.
+    """
+    dtype = jnp.float64
+    c, gamma = 1.0, 0.3
+    x = _ball_points(12, 6, 5, c, 0.4, dtype)
+    p_NN = joint_probabilities(compute_pairwise_distances(x, Poincare(dtype=dtype), c), 3.0)
+    y = 0.1 * jax.random.normal(jax.random.PRNGKey(1), (6, 2), dtype=dtype)
+    y = y.at[1].set(y[0])
+
+    grad = jax.jit(jax.grad(lambda yy: kl_divergence_loss(yy, p_NN, gamma, c, exact_cauchy=True)))
+    hess_M = np.asarray(jax.jacfwd(grad)(y)).reshape(y.size, y.size)
+
+    h = 1e-5
+    fd_M = np.zeros_like(hess_M)
+    for j in range(y.size):
+        step = np.zeros(y.size)
+        step[j] = h
+        step = jnp.asarray(step.reshape(y.shape))
+        fd_M[:, j] = (np.asarray(grad(y + step)) - np.asarray(grad(y - step))).reshape(-1) / (2.0 * h)
+    np.testing.assert_allclose(hess_M, fd_M, atol=1e-5 * np.abs(fd_M).max(), rtol=0)
+
+
 # --- 6. magnitude loss: hand literal + transcribed closed-form gradient -----------------
 def test_magnitude_loss_literal_and_grad():
     dtype = jnp.float64

@@ -83,7 +83,8 @@ def poincare_weighted_midpoint(
         Points on the Poincaré ball with curvature ``c``. The weights, ``c`` and the result are cast
         to their dtype.
     weights : Array, shape (N, M)
-        Combination weights, one row per midpoint, typically non-negative. A row with any positive
+        Combination weights, one row per midpoint. Negative weights are not supported: for ``c > 0`` a
+        row whose weighted sum has no midpoint returns NaN. A row with any positive
         mass gets its midpoint, however small that mass (both forms tested down to ``1e-30`` in
         float32); an all-zero row gives the origin. In float32 the ``"gemm"`` form returns a wrong midpoint or NaN once ``D_n``
         passes about ``1.8e19``, which points near the boundary reach at a smaller total weight.
@@ -114,14 +115,21 @@ def poincare_weighted_midpoint(
         raise ValueError(f"centroid_form must be 'variance' or 'gemm', got {centroid_form!r}")
     points_MC = jnp.asarray(points)
     manifold = Poincare(dtype=points_MC.dtype)  # the points' dtype decides
-    weights_NM, gamma_M, inv_gamma_M, klein_MC, numerator_NC, denom_safe_N, c_arr, scale_N = _weighted_moments(
+    weights_NM, gamma_M, inv_gamma_M, klein_MC, numerator_NC, denom_safe_N, c_arr, scale_N, zero_total_N = _weighted_moments(
         points_MC, weights, manifold, c
     )
     if centroid_form == "gemm":
         raw_N, floor_N = _gemm_spread_sq_terms(weights_NM, inv_gamma_M, numerator_NC, denom_safe_N, c_arr, scale_N)
         spread_sq_N = _floored_spread_sq(raw_N, floor_N, weights_NM, numerator_NC, denom_safe_N, c_arr)  # (N,), S_n²
-        # abs: negative weights are unsupported, but keep the square root real for them.
-        return _midpoint_from_spread(numerator_NC, denom_safe_N, safe_sqrt(jnp.abs(spread_sq_N)), manifold, c_arr)
+        # For c > 0 no midpoint exists where S_n² < 0, D_n < 0, or D_n = 0 with A_n ≠ 0, which only negative
+        # weights make. With every weight negative, S_n² = D_n·var_n is a product of two negatives and positive,
+        # so D_n is tested as well (the variance form's two roots see it). On the sphere (c < 0) D_n and var_n
+        # are both negative for points past radius 1/√|c|, and |S_n²| is right there. Every other row is
+        # unchanged bit for bit.
+        lost_mass_N = zero_total_N & jnp.any(numerator_NC != 0, axis=-1)  # (N,)
+        no_midpoint_N = (spread_sq_N < 0) | (denom_safe_N < 0) | lost_mass_N  # (N,)
+        spread_sq_N = jnp.where(c_arr > 0, jnp.where(no_midpoint_N, jnp.nan, spread_sq_N), jnp.abs(spread_sq_N))
+        return _midpoint_from_spread(numerator_NC, denom_safe_N, safe_sqrt(spread_sq_N), manifold, c_arr)
     klein_mean_NC = numerator_NC / denom_safe_N[:, None]  # (N, C), Einstein midpoint k̄_n in Klein
 
     # Σ_m w_nm (1/gamma_m + c·gamma_m·‖k_m - k̄_n‖²), the differences taken directly (no expanded squares).
@@ -144,10 +152,10 @@ def poincare_weighted_midpoint(
 
 def _weighted_moments(
     points_MC: Array, weights_NM: Array, manifold: Poincare, c: float
-) -> tuple[Array, Array, Array, Array, Array, Array, Array, Array]:
+) -> tuple[Array, Array, Array, Array, Array, Array, Array, Array, Array]:
     """Cast the inputs and form ``A_n``, ``D_n`` (empty rows set to 1) and the per-point lift.
 
-    Returns ``(weights_NM, gamma_M, 1/gamma_M, klein_MC, A_NC, D_safe_N, c, scale_N)``, all in the manifold's
+    Returns ``(weights_NM, gamma_M, 1/gamma_M, klein_MC, A_NC, D_safe_N, c, scale_N, D_N == 0)``, in the manifold's
     dtype. ``A_n`` and ``D_n`` are multiplied by the row's ``scale_N`` (``_tiny_row_scale``); every other
     weight sum of the row must be multiplied by it too.
     """
@@ -168,7 +176,8 @@ def _weighted_moments(
     denom_N = scale_N * denom_N  # (N,)
     # An empty row (D_n = 0) has 1 in place of D_n, on the rescaled weight scale: scale_n.
     denom_safe_N = _empty_rows_to_one(denom_N, one_N=scale_N)  # (N,)
-    return weights_NM, gamma_M, inv_gamma_M, klein_MC, numerator_NC, denom_safe_N, c_arr, scale_N
+    zero_total_N = denom_N == 0  # (N,), for the gemm form's test of a signed row whose mass cancels
+    return weights_NM, gamma_M, inv_gamma_M, klein_MC, numerator_NC, denom_safe_N, c_arr, scale_N, zero_total_N
 
 
 def _tiny_row_scale(denom_N: Array) -> Array:
@@ -259,8 +268,12 @@ def _klein_lift(points_MC: Array, manifold: Poincare, c_arr: Array) -> tuple[Arr
 
 def _midpoint_from_moments(numerator_NC: Array, denom_N: Array, var_N: Array, manifold: Poincare, c_arr: Array) -> Array:
     """``mu_n = A_n/(D_n + S_n)`` with ``S_n = sqrt(D_n·var_n)``, projected onto the ball."""
-    # S_n² = D_n·var_n. abs: negative weights are unsupported, but keep the square roots real for them.
-    spread_N = safe_sqrt(jnp.abs(denom_N)) * safe_sqrt(jnp.abs(var_N))  # (N,), S_n
+    # S_n² = D_n·var_n. For c > 0 a negative D_n or var_n (only negative weights make one) has no midpoint:
+    # safe_sqrt returns NaN there, and keeps the zero derivative of an all-zero row. On the sphere (c < 0) both
+    # are negative for points past radius 1/√|c|, and the roots of their absolute values are right.
+    positive_c = c_arr > 0
+    denom_root_N = safe_sqrt(jnp.where(positive_c, denom_N, jnp.abs(denom_N)))  # (N,)
+    spread_N = denom_root_N * safe_sqrt(jnp.where(positive_c, var_N, jnp.abs(var_N)))  # (N,), S_n
     return _midpoint_from_spread(numerator_NC, denom_N, spread_N, manifold, c_arr)
 
 

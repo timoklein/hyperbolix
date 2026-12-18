@@ -70,8 +70,10 @@ def _gap(x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
 
 def _pair(
     x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature
-) -> tuple[Float[Array, ""], Float[Array, ""], Float[Array, "dim"], Float[Array, ""]]:
-    """Pair quantities ``(g_x, g_y, w, S²)`` shared by ``_dist``, ``_logmap`` and ``_ptransp``.
+) -> tuple[Float[Array, ""], Float[Array, ""], Float[Array, "dim"], Float[Array, ""], Float[Array, ""]]:
+    """Pair quantities ``(g_x, g_y, w, q, S²)`` shared by the distances, ``_logmap`` and ``_ptransp``.
+
+    ``q = N/(g_x·g_y)`` and ``S² = c·q``, each formed from ``N`` so that ``q`` needs no division by ``c``.
 
     ``w = y - x`` is formed first (exact for close points) and both terms of ``N`` are non-negative,
     so the separation never sits in a difference of O(1) terms; at ``x == y``, ``S²`` is exactly 0.
@@ -82,8 +84,9 @@ def _pair(
     w2 = jnp.dot(w_D, w_D, precision=MATMUL_PRECISION)
     xw = jnp.dot(x, w_D, precision=MATMUL_PRECISION)
     n = g_x * w2 + c * xw * xw
-    s2 = c * n / (g_x * g_y)
-    return g_x, g_y, w_D, s2
+    g_prod = g_x * g_y
+    s2 = c * n / g_prod
+    return g_x, g_y, w_D, n / g_prod, s2
 
 
 def _xcothx_minus_x(theta: Float[Array, "..."]) -> Float[Array, "..."]:
@@ -164,16 +167,9 @@ def _dist(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) ->
     difference of two terms near 1, with relative error about ``eps/S²``. A double ``where`` gives the closed
     form ``S² = 1`` and ``c = 1`` where the series is selected, so ``sqrt`` is never differentiated at 0.
     """
-    g_x = _gap(x, c)
-    g_y = _gap(y, c)
-    w_D = y - x
-    w2 = jnp.dot(w_D, w_D, precision=MATMUL_PRECISION)
-    xw = jnp.dot(x, w_D, precision=MATMUL_PRECISION)
-    n = g_x * w2 + c * xw * xw
-    g_prod = g_x * g_y
-    s2 = c * n / g_prod
+    _, _, _, q, s2 = _pair(x, y, c)
     series = _origin_series_mask(s2)  # False on NaN: a NaN pair takes the closed form and stays NaN
-    near = safe_sqrt(n / g_prod) * _arsinhc_series(jnp.where(series, s2, jnp.zeros_like(s2)))
+    near = safe_sqrt(q) * _arsinhc_series(jnp.where(series, s2, jnp.zeros_like(s2)))
     far = asinh(jnp.sqrt(jnp.where(series, jnp.ones_like(s2), s2))) / jnp.sqrt(_origin_far_c(s2, c))
     return jnp.where(series, near, far)
 
@@ -185,22 +181,15 @@ def _sqdist(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) 
     division by ``c``. Below the series seam (``S² < 1/16``) the value is the rational ``q``, a sum of
     non-negative terms over the gaps, times the Maclaurin series of ``arsinh(S)/S``, squared: no root, so it is
     exactly 0 at ``x == y`` and its Hessian there is twice the Klein metric. Above the seam it is ``_dist``
-    squared, from ``_pair``'s pieces in ``_pair``'s spelling, so far pairs keep ``dist``'s accuracy. A double
+    squared, from the same ``_pair``, so far pairs keep ``dist``'s accuracy. A double
     ``where`` gives the unselected closed form ``S² = 1`` and ``c = 1``, so ``sqrt`` is never differentiated at 0,
     at a coincident pair or at ``c = 0``, where the value is the flat ``‖x - y‖²``.
     """
-    g_x = _gap(x, c)
-    g_y = _gap(y, c)
-    w_D = y - x
-    w2 = jnp.dot(w_D, w_D, precision=MATMUL_PRECISION)
-    xw = jnp.dot(x, w_D, precision=MATMUL_PRECISION)
-    n = g_x * w2 + c * xw * xw
-    g_prod = g_x * g_y
-    s2 = c * n / g_prod
+    _, _, _, q, s2 = _pair(x, y, c)
     series = _origin_series_mask(s2)  # False on NaN: a NaN pair takes the closed form and stays NaN
     zero = jnp.zeros_like(s2)
     ratio = _arsinhc_series(jnp.where(series, s2, zero))  # its argument is below the seam
-    near = (jnp.where(series, n / g_prod, zero) * ratio) * ratio
+    near = (jnp.where(series, q, zero) * ratio) * ratio
     far_dist = asinh(jnp.sqrt(jnp.where(series, jnp.ones_like(s2), s2))) / jnp.sqrt(_origin_far_c(s2, c))
     return jnp.where(series, near, far_dist * far_dist)
 
@@ -272,7 +261,7 @@ def _logmap(y: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) 
     ``d/‖w‖_x`` collapses to ``arsinh(S)/S·√(g_x/g_y)``. ``_asinhc`` is analytic at ``S = 0``, so
     no origin or coincidence special case is needed and the gradient at ``y = x`` is finite.
     """
-    g_x, g_y, w_D, s2 = _pair(x, y, c)
+    g_x, g_y, w_D, _, s2 = _pair(x, y, c)
     return _asinhc(safe_sqrt(s2)) * jnp.sqrt(g_x / g_y) * w_D
 
 
@@ -281,13 +270,15 @@ def _logmap_0(y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]
     # Last-axis reductions with `keepdims` rather than `_gap`'s `jnp.dot`, so a `(B, dim)` input gives
     # per-row results; the gap takes `_gap`'s floor.
     # The series takes s² = c‖y‖²/g_y, smooth in y and c, so every derivative is right at y = 0 (the
-    # root s has a zero derivative there). The closed form, from s² = 1/16 up, keeps the root; `c` in
-    # it is set to 1 where the series is selected, so `c = 0` has a finite c-gradient.
+    # root s has a zero derivative there). The closed form, from s² = 1/16 up, keeps the root of the same
+    # sum of squares (at most 1/c for a Klein point); its arguments ‖y‖² and `c` are set to 1 where the
+    # series is selected, so `sqrt` is never differentiated at 0 and `c = 0` has a finite c-gradient.
     y2 = jnp.sum(y**2, axis=-1, keepdims=True)
     g_y = floor_at(1.0 - c * y2, _boundary_divisor_floor(y, c))
     sqrt_g_y = jnp.sqrt(g_y)
     s_sq = c * y2 / g_y
-    s = jnp.sqrt(_origin_far_c(s_sq, c)) * safe_norm(y)[..., None] / sqrt_g_y
+    series = _origin_series_mask(s_sq)
+    s = jnp.sqrt(_origin_far_c(s_sq, c)) * jnp.sqrt(jnp.where(series, jnp.ones_like(y2), y2)) / sqrt_g_y
     return _arsinhc(s_sq, s) * y / sqrt_g_y
 
 
@@ -305,7 +296,7 @@ def _ptransp(
     the hyperboloid transport ``V + ⟨Y, V⟩_L/(1/c - ⟨X, Y⟩_L)·(X + Y)`` pulled back through the
     isometry. Preserves the Klein metric.
     """
-    g_x, g_y, w_D, s2 = _pair(x, y, c)
+    g_x, g_y, w_D, _, s2 = _pair(x, y, c)
     xv = jnp.dot(x, v, precision=MATMUL_PRECISION)
     yv = jnp.dot(y, v, precision=MATMUL_PRECISION)
     kappa = (c * xv / g_x + c * yv / jnp.sqrt(g_x * g_y)) / (1.0 + jnp.sqrt(1.0 + s2))

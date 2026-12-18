@@ -27,7 +27,7 @@ from flax import nnx
 from jax.typing import DTypeLike
 from jaxtyping import Array, Float
 
-from hyperbolix.utils.math_utils import floor_at, safe_hypot_norm
+from hyperbolix.utils.math_utils import floor_at, safe_norm
 from hyperbolix.utils.precision import MATMUL_PRECISION
 
 from ._helpers import _cast_params_to_input_dtype, init_dtype
@@ -54,10 +54,11 @@ def focus_transform(
     """Norm-preserving focus function of Hypformer (Eq. 19).
 
     Computes ``s^p * ||s|| / ||s^p||`` with ``s = (relu(x) + eps) / (|t| + eps)``, the power taken
-    elementwise and both norms ``sqrt(sum(.^2) + eps)``: the output keeps the norm of ``s`` and,
-    for ``p > 1``, concentrates its mass on the largest coordinates. Up to the ``eps`` floors it
-    is ``phi(x) / (|t| + eps)`` with ``phi`` independent of the temperature ``t``, so ``t`` cancels
-    in a linear-attention kernel ratio; ``HyperboloidLinearAttention`` therefore passes ``t = 1``.
+    elementwise and both norms plain Euclidean norms, as in Hypformer's ``fp``: the output keeps
+    the norm of ``s`` and, for ``p > 1``, concentrates its mass on the largest coordinates. It is
+    ``phi(relu(x) + eps) / (|t| + eps)`` with ``phi`` independent of the temperature ``t``, so ``t``
+    cancels in a linear-attention kernel ratio; ``HyperboloidLinearAttention`` therefore passes
+    ``t = 1``.
 
     Parameters
     ----------
@@ -69,7 +70,8 @@ def focus_transform(
     power : float
         Sharpening exponent (``p > 1`` concentrates mass).
     eps : float, optional
-        Numerical stability floor (default: 1e-7).
+        Added to the ReLU and to ``|t|`` (default: 1e-7), which keeps every coordinate of ``s``
+        positive. Hypformer uses 1e-6.
 
     Returns
     -------
@@ -77,21 +79,25 @@ def focus_transform(
         Focus-transformed features with ``||output|| ≈ ||relu(x)/|t|||``.
     """
     x_D = x
-    # `|t| + eps` on an array of init_dtype(x.dtype), cast to x's dtype: a JAX op on a Python-float
-    # temperature would run in float64 under x64 and change float32 results.
-    denom = (jnp.abs(jnp.asarray(temperature, dtype=init_dtype(x_D.dtype))) + eps).astype(x_D.dtype)  # scalar
-    scaled_relu_D = (jax.nn.relu(x_D) + eps) / denom  # (..., D)
-
+    # Everything runs in at least float32, as in `_kernel_ratio`: in float16, `s^p` of a coordinate
+    # with no positive part underflows to 0, and float16's smallest normal would act as an additive
+    # `eps`. For float32 and float64 the casts are no-ops. `|t| + eps` is formed on an array of
+    # init_dtype(x.dtype): a JAX op on a Python-float temperature would run in float64 under x64.
+    ratio_dtype = jnp.promote_types(x_D.dtype, jnp.float32)
+    denom = (jnp.abs(jnp.asarray(temperature, dtype=init_dtype(x_D.dtype))) + eps).astype(ratio_dtype)  # scalar
+    scaled_relu_D = (jax.nn.relu(x_D.astype(ratio_dtype)) + eps) / denom  # (..., D)
     sharpened_D = scaled_relu_D**power  # (..., D)
 
-    # `safe_hypot_norm(., sqrt(eps))` is `sqrt(sum(.**2) + eps)` bit for bit, but squares nothing
-    # unscaled, so a large activation cannot overflow the reduction. Keep the `eps` floor:
-    # `norm_sharpened` is a divisor.
-    sqrt_eps = jnp.sqrt(jnp.asarray(eps, dtype=x_D.dtype))
-    norm_scaled = safe_hypot_norm(scaled_relu_D, sqrt_eps)[..., None]  # (..., 1)
-    norm_sharpened = safe_hypot_norm(sharpened_D, sqrt_eps)[..., None]  # (..., 1)
+    # Plain norms, as Hypformer's `fp`. Do not add `eps` under the root: it floors `||s^p||` at
+    # `sqrt(eps)` and shrinks a token with small features far below `||s||`, which is the norm the
+    # ratio exists to keep. `safe_norm` rescales by a power of two before squaring, so the sum of
+    # `2p`-th powers overflows or underflows only where `s^p` itself does. The floor at the smallest
+    # normal number acts only where `s^p` underflowed.
+    tiny = jnp.asarray(jnp.finfo(ratio_dtype).tiny, dtype=ratio_dtype)
+    norm_scaled = safe_norm(scaled_relu_D)[..., None]  # (..., 1)
+    norm_sharpened = floor_at(safe_norm(sharpened_D), tiny)[..., None]  # (..., 1)
 
-    return (norm_scaled / norm_sharpened) * sharpened_D  # (..., D)
+    return ((norm_scaled / norm_sharpened) * sharpened_D).astype(x_D.dtype)  # (..., D)
 
 
 def _kernel_ratio(numerator_D: Float[Array, "... D"], denominator: Float[Array, "... 1"]) -> Float[Array, "... D"]:
@@ -284,7 +290,7 @@ class HyperboloidLinearAttention(_HyperboloidAttentionBase):
     and the spatial part is scaled to curvature ``c_out`` and given its time coordinate (Eq. 18).
 
     Two differences from Hypformer. The focus temperature is omitted: it scales ``φ(Q)`` and
-    ``φ(K)`` alike and cancels in the ratio up to the ``eps`` floors, so the layer uses ``t = 1``.
+    ``φ(K)`` alike and cancels in the ratio, so the layer uses ``t = 1``.
     The denominator is floored at the smallest normal number (of at least float32) instead of
     getting Hypformer's additive ``1e-6``, which zeroes a head whose query has a spatial part
     ``≤ 0`` instead of returning its attention average. With ``causal=True`` in bfloat16 or
@@ -305,7 +311,8 @@ class HyperboloidLinearAttention(_HyperboloidAttentionBase):
         Uniform init bound of the ``HyperboloidHTCLinear`` projections; ``None`` (the default) is
         their fan-in default ``sqrt(3 / in_dim)``.
     eps : float
-        Numerical stability floor (default: 1e-7).
+        Added to the ReLU in ``focus_transform`` (Hypformer uses 1e-6) and passed to
+        ``spatial_to_hyperboloid`` (default: 1e-7).
     dtype : DTypeLike or None
         Compute and output dtype; ``None`` (the default) is the input's dtype. The
         parameters are cast to the compute dtype.

@@ -61,7 +61,7 @@ receptive field, which sizes the layer after a concatenating convolution.
 `hyperboloid_midpoint` defaults to the cancellation-free `"variance"` form.
 
 !!! note "Differs from the reference"
-    `hyperboloid_midpoint` floors `c|⟨h, h⟩|` at `eps=1e-7`, where Hypformer floors `-⟨ave, ave⟩` at `1e-8` and HELM at `1e-6` (float32) or `1e-8` (float64), and it rebuilds the time coordinate from the spatial part, so outputs stay on the sheet at large radius.
+    `hyperboloid_midpoint` floors `-c⟨h, h⟩` at `eps=1e-7` and returns NaN where negative weights leave no midpoint, where Hypformer floors `-⟨ave, ave⟩` at `1e-8` and HELM at `1e-6` (float32) or `1e-8` (float64), and it rebuilds the time coordinate from the spatial part, so outputs stay on the sheet at large radius.
     Where HELM's `LResNet` outputs `sqrt(c)·ave/denom` in every coordinate, `hyperboloid_residual` evaluates the normalizer with the cancellation-free haversine identity and rebuilds the time coordinate from the spatial part.
     HELM takes `abs` with a `1e-4` floor and returns a finite but wrong point when a negative weight makes the combination spacelike, where `hyperboloid_residual` returns NaN; keep `w_y >= 0`.
 
