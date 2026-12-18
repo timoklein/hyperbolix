@@ -1394,6 +1394,9 @@ def test_even_ratio_explicit_root_matches_the_default_and_survives_an_overflowed
     nan = jnp.asarray(jnp.nan, dtype=dtype)
     for fn in (_tanhc, _tanc, _artanhc, _arctanc, _sinhc, _arsinhc, _cosh_sqrt):
         assert np.isnan(float(fn(nan)))
+    # An infinite root on the sphere: tan(inf) has no value, so NaN rather than 0.
+    inf = jnp.asarray(jnp.inf, dtype=dtype)
+    assert np.isnan(float(_tanc(inf, inf)))
 
 
 def test_tanhc_cap_bounds_the_closed_form_only():

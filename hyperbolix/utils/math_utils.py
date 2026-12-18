@@ -959,9 +959,8 @@ def _tanc(z2: Float[Array, "..."], z: Float[Array, "..."] | None = None) -> Floa
     """``tan(z)/z`` as a smooth function of ``z2 = z²``, with every derivative finite and exact at 0.
 
     The spherical counterpart of ``_tanhc``: the series are reflections, ``_tanc(w) = _tanhc(-w)``,
-    so ``where(c > 0, _tanhc(c·r²), _tanc(-c·r²))`` is smooth across ``c = 0``. The closed form caps
-    the ``tan`` argument at ``1e30``, so an infinite ``z`` stays out of ``tan``; past ``π/2`` it
-    wraps through the poles, as the spherical chart requires.
+    so ``where(c > 0, _tanhc(c·r²), _tanc(-c·r²))`` is smooth across ``c = 0``. Past ``π/2`` the
+    closed form wraps through the poles, as the spherical chart requires; an infinite ``z`` gives NaN.
 
     Args:
         z2: Squared argument, ``z2 ≥ 0``.
@@ -970,7 +969,7 @@ def _tanc(z2: Float[Array, "..."], z: Float[Array, "..."] | None = None) -> Floa
     Returns:
         ``tan(√z2)/√z2``, 1 at ``z2 = 0``.
     """
-    return _even_ratio("_tanc", z2, z, lambda z_far: jnp.tan(cap_at(z_far, 1e30)) / z_far)
+    return _even_ratio("_tanc", z2, z, lambda z_far: jnp.tan(z_far) / z_far)
 
 
 @_jit
