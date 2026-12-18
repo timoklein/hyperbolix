@@ -44,7 +44,6 @@ from ..utils.precision import MATMUL_PRECISION
 from ._base import ManifoldBase, _point_dim, default_atol
 from ._gyrovector_core import (
     _addition,
-    _boundary_divisor_floor,
     _conformal_factor,
     _conformal_factor_batch,
     _expmap_polar,
@@ -129,14 +128,18 @@ def _tan_k(x: Float[Array, "..."], k: ScalarCurvature) -> Float[Array, "..."]:
     return jnp.where(_use_taylor(x, k), _tan_k_zero_taylor(x, k), nonzero)
 
 
-def _artan_k(x: Float[Array, "..."], k: ScalarCurvature) -> Float[Array, "..."]:
-    """κ-arctangent: ``atanh(√|k|·x)/√|k|`` (k<0), ``arctan(√k·x)/√k`` (k>0), Taylor (k→0). Paper ``tan_κ⁻¹``."""
+def _artan_k_closed(x: Float[Array, "..."], k: ScalarCurvature) -> Float[Array, "..."]:
+    """``_artan_k`` without its Taylor branch, for a caller whose own series covers every row the gate selects."""
     sqrt_abs_k = _sqrt_abs_k(k)
     scaled = sqrt_abs_k * x
     neg = atanh(scaled) / sqrt_abs_k
     pos = jnp.arctan(scaled) / sqrt_abs_k
-    nonzero = jnp.where(jnp.asarray(k) > 0, pos, neg)
-    return jnp.where(_use_taylor(x, k), _artan_k_zero_taylor(x, k), nonzero)
+    return jnp.where(jnp.asarray(k) > 0, pos, neg)
+
+
+def _artan_k(x: Float[Array, "..."], k: ScalarCurvature) -> Float[Array, "..."]:
+    """κ-arctangent: ``atanh(√|k|·x)/√|k|`` (k<0), ``arctan(√k·x)/√k`` (k>0), Taylor (k→0). Paper ``tan_κ⁻¹``."""
+    return jnp.where(_use_taylor(x, k), _artan_k_zero_taylor(x, k), _artan_k_closed(x, k))
 
 
 def _artan_k_pair(r: Float[Array, "..."], s: Float[Array, "..."], k: ScalarCurvature) -> Float[Array, "..."]:
@@ -150,23 +153,19 @@ def _artan_k_pair(r: Float[Array, "..."], s: Float[Array, "..."], k: ScalarCurva
     inside, while ``√c·s = sinh(√c·d/2)`` has no ceiling. The Taylor branch and the ``c < 0`` branch
     ``arctan(√|c|·r)/√|c|`` stay on ``r``; the ``asin`` form from ``s`` loses accuracy near antipodes.
     Every branch is finite at every ``c``, so the discarded ones put no NaN into the gradient; ``s``
-    is finite because both ``B`` factors are floored positive for ``c > 0`` and are ``≥ 1`` for
-    ``c ≤ 0`` (``_one_minus_c_sqnorm``).
+    is finite because both ``B`` factors are positive inside the ball for ``c > 0`` and ``≥ 1`` for
+    ``c ≤ 0``. ``_dist`` and ``_sqdist`` call ``_artan_k_pair_closed``, the same without the Taylor branch,
+    which their own series covers.
     """
+    return jnp.where(_use_taylor(r, k), _artan_k_zero_taylor(r, k), _artan_k_pair_closed(r, s, k))
+
+
+def _artan_k_pair_closed(r: Float[Array, "..."], s: Float[Array, "..."], k: ScalarCurvature) -> Float[Array, "..."]:
+    """``_artan_k_pair`` without its Taylor branch."""
     sqrt_abs_k = _sqrt_abs_k(k)
     neg = asinh(sqrt_abs_k * s) / sqrt_abs_k
     pos = jnp.arctan(sqrt_abs_k * r) / sqrt_abs_k
-    nonzero = jnp.where(jnp.asarray(k) > 0, pos, neg)
-    return jnp.where(_use_taylor(r, k), _artan_k_zero_taylor(r, k), nonzero)
-
-
-def _one_minus_c_sqnorm(sqnorm: Float[Array, ""], x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
-    """``B = 1 - c·sqnorm``, floored like ``_conformal_factor``'s divisor (``x`` gives the dtype).
-
-    For ``c ≤ 0``, ``B ≥ 1`` and the ``MIN_NORM`` floor never binds.
-    """
-    floor_b = jnp.where(jnp.asarray(c) > 0, _boundary_divisor_floor(x, c), MIN_NORM)
-    return floor_at(1.0 - c * sqnorm, floor_b)
+    return jnp.where(jnp.asarray(k) > 0, pos, neg)
 
 
 def _sin_k_half_dist(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
@@ -183,7 +182,7 @@ def _sin_k_half_dist(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCu
     diff_sqnorm = jnp.dot(diff_D, diff_D, precision=MATMUL_PRECISION)
     x_sqnorm = jnp.dot(neg_x, neg_x, precision=MATMUL_PRECISION)
     y_sqnorm = jnp.dot(y, y, precision=MATMUL_PRECISION)
-    b_prod = _one_minus_c_sqnorm(x_sqnorm, x, c) * _one_minus_c_sqnorm(y_sqnorm, x, c)
+    b_prod = (1.0 - c * x_sqnorm) * (1.0 - c * y_sqnorm)
     return jnp.sqrt(floor_at(diff_sqnorm / b_prod, MIN_NORM**2))
 
 
@@ -257,11 +256,12 @@ def _pair_invariants(
 
     Shared by ``_dist`` and ``_sqdist``, which pass their own ``diff_sq = ‖x - y‖²``: ``_dist`` squares a
     max-scaled norm, ``_sqdist`` needs the polynomial. ``G²`` comes from ``_mobius_denominator``, so it does
-    not cancel at either sign of ``c`` and has the literal slope in ``c`` at ``c = 0``.
+    not cancel at either sign of ``c`` and has the literal slope in ``c`` at ``c = 0``. ``B`` is not floored:
+    it is at least 1 for ``c ≤ 0``, and for ``c > 0`` a point past the cap is read at its own radius.
     """
     x_sqnorm = jnp.dot(x, x, precision=MATMUL_PRECISION)
     y_sqnorm = jnp.dot(y, y, precision=MATMUL_PRECISION)
-    b_prod = _one_minus_c_sqnorm(x_sqnorm, x, c) * _one_minus_c_sqnorm(y_sqnorm, x, c)
+    b_prod = (1.0 - c * x_sqnorm) * (1.0 - c * y_sqnorm)
     g_sq = _mobius_denominator(x, y, c, sign=-1, x_sqnorm=x_sqnorm, y_sqnorm=y_sqnorm, signed_sum_sqnorm=diff_sq)
     return b_prod, jnp.sqrt(g_sq)
 
@@ -281,7 +281,8 @@ def _dist(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) ->
     with the Maclaurin series, which ``sqdist`` squares: ``arsinhc(-w²) = arcsin(w)/w`` covers ``c < 0``, and
     ``2‖x - y‖`` is ``c = 0``. The closed forms' derivative in ``c`` is a difference of two terms near 1, with
     relative error about ``eps/(|c|·s²)``, and the Taylor branch of ``_artan_k_pair`` takes over only below
-    ``|c| = 1e-5`` (float32). Above the seam that branch is never selected, since there ``|c|·r² ≥ 1/17``.
+    ``|c| = 1e-5`` (float32). Above the seam that branch is never selected, since there ``|c|·r² ≥ 1/17``,
+    so the closed forms are called without it.
     """
     # `safe_norm`: exact 0 and zero VJP at x == y, and no overflow in the unbounded c < 0 chart.
     num = safe_norm(y - x)
@@ -291,9 +292,9 @@ def _dist(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) ->
     u_sq = c * (num_sq / b_prod)  # signed
     series = _origin_series_mask(u_sq)  # False on NaN: a NaN pair takes the closed form and stays NaN
     near = 2.0 * (num / sqrt_bb) * _arsinhc_series(jnp.where(series, u_sq, jnp.zeros_like(u_sq)))
-    # Every branch of `_artan_k_pair` has finite derivatives where the series is selected (its √|c| is
-    # floored), so it needs no safe arguments; the Möbius denominator is positive there (|u²| < 1/16).
-    return jnp.where(series, near, 2.0 * _artan_k_pair(num / denom, num / sqrt_bb, -c))
+    # Every branch of `_artan_k_pair_closed` has finite derivatives where the series is selected (its √|c|
+    # is floored), so it needs no safe arguments; the Möbius denominator is positive there (|u²| < 1/16).
+    return jnp.where(series, near, 2.0 * _artan_k_pair_closed(num / denom, num / sqrt_bb, -c))
 
 
 def _sqdist(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
@@ -319,9 +320,9 @@ def _sqdist(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) 
     series = _origin_series_mask(u_sq)  # False on NaN: a NaN pair takes the closed form and stays NaN
     zero = jnp.zeros_like(u_sq)
     ratio = _arsinhc_series(jnp.where(series, u_sq, zero))  # its argument is inside the seam
-    near = 4.0 * ((jnp.where(series, s_sq, zero) * ratio) * ratio)
+    near = 4.0 * ((s_sq * ratio) * ratio)
     num = jnp.sqrt(jnp.where(series, jnp.ones_like(diff_sq), diff_sq))
-    far_dist = 2.0 * _artan_k_pair(num / denom, num / jnp.sqrt(b_prod), -c)
+    far_dist = 2.0 * _artan_k_pair_closed(num / denom, num / jnp.sqrt(b_prod), -c)
     return jnp.where(series, near, far_dist * far_dist)
 
 
@@ -329,7 +330,8 @@ def _dist_0(x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
     """Geodesic distance to the origin ``d_κ(0, x) = 2·tan_κ⁻¹(‖x‖)``. Reduces to ``2‖x‖`` as ``c → 0``.
 
     Below the series seam (``|c|·‖x‖² < 1/16``) it is ``2‖x‖·artanhc(c‖x‖²)`` with the Maclaurin series in the
-    signed ``c‖x‖²`` (``arctan(w)/w`` for ``c < 0``), as in ``_dist``; above it, ``_artan_k``'s closed forms.
+    signed ``c‖x‖²`` (``arctan(w)/w`` for ``c < 0``), as in ``_dist``; above it, ``_artan_k``'s closed forms,
+    whose Taylor branch the series covers.
     """
     k = -c
     # `safe_norm`: exact 0 at the origin, and no 1e-15 floor on a genuinely small radius. Its square is
@@ -338,7 +340,7 @@ def _dist_0(x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
     z_sq = c * x_sq  # signed
     series = _origin_series_mask(z_sq)
     near = 2.0 * x_norm * _artanhc_series(jnp.where(series, z_sq, jnp.zeros_like(z_sq)))
-    return jnp.where(series, near, 2.0 * _artan_k(x_norm, k))
+    return jnp.where(series, near, 2.0 * _artan_k_closed(x_norm, k))
 
 
 def _expmap(v: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
@@ -398,9 +400,8 @@ def _logmap(y: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) 
     y_sq = jnp.dot(y, y, precision=MATMUL_PRECISION)
     zero = jnp.zeros_like(x_sq)
     one = jnp.ones_like(x_sq)
-    floor_b = jnp.where(c > 0, _boundary_divisor_floor(x, c), MIN_NORM)
-    gap_x = floor_at(1.0 - c * x_sq, floor_b)  # B_x = 2/λ_x
-    gap_y = floor_at(1.0 - c * y_sq, floor_b)
+    gap_x = 1.0 - c * x_sq  # B_x = 2/λ_x, not floored (see `_pair_invariants`)
+    gap_y = 1.0 - c * y_sq
     rho = jnp.sqrt(gap_x / gap_y)
     q = c * diff_sq / gap_x
     u_sq = q / gap_y  # signed; rational in (x, y, c)

@@ -62,7 +62,6 @@ from ..utils.precision import MATMUL_PRECISION
 from ._base import ManifoldBase, _point_dim, default_atol
 from ._gyrovector_core import (
     _addition,
-    _boundary_divisor_floor,
     _conformal_factor,
     _conformal_factor_batch,
     _expmap_polar,
@@ -124,14 +123,13 @@ def _pair_invariants(
 ) -> tuple[Float[Array, ""], Float[Array, ""]]:
     """``(‖x - y‖², B_x·B_y)``, ``B_x = 1 - c‖x‖²``, shared by ``_dist_mobius_direct`` and ``_sqdist``.
 
-    ``B_x`` and ``B_y`` are floored below the cap's rounding band (``_boundary_divisor_floor``): an unprojected
-    point cannot drive the divisor to 0, and a capped one keeps its gradient (a floor inside the band zeroes the
-    dominant ``2c·x/B_x`` term). They are taken directly, not as ``2/λ``, which would round twice.
+    ``B_x`` and ``B_y`` are taken directly, not as ``2/λ``, which would round twice. They are not floored: a
+    projected point keeps ``B ≥ eps**0.75`` up to its rounding, and a point that was never projected is read at
+    its own radius, with an infinite distance on the boundary and NaN for a pair with one point outside the ball.
     """
     diff_sq = jnp.sum((y - x) ** 2)
-    floor_b = _boundary_divisor_floor(x, c)
-    one_minus_cx = floor_at(1.0 - c * jnp.dot(x, x, precision=MATMUL_PRECISION), floor_b)
-    one_minus_cy = floor_at(1.0 - c * jnp.dot(y, y, precision=MATMUL_PRECISION), floor_b)
+    one_minus_cx = 1.0 - c * jnp.dot(x, x, precision=MATMUL_PRECISION)
+    one_minus_cy = 1.0 - c * jnp.dot(y, y, precision=MATMUL_PRECISION)
     return diff_sq, one_minus_cx * one_minus_cy
 
 
@@ -203,7 +201,7 @@ def _sqdist(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) 
     series = _origin_series_mask(t)  # False on NaN: a NaN pair takes the closed form and stays NaN
     zero = jnp.zeros_like(t)
     ratio = _arsinhc_series(jnp.where(series, t, zero))  # its argument is below the seam
-    near = 4.0 * ((jnp.where(series, s_sq, zero) * ratio) * ratio)
+    near = 4.0 * ((s_sq * ratio) * ratio)
     sqrt_c = jnp.sqrt(_origin_far_c(t, c))
     num = jnp.sqrt(jnp.where(series, jnp.ones_like(diff_sq), diff_sq))
     far_dist = 2.0 * asinh(sqrt_c * num / jnp.sqrt(gap_prod)) / sqrt_c
@@ -223,7 +221,8 @@ def _dist_0_mobius(x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "
     x_norm = safe_sqrt(x_sq)
     z_sq = c * x_sq
     series = _origin_series_mask(z_sq)
-    near = 2.0 * x_norm * _artanhc_series(jnp.where(series, z_sq, jnp.zeros_like(z_sq)))
+    # No safe argument for the series: z² ≤ 1 inside the ball, where the polynomial and its derivative are finite.
+    near = 2.0 * x_norm * _artanhc_series(z_sq)
     sqrt_c = jnp.sqrt(_origin_far_c(z_sq, c))
     dist_c = atanh(sqrt_c * x_norm)
     return jnp.where(series, near, 2 * dist_c / sqrt_c)
@@ -303,7 +302,7 @@ def _logmap(y: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) 
     ``y - x``, and ``asinh(u)`` is ``dist``'s argument, so far pairs do not cancel.
     ``arsinhc(u²) = asinh(u)/u`` is a smooth function of ``u²``, so every derivative is finite and
     right at ``y = x``; do not normalize ``(-x) ⊕ y`` by a floored norm instead. ``B_x`` and ``B_y``
-    are floored as in ``_dist_mobius_direct``.
+    are not floored, as in ``_pair_invariants``.
 
     Args:
         y: Poincaré ball point, shape (dim,)
@@ -315,9 +314,8 @@ def _logmap(y: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) 
     diff_sq = jnp.sum(diff_D * diff_D)
     x_sq = jnp.dot(x, x, precision=MATMUL_PRECISION)
     y_sq = jnp.dot(y, y, precision=MATMUL_PRECISION)
-    floor_b = _boundary_divisor_floor(x, c)
-    gap_x = floor_at(1.0 - c * x_sq, floor_b)
-    gap_y = floor_at(1.0 - c * y_sq, floor_b)
+    gap_x = 1.0 - c * x_sq
+    gap_y = 1.0 - c * y_sq
     gap_prod = gap_x * gap_y
     c_diff_sq = c * diff_sq
     denom = gap_prod + c_diff_sq  # D₋, both terms non-negative
@@ -535,7 +533,7 @@ def _mlr_pp_combined_argument(
     (``‖ẑ‖ < 1``) adds the deficit ``1 - ‖ẑ‖²`` to its chord. Rows with ``u <= _MLR_PP_NEAR_ORIGIN``
     take ``w = (λ - 1) - s·Q`` as written, and the unselected chord branch is fed ``u = 1`` and
     ``x̂ = 0``: the two chord terms each have a kink at ``x = 0`` and only their sum is smooth.
-    ``λ`` is the direct form's, whose floor on ``1 - c‖x‖²`` is inactive for every projected point,
+    ``λ`` is the direct form's,
     so inside the projected ball both forms agree in value and in their derivatives in ``x``, ``z``,
     ``r`` and ``c``. Outside the ball the identity fails and the two return different finite
     numbers, neither a distance. A non-finite ``x`` gives a non-finite argument.
@@ -930,10 +928,8 @@ def _busemann(x: Float[Array, "dim"], v: Float[Array, "dim"], c: ScalarCurvature
     sqrt_c = jnp.sqrt(c)
     # The deficit depends on `v` only, so under the layers' vmaps it is computed once per direction.
     num = jnp.sum((v - sqrt_c * x) ** 2) + _zero_direction_deficit(v)
-    # Floored as `_conformal_factor`'s 1 - c‖x‖² (`_boundary_divisor_floor`). Not `MIN_NORM`, which
-    # never binds and lets a capped float32 point divide by rounding noise; not the analytic minimum,
-    # which zeroes the dominant 2c·x/B term of the gradient at capped points.
-    denom = floor_at(1.0 - c * jnp.dot(x, x, precision=MATMUL_PRECISION), _boundary_divisor_floor(x, c))
+    # Not floored, as in `_pair_invariants`: a point on the boundary gets no finite score.
+    denom = 1.0 - c * jnp.dot(x, x, precision=MATMUL_PRECISION)
     return jnp.log(num / denom) / sqrt_c
 
 
@@ -1165,7 +1161,7 @@ class Poincare(ManifoldBase):
         return _is_in_tangent_space(self._cast(v), self._cast(x), self._cast_c(c), atol)
 
     def conformal_factor(self, x: Float[Array, "... dim"], c: ScalarCurvature) -> Float[Array, "... 1"]:
-        """Conformal factor ``λ(x) = 2/(1 - c‖x‖²)`` over any leading dimensions, with a floored divisor."""
+        """Conformal factor ``λ(x) = 2/(1 - c‖x‖²)`` over any leading dimensions."""
         return _conformal_factor_batch(self._cast(x), self._cast_c(c))
 
     def embed_spatial_0(self, v_spatial: Float[Array, "... n"]) -> Float[Array, "... n"]:
