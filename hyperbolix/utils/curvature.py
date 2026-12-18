@@ -13,7 +13,7 @@ import jax.numpy as jnp
 from flax import nnx
 from jax.typing import DTypeLike
 
-from .math_utils import cap_at, clamp_to
+from .math_utils import clamp_to
 
 Parameterization = Literal["softplus", "log", "identity"]
 
@@ -99,7 +99,7 @@ class LearnableCurvature(nnx.Module):
     parameterization : {"log", "softplus", "identity"}, optional
         Map from ``raw`` to ``c`` (default: ``"log"``). ``"log"``, ``c = exp(raw)``, has the
         scale-invariant gradient ``dc/draw = c``, suited to a ``c`` that may span orders of
-        magnitude; its exponent is capped so that ``exp`` cannot overflow. ``"softplus"``, geoopt's
+        magnitude. ``"softplus"``, geoopt's
         convention, has a gradient bounded by ``sigmoid(raw)``. ``"identity"``, ``c = raw``, is
         signed and can cross 0, spanning hyperbolic, flat and spherical curvature for
         ``Stereographic``.
@@ -167,10 +167,9 @@ class LearnableCurvature(nnx.Module):
         if self._parameterization == "softplus":
             return jax.nn.softplus(raw)
         if self._parameterization == "log":
-            # Cap the exponent so exp() cannot overflow: an inf would make the clamp's zero cotangent times
-            # dc/draw a 0*inf = NaN. Below the cap this is the identity in value and gradient.
-            max_exp = 0.99 * math.log(float(jnp.finfo(raw.dtype).max))
-            return jnp.exp(cap_at(raw, max_exp))
+            # No cap on the exponent: with bounds, raw reaches exp's overflow (88.7 in float32) only when set by
+            # hand, and without c_max a runaway raw must show as c = inf, not as a finite c with a zero gradient.
+            return jnp.exp(raw)
         return raw  # "identity"
 
     def eval_from_raw(self, raw: jax.Array) -> jax.Array:

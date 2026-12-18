@@ -477,10 +477,9 @@ def capped_exp(x: Float[Array, "..."]) -> Float[Array, "..."]:
     The cap is about 87.8 in float32 and 702.7 in float64. Capping the argument rather than the
     output keeps ``inf`` out of the forward pass and the VJP. Below the cap the value and gradient
     equal ``jnp.exp``'s bit for bit. Above it the gradient is exactly 0, so a parameter past the cap
-    gets no signal to come back and the divergence is hidden. ``LearnableCurvature``'s ``"log"``
-    parameterization caps its exponent the same way. The library's layers do not use
-    ``capped_exp``: their scale parameters go through plain ``jnp.exp``, so a runaway scale
-    overflows to ``inf`` and shows up as a NaN loss.
+    gets no signal to come back and the divergence is hidden. The library does not use
+    ``capped_exp``: its scale parameters and ``LearnableCurvature``'s ``"log"`` parameterization go
+    through plain ``jnp.exp``, so a runaway parameter overflows to ``inf`` and shows up as a NaN loss.
 
     Parameters
     ----------
