@@ -359,8 +359,10 @@ underflows
 
 `proj` floors the height at the smallest normal number of the dtype,
 `jnp.finfo(dtype).tiny`, so a valid point is returned bit for bit. `retraction` is
-`proj((x_s + v_s, x_n·exp(v_n/x_n)))`: of first order, exact for vertical steps, and never
-outside the half-space, which the plain `x + v` leaves for large downward steps.
+`(x_s + v_s, x_n·exp(v_n/x_n))`: of first order, exact for vertical steps, and never
+outside the half-space, which the plain `x + v` leaves for large downward steps. A downward step
+long enough to underflow `exp(v_n/x_n)` puts the height at 0, the boundary at infinity
+([Half-space limits](../user-guide/numerical-stability/limits-by-manifold.md#half-space)).
 `is_in_manifold` checks that `x` is finite with `x_n > 0`; like `ProperVelocity`'s, it accepts
 `atol` and does not use it.
 
@@ -409,9 +411,13 @@ None of the half-space maps projects its output. At the edge of their domain the
 
 | Function | At the edge of its domain |
 |---|---|
-| `poincare_to_halfspace` | floors the ball's gap $1 - c\lVert\cdot\rVert^2$, so the height is positive; `inf` or NaN at the north pole $e_n/\sqrt{c}$, which `Poincare.proj` never reaches |
-| `klein_to_halfspace` | floors the same gap; finite on the closed Klein ball, north pole included; accuracy limited by the rounding of the Klein point |
+| `poincare_to_halfspace` | height 0 for a point on the ball's boundary and negative for one outside it; `inf` or NaN at the north pole $e_n/\sqrt{c}$, which `Poincare.proj` never reaches |
+| `klein_to_halfspace` | height 0 where the Klein gap $1 - c\lVert\cdot\rVert^2$ rounds to 0; NaN at the north pole; accuracy limited by the rounding of the Klein point |
 | `hyperboloid_to_halfspace`, `pv_to_halfspace` | do not floor $x_n$ |
+
+None of the maps floors the boundary gap of a ball point either. The maps from either ball to the
+hyperboloid and to proper velocity send a point on the boundary to `inf` or NaN, and no map
+returns a meaningful point for a point outside the ball.
 
 The rounding of a Klein point is a relative error of $\varepsilon\cosh^2(a)$ at scaled radius $a$,
 however the map is written

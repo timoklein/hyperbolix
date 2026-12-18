@@ -19,7 +19,8 @@ ball $B(\text{center}, R)$ of the Poincaré ball, for uniform priors in hyperbol
 spread test points evenly. It draws in geodesic polar coordinates: the direction from $S^{n-1}$
 by Muller's method, and the radius from $p(r) \propto \sinh^{n-1}(\sqrt{c}\,r)$, in closed form
 for $n = 2$ and by rejection sampling in a `jax.lax.while_loop` for $n \geq 3$ (radii too small
-or too large for the loop are drawn in closed form). It compiles under `jax.jit`.
+for the loop are drawn in closed form, and past the loop's range every point is NaN, as `sample`
+states). It compiles under `jax.jit`.
 
 #### Example
 

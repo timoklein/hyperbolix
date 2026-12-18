@@ -166,7 +166,9 @@ and `PVGyroBatchNorm`, the hyperboloid Fréchet mean and the centroid of `Hyperb
 
 In `poincare_weighted_midpoint`, a row of total weight exactly 0 returns the origin; a positive
 total weight down to 1e-30 still gives the midpoint. Negative weights are not supported: a row
-whose weighted sum has no midpoint returns NaN. For `N`
+whose weighted sum has no midpoint returns NaN. The midpoint is not projected: with
+non-negative weights it stays inside the ball, and for a cluster of points on the cap it can lie
+a few ulp past the cap. For `N`
 weight rows over `M` points of dimension `C`, its default `centroid_form="variance"` builds an
 `(N, M, C)` tensor, in row blocks above 2^24 elements; `"gemm"` builds none. No library layer
 calls it with more than one weight row. Keep `"variance"` for tight groups past `a ≈ 8` and

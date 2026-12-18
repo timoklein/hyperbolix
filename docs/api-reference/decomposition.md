@@ -88,9 +88,11 @@ non-parametric: it has `fit` and `fit_transform` but no out-of-sample `transform
 
 `fit_cosne` uses the exact `jax.grad` of the KL and magnitude losses, scales the KL gradient to
 the Riemannian gradient, keeps the magnitude gradient Euclidean, and projects the iterates back
-into the ball after each step. The curvature `c` is passed at fit time. The run has two stages
-of fixed length, with no early stopping and no per-point gains, and the probabilities have a
-float64 floor even in float32.
+into the ball after each step. It starts from `0.01·N(0, I)` without a projection: at a curvature
+where `1/√c` is close to the norm of these points, about `0.01·√K` for `K` components, some start
+outside the ball and the fit returns NaN. The curvature `c` is passed at fit time. The run has
+two stages of fixed length, with no early stopping and no per-point gains, and the probabilities
+have a float64 floor even in float32.
 
 | Argument | Default | What it sets |
 |---|---|---|

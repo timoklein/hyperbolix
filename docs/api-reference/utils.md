@@ -11,7 +11,7 @@ The hyperbolic functions carry domain and overflow guards:
 | Function | Guard |
 |---|---|
 | `acosh`, `atanh` | clamp the argument into the open domain |
-| `cosh`, `sinh` | clip the argument at `±0.99·log(finfo.max)` |
+| `cosh`, `sinh` | clip the argument where `exp` overflows, at `±log(finfo.max)` rounded down |
 | `asinh`, `acosh` | overflow-free derivatives |
 
 The max-scaled `safe_norm`, `safe_hypot_norm` and `safe_normalize` read the input twice and are
@@ -45,8 +45,9 @@ a single reduction instead. See
 `smooth_clamp` is a differentiable clamp for your own code, for example to bound a parameter;
 the library itself does not use it. `capped_exp` caps its argument at `0.99·log(finfo.max)`,
 about `87.8` in float32 and `702.7` in float64, and past the cap returns a finite value with zero
-gradient. It too is meant for your own code: the library's layers do not use it, so that a
-runaway scale parameter shows up as a NaN loss.
+gradient. It too is meant for your own code. The library does not use it: its scale parameters
+and the `"log"` parameterization of `LearnableCurvature` go through plain `exp`, so that a
+runaway parameter shows up as a NaN loss.
 
 ## Matmul Precision
 

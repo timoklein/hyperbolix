@@ -47,6 +47,7 @@ float64.
 
 | Operation | What happens | From where | What to do |
 |---|---|---|---|
+| points of `Poincare`, `Stereographic` with `c > 0` and `Klein` | They stop at the projection cap `√c·‖x‖ = 1 − eps^0.75`, 0.97265625 after rounding. | scaled radius 4.28 (`Klein` 2.14) | float32 for points this far out |
 | attention scores of `HyperboloidMLA` | A score is off by up to a few times `2^-8 · cosh(a_q) · cosh(a_k) / (c · τ)`, with `a_q`, `a_k` the scaled radii of query and key and `τ` the temperature. | largest score error 2.4 at `a = 4` | `score_dtype=jnp.float32` (below) |
 | logit of `HyperboloidFHCNNMLR` near a hyperplane | The error of [Hyperplane heads and layers](limits-by-layer.md#hyperplane-heads-and-layers), with bfloat16's `eps`. | largest logit error passes 0.1 near `a + |ρ| ≈ 4` and 1 near 6 | `score_form="combined"`: at `a = 4`, `ρ = 2` the largest error falls from 0.86 to 0.032 |
 | Busemann score of `Hyperboloid.busemann` and of the hyperboloid Busemann layers with manifold input | Loses accuracy for an input exactly aligned with a class direction. | A100, width 512: largest error 0.31 at `a = 6`, 2.2 at `a = 8` | none; in float32 nothing is needed |
