@@ -257,8 +257,6 @@ class HyperboloidSwiGLU(nnx.Module):
         Uniform init bound shared by the three maps. ``None`` (the default) gives each HELM's
         Xavier-uniform init with gain ``sqrt(2)``, the bound ``sqrt(12 / (in + out))`` for ambient
         input width ``in`` and spatial output width ``out``. Biases start at 0.
-    eps : float, optional
-        Numerical floor of the time rebuilds (default: 1e-7).
     dtype : DTypeLike or None, optional
         Compute and output dtype; ``None`` (the default) is the input's dtype.
     param_dtype : DTypeLike, optional
@@ -280,7 +278,6 @@ class HyperboloidSwiGLU(nnx.Module):
         inter_dim: int,
         rngs: nnx.Rngs,
         init_scale: float | None = None,
-        eps: float = 1e-7,
         dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
     ):
@@ -290,7 +287,6 @@ class HyperboloidSwiGLU(nnx.Module):
             raise ValueError(f"inter_dim (spatial) must be >= 1, got {inter_dim}")
         self.dim = dim
         self.inter_dim = inter_dim
-        self.eps = eps
         self.dtype = dtype
 
         def projection(in_features: int, out_features: int) -> HyperboloidHTCLinear:
@@ -302,7 +298,6 @@ class HyperboloidSwiGLU(nnx.Module):
                 rngs=rngs,
                 use_bias=True,
                 init_scale=bound,
-                eps=eps,
                 param_dtype=param_dtype,
             )
 
@@ -336,10 +331,10 @@ class HyperboloidSwiGLU(nnx.Module):
         x_NA = x if self.dtype is None else x.astype(self.dtype)
         # HyperboloidHTCLinear annotates its curvatures as float; it takes traced scalars (learnable curvature) at runtime.
         c_e, c_m = cast(float, c_expert), cast(float, c)
-        x_expert_NA = spatial_to_hyperboloid(x_NA[..., 1:], c_m, c_out=c_e, eps=self.eps)  # (N, A) on the c_e sheet
+        x_expert_NA = spatial_to_hyperboloid(x_NA[..., 1:], c_m, c_out=c_e)  # (N, A) on the c_e sheet
         gate_NI = self.w1(x_expert_NA, c_e, c_out=c_e, return_space=True)  # (N, I)
         up_NI = self.w3(x_expert_NA, c_e, c_out=c_e, return_space=True)  # (N, I)
-        hidden_NH = spatial_to_hyperboloid(jax.nn.silu(gate_NI) * up_NI, c_e, eps=self.eps)  # (N, H)
+        hidden_NH = spatial_to_hyperboloid(jax.nn.silu(gate_NI) * up_NI, c_e)  # (N, H)
         return self.w2(hidden_NH, c_e, c_out=c_m)  # (N, A), mapped back onto the c sheet
 
 
@@ -351,7 +346,6 @@ def _stacked_experts(
     rngs: nnx.Rngs,
     init_scale: float | None,
     param_dtype: DTypeLike,
-    eps: float,
 ) -> HyperboloidSwiGLU:
     """``num`` independent ``HyperboloidSwiGLU`` experts stacked on a leading parameter axis."""
 
@@ -359,7 +353,7 @@ def _stacked_experts(
     @nnx.vmap(in_axes=(0,), out_axes=0)
     def create(expert_rngs: nnx.Rngs) -> HyperboloidSwiGLU:
         return HyperboloidSwiGLU(
-            dim=dim, inter_dim=inter_dim, rngs=expert_rngs, init_scale=init_scale, param_dtype=param_dtype, eps=eps
+            dim=dim, inter_dim=inter_dim, rngs=expert_rngs, init_scale=init_scale, param_dtype=param_dtype
         )
 
     return create(rngs)
@@ -460,7 +454,8 @@ class HyperboloidMoE(nnx.Module):
         Uniform init bound of every expert projection; ``None`` (the default) is HELM's
         ``sqrt(12 / (in + out))`` per projection (see ``HyperboloidSwiGLU``).
     eps : float, optional
-        Numerical floor of the time rebuilds and the centroid (default: 1e-7).
+        Floor of the normalizer in the centroid of the expert outputs, ``hyperboloid_midpoint``
+        (default: 1e-7).
     dtype : DTypeLike or None, optional
         Compute and output dtype; ``None`` (the default) is the input's dtype.
     param_dtype : DTypeLike, optional
@@ -529,7 +524,7 @@ class HyperboloidMoE(nnx.Module):
             route_scale=route_scale,
             param_dtype=param_dtype,
         )
-        expert_kwargs = {"rngs": rngs, "init_scale": init_scale, "param_dtype": param_dtype, "eps": eps}
+        expert_kwargs = {"rngs": rngs, "init_scale": init_scale, "param_dtype": param_dtype}
         self.experts = _stacked_experts(num_routed, dim, inter_dim, **expert_kwargs)
         self.shared_experts = _stacked_experts(num_shared, dim, inter_dim, **expert_kwargs) if num_shared > 0 else None
         self.init_curvatures = init_curvatures  # static Python floats; the fixed values if not learnable

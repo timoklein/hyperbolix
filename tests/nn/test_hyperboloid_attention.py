@@ -427,9 +427,9 @@ def _ref_dense(x, layer):
     return x @ np.asarray(layer.kernel[...], np.float64) + np.asarray(layer.bias[...], np.float64)
 
 
-def _ref_spatial_to_hyperboloid(spatial, c_in, c_out, eps):
+def _ref_spatial_to_hyperboloid(spatial, c_in, c_out):
     s = np.sqrt(c_in / c_out) * spatial
-    t = np.sqrt(np.maximum((s**2).sum(-1, keepdims=True) + 1.0 / c_out, eps))
+    t = np.sqrt((s**2).sum(-1, keepdims=True) + 1.0 / c_out)
     return np.concatenate([t, s], axis=-1)
 
 
@@ -464,7 +464,7 @@ def _ref_softmax_attention(model, x_BNA, c_in, c_attn, c_out):
     scores = np.einsum("bnhd,bmhd->bnhm", qs, ks) / np.sqrt(float(qs.shape[-1]))
     out = np.einsum("bnhm,bmhd->bnhd", _ref_softmax(scores), vs)
     out = out + _ref_dense(vs, model.residual_proj)
-    return _ref_spatial_to_hyperboloid(out.mean(axis=2), c_attn, c_out, model.eps)
+    return _ref_spatial_to_hyperboloid(out.mean(axis=2), c_attn, c_out)
 
 
 def _ref_full_attention(model, x_BNA, c_in, c_attn, c_out):
@@ -481,7 +481,7 @@ def _ref_full_attention(model, x_BNA, c_in, c_attn, c_out):
     )  # (B, N, H, A)
     B, N, H, _A = mid.shape
     averaged = _ref_lorentz_midpoint(mid, np.ones((B, N, 1, H)) / H, c_attn, eps).squeeze(2)
-    return _ref_spatial_to_hyperboloid(averaged[..., 1:], c_attn, c_out, eps)
+    return _ref_spatial_to_hyperboloid(averaged[..., 1:], c_attn, c_out)
 
 
 def _ref_linear_attention(model, x_BNA, c_in, c_attn, c_out, temperature=1.0, den_eps=0.0):
@@ -509,7 +509,7 @@ def _ref_linear_attend(model, q, k, v, c_attn, c_out, temperature=1.0, den_eps=0
     num = np.einsum("bnhd,bhde->bnhe", fq, kv)
     den = np.einsum("bnhd,bhd->bnh", fq, fk.sum(axis=1))[..., None]
     out = num / (den + den_eps) + _ref_dense(vs, model.residual_proj)
-    return _ref_spatial_to_hyperboloid(out.mean(axis=2), c_attn, c_out, eps)
+    return _ref_spatial_to_hyperboloid(out.mean(axis=2), c_attn, c_out)
 
 
 def _ref_causal_linear_attention(model, x_BNA, c_in, c_attn, c_out, temperature=1.0, den_eps=0.0):
@@ -542,7 +542,7 @@ def _ref_causal_linear_attend(model, q, k, v, c_attn, c_out, temperature=1.0, de
     num_BNHD = np.einsum("bnhm,bmhe->bnhe", scores_BNHM, vs)
     den_BNH1 = scores_BNHM.sum(-1)[..., None]
     out = num_BNHD / (den_BNH1 + den_eps) + _ref_dense(vs, model.residual_proj)
-    return _ref_spatial_to_hyperboloid(out.mean(axis=2), c_attn, c_out, eps)
+    return _ref_spatial_to_hyperboloid(out.mean(axis=2), c_attn, c_out)
 
 
 _ATTN_REFERENCES = {

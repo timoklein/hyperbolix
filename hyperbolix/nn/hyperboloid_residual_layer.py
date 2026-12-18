@@ -55,8 +55,6 @@ class HyperboloidResidual(nnx.Module):
     learnable_scale : bool, optional
         If ``True``, ``gamma`` is learnable; if ``False`` (default) it is fixed. Ignored when
         ``scale=False``.
-    eps : float, optional
-        Floor passed to ``hyperboloid_residual`` and ``hyperboloid_scale`` (default: 1e-7).
     scale_parameterization : {"softplus", "exp"}, optional
         A learnable ``gamma`` is ``softplus(raw)`` (default) or ``exp(raw)`` with ``raw`` initialized
         at ``log(init_gamma)`` (HELM's ``learn_scale=True``).
@@ -90,7 +88,6 @@ class HyperboloidResidual(nnx.Module):
         scale: bool = False,
         init_gamma: float = 2.0,
         learnable_scale: bool = False,
-        eps: float = 1e-7,
         scale_parameterization: Literal["softplus", "exp"] = "softplus",
         dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
@@ -109,7 +106,6 @@ class HyperboloidResidual(nnx.Module):
             raise ValueError(f"HyperboloidResidual requires init_gamma > 0, got {init_gamma}")
 
         self.use_scale = scale
-        self.eps = eps
         self.dtype = dtype
         self.scale_parameterization = scale_parameterization
 
@@ -172,7 +168,7 @@ class HyperboloidResidual(nnx.Module):
             w_y = self._w_y
         else:
             w_y = jax.nn.softplus(widened(self.w_y_raw[...]))
-        out = hyperboloid_residual(x, y, c, w_y=jnp.asarray(w_y, dtype=x.dtype), eps=self.eps)
+        out = hyperboloid_residual(x, y, c, w_y=jnp.asarray(w_y, dtype=x.dtype))
 
         if self.use_scale:
             if self.gamma_raw is None:
@@ -181,6 +177,6 @@ class HyperboloidResidual(nnx.Module):
                 gamma = jax.nn.softplus(widened(self.gamma_raw[...]))
             else:
                 gamma = jnp.exp(widened(self.gamma_raw[...]))
-            out = hyperboloid_scale(out, c, gamma=jnp.asarray(gamma, dtype=x.dtype), eps=self.eps)
+            out = hyperboloid_scale(out, c, gamma=jnp.asarray(gamma, dtype=x.dtype))
 
         return out

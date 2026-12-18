@@ -17,11 +17,10 @@ def hyperboloid_relu(
     c: float,
     *,
     c_out: float | None = None,
-    eps: float = 1e-7,
 ) -> Float[Array, "... dim_plus_1"]:
     """Apply ReLU to the spatial components of hyperboloid points.
 
-    Equals ``hyperboloid_hrc(x, jax.nn.relu, c, c_out=c_out, eps=eps)``. At ``c_out = c``,
+    Equals ``hyperboloid_hrc(x, jax.nn.relu, c, c_out=c_out)``. At ``c_out = c``,
 
         y = [sqrt(||ReLU(x_s)||^2 + 1/c), ReLU(x_s)],
 
@@ -36,8 +35,6 @@ def hyperboloid_relu(
         Curvature of the input (positive).
     c_out : float or None, optional
         Curvature of the output (positive); ``None`` (default) keeps ``c``.
-    eps : float, optional
-        Floor of the time rebuild (default: 1e-7).
 
     Returns
     -------
@@ -61,7 +58,7 @@ def hyperboloid_relu(
     >>> hyperboloid_relu(x_feature, 1.0, c_out=0.5).shape
     (4, 16, 16, 10)
     """
-    return hyperboloid_hrc(x, jax.nn.relu, c, c_out=c_out, eps=eps)
+    return hyperboloid_hrc(x, jax.nn.relu, c, c_out=c_out)
 
 
 def hyperboloid_leaky_relu(
@@ -70,7 +67,6 @@ def hyperboloid_leaky_relu(
     *,
     negative_slope: float = 0.01,
     c_out: float | None = None,
-    eps: float = 1e-7,
 ) -> Float[Array, "... dim_plus_1"]:
     """Apply LeakyReLU to the spatial components of hyperboloid points (see ``hyperboloid_relu``).
 
@@ -84,8 +80,6 @@ def hyperboloid_leaky_relu(
         Slope for negative inputs (default: 0.01).
     c_out : float or None, optional
         Curvature of the output (positive); ``None`` (default) keeps ``c``.
-    eps : float, optional
-        Floor of the time rebuild (default: 1e-7).
 
     Returns
     -------
@@ -96,7 +90,7 @@ def hyperboloid_leaky_relu(
     def f_r(z):
         return jax.nn.leaky_relu(z, negative_slope)
 
-    return hyperboloid_hrc(x, f_r, c, c_out=c_out, eps=eps)
+    return hyperboloid_hrc(x, f_r, c, c_out=c_out)
 
 
 def hyperboloid_tanh(
@@ -104,7 +98,6 @@ def hyperboloid_tanh(
     c: float,
     *,
     c_out: float | None = None,
-    eps: float = 1e-7,
 ) -> Float[Array, "... dim_plus_1"]:
     """Apply tanh to the spatial components of hyperboloid points (see ``hyperboloid_relu``).
 
@@ -118,8 +111,6 @@ def hyperboloid_tanh(
         Curvature of the input (positive).
     c_out : float or None, optional
         Curvature of the output (positive); ``None`` (default) keeps ``c``.
-    eps : float, optional
-        Floor of the time rebuild (default: 1e-7).
 
     Returns
     -------
@@ -135,7 +126,7 @@ def hyperboloid_tanh(
     >>> bool(jnp.all(jnp.abs(y_batch[..., 1:]) <= 1.0))
     True
     """
-    return hyperboloid_hrc(x, jnp.tanh, c, c_out=c_out, eps=eps)
+    return hyperboloid_hrc(x, jnp.tanh, c, c_out=c_out)
 
 
 def hyperboloid_swish(
@@ -143,7 +134,6 @@ def hyperboloid_swish(
     c: float,
     *,
     c_out: float | None = None,
-    eps: float = 1e-7,
 ) -> Float[Array, "... dim_plus_1"]:
     """Apply Swish/SiLU (``z * sigmoid(z)``) to the spatial components of hyperboloid points (see ``hyperboloid_relu``).
 
@@ -155,15 +145,13 @@ def hyperboloid_swish(
         Curvature of the input (positive).
     c_out : float or None, optional
         Curvature of the output (positive); ``None`` (default) keeps ``c``.
-    eps : float, optional
-        Floor of the time rebuild (default: 1e-7).
 
     Returns
     -------
     y : Array of shape (..., dim+1)
         Points on the hyperboloid with curvature ``c_out``.
     """
-    return hyperboloid_hrc(x, jax.nn.swish, c, c_out=c_out, eps=eps)
+    return hyperboloid_hrc(x, jax.nn.swish, c, c_out=c_out)
 
 
 def hyperboloid_gelu(
@@ -171,7 +159,6 @@ def hyperboloid_gelu(
     c: float,
     *,
     c_out: float | None = None,
-    eps: float = 1e-7,
 ) -> Float[Array, "... dim_plus_1"]:
     """Apply GELU to the spatial components of hyperboloid points (see ``hyperboloid_relu``).
 
@@ -183,12 +170,10 @@ def hyperboloid_gelu(
         Curvature of the input (positive).
     c_out : float or None, optional
         Curvature of the output (positive); ``None`` (default) keeps ``c``.
-    eps : float, optional
-        Floor of the time rebuild (default: 1e-7).
 
     Returns
     -------
     y : Array of shape (..., dim+1)
         Points on the hyperboloid with curvature ``c_out``.
     """
-    return hyperboloid_hrc(x, jax.nn.gelu, c, c_out=c_out, eps=eps)
+    return hyperboloid_hrc(x, jax.nn.gelu, c, c_out=c_out)

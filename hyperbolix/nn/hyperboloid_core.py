@@ -232,7 +232,6 @@ def spatial_to_hyperboloid(
     c: ScalarCurvature,
     *,
     c_out: ScalarCurvature | None = None,
-    eps: float = 1e-7,
 ) -> Float[Array, "... D_plus_1"]:
     """Rescale a spatial part to curvature ``c_out`` and rebuild its time coordinate.
 
@@ -247,8 +246,6 @@ def spatial_to_hyperboloid(
         Source curvature (positive).
     c_out : float or None, optional
         Target curvature (positive); ``None`` (default) keeps ``c`` and leaves the spatial part unscaled.
-    eps : float, optional
-        Floor under the squared time coordinate (default: 1e-7).
 
     Returns
     -------
@@ -264,11 +261,11 @@ def spatial_to_hyperboloid(
 
     # x0 = sqrt(sum(s**2) + 1/c_out) in one reduction. Keep the sum of squares intact under the sqrt: the
     # constraint check -x0**2 + sum(s**2) then cancels the sum's rounding against itself, which a re-squared
-    # norm does not. The argument is >= 1/c_out > 0, so plain `jnp.sqrt` has a finite derivative, and the floor
-    # on the argument only binds when 1/c_out < eps. `sum(s**2)` overflows float32 past coordinate 1.8e19
-    # (radius ~45 at c = 1), giving an infinite time slot: the intended signal of a diverged network.
+    # norm does not. The argument is >= 1/c_out > 0, so plain `jnp.sqrt` has a finite derivative and the
+    # argument needs no floor. `sum(s**2)` overflows float32 past coordinate 1.8e19 (radius ~45 at c = 1),
+    # giving an infinite time slot: the intended signal of a diverged network.
     inv_c_out = jnp.asarray(1.0, dtype=scaled_D.dtype) / jnp.asarray(c_out, dtype=scaled_D.dtype)
-    x0 = jnp.sqrt(floor_at(jnp.sum(scaled_D**2, axis=-1) + inv_c_out, jnp.asarray(eps, dtype=scaled_D.dtype)))
+    x0 = jnp.sqrt(jnp.sum(scaled_D**2, axis=-1) + inv_c_out)
 
     return jnp.concatenate([x0[..., None], scaled_D], axis=-1)  # (..., D+1)
 
@@ -278,7 +275,6 @@ def sinh_lift_to_hyperboloid(
     c: ScalarCurvature,
     *,
     v_max: float,
-    eps: float = 1e-7,
 ) -> Float[Array, "... O_plus_1"]:
     """Lift per-output scores to the hyperboloid with the element-wise sinh map.
 
@@ -302,8 +298,6 @@ def sinh_lift_to_hyperboloid(
         Curvature (positive).
     v_max : float
         Clip bound on ``sqrt(c)·spatial``.
-    eps : float, optional
-        Floor passed to ``spatial_to_hyperboloid`` (default: 1e-7).
 
     Returns
     -------
@@ -320,7 +314,7 @@ def sinh_lift_to_hyperboloid(
     # safe_sinh for its expm1 form, more accurate than XLA's CPU jnp.sinh for |x| >= 16; its overflow
     # clamp is redundant here, since the argument is already within ±v_max.
     res_rem_BO = jnp.where(jnp.isfinite(arg_BO), safe_sinh(clamp_to(arg_BO, -v_max, v_max)) / sqrt_c, arg_BO)
-    return spatial_to_hyperboloid(res_rem_BO, c, eps=eps)
+    return spatial_to_hyperboloid(res_rem_BO, c)
 
 
 def _lorentz_sqdist_polar(x_A: Float[Array, "... A"], p_A: Float[Array, "... A"], c: ScalarCurvature) -> Float[Array, "..."]:
@@ -441,7 +435,7 @@ def hyperboloid_midpoint(
         spatial_ND = spatial_ND + 0.0 * z_NA[..., :1]  # (..., N, D)
     # The identity assumes exactly on-sheet points, which storage loses at large radius (eps*x_0^2 > 1/c past
     # ||s|| ~ 3e3 in float32, ~1e8 in float64), so z_NA's time slot is off the sheet there: rebuild it.
-    return spatial_to_hyperboloid(spatial_ND, c, eps=eps)  # (..., N, A)
+    return spatial_to_hyperboloid(spatial_ND, c)  # (..., N, A)
 
 
 def _floor_gemm_normalizer(
@@ -483,7 +477,6 @@ def hyperboloid_residual(
     c: ScalarCurvature,
     *,
     w_y: float | Float[Array, "..."],
-    eps: float = 1e-7,
 ) -> Float[Array, "... dim_plus_1"]:
     """Lorentzian residual connection (LResNet, He et al. 2025): the weighted midpoint of ``x`` and ``y``.
 
@@ -513,9 +506,6 @@ def hyperboloid_residual(
         Non-negative weight of ``y``: a scalar, or one weight per point with shape ``x.shape[:-1]``
         or ``x.shape[:-1] + (1,)`` (e.g. per-token gates in a mixture of experts). Any other
         non-scalar shape raises ``ValueError``.
-    eps : float, optional
-        Floor under the squared time coordinate when it is rebuilt (default: 1e-7). The normalizer
-        has no floor.
 
     Returns
     -------
@@ -556,7 +546,7 @@ def hyperboloid_residual(
     z_A = ave_A / denom_1  # (..., A)
     # Rebuild the time coordinate: storage puts far inputs off the sheet (eps*x_0^2 > 1/c past ||s|| ~ 3e3 in
     # float32, ~1e8 in float64), and z_A's time slot with them.
-    return spatial_to_hyperboloid(z_A[..., 1:], c, eps=eps)  # (..., A)
+    return spatial_to_hyperboloid(z_A[..., 1:], c)  # (..., A)
 
 
 def hyperboloid_scale(
@@ -564,7 +554,6 @@ def hyperboloid_scale(
     c: float,
     *,
     gamma: float | Float[Array, ""],
-    eps: float = 1e-7,
 ) -> Float[Array, "... dim_plus_1"]:
     """Slide hyperboloid points along their ray from the origin (LResNet output scaling, Eq. 10).
 
@@ -583,8 +572,6 @@ def hyperboloid_scale(
         Curvature (positive).
     gamma : float or scalar Array
         Scale of the spatial part.
-    eps : float, optional
-        Floor under the squared time coordinate (default: 1e-7).
 
     Returns
     -------
@@ -600,14 +587,12 @@ def hyperboloid_scale(
     spatial = m[..., 1:]  # (..., d)
     # The input's dtype decides, not a float64 `gamma` (`c` is cast by spatial_to_hyperboloid).
     gamma = jnp.asarray(gamma, dtype=m.dtype)
-    return spatial_to_hyperboloid(gamma * spatial, c, eps=eps)
+    return spatial_to_hyperboloid(gamma * spatial, c)
 
 
 def hyperboloid_avg_pool2d(
     x: Float[Array, "... H W dim_plus_1"],
     c: float,
-    *,
-    eps: float = 1e-7,
 ) -> Float[Array, "... dim_plus_1"]:
     """Global average pooling of a hyperboloid feature map over height and width.
 
@@ -622,8 +607,6 @@ def hyperboloid_avg_pool2d(
         Feature map on the hyperboloid with curvature ``c``, ambient last axis (time first).
     c : float
         Curvature (positive).
-    eps : float, optional
-        Floor under the squared time coordinate (default: 1e-7).
 
     Returns
     -------
@@ -657,7 +640,7 @@ def hyperboloid_avg_pool2d(
     """
     x_space_HWD = x[..., 1:]  # (..., H, W, D) — drop time coordinate
     x_pooled_D = jnp.mean(x_space_HWD, axis=(-3, -2))  # (..., D)
-    return spatial_to_hyperboloid(x_pooled_D, c, eps=eps)  # (..., D+1)
+    return spatial_to_hyperboloid(x_pooled_D, c)  # (..., D+1)
 
 
 def hyperboloid_flatten2d(
@@ -746,7 +729,6 @@ def hyperboloid_hrc(
     c: float,
     *,
     c_out: float | None = None,
-    eps: float = 1e-7,
 ) -> Float[Array, "... out_dim_plus_1"]:
     """Hyperbolic Regularization Component: apply ``f`` to the spatial part, then rebuild the point.
 
@@ -765,8 +747,6 @@ def hyperboloid_hrc(
         Curvature of the input (positive).
     c_out : float or None, optional
         Curvature of the output (positive); ``None`` (default) keeps ``c``.
-    eps : float, optional
-        Floor under the squared time coordinate (default: 1e-7).
 
     Returns
     -------
@@ -811,7 +791,7 @@ def hyperboloid_hrc(
 
     out_space_D = f(x_space_D)  # (..., D') — may change dim
 
-    return spatial_to_hyperboloid(out_space_D, c, c_out=c_out, eps=eps)  # (..., D'+1)
+    return spatial_to_hyperboloid(out_space_D, c, c_out=c_out)  # (..., D'+1)
 
 
 def hyperboloid_htc(
@@ -820,7 +800,6 @@ def hyperboloid_htc(
     c: float,
     *,
     c_out: float | None = None,
-    eps: float = 1e-7,
     return_space: bool = False,
 ) -> Float[Array, "... out_dim_plus_1"] | Float[Array, "... out_dim"]:
     """Hyperbolic Transformation Component: apply ``f`` to the full point, then rebuild the time coordinate.
@@ -839,8 +818,6 @@ def hyperboloid_htc(
         Curvature of the input (positive).
     c_out : float or None, optional
         Curvature of the output (positive); ``None`` (default) keeps ``c``.
-    eps : float, optional
-        Floor under the squared time coordinate (default: 1e-7).
     return_space : bool, optional
         If True, return only the spatial part ``sqrt(c/c_out)·f(x)``, shape ``(..., out_dim)``, bit for
         bit ``hyperboloid_htc(...)[..., 1:]``, without computing the time coordinate (default: False).
@@ -891,4 +868,4 @@ def hyperboloid_htc(
         # Scale the spatial part directly: slicing the full output leaves the time coordinate's cotangent chain
         # (zeros times its derivative) in the backward, which XLA does not remove since 0 * inf is not 0.
         return jnp.sqrt(quotient_in_input_dtype(c, c_out, out_D.dtype)) * out_D  # (..., D_out)
-    return spatial_to_hyperboloid(out_D, c, c_out=c_out, eps=eps)  # (..., D_out+1)
+    return spatial_to_hyperboloid(out_D, c, c_out=c_out)  # (..., D_out+1)

@@ -112,7 +112,7 @@ class HyperboloidMLA(nnx.Module):
         init with gain ``sqrt(2)``, ``sqrt(12 / (in + out))`` for ambient input width ``in`` and
         spatial output width ``out``. Biases start at 0.
     eps : float, optional
-        Floor in the time-coordinate rebuilds and the centroid (default: 1e-7).
+        Floor of the normalizer in the centroid, ``hyperboloid_midpoint`` (default: 1e-7).
     centroid_form : {"gemm", "variance"}, optional
         How ``hyperboloid_midpoint`` forms each head's centroid. ``"gemm"`` (the default, HELM's) takes
         one matrix product and ``O(S T)`` memory per head, but its normalizer has relative error up to
@@ -208,15 +208,12 @@ class HyperboloidMLA(nnx.Module):
                 rngs=rngs,
                 use_bias=True,
                 init_scale=bound,
-                eps=eps,
                 param_dtype=param_dtype,
             )
 
         self.wq = projection(dim, num_heads * (self.qk_head_dim - 1))
         self.wkv_a = projection(dim, kv_lora_rank + rope_spatial)
-        self.kv_norm = HyperboloidHRCRMSNorm(
-            dim=kv_lora_rank + 1, rngs=rngs, norm_eps=norm_eps, eps=eps, param_dtype=param_dtype
-        )
+        self.kv_norm = HyperboloidHRCRMSNorm(dim=kv_lora_rank + 1, rngs=rngs, norm_eps=norm_eps, param_dtype=param_dtype)
         self.wkv_b = projection(kv_lora_rank + 1, num_heads * (qk_nope_head_dim + v_head_dim - 1))
         self.wo = projection(num_heads * v_head_dim, dim - 1)
         tau = init_tau if init_tau is not None else math.sqrt(num_heads * self.qk_head_dim)
@@ -268,10 +265,9 @@ class HyperboloidMLA(nnx.Module):
         that dtype at ``self.score_precision``; the constant, ``tau`` and the result are in that
         dtype promoted to at least float32.
         """
-        eps = self.eps
         qk_dtype = query_space_BSHK.dtype if self.score_dtype is None else self.score_dtype
-        query_BSHL = spatial_to_hyperboloid(query_space_BSHK.astype(qk_dtype), c, eps=eps)  # (B, S, H, L)
-        key_BTHL = spatial_to_hyperboloid(key_space_BTHK.astype(qk_dtype), c, eps=eps)  # (B, T, H, L)
+        query_BSHL = spatial_to_hyperboloid(query_space_BSHK.astype(qk_dtype), c)  # (B, S, H, L)
+        key_BTHL = spatial_to_hyperboloid(key_space_BTHK.astype(qk_dtype), c)  # (B, T, H, L)
         # <q, k>_L. Its two terms cancel at large radius, so these GEMMs default to HIGHEST; they are
         # the only ones `score_precision` lowers.
         lorentz_inner_BHST = -jnp.einsum(
@@ -387,7 +383,7 @@ class HyperboloidMLA(nnx.Module):
         query_space_BSHK = jnp.concatenate([query_nope_BSHN, query_rope_BSHP], axis=-1)  # (B, S, H, K)
         key_rope_BSHP = jnp.broadcast_to(key_rope_BSP[:, :, None, :], (B, S, H, P))  # shared by all heads
         key_space_BTHK = jnp.concatenate([key_nope_BSHN, key_rope_BSHP], axis=-1)  # (B, T, H, K)
-        value_BTHW = spatial_to_hyperboloid(value_space_BSHV, c, eps=eps)  # (B, T, H, W)
+        value_BTHW = spatial_to_hyperboloid(value_space_BSHV, c)  # (B, T, H, W)
 
         # 5. Scores: negative squared Lorentzian distance over tau; mask and softmax in at least
         # float32 (HELM: softmax(dtype=float32)), a float64 forward keeps float64.

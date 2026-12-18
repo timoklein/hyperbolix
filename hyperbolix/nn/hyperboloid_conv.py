@@ -84,8 +84,6 @@ class HyperboloidHRCConv2D(nnx.Module):
         Stride of the convolution (default: 1).
     padding : str or int or tuple
         ``"SAME"``, ``"VALID"`` or explicit padding (default: ``"SAME"``).
-    eps : float, optional
-        Floor of the time rebuild (default: 1e-7). It binds only when ``1/c < eps``.
     dtype : DTypeLike or None
         Compute and output dtype; None (default) uses the input's dtype.
     param_dtype : DTypeLike
@@ -106,7 +104,6 @@ class HyperboloidHRCConv2D(nnx.Module):
         rngs: nnx.Rngs,
         stride: int | tuple[int, int] = 1,
         padding: str | int | tuple = "SAME",
-        eps: float = 1e-7,
         dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
     ):
@@ -115,7 +112,6 @@ class HyperboloidHRCConv2D(nnx.Module):
         stride = stride if isinstance(stride, tuple | list) else operator.index(stride)  # Flax stretches only a Python int
         self.in_channels = in_channels
         self.out_channels = out_channels
-        self.eps = eps
         self.dtype = dtype
 
         # Spatial channels only; the time coordinate is rebuilt from the constraint.
@@ -159,7 +155,7 @@ class HyperboloidHRCConv2D(nnx.Module):
         def conv_fn(x_space):
             return self.conv(x_space)
 
-        return hyperboloid_hrc(x, conv_fn, c, c_out=c, eps=self.eps)
+        return hyperboloid_hrc(x, conv_fn, c, c_out=c)
 
 
 # --------------------------------------------------------------------------- #

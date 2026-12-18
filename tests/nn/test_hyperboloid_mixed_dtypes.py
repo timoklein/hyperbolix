@@ -201,7 +201,7 @@ def _residual_float32_weight_oracle(layer, x, y):
     """LorentzResidual's forward with the softplus weights formed in float32 and rounded to ``x.dtype`` once."""
     w_y = jax.nn.softplus(layer.w_y_raw[...]).astype(x.dtype)
     gamma = jax.nn.softplus(layer.gamma_raw[...]).astype(x.dtype)
-    return hyperboloid_scale(hyperboloid_residual(x, y, C_VAL, w_y=w_y, eps=layer.eps), C_VAL, gamma=gamma, eps=layer.eps)
+    return hyperboloid_scale(hyperboloid_residual(x, y, C_VAL, w_y=w_y), C_VAL, gamma=gamma)
 
 
 FLOAT32_PARAM_ORACLES = {

@@ -589,7 +589,7 @@ def _abs_floor_lorentz_residual(x_NA, y_NA, w_N1, c, eps=1e-7):
     dd_N1 = _lorentz_sqdist_polar(x_NA, y_NA, c)[..., None]
     mink_N1 = -((1.0 + w_N1) ** 2) / c - w_N1 * dd_N1
     denom_N1 = jnp.sqrt(floor_at(c * jnp.abs(mink_N1), eps))
-    return spatial_to_hyperboloid((ave_NA / denom_N1)[..., 1:], c, c_out=c, eps=eps)
+    return spatial_to_hyperboloid((ave_NA / denom_N1)[..., 1:], c, c_out=c)
 
 
 def _radius_pairs(c, dtype, d=6):

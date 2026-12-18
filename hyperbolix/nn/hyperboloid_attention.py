@@ -138,8 +138,6 @@ class _HyperboloidAttentionBase(nnx.Module):
     init_scale : float or None
         Uniform init bound of the ``HyperboloidHTCLinear`` projections; ``None`` (the default) is
         their fan-in default ``sqrt(3 / in_dim)``.
-    eps : float
-        Numerical stability floor (default: 1e-7).
     dtype : DTypeLike or None
         Compute and output dtype; ``None`` (the default) is the input's dtype. The
         parameters are cast to the compute dtype.
@@ -157,13 +155,11 @@ class _HyperboloidAttentionBase(nnx.Module):
         num_heads: int,
         rngs: nnx.Rngs,
         init_scale: float | None = None,
-        eps: float = 1e-7,
         dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
     ):
         self.num_heads = num_heads
         self.out_dim = out_dim
-        self.eps = eps
         self.dtype = dtype
 
         self.query_projections = nnx.List(
@@ -173,7 +169,6 @@ class _HyperboloidAttentionBase(nnx.Module):
                     out_dim=out_dim,
                     rngs=rngs,
                     init_scale=init_scale,
-                    eps=eps,
                     param_dtype=param_dtype,
                 )
                 for _ in range(num_heads)
@@ -186,7 +181,6 @@ class _HyperboloidAttentionBase(nnx.Module):
                     out_dim=out_dim,
                     rngs=rngs,
                     init_scale=init_scale,
-                    eps=eps,
                     param_dtype=param_dtype,
                 )
                 for _ in range(num_heads)
@@ -199,7 +193,6 @@ class _HyperboloidAttentionBase(nnx.Module):
                     out_dim=out_dim,
                     rngs=rngs,
                     init_scale=init_scale,
-                    eps=eps,
                     param_dtype=param_dtype,
                 )
                 for _ in range(num_heads)
@@ -311,8 +304,8 @@ class HyperboloidLinearAttention(_HyperboloidAttentionBase):
         Uniform init bound of the ``HyperboloidHTCLinear`` projections; ``None`` (the default) is
         their fan-in default ``sqrt(3 / in_dim)``.
     eps : float
-        Added to the ReLU in ``focus_transform`` (Hypformer uses 1e-6) and passed to
-        ``spatial_to_hyperboloid`` (default: 1e-7).
+        Added to the ReLU and to the temperature in ``focus_transform`` (default: 1e-7; Hypformer
+        uses 1e-6).
     dtype : DTypeLike or None
         Compute and output dtype; ``None`` (the default) is the input's dtype. The
         parameters are cast to the compute dtype.
@@ -341,10 +334,10 @@ class HyperboloidLinearAttention(_HyperboloidAttentionBase):
             num_heads=num_heads,
             rngs=rngs,
             init_scale=init_scale,
-            eps=eps,
             dtype=dtype,
             param_dtype=param_dtype,
         )
+        self.eps = eps
         self.power = power
         # No temperature parameter: it cancels in the kernel ratio (class docstring).
         # Spatial residual ψ: D → D, shared by the heads. Pinned HIGHEST like the aggregate it is added
@@ -436,7 +429,7 @@ class HyperboloidLinearAttention(_HyperboloidAttentionBase):
         # 4. Average heads + time calibration (Eq 18)
         output_spatial_BND = output_spatial_BNHD.mean(axis=2)  # (B, N, D)
 
-        return spatial_to_hyperboloid(output_spatial_BND, c_attn, c_out=c_out, eps=eps)  # (B, N, D+1)
+        return spatial_to_hyperboloid(output_spatial_BND, c_attn, c_out=c_out)  # (B, N, D+1)
 
 
 # ---------------------------------------------------------------------------
@@ -464,8 +457,6 @@ class HyperboloidSoftmaxAttention(_HyperboloidAttentionBase):
     init_scale : float or None
         Uniform init bound of the ``HyperboloidHTCLinear`` projections; ``None`` (the default) is
         their fan-in default ``sqrt(3 / in_dim)``.
-    eps : float
-        Numerical stability floor (default: 1e-7).
     dtype : DTypeLike or None
         Compute and output dtype; ``None`` (the default) is the input's dtype. The
         parameters are cast to the compute dtype.
@@ -483,7 +474,6 @@ class HyperboloidSoftmaxAttention(_HyperboloidAttentionBase):
         num_heads: int,
         rngs: nnx.Rngs,
         init_scale: float | None = None,
-        eps: float = 1e-7,
         dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
     ):
@@ -493,7 +483,6 @@ class HyperboloidSoftmaxAttention(_HyperboloidAttentionBase):
             num_heads=num_heads,
             rngs=rngs,
             init_scale=init_scale,
-            eps=eps,
             dtype=dtype,
             param_dtype=param_dtype,
         )
@@ -547,8 +536,6 @@ class HyperboloidSoftmaxAttention(_HyperboloidAttentionBase):
         return jax.nn.softmax(scores_BNHM, axis=-1).astype(work_dtype)  # (B, N, H, M)
 
     def _attend(self, query_BNHA, key_BNHA, value_BNHA, c_attn, c_out, causal):
-        eps = self.eps
-
         query_spatial_BNHD = query_BNHA[..., 1:]  # (B, N, H, D)
         key_spatial_BNHD = key_BNHA[..., 1:]
         value_spatial_BNHD = value_BNHA[..., 1:]
@@ -565,7 +552,7 @@ class HyperboloidSoftmaxAttention(_HyperboloidAttentionBase):
         # Average heads + time calibration
         output_spatial_BND = output_spatial_BNHD.mean(axis=2)  # (B, N, D)
 
-        return spatial_to_hyperboloid(output_spatial_BND, c_attn, c_out=c_out, eps=eps)  # (B, N, D+1)
+        return spatial_to_hyperboloid(output_spatial_BND, c_attn, c_out=c_out)  # (B, N, D+1)
 
 
 # ---------------------------------------------------------------------------
@@ -612,7 +599,8 @@ class HyperboloidFullAttention(_HyperboloidAttentionBase):
         Uniform init bound of the ``HyperboloidHTCLinear`` projections; ``None`` (the default) is
         their fan-in default ``sqrt(3 / in_dim)``.
     eps : float
-        Numerical stability floor (default: 1e-7).
+        Floor of the normalizer in ``hyperboloid_midpoint``, which aggregates the values and the
+        heads (default: 1e-7).
     dtype : DTypeLike or None
         Compute and output dtype; ``None`` (the default) is the input's dtype. The
         parameters are cast to the compute dtype.
@@ -664,10 +652,10 @@ class HyperboloidFullAttention(_HyperboloidAttentionBase):
             num_heads=num_heads,
             rngs=rngs,
             init_scale=init_scale,
-            eps=eps,
             dtype=dtype,
             param_dtype=param_dtype,
         )
+        self.eps = eps
         self.score_dtype = score_dtype
         self.centroid_form: Literal["variance", "gemm"] = centroid_form
         # tau = exp(log_tau) > 0 for any parameter value (class docstring).
@@ -694,8 +682,8 @@ class HyperboloidFullAttention(_HyperboloidAttentionBase):
             # `score_dtype` at the scores' curvature. The stored time coordinate is already rounded
             # in the working dtype (it sits off the sheet by its own rounding), and casting it
             # would carry that error into the cancelling difference below.
-            query_BNHA = spatial_to_hyperboloid(query_BNHA[..., 1:].astype(score_dtype), c, eps=self.eps)  # (B, N, H, A)
-            key_BNHA = spatial_to_hyperboloid(key_BNHA[..., 1:].astype(score_dtype), c, eps=self.eps)  # (B, M, H, A)
+            query_BNHA = spatial_to_hyperboloid(query_BNHA[..., 1:].astype(score_dtype), c)  # (B, N, H, A)
+            key_BNHA = spatial_to_hyperboloid(key_BNHA[..., 1:].astype(score_dtype), c)  # (B, M, H, A)
 
         # <Q,K>_L = -Q_0 K_0 + Q_s · K_s. Both halves come from a matmul and cancel, so TF32 would leave
         # a ~1e-3 relative input error in the difference instead of float32's ~1e-7: pinned HIGHEST.
@@ -757,4 +745,4 @@ class HyperboloidFullAttention(_HyperboloidAttentionBase):
 
         # 4. Curvature change via spatial rescaling + time reconstruction
         output_spatial_BND = output_BNA[..., 1:]  # (B, N, D)
-        return spatial_to_hyperboloid(output_spatial_BND, c_attn, c_out=c_out, eps=eps)  # (B, N, A)
+        return spatial_to_hyperboloid(output_spatial_BND, c_attn, c_out=c_out)  # (B, N, A)

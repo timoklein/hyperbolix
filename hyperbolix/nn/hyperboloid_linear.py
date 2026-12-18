@@ -948,8 +948,6 @@ class HyperboloidHTCLinear(nnx.Module):
     init_scale : float or None, optional
         Bound of the uniform kernel init ``U(-init_scale, init_scale)``; None (default) is
         ``sqrt(3/in_dim)``. The bias starts at zero.
-    eps : float, optional
-        Floor under the squared time coordinate (default: 1e-7).
     dtype : DTypeLike or None, optional
         Compute and output dtype; ``None`` (the default) is the input's dtype. The input
         is cast to it and the parameters are cast to the compute dtype.
@@ -962,8 +960,6 @@ class HyperboloidHTCLinear(nnx.Module):
         Weight matrix of shape (in_dim, out_dim - 1).
     bias : nnx.Param or None
         Bias of shape (out_dim - 1,), or None without ``use_bias``.
-    eps : float
-        Floor under the squared time coordinate.
 
     See Also
     --------
@@ -1003,7 +999,6 @@ class HyperboloidHTCLinear(nnx.Module):
         rngs: nnx.Rngs,
         use_bias: bool = True,
         init_scale: float | None = None,
-        eps: float = 1e-7,
         dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
     ):
@@ -1020,7 +1015,6 @@ class HyperboloidHTCLinear(nnx.Module):
             self.bias = nnx.Param(jnp.zeros((out_spatial,), dtype=param_dtype))
         else:
             self.bias = None
-        self.eps = eps
         self.dtype = dtype
 
     def __call__(
@@ -1064,9 +1058,7 @@ class HyperboloidHTCLinear(nnx.Module):
                 out = out + self.bias[...].astype(z.dtype)
             return out
 
-        return hyperboloid_htc(
-            x, linear_fn, c, c_out=c_out, eps=self.eps, return_space=return_space
-        )  # (..., out_dim) or (..., out_dim - 1)
+        return hyperboloid_htc(x, linear_fn, c, c_out=c_out, return_space=return_space)  # (..., out_dim) or (..., out_dim - 1)
 
 
 class HyperboloidFGGLinear(nnx.Module):

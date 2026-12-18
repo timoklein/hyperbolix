@@ -46,8 +46,6 @@ class HyperboloidPositionalEncoding(nnx.Module):
     init_scale : float or None, optional
         Uniform init bound of the HTC map; ``None`` (the default) is its fan-in bound
         ``sqrt(3 / dim)``.
-    eps : float, optional
-        Floor in ``hyperboloid_residual`` (default: 1e-7).
     dtype : DTypeLike or None, optional
         Compute and output dtype; ``None`` (the default) is the input's dtype.
     param_dtype : DTypeLike
@@ -59,8 +57,6 @@ class HyperboloidPositionalEncoding(nnx.Module):
         The map producing the position vector.
     position_weight : float
         Fixed weight of the position term.
-    eps : float
-        Floor in ``hyperboloid_residual``.
 
     References
     ----------
@@ -74,7 +70,6 @@ class HyperboloidPositionalEncoding(nnx.Module):
         rngs: nnx.Rngs,
         position_weight: float = 1.0,
         init_scale: float | None = None,
-        eps: float = 1e-7,
         dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
     ):
@@ -87,7 +82,6 @@ class HyperboloidPositionalEncoding(nnx.Module):
             in_dim=dim, out_dim=dim, rngs=rngs, init_scale=init_scale, param_dtype=param_dtype
         )
         self.position_weight = position_weight
-        self.eps = eps
         self.dtype = dtype
 
     def __call__(
@@ -112,7 +106,7 @@ class HyperboloidPositionalEncoding(nnx.Module):
         if self.dtype is not None:
             x = x.astype(self.dtype)
         p = self.htc_linear(x, c, c_out=c)  # (..., d+1)
-        return hyperboloid_residual(x, p, c, w_y=self.position_weight, eps=self.eps)
+        return hyperboloid_residual(x, p, c, w_y=self.position_weight)
 
 
 def _apply_rotary_interleaved(
@@ -206,7 +200,6 @@ def hope(
     c: float,
     *,
     base: float = 10000.0,
-    eps: float = 1e-7,
 ) -> Float[Array, "... seq d_plus_1"]:
     """Hyperbolic rotary positional encoding (HOPE).
 
@@ -226,8 +219,6 @@ def hope(
         Curvature (positive).
     base : float, optional
         Frequency base (default: 10000.0).
-    eps : float, optional
-        Floor of the time rebuild (default: 1e-7).
 
     Returns
     -------
@@ -243,7 +234,7 @@ def hope(
     rotated_SD = hope_rotate_space(spatial_SD, positions, base=base)  # (..., S, D)
 
     # Rebuild the time coordinate (the hyperboloid_hrc tail at c_in == c_out).
-    return spatial_to_hyperboloid(rotated_SD, c, eps=eps)  # (..., S, A)
+    return spatial_to_hyperboloid(rotated_SD, c)  # (..., S, A)
 
 
 class HyperboloidRoPE(nnx.Module):
@@ -255,8 +246,6 @@ class HyperboloidRoPE(nnx.Module):
         Ambient dimension ``d + 1``; ``d`` must be even and at least 2, else ``ValueError``.
     base : float, optional
         Frequency base (default: 10000.0).
-    eps : float, optional
-        Floor of the time rebuild (default: 1e-7).
     dtype : DTypeLike or None, optional
         Compute and output dtype; ``None`` (the default) is the input's dtype.
 
@@ -270,7 +259,6 @@ class HyperboloidRoPE(nnx.Module):
         *,
         dim: int,
         base: float = 10000.0,
-        eps: float = 1e-7,
         dtype: DTypeLike | None = None,
     ):
         if dim < 3 or (dim - 1) % 2 != 0:
@@ -280,7 +268,6 @@ class HyperboloidRoPE(nnx.Module):
             )
         self.dim = dim
         self.base = base
-        self.eps = eps
         self.dtype = dtype
 
     def __call__(
@@ -313,4 +300,4 @@ class HyperboloidRoPE(nnx.Module):
             )
         if self.dtype is not None:
             x = x.astype(self.dtype)
-        return hope(x, positions, c, base=self.base, eps=self.eps)
+        return hope(x, positions, c, base=self.base)
