@@ -655,20 +655,23 @@ def test_expmap_from_unprojected_base_points_lands_at_the_bound(manifold, dim, d
     """A base point past the cap but inside the ball maps to a finite point at most ``_CAP_EXCESS_EPS`` past
     ``_proj``'s bound; one on the boundary or outside the ball gives NaN or a point clamped to the bound.
 
-    The gap ``1 - c‖x‖²`` is not floored, so a base point whose stored gap is positive is mapped with its own gap,
+    The gap ``1 - c‖x‖²`` is not floored, so a base point whose stored gap is clearly positive is mapped with its own gap,
     and the clamp reads ``‖y‖`` off the scalar gap of the result (at most 1.5 eps past the bound here, in both
     dtypes). A gap of 0 or below has no ball point to map: some of those rows are NaN, and every finite row still
-    lies within the bound. 2.1.0 floored the gap at half the projected minimum and returned a finite clamped point
-    for every row.
+    lies within the bound. Before 2.1.0 the gap was floored at half the projected minimum, which returned a finite
+    clamped point for every row.
     """
     v_BD, x_BD = _unprojected_batch(dim, dtype, rows=600, seed=dim)
     expmap_batch = jax.jit(jax.vmap(_MANIFOLDS[manifold](dtype=dtype).expmap, in_axes=(0, 0, None)))
     y_BD = np.asarray(expmap_batch(jnp.asarray(v_BD), jnp.asarray(x_BD), 1.0), dtype=np.float64)
     norm_B = np.linalg.norm(y_BD, axis=1)
-    inside_B = np.asarray(1.0 - jnp.sum(jnp.asarray(x_BD) ** 2, axis=1)) > 0  # the gap as the dtype forms it
+    eps = float(np.finfo(np.dtype(dtype)).eps)
+    # Inside: the stored point's exact gap exceeds 8 eps, the rounding of the map's own sum over up to 512 squares.
+    # Closer to 0 that sum can land on either side, and differently in two programs (the A100 rounded two boundary
+    # rows of exact gap 9e-9 and -3e-9 to +6e-8 eagerly, and to 0 or below inside the jitted map).
+    inside_B = 1.0 - np.sum(x_BD.astype(np.float64) ** 2, axis=1) > 8 * eps
     assert np.all(np.isfinite(norm_B[inside_B]))
     finite_B = np.isfinite(norm_B)
-    eps = float(np.finfo(np.dtype(dtype)).eps)
     excess = float(np.max(norm_B[finite_B] - (1 - _EPS_MN[dtype]))) / eps
     assert excess <= _CAP_EXCESS_EPS[dim], f"largest excess {excess:.1f} eps"
 
