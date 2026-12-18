@@ -263,7 +263,7 @@ OLD_CALLABLES: dict[str, tuple[str, ...] | None] = {
         "*max_steps=100",
         "*center_data=True",
         "*frechet_step_size=1.0",
-        "*frechet_tol=1e-08",
+        "*frechet_tol=None",
         "*frechet_max_iters=100",
     ),
     "decomposition.HoroPCA.fit": ("x_ND", "c", "key"),

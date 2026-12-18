@@ -325,8 +325,8 @@ class HoroPCA:
         assumes. When False, ``mean_`` is the origin and ``boost_`` the identity.
     frechet_step_size : float, optional
         Multiplier on the Fréchet mean's Karcher step (default: 1.0).
-    frechet_tol : float, optional
-        Karcher convergence tolerance (default: 1e-8).
+    frechet_tol : float or None, optional
+        Karcher convergence tolerance; ``None`` (default) is ``frechet_mean``'s dtype-dependent default.
     frechet_max_iters : int, optional
         Karcher iteration cap (default: 100).
 
@@ -363,7 +363,7 @@ class HoroPCA:
         max_steps: int = 100,
         center_data: bool = True,
         frechet_step_size: float = 1.0,
-        frechet_tol: float = 1e-8,
+        frechet_tol: float | None = None,
         frechet_max_iters: int = 100,
     ) -> None:
         self._input_model = input_model(manifold, "HoroPCA")
