@@ -187,7 +187,7 @@ class HyperboloidFGGMLR(nnx.Module):
     on the sheet of the ``c`` passed at call time, and its derivatives for an input built with that
     ``c``; at a fixed stored input the derivative in ``c`` and the input gradient differ by a
     multiple of the sheet's normal, as for ``HyperboloidFHCNNMLR``. An infinite or NaN time
-    coordinate gives NaN logits for its row. Past ``|beta| = 87.8`` (float32) both forms compute
+    coordinate gives NaN logits for its row. Past ``|beta| = 88.72`` (float32) both forms compute
     with the clipped ``sinh`` of ``math_utils``.
 
     References

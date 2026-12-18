@@ -397,9 +397,9 @@ class HoroPCA:
     def _to_hyperboloid(self, x_ND: Float[Array, "N R"], c: ScalarCurvature) -> Float[Array, "N A"]:
         """Convert/clean input into on-manifold hyperboloid points (N, A)."""
         x_cast = self._hyperboloid._cast(x_ND)
-        # Hygiene before the lift: poincare_to_hyperboloid floors 1 - c‖y‖², so a point on or past the
-        # boundary (routine under float32 saturation) would lift to a time coordinate ~1e15 and make the
-        # Fréchet mean NaN.
+        # Hygiene before the lift: poincare_to_hyperboloid divides by 1 - c‖y‖², so a point on or past the
+        # boundary (routine under float32 saturation) would lift to an infinite or lower-sheet point and make
+        # the Fréchet mean NaN.
         x_clean = clean(self._input_model, x_cast, c)
         return map_batch(self._input_model.to_hyperboloid, x_clean, c)
 

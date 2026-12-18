@@ -15,7 +15,7 @@ from jaxtyping import Array, Float
 
 from hyperbolix.manifolds.proper_velocity import ProperVelocity
 
-from ..utils.math_utils import sinh
+from ..utils.math_utils import _exp_overflow_bound, sinh
 
 
 def _pv_fc_forward(
@@ -46,7 +46,8 @@ def _pv_fc_forward(
     # Past `math_utils.sinh`'s argument clip the unclipped `jnp.sinh` takes over: it is right up to its overflow
     # and then ±inf, and it passes ±inf and NaN through, so a diverging row stays loud instead of saturating at the
     # clip's finite value. Below the clip the expm1-form `sinh` is the more accurate one.
-    clip = jnp.log(jnp.finfo(arg_BO.dtype).max) * 0.99
+    # The clip sits at log(finfo.max) (88.72 in float32), below sinh's own overflow at log(2·finfo.max) (89.42).
+    clip = _exp_overflow_bound(arg_BO.dtype)
     return jnp.where(jnp.abs(arg_BO) <= clip, sinh(arg_BO), jnp.sinh(arg_BO)) / sqrt_c
 
 

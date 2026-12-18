@@ -1627,7 +1627,7 @@ def _compute_mlr_combined(
     * Near rows (``√c·R ≤ _NEAR_ORIGIN``) take ``x₀ - s·q``, since each polar term has a kink at ``x_s = 0``.
     * A non-finite time coordinate gives NaN, not a finite score.
 
-    Past ``|rho| = 87.8`` (float32; 702.7 float64) both forms use the clipped ``sinh``, outside every trained
+    Past ``|rho| = 88.72`` (float32; 709.78 float64) both forms use the clipped ``sinh``, outside every trained
     range.
     """
     sqrt_c, rho_1P, z_enorm_P1, z_norm_1P = _mlr_row_terms(z, r, c, min_enorm)
@@ -1708,7 +1708,7 @@ def _busemann_tangent(v: Float[Array, "dim_plus_1"], omega: Float[Array, "dim"],
     v_s = v[1:]
     # The floor makes `tanh(t/2)/‖v_s‖ = √c/2` at v = 0.
     v_norm = floor_at(safe_norm(v_s), MIN_NORM)
-    return _busemann_tangent_core(0.5 * (sqrt_c * v_norm), v_norm, v_s, omega) / sqrt_c
+    return _busemann_tangent_core(0.5 * (sqrt_c * v_norm), v_norm, v_s, omega, 0.5 * sqrt_c) / sqrt_c
 
 
 def _lorentz_boost(mu: Float[Array, "dim_plus_1"], c: ScalarCurvature) -> Float[Array, "dim_plus_1 dim_plus_1"]:
@@ -2006,7 +2006,7 @@ class Hyperboloid(ManifoldBase):
         its derivatives when ``x`` is built from that ``c``. At a fixed stored ``x`` its derivative in ``c``
         differs, and its gradient in ``x`` differs by a multiple of the sheet's normal.
 
-        In float32, past a scaled offset ``|√c·r|`` of 87.8, both forms use the clipped ``sinh`` of
+        In float32, past a scaled offset ``|√c·r|`` of 88.72, both forms use the clipped ``sinh`` of
         ``math_utils`` until its product with ``x₀`` (combined: with ``w``) overflows to ``inf`` or NaN. That is
         outside every trained range, and no check is added.
         """

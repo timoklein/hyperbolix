@@ -556,3 +556,34 @@ def test_poincare_busemann_tangent_hessian_matches_finite_differences(dtype, t, 
     )
     atol = 2e-6 if dtype == jnp.float64 else 2e-4
     np.testing.assert_allclose(np.asarray(hess, np.float64), oracle, atol=atol * max(1.0, np.max(np.abs(oracle))))
+
+
+@pytest.mark.parametrize("c", [0.3, 0.7])
+@pytest.mark.parametrize("omega_kind", ["unit", "zero"])
+@pytest.mark.parametrize("t", [0.0, 1e-3, 0.249, 0.251, 0.6], ids=["origin", "small", "below-seam", "above-seam", "mid"])
+@pytest.mark.parametrize("dtype", [jnp.float64, jnp.float32])
+def test_hyperboloid_busemann_tangent_hessian_matches_finite_differences(dtype, t, omega_kind, c):
+    """The Hessian of ``Hyperboloid._busemann_tangent`` in ``v_s`` at ``v_s = 0`` and on both sides of the series seam.
+
+    ``√c·B = log(cosh t - sinh t·⟨ω, v̂⟩)`` with ``t = √c‖v_s‖``; the seam sits at ``h = t/2 = 1/4``. Without the
+    series the Hessian at ``v_s = 0`` lacked ``√c/2·I`` (0.418 at ``c = 0.7``).
+    """
+    manifold = Hyperboloid(dtype=dtype)
+    omega_D = np.array([0.6, 0.8, 0.0]) if omega_kind == "unit" else np.zeros(3)
+    direction_D = np.array([1.0, -2.0, 0.5]) / np.linalg.norm([1.0, -2.0, 0.5])
+    v_s_D = direction_D * 2.0 * t / np.sqrt(c)
+
+    def literal(z_D):
+        # log(cosh t - sinh t·⟨ω, v̂⟩)/√c, with sinh(t)/‖v_s‖ → √c at v_s = 0
+        n, sqrt_c = np.linalg.norm(z_D), np.sqrt(c)
+        sinh_over_norm = np.sinh(sqrt_c * n) / n if n > 0 else sqrt_c
+        return np.log(np.cosh(sqrt_c * n) - sinh_over_norm * np.dot(omega_D, z_D)) / sqrt_c
+
+    def score(z_D):
+        v_A = jnp.concatenate([jnp.zeros((1,), dtype), z_D])
+        return manifold._busemann_tangent(v_A, jnp.asarray(omega_D, dtype), jnp.asarray(c, dtype))
+
+    oracle = _value_fd_hessian(literal, v_s_D, h=1e-4)
+    hess = jax.hessian(score)(jnp.asarray(v_s_D, dtype))
+    atol = 2e-6 if dtype == jnp.float64 else 2e-4
+    np.testing.assert_allclose(np.asarray(hess, np.float64), oracle, atol=atol * max(1.0, np.max(np.abs(oracle))))

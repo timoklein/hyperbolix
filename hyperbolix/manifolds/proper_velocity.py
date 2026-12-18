@@ -760,7 +760,7 @@ class ProperVelocity(ManifoldBase):
           batch·out_dim·dim differences elementwise, where the direct form is one matrix product.
           Value and derivatives (in ``x``, ``z``, ``r`` and ``c``) are the direct form's.
 
-        Past a scaled offset ``|√c·r|`` of 87.8 (float32), both forms compute with the clipped ``sinh``
+        Past a scaled offset ``|√c·r|`` of 88.72 (float32), both forms compute with the clipped ``sinh``
         of ``math_utils``, as described at ``Hyperboloid.compute_mlr``.
         """
         _check_mlr_score_form(score_form)

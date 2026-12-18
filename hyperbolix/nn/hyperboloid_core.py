@@ -109,8 +109,8 @@ def _spacelike_offsets(
     # Smooth gate: 0 for a zero column (no weight, no bias transport), ~1 otherwise.
     gate_O = norm_sq_O / (norm_sq_O + eps)  # (O,)
 
-    # No clip on beta: math_utils sinh and cosh clip their argument at 0.99·log(finfo.max) (87.8 in float32), and
-    # a clip at ±100 only froze the float64 bias gradient between 100 and that bound.
+    # No clip on beta: math_utils sinh and cosh clip their argument at log(finfo.max) (88.72 in float32, 709.78 in
+    # float64), and a clip at ±100 only froze the float64 bias gradient between 100 and that bound.
     arg_O = -jnp.sqrt(c) * b_O * gate_O / norm_O  # (O,)
     return norm_sq_O, norm_O, arg_O
 
