@@ -53,8 +53,8 @@ def frechet_mean(
     hyperboloid, the Euclidean mean on the Poincaré ball, and the first point on every other
     manifold. The function is not jitted because ``manifold`` is unhashable; compile a closure,
     ``jax.jit(functools.partial(frechet_mean, manifold=H, c=1.0))``. The update norm stops shrinking at a level
-    set by the dtype and the radius of the mean, in float32 about 1e-9 at the origin and 1e-5 at scaled radius 5; a
-    ``tol`` below it runs the loop to ``max_iters`` with the estimate already converged.
+    set by the dtype, the radius of the mean and the spread of the points; a ``tol`` below it runs the loop to
+    ``max_iters`` with the estimate already converged.
 
     Parameters
     ----------
@@ -67,9 +67,10 @@ def frechet_mean(
     step_size : float, optional
         Multiplier on the curvature-aware step ``η`` (default: 1.0).
     tol : float or None, optional
-        Tolerance on the Riemannian norm of the update. ``None`` (default) is ``1e-8`` in float64 and ``100·eps``
-        of the manifold's dtype otherwise (1.19e-5 in float32), which stops at the float64 error floor in a few
-        iterations up to scaled radius about 5 in float32.
+        Tolerance on the Riemannian norm of the update. ``None`` (default) is ``1e-8`` in float64; in any other
+        dtype it stops once the scaled update ``√c·δ`` is at most ``16·eps`` (``δ`` itself for ``c ≤ 0``). In float32
+        that takes a median of 5 iterations, and the result is within a few eps of the converged one; for a wide
+        spread far from the origin the update never gets there and the loop runs to ``max_iters``.
     max_iters : int, optional
         Maximum number of iterations (default: 100).
     init_D : Array or None, optional
@@ -100,9 +101,6 @@ def frechet_mean(
         ]
         return manifold.combine(*factor_means)
 
-    # A product passed `tol` on unresolved, so each factor resolves it for its own dtype.
-    stop_tol = (1e-8 if jnp.dtype(dtype) == jnp.float64 else 100 * float(jnp.finfo(dtype).eps)) if tol is None else tol
-
     # Initial estimate, dispatched on the manifold type.
     if init_D is not None:
         mean_R = jnp.asarray(init_D, dtype=dtype)
@@ -120,10 +118,18 @@ def frechet_mean(
     # A negative (spherical) c counts as 0, which gives the plain step η = step_size.
     c_max = jnp.max(jnp.maximum(jnp.asarray(c, dtype=dtype), 0.0))
     sqrt_c = jnp.sqrt(c_max)
+    # A product passed `tol` on unresolved, so each factor resolves it for its own dtype. Below float64 the default
+    # compares the scaled update √c·δ, whose float32 floor does not depend on c, with a few eps.
+    if tol is None and jnp.dtype(dtype) != jnp.float64:
+        stop_tol = 16 * float(jnp.finfo(dtype).eps)
+        delta_scale = jnp.where(c_max > 0, sqrt_c, jnp.ones_like(sqrt_c))
+    else:
+        stop_tol = 1e-8 if tol is None else tol
+        delta_scale = jnp.ones_like(sqrt_c)
 
     def cond_fn(carry: tuple[Array, Array, Array]) -> Array:
         _, delta, it = carry
-        return (delta > stop_tol) & (it < max_iters)
+        return (delta * delta_scale > stop_tol) & (it < max_iters)
 
     def body_fn(carry: tuple[Array, Array, Array]) -> tuple[Array, Array, Array]:
         mean, _, it = carry
