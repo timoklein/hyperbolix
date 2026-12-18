@@ -270,13 +270,15 @@ def _logmap_0(y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]
     # Last-axis reductions with `keepdims` rather than `_gap`'s `jnp.dot`, so a `(B, dim)` input gives
     # per-row results; the gap takes `_gap`'s floor.
     # The series takes s² = c‖y‖²/g_y, smooth in y and c, so every derivative is right at y = 0 (the
-    # root s has a zero derivative there). The closed form, from s² = 1/16 up, keeps the root; `c` in
-    # it is set to 1 where the series is selected, so `c = 0` has a finite c-gradient.
+    # root s has a zero derivative there). The closed form, from s² = 1/16 up, keeps the root of the same
+    # sum of squares (at most 1/c for a Klein point); its arguments ‖y‖² and `c` are set to 1 where the
+    # series is selected, so `sqrt` is never differentiated at 0 and `c = 0` has a finite c-gradient.
     y2 = jnp.sum(y**2, axis=-1, keepdims=True)
     g_y = floor_at(1.0 - c * y2, _boundary_divisor_floor(y, c))
     sqrt_g_y = jnp.sqrt(g_y)
     s_sq = c * y2 / g_y
-    s = jnp.sqrt(_origin_far_c(s_sq, c)) * safe_norm(y)[..., None] / sqrt_g_y
+    series = _origin_series_mask(s_sq)
+    s = jnp.sqrt(_origin_far_c(s_sq, c)) * jnp.sqrt(jnp.where(series, jnp.ones_like(y2), y2)) / sqrt_g_y
     return _arsinhc(s_sq, s) * y / sqrt_g_y
 
 
