@@ -439,7 +439,7 @@ def _unfloored_gemm_and_floor_rows(points_MC, weights_NM, manifold, c):
     moments = _weighted_moments(points_MC, weights_NM, manifold, c)
     w_NM, _, inv_gamma_M, _, numerator_NC, denom_N, c_arr, scale_N, _ = moments
     raw_N, floor_N = _gemm_spread_sq_terms(w_NM, inv_gamma_M, numerator_NC, denom_N, c_arr, scale_N)
-    plain_NC = _midpoint_from_spread(numerator_NC, denom_N, jnp.sqrt(jnp.abs(raw_N)), manifold, c_arr)
+    plain_NC = _midpoint_from_spread(numerator_NC, denom_N, jnp.sqrt(jnp.abs(raw_N)))
     return plain_NC, raw_N < floor_N
 
 

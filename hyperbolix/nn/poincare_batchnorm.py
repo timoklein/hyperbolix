@@ -129,7 +129,7 @@ def poincare_weighted_midpoint(
         lost_mass_N = zero_total_N & jnp.any(numerator_NC != 0, axis=-1)  # (N,)
         no_midpoint_N = (spread_sq_N < 0) | (denom_safe_N < 0) | lost_mass_N  # (N,)
         spread_sq_N = jnp.where(c_arr > 0, jnp.where(no_midpoint_N, jnp.nan, spread_sq_N), jnp.abs(spread_sq_N))
-        return _midpoint_from_spread(numerator_NC, denom_safe_N, safe_sqrt(spread_sq_N), manifold, c_arr)
+        return _midpoint_from_spread(numerator_NC, denom_safe_N, safe_sqrt(spread_sq_N))
     klein_mean_NC = numerator_NC / denom_safe_N[:, None]  # (N, C), Einstein midpoint k̄_n in Klein
 
     # Σ_m w_nm (1/gamma_m + c·gamma_m·‖k_m - k̄_n‖²), the differences taken directly (no expanded squares).
@@ -147,7 +147,7 @@ def poincare_weighted_midpoint(
             return jnp.sum(w_M * (inv_gamma_M + c_arr * gamma_M * sq_dev_M))  # scalar
 
         var_N = jax.lax.map(jax.checkpoint(row_variance), (klein_mean_NC, weights_NM), batch_size=rows_per_block)  # (N,)
-    return _midpoint_from_moments(numerator_NC, denom_safe_N, scale_N * var_N, manifold, c_arr)
+    return _midpoint_from_moments(numerator_NC, denom_safe_N, scale_N * var_N, c_arr)
 
 
 def _weighted_moments(
@@ -199,11 +199,11 @@ def _tiny_row_scale(denom_N: Array) -> Array:
     finfo = jnp.finfo(denom_N.dtype)
     size_N = jax.lax.stop_gradient(jnp.abs(denom_N))  # (N,), the factor is a constant to the derivative
     tiny_N = (size_N > 0) & (size_N < float(finfo.tiny) ** 0.25)  # (N,)
-    size_safe_N = jnp.where(tiny_N, size_N, jnp.ones_like(size_N))  # (N,), 1 outside the rescaled rows
-    mantissa_N, exponent_N = jnp.frexp(size_safe_N)  # |D| = m·2^e, m in [1/2, 1)
+    mantissa_N, exponent_N = jnp.frexp(size_N)  # |D| = m·2^e, m in [1/2, 1)
     # 2^e exactly (the true quotient is representable), or 2^(e+1) for odd e, so the factor is a power of 4;
-    # the floor at the smallest normal keeps 1/power finite for a subnormal D_n.
-    power_N = (size_safe_N / mantissa_N) * jnp.where(exponent_N % 2 == 0, 1.0, 2.0).astype(size_N.dtype)  # (N,)
+    # the floor at the smallest normal keeps 1/power finite for a subnormal D_n. Rows outside `tiny_N` (an empty
+    # row gives 0/0 here) are replaced by 1 below, and `size_N` carries no derivative.
+    power_N = (size_N / mantissa_N) * jnp.where(exponent_N % 2 == 0, 1.0, 2.0).astype(size_N.dtype)  # (N,)
     power_N = jnp.maximum(power_N, jnp.asarray(finfo.tiny, size_N.dtype))  # (N,)
     return jnp.where(tiny_N, 1.0 / power_N, jnp.ones_like(power_N))  # (N,), 4^k, or 1
 
@@ -266,21 +266,25 @@ def _klein_lift(points_MC: Array, manifold: Poincare, c_arr: Array) -> tuple[Arr
     return lambda_M, gamma_M, inv_gamma_M, klein_MC
 
 
-def _midpoint_from_moments(numerator_NC: Array, denom_N: Array, var_N: Array, manifold: Poincare, c_arr: Array) -> Array:
-    """``mu_n = A_n/(D_n + S_n)`` with ``S_n = sqrt(D_n·var_n)``, projected onto the ball."""
+def _midpoint_from_moments(numerator_NC: Array, denom_N: Array, var_N: Array, c_arr: Array) -> Array:
+    """``mu_n = A_n/(D_n + S_n)`` with ``S_n = sqrt(D_n·var_n)``."""
     # S_n² = D_n·var_n. For c > 0 a negative D_n or var_n (only negative weights make one) has no midpoint:
     # safe_sqrt returns NaN there, and keeps the zero derivative of an all-zero row. On the sphere (c < 0) both
     # are negative for points past radius 1/√|c|, and the roots of their absolute values are right.
     positive_c = c_arr > 0
     denom_root_N = safe_sqrt(jnp.where(positive_c, denom_N, jnp.abs(denom_N)))  # (N,)
     spread_N = denom_root_N * safe_sqrt(jnp.where(positive_c, var_N, jnp.abs(var_N)))  # (N,), S_n
-    return _midpoint_from_spread(numerator_NC, denom_N, spread_N, manifold, c_arr)
+    return _midpoint_from_spread(numerator_NC, denom_N, spread_N)
 
 
-def _midpoint_from_spread(numerator_NC: Array, denom_N: Array, spread_N: Array, manifold: Poincare, c_arr: Array) -> Array:
-    """``mu_n = A_n/(D_n + S_n)``, projected onto the ball."""
-    mu_NC = numerator_NC / (denom_N + spread_N)[:, None]  # (N, C)
-    return jax.vmap(manifold.proj, in_axes=(0, None))(mu_NC, c_arr)
+def _midpoint_from_spread(numerator_NC: Array, denom_N: Array, spread_N: Array) -> Array:
+    """``mu_n = A_n/(D_n + S_n)``.
+
+    Not projected: for non-negative weights the Einstein midpoint is a convex combination of the Klein points, so
+    its norm is at most the largest input norm. It passes ``proj``'s cap only by the rounding of a cluster at the
+    cap (a few ulp), still well inside the ball.
+    """
+    return numerator_NC / (denom_N + spread_N)[:, None]  # (N, C)
 
 
 def _poincare_segment_midpoint(
@@ -308,7 +312,7 @@ def _poincare_segment_midpoint(
     # Each point's deviation from its own segment's Klein mean, taken directly.
     sq_dev_M = jnp.sum((klein_MC - klein_mean_KC[segment_ids_M]) ** 2, axis=-1)  # (M,)
     var_K = jax.ops.segment_sum(inv_gamma_M + c_arr * gamma_M * sq_dev_M, segment_ids_M, num_segments)  # (K,)
-    return _midpoint_from_moments(numerator_KC, denom_safe_K, var_K, manifold, c_arr)
+    return _midpoint_from_moments(numerator_KC, denom_safe_K, var_K, c_arr)
 
 
 def _poincare_pair_midpoint(
@@ -332,14 +336,13 @@ def _poincare_pair_midpoint(
     lambda_y_K, gamma_y_K, inv_gamma_y_K, klein_y_KC = _klein_lift(y_KC, manifold, c_arr)
 
     numerator_KC = w_x * lambda_x_K[:, None] * x_KC + w_y * lambda_y_K[:, None] * y_KC  # (K, C)
-    denom_K = w_x * gamma_x_K + w_y * gamma_y_K  # (K,)
-    denom_safe_K = _empty_rows_to_one(denom_K)  # (K,)
-    klein_mean_KC = numerator_KC / denom_safe_K[:, None]  # (K, C)
+    denom_K = w_x * gamma_x_K + w_y * gamma_y_K  # (K,), >= 1 for weight_x in [0, 1]: no empty row
+    klein_mean_KC = numerator_KC / denom_K[:, None]  # (K, C)
 
     sq_dev_x_K = jnp.sum((klein_x_KC - klein_mean_KC) ** 2, axis=-1)  # (K,)
     sq_dev_y_K = jnp.sum((klein_y_KC - klein_mean_KC) ** 2, axis=-1)  # (K,)
     var_K = w_x * (inv_gamma_x_K + c_arr * gamma_x_K * sq_dev_x_K) + w_y * (inv_gamma_y_K + c_arr * gamma_y_K * sq_dev_y_K)
-    return _midpoint_from_moments(numerator_KC, denom_safe_K, var_K, manifold, c_arr)
+    return _midpoint_from_moments(numerator_KC, denom_K, var_K, c_arr)
 
 
 def frechet_variance(
