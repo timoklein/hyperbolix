@@ -1927,6 +1927,15 @@ drawn uniformly from ±1e-3 in 16 dimensions, has <code>|dL/dc|</code> below 4e-
 <code>LearnableCurvature</code> with the <code>"log"</code> or <code>"softplus"</code> parameterization clamps <code>c</code> to
 <code>[init_c / 10, 10 · init_c]</code> by default, so with the recommended <code>init_c</code> of 0.1 to 1 the curvature
 stays at or above 0.01. Use float64 when a learned curvature goes below about 1e-3.</p>
+<p>A network that learns its curvature through <code>HyperboloidHTCLinear</code> followed by
+<code>HyperboloidGyroBatchNorm</code> should run under <code>jax.default_matmul_precision("highest")</code> on a GPU.
+The linear layer multiplies the time coordinate, about <code>1/√c</code> and nearly the same for every
+point, and the batch norm subtracts that common part again, so the true derivative of the loss in
+<code>c</code> is small and the TF32 rounding of the product is large beside it. In a two-layer classifier on
+an A100 (16 seeds), the median relative error of that derivative is 1.3 % at <code>c = 0.1</code> and 17 %
+at <code>c = 0.01</code> with JAX's default, and 1.6e-5 and 3.3e-4 with <code>"highest"</code>. After 50 Adam steps the
+curvature itself had moved as in float64 to within 0.1 % and 0.8 % of its change (median). <code>PVGyroBatchNorm</code>
+does not have this error, because proper velocity stores no time coordinate.</p>
 <p>For stored ambient points, <code>dist</code>, <code>sqdist</code> and <code>lorentzian_sqdist</code> differentiate through
 <code>proj(x, c)</code>, so the gradient in a stored time coordinate is 0. <code>logmap</code>, <code>gyro_difference</code> and
 <code>ptransp</code> read the stored time coordinate: their raw gradient has a component normal to the

@@ -1831,10 +1831,9 @@ relative error in a product of zero-mean matrices.</p>
 </table>
 <p>The geometry products are the manifold vector dots, both midpoints, the attention scores and
 aggregation einsums, the point-to-hyperplane products of the MLR heads and of the PLFC,
-Poincaré++ and proper-velocity layers (one convolution in <code>HyperboloidILNNConv2D</code>), the product
-<code>x @ V</code> of <code>HyperboloidFGGLinear</code> and <code>HyperboloidFGGConv2D</code>, and the patch extraction
-of the Poincaré and proper-velocity convolutions and of <code>HyperboloidFHNNConv2D</code> with active
-dropout. The weight products are those of <code>HyperboloidHTCLinear</code> (also the attention
+Poincaré++ and proper-velocity layers (one convolution in <code>HyperboloidILNNConv2D</code> and in
+<code>PoincarePPConv2D</code>), the product <code>x @ V</code> of <code>HyperboloidFGGLinear</code> and <code>HyperboloidFGGConv2D</code>, and
+the patch extraction of <code>PVConv2D</code> and of <code>HyperboloidFHNNConv2D</code> with active dropout. The weight products are those of <code>HyperboloidHTCLinear</code> (also the attention
 projections), <code>HyperboloidFHCNNLinear</code>, <code>HyperboloidFHNNLinear</code>, the convolutions of
 <code>HyperboloidFHCNNConv2D</code>, <code>HyperboloidFHNNConv2D</code> and <code>HyperboloidHRCConv2D</code>,
 <code>PoincareGaneaLinear</code>, and the codebook product of the vector quantizer. <code>score_precision=DEFAULT</code>

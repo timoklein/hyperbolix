@@ -1754,6 +1754,17 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#from-20-to-21-a-custom-manifold-needs-sqdist" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        From 2.0 to 2.1: a custom manifold needs sqdist
+      
+    </span>
+  </a>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -1975,6 +1986,17 @@
     <span class="md-ellipsis">
       
         Removed variants and what to use instead
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#from-20-to-21-a-custom-manifold-needs-sqdist" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        From 2.0 to 2.1: a custom manifold needs sqdist
       
     </span>
   </a>
@@ -2916,7 +2938,7 @@ Internal widths that do not appear on user-facing tensors (<code>kv_lora_rank</c
 </tr>
 <tr>
 <td><code>HyperboloidFHNNConv2D(activation=...)</code></td>
-<td>Runs the native convolution path and checks that <code>activation</code> is elementwise; raises <code>ValueError</code> otherwise</td>
+<td>Runs the native convolution path, which needs an elementwise <code>activation</code>; raises <code>ValueError</code> for common functions that are not, but cannot detect every one</td>
 <td>Pass an elementwise activation, or apply a non-elementwise function after the layer</td>
 </tr>
 <tr>
@@ -3038,6 +3060,25 @@ Internal widths that do not appear on user-facing tensors (<code>kv_lora_rank</c
 </tr>
 </tbody>
 </table>
+<h2 id="from-20-to-21-a-custom-manifold-needs-sqdist">From 2.0 to 2.1: a custom manifold needs <code>sqdist</code><a class="headerlink" href="#from-20-to-21-a-custom-manifold-needs-sqdist" title="Permanent link">&para;</a></h2>
+<p>2.1 adds the squared distance <code>sqdist(x, y, c)</code> to every manifold and to the <code>Manifold</code> protocol. Code
+that uses the library's manifolds needs no change. A manifold class of your own that has no
+<code>sqdist</code> still builds, and still works as a factor of a <code>ProductManifold</code>, until something asks for
+the squared distance:</p>
+<ul>
+<li><code>isinstance(m, Manifold)</code> is <code>False</code>;</li>
+<li><code>frechet_variance</code> and <code>ProductManifold.sqdist</code> raise <code>AttributeError</code>.</li>
+</ul>
+<p>Do not add <code>dist(x, y, c) ** 2</code>: its Hessian at two equal points is 0, where that of a squared
+distance is twice the metric. If your <code>logmap</code> is smooth at <code>y = x</code>, the squared length of the
+logarithmic map has the right value and derivatives:</p>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="k">class</span><span class="w"> </span><span class="nc">MyManifold</span><span class="p">:</span>
+</span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>    <span class="o">...</span>  <span class="c1"># your existing methods</span>
+</span><span id="__span-2-3"><a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a>
+</span><span id="__span-2-4"><a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a>    <span class="k">def</span><span class="w"> </span><span class="nf">sqdist</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">x</span><span class="p">,</span> <span class="n">y</span><span class="p">,</span> <span class="n">c</span><span class="p">):</span>
+</span><span id="__span-2-5"><a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a>        <span class="n">u</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">logmap</span><span class="p">(</span><span class="n">y</span><span class="p">,</span> <span class="n">x</span><span class="p">,</span> <span class="n">c</span><span class="p">)</span>
+</span><span id="__span-2-6"><a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a>        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">tangent_inner</span><span class="p">(</span><span class="n">u</span><span class="p">,</span> <span class="n">u</span><span class="p">,</span> <span class="n">x</span><span class="p">,</span> <span class="n">c</span><span class="p">)</span>
+</span></code></pre></div>
 
 
 

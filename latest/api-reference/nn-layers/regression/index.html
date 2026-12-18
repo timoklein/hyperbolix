@@ -3921,7 +3921,7 @@ whose float32 time coordinate overflows at <code>√c‖v_s‖ ≈ 45</code> (<c
 <p>The logits are signed scaled distances to hyperplanes, <code>asinh(√c·(x @ V))/√c</code>, with the
 metric absorbed into the spacelike matrix <code>V</code> built from the kernel and bias, as in the
 reference <code>fc_mlr</code>. Column <code>k</code> of <code>V</code> is <code>(-n·sinh(beta), w·cosh(beta))</code> with <code>w</code> the
-kernel column, <code>n = √(‖w‖² + eps)</code>, <code>beta = -√c·b·g/n</code> (clamped to ±100) and
+kernel column, <code>n = √(‖w‖² + eps)</code>, <code>beta = -√c·b·g/n</code> and
 <code>g = ‖w‖²/(‖w‖² + eps)</code>. The logit is therefore <code>asinh(n·A)/√c</code> with the hyperboloid MLR
 argument <code>A = √c·(cosh(beta)·q - sinh(beta)·x₀)</code>, <code>q = ⟨x_s, w/n⟩</code>.</p>
 

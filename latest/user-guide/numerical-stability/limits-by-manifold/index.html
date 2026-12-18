@@ -1984,7 +1984,7 @@ passes closer to the origin than the base point, the <code>ptransp</code> row be
 </tr>
 <tr>
 <td><code>hyperboloid_midpoint</code> with negative weights</td>
-<td>Not supported. A row of all-zero weights returns the origin.</td>
+<td>Not supported. A row whose weighted sum has no midpoint, which only negative weights make, returns NaN. A row of all-zero weights returns the origin.</td>
 <td></td>
 <td>use non-negative weights</td>
 </tr>

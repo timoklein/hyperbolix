@@ -2316,8 +2316,8 @@ hybrid, and pick a layer family on that manifold.</p>
 <code>HyperboloidFGGConv2D</code>, <code>HyperboloidILNNConv2D</code>) pad a <code>padding="SAME"</code> border with the manifold
 origin (<code>pad_mode="origin"</code>, the default); <code>pad_mode="edge"</code> repeats the border pixels instead.
 All four compute the convolution without building patch tensors, except <code>HyperboloidFHNNConv2D</code>
-under active dropout. <code>HyperboloidFHNNConv2D</code> accepts only elementwise activations; its
-constructor raises <code>ValueError</code> for any other. See the
+under active dropout. The activation of <code>HyperboloidFHNNConv2D</code> must act elementwise; its
+constructor rejects common functions that do not, but cannot detect every one. See the
 <a href="../../api-reference/nn-layers/convolutional/#hyperboloid">convolutional API reference</a>.</p>
 <h3 id="regression-classification-head">Regression / classification head<a class="headerlink" href="#regression-classification-head" title="Permanent link">&para;</a></h3>
 <table>

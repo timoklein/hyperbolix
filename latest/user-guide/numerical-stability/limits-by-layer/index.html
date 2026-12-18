@@ -2241,7 +2241,8 @@ and <code>PVGyroBatchNorm</code>, the hyperboloid Fréchet mean and the centroid
 </tbody>
 </table>
 <p>In <code>poincare_weighted_midpoint</code>, a row of total weight exactly 0 returns the origin; a positive
-total weight down to 1e-30 still gives the midpoint. For <code>N</code>
+total weight down to 1e-30 still gives the midpoint. Negative weights are not supported: a row
+whose weighted sum has no midpoint returns NaN. For <code>N</code>
 weight rows over <code>M</code> points of dimension <code>C</code>, its default <code>centroid_form="variance"</code> builds an
 <code>(N, M, C)</code> tensor, in row blocks above 2^24 elements; <code>"gemm"</code> builds none. No library layer
 calls it with more than one weight row. Keep <code>"variance"</code> for tight groups past <code>a ≈ 8</code> and
@@ -2292,9 +2293,9 @@ shrinks each of the <code>N</code> blocks by about <code>1/√N</code> before it
 <p><code>HyperboloidFHCNNConv2D</code>, <code>HyperboloidFHNNConv2D</code> (dropout inactive), <code>HyperboloidFGGConv2D</code> and
 <code>HyperboloidILNNConv2D</code> compute the time coordinate of each patch from window sums of squared
 spatial norms instead of building patches. A non-finite input time coordinate still makes every
-output that reads it NaN. In bfloat16 and float16 the window sums run in float32 and are rounded
-once. The activation of <code>HyperboloidFHNNConv2D</code> must act elementwise; the constructor raises
-<code>ValueError</code> otherwise.</p>
+output that reads it NaN. <code>PoincarePPConv2D</code> takes the norm of each patch from a window sum in the
+same way. In bfloat16 and float16 the window sums run in float32 and are rounded once. The activation of <code>HyperboloidFHNNConv2D</code> must act elementwise; the constructor raises
+<code>ValueError</code> for common functions that do not.</p>
 <h2 id="wrapped-normal-and-horopca">Wrapped normal and HoroPCA<a class="headerlink" href="#wrapped-normal-and-horopca" title="Permanent link">&para;</a></h2>
 <p><code>horo_projection</code> preserves every Busemann coordinate, so it has the accuracy of <code>busemann</code>.
 <code>HoroPCA</code> centres its data with <code>gyro_difference</code>.</p>
