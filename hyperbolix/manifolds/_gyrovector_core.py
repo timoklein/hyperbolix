@@ -39,15 +39,18 @@ def _max_norm(x: Float[Array, "..."], c: ScalarCurvature) -> Float[Array, ""]:
     The margin is relative, so a capped point sits at scaled radius ``2·atanh(1 - eps**0.75)``,
     12.65 (float32) / 27.73 (float64), at every ``c``, and ``d dist_0/dc`` of a capped Poincaré point
     is ``-atanh(1 - eps**0.75)/c**1.5``. Do not restore the absolute margin ``1/√c - eps**0.75``: in
-    float32 it rounds away for small ``c`` and puts capped points on the boundary. ``|c|`` is floored
-    at ``MIN_NORM`` before the root. A caller that knows the norm it is about to produce caps that
+    float32 it rounds away for small ``c`` and puts capped points on the boundary. The root reads
+    ``c`` itself for every ``c > 0``, however small, and 1 elsewhere, so its derivative at ``c = 0``
+    never reaches the ``c``-gradient. Do not floor ``c`` instead: a floor at ``MIN_NORM`` put the cap
+    of ``0 < c < 1e-15`` at ``3.2e7``. A caller that knows the norm it is about to produce caps that
     scalar with this bound instead of reducing over its result (``poincare._expmap_0``). Only ``x``'s
     dtype is read, never its values.
     """
     max_norm_eps = _get_max_norm_eps(x)
-    sqrt_abs_c = jnp.sqrt(floor_at(jnp.abs(jnp.asarray(c)), MIN_NORM))
-    inv_sqrt_c = 1.0 / sqrt_abs_c
-    return jnp.where(jnp.asarray(c) > 0, inv_sqrt_c - max_norm_eps * inv_sqrt_c, jnp.asarray(1e15, dtype=x.dtype))
+    c_arr = jnp.asarray(c)
+    hyperbolic = c_arr > 0
+    inv_sqrt_c = 1.0 / jnp.sqrt(jnp.where(hyperbolic, c_arr, jnp.ones_like(c_arr)))
+    return jnp.where(hyperbolic, inv_sqrt_c - max_norm_eps * inv_sqrt_c, jnp.asarray(1e15, dtype=x.dtype))
 
 
 def _boundary_floor(x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:

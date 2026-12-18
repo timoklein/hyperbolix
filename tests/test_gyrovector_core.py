@@ -30,7 +30,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from hyperbolix.manifolds import Klein, Poincare
+from hyperbolix.manifolds import Klein, Poincare, Stereographic
 from hyperbolix.manifolds import _gyrovector_core as core
 from hyperbolix.utils.math_utils import MIN_NORM
 
@@ -396,3 +396,26 @@ def test_capped_point_curvature_gradient(dtype, c: float) -> None:
 
             fd_N = np.asarray(jax.vmap(fd)(far_ND))
             np.testing.assert_allclose(grad_N, fd_N, rtol=1e-3, err_msg=f"{type(manifold).__name__}, c={c}: vs central FD")
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+@pytest.mark.parametrize("c", [1e-20, 1e-16])
+def test_proj_cap_at_curvature_below_min_norm(dtype, c: float) -> None:
+    """For ``0 < c < 1e-15`` the cap is still ``(1 - eps**0.75)/√c``, as at every other ``c``.
+
+    A learned curvature reaches this range when ``Stereographic``'s sign crosses 0. A point at scaled radius 0.01
+    (``√c‖x‖ = tanh(0.005)``) is inside the ball and ``proj`` returns it unchanged; a point at ``√c‖x‖ = 2`` lands
+    on the cap. Oracle: the closed form. Fails on 2.1.0, which floored ``c`` at ``MIN_NORM`` inside the root and
+    so put the cap at ``(1 - eps**0.75)/√MIN_NORM = 3.2e7`` for every such ``c``: at ``c = 1e-20`` the point at
+    scaled radius 0.01 (norm 5e7) came back at norm 3.2e7.
+    """
+    m = _margin(dtype)
+    g_D = np.array([0.48, -0.6, 0.64])
+    sqrt_c = math.sqrt(float(np.asarray(c, dtype=_np_dtype(dtype))))
+    inside_D = jnp.asarray(math.tanh(0.005) / sqrt_c * g_D, dtype)
+    outside_D = jnp.asarray(2.0 / sqrt_c * g_D, dtype)
+    for manifold in (Poincare(dtype=dtype), Stereographic(dtype=dtype)):
+        name = type(manifold).__name__
+        np.testing.assert_array_equal(np.asarray(manifold.proj(inside_D, c)), np.asarray(inside_D), err_msg=name)
+        capped = float(jnp.linalg.norm(manifold.proj(outside_D, c).astype(jnp.float64))) * sqrt_c
+        assert capped == pytest.approx(1.0 - m, rel=4 * float(jnp.finfo(dtype).eps)), name
