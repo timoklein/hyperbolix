@@ -674,9 +674,10 @@ _ATANH_SERIES_SEAM = 0.125
 def _atanh_margin(dtype) -> float:
     """Distance from ±1 at which ``atanh`` clamps: ``10·eps``, at most half the ball's margin ``eps**0.75``.
 
-    ``10·eps`` in float32 and float64. In bfloat16 ``10·eps = 0.078`` would lie inside the ball models'
-    cap at ``1 - eps**0.75 = 0.974``, so the clamp would bind on stored points; half the ball's margin
-    (0.013, which bfloat16 rounds to 0.0117) leaves four bfloat16 numbers between the cap and the clamp.
+    ``10·eps`` in float32 and float64. In bfloat16 and float16 ``10·eps`` (0.078 and 0.0098) would lie inside
+    the ball models' cap at ``1 - eps**0.75`` (0.974 and 0.9945), so the clamp would bind on stored points;
+    half the ball's margin (0.013 and 0.0028, which the two dtypes round to 0.0117 and 0.0029) leaves three
+    bfloat16 numbers, and five float16 numbers, between the cap and the clamp.
     """
     eps = float(jnp.finfo(dtype).eps)
     return min(10.0 * eps, 0.5 * eps**0.75)
@@ -687,7 +688,7 @@ def atanh(x: Float[Array, "..."]) -> Float[Array, "..."]:
     """Inverse hyperbolic tangent with its argument clamped to ``±(1 - margin)``.
 
     The margin is ``10·eps`` in float32 and float64, with ``eps`` the dtype's machine epsilon, and
-    0.0117 in bfloat16, where ``10·eps`` would bind inside the ball models' cap at
+    0.0117 in bfloat16 (0.0029 in float16), where ``10·eps`` would bind inside the ball models' cap at
     ``1 - eps**0.75``. It keeps the clamped value representable away from ±1, where the float grid
     is coarsest, and bounds ``atanh'`` at about ``1/(2·margin)``. The value is
     ``sign(x)·log1p(2|x|/(1 - |x|))/2``, which keeps the ``log1p`` argument non-negative and so

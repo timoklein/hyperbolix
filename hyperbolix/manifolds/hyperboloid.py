@@ -885,23 +885,27 @@ def _expmap(v: Float[Array, "dim_plus_1"], x: Float[Array, "dim_plus_1"], c: Sca
 
 
 def _expmap_0(v: Float[Array, "dim_plus_1"], c: ScalarCurvature) -> Float[Array, "dim_plus_1"]:
-    """Exponential map from the origin, ``exp_0(v) = [·, sinh(z)/z · v_s]``, ``z = √c·‖v_s‖`` (Ganea et al. 2018).
+    """Exponential map from the origin (Ganea et al. 2018).
 
-    Read off the spatial part alone, like ``_logmap_0``: a tangent vector at the origin has ``v₀ = 0``, and
-    ``v₀`` is never read. ``_proj`` rebuilds the time slot. Past a float32 norm of 1.8e19 the result's time
-    coordinate is ``inf``.
+    Past a float32 tangent norm of 1.8e19 the result's time coordinate is ``inf``.
 
     Args:
-        v: Tangent vector at origin in ambient representation, shape (dim+1,); the time slot is ignored
+        v: Tangent vector at origin in ambient representation, shape (dim+1,)
+            (first component should be 0)
         c: Curvature (positive)
     """
-    v_s_D = v[1:]
-    # sinh(z)/z as `_sinhc` of the polynomial z² = c·‖v_s‖², so every derivative in v and c is right at v = 0;
-    # do not floor z instead. The closed form takes its root from the two-pass norm, not from z²: past a float32
-    # norm of 1.8e19 the sum of squares overflows, and sinh(z)/inf would return the origin.
-    v_sq, v_norm = _safe_sq_norm_and_norm(v_s_D)
-    res_s_D = _sinhc(c * v_sq, jnp.sqrt(c) * v_norm) * v_s_D
-    return _proj(jnp.concatenate([jnp.zeros((1,), dtype=res_s_D.dtype), res_s_D]), c)
+    v_sqnorm = floor_at(_minkowski_inner(v, v), 0.0)
+    # sinh(z)/z as `_sinhc` of the polynomial z² = c·‖v‖²_L, so every derivative in v and c is right at
+    # v = 0; do not floor z instead. The closed form's `sqrt` gets 1 where the series is selected.
+    z_sq = c * v_sqnorm
+    z = jnp.sqrt(c) * jnp.sqrt(jnp.where(_origin_series_mask(z_sq), jnp.ones_like(v_sqnorm), v_sqnorm))
+    # Past a float32 norm of 1.8e19 the sum of squares overflows and sinh(z)/z would be 0, the origin. finfo.max
+    # instead sends every nonzero component to inf and keeps zero ones at 0 (inf·0 would be NaN).
+    ratio = jnp.where(jnp.isinf(v_sqnorm), jnp.finfo(v_sqnorm.dtype).max, _sinhc(z_sq, z))
+    res_rest = ratio * v[1:]
+    # `_proj` rebuilds the time slot from the spatial part.
+    res = jnp.concatenate([jnp.zeros((1,), dtype=res_rest.dtype), res_rest])
+    return _proj(res, c)
 
 
 def _retraction(

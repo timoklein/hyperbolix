@@ -88,8 +88,8 @@ def test_expmap_0_past_the_float32_norm_ceiling_has_an_infinite_time_coordinate(
     """``expmap_0`` of a tangent vector whose float32 sum of squares overflows (``‖v_s‖ > 1.84e19``).
 
     8398d6b took the closed form's root from ``√⟨v, v⟩_L = inf``, so ``sinh(clipped)/inf = 0`` and the result was the
-    origin, finite and wrong. The root now comes from the two-pass norm, as in ``logmap_0``: the spatial part is the
-    clipped ``sinh`` along ``v̂`` and the time coordinate is ``inf``."""
+    origin, finite and wrong. Now the nonzero spatial components and the time coordinate are ``inf``; zero components
+    stay 0."""
     manifold = Hyperboloid(dtype=jnp.float32)
     y_A = np.asarray(manifold.expmap_0(jnp.zeros(4, dtype=jnp.float32).at[1].set(length), 1.0))
     assert y_A[0] == np.inf, y_A
