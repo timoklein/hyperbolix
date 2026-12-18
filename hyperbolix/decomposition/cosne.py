@@ -374,8 +374,10 @@ def fit_cosne(
 
     p_NN = joint_probabilities(dist_NN, perplexity)
 
-    # Reference init 0.01·randn; it lies inside the ball unless 1/√c is of the order of 0.01·√K.
+    # Reference init 0.01·randn, projected: at a large c (from about 500 with K = 2) some draws lie outside the ball,
+    # and an unprojected start would make the whole fit NaN.
     y0_NK = 0.01 * jax.random.normal(key, (n_points, n_components), dtype=dtype)
+    y0_NK = jax.vmap(_proj, in_axes=(0, None))(y0_NK, c)
 
     kl_loss_fn = functools.partial(kl_divergence_loss, exact_cauchy=exact_cauchy)
 

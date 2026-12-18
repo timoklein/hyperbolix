@@ -11,7 +11,7 @@ import numpy as np
 from jaxtyping import Array, Float, PRNGKeyArray
 
 from hyperbolix.utils.math_utils import asinh as safe_asinh
-from hyperbolix.utils.math_utils import safe_sqrt
+from hyperbolix.utils.math_utils import safe_normalize, safe_sqrt
 from hyperbolix.utils.math_utils import sinh as safe_sinh
 
 # ---------------------------------------------------------------------------
@@ -217,8 +217,9 @@ def _sample_uniform_direction(
 ) -> Float[Array, "... n"]:
     """Sample directions uniformly on S^{n-1} via the Muller method."""
     z_SD = jax.random.normal(key, shape=(*shape, n), dtype=dtype)
-    # jax.random.normal never returns an exact zero row, so the plain norm needs no zero branch.
-    return z_SD / jnp.sqrt(jnp.sum(z_SD * z_SD, axis=-1, keepdims=True))
+    # The max-scaled norm of `safe_normalize`: in float16 the plain sum of squares is subnormal for small draws, and
+    # its rounding would put the direction up to 2.3 % off the unit sphere.
+    return safe_normalize(z_SD)
 
 
 # ---------------------------------------------------------------------------

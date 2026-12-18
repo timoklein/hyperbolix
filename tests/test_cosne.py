@@ -239,6 +239,31 @@ def test_fit_stays_in_ball_and_finite(lr):
     assert np.isfinite(np.array(model.losses_h_)).all()
 
 
+@pytest.mark.parametrize("c", [1e3, 3e3])
+def test_fit_is_finite_at_a_large_curvature(c):
+    """At ``c = 1000`` and ``3000`` the reference start ``0.01·randn`` puts 3 and 55 of 300 points outside the ball
+    (``K = 2``). Fails without the projection of the start: one point outside makes the whole fit NaN."""
+    manifold = Poincare(dtype=jnp.float32)
+    u_ND = jax.random.uniform(jax.random.PRNGKey(0), (300, 5), minval=-1, maxval=1)
+    x_ND = jnp.asarray(0.3 / np.sqrt(c) * u_ND, jnp.float32)
+    dist_NN = compute_pairwise_distances(x_ND, manifold, c)
+    y_NK, _, _, final_kl = fit_cosne(
+        dist_NN,
+        jnp.sum(x_ND**2, -1),
+        c,
+        jax.random.PRNGKey(1),
+        n_components=2,
+        perplexity=30.0,
+        gamma=0.1,
+        learning_rate=0.5,
+        learning_rate_h=0.01,
+        early_exaggeration=12.0,
+        n_iter=50,
+        exploration_n_iter=20,
+    )
+    assert np.isfinite(np.asarray(y_NK)).all() and np.isfinite(float(final_kl))
+
+
 # --- 8. fit shapes and stage-2 KL decrease ---------------------------------------------
 def test_fit_shapes_and_loss_decrease():
     dtype = jnp.float64

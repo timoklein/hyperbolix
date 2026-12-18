@@ -38,7 +38,7 @@ def frechet_mean(
         a_i = √c · ‖logmap(x_i, μ)‖_μ                 # scaled distance to each point
         η   = step_size / mean_i(a_i · coth(a_i))     # curvature-aware step (a·coth(a) = 1 at a = 0)
         v   = η · mean_i logmap(x_i, μ)               # tangent at μ
-        μ   ← proj(expmap(v, μ))
+        μ   ← expmap(v, μ)
         δ   = ‖v‖_μ
 
     until ``δ ≤ tol`` or ``max_iters``. The Hessian of ``½d(·, x_i)²`` has eigenvalues between 1 and
@@ -50,7 +50,7 @@ def frechet_mean(
     differentiated in reverse mode.
 
     The initial estimate is the uniform Lorentz centroid (``hyperboloid_midpoint``) on the
-    hyperboloid, the projected Euclidean mean on the Poincaré ball, and the first point on every other
+    hyperboloid, the Euclidean mean on the Poincaré ball, and the first point on every other
     manifold. The function is not jitted because ``manifold`` is unhashable; compile a closure,
     ``jax.jit(functools.partial(frechet_mean, manifold=H, c=1.0))``. In float32 the update norm stalls
     near 1e-6, so a smaller ``tol`` runs to ``max_iters`` with the estimate already converged.
