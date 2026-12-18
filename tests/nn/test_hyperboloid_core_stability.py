@@ -1055,6 +1055,35 @@ def test_lorentz_midpoint_gemm_floor_skips_signed_weight_rows_and_nonpositive_c(
         )
 
 
+@pytest.mark.parametrize("centroid_form", ["variance", "gemm"])
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64], ids=["f32", "f64"])
+def test_midpoint_of_a_combination_without_midpoint_is_nan(dtype, centroid_form):
+    """Negative weights are unsupported; a row whose weighted sum ``h`` has no midpoint returns NaN, not a point.
+
+    Weights ``(1, 0, -1)`` on points at scaled radius 3 and 2 make ``h`` spacelike, ``(-1, 0, 0)`` makes it
+    past-pointing, and ``(1, -1, 0)`` on two points at the same radius gives ``h_0 = 0`` with ``h_s != 0`` (the
+    variance form's normalizer is then 0, not negative). The signed row ``(1, -0.5, 0)`` on two points at radius 3,
+    0.5 apart, has a valid sum and keeps its midpoint ``h/sqrt(-c<h,h>_L)``, computed here in float64 NumPy; the
+    all-zero row still returns the origin. Fails with ``abs`` under the normalizer's root, which returned finite
+    points for the three rows without a midpoint.
+    """
+    c = 1.0
+    angle = 0.5 / float(np.sinh(3.0))
+    u_MD = jnp.array([[1.0, 0.0, 0.0], [np.cos(angle), np.sin(angle), 0.0], [0.0, 0.6, 0.8]], dtype=jnp.float64)
+    pts64_MA = _polar_points(jnp.array([3.0, 3.0, 2.0], dtype=jnp.float64), u_MD, c)
+    w64_NM = jnp.array(
+        [[1.0, -0.5, 0.0], [1.0, 0.0, -1.0], [-1.0, 0.0, 0.0], [1.0, -1.0, 0.0], [0.0, 0.0, 0.0]], dtype=jnp.float64
+    )
+    got_NA = np.asarray(hyperboloid_midpoint(pts64_MA.astype(dtype), w64_NM.astype(dtype), c, centroid_form=centroid_form))
+    pts_MA = np.asarray(pts64_MA.astype(dtype), np.float64)  # the stored points, in float64
+    h_A = np.asarray(w64_NM[0]) @ pts_MA
+    z_s = h_A[1:] / np.sqrt(c * (h_A[0] ** 2 - h_A[1:] @ h_A[1:]))
+    ref_A = np.concatenate([[np.sqrt(1.0 / c + z_s @ z_s)], z_s])
+    np.testing.assert_allclose(got_NA[0], ref_A, rtol=1e-4 if dtype == jnp.float32 else 1e-10)
+    assert np.all(np.isnan(got_NA[1:4])), got_NA[1:4]
+    np.testing.assert_array_equal(got_NA[4], [1.0, 0.0, 0.0, 0.0])
+
+
 @pytest.mark.parametrize("c", [0.3, 1.0, 2.5])
 @pytest.mark.parametrize("a", [8.0, 10.0])
 def test_lorentz_midpoint_gemm_floor_keeps_the_curvature_derivative(a, c):

@@ -100,6 +100,45 @@ def _make_image(key, batch, hw, in_channels, c):
 # ===========================================================================
 
 
+@pytest.mark.parametrize("beta", [120.0, -120.0])
+def test_build_spacelike_V_offset_is_not_clipped(beta):
+    """float64: an offset ``|beta| = 120`` enters ``V`` as is, so ``V`` equals Klis et al. Eq. 12 and the bias derivative
+    is finite and nonzero. Fails with the former clip of ``beta`` to ``±100``, which gave ``V`` at ``beta = ±100`` and a
+    zero bias derivative. (In float32 ``math_utils`` ``sinh`` and ``cosh`` clip their argument at 87.8, before 100.)"""
+    c = 1.0
+    U_IO = jnp.asarray([[1.0, 0.5], [0.0, 1.0], [0.5, -0.5]], jnp.float64)
+    norm_O = np.linalg.norm(np.asarray(U_IO), axis=0)
+    b_O = jnp.asarray(-beta * norm_O / np.sqrt(c), jnp.float64)  # beta = -sqrt(c) * b / ||w||
+    V_AO = build_spacelike_V(U_IO, b_O, c, eps=1e-30)
+    np.testing.assert_allclose(np.asarray(V_AO), _ref_spacelike_V(U_IO, b_O, c), rtol=1e-12)
+    grad_O = jax.grad(lambda b: jnp.sum(build_spacelike_V(U_IO, b, c, eps=1e-30)[0]))(b_O)
+    assert np.all(np.isfinite(grad_O)) and np.all(np.asarray(grad_O) != 0.0), grad_O
+
+
+@pytest.mark.parametrize("score_form", ["direct", "combined"])
+def test_fgg_mlr_bias_gradient_past_the_former_offset_clip(score_form):
+    """float64 ``HyperboloidFGGMLR`` with offsets ``beta = ±120``: in both score forms the logits are finite and agree,
+    and the bias gradient is finite and nonzero. Fails with the former ``±100`` clip, whose bias derivative was 0."""
+    c = 1.0
+    x_BA = _make_hyperboloid_points(jax.random.PRNGKey(3), 4, 4, c).astype(jnp.float64)
+    logits = {}
+    for form in ("direct", "combined"):
+        mlr = HyperboloidFGGMLR(in_dim=4, out_dim=2, rngs=nnx.Rngs(0), param_dtype=jnp.float64, score_form=form)
+        norm_O = jnp.linalg.norm(mlr.kernel[...], axis=0)
+        mlr.bias[...] = -jnp.asarray([120.0, -120.0], jnp.float64) * norm_O / jnp.sqrt(c)
+        logits[form] = mlr(x_BA, c)
+        if form == score_form:
+            graphdef, params, rest = nnx.split(mlr, nnx.Param, ...)
+
+            def loss(p, graphdef=graphdef, rest=rest):
+                return jnp.sum(nnx.merge(graphdef, p, rest)(x_BA, c))
+
+            grad_O = np.asarray(jax.grad(loss)(params)["bias"][...])
+    assert np.all(np.isfinite(np.asarray(logits[score_form])))
+    np.testing.assert_allclose(np.asarray(logits["direct"]), np.asarray(logits["combined"]), rtol=1e-9)
+    assert np.all(np.isfinite(grad_O)) and np.all(grad_O != 0.0), grad_O
+
+
 def test_build_spacelike_V_shape():
     """V matrix has shape (Ai, O) = (I+1, O)."""
     U = jnp.eye(4, 3, dtype=jnp.float64)

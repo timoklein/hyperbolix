@@ -53,8 +53,7 @@ def build_spacelike_V(
 
     Column ``k`` is the spacelike vector ``(||w_k|| sinh(beta_k), w_k cosh(beta_k))`` with
     ``beta_k = -sqrt(c) b_k / ||w_k||`` (Klis et al. 2026, Eq. 12), with its time entry negated, so
-    that ``(x @ V)_k = <x, v_k>_L``. A zero column gets ``beta_k = 0``, and ``beta`` is clipped to
-    ``±100``.
+    that ``(x @ V)_k = <x, v_k>_L``. A zero column gets ``beta_k = 0``.
 
     Parameters
     ----------
@@ -96,7 +95,7 @@ def _spacelike_offsets(
     """The column quantities of ``build_spacelike_V``: ``(‖w‖², n, beta)``, in ``U_IO``'s dtype.
 
     Column ``i`` of ``V`` is ``(-n·sinh beta, w·cosh beta)`` with ``n = √(‖w‖² + eps)`` and the offset
-    ``beta = clamp(-√c·b·g/n, ±100)``, ``g = ‖w‖²/(‖w‖² + eps)``. Shared with the combined form of
+    ``beta = -√c·b·g/n``, ``g = ‖w‖²/(‖w‖² + eps)``. Shared with the combined form of
     ``HyperboloidFGGMLR``, which needs ``n`` and ``beta`` themselves rather than ``V``.
     """
     # The weight's dtype decides: a float64 `c` must not promote a float32 V under x64.
@@ -110,7 +109,9 @@ def _spacelike_offsets(
     # Smooth gate: 0 for a zero column (no weight, no bias transport), ~1 otherwise.
     gate_O = norm_sq_O / (norm_sq_O + eps)  # (O,)
 
-    arg_O = clamp_to(-jnp.sqrt(c) * b_O * gate_O / norm_O, -100.0, 100.0)  # (O,)
+    # No clip on beta: math_utils sinh and cosh clip their argument at 0.99·log(finfo.max) (87.8 in float32), and
+    # a clip at ±100 only froze the float64 bias gradient between 100 and that bound.
+    arg_O = -jnp.sqrt(c) * b_O * gate_O / norm_O  # (O,)
     return norm_sq_O, norm_O, arg_O
 
 
@@ -368,8 +369,9 @@ def hyperboloid_midpoint(
     intermediate. ``"gemm"`` evaluates ``c·(h_0^2 - ||h_s||^2)`` from ``h`` alone, one matrix product
     with no such intermediate, but with relative error ``eps·cosh^2(a)`` at scaled radius
     ``a = sqrt(c)·d``; for ``c > 0`` and non-negative weights it is floored, value only, at its exact
-    lower bound ``T·sum_m w_m/t_m``. Both forms take ``sqrt(max(|·|, eps))`` of the normalizer, and all
-    contractions run at HIGHEST precision. Use
+    lower bound ``T·sum_m w_m/t_m``. Both forms take ``sqrt(max(·, eps))`` of the normalizer, and all
+    contractions run at HIGHEST precision. A row whose sum ``h`` has no midpoint (spacelike,
+    past-pointing, or zero in time but not in space), which only negative weights make, returns NaN. Use
     ``"gemm"`` for long sequences whose points stay inside ``a ≈ 6`` in float32, or in float64;
     otherwise, and for second derivatives through far points, use ``"variance"``.
 
@@ -425,7 +427,13 @@ def hyperboloid_midpoint(
         terms_NM = 1.0 / time_M[..., None, :] + c * time_M[..., None, :] * dev_sq_NM
         weighted_N = jnp.einsum("...nm,...nm->...n", weights, terms_NM, precision=precision.MATMUL_PRECISION)
         neg_c_mink_N1 = (time_N * weighted_N)[..., None]  # (..., N, 1), = -c*<h,h>_L
-    denom_N1 = jnp.sqrt(floor_at(jnp.abs(neg_c_mink_N1), eps))  # (..., N, 1)
+    # Only negative weights make h spacelike (-c<h,h>_L < 0), past-pointing (h_0 < 0) or zero in time but not in
+    # space; no midpoint exists there, and NaN says so instead of a plausible point (as hyperboloid_residual).
+    # The last case needs its own test: the variance form's -c<h,h>_L carries the factor h_0 and is then 0. Every
+    # other row, the all-zero row included, keeps the eps floor bit for bit.
+    h_is_zero_N1 = jnp.all(h_NA == 0, axis=-1, keepdims=True)  # (..., N, 1)
+    valid_N1 = (neg_c_mink_N1 >= 0) & ((h_NA[..., :1] > 0) | h_is_zero_N1)  # (..., N, 1)
+    denom_N1 = jnp.sqrt(jnp.where(valid_N1, floor_at(neg_c_mink_N1, eps), jnp.nan))  # (..., N, 1)
     z_NA = h_NA / denom_N1  # (..., N, A)
     spatial_ND = z_NA[..., 1:]  # (..., N, D)
     if centroid_form == "gemm":

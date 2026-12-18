@@ -141,7 +141,7 @@ class HyperboloidFGGMLR(nnx.Module):
     The logits are signed scaled distances to hyperplanes, ``asinh(√c·(x @ V))/√c``, with the
     metric absorbed into the spacelike matrix ``V`` built from the kernel and bias, as in the
     reference ``fc_mlr``. Column ``k`` of ``V`` is ``(-n·sinh(beta), w·cosh(beta))`` with ``w`` the
-    kernel column, ``n = √(‖w‖² + eps)``, ``beta = -√c·b·g/n`` (clamped to ±100) and
+    kernel column, ``n = √(‖w‖² + eps)``, ``beta = -√c·b·g/n`` and
     ``g = ‖w‖²/(‖w‖² + eps)``. The logit is therefore ``asinh(n·A)/√c`` with the hyperboloid MLR
     argument ``A = √c·(cosh(beta)·q - sinh(beta)·x₀)``, ``q = ⟨x_s, w/n⟩``.
 

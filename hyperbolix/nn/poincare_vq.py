@@ -124,7 +124,8 @@ class PoincareVQEmbedding(nnx.Module):
         its magnitude stays about constant near the code.
     ema_decay : float
         ``β`` in Eq. 42, the weight of the code's old position, and the decay of the usage EMA
-        (default: 0.99).
+        (default: 0.99). Keep it in ``[0, 1]``: above 1 the new point gets a negative weight, and a
+        code can become NaN.
     dead_code_threshold : float
         Usage below which a code is revived (default: 1.0).
     dead_code_revival : bool
