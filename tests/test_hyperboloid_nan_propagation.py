@@ -94,3 +94,22 @@ def test_expmap_0_past_the_float32_norm_ceiling_has_an_infinite_time_coordinate(
     y_A = np.asarray(manifold.expmap_0(jnp.zeros(4, dtype=jnp.float32).at[1].set(length), 1.0))
     assert y_A[0] == np.inf, y_A
     assert y_A[1] > 0.0 and np.all(y_A[2:] == 0.0), y_A
+
+
+@pytest.mark.parametrize("dtype", _DTYPES, ids=_IDS)
+def test_a_lower_sheet_point_away_from_the_origin_gives_nan_in_the_polar_frame(dtype) -> None:
+    """A lower-sheet point (``x₀ < 0``) at scaled radius 3 through ``logmap``, ``ptransp`` and ``gyro_difference``.
+
+    The polar frame takes the root of ``u = x₀ + r``, which is negative there, so every output is NaN. 8398d6b floored
+    ``u`` at ``MIN_NORM`` and returned a finite, wrong ``logmap`` and ``ptransp``."""
+    manifold = Hyperboloid(dtype=dtype)
+    x_A = manifold.proj(jnp.asarray([0.0, 3.0, 0.0, 0.0], dtype=dtype), 1.0)
+    x_low_A = x_A.at[0].set(-x_A[0])
+    y_A = manifold.proj(jnp.asarray([0.0, 0.8, 1.2, -0.4], dtype=dtype), 1.0)
+    v_A = jnp.asarray([0.0, 0.1, 0.2, 0.3], dtype=dtype)
+    for name, out in (
+        ("logmap", manifold.logmap(y_A, x_low_A, 1.0)),
+        ("ptransp", manifold.ptransp(v_A, x_low_A, y_A, 1.0)),
+        ("gyro_difference", manifold.gyro_difference(x_low_A, y_A, 1.0)),
+    ):
+        assert np.all(np.isnan(np.asarray(out))), (name, out)
