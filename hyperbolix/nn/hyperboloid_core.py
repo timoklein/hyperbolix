@@ -314,14 +314,12 @@ def sinh_lift_to_hyperboloid(
     c = jnp.asarray(c, dtype=spatial_BO.dtype)  # the input's dtype decides, not a float64 `c`
     sqrt_c = jnp.sqrt(c)
     arg_BO = sqrt_c * spatial_BO
-    # Double `where` on `isfinite`: the inner one keeps a NaN out of the sinh VJP, so a diverged row cannot
-    # poison the finite rows' cotangents; the outer one routes a non-finite score around the clip, so the
-    # point comes out non-finite instead of saturated at ±sinh(v_max)/√c.
-    finite_BO = jnp.isfinite(arg_BO)
-    safe_arg_BO = jnp.where(finite_BO, arg_BO, jnp.zeros_like(arg_BO))
+    # The `where` routes a non-finite score around the clip, so the point comes out non-finite instead of
+    # saturated at ±sinh(v_max)/√c. A diverged row's derivatives are non-finite upstream of the score already, so
+    # sanitizing its argument to the sinh would not keep it out of the kernel gradient.
     # safe_sinh for its expm1 form, more accurate than XLA's CPU jnp.sinh for |x| >= 16; its overflow
     # clamp is redundant here, since the argument is already within ±v_max.
-    res_rem_BO = jnp.where(finite_BO, safe_sinh(clamp_to(safe_arg_BO, -v_max, v_max)) / sqrt_c, arg_BO)
+    res_rem_BO = jnp.where(jnp.isfinite(arg_BO), safe_sinh(clamp_to(arg_BO, -v_max, v_max)) / sqrt_c, arg_BO)
     return spatial_to_hyperboloid(res_rem_BO, c, eps=eps)
 
 

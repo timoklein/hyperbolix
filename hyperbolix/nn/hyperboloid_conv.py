@@ -20,7 +20,6 @@ from jaxtyping import Array, Float
 
 from hyperbolix.manifolds.hyperboloid import Hyperboloid, _compute_mlr_from_products
 from hyperbolix.utils.curvature import _inv_softplus
-from hyperbolix.utils.math_utils import MIN_NORM, floor_at
 from hyperbolix.utils.precision import MATMUL_PRECISION
 
 from ._helpers import _cast_params_to_input_dtype, as_pair, init_dtype
@@ -984,8 +983,9 @@ def _ilnn_conv_forward(
         window_strides=(1, *stride),
         padding=((0, 0), *pads_hw),
     )  # (B, H', W')
-    time_sq_BHW = 1.0 / c_m + scale_sq * window_sum_BHW
-    time_BHW = jnp.sqrt(floor_at(time_sq_BHW, MIN_NORM))
+    # At least 1/c up to rounding for points on the sheet, so the root needs no floor (off-sheet input or c < 0 can
+    # give NaN).
+    time_BHW = jnp.sqrt(1.0 / c_m + scale_sq * window_sum_BHW)  # (B, H', W')
 
     # ⟨LogCat spatial part, z_o⟩ for every patch: a convolution with the kernel in LogCat's block order.
     kernel_HWDO = kernel_OI.reshape(out_spatial, kernel_h, kernel_w, spatial_dim).transpose(1, 2, 3, 0)
