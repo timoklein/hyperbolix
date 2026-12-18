@@ -83,9 +83,15 @@ def _k_zero_eps(dtype: jnp.dtype) -> float:
 # ---------------------------------------------------------------------------
 
 
-def _sqrt_abs_k(k: ScalarCurvature) -> Float[Array, ""]:
-    """``√|k|`` floored to ``√MIN_NORM`` so ``1/√|k|`` never diverges (NaN-safe unselected branch)."""
-    return jnp.sqrt(floor_at(jnp.abs(jnp.asarray(k)), MIN_NORM))
+def _sqrt_abs_k(k: ScalarCurvature, series: Array) -> Float[Array, "..."]:
+    """``√|k|`` for the closed forms, with 1 in its place wherever ``series`` selects the series instead.
+
+    The closed forms are selected only where ``|k|`` (times ``x²``) is large enough to need them, so they take the
+    true ``√|k|`` however small ``|k|`` is; a floor on ``|k|`` would make them wrong at tiny ``|k|`` with large
+    ``x``. Where the series is selected, the 1 keeps the unselected closed form and its derivatives finite at
+    ``k = 0``, so ``√|k|`` is never differentiated there. Shaped like ``series``.
+    """
+    return jnp.sqrt(jnp.where(series, jnp.ones_like(series, dtype=jnp.result_type(k)), jnp.abs(jnp.asarray(k))))
 
 
 def _tan_k_zero_taylor(x: Float[Array, "..."], k: ScalarCurvature) -> Float[Array, "..."]:
@@ -115,19 +121,20 @@ def _use_taylor(x: Float[Array, "..."], k: ScalarCurvature) -> Array:
 
 def _tan_k(x: Float[Array, "..."], k: ScalarCurvature) -> Float[Array, "..."]:
     """κ-tangent: ``tanh(√|k|·x)/√|k|`` (k<0), ``tan(√k·x)/√k`` (k>0), Taylor (k→0). Paper ``tan_κ``."""
-    sqrt_abs_k = _sqrt_abs_k(k)
+    taylor = _use_taylor(x, k)
+    sqrt_abs_k = _sqrt_abs_k(k, taylor)
     scaled = sqrt_abs_k * x
     neg = tanh(scaled) / sqrt_abs_k
     # No clamp on the `tan` argument: a finite one wraps through the poles, as the sphere requires, and an
     # infinite one gives NaN rather than a finite point.
     pos = jnp.tan(scaled) / sqrt_abs_k
     nonzero = jnp.where(jnp.asarray(k) > 0, pos, neg)
-    return jnp.where(_use_taylor(x, k), _tan_k_zero_taylor(x, k), nonzero)
+    return jnp.where(taylor, _tan_k_zero_taylor(x, k), nonzero)
 
 
-def _artan_k_closed(x: Float[Array, "..."], k: ScalarCurvature) -> Float[Array, "..."]:
-    """``_artan_k`` without its Taylor branch, for a caller whose own series covers every row the gate selects."""
-    sqrt_abs_k = _sqrt_abs_k(k)
+def _artan_k_closed(x: Float[Array, "..."], k: ScalarCurvature, series: Array) -> Float[Array, "..."]:
+    """``_artan_k`` without its Taylor branch, for a caller whose own ``series`` mask covers the rows it selects."""
+    sqrt_abs_k = _sqrt_abs_k(k, series)
     scaled = sqrt_abs_k * x
     neg = atanh(scaled) / sqrt_abs_k
     pos = jnp.arctan(scaled) / sqrt_abs_k
@@ -136,7 +143,8 @@ def _artan_k_closed(x: Float[Array, "..."], k: ScalarCurvature) -> Float[Array, 
 
 def _artan_k(x: Float[Array, "..."], k: ScalarCurvature) -> Float[Array, "..."]:
     """κ-arctangent: ``atanh(√|k|·x)/√|k|`` (k<0), ``arctan(√k·x)/√k`` (k>0), Taylor (k→0). Paper ``tan_κ⁻¹``."""
-    return jnp.where(_use_taylor(x, k), _artan_k_zero_taylor(x, k), _artan_k_closed(x, k))
+    taylor = _use_taylor(x, k)
+    return jnp.where(taylor, _artan_k_zero_taylor(x, k), _artan_k_closed(x, k, taylor))
 
 
 def _artan_k_pair(r: Float[Array, "..."], s: Float[Array, "..."], k: ScalarCurvature) -> Float[Array, "..."]:
@@ -154,12 +162,15 @@ def _artan_k_pair(r: Float[Array, "..."], s: Float[Array, "..."], k: ScalarCurva
     ``c ≤ 0``. ``_dist`` and ``_sqdist`` call ``_artan_k_pair_closed``, the same without the Taylor branch,
     which their own series covers.
     """
-    return jnp.where(_use_taylor(r, k), _artan_k_zero_taylor(r, k), _artan_k_pair_closed(r, s, k))
+    taylor = _use_taylor(r, k)
+    return jnp.where(taylor, _artan_k_zero_taylor(r, k), _artan_k_pair_closed(r, s, k, taylor))
 
 
-def _artan_k_pair_closed(r: Float[Array, "..."], s: Float[Array, "..."], k: ScalarCurvature) -> Float[Array, "..."]:
-    """``_artan_k_pair`` without its Taylor branch."""
-    sqrt_abs_k = _sqrt_abs_k(k)
+def _artan_k_pair_closed(
+    r: Float[Array, "..."], s: Float[Array, "..."], k: ScalarCurvature, series: Array
+) -> Float[Array, "..."]:
+    """``_artan_k_pair`` without its Taylor branch, for a caller whose own ``series`` mask covers the rows it selects."""
+    sqrt_abs_k = _sqrt_abs_k(k, series)
     neg = asinh(sqrt_abs_k * s) / sqrt_abs_k
     pos = jnp.arctan(sqrt_abs_k * r) / sqrt_abs_k
     return jnp.where(jnp.asarray(k) > 0, pos, neg)
@@ -289,9 +300,9 @@ def _dist(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) ->
     u_sq = c * (num_sq / b_prod)  # signed
     series = _origin_series_mask(u_sq)  # False on NaN: a NaN pair takes the closed form and stays NaN
     near = 2.0 * (num / sqrt_bb) * _arsinhc_series(jnp.where(series, u_sq, jnp.zeros_like(u_sq)))
-    # Every branch of `_artan_k_pair_closed` has finite derivatives where the series is selected (its √|c|
-    # is floored), so it needs no safe arguments; the Möbius denominator is positive there (|u²| < 1/16).
-    return jnp.where(series, near, 2.0 * _artan_k_pair_closed(num / denom, num / sqrt_bb, -c))
+    # Where the series is selected `_artan_k_pair_closed` takes √|c| = 1, so its derivatives stay finite; the Möbius
+    # denominator is positive there (|u²| < 1/16).
+    return jnp.where(series, near, 2.0 * _artan_k_pair_closed(num / denom, num / sqrt_bb, -c, series))
 
 
 def _sqdist(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
@@ -319,7 +330,7 @@ def _sqdist(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) 
     ratio = _arsinhc_series(jnp.where(series, u_sq, zero))  # its argument is inside the seam
     near = 4.0 * ((s_sq * ratio) * ratio)
     num = jnp.sqrt(jnp.where(series, jnp.ones_like(diff_sq), diff_sq))
-    far_dist = 2.0 * _artan_k_pair_closed(num / denom, num / jnp.sqrt(b_prod), -c)
+    far_dist = 2.0 * _artan_k_pair_closed(num / denom, num / jnp.sqrt(b_prod), -c, series)
     return jnp.where(series, near, far_dist * far_dist)
 
 
@@ -337,7 +348,7 @@ def _dist_0(x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
     z_sq = c * x_sq  # signed
     series = _origin_series_mask(z_sq)
     near = 2.0 * x_norm * _artanhc_series(jnp.where(series, z_sq, jnp.zeros_like(z_sq)))
-    return jnp.where(series, near, 2.0 * _artan_k_closed(x_norm, k))
+    return jnp.where(series, near, 2.0 * _artan_k_closed(x_norm, k, series))
 
 
 def _expmap(v: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:

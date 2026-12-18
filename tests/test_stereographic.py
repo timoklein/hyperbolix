@@ -1177,3 +1177,28 @@ def test_antipode_of_the_origin(dtype):
         np.testing.assert_array_equal(np.asarray(m.antipode(origin, c)), np.zeros(3))
         jac = jax.jacobian(lambda z, c=c: m.antipode(z, c))(origin)
         np.testing.assert_array_equal(np.asarray(jac), -np.eye(3))
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+@pytest.mark.parametrize("sign", [1.0, -1.0], ids=["ball", "sphere"])
+@pytest.mark.parametrize("scaled", [1.0, 3.0])
+def test_closed_forms_at_a_tiny_curvature_use_its_true_root(dtype, sign, scaled):
+    """At ``|c| = 1e-20`` a point at scaled distance ``√|c|·d`` of 1 or 3 from the origin lies at ``‖x‖ ≈ 1e10``,
+    where the closed forms are selected. They must read the true ``√|c| = 1e-10``: with ``|c|`` floored at 1e-15
+    float32 ``dist_0`` returned scaled distance 0.0453 for 1. ``x`` and ``-x`` lie on one geodesic through the
+    origin, ``2·√|c|·d`` apart on the ball and ``min(2·√|c|·d, 2π - 2·√|c|·d)`` on the sphere. The gradients in ``x``
+    and the ``c``-gradients of ``dist_0`` and ``dist`` are finite; that of ``sqdist`` is about ``d²/|c| ≈ 1e40`` here,
+    past float32's range."""
+    c = sign * 1e-20
+    manifold = Stereographic(dtype=dtype)
+    sqrt_c = np.sqrt(abs(c))
+    half = np.tanh(scaled / 2) if sign > 0 else np.tan(scaled / 2)
+    x_D = jnp.asarray(half / sqrt_c * np.array([0.6, 0.8, 0.0]), dtype)
+    np.testing.assert_allclose(float(manifold.dist_0(x_D, c)) * sqrt_c, scaled, rtol=1e-5)
+    pair = 2 * scaled if sign > 0 else min(2 * scaled, 2 * np.pi - 2 * scaled)
+    np.testing.assert_allclose(float(manifold.dist(x_D, -x_D, c)) * sqrt_c, pair, rtol=1e-5)
+    np.testing.assert_allclose(float(manifold.sqdist(x_D, -x_D, c)) * abs(c), pair**2, rtol=2e-5)
+    c_arr = jnp.asarray(c, dtype)
+    grads = jax.grad(lambda xx, cc: manifold.dist_0(xx, cc) + manifold.dist(xx, -xx, cc), argnums=(0, 1))(x_D, c_arr)
+    grads += (jax.grad(manifold.sqdist)(x_D, -x_D, c_arr),)
+    assert all(bool(jnp.all(jnp.isfinite(g))) for g in grads), grads
