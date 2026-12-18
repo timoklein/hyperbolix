@@ -358,8 +358,7 @@ def _tangent_at_origin_cartesian(
     # `_beta_inv(cartesian_x, c)`, selected rather than recomputed: 1 at the zero vector.
     beta_inv = jnp.where(near_origin, beta_inv, jnp.ones_like(beta_inv))
     xv = jnp.dot(cartesian_x, v, precision=MATMUL_PRECISION)
-    # Cast c: a strongly typed float64 curvature must not promote float32 points (the split arm does not).
-    return v - (jnp.asarray(c, dtype=x.dtype) * xv / (beta_inv * (beta_inv + 1.0))) * cartesian_x
+    return v - (c * xv / (beta_inv * (beta_inv + 1.0))) * cartesian_x
 
 
 def _tangent_inner(
@@ -396,8 +395,9 @@ def _tangent_inner(
     beta_inv = _beta_inv(x, c)  # 1/β_x = √(1 + c‖x‖²) ≥ 1, so no floor is needed
     polar = jnp.dot(perp_u_D, perp_v_D, precision=MATMUL_PRECISION) + (radial_u / beta_inv) * (radial_v / beta_inv)
     # A base point near the origin takes the Cartesian chart, for the derivative with respect to x:
-    # see `_tangent_at_origin_cartesian`.
-    near_origin = jnp.sqrt(jnp.asarray(c, dtype=x.dtype)) * safe_norm(x) <= 1e-1  # the hyperboloid's `_NEAR_ORIGIN`
+    # see `_tangent_at_origin_cartesian`. √c·‖x‖ <= 0.1 (the hyperboloid's `_NEAR_ORIGIN`) is tested squared: no
+    # derivative flows through a comparison, and an overflowed sum is inf, which takes the polar arm.
+    near_origin = c * jnp.sum(x * x) <= 1e-2
     cartesian = jnp.dot(
         _tangent_at_origin_cartesian(u, x, beta_inv, near_origin, c),
         _tangent_at_origin_cartesian(v, x, beta_inv, near_origin, c),
@@ -427,9 +427,9 @@ def _tangent_norm(v: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurva
     beta_inv = _beta_inv(x, c)
     polar = safe_hypot_norm(perp_D, radial / beta_inv)
     # A base point near the origin takes the Cartesian chart, for the derivative with respect to x:
-    # see `_tangent_at_origin_cartesian`. `safe_norm` keeps the exact zero and the zero gradient at
-    # v = 0.
-    near_origin = jnp.sqrt(jnp.asarray(c, dtype=x.dtype)) * safe_norm(x) <= 1e-1  # the hyperboloid's `_NEAR_ORIGIN`
+    # see `_tangent_at_origin_cartesian`; the test is `_tangent_inner`'s. `safe_norm` keeps the exact zero and the
+    # zero gradient at v = 0.
+    near_origin = c * jnp.sum(x * x) <= 1e-2
     cartesian = safe_norm(_tangent_at_origin_cartesian(v, x, beta_inv, near_origin, c))
     return jnp.where(near_origin, cartesian, polar)
 
