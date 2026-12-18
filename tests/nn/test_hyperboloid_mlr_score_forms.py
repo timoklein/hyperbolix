@@ -826,14 +826,14 @@ FGG_EPS = 1e-7  # the layer's default `eps`
 
 def _np_fgg_logits(x_s_BD, w_DK, b_K, c, eps=FGG_EPS) -> np.ndarray:
     """The direct FGG head in NumPy float64, on the sheet: column ``k`` of ``V`` is ``(-n·sinh beta, w·cosh beta)``,
-    ``n = √(‖w‖² + eps)``, ``beta = clip(-√c·b·g/n, ±100)``, ``g = ‖w‖²/(‖w‖² + eps)``."""
+    ``n = √(‖w‖² + eps)``, ``beta = -√c·b·g/n``, ``g = ‖w‖²/(‖w‖² + eps)``."""
     x_s_BD, w_DK, b_K = (np.asarray(t, np.float64) for t in (x_s_BD, w_DK, b_K))
     c = float(c)
     sqrt_c = np.sqrt(c)
     x0_B1 = np.sqrt(1.0 / c + np.sum(x_s_BD**2, axis=-1, keepdims=True))
     norm_sq_K = np.sum(w_DK**2, axis=0)
     n_K = np.sqrt(norm_sq_K + eps)
-    beta_K = np.clip(-sqrt_c * b_K * (norm_sq_K / (norm_sq_K + eps)) / n_K, -100.0, 100.0)
+    beta_K = -sqrt_c * b_K * (norm_sq_K / (norm_sq_K + eps)) / n_K
     mink_BK = -x0_B1 * n_K * np.sinh(beta_K) + np.cosh(beta_K) * (x_s_BD @ w_DK)
     return np.arcsinh(sqrt_c * mink_BK) / sqrt_c
 
@@ -890,7 +890,9 @@ def test_fgg_unknown_score_form_raises_and_default_is_direct():
 @pytest.mark.parametrize("c", [0.1, 1.0, 2.5])
 def test_fgg_combined_equals_the_direct_form_in_float64(c):
     """Random points at scaled radius up to 8, both signs of ``q``, offsets of both signs and exactly zero
-    (``b = 0``), the origin, a point inside the switch radius, a zero kernel column and a short one."""
+    (``b = 0``), the origin, a point inside the switch radius, a zero kernel column and a short one. The short
+    column's offset is scaled to ``|beta|`` between 250 and 345, past the former clip at 100 and inside float64's
+    ``sinh`` range."""
     rng = np.random.default_rng(int(10 * c) + 1)
     x_s_BD = rng.standard_normal((64, 7))
     x_s_BD *= (np.sinh(rng.uniform(0.0, 8.0, (64, 1))) / np.sqrt(c)) / np.linalg.norm(x_s_BD, axis=-1, keepdims=True)
@@ -901,6 +903,7 @@ def test_fgg_combined_equals_the_direct_form_in_float64(c):
     w_DK[:, 5] *= 1e-4  # ‖w‖ comparable to √eps: the gate and the deficit are far from 0 and 1
     b_K = rng.uniform(-3.0, 3.0, 9)
     b_K[:2] = 0.0
+    b_K[5] *= 0.2 / np.sqrt(c)  # the short column's beta stays inside float64's sinh range at every c
     ref_BK = _np_fgg_logits(x_s_BD, w_DK, b_K, c)
     assert (ref_BK > 0).any() and (ref_BK < 0).any()
     x_BA = _lift(jnp.asarray(x_s_BD), c)
