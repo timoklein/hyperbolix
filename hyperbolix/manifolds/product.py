@@ -16,7 +16,7 @@ import jax.numpy as jnp
 from jax.typing import DTypeLike
 from jaxtyping import Array, Float
 
-from ..utils.math_utils import floor_at, safe_norm, safe_sqrt
+from ..utils.math_utils import safe_norm, safe_sqrt
 from ._base import ManifoldBase, _point_dim
 from .protocol import Curvature, ScalarCurvature
 
@@ -347,9 +347,10 @@ class ProductManifold:
     ) -> Float[Array, ""]:
         """Riemannian norm (sqrt of tangent inner product with itself).
 
-        ``safe_sqrt``: at ``v = 0`` a bare ``sqrt`` has an infinite derivative and the gradient is NaN.
+        ``safe_sqrt``: at ``v = 0`` a bare ``sqrt`` has an infinite derivative and the gradient is NaN. Every
+        factor's ``tangent_inner(v, v)`` is a sum of non-negative terms, so no floor is needed.
         """
-        return safe_sqrt(floor_at(self.tangent_inner(v, v, x, c), 0.0))
+        return safe_sqrt(self.tangent_inner(v, v, x, c))
 
     def egrad2rgrad(
         self,
