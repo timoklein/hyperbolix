@@ -49,6 +49,7 @@ from ..utils.math_utils import (
     _scalar_mul_ratio,
     _sinhc,
     _tanhc,
+    _tanhc_series,
     asinh,
     atanh,
     cosh,
@@ -934,7 +935,11 @@ def _busemann(x: Float[Array, "dim"], v: Float[Array, "dim"], c: ScalarCurvature
 
 
 def _busemann_tangent_core(
-    h: Float[Array, ""], v_norm: Float[Array, ""], v: Float[Array, "dim"], omega: Float[Array, "dim"]
+    h: Float[Array, ""],
+    v_norm: Float[Array, ""],
+    v: Float[Array, "dim"],
+    omega: Float[Array, "dim"],
+    h_per_norm: Float[Array, ""] | None = None,
 ) -> Float[Array, ""]:
     """``√c·B^ω`` of the point at scaled radius ``2h`` in direction ``v/v_norm``, without forming it.
 
@@ -950,26 +955,45 @@ def _busemann_tangent_core(
     ``log cosh 2h``, continuous across the seam. Why each form sits on its side of ``h = 1``:
     ``_busemann_tangent``.
 
+    With ``h_per_norm = h/‖v‖`` the ``h ≤ 1`` form takes ``tanh(h)/‖v‖`` and ``tanh²(h)`` from the series
+    of ``tanh(h)/h`` in the polynomial ``h² = Σ(h_per_norm·v)²`` below the series seam (``h² < 1/16``), so
+    its second derivative at ``v = 0`` keeps the curvature of ``2·log cosh h``, which ``h`` built from the
+    floored norm drops. Without it, value and first derivative are still right at ``v = 0``.
+
     Args:
         h: Half the point's scaled radius, built from ``v_norm``
         v_norm: ``‖v‖`` floored at ``MIN_NORM``
         v: Direction vector (only ``v/v_norm`` enters), shape (dim,)
         omega: Unit ideal direction, or the zero vector, shape (dim,)
+        h_per_norm: ``h/‖v‖`` (``√c`` or ``√c/2``), for the series near ``v = 0``; ``None`` skips the series
 
     Returns:
         ``√c·B^ω`` of that point, scalar
     """
     far = h > 1.0
-    tanh_h = tanh(h)
-    w = (jnp.where(far, 1.0, tanh_h) / v_norm) * v  # h > 1: v̂;  h ≤ 1: tanh(h)·v̂
+    # The h ≤ 1 form reads h ≤ 1 on every row (double `where`), so its offset -log1p(-tanh²h) stays finite
+    # on the far rows, whatever `tanh` returns at large arguments.
+    tanh_h = tanh(jnp.where(far, jnp.ones_like(h), h))
+    ratio = jnp.where(far, 1.0, tanh_h) / v_norm  # h > 1: 1/‖v‖;  h ≤ 1: tanh(h)/‖v‖
+    tanh_sq = tanh_h**2
+    if h_per_norm is not None:
+        # h² as a polynomial in v: `h_per_norm` multiplies before squaring, so a huge v overflows only the
+        # squares, whose cotangent is zero off the series, never their finite derivative.
+        h_sq = jnp.sum((h_per_norm * v) ** 2)
+        series = _origin_series_mask(h_sq)
+        h_sq_series = jnp.where(series, h_sq, jnp.zeros_like(h_sq))
+        tanhc = _tanhc_series(h_sq_series)  # tanh(h)/h
+        ratio = jnp.where(series, h_per_norm * tanhc, ratio)
+        tanh_sq = jnp.where(series, (h_sq_series * tanhc) * tanhc, tanh_sq)
+    w = ratio * v  # h > 1: v̂;  h ≤ 1: tanh(h)·v̂
     n = jnp.sum((omega - w) ** 2) + _zero_direction_deficit(omega)
     # Both forms as offset + log(n + shift) with per-point offset and shift, so the pair's cotangent
     # is 1/(n + shift); `log(a + b·n)` recomputes the per-point `b` for every element of the backward
     # pass. The h > 1 form reads `h` floored at the seam, because it divides by 1 - e^{-4h} = 0 at
-    # v = 0 and the unselected `where` branch must stay finite. The h ≤ 1 offset
-    # 2·log(cosh h) = -log(1 - tanh²h) is finite because `tanh` caps its output at 1 - 10·eps.
+    # v = 0 and the unselected `where` branch must stay finite. The h ≤ 1 offset is
+    # 2·log(cosh h) = -log1p(-tanh²h).
     exp_m4h = jnp.exp(-4.0 * floor_at(h, 1.0))
-    offset = jnp.where(far, 2.0 * h + jnp.log(0.25 * (1.0 - exp_m4h)), -jnp.log1p(-(tanh_h**2)))
+    offset = jnp.where(far, 2.0 * h + jnp.log(0.25 * (1.0 - exp_m4h)), -jnp.log1p(-tanh_sq))
     shift = jnp.where(far, 4.0 * exp_m4h / (1.0 - exp_m4h), 0.0)
     return offset + jnp.log(n + shift)
 
@@ -984,8 +1008,9 @@ def _busemann_tangent(v: Float[Array, "dim"], omega: Float[Array, "dim"], c: Sca
     only a row exactly on ``ω`` past ``t ≈ 22`` in float32 returns ``-inf``. It cannot serve near the
     origin, where its ``t`` and ``v̂`` have cone singularities whose derivatives cancel only in the
     sum. The ``t ≤ 1`` form is smooth there, and ``‖ω - tanh(t)·v̂‖ >= 1 - tanh(1) = 0.24`` bounds its
-    rounding. For ``ω`` aligned with ``v̂`` the float32 input and kernel gradients are off by 0.1 or
-    more from ``t = 5``, as on the ball route.
+    rounding; below ``t = 1/4`` it is a series in ``c‖v‖²``, so the Hessian at ``v = 0`` is right. For
+    ``ω`` aligned with ``v̂`` the float32 input and kernel gradients are off by 0.1 or more from ``t = 5``,
+    as on the ball route.
 
     ``ω`` must be unit or the zero vector. The ``t > 1`` form uses ``‖ω‖ = 1``, so its ``ω``-gradient
     differs from the ball route's by a multiple of ``ω``, which the row normalization of the Busemann
@@ -997,10 +1022,11 @@ def _busemann_tangent(v: Float[Array, "dim"], omega: Float[Array, "dim"], c: Sca
         c: Curvature (positive)
     """
     sqrt_c = jnp.sqrt(c)
-    # The only reduction over the point. The floor makes tanh(t)/‖v‖ = √c at v = 0.
+    # The only reduction over the point besides the series argument. The floor makes tanh(t)/‖v‖ finite
+    # at v = 0 in the closed form.
     v_norm = floor_at(safe_norm(v), MIN_NORM)
     # h = t: this `expmap_0` reaches scaled radius 2t, and `w` is then √c·expmap_0(v) for t ≤ 1.
-    return _busemann_tangent_core(sqrt_c * v_norm, v_norm, v, omega) / sqrt_c
+    return _busemann_tangent_core(sqrt_c * v_norm, v_norm, v, omega, h_per_norm=sqrt_c) / sqrt_c
 
 
 # ---------------------------------------------------------------------------
