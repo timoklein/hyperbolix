@@ -1113,3 +1113,23 @@ def test_gyro_difference_of_a_close_pair_keeps_its_component_along_the_base_ray(
             worst, abs(float(np.dot(np.asarray(got_A, dtype=np.float64)[1:], x_hat_D)) - expected_along) / expected_norm
         )
     assert worst <= 128 * float(jnp.finfo(dtype).eps), f"a={a}: {worst:.3e} of the result's norm along the base ray"
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+@pytest.mark.parametrize("time_slot", [0.5, 1.0, 3.0])
+def test_hyperboloid_expmap_0_ignores_the_time_slot(dtype, time_slot):
+    """``Hyperboloid.expmap_0`` reads only the spatial part, as ``expmap``, ``ptransp_0`` and ``tangent_norm`` do: a
+    time slot ``v₀ = time_slot·‖v_s‖`` gives the result of ``v₀ = 0`` bit for bit, and the result of ``expmap`` at
+    the origin. The Minkowski norm ``√max(‖v_s‖² - v₀², 0)`` sent the rows with ``|v₀| ≥ ‖v_s‖`` to the origin."""
+    manifold = Hyperboloid(dtype=dtype)
+    c = 0.7
+    v_s_BD = jnp.asarray(np.random.default_rng(3).standard_normal((8, 5)), dtype)
+    v0_B1 = time_slot * jnp.linalg.norm(v_s_BD, axis=-1, keepdims=True)
+    with_time_BA = jnp.concatenate([v0_B1, v_s_BD], axis=-1)
+    expmap_0 = jax.vmap(manifold.expmap_0, in_axes=(0, None))
+    expected_BA = expmap_0(manifold.embed_spatial_0(v_s_BD), c)
+    np.testing.assert_array_equal(np.asarray(expmap_0(with_time_BA, c)), np.asarray(expected_BA))
+    origin_A = manifold.embed_spatial_0(jnp.zeros((5,), dtype)).at[0].set(1 / np.sqrt(c))
+    via_expmap_BA = jax.vmap(manifold.expmap, in_axes=(0, None, None))(with_time_BA, origin_A, c)
+    rtol = 4e-6 if dtype == jnp.float32 else 1e-12
+    np.testing.assert_allclose(np.asarray(via_expmap_BA), np.asarray(expected_BA), rtol=rtol)

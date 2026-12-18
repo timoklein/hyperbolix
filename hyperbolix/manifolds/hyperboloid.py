@@ -887,14 +887,15 @@ def _expmap(v: Float[Array, "dim_plus_1"], x: Float[Array, "dim_plus_1"], c: Sca
 def _expmap_0(v: Float[Array, "dim_plus_1"], c: ScalarCurvature) -> Float[Array, "dim_plus_1"]:
     """Exponential map from the origin (Ganea et al. 2018).
 
-    Past a float32 tangent norm of 1.8e19 the result's time coordinate is ``inf``.
+    The time slot ``v₀`` is ignored, as in ``_expmap`` and ``_ptransp_0``: a tangent vector at the origin has
+    ``v₀ = 0``, and its norm is that of the spatial part. Past a float32 tangent norm of 1.8e19 the result's time
+    coordinate is ``inf``.
 
     Args:
-        v: Tangent vector at origin in ambient representation, shape (dim+1,)
-            (first component should be 0)
+        v: Tangent vector at origin in ambient representation, shape (dim+1,); the time slot is ignored
         c: Curvature (positive)
     """
-    v_sqnorm = floor_at(_minkowski_inner(v, v), 0.0)
+    v_sqnorm = jnp.dot(v[1:], v[1:], precision=MATMUL_PRECISION)
     # sinh(z)/z as `_sinhc` of the polynomial z² = c·‖v‖²_L, so every derivative in v and c is right at
     # v = 0; do not floor z instead. The closed form's `sqrt` gets 1 where the series is selected.
     z_sq = c * v_sqnorm
@@ -1889,7 +1890,7 @@ class Hyperboloid(ManifoldBase):
         return _expmap(self._cast(v), self._cast(x), self._cast_c(c))
 
     def expmap_0(self, v: Float[Array, "dim_plus_1"], c: ScalarCurvature) -> Float[Array, "dim_plus_1"]:
-        """Exponential map from the origin."""
+        """Exponential map from the origin; the time slot of ``v`` is ignored."""
         return _expmap_0(self._cast(v), self._cast_c(c))
 
     def retraction(
