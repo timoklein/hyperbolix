@@ -34,7 +34,6 @@ from hyperbolix.utils import precision
 from hyperbolix.utils.math_utils import (
     clamp_to,
     floor_at,
-    safe_hypot_norm,
 )
 from hyperbolix.utils.math_utils import cosh as safe_cosh
 from hyperbolix.utils.math_utils import sinh as safe_sinh
@@ -103,11 +102,10 @@ def _spacelike_offsets(
     # The weight's dtype decides: a float64 `c` must not promote a float32 V under x64.
     c = jnp.asarray(c, dtype=U_IO.dtype)
 
-    # `safe_hypot_norm(w, sqrt(eps))` equals `sqrt(sum(w**2) + eps)` bit for bit but never forms the
-    # square, so a large column cannot overflow. The `eps` floor stays: `norm_O` is a divisor, and the
-    # gate below uses the same `eps`.
-    norm_sq_O = jnp.sum(U_IO**2, axis=0)  # (O,) -- gate only, never square-rooted
-    norm_O = safe_hypot_norm(U_IO.T, jnp.sqrt(jnp.asarray(eps, dtype=U_IO.dtype)))  # (O,)
+    # One sum of squares serves the norm and the gate. No overflow-free norm: where `‖w‖²` overflows the gate
+    # is inf/inf = NaN, which no rescaled norm could rescue. The `eps` floor stays: `norm_O` is a divisor.
+    norm_sq_O = jnp.sum(U_IO**2, axis=0)  # (O,)
+    norm_O = jnp.sqrt(norm_sq_O + eps)  # (O,)
 
     # Smooth gate: 0 for a zero column (no weight, no bias transport), ~1 otherwise.
     gate_O = norm_sq_O / (norm_sq_O + eps)  # (O,)
