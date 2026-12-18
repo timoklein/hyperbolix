@@ -177,6 +177,48 @@ def test_sinh():
     assert jnp.abs(result_extreme[2]) < 1e-10  # sinh(0) = 0
 
 
+def test_sinh_cosh_follow_float64_up_to_the_exp_overflow():
+    """float32 ``sinh``/``cosh`` and their derivatives match float64 up to 88.72, where float32 ``exp`` overflows.
+
+    The argument clip sits at ``log(finfo.max)`` rounded down to a float32 number (88.72283), whose ``exp`` is
+    finite while the next float32 number's is not. Fails on 2.1.0, which clipped at ``0.99·log(finfo.max) = 87.84``:
+    on [87.84, 88.72] the value was 15 % low at 88.0 and 58 % low at 88.7, with derivative 0, although ``exp`` was
+    still finite there. Past the bound both still saturate with derivative 0 (``test_cosh``, ``test_smooth_clamp.py``).
+    """
+    from hyperbolix.utils.math_utils import _exp_overflow_bound
+
+    bound = _exp_overflow_bound(jnp.float32)
+    assert np.isfinite(np.exp(np.float32(bound)))
+    with np.errstate(over="ignore"):
+        assert not np.isfinite(np.exp(np.nextafter(np.float32(bound), np.float32(np.inf))))
+    xs = (87.9, 88.0, 88.3, 88.6, 88.7, bound)
+    for fn in (sinh, cosh):
+        for x in xs:
+            v32, g32 = (float(f(jnp.float32(x))) for f in (fn, jax.grad(fn)))
+            x64 = float(np.float32(x))
+            v64, g64 = (float(f(jnp.float64(x64))) for f in (fn, jax.grad(fn)))
+            assert v32 == pytest.approx(v64, rel=1e-5), f"{fn.__name__}({x})"
+            assert g32 == pytest.approx(g64, rel=1e-5), f"{fn.__name__}'({x})"
+
+
+def test_halfspace_float32_expmap_reaches_the_float_range():
+    """A float32 HalfSpace step of scaled length 87.9 or 88.0 from ``o = e_n`` lands at that distance.
+
+    HalfSpace documents pair distances up to 88.7 (float32). A horizontal step of length θ divides the height by
+    ``cosh θ``, through ``math_utils.cosh``. Fails on 2.1.0, whose clip at 87.84 returned the same point, at distance
+    87.836, for every longer step. A step much past 88 makes the height subnormal, which XLA:CPU flushes to 0, so
+    there the distance is ``inf``, not a finite wrong value.
+    """
+    from hyperbolix.manifolds import HalfSpace
+
+    h32, h64 = HalfSpace(dtype=jnp.float32), HalfSpace(dtype=jnp.float64)
+    o = jnp.asarray([0.0, 0.0, 1.0], jnp.float32)
+    for theta in (87.9, 88.0):
+        y32 = h32.expmap(jnp.asarray([0.6 * theta, 0.8 * theta, 0.0], jnp.float32), o, 1.0)
+        d = float(h64.dist(o.astype(jnp.float64), y32.astype(jnp.float64), 1.0))
+        assert d == pytest.approx(theta, rel=1e-5), f"θ = {theta}: distance {d}"
+
+
 def test_sinh_cosh_f64_ulp_accuracy():
     """Regression test for XLA's CPU sinh/cosh float64 accuracy hole.
 

@@ -11,6 +11,7 @@ from fractions import Fraction
 import jax
 import jax.nn as nn
 import jax.numpy as jnp
+import numpy as np
 from jax.typing import ArrayLike
 from jaxtyping import Array, Bool, Float
 
@@ -506,15 +507,31 @@ def _cosh_stable_jvp(primals, tangents):
     return _cosh_stable(x), (0.5 * (jnp.expm1(x) - jnp.expm1(-x))) * t
 
 
+def _exp_overflow_bound(dtype) -> float:
+    """The largest ``dtype`` number at or below ``log(finfo.max)``, so ``exp`` of it is finite.
+
+    88.72283 in float32, 709.78271 in float64, 88.5 in bfloat16. Rounded down, not to nearest: the
+    float32 number nearest to ``log(finfo.max)`` lies above it, and ``exp`` of it overflows. At the
+    bound ``exp`` stays below ``finfo.max`` by a relative 61 eps in float32 and 106 eps in float64,
+    far more than a backend's rounding of ``exp``.
+    """
+    log_max = math.log(float(jnp.finfo(dtype).max))
+    bound = np.asarray(log_max, dtype=dtype)
+    if float(bound) > log_max:
+        bound = np.nextafter(bound, np.zeros_like(bound))
+    return float(bound)
+
+
 @_jit
 def cosh(x: Float[Array, "..."]) -> Float[Array, "..."]:
-    """Hyperbolic cosine with its argument clipped at ``±0.99·log(finfo.max)`` against overflow.
+    """Hyperbolic cosine with its argument clipped where ``exp(x)`` overflows.
 
-    The clip (about ±87.8 in float32, ±702.7 in float64) is the identity in value and gradient
-    wherever the result does not overflow; past it the gradient is 0. A hard clip rather than
-    ``smooth_clamp`` costs nothing and matches the domain guards of ``acosh`` and ``atanh``. The
-    value is ``(exp(x) + exp(-x))/2``, more accurate than XLA:CPU's ``jnp.cosh``, and a custom JVP
-    takes the derivative from the cancellation-free ``(expm1(x) - expm1(-x))/2``.
+    The clip, at ``±log(finfo.max)`` rounded down (±88.72 in float32, ±709.78 in float64), is the
+    identity in value and gradient wherever ``exp(|x|)`` is finite. Past it the value saturates at
+    about ``finfo.max/2`` and the gradient is 0; ``cosh`` itself overflows only ``log 2`` further
+    out. A hard clip rather than ``smooth_clamp`` costs nothing. The value is
+    ``(exp(x) + exp(-x))/2``, more accurate than XLA:CPU's ``jnp.cosh``, and a custom JVP takes the
+    derivative from the cancellation-free ``(expm1(x) - expm1(-x))/2``.
 
     Parameters
     ----------
@@ -526,8 +543,7 @@ def cosh(x: Float[Array, "..."]) -> Float[Array, "..."]:
     Array
         ``cosh(x)`` with the argument clipped.
     """
-    # cosh(x) ≈ exp(x)/2 for large x, so the overflow boundary is x = log(max).
-    clamp = jnp.log(jnp.finfo(x.dtype).max) * 0.99
+    clamp = _exp_overflow_bound(x.dtype)
     x = clamp_to(x, -clamp, clamp)
     # Exp-form value, more accurate than XLA:CPU's cosh; the custom_jvp above keeps the derivative on the
     # expm1-form sinh instead of the cancelling exp-form derivative.
@@ -536,7 +552,7 @@ def cosh(x: Float[Array, "..."]) -> Float[Array, "..."]:
 
 @_jit
 def sinh(x: Float[Array, "..."]) -> Float[Array, "..."]:
-    """Hyperbolic sine with its argument clipped at ``±0.99·log(finfo.max)`` against overflow.
+    """Hyperbolic sine with its argument clipped where ``exp(x)`` overflows.
 
     The clip behaves as in ``cosh``. The value is the cancellation-free
     ``(expm1(x) - expm1(-x))/2``, accurate near zero and more accurate than XLA:CPU's ``jnp.sinh``;
@@ -552,8 +568,7 @@ def sinh(x: Float[Array, "..."]) -> Float[Array, "..."]:
     Array
         ``sinh(x)`` with the argument clipped.
     """
-    # sinh(x) ≈ exp(x)/2 for large x, so the overflow boundary is x = log(max).
-    clamp = jnp.log(jnp.finfo(x.dtype).max) * 0.99
+    clamp = _exp_overflow_bound(x.dtype)
     x = clamp_to(x, -clamp, clamp)
     # expm1 form: cancellation-free everywhere. Its autodiff derivative is already the accurate exp-form
     # cosh, so no custom_jvp is needed (contrast cosh above).
