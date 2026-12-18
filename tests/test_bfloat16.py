@@ -6,20 +6,21 @@ bfloat16 machine epsilon (``2**-7``), relative to ``max(1, |float64 result|)``, 
 over a point's coordinates. The manifold inputs sit at a moderate scaled radius
 ``a = sqrt|c| * d <= 1.5`` from the origin. There bfloat16 is accurate on every model; further
 out, as in float32, the two-point error grows with the radius (``eps * sinh(a)`` on the
-hyperboloid), and the bfloat16 ``tanh`` clip below caps the ball models.
+hyperboloid), and the ball models stop at their cap (below).
 
 Measured on CPU (256 draws per op, ``a`` uniform in ``[0.1, 1.5]``): the worst op is the
 spherical Stereographic ``ptransp`` at 5.1 eps, then Hyperboloid ``logmap`` at 4.8 eps,
 ProperVelocity ``logmap`` at 4.2 eps and Klein ``expmap`` at 3.8 eps; every other op stays under
 3.3 eps. ``math_utils`` stays under 0.9 eps on the domains below.
 
-The bfloat16 ``tanh`` clip. ``math_utils.tanh`` clips its output to ``1 - 10 * eps``, which is
-``0.921875`` in bfloat16 (``atanh`` clips its input to the same bound). The ball models' origin
-maps run through it, so a bfloat16 ``Poincare.expmap_0`` cannot place a point past
-``sqrt(c) * ||x|| = 0.921875``, scaled radius ``2 * atanh(0.921875) = 3.20``, and a bfloat16
-``Klein.expmap_0`` stops at ``atanh(0.921875) = 1.60``. Past the clip the radial derivative is 0.
-``test_ball_expmap_0_bfloat16_clip`` and ``test_bfloat16_domain_clips`` pin this behaviour. float16 is not supported and is not
-tested here.
+The bfloat16 margins. The ball models cap ``sqrt(c) * ||x||`` at ``1 - eps**0.75``, ``0.97265625``
+after bfloat16 rounding. ``math_utils.atanh`` clamps its input at ``1 - eps**0.75 / 2``,
+``0.98828125`` after rounding, four bfloat16 numbers above the cap, and ``math_utils.tanh`` has no
+output clip (its clipped input keeps it at most ``1 - eps = 0.9921875``). So the cap is what binds:
+a bfloat16 ``Poincare.expmap_0`` reaches scaled radius ``2 * atanh(0.97265625) = 4.28`` and a
+bfloat16 ``Klein.expmap_0`` ``atanh(0.97265625) = 2.14``, with the right ``dist_0`` gradient up to
+the cap. ``test_ball_expmap_0_bfloat16_reaches_the_cap`` and ``test_bfloat16_domain_clips`` pin
+this behaviour. float16 is not supported and is not tested here.
 
 Dimension key: N points  D point dim (ambient for the hyperboloid)
 """
@@ -46,7 +47,9 @@ from hyperbolix.utils import math_utils as mu
 BF16 = jnp.bfloat16
 F64 = jnp.float64
 EPS_BF16 = float(jnp.finfo(BF16).eps)  # 2**-7
-TANH_CLIP_BF16 = 1.0 - 10.0 * EPS_BF16  # 0.921875, exactly representable in bfloat16
+TANH_MAX_BF16 = 1.0 - EPS_BF16  # 0.9921875, the largest bfloat16 output of `tanh`
+ATANH_CLAMP_BF16 = 0.98828125  # 1 - EPS_BF16**0.75 / 2 rounded to bfloat16: `atanh`'s input clamp
+BALL_CAP_BF16 = 0.97265625  # 1 - EPS_BF16**0.75 rounded to bfloat16: the ball models' cap on sqrt(c) * ||x||
 
 # Error bounds in units of EPS_BF16, above the worst errors measured (module docstring): 0.9 and 5.1.
 MATH_UTILS_TOL = 2.0
@@ -77,7 +80,7 @@ def _vectors(seed, scale=1.0):
 
 
 # name -> (fn of the bfloat16-or-float64 inputs, bfloat16 inputs). Domains stay inside the bfloat16
-# clips (test_bfloat16_domain_clips): tanh below atanh(0.921875) = 1.60, atanh below 0.921875, acosh
+# clips (test_bfloat16_domain_clips): tanh below its input clip 2.77, atanh below 0.98828125, acosh
 # from its floor 1 + 10 eps = 1.078125 up.
 MATH_UTILS_CASES: dict[str, tuple[Callable, tuple]] = {
     "sinh": (mu.sinh, (_grid(-5.0, 5.0),)),
@@ -118,22 +121,28 @@ def test_math_utils_keeps_bfloat16(name):
 
 
 def test_bfloat16_domain_clips():
-    """The ``10 * eps`` domain margins, measured in bfloat16's eps (known behaviour, kept on purpose).
+    """The bfloat16 domain margins of ``tanh``, ``atanh`` and ``acosh``, measured in bfloat16's eps.
 
-    ``tanh`` saturates at exactly ``1 - 10 eps = 0.921875`` (``tanh(1.60)``) and ``atanh`` clips its
-    input there, which keeps a downstream ``atanh`` off its pole. ``acosh`` floors its input at
-    ``1 + 10 eps = 1.078125``, so every input in ``[1, 1.078]`` reads as ``acosh(1.078125) = 0.395``
-    (float32: ``1.5e-3``). No library distance goes through ``acosh`` any more; the floor matters only
-    to a caller of ``math_utils.acosh`` itself.
+    ``tanh`` clips only its input, at ``0.5 * log(2 / eps) = 2.77``, so it saturates at ``1 - eps = 0.9921875`` and
+    never at 1. ``atanh`` clamps its input at ``1 - eps**0.75 / 2`` (0.98828125 after rounding): above the ball
+    models' cap at ``1 - eps**0.75`` (0.97265625), where the ``10 * eps`` margin of float32 and float64 would have
+    bound (0.921875). Fails on 2.1.0, whose ``tanh`` clipped its output and ``atanh`` its input at 0.921875.
+    ``acosh`` floors its input at ``1 + 10 eps = 1.078125``, so every input in ``[1, 1.078]`` reads as
+    ``acosh(1.078125) = 0.395`` (float32: ``1.5e-3``). No library distance goes through ``acosh`` any more; the
+    floor matters only to a caller of ``math_utils.acosh`` itself.
     """
-    x = jnp.asarray([1.61, 2.0, 8.0, 100.0], dtype=BF16)
-    assert TANH_CLIP_BF16 == 0.921875
-    np.testing.assert_array_equal(np.asarray(mu.tanh(x), np.float64), TANH_CLIP_BF16)
-    np.testing.assert_array_equal(np.asarray(mu.tanh(-x), np.float64), -TANH_CLIP_BF16)
-    # atanh(0.99) reads as atanh(0.921875) = 1.6014, rounded to bfloat16.
-    clipped = mu.atanh(jnp.asarray([0.95, 0.99], dtype=BF16))
+    x = jnp.asarray([3.0, 8.0, 100.0], dtype=BF16)
+    np.testing.assert_array_equal(np.asarray(mu.tanh(x), np.float64), TANH_MAX_BF16)
+    np.testing.assert_array_equal(np.asarray(mu.tanh(-x), np.float64), -TANH_MAX_BF16)
+    # Below the clip tanh follows the float64 value: 0.964 at x = 2, where 2.1.0 returned 0.921875.
+    np.testing.assert_allclose(float(mu.tanh(jnp.asarray(2.0, BF16))), np.tanh(2.0), rtol=EPS_BF16)
+    # atanh(0.99) and atanh(1) read as atanh(0.98828125) = 2.57, rounded to bfloat16; the cap itself is not clamped.
+    clipped = mu.atanh(jnp.asarray([0.99, 1.0], dtype=BF16))
     assert clipped.dtype == BF16
-    np.testing.assert_allclose(np.asarray(clipped, np.float64), np.arctanh(TANH_CLIP_BF16), rtol=EPS_BF16)
+    np.testing.assert_allclose(np.asarray(clipped, np.float64), np.arctanh(ATANH_CLAMP_BF16), rtol=EPS_BF16)
+    at_cap = mu.atanh(jnp.asarray([BALL_CAP_BF16, 0.9765625], dtype=BF16))
+    np.testing.assert_allclose(np.asarray(at_cap, np.float64), np.arctanh([BALL_CAP_BF16, 0.9765625]), rtol=EPS_BF16)
+    assert float(jax.grad(lambda z: mu.atanh(z).astype(jnp.float32))(jnp.asarray(BALL_CAP_BF16, BF16))) > 0.0
     floored = mu.acosh(jnp.asarray([1.0, 1.0078125, 1.046875], dtype=BF16))
     assert floored.dtype == BF16
     np.testing.assert_allclose(np.asarray(floored, np.float64), np.arccosh(1.0 + 10.0 * EPS_BF16), rtol=EPS_BF16)
@@ -241,42 +250,55 @@ def test_manifold_op_keeps_bfloat16(name, op):
 @pytest.mark.parametrize(
     "name, c, scaled_radius_cap",
     [
-        ("Poincare", 1.0, 2.0 * np.arctanh(TANH_CLIP_BF16)),
-        ("Poincare", 0.5, 2.0 * np.arctanh(TANH_CLIP_BF16)),
-        ("Stereographic[hyperbolic]", 1.0, 2.0 * np.arctanh(TANH_CLIP_BF16)),
-        ("Klein", 1.0, np.arctanh(TANH_CLIP_BF16)),
+        ("Poincare", 1.0, 2.0 * np.arctanh(BALL_CAP_BF16)),
+        ("Poincare", 0.5, 2.0 * np.arctanh(BALL_CAP_BF16)),
+        ("Stereographic[hyperbolic]", 1.0, 2.0 * np.arctanh(BALL_CAP_BF16)),
+        ("Klein", 1.0, np.arctanh(BALL_CAP_BF16)),
     ],
 )
-def test_ball_expmap_0_bfloat16_clip(name, c, scaled_radius_cap):
-    """The bfloat16 ``tanh`` clip caps the ball models' ``expmap_0`` (known behaviour, module docstring).
+def test_ball_expmap_0_bfloat16_reaches_the_cap(name, c, scaled_radius_cap):
+    """A bfloat16 ball model's ``expmap_0`` stops at the cap ``sqrt(c) * ||x|| = 1 - eps**0.75``, and no earlier.
 
-    A tangent vector aimed past the cap lands at ``sqrt(c) * ||x|| = 0.921875`` (to bfloat16
-    rounding of ``1/sqrt(c)``): scaled radius 3.20 on the Poincaré ball and the hyperbolic
-    Stereographic model, 1.60 in Klein. The point is finite, ``logmap_0`` maps it back to the cap,
-    and the radial derivative there is 0 (to rounding), not NaN.
+    Below the cap (scaled radius 90 % of it: 3.85 on the Poincaré ball and the hyperbolic Stereographic model, 1.93
+    in Klein) ``dist_0`` and its radial derivative follow float64 on the same stored point. A tangent vector aimed
+    past the cap lands on it, 4.28 (Klein 2.14); the point is finite, ``logmap_0`` maps it back to the cap, and the
+    radial derivative there is 0 (to rounding), not NaN. Fails on 2.1.0, where the ``10 * eps`` margins of ``tanh``
+    and ``atanh`` stopped every origin map at ``sqrt(c) * ||x|| = 0.921875`` (scaled radius 3.20, Klein 1.60), with
+    a zero ``dist_0`` gradient from there on.
     """
     cls = MANIFOLDS[name][0]
     m16, m64 = cls(dtype=BF16), cls(dtype=F64)
     sqrt_c = np.sqrt(c)
     u_D = jnp.ones((D,), dtype=F64) / np.sqrt(D)
     a_unit = float(m64.dist_0(m64.expmap_0(u_D, c), c)) * sqrt_c  # scaled radius of the unit tangent
-    for target in (4.0, 6.0, 10.0):
+
+    inside = (u_D * (0.9 * scaled_radius_cap / a_unit)).astype(BF16)
+    x16 = m16.expmap_0(inside, c)
+    a = float(m64.dist_0(x16.astype(F64), c)) * sqrt_c
+    assert a == pytest.approx(0.9 * scaled_radius_cap, rel=0.03), f"{name}: landed at a = {a:.3f}"
+    assert float(m16.dist_0(x16, c)) * sqrt_c == pytest.approx(a, rel=2 * EPS_BF16)
+    g16 = float(jax.grad(lambda s: m16.dist_0(x16 * s, c).astype(jnp.float32))(jnp.asarray(1.0, BF16)))
+    g64 = float(jax.grad(lambda s: m64.dist_0(x16.astype(F64) * s, c))(1.0))
+    # The derivative divides by the gap 1 - c||x||^2 ≈ 0.08, which bfloat16 holds to a few percent.
+    assert g16 == pytest.approx(g64, rel=0.1), f"{name}: dist_0 radial derivative {g16} vs {g64}"
+
+    for target in (1.2 * scaled_radius_cap, 6.0, 10.0):
         v16 = (u_D * (target / a_unit)).astype(BF16)
         x16 = m16.expmap_0(v16, c)
         assert x16.dtype == BF16
         assert bool(jnp.isfinite(x16).all())
         x64 = x16.astype(F64)
-        np.testing.assert_allclose(float(jnp.linalg.norm(x64)) * sqrt_c, TANH_CLIP_BF16, rtol=2 * EPS_BF16)
+        np.testing.assert_allclose(float(jnp.linalg.norm(x64)) * sqrt_c, BALL_CAP_BF16, rtol=2 * EPS_BF16)
         a = float(m64.dist_0(x64, c)) * sqrt_c
-        assert a == pytest.approx(scaled_radius_cap, rel=0.02), f"{name}: target {target} landed at a = {a:.3f}"
+        assert a == pytest.approx(scaled_radius_cap, rel=0.03), f"{name}: target {target} landed at a = {a:.3f}"
         back = m16.logmap_0(x16, c)
         assert bool(jnp.isfinite(back).all())
         a_back = float(m64.dist_0(m64.expmap_0(back.astype(F64), c), c)) * sqrt_c
-        assert a_back == pytest.approx(scaled_radius_cap, rel=0.02)
+        assert a_back == pytest.approx(scaled_radius_cap, rel=0.03)
 
         def radial(s, v16=v16):
             return jnp.linalg.norm(m16.expmap_0(v16 * s, c).astype(jnp.float32))
 
         g = jax.grad(radial)(jnp.asarray(1.0, dtype=BF16))
         assert bool(jnp.isfinite(g))
-        assert abs(float(g)) * sqrt_c < 0.02, f"{name}: radial derivative {float(g):.4f} past the clip"
+        assert abs(float(g)) * sqrt_c < 0.02, f"{name}: radial derivative {float(g):.4f} past the cap"

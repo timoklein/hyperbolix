@@ -647,16 +647,29 @@ def _is_low_precision(dtype) -> bool:
 _ATANH_SERIES_SEAM = 0.125
 
 
+def _atanh_margin(dtype) -> float:
+    """Distance from ±1 at which ``atanh`` clamps: ``10·eps``, at most half the ball's margin ``eps**0.75``.
+
+    ``10·eps`` in float32 and float64. In bfloat16 ``10·eps = 0.078`` would lie inside the ball models'
+    cap at ``1 - eps**0.75 = 0.974``, so the clamp would bind on stored points; half the ball's margin
+    (0.013, which bfloat16 rounds to 0.0117) leaves four bfloat16 numbers between the cap and the clamp.
+    """
+    eps = float(jnp.finfo(dtype).eps)
+    return min(10.0 * eps, 0.5 * eps**0.75)
+
+
 @_jit
 def atanh(x: Float[Array, "..."]) -> Float[Array, "..."]:
-    """Inverse hyperbolic tangent with its argument clamped to ``±(1 - 10·eps)``.
+    """Inverse hyperbolic tangent with its argument clamped to ``±(1 - margin)``.
 
-    ``eps`` is the dtype's machine epsilon. The margin keeps the clamped value representable away
-    from ±1, where the float grid is coarsest, and bounds ``atanh'`` at about ``1/(2·margin)``. The
-    value is ``sign(x)·log1p(2|x|/(1 - |x|))/2``, which keeps the ``log1p`` argument non-negative
-    and so avoids the inaccuracy of XLA's CPU float64 ``log1p`` on negative arguments; the sign is
-    restored with a ``where``, so the derivative at 0 is 1. In float32 and narrower dtypes,
-    ``|x| < 1/8`` uses the odd Maclaurin polynomial through ``x**9``.
+    The margin is ``10·eps`` in float32 and float64, with ``eps`` the dtype's machine epsilon, and
+    0.0117 in bfloat16, where ``10·eps`` would bind inside the ball models' cap at
+    ``1 - eps**0.75``. It keeps the clamped value representable away from ±1, where the float grid
+    is coarsest, and bounds ``atanh'`` at about ``1/(2·margin)``. The value is
+    ``sign(x)·log1p(2|x|/(1 - |x|))/2``, which keeps the ``log1p`` argument non-negative and so
+    avoids the inaccuracy of XLA's CPU float64 ``log1p`` on negative arguments; the sign is restored
+    with a ``where``, so the derivative at 0 is 1. In float32 and narrower dtypes, ``|x| < 1/8``
+    uses the odd Maclaurin polynomial through ``x**9``.
 
     Parameters
     ----------
@@ -668,13 +681,13 @@ def atanh(x: Float[Array, "..."]) -> Float[Array, "..."]:
     Array
         ``atanh(x)`` of the clamped argument.
     """
-    eps = 10.0 * float(jnp.finfo(x.dtype).eps)
-    x = clamp_to(x, -1.0 + eps, 1.0 - eps)
+    margin = _atanh_margin(x.dtype)
+    x = clamp_to(x, -1.0 + margin, 1.0 - margin)
     # jnp.atanh is 0.5*(log1p(x) - log1p(-x)), and XLA's float64 log1p is inaccurate on [-0.53, -0.28].
     # The single-log1p form keeps the argument non-negative for either sign of x; restoring the sign with
     # `where` (not sign(x)*...) keeps the gradient at x == 0 exact.
     abs_x = jnp.abs(x)
-    # The clip above is also this branch's sanitized argument: 1 - abs_x >= 10*eps keeps the quotient, the
+    # The clip above is also this branch's sanitized argument: 1 - abs_x >= margin keeps the quotient, the
     # log1p and their gradients finite, since jnp.where below would leak a NaN from the unselected branch.
     half_log1p = 0.5 * jnp.log1p(2.0 * abs_x / (1.0 - abs_x))
     out = jnp.where(x >= 0, half_log1p, -half_log1p)
@@ -702,12 +715,10 @@ _TANH_EXPM1_SEAM_FLOAT64 = 0.5
 def tanh(x: Float[Array, "..."]) -> Float[Array, "..."]:
     """Hyperbolic tangent whose output stays strictly inside ``(-1, 1)``.
 
-    The input is clipped at ``±0.5·log(2/eps)`` (about ±8.3 in float32, ±18.4 in float64), where
-    ``1 - tanh`` reaches the machine epsilon ``eps``, and the output at ``±(1 - 10·eps)``. The
-    output clip is needed as well because XLA's float32 ``tanh`` reaches exactly ``1.0`` near
-    ``x = 8``, a pole for a downstream ``atanh``; it matches ``atanh``'s domain guard, so
-    ``atanh(tanh(x))`` never reaches the pole. Outside the saturated tail, where the gradient is 0,
-    both clips are the identity in value and gradient.
+    The input is clipped at ``±0.5·log(2/eps)`` (about ±8.3 in float32, ±18.4 in float64, ±2.8 in
+    bfloat16), where ``1 - tanh`` reaches the machine epsilon ``eps``; past it the gradient is 0.
+    The clipped input keeps the output at most ``1 - eps`` in every dtype, so a downstream ``atanh``
+    never meets its pole and no output clip is needed.
 
     Above ``|x| = 1/8`` in float32 and narrower dtypes, and above ``1/2`` in float64, the value is
     the cancellation-free ``expm1(2|x|)/(expm1(2|x|) + 2)``. Below, float32 uses the odd Maclaurin
@@ -745,10 +756,7 @@ def tanh(x: Float[Array, "..."]) -> Float[Array, "..."]:
     else:
         below_seam = jnp.tanh(abs_x)
     magnitude = jnp.where(abs_x >= seam, t / (t + 2.0), below_seam)
-    out = jnp.where(x_safe >= 0, magnitude, -magnitude)
-    # Also clamp the output: XLA's float32 tanh reaches exactly 1.0 before the input bound bites.
-    max_out = 1.0 - 10.0 * float(jnp.finfo(x.dtype).eps)
-    return clamp_to(out, -max_out, max_out)
+    return jnp.where(x_safe >= 0, magnitude, -magnitude)
 
 
 # ---------------------------------------------------------------------------------------------------

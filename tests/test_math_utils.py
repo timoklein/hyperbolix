@@ -784,10 +784,10 @@ def test_tanh_gradient_is_finite_and_matches_sech2():
     and ``inf/inf = NaN`` would poison the selected branch's cotangent. The input clip to
     +-0.5*log(2/eps) is what prevents that, and x = +-100 below is past the overflow point.
 
-    Beyond the guards the gradient is 0 by design (the clips' VJP), so the comparison against
-    ``1 - tanh**2`` runs only where neither guard binds. That region is read off the *computed*
-    output rather than from ``atanh(1 - 10*eps)``: in float32 the grid near 1 is 5.96e-8 coarse,
-    so the output clip already binds at x ~ 7.13, well inside the analytic 7.168.
+    Beyond the input clip the gradient is 0 by design (the clip's VJP), so the comparison against
+    ``1 - tanh**2`` runs on ``|x| < 0.5*log(2/eps)``. There is no output clip: between 7.17 and
+    the input clip at 8.3 (float32) the gradient is the true 1e-6 to 2.4e-7, where 2.1.0's output
+    clip at ``1 - 10*eps`` returned 0.
     """
     for dt, atol in ((jnp.float32, 1e-6), (jnp.float64, 1e-14)):
         xs_N = np.concatenate([np.linspace(-50.0, 50.0, 2001), [0.0, 0.125, -0.125, 0.5, -0.5, 100.0, -100.0]]).astype(
@@ -799,8 +799,7 @@ def test_tanh_gradient_is_finite_and_matches_sech2():
         assert np.all(np.isfinite(grad_N)), f"non-finite jax.grad ({dt.__name__})"
         assert np.all(np.isfinite(jac_N)), f"non-finite jax.jacfwd ({dt.__name__})"
 
-        max_out = 1.0 - 10.0 * float(jnp.finfo(dt).eps)
-        unsaturated = np.asarray(jnp.abs(tanh(x)), dtype=np.float64) < max_out
+        unsaturated = np.abs(xs_N) < 0.5 * np.log(2.0 / float(jnp.finfo(dt).eps))
         expected_N = 1.0 - np.tanh(xs_N) ** 2
         assert np.abs(grad_N[unsaturated] - expected_N[unsaturated]).max() <= atol
         assert np.abs(jac_N[unsaturated] - expected_N[unsaturated]).max() <= atol
@@ -1192,15 +1191,14 @@ def test_tanh_keeps_bfloat16():
 
     The promotion happened with or without ``jax_enable_x64``. The computation now runs in bfloat16, so
     the values are bfloat16-rounded: on 101 points in [-5, 5], 32 differ from the old float32 output, by
-    less than one bfloat16 ulp. The output clip ``±(1 - 10·eps)`` already used the input's bfloat16
-    eps, so the result saturates at ``1 - 10·2^-7 ≈ 0.922`` for ``|x| ≳ 1.6``, before and after. The
-    other wrappers already kept bfloat16; pinned here with it.
+    less than one bfloat16 ulp. The input clip at ``0.5·log(2/eps) = 2.77`` saturates the result at
+    ``1 - 2^-7 = 0.992``, within one bfloat16 eps of 1. The other wrappers already kept bfloat16; pinned
+    here with it.
     """
     x = jnp.asarray([-20.0, -3.0, -0.5, -1e-3, 0.0, 0.1, 0.7, 4.0, 20.0], dtype=jnp.bfloat16)
     out = tanh(x)
     assert out.dtype == jnp.bfloat16
-    max_out = 1.0 - 10.0 * float(jnp.finfo(jnp.bfloat16).eps)
-    want = np.clip(np.tanh(np.asarray(x, dtype=np.float64)), -max_out, max_out)
+    want = np.tanh(np.asarray(x, dtype=np.float64))
     np.testing.assert_allclose(np.asarray(out, dtype=np.float64), want, atol=8e-3, rtol=8e-3)
     assert np.all(np.abs(np.asarray(out, dtype=np.float64)) < 1.0)
     for fn in (sinh, cosh, capped_exp, asinh, atanh):
