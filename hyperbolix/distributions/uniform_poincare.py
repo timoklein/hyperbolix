@@ -233,8 +233,8 @@ def _sample_radial_n2(
 ) -> Float[Array, "..."]:
     """Closed-form radii for ``n = 2``, where ``u = cosh(√c·r) - 1`` is uniform on ``[0, u_max]``.
 
-    Past ``√c·R ≈ 45.05`` (float32; 355.6 in float64) every radius is NaN, as for every ``n``
-    (``_past_exact_range``). Below ``√c·R ≈ 2.2e-19`` (float64: ``3.0e-154``) ``u_max`` flushes
+    In float32 ``u_max`` overflows past ``√c·R ≈ 89.42``, so every radius is ``inf`` and every point
+    NaN, the intended loud failure. Below ``√c·R ≈ 2.2e-19`` (float64: ``3.0e-154``) ``u_max`` flushes
     to 0 on XLA:CPU and every radius is exactly 0; near that limit part of the draws flush too.
     """
     sqrt_c = jnp.sqrt(jnp.asarray(c, dtype=dtype))
@@ -316,23 +316,13 @@ def _sample_radial_rejection(
     # this form never both feed one output, so they can share `key`.
     #   flat limit, u_max < tiny: sinh(√c·r) = √c·r·(1 + (√c·r)²/6 + ...) with (√c·R)²/6 < 8e-39 (float32),
     #     so p(r) ∝ r^{n-1} and r = R·V^{1/n}.
-    # Past the range (√c·R ≥ 45.05 in float32) the radius is NaN, the same loud result as for n = 1 and 2.
+    # Past the range (√c·R ≥ 45.05 in float32) the radius is NaN: the loop cannot run there, and the Poincaré
+    # chart could not hold the points anyway.
     y_T = jax.random.exponential(key, shape=(total,), dtype=dtype)
     r_flat_T = jnp.asarray(R, dtype=dtype) * jnp.exp(-y_T / n)
     nan = jnp.asarray(jnp.nan, dtype=dtype)
     r_T = jnp.where(loop_range, r_loop_T, jnp.where(flat, r_flat_T, nan))
     return r_T.reshape(shape)
-
-
-def _past_exact_range(c: float, R: float, dtype) -> Array:
-    """Whether ``u_max·(u_max + 2)`` overflows, with ``u_max = cosh(√c·R) - 1``: ``√c·R ≥ 45.05`` in float32.
-
-    The rejection sampler stops working there, and the Poincaré chart cannot hold the points anyway
-    (``expmap_0`` would cap every one of them), so every ``n`` returns NaN radii instead.
-    """
-    sqrt_c = jnp.sqrt(jnp.asarray(c, dtype=dtype))
-    u_max = 2.0 * safe_sinh(0.5 * sqrt_c * R) ** 2
-    return u_max * (u_max + 2.0) > jnp.finfo(dtype).max
 
 
 def _sample_radial(
@@ -343,16 +333,15 @@ def _sample_radial(
     shape: tuple[int, ...],
     dtype,
 ) -> Float[Array, "..."]:
-    """Sample geodesic radii from p(r) ∝ sinh^{n-1}(√c·r) on [0, R]; NaN past ``√c·R ≈ 45`` for every ``n``."""
-    if n >= 3:
-        return _sample_radial_rejection(key, c, n, R, shape, dtype)
+    """Sample geodesic radii from p(r) ∝ sinh^{n-1}(√c·r) on [0, R]."""
     if n == 1:
         # sinh⁰ = 1: the radius is uniform on [0, R]. The rejection sampler would be wrong here (its
         # exponent (n-2)/2 is negative).
-        r_S = jnp.asarray(R, dtype=dtype) * jax.random.uniform(key, shape=shape, dtype=dtype)
+        return jnp.asarray(R, dtype=dtype) * jax.random.uniform(key, shape=shape, dtype=dtype)
+    if n == 2:
+        return _sample_radial_n2(key, c, R, shape, dtype)
     else:
-        r_S = _sample_radial_n2(key, c, R, shape, dtype)
-    return jnp.where(_past_exact_range(c, R, dtype), jnp.asarray(jnp.nan, dtype=dtype), r_S)
+        return _sample_radial_rejection(key, c, n, R, shape, dtype)
 
 
 # ---------------------------------------------------------------------------
@@ -372,8 +361,9 @@ def sample(
 
     Draws a direction ``u`` uniform on ``S^{n-1}`` and a radius ``r ~ p(r) ∝ sinh^{n-1}(√c·r)`` on
     ``[0, R]``, maps the tangent vector ``(r/2)·u`` to the ball with ``expmap_0`` (the ``/2``
-    accounts for ``λ(0) = 2``), and moves it to ``center`` by Möbius addition. Every point is NaN, for
-    every ``n``, once ``√c·R`` reaches 45.05 (float32) or 355.6 (float64).
+    accounts for ``λ(0) = 2``), and moves it to ``center`` by Möbius addition. Every point is NaN
+    once ``√c·R`` reaches 45.05 for ``n ≥ 3`` (355.6 in float64), where the rejection sampler cannot
+    run, and once it passes 89.42 for ``n = 2`` (710.5), where ``cosh`` overflows.
 
     Parameters
     ----------

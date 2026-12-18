@@ -574,15 +574,23 @@ def test_rejection_sampler_radii_below_its_float32_range(scaled_R: float) -> Non
         assert statistic < _KS_MAX_D, f"KS statistic {statistic:.4f} against p(r) ∝ sinh²(√c·r)"
 
 
-@pytest.mark.parametrize("n", [1, 2, 3, 7])
-@pytest.mark.parametrize(("dtype", "below", "above"), [(jnp.float32, 44.0, 46.0), (jnp.float64, 350.0, 360.0)])
-def test_sampler_is_nan_past_the_exact_range_for_every_dimension(n: int, dtype, below: float, above: float) -> None:
-    """Past √c·R = 45.05 (float32) / 355.6 (float64) every dimension returns NaN points; below it none does.
+@pytest.mark.parametrize(
+    ("n", "dtype", "below", "above"),
+    [
+        (3, jnp.float32, 44.0, 46.0),
+        (7, jnp.float32, 44.0, 46.0),
+        (3, jnp.float64, 350.0, 360.0),
+        (2, jnp.float32, 89.0, 90.0),
+        (2, jnp.float64, 705.0, 712.0),
+    ],
+)
+def test_sampler_is_nan_where_its_arithmetic_overflows(n: int, dtype, below: float, above: float) -> None:
+    """Past √c·R = 45.05 (float32) / 355.6 (float64) for n ≥ 3, and past 89.42 / 710.5 for n = 2, every point
+    is NaN; below it none is.
 
-    ``u_max·(u_max + 2)`` overflows there and the rejection sampler (n ≥ 3) can no longer run. Before, n ≥ 3
-    sampled radii from an exponential tail and ``expmap_0`` capped every point at the chart edge without a
-    signal, n = 2 went NaN only from 89.42 (float32), and n = 1 returned capped points. Now all of them are loud
-    at one threshold, and a NaN ``c`` stays NaN as well.
+    For n ≥ 3 ``u_max·(u_max + 2)`` overflows there and the rejection sampler can no longer run. Before, it
+    sampled radii from an exponential tail instead, and ``expmap_0`` capped every point at the chart edge without
+    a signal. For n = 2 ``u_max`` itself overflows. A NaN ``c`` gives NaN points as well.
     """
     key = jax.random.PRNGKey(41)
     ok_ND = uniform_poincare.sample(key, 1.0, dim=n, radius=below, sample_shape=(64,), dtype=dtype)
@@ -599,7 +607,7 @@ def test_sampler_is_nan_past_the_exact_range_for_every_dimension(n: int, dtype, 
 
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
-@pytest.mark.parametrize("R", [3.0, 40.0])
+@pytest.mark.parametrize("R", [3.0, 50.0])
 def test_n1_radius_is_uniform_on_0_R(R: float, dtype) -> None:
     """For n = 1 the radial law p(r) ∝ sinh⁰(√c·r) = 1 is uniform on [0, R].
 
