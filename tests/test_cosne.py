@@ -623,3 +623,26 @@ def test_fit_cosne_rejects_a_perplexity_outside_0_n(perplexity):
         CoSNE(Poincare(dtype=dtype), n_components=2, perplexity=perplexity, n_iter=4, exploration_n_iter=2).fit(
             x, c, jax.random.PRNGKey(0)
         )
+
+
+# --- 25. the removed guards on sums that cannot be small --------------------------------
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_conditional_rows_and_joint_total_without_floors(dtype):
+    """Each conditional row sums to 1 and the joint matrix to 1, with duplicate points and a far cluster.
+
+    The row sums ``Σp`` and the joint total ``ΣP = 2N`` carried floors at float64 epsilon. After the per-row shift the
+    nearest neighbour's entry is exp(0) = 1, so the floor cannot act: the rows below normalize to 1 to a few ulps.
+    """
+    c = 1.0
+    man = Poincare(dtype=dtype)
+    x = _ball_points(7, 30, 3, c, 0.3, dtype)
+    x = x.at[1:8].set(x[0])  # coincident points: perplexity 5 is unreachable for their rows
+    far_N3 = jax.vmap(man.proj, in_axes=(0, None))(jnp.full((6, 3), 0.9 / jnp.sqrt(3.0), dtype) + 0.001 * x[:6], c)
+    x = jnp.concatenate([x, far_N3], axis=0)
+    dist_NN = compute_pairwise_distances(x, man, c)
+    cond_NN = conditional_probabilities(dist_NN, 5.0)
+    assert bool(jnp.all(jnp.isfinite(cond_NN)))
+    atol = 1e-5 if dtype == jnp.float32 else 1e-12
+    np.testing.assert_allclose(np.asarray(cond_NN.sum(axis=1)), 1.0, atol=atol)
+    joint_NN = joint_probabilities(dist_NN, 5.0)
+    assert float(joint_NN.sum()) == pytest.approx(1.0, abs=10 * atol)

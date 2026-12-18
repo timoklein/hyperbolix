@@ -379,3 +379,25 @@ def test_frechet_mean_is_not_reverse_mode_differentiable():
     x_NR = _hyp_points(4, 8, 5, c, sigma=0.4, dtype=dtype)
     with pytest.raises(ValueError, match=r"Reverse-mode differentiation does not work for lax\.while_loop"):
         jax.grad(lambda pts_NR: jnp.sum(frechet_mean(pts_NR, H, c)))(x_NR)
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+@pytest.mark.parametrize("model", ["Poincare", "Klein", "Hyperboloid"])
+def test_frechet_mean_lies_on_the_manifold_without_a_projection_of_its_own(dtype, model):
+    """The mean needs no projection of its own: the Euclidean-mean start and every ``expmap`` stay on the manifold.
+
+    ``frechet_mean`` used to project the ball's starting mean and each updated mean again. Points a few ulps inside
+    the ball's edge (a Poincaré cloud at norm ``0.99999/√c`` in one direction, so their Euclidean mean sits at the
+    same norm), and a spread hyperboloid cloud, still give means that are members of the manifold.
+    """
+    c = 0.5
+    M = {"Poincare": Poincare, "Klein": Klein, "Hyperboloid": Hyperboloid}[model](dtype=dtype)
+    if model == "Hyperboloid":
+        x_NR = _hyp_points(3, 20, 4, c, sigma=1.0, dtype=dtype)
+    else:
+        edge_R = jnp.asarray([0.6, 0.8, 0.0, 0.0], dtype) * (0.99999 / jnp.sqrt(jnp.asarray(c, dtype)))
+        kick_NR = 1e-3 * jax.random.normal(jax.random.PRNGKey(2), (8, 4), dtype=dtype)
+        x_NR = jax.vmap(M.proj, in_axes=(0, None))(edge_R[None] + kick_NR, c)
+    mean_R = frechet_mean(x_NR, M, c)
+    assert bool(jnp.all(jnp.isfinite(mean_R)))
+    assert bool(M.is_in_manifold(mean_R, c))

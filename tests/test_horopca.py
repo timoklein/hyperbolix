@@ -643,3 +643,64 @@ def test_horopca_validation_errors():
 
     with pytest.raises(ValueError, match="must be fitted before calling transform"):
         HoroPCA(H, n_components=2).transform(x_NA)
+
+
+# --- 23. degenerate data and the repeated projections (guard audit, batch 2) -------------
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_explained_variance_ratio_is_nan_when_every_point_coincides(dtype):
+    """All points equal: total variance is 0 and so is the explained variance; their ratio is NaN, not 0.
+
+    The ratio used to divide by ``floor_at(total_variance, MIN_NORM)`` and report 0 for data that has no
+    variance to explain.
+    """
+    H = Hyperboloid(dtype=dtype)
+    c = 1.0
+    x_NA = jnp.tile(H.origin(c, dim=5)[None], (6, 1))
+    model = HoroPCA(H, n_components=2, max_steps=5).fit(x_NA, c, jax.random.PRNGKey(0))
+    assert float(model.total_variance_) == 0.0
+    assert bool(jnp.isnan(model.explained_variance_ratio_))
+
+
+@pytest.mark.parametrize("k", [1, 2, 3])
+@pytest.mark.parametrize("scale", [3.0, 8.0])
+def test_horo_projection_lands_on_the_sheet_and_tracks_float64_without_the_repeated_projections(k, scale):
+    """The K ≥ 2 spine and the final point are not projected a second time; float32 stays on the sheet and near float64.
+
+    ``expmap`` and ``expmap_0`` rebuild the time coordinate, so a trailing ``_proj`` repeated their work. Against a
+    float64 run of the same code at geodesic radius up to about 8, the float32 relative error is at most 2.3e-6,
+    no larger than with the trailing projections, and the membership defect ``|-x₀² + ‖x_s‖² + 1/c| / x₀²`` is
+    at most 1.5e-7.
+    """
+    c, dim = 1.0, 6
+    H = Hyperboloid(dtype=jnp.float64)
+    s_ND = scale * jax.random.normal(jax.random.PRNGKey(1), (40, dim), dtype=jnp.float64)
+    x64_NA = jax.vmap(lambda s_D: H.proj(jnp.concatenate([jnp.zeros(1, jnp.float64), s_D]), c))(s_ND)
+    q64_KD = _ortho_q(k, k, dim, jnp.float64)
+    ref_NA = jax.vmap(horo_projection, in_axes=(0, None, None))(x64_NA, q64_KD, c)
+    out_NA = jax.vmap(horo_projection, in_axes=(0, None, None))(x64_NA.astype(jnp.float32), q64_KD.astype(jnp.float32), c)
+    out64_NA = out_NA.astype(jnp.float64)
+    rel = float(jnp.max(jnp.abs(out64_NA - ref_NA) / (1.0 + jnp.abs(ref_NA))))
+    defect = float(
+        jnp.max(jnp.abs(-(out64_NA[:, 0] ** 2) + jnp.sum(out64_NA[:, 1:] ** 2, axis=-1) + 1.0 / c) / out64_NA[:, 0] ** 2)
+    )
+    assert rel < 1e-5, rel
+    assert defect < 1e-6, defect
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_horopca_loss_has_a_finite_gradient_at_coincident_projections(dtype):
+    """Duplicate points make coincident projected pairs (and the diagonal always does): the loss gradient is finite.
+
+    ``horopca_loss`` no longer asks for the smoothed distance: since 2.0 the default distance already has a zero
+    gradient at a coincident pair.
+    """
+    c, dim = 1.0, 5
+    H = Hyperboloid(dtype=dtype)
+    s_ND = 0.8 * jax.random.normal(jax.random.PRNGKey(0), (12, dim), dtype=dtype)
+    s_ND = s_ND.at[3].set(s_ND[2]).at[0].set(0.0)
+    x_NA = jax.vmap(lambda s_D: H.proj(jnp.concatenate([jnp.zeros(1, dtype), s_D]), c))(s_ND)
+    for k in (1, 2, 3):
+        q_KD = jax.random.normal(jax.random.PRNGKey(k), (k, dim), dtype=dtype)
+        grad_KD = jax.grad(horopca_loss)(q_KD, x_NA, c)
+        assert bool(jnp.all(jnp.isfinite(grad_KD))), f"k = {k}"
+        assert bool(jnp.any(grad_KD != 0.0)), f"k = {k}"

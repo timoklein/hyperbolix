@@ -7,7 +7,6 @@ Dimension key: N number of points, D spatial dim, A ambient dim (D + 1), K numbe
 (ideal points), S number of fit steps.
 """
 
-import functools
 from typing import cast
 
 import jax
@@ -24,12 +23,11 @@ from ..manifolds.hyperboloid import (
     _expmap,
     _expmap_0,
     _minkowski_inner,
-    _proj,
 )
 from ..manifolds.isometry_mappings import hyperboloid_to_poincare
 from ..manifolds.protocol import ScalarCurvature
 from ..utils.helpers import compute_pairwise_distances
-from ..utils.math_utils import MIN_NORM, floor_at, safe_norm, safe_normalize
+from ..utils.math_utils import safe_norm, safe_normalize
 from ..utils.precision import MATMUL_PRECISION
 from ._input_models import clean, input_model, map_batch
 from .frechet import frechet_mean
@@ -124,7 +122,7 @@ def horo_projection(
         q_D = q_ortho_KD[0]  # unit spatial ideal direction
         busemann = _busemann(x_A, q_D, c)  # B^q(x)
         tangent_A = -busemann * _embed_spatial_0(q_D)  # tangent at origin: -B·[0, q]
-        return _proj(_expmap_0(tangent_A, c), c)
+        return _expmap_0(tangent_A, c)
 
     p_KA = lift_ideals(q_ortho_KD)  # null lifts [1, q_k], shape (K, A)
     km1 = num_components - 1.0  # K - 1 >= 1 in this branch
@@ -156,10 +154,6 @@ def horo_projection(
     n0 = -(1.0 / (c * (x_A[0] + r_x)) + r_x * (1.0 - jnp.sum(g_K))) / km1
     neg_c_mp_inner = 1.0 + c * (jnp.sum(x_perp_D**2) + km1 * n0**2)
     spine_A = mp_A / jnp.sqrt(neg_c_mp_inner)
-    # Reflect onto the upper sheet before _proj, which rebuilds a positive time from the spatial part and
-    # cannot flip a lower-sheet point back (spine_0 != 0).
-    spine_A = spine_A * jnp.sign(spine_A[0])
-    spine_A = _proj(spine_A, c)
 
     # (2) Unit tangent at the spine pointing toward the origin (⊥ span(P) ⇒ tangent at spine).
     origin_A = _create_origin(c, dim, dtype)
@@ -168,18 +162,18 @@ def horo_projection(
     proj_span_o_A = jnp.matmul(origin_coeffs_K, p_KA, precision=MATMUL_PRECISION)
     tangent_A = origin_A - proj_span_o_A  # spacelike, ⊥ span(P)
     tangent_inner = _minkowski_inner(tangent_A, tangent_A)  # > 0 (spacelike)
-    unit_tangent_A = tangent_A / jnp.sqrt(floor_at(tangent_inner, MIN_NORM))
+    unit_tangent_A = tangent_A / jnp.sqrt(tangent_inner)
 
     # (3) Geodesic walk of length d(x, spine) along the unit tangent.
     step = _dist(x_A, spine_A, c, smoothed)
-    return _proj(_expmap(step * unit_tangent_A, spine_A, c), c)
+    return _expmap(step * unit_tangent_A, spine_A, c)
 
 
 def horopca_loss(q_KD: Float[Array, "K D"], x_NA: Float[Array, "N A"], c: ScalarCurvature) -> Float[Array, ""]:
     """Negative mean squared pairwise distance of the horospherically projected points.
 
-    Orthonormalizes ``q_KD``, projects every point with the smoothed distance (differentiable at
-    coincident points), and returns ``-mean(d(π(x_i), π(x_j))²)`` over the full ``(N, N)`` matrix,
+    Orthonormalizes ``q_KD``, projects every point (the distance has a zero gradient at coincident
+    points), and returns ``-mean(d(π(x_i), π(x_j))²)`` over the full ``(N, N)`` matrix,
     diagonal included as in the reference. Minimizing it maximizes the projected variance.
 
     Parameters
@@ -198,11 +192,9 @@ def horopca_loss(q_KD: Float[Array, "K D"], x_NA: Float[Array, "N A"], c: Scalar
     """
     c = jnp.asarray(c, dtype=x_NA.dtype)  # the points' dtype decides, not a float64 `c`
     q_ortho_KD = orthonormalize_rows(q_KD)
-    proj_fn = functools.partial(horo_projection, smoothed=True)
-    proj_NA = jax.vmap(proj_fn, in_axes=(0, None, None))(x_NA, q_ortho_KD, c)
+    proj_NA = jax.vmap(horo_projection, in_axes=(0, None, None))(x_NA, q_ortho_KD, c)
 
-    dist_fn = functools.partial(_dist, smoothed=True)
-    pairwise_NN = jax.vmap(jax.vmap(dist_fn, in_axes=(None, 0, None)), in_axes=(0, None, None))(proj_NA, proj_NA, c)
+    pairwise_NN = jax.vmap(jax.vmap(_dist, in_axes=(None, 0, None)), in_axes=(0, None, None))(proj_NA, proj_NA, c)
     return -jnp.mean(pairwise_NN**2)
 
 
@@ -358,7 +350,8 @@ class HoroPCA:
     explained_variance_ : Array
         Mean squared pairwise (default) distance of the projections.
     explained_variance_ratio_ : Array
-        ``explained_variance_ / total_variance_``.
+        ``explained_variance_ / total_variance_``; NaN when every input point coincides (total
+        variance 0).
     """
 
     def __init__(
@@ -483,7 +476,7 @@ class HoroPCA:
         self.losses_ = losses_S
         self.total_variance_ = total_variance
         self.explained_variance_ = explained_variance
-        self.explained_variance_ratio_ = explained_variance / floor_at(total_variance, MIN_NORM)
+        self.explained_variance_ratio_ = explained_variance / total_variance
         return self
 
     def transform(self, x_ND: Float[Array, "N R"]) -> Float[Array, "N out"]:

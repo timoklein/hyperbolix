@@ -104,8 +104,8 @@ def frechet_mean(
         weights_1N = jnp.full((1, num_points), 1.0 / num_points, dtype=dtype)
         mean_R = hyperboloid_midpoint(x_NR, weights_1N, c)[0]
     elif isinstance(manifold, Poincare):
-        # The ball is convex, so the Euclidean mean stays inside it.
-        mean_R = manifold.proj(jnp.mean(x_NR, axis=0), c)
+        # The ball is convex, so the Euclidean mean of points inside it stays inside it.
+        mean_R = jnp.mean(x_NR, axis=0)
     else:
         mean_R = x_NR[0]
 
@@ -129,7 +129,7 @@ def frechet_mean(
         acoth_N = jnp.where(small_N, 1.0 + a_N**2 / 3.0, a_safe_N / tanh(a_safe_N))
         eta = step_size / jnp.mean(acoth_N)  # ≤ step_size: a·coth(a) ≥ 1
         v_R = eta * jnp.mean(logs_NR, axis=0)  # (R,) averaged tangent
-        new_mean = manifold.proj(manifold.expmap(v_R, mean, c), c)
+        new_mean = manifold.expmap(v_R, mean, c)  # every manifold's expmap already lands on the manifold
         new_delta = manifold.tangent_norm(v_R, mean, c)
         return new_mean, new_delta, it + 1
 

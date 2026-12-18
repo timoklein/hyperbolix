@@ -78,7 +78,6 @@ def conditional_probabilities(
         Conditional similarities ``P``, shape ``(N, N)``; rows sum to 1, the diagonal is 0.
     """
     dtype = dist_NN.dtype
-    eps = _MACHINE_EPS
     n_points = dist_NN.shape[0]
     d2_NN = dist_NN**2  # Eq. 2 uses squared hyperbolic distances
     offdiag_NN = ~jnp.eye(n_points, dtype=bool)
@@ -97,7 +96,8 @@ def conditional_probabilities(
     def _row_entropy(beta_N: Float[Array, "N"]) -> tuple[Float[Array, "N N"], Float[Array, "N"], Float[Array, "N"]]:
         # Unnormalized similarities exp(-(d² - min d²)·β), diagonal masked to 0.
         p_NN = jnp.where(offdiag_NN, jnp.exp(-d2_NN * beta_N[:, None]), 0.0)
-        sum_p_N = floor_at(jnp.sum(p_NN, axis=1), eps)
+        # After the shift each row holds exp(0) = 1 at its nearest neighbour, so the sum is at least 1.
+        sum_p_N = jnp.sum(p_NN, axis=1)
         # H(Pᵢ) = ln(Σ pᵢ) + βᵢ·Σ(d²·pᵢ)/Σ pᵢ  (Shannon entropy of the normalized row, nats; exact for the
         # shifted d² and pᵢ, since the shift cancels between the two terms).
         entropy_N = jnp.log(sum_p_N) + beta_N * jnp.sum(d2_NN * p_NN, axis=1) / sum_p_N
@@ -148,7 +148,7 @@ def joint_probabilities(
     n_points = dist_NN.shape[0]
     cond_NN = conditional_probabilities(dist_NN, perplexity)
     p_NN = cond_NN + cond_NN.T
-    p_NN = p_NN / floor_at(jnp.sum(p_NN), eps)
+    p_NN = p_NN / jnp.sum(p_NN)  # every conditional row sums to 1, so the total is 2N
     offdiag_NN = ~jnp.eye(n_points, dtype=bool)
     return jnp.where(offdiag_NN, floor_at(p_NN, eps), 0.0)
 
@@ -374,9 +374,8 @@ def fit_cosne(
 
     p_NN = joint_probabilities(dist_NN, perplexity)
 
-    # Reference init: 0.01·randn projected onto the ball.
+    # Reference init 0.01·randn; it lies inside the ball unless 1/√c is of the order of 0.01·√K.
     y0_NK = 0.01 * jax.random.normal(key, (n_points, n_components), dtype=dtype)
-    y0_NK = jax.vmap(_proj, in_axes=(0, None))(y0_NK, c)
 
     kl_loss_fn = functools.partial(kl_divergence_loss, exact_cauchy=exact_cauchy)
 
