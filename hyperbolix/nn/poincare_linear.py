@@ -16,7 +16,7 @@ from hyperbolix.manifolds.poincare import Poincare
 
 from ..optim import ManifoldParam
 from ..utils.curvature import LearnableCurvature
-from ..utils.math_utils import _pow2_divisor, floor_at, safe_hypot_norm, safe_sqrt
+from ..utils.math_utils import _pow2_divisor, floor_at, safe_sqrt
 from ._helpers import init_dtype, normal_rows_of_norm
 
 
@@ -135,17 +135,19 @@ def _poincare_sinh_lift(s_BO: Float[Array, "... out_dim"], c: float) -> Float[Ar
     # Written in s = √c·w with each row divided by D, the power of two at or below max(max|s|, 1):
     #     t = s·(1/D),   y = t / (√c·(1/D + sqrt(‖t‖² + 1/D²))).
     # Squaring w directly overflowed float32 once the sinh argument passed ~44 and returned exactly
-    # the origin with a zero gradient. Here |t| < 2, so nothing overflows and the denominator stays
-    # small (JAX's div JVP squares it). Multiply by 1/D rather than divide by D: XLA folds (s/D)/X into
-    # s/(D·X), which overflows again. D carries no gradient; at s = 0 the Jacobian dy/ds is exactly
-    # I/(2√c). Near the sinh clip the backward's cotangent·(1/D) can be subnormal, and XLA:CPU flushes
-    # it to zero.
+    # the origin with a zero gradient. Here |t| < 2, so the plain sum of squares cannot overflow, the
+    # radicand is at least (1/D)² > 0, and the denominator stays small (JAX's div JVP squares it).
+    # Multiply by 1/D rather than divide by D: XLA folds (s/D)/X into s/(D·X), which overflows again.
+    # D carries no gradient; at s = 0 the Jacobian dy/ds is exactly I/(2√c). Near the sinh clip the
+    # backward's cotangent·(1/D) can be subnormal, and XLA:CPU flushes it to zero.
     sqrt_c = jnp.sqrt(jnp.asarray(c, dtype=s_BO.dtype))
     one = jnp.asarray(1.0, dtype=s_BO.dtype)
     scale_B1 = jax.lax.stop_gradient(floor_at(jnp.max(jnp.abs(s_BO), axis=-1, keepdims=True), one))  # (..., 1)
     inv_divisor_B1 = one / _pow2_divisor(scale_B1)  # (..., 1), exact power of two in (0, 1]
     t_BO = s_BO * inv_divisor_B1  # exact unless subnormal (see above); max|t| in [1, 2) when D > 1
-    denom_B1 = inv_divisor_B1 + safe_hypot_norm(t_BO, inv_divisor_B1[..., 0])[..., None]  # (..., 1)
+    # `sum(t²) + (1/D)²`, in the order `safe_hypot_norm` sums; its own rescale would be by 1 here.
+    hyp_B1 = jnp.sqrt(jnp.sum(t_BO**2, axis=-1, keepdims=True) + inv_divisor_B1**2)  # (..., 1)
+    denom_B1 = inv_divisor_B1 + hyp_B1  # (..., 1)
     return t_BO / (sqrt_c * denom_B1)  # (..., 1) broadcasts over (..., O)
 
 
