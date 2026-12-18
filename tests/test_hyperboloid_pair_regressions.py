@@ -138,3 +138,69 @@ def test_near_point_with_far_partner_has_finite_float32_gradients(name: str, nea
     err = np.max(np.abs(g32 - g64)) / np.max(np.abs(g64))
     # A far base point lies past the float32 storage floor (scaled radius 16.6): measured up to 1.2e-3 there.
     assert err <= (1e-2 if name == "logmap_y(x)" else 1e-4), (name, near_radius, far_radius, err)
+
+
+@pytest.mark.parametrize(("c", "far_radius"), [(1.0, 44.75), (1.0, 45.0), (10.0, 45.9), (10.0, 46.15)])
+@pytest.mark.parametrize("near_radius", [0.0, 0.05])
+def test_logmap_of_a_near_point_at_a_base_near_the_ceiling_is_finite(c: float, far_radius: float, near_radius: float) -> None:
+    """Float32 ``logmap_y(x)`` for ``x`` at the origin or at scaled radius 0.05 and a base ``y`` within 0.3 of the
+    coordinate ceiling (scaled radius ``45.05 + ½·ln c``), value and gradient against float64 at the same stored
+    float32 coordinates.
+
+    Such a pair takes the displacement arm, ``scale·((x_s - y_s) - 2·S²·y_s)``. 8398d6b formed ``(2·S²)·y_s`` first, of
+    size ``e^(2a)/4``: the gradient was NaN from scaled radius 44.75 at ``c = 1`` and the value NaN from 45.9 at
+    ``c = 10``. The coefficient ``scale·2·S²`` is now formed first, ``O(a)``."""
+    s_near = np.float32(np.sinh(near_radius) / np.sqrt(c)) * _U.astype(np.float32)
+    # The base on a direction in a coordinate plane, and the cotangent of the sum: with these the gradient of 8398d6b
+    # was NaN at c = 1 (a random direction and cotangent happened to stay finite there).
+    s_far = np.float32(np.sinh(far_radius) / np.sqrt(c)) * np.asarray([0.6, 0.8, 0.0, 0.0], np.float32)
+
+    def run(dtype):
+        man = Hyperboloid(dtype=dtype)
+        cc = jnp.asarray(c, dtype)
+
+        def pr(s):
+            return man.proj(jnp.concatenate([jnp.zeros(1, dtype), s]), cc)
+
+        x, y = jnp.asarray(s_near, dtype), jnp.asarray(s_far, dtype)
+        value = man.logmap(pr(x), pr(y), cc)
+        gx, gy = jax.grad(lambda a, b: jnp.sum(man.logmap(pr(a), pr(b), cc)), argnums=(0, 1))(x, y)
+        return np.asarray(value, np.float64), np.concatenate([np.asarray(gx, np.float64), np.asarray(gy, np.float64)])
+
+    v32, g32 = run(jnp.float32)
+    v64, g64 = run(jnp.float64)
+    assert np.all(np.isfinite(v64)) and np.all(np.isfinite(g64))
+    assert np.all(np.isfinite(v32)), v32
+    assert np.all(np.isfinite(g32)), g32
+    assert np.linalg.norm(v32 - v64) <= 1e-5 * np.linalg.norm(v64), (v32, v64)
+    assert np.max(np.abs(g32 - g64)) <= 1e-3 * np.max(np.abs(g64)), (g32, g64)
+
+
+def _asinhc_derivatives_f64(s: float) -> tuple[float, float, float]:
+    """``arcsinh(S)/S`` and its first two derivatives in closed form, float64."""
+    a, r = np.arcsinh(s), np.sqrt(1.0 + s * s)
+    d1 = 1.0 / (s * r) - a / s**2
+    d2 = -1.0 / (r**3) - 2.0 / (s**2 * r) + 2.0 * a / s**3
+    return a / s, d1, d2
+
+
+@pytest.mark.parametrize("s", [0.03, 0.08, 0.1, 0.117, 0.2, 0.24])
+def test_asinhc_float32_derivatives_match_the_closed_form(s: float) -> None:
+    """``_asinhc(S) = arcsinh(S)/S`` in float32: value, first and second derivative against the float64 closed form.
+
+    ``_asinhc`` is now ``_arsinhc`` of ``S²``, whose series below ``S² = 1/16`` has enough terms for ``eps/4``.
+    8398d6b used a 3-term series below ``S = 0.118``: its float32 first derivative was off by 2.7e-6 and its second by
+    1.3e-4 at ``S = 0.1``. Callers: ``Klein.logmap``, ``HalfSpace.logmap``, the Poincaré++ score-to-tangent map."""
+    s32 = float(np.float32(s))
+    f = hyp_impl._asinhc
+    val = float(f(jnp.float32(s32)))
+    d1 = float(jax.grad(f)(jnp.float32(s32)))
+    d2 = float(jax.grad(jax.grad(f))(jnp.float32(s32)))
+    ref = _asinhc_derivatives_f64(s32)
+    assert abs(val - ref[0]) <= 2e-7, (val, ref[0])
+    assert abs(d1 - ref[1]) <= 1e-7, (d1, ref[1])
+    assert abs(d2 - ref[2]) <= 1e-6, (d2, ref[2])
+    # At S = 0: value 1, slope 0, curvature -1/3.
+    f0 = jnp.float32(0.0)
+    assert float(f(f0)) == 1.0 and float(jax.grad(f)(f0)) == 0.0
+    assert abs(float(jax.grad(jax.grad(f))(f0)) + 1.0 / 3.0) <= 1e-7
