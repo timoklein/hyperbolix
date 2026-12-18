@@ -42,7 +42,6 @@ from jaxtyping import Array, Float, Int
 
 from hyperbolix.manifolds.protocol import ScalarCurvature
 from hyperbolix.utils.curvature import AUTO, Auto, LearnableCurvature, Parameterization
-from hyperbolix.utils.math_utils import floor_at
 
 from ._helpers import init_dtype
 from .hyperboloid_core import hyperboloid_midpoint, spatial_to_hyperboloid
@@ -188,19 +187,26 @@ class HyperboloidMoEGate(nnx.Module):
         logits_NE = jnp.matmul(space_NO, self.kernel[...].astype(score_dtype))  # (N, E)
         if self.score_func == "softmax":
             scores_NE = jax.nn.softmax(logits_NE, axis=-1)
+            log_scores_NE = logits_NE  # log s_j up to a per-token constant
         else:
             scores_NE = jax.nn.sigmoid(logits_NE)
+            log_scores_NE = jax.nn.log_sigmoid(logits_NE)
         biased_NE = scores_NE + self.bias[...].astype(score_dtype)  # (N, E)
         _, indices_NK = jax.lax.top_k(biased_NE, self.top_k)  # (N, K)
-        selected_NK = jnp.take_along_axis(scores_NE, indices_NK, axis=-1)  # (N, K), unbiased
-        # Renormalise over the selection (HELM paper, both score functions). The floor only acts if
-        # every selected score underflowed to 0 (a softmax far from the biased choice); the weights
-        # are then 0 instead of 0/0.
-        tiny = jnp.asarray(jnp.finfo(score_dtype).tiny, dtype=score_dtype)
-        weights_NK = self.route_scale * selected_NK / floor_at(jnp.sum(selected_NK, axis=-1, keepdims=True), tiny)
+        # Renormalise over the selection (HELM paper, both score functions): s_i / sum_{j in TopK} s_j is a
+        # softmax of the selected log-scores. Do not divide the selected scores by their sum: when the bias
+        # selects experts whose scores have all underflowed to 0 (a token far from them), that is 0/0, while
+        # the log-scores stay finite and give the right weights.
+        selected_log_NK = jnp.take_along_axis(log_scores_NE, indices_NK, axis=-1)  # (N, K), unbiased
+        weights_NK = self.route_scale * jax.nn.softmax(selected_log_NK, axis=-1)
         mask_NE = jnp.sum(jax.nn.one_hot(indices_NK, self.num_experts, dtype=score_dtype), axis=-2)  # (N, E)
-        # DeepSeek-V3's s'_{i,t}: affinities normalised per token (a no-op for softmax up to rounding).
-        affinity_NE = scores_NE / floor_at(jnp.sum(scores_NE, axis=-1, keepdims=True), tiny)
+        # DeepSeek-V3's s'_{i,t}: affinities normalised per token. A softmax sums to 1 up to rounding, so the
+        # division needs no floor; sigmoid scores can all underflow (a token far from every expert), so those are
+        # normalised from the log-scores, as the weights are.
+        if self.score_func == "softmax":
+            affinity_NE = scores_NE / jnp.sum(scores_NE, axis=-1, keepdims=True)
+        else:
+            affinity_NE = jax.nn.softmax(log_scores_NE, axis=-1)
         if self.dtype is not None:  # the output dtype; the statistics feed the balancing in the score dtype
             weights_NK = weights_NK.astype(self.dtype)
         return weights_NK, indices_NK, MoERoutingStats(affinity=affinity_NE, mask=mask_NE)

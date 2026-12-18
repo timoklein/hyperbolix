@@ -206,6 +206,61 @@ def test_gate_bias_changes_selection_not_weights(score_func):
     np.testing.assert_allclose(np.asarray(stats.affinity), np.asarray(stats_before.affinity), rtol=0, atol=0)
 
 
+def _dense_weights(weights_NK, indices_NK, num_experts):
+    dense = np.zeros((weights_NK.shape[0], num_experts))
+    np.put_along_axis(dense, np.asarray(indices_NK), np.asarray(weights_NK, np.float64), axis=-1)
+    return dense
+
+
+@pytest.mark.parametrize("score_func", ["softmax", "sigmoid"])
+@pytest.mark.parametrize("route_scale", [1.0, 2.5])
+def test_gate_weights_where_every_selected_score_underflows_f32(score_func, route_scale):
+    """A routing bias can select experts whose float32 scores have all underflowed to 0: a token far along
+    ``e_1`` with expert logits ``(120, -120, -105, 60)``. The weights renormalised over that selection are still
+    well defined, about ``(3e-7, 1)``, and the float64 gate, where nothing underflows, gives them. The weights
+    were 0 there (a floored ``0/0``), so the token's routed output was the origin."""
+    dim, num_experts = 5, 4
+    gate = HyperboloidMoEGate(
+        dim=dim, num_experts=num_experts, top_k=2, rngs=nnx.Rngs(0), score_func=score_func, route_scale=route_scale
+    )
+    kernel_OE = np.zeros((dim - 1, num_experts))
+    kernel_OE[0] = [1.0, -1.0, -0.875, 0.5]  # exact in TF32 too, so the logits are exact on any device
+    gate.kernel[...] = jnp.asarray(kernel_OE, jnp.float32)
+    gate.bias[...] = jnp.asarray([0.0, 1.5, 1.5, 0.0], jnp.float32)  # accumulated bias toward experts 1 and 2
+    space = np.zeros((1, dim - 1))
+    space[0, 0] = 120.0
+    x32 = spatial_to_hyperboloid(jnp.asarray(space, jnp.float32), 1.0)
+    x64 = spatial_to_hyperboloid(jnp.asarray(space, jnp.float64), 1.0)
+
+    scores = jax.nn.softmax if score_func == "softmax" else jax.nn.sigmoid
+    assert np.all(np.asarray(scores(x32[:, 1:] @ gate.kernel[...]))[0, 1:3] == 0.0)  # both selected scores underflow
+    weights32, indices32, _ = gate(x32)
+    weights64, indices64, _ = gate(x64)
+    assert sorted(np.asarray(indices32)[0].tolist()) == sorted(np.asarray(indices64)[0].tolist()) == [1, 2]
+    dense32 = _dense_weights(weights32, indices32, num_experts)
+    dense64 = _dense_weights(weights64, indices64, num_experts)
+    assert dense64[0, 1] > 0 and dense64[0, 2] > 0.99 * route_scale
+    np.testing.assert_allclose(dense32, dense64, rtol=1e-5, atol=1e-9)
+
+
+def test_gate_sigmoid_affinity_where_every_score_underflows_f32():
+    """Sigmoid scores of a token anti-aligned with every gate vector (logits ``-200`` to ``-150``) all underflow
+    in float32, but the affinities ``s_i / sum_j s_j`` are still well defined: about 1 for the largest logit. The
+    float32 gate gives the float64 gate's affinities; they were all 0 (a floored ``0/0``)."""
+    dim, num_experts = 5, 4
+    gate = HyperboloidMoEGate(dim=dim, num_experts=num_experts, top_k=2, rngs=nnx.Rngs(0), score_func="sigmoid")
+    kernel_OE = np.zeros((dim - 1, num_experts))
+    kernel_OE[0] = [1.0, 0.875, 0.75, 0.9375]  # exact in TF32 too
+    gate.kernel[...] = jnp.asarray(kernel_OE, jnp.float32)
+    space = np.zeros((1, dim - 1))
+    space[0, 0] = -200.0
+    _, _, stats32 = gate(spatial_to_hyperboloid(jnp.asarray(space, jnp.float32), 1.0))
+    _, _, stats64 = gate(spatial_to_hyperboloid(jnp.asarray(space, jnp.float64), 1.0))
+
+    assert stats64.affinity[0, 2] > 0.99
+    np.testing.assert_allclose(np.asarray(stats32.affinity, np.float64), np.asarray(stats64.affinity), rtol=1e-5, atol=1e-12)
+
+
 def test_gate_bias_is_state_without_gradient():
     moe = _make_moe(jnp.float32)
     moe.gate.bias[...] = jnp.asarray([0.3, -0.2, 0.1, 0.0], dtype=jnp.float32)
