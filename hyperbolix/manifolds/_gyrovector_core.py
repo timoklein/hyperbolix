@@ -23,7 +23,7 @@ import jax
 import jax.numpy as jnp
 from jaxtyping import Array, Float
 
-from ..utils.math_utils import _ORIGIN_SERIES_SEAM, MIN_NORM, _tanhc_series, floor_at, safe_sqrt
+from ..utils.math_utils import _ORIGIN_SERIES_SEAM, MIN_NORM, _tanhc_series, floor_at
 from ..utils.precision import MATMUL_PRECISION
 from .protocol import ScalarCurvature
 
@@ -60,8 +60,7 @@ def _boundary_floor(x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, 
     (float32) / 3.6e-12 (float64). ``MIN_NORM = 1e-15`` is no substitute: squared into the Möbius
     denominator, the float64 value is eight orders below it, so a ``MIN_NORM`` floor there clamps
     legitimate pairs from scaled radius about 18. ``_expmap_polar`` tests its cap against this value.
-    Divisors floor at half of it, ``_boundary_divisor_floor``, never at it. Built on ``ones_like(|c|)``
-    so dtype and weak type follow ``c``; only ``x``'s dtype is read.
+    Built on ``ones_like(|c|)`` so dtype and weak type follow ``c``; only ``x``'s dtype is read.
     """
     max_norm_eps = _get_max_norm_eps(x)
     one = jnp.ones_like(jnp.abs(jnp.asarray(c)))
@@ -86,15 +85,14 @@ def _boundary_divisor_floor(x: Float[Array, "dim"], c: ScalarCurvature) -> Float
 def _conformal_factor(x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
     """Conformal factor ``λ_x = 2 / (1 - c‖x‖²)``.
 
-    For ``c > 0`` the denominator is floored at ``_boundary_divisor_floor``, below the rounding band
-    of capped points, so ``∂λ/∂x`` survives there; for ``c ≤ 0`` it is at least 1 and the
-    ``MIN_NORM`` floor never binds. ``λ`` grows like ``e^a`` at scaled radius ``a``, so everything
-    that reads it shares the ball chart's ceiling (``a ≈ 12.65`` float32 / 27.73 float64 at every
-    ``c``); by design there is no guard beyond the floor.
+    No floor on the denominator: for ``c ≤ 0`` it is at least 1, and for ``c > 0`` a projected point
+    keeps it at least about ``2·eps**0.75``. A point past the cap but inside the ball gets its exact
+    ``λ``; one on or outside the boundary gets ``inf`` or a negative value. ``λ`` grows like ``e^a`` at
+    scaled radius ``a``, so everything that reads it shares the ball chart's ceiling (``a ≈ 12.65``
+    float32 / 27.73 float64 at every ``c``).
     """
     x2 = jnp.dot(x, x, precision=MATMUL_PRECISION)
-    denom = floor_at(1.0 - c * x2, jnp.where(jnp.asarray(c) > 0, _boundary_divisor_floor(x, c), MIN_NORM))
-    return 2.0 / denom
+    return 2.0 / (1.0 - c * x2)
 
 
 def _mobius_denominator(
@@ -124,8 +122,9 @@ def _mobius_denominator(
         The literal polynomial: it is at least ``1/2`` there and cannot cancel, while the factored
         form's second derivatives cancel for a small operand.
 
-    The floor is ``_boundary_divisor_floor`` squared for ``c > 0``, which no projected pair reaches
-    and which keeps the result positive for a point outside the ball, and ``MIN_NORM`` for ``c ≤ 0``.
+    The ``c > 0`` form has no floor: it is a sum of non-negative terms inside the ball. The ``c ≤ 0``
+    forms are floored at ``MIN_NORM``, which in float32 keeps the denominator of a spherical pair
+    that rounds to exactly antipodal off 0.
 
     ``sign``: static ``+1`` (``⊕`` and ``gyr``) or ``-1`` (``(-x) ⊕ y`` in ``dist`` and ``logmap``).
     ``x_sqnorm``, ``y_sqnorm``, ``signed_sum_sqnorm``: ``‖x‖²``, ``‖y‖²`` and ``‖x + sign·y‖²``, if the
@@ -145,7 +144,7 @@ def _mobius_denominator(
     # c > 0. Both terms are symmetric in x and y, so `d(x, y) == d(y, x)` holds bitwise.
     positive_denom = (1.0 - c_arr * x_sqnorm) * (1.0 - c_arr * y_sqnorm) + c_arr * signed_sum_sqnorm
     if positive_c:
-        return floor_at(positive_denom, _boundary_divisor_floor(x_D, c) ** 2)
+        return positive_denom
 
     # c ≤ 0 and |t| < 1/4: the literal polynomial. `t² = (c‖x‖²)(c‖y‖²)` needs no root, is 0 at c = 0
     # even when the norms' product overflows, and is symmetric in x and y. It reads `c` through
@@ -154,12 +153,12 @@ def _mobius_denominator(
     c_nonpos = jnp.where(c_arr > 0, jnp.zeros_like(c_arr), c_arr)
     t_sq = (c_nonpos * x_sqnorm) * (c_nonpos * y_sqnorm)
     # c ≤ 0 and |t| ≥ 1/4: the factored form. Where it is not selected it reads squared norms set to 1
-    # (double `where`), so no `0·inf` reaches the `where`s below. The floor sits outside the root
-    # because `r_x` divides. `(r_x * r_y)` keeps its parentheses, or the product is not symmetric in x
-    # and y.
+    # (double `where`), so no `0·inf` reaches the `where`s below. Where it is selected, t² ≥ 1/16 makes
+    # both norms positive, so the roots that divide need no floor. `(r_x * r_y)` keeps its parentheses,
+    # or the product is not symmetric in x and y.
     use_factored = (c_arr <= 0) & (t_sq >= 0.0625)
-    r_x = floor_at(safe_sqrt(jnp.where(use_factored, x_sqnorm, jnp.ones_like(x_sqnorm))), MIN_NORM)
-    r_y = floor_at(safe_sqrt(jnp.where(use_factored, y_sqnorm, jnp.ones_like(y_sqnorm))), MIN_NORM)
+    r_x = jnp.sqrt(jnp.where(use_factored, x_sqnorm, jnp.ones_like(x_sqnorm)))
+    r_y = jnp.sqrt(jnp.where(use_factored, y_sqnorm, jnp.ones_like(y_sqnorm)))
     signed_t = c_arr * (r_x * r_y)
     negative_gap = 1.0 + signed_t
     # Scalar reciprocals rather than `x_D / r_x`: the division's VJP saves the vector quotient, the
@@ -171,10 +170,9 @@ def _mobius_denominator(
     gram = jnp.sum(jnp.where(use_factored, negative_w_D * negative_w_D, x_D * y_D))
     factored_denom = negative_gap * negative_gap - signed_t * gram
     literal_denom = 1.0 + (2.0 * sign) * (c_nonpos * gram) + t_sq
-    negative_denom = jnp.where(use_factored, factored_denom, literal_denom)
+    negative_denom = floor_at(jnp.where(use_factored, factored_denom, literal_denom), MIN_NORM)
 
-    denom = jnp.where(c_arr > 0, positive_denom, negative_denom)
-    return floor_at(denom, jnp.where(c_arr > 0, _boundary_divisor_floor(x_D, c) ** 2, MIN_NORM))
+    return jnp.where(c_arr > 0, positive_denom, negative_denom)
 
 
 def _proj(x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
@@ -188,18 +186,18 @@ def _proj(x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
 def _clamp_norm(x: Float[Array, "... dim"], sq_norm: Float[Array, "... 1"], c: ScalarCurvature) -> Float[Array, "... dim"]:
     """The clamp of ``_proj`` and ``_proj_batch``, given ``sq_norm = sum(x**2)`` over the last axis.
 
-    The test ``norm > max_norm`` reads a floored root, and no derivative flows through it. The
-    division branch takes its norm from a second root of ``sq_norm`` set to 1 wherever the branch is
-    not selected (double ``where``). Do not divide by the tested norm: at norms of about 1e-15 to
-    1e-13 the second derivative of ``max_norm/norm`` overflows float32 and meets the ``where``'s zero
+    The test ``norm > max_norm`` reads a plain root, and no derivative flows through it. The division
+    branch takes its norm from a second root of ``sq_norm`` set to 1 wherever the branch is not
+    selected (double ``where``). Do not divide by the tested norm: at norms of about 1e-15 to 1e-13
+    the second derivative of ``max_norm/norm`` overflows float32 and meets the ``where``'s zero
     cotangent as ``0·inf = NaN``, in ``proj`` and every op it closes. Where the branch is selected the
-    two roots are the same number. The second root is a ``safe_sqrt`` because past ``c ≈ 1e30`` the
-    branch is selected at the origin itself.
+    two roots are the same number, larger than ``max_norm > 0``, so neither needs a floor; a point
+    inside the cap is returned unchanged at every ``c``, the origin included.
     """
-    norm = floor_at(safe_sqrt(sq_norm), MIN_NORM)  # (..., 1)
+    norm = jnp.sqrt(sq_norm)  # (..., 1)
     max_norm = _max_norm(x, c)
     cond = norm > max_norm
-    norm_clamped = floor_at(safe_sqrt(jnp.where(cond, sq_norm, jnp.ones_like(sq_norm))), MIN_NORM)  # (..., 1)
+    norm_clamped = jnp.sqrt(jnp.where(cond, sq_norm, jnp.ones_like(sq_norm)))  # (..., 1)
     return jnp.where(cond, x * (max_norm / norm_clamped), x)
 
 
@@ -241,23 +239,18 @@ def _addition(
     t_sx = 2 * coef_b * coef_g * xs
     t_xx = coef_g * coef_g * x2
     norm2 = t_ss + t_sx + t_xx
-    # `terms` is the rounding scale of that sum and an upper bound on ‖num‖². Where norm2 has no
-    # significant bits left (`lost`), fall back to it: over-clamping is safe, a row escaping the ball
-    # is not. For y = -x, `norm` is 0 and the row is not clamped; sqrt'(0) reaches no derivative,
-    # since `norm` only feeds the test.
-    terms = jnp.abs(t_ss) + jnp.abs(t_sx) + jnp.abs(t_xx)
-    mach_eps = jnp.finfo(num_D.dtype).eps
-    lost = norm2 <= 16 * mach_eps * terms
-    norm2_safe = jnp.where(lost, terms, norm2)
-    norm = jnp.sqrt(norm2_safe) / denom
+    # The sum cancels only for y near -x/(c‖x‖²), outside the ball, so it needs no fallback. For y = -x,
+    # `norm` is 0 and the row is not clamped; sqrt'(0) reaches no derivative, since `norm` only feeds
+    # the test.
+    norm = jnp.sqrt(norm2) / denom
     max_norm = _max_norm(num_D, c)
     cond = norm > max_norm
-    # The clamp branch divides by its own root of `norm2_safe`, set to 1 where the row is not clamped
+    # The clamp branch divides by its own root of `norm2`, set to 1 where the row is not clamped
     # (double `where`, as in `_clamp_norm`). Dividing by the tested `norm` makes float32 second
     # derivatives NaN for results of norm about 1e-15 to 1e-13 (`0·inf` at the `where`). The floor at 0
     # never binds; it stops XLA rewriting the division into an `rsqrt`, which rounds capped rows
     # differently. Do not test the cap in squared form: it flips the decision for rows on the cap.
-    root_clamped = floor_at(jnp.sqrt(jnp.where(cond, norm2_safe, jnp.ones_like(norm2_safe))), 0.0)
+    root_clamped = floor_at(jnp.sqrt(jnp.where(cond, norm2, jnp.ones_like(norm2))), 0.0)
     # Rows that are not clamped are multiplied by an exact 1.0, i.e. they are exactly `num_D/denom`.
     scale = jnp.where(cond, max_norm / (root_clamped / denom), jnp.ones_like(norm))
     return scale * (num_D / denom)
@@ -288,11 +281,12 @@ def _expmap_polar(
     ``1 - c‖y‖²``, without a reduction over ``y``, so its norm can exceed the bound by an amount that
     grows with the dimension: in float32, for long random and nearly antiparallel steps from base
     points out to scaled radius 16 projected to the cap, at most 2.5 eps at dimension 16, 5.5 at
-    512, 11 at 2048 and 19 at 4096, while the ball's edge is 54 eps above the bound. A base point
-    with a floored ``B_x`` (never projected) takes ``c‖y‖²`` from the coefficients instead. ``‖v‖²``
-    is one plain sum of squares, so a tangent of norm above 1.84e19 overflows float32 (outside the
-    supported range): the result is then ``(1 - eps^0.75)·2x/(1 + c‖x‖²)`` for ``c > 0`` and NaN for
-    ``c < 0``. ``positive_c`` (static) promises ``c > 0``. ``c`` is cast to the points' dtype.
+    512, 11 at 2048 and 19 at 4096, while the ball's edge is 54 eps above the bound. ``B_x`` is not
+    floored: a base point past the cap but inside the ball is mapped exactly, and one on or outside
+    the boundary gives ``inf`` or NaN. ``‖v‖²`` is one plain sum of squares, so a tangent of norm
+    above 1.84e19 overflows float32 (outside the supported range): the result is then
+    ``(1 - eps^0.75)·2x/(1 + c‖x‖²)`` for ``c > 0`` and NaN for ``c < 0``. ``positive_c`` (static)
+    promises ``c > 0``. ``c`` is cast to the points' dtype.
     """
     c = jnp.asarray(c, dtype=x_D.dtype)  # the points' dtype decides, also for a Python or float64 c
     x_sq = jnp.dot(x_D, x_D, precision=MATMUL_PRECISION)
@@ -300,15 +294,8 @@ def _expmap_polar(
     xv = jnp.dot(x_D, v_D, precision=MATMUL_PRECISION)
     zero = jnp.zeros_like(x_sq)
     one = jnp.ones_like(x_sq)
-    if positive_c:
-        floor_b = _boundary_divisor_floor(x_D, c)
-        floor_d = floor_b * floor_b
-    else:
-        hyperbolic = c > 0
-        floor_b = jnp.where(hyperbolic, _boundary_divisor_floor(x_D, c), MIN_NORM)
-        floor_d = jnp.where(hyperbolic, floor_b * floor_b, MIN_NORM)
-    raw_gap_x = 1.0 - c * x_sq
-    gap_x = floor_at(raw_gap_x, floor_b)  # B_x = 2/λ_x
+    hyperbolic = c > 0
+    gap_x = 1.0 - c * x_sq  # B_x = 2/λ_x
     half_sq = c * v_sq / (gap_x * gap_x)  # signed (θ/2)², rational in (x, v, c)
     near = jnp.abs(half_sq) < _ORIGIN_SERIES_SEAM
     far = jnp.logical_not(near)
@@ -319,7 +306,8 @@ def _expmap_polar(
     h = _tanhc_series(half_sq_near)
     xi = c * h * jnp.where(near, xv, zero) / gap_x  # c⟨x,u⟩
     tau = half_sq_near * h * h  # c‖u‖² = tanh²(θ/2) (-tan²(θ/2) on the sphere)
-    inv_near = 1.0 / floor_at(1.0 + 2.0 * xi + c * x_sq * tau, floor_d)
+    # At least 1/2 for c > 0 (|ξ| < 1/4 inside the ball); for c < 0 it is 0 only at the chart's point at infinity.
+    inv_near = 1.0 / floor_at(1.0 + 2.0 * xi + c * x_sq * tau, MIN_NORM)
     coef_v = h * inv_near
     coef_w = 1.0 + tau * gap_x * inv_near  # (1 + 2ξ + τ)/den, as 1 + small: keeps the stored x to the last bit
     gap_y = gap_x * (1.0 - tau) * inv_near  # 1 - c‖y‖²
@@ -392,18 +380,8 @@ def _expmap_polar(
         coef_v = jnp.where(sph_far, gap_s * cz * sz * inv_norm / (sqrt_k * den_s), coef_v)
         coef_w = jnp.where(sph_far, ((cz - sz) * (cz + sz) - cross) / den_s, coef_w)
 
-    # Scalar clamp to `_proj`'s bound: ‖y‖² = (1 - gap_y)/c, so no reduction over y. This needs the true
-    # B_x; a row whose gap_x was floored takes c‖y‖² from the coefficients over the input reductions
-    # instead (⟨v, x_⊥⟩ = 0 after the two passes). The double `where` hands every other row zeros: a
-    # spherical coef_v can be ~1e33, and its square would meet the zero cotangent as inf·0.
-    floored = raw_gap_x < floor_b
-    coef_v_fl = jnp.where(floored, coef_v, zero)
-    coef_w_fl = jnp.where(floored, coef_w, zero)
-    vw = jnp.where(frame, zero, xv)  # ⟨v, w⟩
-    ww = jnp.where(frame, perp_sq, x_sq)  # ‖w‖²
-    cy_sq_fl = c * (coef_v_fl * coef_v_fl * v_sq + 2.0 * coef_v_fl * coef_w_fl * vw + coef_w_fl * coef_w_fl * ww)
-    gap_y = jnp.where(floored, 1.0 - cy_sq_fl, gap_y)
-    cy_sq = jnp.where(floored, cy_sq_fl, 1.0 - gap_y)
+    # Scalar clamp to `_proj`'s bound: c‖y‖² = 1 - gap_y, so no reduction over y.
+    cy_sq = 1.0 - gap_y
     capped = gap_y < _boundary_floor(x_D, c)
     if not positive_c:
         capped = capped & hyperbolic
@@ -449,10 +427,8 @@ def _gyration(
 
 
 def _conformal_factor_batch(x: Float[Array, "... dim"], c: ScalarCurvature) -> Float[Array, "... 1"]:
-    """``_conformal_factor`` over arbitrary leading dims, floored the same way (for the NN layers)."""
+    """``_conformal_factor`` over arbitrary leading dims (for the NN layers), unfloored as well."""
     dtype = x.dtype
     c_arr = jnp.asarray(c, dtype=dtype)
     x2 = jnp.sum(x**2, axis=-1, keepdims=True)  # (..., 1)
-    floor = jnp.where(c_arr > 0, _boundary_divisor_floor(x, c_arr), MIN_NORM)
-    denom = floor_at(jnp.asarray(1.0, dtype=dtype) - c_arr * x2, floor)
-    return 2.0 / denom
+    return 2.0 / (jnp.asarray(1.0, dtype=dtype) - c_arr * x2)

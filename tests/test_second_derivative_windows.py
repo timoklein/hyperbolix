@@ -12,7 +12,7 @@ both be finite and match it (float32 to 4e-3, float64 to 1e-6, relative to 1 + |
    cotangent as ``0·inf``. Before 1.6.0 the float32 second derivatives of Poincaré/Klein/Stereographic ``proj``,
    Poincaré/Klein ``scalar_mul`` and Stereographic ``expmap_0``/``scalar_mul`` were NaN at norms of about 1e-15 to
    1e-13 (to 1e-12 for ``c ≤ 0``); the exact origin and 1e-12 (``c > 0``) passed and stay as coverage. At
-   ``c = 1e31``, where the cap lies below the norm floor, the branch is selected at the origin: a closed-form check.
+   ``c = 1e31`` the cap lies below ``MIN_NORM``, and ``proj`` still clamps at the cap: a closed-form check.
 2. HalfSpace ``_expmap``: ``θ = safe_sqrt(‖p‖²)`` has derivative 0 at ``v = 0``, so ``cosh θ`` lost its quadratic
    term. Before 1.6.0 the second derivatives of ``expmap_0`` and ``scalar_mul`` at the origin were off by 0.16 to
    19 in both dtypes, those of ``expmap`` and ``addition`` at a zero step likewise, and at tiny steps float32 gave
@@ -277,31 +277,40 @@ def test_proj_batch_window_second_derivatives(model, dtype):
 
 
 @pytest.mark.parametrize("dtype", _DTYPES, ids=_DTYPE_IDS)
-@pytest.mark.parametrize("radius", (0.0, 1e-30, 1e-20, 1e-17))
+@pytest.mark.parametrize("radius", (0.0, 1e-30, 1e-20, 1e-17, 6e-16))
 def test_proj_derivatives_where_the_cap_is_below_the_norm_floor(radius, dtype):
-    """At ``c = 1e31`` the cap ``max_norm ≈ 3.2e-16`` lies below the ``MIN_NORM`` floor of the tested norm.
+    """At ``c = 1e31`` the cap ``max_norm = (1 - eps^0.75)/√c ≈ 3.2e-16`` lies below ``MIN_NORM``; ``proj`` clamps at it.
 
-    The clamp branch is then selected at every point of norm below ``MIN_NORM``, the origin included, and is linear
-    there: ``proj(x) = k·x`` with ``k = max_norm/MIN_NORM``, ``max_norm = (1 - eps^0.75)/√c``. Closed-form oracle:
-    gradient ``k·w``, Hessian 0, ``∂²/∂c∂x = -k/(2c)·w``. A plain ``sqrt`` in the branch's divisor made all of them
-    NaN at the origin (both dtypes) and, in float32, at norms whose square underflows. Float32's ``c``-derivatives
-    underflow at this ``c`` (``c^-1.5 ≈ 3e-47``), so only their finiteness is checked there.
+    A point inside the cap (norm up to 1e-17, the origin included) is returned unchanged: gradient ``w``, Hessian 0,
+    ``∂²/∂c∂x = 0``. A point between the cap and ``MIN_NORM`` (6e-16) lands on the cap, ``proj(x) = max_norm·x̂``, with
+    gradient ``(max_norm/‖x‖)(I - x̂x̂ᵀ)w`` and ``∂²/∂c∂x`` that gradient times ``-1/(2c)``. Fails on 2.1.0, whose tested
+    norm and divisor were floored at ``MIN_NORM``: every point below it was scaled by ``max_norm/MIN_NORM = 0.32``, so
+    points inside the cap moved and the 6e-16 point landed at 1.9e-16. Float32 checks the value and the gradient only
+    at the capped point, whose second derivatives (``∝ 1/‖x‖³``) overflow float32, and the ``c``-derivatives nowhere,
+    since they underflow at this ``c`` (``c^-1.5 ≈ 3e-47``).
     """
     c = 1e31
     eps = float(np.finfo(dtype).eps)
-    k = (1.0 - eps**0.75) / np.sqrt(float(np.asarray(c, dtype=dtype))) / hj.utils.math_utils.MIN_NORM
+    max_norm = (1.0 - eps**0.75) / np.sqrt(float(np.asarray(c, dtype=dtype)))
     p_D = jnp.asarray(radius * _DIR_D, dtype=dtype)
+    m = hj.manifolds.Poincare(dtype=dtype)
+    capped = radius > max_norm
+    want_x = max_norm * _DIR_D if capped else np.asarray(p_D, np.float64)
+    np.testing.assert_allclose(np.asarray(m.proj(p_D, c), np.float64), want_x, rtol=_TOL[dtype], atol=0)
     got = {key: np.asarray(val, np.float64) for key, val in _ad_suite("poincare", "proj", dtype)(p_D, c).items()}
+    tol = _TOL[dtype]
+    if capped:
+        d_p = max_norm / radius * (_W_D - _DIR_D * (_DIR_D @ _W_D))
+        np.testing.assert_allclose(got["d_p"], d_p, rtol=tol, err_msg="d_p")
+        if dtype == jnp.float64:
+            for key in ("d2_cp", "d2_cp_rev"):
+                np.testing.assert_allclose(got[key], -d_p / (2.0 * c), rtol=tol, err_msg=key)
+        return
     for key, val in got.items():
         assert np.all(np.isfinite(val)), f"{key} not finite at |x| = {radius}: {val}"
-    tol = _TOL[dtype]
-    for key in ("d_p",):
-        np.testing.assert_allclose(got[key], k * _W_D, rtol=tol, err_msg=key)
-    for key in ("d2_pp", "d2_pp_rev"):
-        assert np.max(np.abs(got[key])) <= tol * k, key
-    if dtype == jnp.float64:
-        for key in ("d2_cp", "d2_cp_rev"):
-            np.testing.assert_allclose(got[key], -k / (2.0 * c) * _W_D, rtol=tol, err_msg=key)
+    np.testing.assert_array_equal(got["d_p"], np.asarray(jnp.asarray(_W_D, dtype), np.float64))
+    for key in ("d2_pp", "d2_pp_rev", "d2_cp", "d2_cp_rev"):
+        assert np.all(got[key] == 0.0), key
 
 
 # --------------------------------------------------------------------------------------------------

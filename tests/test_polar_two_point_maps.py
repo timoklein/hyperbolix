@@ -627,8 +627,8 @@ def test_expmap_keeps_the_optimization_barrier_on_the_orthogonal_component(manif
 
 
 def _unprojected_batch(dim: int, dtype, rows: int, seed: int) -> tuple[np.ndarray, np.ndarray]:
-    """Base points that were never projected, c = 1: past the cap with the gap below the divisor floor, on the
-    boundary and outside the ball; steps of scaled length 0, about 1e-3 and 0 to 60, random, inward and outward."""
+    """Base points that were never projected, c = 1: past the cap with the gap below half the projected minimum, on
+    the boundary and outside the ball; steps of scaled length 0, about 1e-3 and 0 to 60, random, inward and outward."""
     rng = np.random.default_rng(seed)
     g_BD = rng.standard_normal((rows, dim))
     g_BD /= np.linalg.norm(g_BD, axis=1, keepdims=True)
@@ -642,7 +642,7 @@ def _unprojected_batch(dim: int, dtype, rows: int, seed: int) -> tuple[np.ndarra
     theta_B1 = rng.choice([0.0, 1e-3, 1.0], size=(rows, 1)) * np.where(
         rng.uniform(size=(rows, 1)) < 0.5, 1.0, rng.uniform(0, 60, (rows, 1))
     )
-    # the step's scaled length is measured with the floored gap the code uses (_boundary_divisor_floor = eps^0.75)
+    # the step's scaled length is measured with the gap floored at eps^0.75, so steps from the boundary stay finite
     gap_B1 = np.maximum(1 - np.sum(x_BD.astype(np.float64) ** 2, axis=1, keepdims=True), _EPS_MN[dtype])
     v_BD = theta_B1 * gap_B1 / 2 * d_BD / np.linalg.norm(d_BD, axis=1, keepdims=True)
     return v_BD.astype(np.dtype(dtype)), x_BD
@@ -652,21 +652,24 @@ def _unprojected_batch(dim: int, dtype, rows: int, seed: int) -> tuple[np.ndarra
 @pytest.mark.parametrize("dim", [16, 512])
 @pytest.mark.parametrize("manifold", sorted(_MANIFOLDS))
 def test_expmap_from_unprojected_base_points_lands_at_the_bound(manifold, dim, dtype):
-    """A base point past the cap whose gap ``1 - c‖x‖²`` lies below the divisor floor, on the boundary or outside the
-    ball has its gap floored, so the clamp cannot read ``‖y‖`` off the scalar gap of the result (regions-1).
+    """A base point past the cap but inside the ball maps to a finite point at most ``_CAP_EXCESS_EPS`` past
+    ``_proj``'s bound; one on the boundary or outside the ball gives NaN or a point clamped to the bound.
 
-    Before the fix the result sat up to 27 eps (float32) / 4096 eps (float64) above ``_proj``'s bound past the cap,
-    and a base point outside the ball gave a point outside it. 1.6, which clamped the norm of the vector it built,
-    stayed within 5.3 eps; the fixed clamp measured at most 1.4 (dimension 16) and 4.0 eps (512) here, in both dtypes.
-    The bounds of ``_CAP_EXCESS_EPS`` apply.
+    The gap ``1 - c‖x‖²`` is not floored, so a base point whose stored gap is positive is mapped with its own gap,
+    and the clamp reads ``‖y‖`` off the scalar gap of the result (at most 1.5 eps past the bound here, in both
+    dtypes). A gap of 0 or below has no ball point to map: some of those rows are NaN, and every finite row still
+    lies within the bound. 2.1.0 floored the gap at half the projected minimum and returned a finite clamped point
+    for every row.
     """
     v_BD, x_BD = _unprojected_batch(dim, dtype, rows=600, seed=dim)
     expmap_batch = jax.jit(jax.vmap(_MANIFOLDS[manifold](dtype=dtype).expmap, in_axes=(0, 0, None)))
     y_BD = np.asarray(expmap_batch(jnp.asarray(v_BD), jnp.asarray(x_BD), 1.0), dtype=np.float64)
     norm_B = np.linalg.norm(y_BD, axis=1)
-    assert np.all(np.isfinite(norm_B))
+    inside_B = np.asarray(1.0 - jnp.sum(jnp.asarray(x_BD) ** 2, axis=1)) > 0  # the gap as the dtype forms it
+    assert np.all(np.isfinite(norm_B[inside_B]))
+    finite_B = np.isfinite(norm_B)
     eps = float(np.finfo(np.dtype(dtype)).eps)
-    excess = float(np.max(norm_B - (1 - _EPS_MN[dtype]))) / eps
+    excess = float(np.max(norm_B[finite_B] - (1 - _EPS_MN[dtype]))) / eps
     assert excess <= _CAP_EXCESS_EPS[dim], f"largest excess {excess:.1f} eps"
 
 
@@ -719,16 +722,17 @@ def test_expmap_tiny_antiparallel_step_from_projected_base_points_lands_at_the_b
 @pytest.mark.parametrize("c", [1.0, 0.1])
 @pytest.mark.parametrize("manifold", sorted(_MANIFOLDS))
 def test_expmap_at_zero_step_from_unprojected_base_point_is_proj(manifold, c, radius):
-    """At ``v = 0`` the result from a base point with a floored gap is ``proj(x) = m·x/‖x‖``, ``m = (1 - eps^0.75)/√c``.
+    """At ``v = 0`` the result from a base point past the cap or outside the ball is ``proj(x) = m·x/‖x‖``,
+    ``m = (1 - eps^0.75)/√c``.
 
-    Float64, against that closed form and its analytic derivatives (an independent oracle for the floored rows'
-    clamp, which reads ``c‖y‖²`` off the coefficients): ``∂y/∂x = (m/‖x‖)(I - x̂x̂ᵀ)``, ``∂y/∂c = -y/(2c)`` and
+    Float64, against that closed form and its analytic derivatives (an independent oracle for the scalar clamp,
+    which reads ``c‖y‖² = 1 - B_y`` off the unfloored gap): ``∂y/∂x = (m/‖x‖)(I - x̂x̂ᵀ)``, ``∂y/∂c = -y/(2c)`` and
     ``∂²y/∂c∂x = -(∂y/∂x)/(2c)``. Also ``∂y/∂v`` finite.
     """
     dtype = jnp.float64
     rng = np.random.default_rng(7)
     g_D = rng.standard_normal(5)
-    scaled = np.tanh(31.0 / 2) if radius == "past-cap" else 1.2  # √c‖x‖; the gap 1.4e-13 lies below the floor 1.8e-12
+    scaled = np.tanh(31.0 / 2) if radius == "past-cap" else 1.2  # √c‖x‖; gap 1.4e-13, below the projected minimum 3.6e-12
     x_D = scaled / np.sqrt(c) * g_D / np.linalg.norm(g_D)
     manifold_ = _MANIFOLDS[manifold](dtype=dtype)
 
