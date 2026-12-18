@@ -23,6 +23,7 @@ from ..utils.math_utils import (
     _ORIGIN_SERIES_SEAM,
     MIN_NORM,
     _arctanc,
+    _arctanc_series,
     _arsinhc,
     _arsinhc_series,
     _artanhc,
@@ -231,10 +232,10 @@ def _scalar_mul(r: float | Float[Array, ""], x: Float[Array, "dim"], c: ScalarCu
     r = jnp.asarray(r, dtype=x.dtype)
 
     def hyperbolic(w_sq, w):
-        return _scalar_mul_ratio(r, w_sq, w, ratio=_tanhc, inverse_ratio=_artanhc, closed_form=_hyperbolic_scale)
+        return _scalar_mul_ratio(r, w_sq, w, ratio=_tanhc, inverse_series=_artanhc_series, closed_form=_hyperbolic_scale)
 
     def spherical(w_sq, w):
-        return _scalar_mul_ratio(r, w_sq, w, ratio=_tanc, inverse_ratio=_arctanc, closed_form=_spherical_scale)
+        return _scalar_mul_ratio(r, w_sq, w, ratio=_tanc, inverse_series=_arctanc_series, closed_form=_spherical_scale)
 
     return _proj(_signed_origin_ratio(z_sq, z, c, hyperbolic, spherical) * x, c)
 

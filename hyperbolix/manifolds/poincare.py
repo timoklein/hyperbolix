@@ -104,7 +104,7 @@ def _scalar_mul(r: float | Float[Array, ""], x: Float[Array, "dim"], c: ScalarCu
     def closed_form(r_, z_):
         return tanh(r_ * atanh(z_)) / z_
 
-    ratio = _scalar_mul_ratio(r, z_sq, z, ratio=_tanhc, inverse_ratio=_artanhc, closed_form=closed_form)
+    ratio = _scalar_mul_ratio(r, z_sq, z, ratio=_tanhc, inverse_series=_artanhc_series, closed_form=closed_form)
     res = ratio * x
     res = _proj(res, c)
     return res

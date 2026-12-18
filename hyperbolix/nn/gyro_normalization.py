@@ -46,9 +46,8 @@ from hyperbolix.manifolds.isometry_mappings import hyperboloid_to_pv, pv_to_hype
 from hyperbolix.manifolds.poincare import Poincare
 from hyperbolix.manifolds.proper_velocity import ProperVelocity
 from hyperbolix.utils.math_utils import (
-    _arsinhc,
     _arsinhc_series,
-    _artanhc,
+    _artanhc_series,
     _origin_far_c,
     _origin_series_mask,
     _safe_sq_norm_and_norm,
@@ -132,7 +131,7 @@ def _sinh_scale(
     def closed_form(f_, z_):
         return sinh(f_ * a_N1) / z_
 
-    scale_N1 = _scalar_mul_ratio(f_N1, z_sq_N1, z_N1, ratio=_sinhc, inverse_ratio=_arsinhc, closed_form=closed_form)
+    scale_N1 = _scalar_mul_ratio(f_N1, z_sq_N1, z_N1, ratio=_sinhc, inverse_series=_arsinhc_series, closed_form=closed_form)
     return scale_N1 * x_s_ND
 
 
@@ -437,7 +436,7 @@ def _tanh_ray_rescale(
     def closed_form(f_, z_):
         return tanh(f_ * a_N1) / z_
 
-    scale_N1 = _scalar_mul_ratio(f_N1, z_sq_N1, z_N1, ratio=_tanhc, inverse_ratio=_artanhc, closed_form=closed_form)
+    scale_N1 = _scalar_mul_ratio(f_N1, z_sq_N1, z_N1, ratio=_tanhc, inverse_series=_artanhc_series, closed_form=closed_form)
     return _clamp_norm(scale_N1 * x_ND, (scale_N1 * scale_N1) * sq_N1, c)
 
 

@@ -36,6 +36,7 @@ from jaxtyping import Array, Float
 
 from ..utils.math_utils import (
     _arsinhc,
+    _arsinhc_series,
     _origin_far_c,
     _safe_sq_norm_and_norm,
     _scalar_mul_ratio,
@@ -153,7 +154,7 @@ def _scalar_mul(t: Float[Array, ""] | float, x: Float[Array, "dim"], c: ScalarCu
     def closed_form(t_, z_):
         return sinh(t_ * asinh(z_)) / z_
 
-    scale = _scalar_mul_ratio(t, z_sq, z, ratio=_sinhc, inverse_ratio=_arsinhc, closed_form=closed_form)
+    scale = _scalar_mul_ratio(t, z_sq, z, ratio=_sinhc, inverse_series=_arsinhc_series, closed_form=closed_form)
     return scale * x
 
 
