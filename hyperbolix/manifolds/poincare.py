@@ -696,7 +696,8 @@ def _compute_mlr_pp_tangent(
     z_norm_P1 = floor_at(safe_norm(z)[:, None], eps)  # (P, 1), as in `_compute_mlr_pp`
 
     # ‖v‖² as the plain sum of squares, the polynomial Σv² in every derivative down to v = 0. It overflows
-    # past ‖v‖ = 1.8e19 in float32 (256 in float16), where the score turns NaN; scores there are about 1e19.
+    # past ‖v‖ = 1.8e19 in float32 (256 in float16), where finite scores would be about as large; the score is
+    # then ±inf, and the output of `PoincarePPLinear` NaN.
     q_B1 = jnp.sum(v**2, axis=-1, keepdims=True)  # (B, 1)
 
     # Pinned HIGHEST, as in `_compute_mlr_pp`.
