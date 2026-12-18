@@ -538,15 +538,18 @@ def _antipode(x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]
     involution. Do not route it through ``geodesic_unit``: that evaluates ``tan`` at its pole and feeds
     the Taylor series an argument outside its range for small ``|c|``. ``dist(x, antipode(x))`` is an
     unavoidable ``0/0`` of the chart (as in geoopt). The antipode of the origin is the point at
-    infinity, returned as 0; as ``c → 0⁻`` the antipode diverges."""
+    infinity, returned as ``inf`` in every coordinate (``dist_0`` reads it at ``π/√|c|``); as ``c → 0⁻``
+    the antipode diverges."""
     c_arr = jnp.asarray(c)
     is_spherical = c_arr < 0
-    # (x/r)/(c·r) with r = ‖x‖: nothing is squared, so a far point does not overflow float32. The floor
-    # on the divisor r renders the origin's antipode as 0.
-    r = floor_at(safe_norm(x)[..., None], MIN_NORM)
-    # A benign curvature in the discarded inversion for c ≥ 0, so no NaN gradient leaks through the `where`.
+    # (x/r)/(c·r) with r = ‖x‖: nothing is squared, so a far point does not overflow float32, and a tiny
+    # one is inverted exactly. Rows that do not invert (c ≥ 0, or the origin) divide by r = 1 and a
+    # benign curvature instead (double `where`), so no NaN gradient leaks through the `where`s.
+    r = safe_norm(x)[..., None]
+    nonzero = r > 0
+    r_safe = jnp.where(is_spherical & nonzero, r, jnp.ones_like(r))
     safe_c = jnp.where(is_spherical, c_arr, -jnp.ones_like(c_arr))
-    spherical = (x / r) / (safe_c * r)
+    spherical = jnp.where(nonzero, (x / r_safe) / (safe_c * r_safe), jnp.full_like(x, jnp.inf))
     return jnp.where(is_spherical, spherical, -x)
 
 

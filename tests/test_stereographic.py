@@ -856,8 +856,8 @@ def test_curvature_gradient_correct_near_zero_float32(c_val):
 
 @pytest.mark.parametrize("c_val", [0.0, 1e-9, -1e-6, -1e-7, 0.5, 2.0, -0.5, -2.0])
 def test_antipode_gradient_finite_float32(c_val):
-    # Regression (float32): the antipode is the closed-form chart inversion x/(c‖x‖²); the safe-norm
-    # floor and the benign substituted curvature in the discarded c ≥ 0 branch must keep grad_x and
+    # Regression (float32): the antipode is the closed-form chart inversion x/(c‖x‖²); the safe norm
+    # and curvature substituted in the discarded c ≥ 0 branch must keep grad_x and
     # grad_c finite across all regimes — including tiny NEGATIVE c, where the old geodesic_unit(πR, …)
     # route produced NaN values/gradients (this parametrization originally tested +1e-9 but no tiny
     # negative c, which is exactly the hole the bug lived in).
@@ -1144,3 +1144,36 @@ def test_traced_curvature_crossing_zero_gradients(test_dtype):
     fd = np.array([_central_difference(lambda cc: loss64(x64, y64, jnp.float64(cc[0])), cv)[0] for cv in cs])
     tol = 1e-2 if test_dtype == jnp.float32 else 1e-7
     np.testing.assert_allclose(np.asarray(g_c, dtype=np.float64), fd, rtol=tol, atol=tol)
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+@pytest.mark.parametrize("norm", [1e-10, 1e-20, 1e-30])
+def test_antipode_of_a_tiny_point_is_the_exact_inversion(dtype, norm):
+    """``antipode(x) = x/(c‖x‖²)`` for points far below ``MIN_NORM``; a floored ``‖x‖`` returned ``-1e10`` for ``-1e20``.
+
+    Oracle: the inversion in NumPy float64 from the stored coordinates.
+    """
+    c = -0.7
+    x = jnp.asarray(np.array([0.6, -0.8]) * norm, dtype)
+    x64 = np.asarray(x, np.float64)
+    expected = x64 / (c * np.dot(x64, x64))
+    got = np.asarray(Stereographic(dtype=dtype).antipode(x, c), np.float64)
+    np.testing.assert_allclose(got, expected, rtol=1e-5 if dtype == jnp.float32 else 1e-12)
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_antipode_of_the_origin(dtype):
+    """For ``c < 0`` the antipode of the origin is the point at infinity, not the origin; for ``c ≥ 0`` it is ``-0``.
+
+    ``dist_0`` reads the point at infinity at the sphere's half circumference ``π/√|c|``. At ``c ≥ 0`` the
+    unselected inversion must not leak a NaN into the gradient of ``-x``.
+    """
+    m = Stereographic(dtype=dtype)
+    origin = jnp.zeros(3, dtype)
+    far = m.antipode(origin, -0.5)
+    assert bool(jnp.all(jnp.isinf(far))), far
+    np.testing.assert_allclose(float(m.dist_0(far, -0.5)), math.pi / math.sqrt(0.5), rtol=1e-6)
+    for c in (0.0, 0.5):
+        np.testing.assert_array_equal(np.asarray(m.antipode(origin, c)), np.zeros(3))
+        jac = jax.jacobian(lambda z, c=c: m.antipode(z, c))(origin)
+        np.testing.assert_array_equal(np.asarray(jac), -np.eye(3))
