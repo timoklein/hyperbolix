@@ -34,7 +34,6 @@ from ..utils.math_utils import (
     _sinhc,
     asinh,
     floor_at,
-    safe_hypot,
     safe_sqrt,
 )
 from ..utils.precision import MATMUL_PRECISION
@@ -99,7 +98,7 @@ def _sqdist(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) 
     zero = jnp.zeros_like(s_sq)
     sqrt_c = jnp.sqrt(c)
     ratio_c = _arsinhc_series(jnp.where(series, s_sq, zero)) / sqrt_c  # its argument is below the seam
-    near = (jnp.where(series, r_sq, zero) * ratio_c) * ratio_c
+    near = (r_sq * ratio_c) * ratio_c
     far_dist = 2.0 * asinh(0.5 * jnp.sqrt(jnp.where(series, jnp.ones_like(r_sq), r_sq))) / sqrt_c
     return jnp.where(series, near, far_dist * far_dist)
 
@@ -127,9 +126,8 @@ def _expmap(v: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) 
     cancel; without it the float64 Jacobian at ``v = 1e-300·e_n`` is NaN. ``sc`` and ``cosh θ`` are
     smooth functions of ``θ²`` (``_sinhc``, ``_cosh_sqrt``), so every derivative, second ones
     included, is right at ``v = 0``; do not take them of ``θ = sqrt(θ²)``, whose derivative there is
-    0. The strict ``p_n > 0`` keeps ``v = 0`` off the rearranged branch, and ``‖p_s‖²`` is built from
-    the same ``p_s = v_s/x_n`` the output uses, so ``θ`` and the step direction agree to the bit.
-    Keep the grouping ``(sc·p_s)/E``: ``sc/E`` overflows float32 for a vertical step from
+    0. ``‖p_s‖²`` is built from the same ``p_s = v_s/x_n`` the output uses, so ``θ`` and the step
+    direction agree to the bit. Keep the grouping ``(sc·p_s)/E``: ``sc/E`` overflows float32 for a vertical step from
     ``θ ≈ 50``. ``v = 0`` returns ``x`` with Jacobian ``I`` to an ulp on CPU; XLA:GPU's float32
     divide is approximate, so there the float32 Jacobian is ``I`` only to rounding. An exactly
     vertical upward step longer than ``θ = 87.34`` (float32) / 708.40 (float64) underflows ``e^{-θ}``.
@@ -159,15 +157,16 @@ def _expmap_0(v: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]
 
 
 def _retraction(v: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
-    """Retraction ``proj((x_s + v_s, x_n·exp(v_n/x_n)))``.
+    """Retraction ``(x_s + v_s, x_n·exp(v_n/x_n))``.
 
     First order, exact for vertical steps, and never leaves the half-space, which the plain ``x + v``
-    does for large downward steps.
+    does for large downward steps. A downward step longer than about 87.3 (float32) / 708.4 (float64)
+    underflows the height to 0, the boundary at infinity, and distances to the result are not finite.
     """
     del c
     x_n = x[..., -1:]
     y_n = x_n * jnp.exp(v[..., -1:] / x_n)
-    return _proj(jnp.concatenate([x[..., :-1] + v[..., :-1], y_n], axis=-1))
+    return jnp.concatenate([x[..., :-1] + v[..., :-1], y_n], axis=-1)
 
 
 def _logmap(y: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
@@ -194,7 +193,7 @@ def _logmap(y: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) 
     r_n = (w_n / jnp.sqrt(x_n)) / jnp.sqrt(y_n)
     rs2 = jnp.sum(r_s * r_s, axis=-1, keepdims=True)
     s = 0.5 * safe_sqrt(rs2 + r_n * r_n)
-    k = _asinhc(s) / safe_hypot(jnp.ones_like(s), s)
+    k = _asinhc(s) / jnp.sqrt(1.0 + s * s)  # s <= 9.2e18 while ‖r‖² is finite, so s² cannot overflow
     v_s = (k * (x_n / y_n)) * w_s
     v_n = 0.5 * k * (x_n * rs2 + w_n + (x_n / y_n) * w_n)
     return jnp.concatenate([v_s, v_n], axis=-1)
