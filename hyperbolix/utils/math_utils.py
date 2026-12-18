@@ -231,6 +231,8 @@ def _pow2_divisor(m: Float[Array, "..."]) -> Float[Array, "..."]:
     float64. The exponent is ``floor(log2 m)``, not one higher, which would be ``inf`` in the top
     binade. The divisor is floored at ``finfo.tiny``, since masking a subnormal leaves 0. Where
     ``m`` is zero or non-finite the divisor is 1, so an ``inf`` input passes through as ``inf``.
+    The zero case is not covered by the ``tiny`` floor: ``tiny²`` underflows to 0, and a divisor of
+    ``tiny`` at ``v = 0`` zeroes the second derivative of ``_safe_sq_norm_and_norm``'s ``Σv²`` there.
 
     Args:
         m: Largest magnitude of the operands, any shape, already ``stop_gradient``-ed.
@@ -579,19 +581,26 @@ def _asinh_stable(x):
     return jnp.arcsinh(x)
 
 
+def _hypot_one(x: Float[Array, "..."]) -> Float[Array, "..."]:
+    """``sqrt(1 + x²)`` with ``safe_hypot``'s power-of-two rescale, without its zero branch: the leg 1 is never 0."""
+    one = jnp.ones_like(x)
+    divisor = _pow2_divisor(jax.lax.stop_gradient(jnp.maximum(one, jnp.abs(x))))
+    return divisor * jnp.sqrt((one / divisor) ** 2 + (x / divisor) ** 2)
+
+
 @_asinh_stable.defjvp
 def _asinh_stable_jvp(primals, tangents):
     (x,), (t,) = primals, tangents
     # 1/hypot(1, x), not jax's rsqrt(x*x + 1): see the `asinh` docstring.
-    return _asinh_stable(x), t / safe_hypot(jnp.ones_like(x), x)
+    return _asinh_stable(x), t / _hypot_one(x)
 
 
 @_jit
 def asinh(x: Float[Array, "..."]) -> Float[Array, "..."]:
     """Inverse hyperbolic sine with a derivative that does not overflow.
 
-    The value is ``jnp.arcsinh``'s. A custom JVP takes the derivative as ``1/safe_hypot(1, x)``
-    instead of JAX's ``rsqrt(x·x + 1)``, whose ``x·x`` overflows and silently zeroes the float32
+    The value is ``jnp.arcsinh``'s. A custom JVP takes the derivative as ``1/hypot(1, x)``, with
+    ``safe_hypot``'s rescale, instead of JAX's ``rsqrt(x·x + 1)``, whose ``x·x`` overflows and silently zeroes the float32
     derivative past ``|x| > 1.84e19``.
 
     Parameters
@@ -615,8 +624,9 @@ def _acosh_stable(x):
 @_acosh_stable.defjvp
 def _acosh_stable_jvp(primals, tangents):
     (x,), (t,) = primals, tangents
-    # 1/(sqrt(x-1)*sqrt(x+1)), not jax's rsqrt(x*x - 1): see the `acosh` docstring.
-    return _acosh_stable(x), t / (safe_sqrt(x - 1.0) * safe_sqrt(x + 1.0))
+    # 1/(sqrt(x-1)*sqrt(x+1)), not jax's rsqrt(x*x - 1): see the `acosh` docstring. `acosh` floors x at
+    # 1 + 10·eps, so x - 1 is never 0 here.
+    return _acosh_stable(x), t / (jnp.sqrt(x - 1.0) * jnp.sqrt(x + 1.0))
 
 
 @_jit
@@ -628,7 +638,7 @@ def acosh(x: Float[Array, "..."]) -> Float[Array, "..."]:
     VJP that no later ``where`` removes. The margin bounds the derivative at about
     ``1/sqrt(2·margin)`` and costs a forward error of ``sqrt(2·margin)``, about 1.5e-3 in float32
     and 6.6e-8 in float64. A custom JVP takes the derivative as
-    ``1/(safe_sqrt(x - 1)·safe_sqrt(x + 1))`` instead of JAX's ``rsqrt(x·x - 1)``, which overflows
+    ``1/(sqrt(x - 1)·sqrt(x + 1))`` instead of JAX's ``rsqrt(x·x - 1)``, which overflows
     past ``x > 1.84e19`` in float32.
 
     Parameters
@@ -795,7 +805,7 @@ def tanh(x: Float[Array, "..."]) -> Float[Array, "..."]:
 # closed form is selected and the closed form sees z = 1 where the series is, so neither forms a 0/0
 # or an overflowing polynomial whose infinite derivative would meet the zero cotangent as 0·inf = NaN.
 #
-# The closed form takes its root from the optional argument `z`, else from sqrt(|z2|). Pass `z` when z2
+# The closed form takes its root from the optional argument `z`, else from sqrt(z2). Pass `z` when z2
 # can overflow while z cannot, or to keep a call site's spelling. `z` is differentiated everywhere,
 # with a zero cotangent below the seam, so its derivatives must stay finite as z → 0: build it from
 # `safe_norm`, never from the sqrt of a value that can be 0.
@@ -899,8 +909,9 @@ def _even_ratio(
     # The series of the sanitised argument: far from 0 its polynomial (and derivative) could overflow.
     series = _horner(jnp.where(near, z2, jnp.zeros_like(z2)), coeffs)
     if z is None:
-        # The root of the sanitised argument: `sqrt`'s infinite derivative at 0 is never formed.
-        z_far = jnp.sqrt(jnp.abs(jnp.where(near, jnp.ones_like(z2), z2)))
+        # The root of the sanitised argument: `sqrt`'s infinite derivative at 0 is never formed. A negative
+        # z2 past the seam has no closed form here and gives NaN.
+        z_far = jnp.sqrt(jnp.where(near, jnp.ones_like(z2), z2))
     else:
         z_far = jnp.where(near, jnp.ones_like(z), z)
     return jnp.where(near, series, closed_form(z_far))
@@ -948,8 +959,8 @@ def _tanc(z2: Float[Array, "..."], z: Float[Array, "..."] | None = None) -> Floa
 
     The spherical counterpart of ``_tanhc``: the series are reflections, ``_tanc(w) = _tanhc(-w)``,
     so ``where(c > 0, _tanhc(c·r²), _tanc(-c·r²))`` is smooth across ``c = 0``. The closed form caps
-    the ``tan`` argument at ``1e30``, as the κ-stereographic ``tan_κ`` does, so an infinite ``z``
-    stays out of ``tan``; past ``π/2`` it wraps through the poles, as the spherical chart requires.
+    the ``tan`` argument at ``1e30``, so an infinite ``z`` stays out of ``tan``; past ``π/2`` it
+    wraps through the poles, as the spherical chart requires.
 
     Args:
         z2: Squared argument, ``z2 ≥ 0``.
@@ -1034,7 +1045,7 @@ def _arsinhc(z2: Float[Array, "..."], z: Float[Array, "..."] | None = None) -> F
 
     The closed form is ``asinh``, whose derivative does not overflow. A negative ``z2`` with
     ``-1/16 < z2 < 0`` is valid too: the series gives ``arcsin(w)/w`` at ``z2 = -w²``, the same
-    analytic function (the closed form would be wrong for ``z2 ≤ -1/16``).
+    analytic function (``z2 ≤ -1/16`` gives NaN).
 
     Args:
         z2: Squared argument, ``z2 ≥ 0``, or ``-1/16 < z2 < 0``.
