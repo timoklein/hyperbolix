@@ -1945,13 +1945,11 @@
 <p>Hyperbolic activations return points on the manifold. Each <code>hyperboloid_*</code> activation follows
 the HRC pattern of Hypformer: it applies the activation to the spatial coordinates,
 <code>y_s = f(x[..., 1:])</code>, rescales <code>y_s = sqrt(c / c_out)·y_s</code> when <code>c_out</code> is given (by default it
-keeps the curvature), and rebuilds the time coordinate <code>y_t = sqrt(max(‖y_s‖² + 1/c_out, eps))</code>,
-with <code>eps=1e-7</code>. Each <code>poincare_*</code> activation applies <code>logmap_0</code>, the activation and <code>expmap_0</code>,
-all at curvature <code>c</code>.</p>
+keeps the curvature), and rebuilds the time coordinate <code>y_t = sqrt(‖y_s‖² + 1/c_out)</code>. Each
+<code>poincare_*</code> activation applies <code>logmap_0</code>, the activation and <code>expmap_0</code>, all at curvature <code>c</code>.</p>
 <div class="admonition note">
 <p class="admonition-title">Differs from the reference</p>
-<p>The <code>hyperboloid_*</code> activations floor the time radicand at <code>eps=1e-7</code>, where Hypformer has no floor; the two agree whenever <code>1/c_out &gt;= eps</code>.
-HGCN's <code>HypAct</code> takes separate <code>c_in</code> and <code>c_out</code> and calls <code>proj</code>, while the <code>poincare_*</code> activations take one call-time <code>c</code>, the library's convention, and call no extra <code>proj</code>.</p>
+<p>HGCN's <code>HypAct</code> takes separate <code>c_in</code> and <code>c_out</code> and calls <code>proj</code>, while the <code>poincare_*</code> activations take one call-time <code>c</code>, the library's convention, and call no extra <code>proj</code>.</p>
 </div>
 <h2 id="hyperboloid-hrc-pattern">Hyperboloid (HRC pattern)<a class="headerlink" href="#hyperboloid-hrc-pattern" title="Permanent link">&para;</a></h2>
 
@@ -1969,14 +1967,13 @@ HGCN's <code>HypAct</code> takes separate <code>c_in</code> and <code>c_out</cod
 </span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>    <span class="n">c</span><span class="p">:</span> <span class="nb">float</span><span class="p">,</span>
 </span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>    <span class="o">*</span><span class="p">,</span>
 </span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>    <span class="n">c_out</span><span class="p">:</span> <span class="nb">float</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>    <span class="n">eps</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">1e-07</span><span class="p">,</span>
-</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Float</span><span class="p">[</span><span class="n">Array</span><span class="p">,</span> <span class="s2">"... dim_plus_1"</span><span class="p">]</span>
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Float</span><span class="p">[</span><span class="n">Array</span><span class="p">,</span> <span class="s2">"... dim_plus_1"</span><span class="p">]</span>
 </span></code></pre></div>
 
     <div class="doc doc-contents first">
 
         <p>Apply ReLU to the spatial components of hyperboloid points.</p>
-<p>Equals <code>hyperboloid_hrc(x, jax.nn.relu, c, c_out=c_out, eps=eps)</code>. At <code>c_out = c</code>,</p>
+<p>Equals <code>hyperboloid_hrc(x, jax.nn.relu, c, c_out=c_out)</code>. At <code>c_out = c</code>,</p>
 <div class="language-text highlight"><pre><span></span><code>y = [sqrt(||ReLU(x_s)||^2 + 1/c), ReLU(x_s)],
 </code></pre></div>
 <p>with <code>x_s = x[..., 1:]</code>. A different <code>c_out</code> scales the spatial part by <code>sqrt(c / c_out)</code>
@@ -2040,22 +2037,6 @@ before the time coordinate is rebuilt on the <code>c_out</code> sheet.</p>
             </td>
             <td>
                   <code>None</code>
-            </td>
-          </tr>
-          <tr class="doc-section-item">
-            <td>
-                <code>eps</code>
-            </td>
-            <td>
-                  <code><span title="float">float</span></code>
-            </td>
-            <td>
-              <div class="doc-md-description">
-                <p>Floor of the time rebuild (default: 1e-7).</p>
-              </div>
-            </td>
-            <td>
-                  <code>1e-07</code>
             </td>
           </tr>
       </tbody>
@@ -2152,59 +2133,53 @@ networks for computer vision." ICLR 2024, arXiv:2303.15919.</p>
 <span class="normal"><a href="#hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-58">58</a></span>
 <span class="normal"><a href="#hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-59">59</a></span>
 <span class="normal"><a href="#hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-60">60</a></span>
-<span class="normal"><a href="#hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-61">61</a></span>
-<span class="normal"><a href="#hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-62">62</a></span>
-<span class="normal"><a href="#hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-63">63</a></span>
-<span class="normal"><a href="#hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-64">64</a></span></pre></div></td><td class="code"><div><pre><span></span><code><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-15"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-15" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-15"></a><span class="k">def</span><span class="w"> </span><span class="nf">hyperboloid_relu</span><span class="p">(</span>
+<span class="normal"><a href="#hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-61">61</a></span></pre></div></td><td class="code"><div><pre><span></span><code><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-15"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-15" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-15"></a><span class="k">def</span><span class="w"> </span><span class="nf">hyperboloid_relu</span><span class="p">(</span>
 </span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-16"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-16" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-16"></a>    <span class="n">x</span><span class="p">:</span> <span class="n">Float</span><span class="p">[</span><span class="n">Array</span><span class="p">,</span> <span class="s2">"... dim_plus_1"</span><span class="p">],</span>
 </span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-17"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-17" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-17"></a>    <span class="n">c</span><span class="p">:</span> <span class="nb">float</span><span class="p">,</span>
 </span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-18"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-18" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-18"></a>    <span class="o">*</span><span class="p">,</span>
 </span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-19"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-19" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-19"></a>    <span class="n">c_out</span><span class="p">:</span> <span class="nb">float</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-20"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-20" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-20"></a>    <span class="n">eps</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">1e-7</span><span class="p">,</span>
-</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-21"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-21" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-21"></a><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Float</span><span class="p">[</span><span class="n">Array</span><span class="p">,</span> <span class="s2">"... dim_plus_1"</span><span class="p">]:</span>
-</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-22"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-22" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-22"></a><span class="w">    </span><span class="sd">"""Apply ReLU to the spatial components of hyperboloid points.</span>
-</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-23"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-23" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-23"></a>
-</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-24"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-24" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-24"></a><span class="sd">    Equals ``hyperboloid_hrc(x, jax.nn.relu, c, c_out=c_out, eps=eps)``. At ``c_out = c``,</span>
-</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-25"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-25" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-25"></a>
-</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-26"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-26" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-26"></a><span class="sd">        y = [sqrt(||ReLU(x_s)||^2 + 1/c), ReLU(x_s)],</span>
-</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-27"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-27" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-27"></a>
-</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-28"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-28" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-28"></a><span class="sd">    with ``x_s = x[..., 1:]``. A different ``c_out`` scales the spatial part by ``sqrt(c / c_out)``</span>
-</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-29"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-29" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-29"></a><span class="sd">    before the time coordinate is rebuilt on the ``c_out`` sheet.</span>
-</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-30"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-30" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-30"></a>
-</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-31"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-31" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-31"></a><span class="sd">    Parameters</span>
-</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-32"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-32" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-32"></a><span class="sd">    ----------</span>
-</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-33"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-33" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-33"></a><span class="sd">    x : Array of shape (..., dim+1)</span>
-</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-34"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-34" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-34"></a><span class="sd">        Points on the hyperboloid with curvature ``c``, time coordinate first.</span>
-</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-35"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-35" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-35"></a><span class="sd">    c : float</span>
-</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-36"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-36" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-36"></a><span class="sd">        Curvature of the input (positive).</span>
-</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-37"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-37" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-37"></a><span class="sd">    c_out : float or None, optional</span>
-</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-38"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-38" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-38"></a><span class="sd">        Curvature of the output (positive); ``None`` (default) keeps ``c``.</span>
-</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-39"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-39" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-39"></a><span class="sd">    eps : float, optional</span>
-</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-40"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-40" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-40"></a><span class="sd">        Floor of the time rebuild (default: 1e-7).</span>
-</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-41"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-41" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-41"></a>
-</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-42"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-42" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-42"></a><span class="sd">    Returns</span>
-</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-43"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-43" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-43"></a><span class="sd">    -------</span>
-</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-44"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-44" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-44"></a><span class="sd">    y : Array of shape (..., dim+1)</span>
-</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-45"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-45" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-45"></a><span class="sd">        Points on the hyperboloid with curvature ``c_out``.</span>
-</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-46"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-46" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-46"></a>
-</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-47"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-47" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-47"></a><span class="sd">    References</span>
-</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-48"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-48" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-48"></a><span class="sd">    ----------</span>
-</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-49"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-49" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-49"></a><span class="sd">    Ahmad Bdeir, Kristian Schwethelm, and Niels Landwehr. "Fully hyperbolic convolutional neural</span>
-</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-50"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-50" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-50"></a><span class="sd">    networks for computer vision." ICLR 2024, arXiv:2303.15919.</span>
-</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-51"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-51" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-51"></a>
-</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-52"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-52" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-52"></a><span class="sd">    Examples</span>
-</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-53"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-53" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-53"></a><span class="sd">    --------</span>
-</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-54"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-54" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-54"></a><span class="sd">    &gt;&gt;&gt; import jax.numpy as jnp</span>
-</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-55"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-55" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-55"></a><span class="sd">    &gt;&gt;&gt; from hyperbolix.nn import hyperboloid_relu</span>
-</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-56"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-56" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-56"></a><span class="sd">    &gt;&gt;&gt;</span>
-</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-57"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-57" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-57"></a><span class="sd">    &gt;&gt;&gt; x = jnp.array([1.05, 0.1, -0.2, 0.15])</span>
-</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-58"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-58" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-58"></a><span class="sd">    &gt;&gt;&gt; hyperboloid_relu(x, 1.0).shape</span>
-</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-59"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-59" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-59"></a><span class="sd">    (4,)</span>
-</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-60"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-60" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-60"></a><span class="sd">    &gt;&gt;&gt; x_feature = jnp.ones((4, 16, 16, 10))  # 4 images, 16x16 pixels, 10 ambient dims</span>
-</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-61"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-61" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-61"></a><span class="sd">    &gt;&gt;&gt; hyperboloid_relu(x_feature, 1.0, c_out=0.5).shape</span>
-</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-62"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-62" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-62"></a><span class="sd">    (4, 16, 16, 10)</span>
-</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-63"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-63" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-63"></a><span class="sd">    """</span>
-</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-64"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-64" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-64"></a>    <span class="k">return</span> <span class="n">hyperboloid_hrc</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">jax</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">relu</span><span class="p">,</span> <span class="n">c</span><span class="p">,</span> <span class="n">c_out</span><span class="o">=</span><span class="n">c_out</span><span class="p">,</span> <span class="n">eps</span><span class="o">=</span><span class="n">eps</span><span class="p">)</span>
+</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-20"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-20" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-20"></a><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Float</span><span class="p">[</span><span class="n">Array</span><span class="p">,</span> <span class="s2">"... dim_plus_1"</span><span class="p">]:</span>
+</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-21"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-21" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-21"></a><span class="w">    </span><span class="sd">"""Apply ReLU to the spatial components of hyperboloid points.</span>
+</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-22"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-22" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-22"></a>
+</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-23"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-23" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-23"></a><span class="sd">    Equals ``hyperboloid_hrc(x, jax.nn.relu, c, c_out=c_out)``. At ``c_out = c``,</span>
+</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-24"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-24" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-24"></a>
+</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-25"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-25" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-25"></a><span class="sd">        y = [sqrt(||ReLU(x_s)||^2 + 1/c), ReLU(x_s)],</span>
+</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-26"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-26" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-26"></a>
+</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-27"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-27" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-27"></a><span class="sd">    with ``x_s = x[..., 1:]``. A different ``c_out`` scales the spatial part by ``sqrt(c / c_out)``</span>
+</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-28"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-28" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-28"></a><span class="sd">    before the time coordinate is rebuilt on the ``c_out`` sheet.</span>
+</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-29"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-29" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-29"></a>
+</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-30"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-30" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-30"></a><span class="sd">    Parameters</span>
+</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-31"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-31" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-31"></a><span class="sd">    ----------</span>
+</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-32"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-32" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-32"></a><span class="sd">    x : Array of shape (..., dim+1)</span>
+</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-33"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-33" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-33"></a><span class="sd">        Points on the hyperboloid with curvature ``c``, time coordinate first.</span>
+</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-34"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-34" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-34"></a><span class="sd">    c : float</span>
+</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-35"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-35" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-35"></a><span class="sd">        Curvature of the input (positive).</span>
+</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-36"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-36" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-36"></a><span class="sd">    c_out : float or None, optional</span>
+</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-37"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-37" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-37"></a><span class="sd">        Curvature of the output (positive); ``None`` (default) keeps ``c``.</span>
+</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-38"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-38" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-38"></a>
+</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-39"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-39" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-39"></a><span class="sd">    Returns</span>
+</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-40"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-40" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-40"></a><span class="sd">    -------</span>
+</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-41"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-41" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-41"></a><span class="sd">    y : Array of shape (..., dim+1)</span>
+</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-42"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-42" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-42"></a><span class="sd">        Points on the hyperboloid with curvature ``c_out``.</span>
+</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-43"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-43" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-43"></a>
+</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-44"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-44" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-44"></a><span class="sd">    References</span>
+</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-45"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-45" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-45"></a><span class="sd">    ----------</span>
+</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-46"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-46" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-46"></a><span class="sd">    Ahmad Bdeir, Kristian Schwethelm, and Niels Landwehr. "Fully hyperbolic convolutional neural</span>
+</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-47"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-47" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-47"></a><span class="sd">    networks for computer vision." ICLR 2024, arXiv:2303.15919.</span>
+</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-48"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-48" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-48"></a>
+</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-49"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-49" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-49"></a><span class="sd">    Examples</span>
+</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-50"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-50" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-50"></a><span class="sd">    --------</span>
+</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-51"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-51" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-51"></a><span class="sd">    &gt;&gt;&gt; import jax.numpy as jnp</span>
+</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-52"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-52" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-52"></a><span class="sd">    &gt;&gt;&gt; from hyperbolix.nn import hyperboloid_relu</span>
+</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-53"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-53" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-53"></a><span class="sd">    &gt;&gt;&gt;</span>
+</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-54"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-54" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-54"></a><span class="sd">    &gt;&gt;&gt; x = jnp.array([1.05, 0.1, -0.2, 0.15])</span>
+</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-55"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-55" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-55"></a><span class="sd">    &gt;&gt;&gt; hyperboloid_relu(x, 1.0).shape</span>
+</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-56"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-56" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-56"></a><span class="sd">    (4,)</span>
+</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-57"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-57" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-57"></a><span class="sd">    &gt;&gt;&gt; x_feature = jnp.ones((4, 16, 16, 10))  # 4 images, 16x16 pixels, 10 ambient dims</span>
+</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-58"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-58" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-58"></a><span class="sd">    &gt;&gt;&gt; hyperboloid_relu(x_feature, 1.0, c_out=0.5).shape</span>
+</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-59"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-59" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-59"></a><span class="sd">    (4, 16, 16, 10)</span>
+</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-60"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-60" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-60"></a><span class="sd">    """</span>
+</span><span id="hyperbolix.nn.hyperboloid_relu--source--__span-0-61"><a id="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-61" name="hyperbolix.nn.hyperboloid_relu--source--__codelineno-0-61"></a>    <span class="k">return</span> <span class="n">hyperboloid_hrc</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">jax</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">relu</span><span class="p">,</span> <span class="n">c</span><span class="p">,</span> <span class="n">c_out</span><span class="o">=</span><span class="n">c_out</span><span class="p">)</span>
 </span></code></pre></div></td></tr></table></div>
             </details>
     </div>
@@ -2225,8 +2200,7 @@ networks for computer vision." ICLR 2024, arXiv:2303.15919.</p>
 </span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>    <span class="o">*</span><span class="p">,</span>
 </span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>    <span class="n">negative_slope</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">0.01</span><span class="p">,</span>
 </span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>    <span class="n">c_out</span><span class="p">:</span> <span class="nb">float</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a>    <span class="n">eps</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">1e-07</span><span class="p">,</span>
-</span><span id="__span-0-8"><a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Float</span><span class="p">[</span><span class="n">Array</span><span class="p">,</span> <span class="s2">"... dim_plus_1"</span><span class="p">]</span>
+</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Float</span><span class="p">[</span><span class="n">Array</span><span class="p">,</span> <span class="s2">"... dim_plus_1"</span><span class="p">]</span>
 </span></code></pre></div>
 
     <div class="doc doc-contents first">
@@ -2309,22 +2283,6 @@ networks for computer vision." ICLR 2024, arXiv:2303.15919.</p>
                   <code>None</code>
             </td>
           </tr>
-          <tr class="doc-section-item">
-            <td>
-                <code>eps</code>
-            </td>
-            <td>
-                  <code><span title="float">float</span></code>
-            </td>
-            <td>
-              <div class="doc-md-description">
-                <p>Floor of the time rebuild (default: 1e-7).</p>
-              </div>
-            </td>
-            <td>
-                  <code>1e-07</code>
-            </td>
-          </tr>
       </tbody>
     </table>
 
@@ -2354,7 +2312,10 @@ networks for computer vision." ICLR 2024, arXiv:2303.15919.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>hyperbolix/nn/hyperboloid_activations.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"><a href="#hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-67">67</a></span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"><a href="#hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-64">64</a></span>
+<span class="normal"><a href="#hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-65">65</a></span>
+<span class="normal"><a href="#hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-66">66</a></span>
+<span class="normal"><a href="#hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-67">67</a></span>
 <span class="normal"><a href="#hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-68">68</a></span>
 <span class="normal"><a href="#hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-69">69</a></span>
 <span class="normal"><a href="#hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-70">70</a></span>
@@ -2380,45 +2341,36 @@ networks for computer vision." ICLR 2024, arXiv:2303.15919.</p>
 <span class="normal"><a href="#hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-90">90</a></span>
 <span class="normal"><a href="#hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-91">91</a></span>
 <span class="normal"><a href="#hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-92">92</a></span>
-<span class="normal"><a href="#hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-93">93</a></span>
-<span class="normal"><a href="#hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-94">94</a></span>
-<span class="normal"><a href="#hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-95">95</a></span>
-<span class="normal"><a href="#hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-96">96</a></span>
-<span class="normal"><a href="#hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-97">97</a></span>
-<span class="normal"><a href="#hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-98">98</a></span>
-<span class="normal"><a href="#hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-99">99</a></span></pre></div></td><td class="code"><div><pre><span></span><code><span id="hyperbolix.nn.hyperboloid_leaky_relu--source--__span-0-67"><a id="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-67" name="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-67"></a><span class="k">def</span><span class="w"> </span><span class="nf">hyperboloid_leaky_relu</span><span class="p">(</span>
-</span><span id="hyperbolix.nn.hyperboloid_leaky_relu--source--__span-0-68"><a id="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-68" name="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-68"></a>    <span class="n">x</span><span class="p">:</span> <span class="n">Float</span><span class="p">[</span><span class="n">Array</span><span class="p">,</span> <span class="s2">"... dim_plus_1"</span><span class="p">],</span>
-</span><span id="hyperbolix.nn.hyperboloid_leaky_relu--source--__span-0-69"><a id="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-69" name="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-69"></a>    <span class="n">c</span><span class="p">:</span> <span class="nb">float</span><span class="p">,</span>
-</span><span id="hyperbolix.nn.hyperboloid_leaky_relu--source--__span-0-70"><a id="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-70" name="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-70"></a>    <span class="o">*</span><span class="p">,</span>
-</span><span id="hyperbolix.nn.hyperboloid_leaky_relu--source--__span-0-71"><a id="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-71" name="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-71"></a>    <span class="n">negative_slope</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">0.01</span><span class="p">,</span>
-</span><span id="hyperbolix.nn.hyperboloid_leaky_relu--source--__span-0-72"><a id="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-72" name="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-72"></a>    <span class="n">c_out</span><span class="p">:</span> <span class="nb">float</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-</span><span id="hyperbolix.nn.hyperboloid_leaky_relu--source--__span-0-73"><a id="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-73" name="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-73"></a>    <span class="n">eps</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">1e-7</span><span class="p">,</span>
-</span><span id="hyperbolix.nn.hyperboloid_leaky_relu--source--__span-0-74"><a id="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-74" name="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-74"></a><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Float</span><span class="p">[</span><span class="n">Array</span><span class="p">,</span> <span class="s2">"... dim_plus_1"</span><span class="p">]:</span>
-</span><span id="hyperbolix.nn.hyperboloid_leaky_relu--source--__span-0-75"><a id="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-75" name="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-75"></a><span class="w">    </span><span class="sd">"""Apply LeakyReLU to the spatial components of hyperboloid points (see ``hyperboloid_relu``).</span>
-</span><span id="hyperbolix.nn.hyperboloid_leaky_relu--source--__span-0-76"><a id="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-76" name="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-76"></a>
-</span><span id="hyperbolix.nn.hyperboloid_leaky_relu--source--__span-0-77"><a id="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-77" name="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-77"></a><span class="sd">    Parameters</span>
-</span><span id="hyperbolix.nn.hyperboloid_leaky_relu--source--__span-0-78"><a id="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-78" name="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-78"></a><span class="sd">    ----------</span>
-</span><span id="hyperbolix.nn.hyperboloid_leaky_relu--source--__span-0-79"><a id="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-79" name="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-79"></a><span class="sd">    x : Array of shape (..., dim+1)</span>
-</span><span id="hyperbolix.nn.hyperboloid_leaky_relu--source--__span-0-80"><a id="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-80" name="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-80"></a><span class="sd">        Points on the hyperboloid with curvature ``c``, time coordinate first.</span>
-</span><span id="hyperbolix.nn.hyperboloid_leaky_relu--source--__span-0-81"><a id="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-81" name="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-81"></a><span class="sd">    c : float</span>
-</span><span id="hyperbolix.nn.hyperboloid_leaky_relu--source--__span-0-82"><a id="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-82" name="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-82"></a><span class="sd">        Curvature of the input (positive).</span>
-</span><span id="hyperbolix.nn.hyperboloid_leaky_relu--source--__span-0-83"><a id="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-83" name="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-83"></a><span class="sd">    negative_slope : float, optional</span>
-</span><span id="hyperbolix.nn.hyperboloid_leaky_relu--source--__span-0-84"><a id="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-84" name="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-84"></a><span class="sd">        Slope for negative inputs (default: 0.01).</span>
-</span><span id="hyperbolix.nn.hyperboloid_leaky_relu--source--__span-0-85"><a id="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-85" name="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-85"></a><span class="sd">    c_out : float or None, optional</span>
-</span><span id="hyperbolix.nn.hyperboloid_leaky_relu--source--__span-0-86"><a id="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-86" name="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-86"></a><span class="sd">        Curvature of the output (positive); ``None`` (default) keeps ``c``.</span>
-</span><span id="hyperbolix.nn.hyperboloid_leaky_relu--source--__span-0-87"><a id="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-87" name="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-87"></a><span class="sd">    eps : float, optional</span>
-</span><span id="hyperbolix.nn.hyperboloid_leaky_relu--source--__span-0-88"><a id="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-88" name="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-88"></a><span class="sd">        Floor of the time rebuild (default: 1e-7).</span>
+<span class="normal"><a href="#hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-93">93</a></span></pre></div></td><td class="code"><div><pre><span></span><code><span id="hyperbolix.nn.hyperboloid_leaky_relu--source--__span-0-64"><a id="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-64" name="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-64"></a><span class="k">def</span><span class="w"> </span><span class="nf">hyperboloid_leaky_relu</span><span class="p">(</span>
+</span><span id="hyperbolix.nn.hyperboloid_leaky_relu--source--__span-0-65"><a id="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-65" name="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-65"></a>    <span class="n">x</span><span class="p">:</span> <span class="n">Float</span><span class="p">[</span><span class="n">Array</span><span class="p">,</span> <span class="s2">"... dim_plus_1"</span><span class="p">],</span>
+</span><span id="hyperbolix.nn.hyperboloid_leaky_relu--source--__span-0-66"><a id="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-66" name="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-66"></a>    <span class="n">c</span><span class="p">:</span> <span class="nb">float</span><span class="p">,</span>
+</span><span id="hyperbolix.nn.hyperboloid_leaky_relu--source--__span-0-67"><a id="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-67" name="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-67"></a>    <span class="o">*</span><span class="p">,</span>
+</span><span id="hyperbolix.nn.hyperboloid_leaky_relu--source--__span-0-68"><a id="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-68" name="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-68"></a>    <span class="n">negative_slope</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">0.01</span><span class="p">,</span>
+</span><span id="hyperbolix.nn.hyperboloid_leaky_relu--source--__span-0-69"><a id="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-69" name="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-69"></a>    <span class="n">c_out</span><span class="p">:</span> <span class="nb">float</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+</span><span id="hyperbolix.nn.hyperboloid_leaky_relu--source--__span-0-70"><a id="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-70" name="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-70"></a><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Float</span><span class="p">[</span><span class="n">Array</span><span class="p">,</span> <span class="s2">"... dim_plus_1"</span><span class="p">]:</span>
+</span><span id="hyperbolix.nn.hyperboloid_leaky_relu--source--__span-0-71"><a id="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-71" name="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-71"></a><span class="w">    </span><span class="sd">"""Apply LeakyReLU to the spatial components of hyperboloid points (see ``hyperboloid_relu``).</span>
+</span><span id="hyperbolix.nn.hyperboloid_leaky_relu--source--__span-0-72"><a id="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-72" name="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-72"></a>
+</span><span id="hyperbolix.nn.hyperboloid_leaky_relu--source--__span-0-73"><a id="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-73" name="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-73"></a><span class="sd">    Parameters</span>
+</span><span id="hyperbolix.nn.hyperboloid_leaky_relu--source--__span-0-74"><a id="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-74" name="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-74"></a><span class="sd">    ----------</span>
+</span><span id="hyperbolix.nn.hyperboloid_leaky_relu--source--__span-0-75"><a id="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-75" name="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-75"></a><span class="sd">    x : Array of shape (..., dim+1)</span>
+</span><span id="hyperbolix.nn.hyperboloid_leaky_relu--source--__span-0-76"><a id="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-76" name="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-76"></a><span class="sd">        Points on the hyperboloid with curvature ``c``, time coordinate first.</span>
+</span><span id="hyperbolix.nn.hyperboloid_leaky_relu--source--__span-0-77"><a id="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-77" name="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-77"></a><span class="sd">    c : float</span>
+</span><span id="hyperbolix.nn.hyperboloid_leaky_relu--source--__span-0-78"><a id="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-78" name="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-78"></a><span class="sd">        Curvature of the input (positive).</span>
+</span><span id="hyperbolix.nn.hyperboloid_leaky_relu--source--__span-0-79"><a id="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-79" name="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-79"></a><span class="sd">    negative_slope : float, optional</span>
+</span><span id="hyperbolix.nn.hyperboloid_leaky_relu--source--__span-0-80"><a id="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-80" name="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-80"></a><span class="sd">        Slope for negative inputs (default: 0.01).</span>
+</span><span id="hyperbolix.nn.hyperboloid_leaky_relu--source--__span-0-81"><a id="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-81" name="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-81"></a><span class="sd">    c_out : float or None, optional</span>
+</span><span id="hyperbolix.nn.hyperboloid_leaky_relu--source--__span-0-82"><a id="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-82" name="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-82"></a><span class="sd">        Curvature of the output (positive); ``None`` (default) keeps ``c``.</span>
+</span><span id="hyperbolix.nn.hyperboloid_leaky_relu--source--__span-0-83"><a id="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-83" name="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-83"></a>
+</span><span id="hyperbolix.nn.hyperboloid_leaky_relu--source--__span-0-84"><a id="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-84" name="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-84"></a><span class="sd">    Returns</span>
+</span><span id="hyperbolix.nn.hyperboloid_leaky_relu--source--__span-0-85"><a id="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-85" name="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-85"></a><span class="sd">    -------</span>
+</span><span id="hyperbolix.nn.hyperboloid_leaky_relu--source--__span-0-86"><a id="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-86" name="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-86"></a><span class="sd">    y : Array of shape (..., dim+1)</span>
+</span><span id="hyperbolix.nn.hyperboloid_leaky_relu--source--__span-0-87"><a id="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-87" name="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-87"></a><span class="sd">        Points on the hyperboloid with curvature ``c_out``.</span>
+</span><span id="hyperbolix.nn.hyperboloid_leaky_relu--source--__span-0-88"><a id="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-88" name="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-88"></a><span class="sd">    """</span>
 </span><span id="hyperbolix.nn.hyperboloid_leaky_relu--source--__span-0-89"><a id="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-89" name="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-89"></a>
-</span><span id="hyperbolix.nn.hyperboloid_leaky_relu--source--__span-0-90"><a id="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-90" name="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-90"></a><span class="sd">    Returns</span>
-</span><span id="hyperbolix.nn.hyperboloid_leaky_relu--source--__span-0-91"><a id="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-91" name="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-91"></a><span class="sd">    -------</span>
-</span><span id="hyperbolix.nn.hyperboloid_leaky_relu--source--__span-0-92"><a id="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-92" name="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-92"></a><span class="sd">    y : Array of shape (..., dim+1)</span>
-</span><span id="hyperbolix.nn.hyperboloid_leaky_relu--source--__span-0-93"><a id="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-93" name="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-93"></a><span class="sd">        Points on the hyperboloid with curvature ``c_out``.</span>
-</span><span id="hyperbolix.nn.hyperboloid_leaky_relu--source--__span-0-94"><a id="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-94" name="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-94"></a><span class="sd">    """</span>
-</span><span id="hyperbolix.nn.hyperboloid_leaky_relu--source--__span-0-95"><a id="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-95" name="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-95"></a>
-</span><span id="hyperbolix.nn.hyperboloid_leaky_relu--source--__span-0-96"><a id="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-96" name="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-96"></a>    <span class="k">def</span><span class="w"> </span><span class="nf">f_r</span><span class="p">(</span><span class="n">z</span><span class="p">):</span>
-</span><span id="hyperbolix.nn.hyperboloid_leaky_relu--source--__span-0-97"><a id="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-97" name="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-97"></a>        <span class="k">return</span> <span class="n">jax</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">leaky_relu</span><span class="p">(</span><span class="n">z</span><span class="p">,</span> <span class="n">negative_slope</span><span class="p">)</span>
-</span><span id="hyperbolix.nn.hyperboloid_leaky_relu--source--__span-0-98"><a id="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-98" name="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-98"></a>
-</span><span id="hyperbolix.nn.hyperboloid_leaky_relu--source--__span-0-99"><a id="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-99" name="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-99"></a>    <span class="k">return</span> <span class="n">hyperboloid_hrc</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">f_r</span><span class="p">,</span> <span class="n">c</span><span class="p">,</span> <span class="n">c_out</span><span class="o">=</span><span class="n">c_out</span><span class="p">,</span> <span class="n">eps</span><span class="o">=</span><span class="n">eps</span><span class="p">)</span>
+</span><span id="hyperbolix.nn.hyperboloid_leaky_relu--source--__span-0-90"><a id="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-90" name="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-90"></a>    <span class="k">def</span><span class="w"> </span><span class="nf">f_r</span><span class="p">(</span><span class="n">z</span><span class="p">):</span>
+</span><span id="hyperbolix.nn.hyperboloid_leaky_relu--source--__span-0-91"><a id="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-91" name="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-91"></a>        <span class="k">return</span> <span class="n">jax</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">leaky_relu</span><span class="p">(</span><span class="n">z</span><span class="p">,</span> <span class="n">negative_slope</span><span class="p">)</span>
+</span><span id="hyperbolix.nn.hyperboloid_leaky_relu--source--__span-0-92"><a id="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-92" name="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-92"></a>
+</span><span id="hyperbolix.nn.hyperboloid_leaky_relu--source--__span-0-93"><a id="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-93" name="hyperbolix.nn.hyperboloid_leaky_relu--source--__codelineno-0-93"></a>    <span class="k">return</span> <span class="n">hyperboloid_hrc</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">f_r</span><span class="p">,</span> <span class="n">c</span><span class="p">,</span> <span class="n">c_out</span><span class="o">=</span><span class="n">c_out</span><span class="p">)</span>
 </span></code></pre></div></td></tr></table></div>
             </details>
     </div>
@@ -2438,8 +2390,7 @@ networks for computer vision." ICLR 2024, arXiv:2303.15919.</p>
 </span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>    <span class="n">c</span><span class="p">:</span> <span class="nb">float</span><span class="p">,</span>
 </span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>    <span class="o">*</span><span class="p">,</span>
 </span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>    <span class="n">c_out</span><span class="p">:</span> <span class="nb">float</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>    <span class="n">eps</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">1e-07</span><span class="p">,</span>
-</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Float</span><span class="p">[</span><span class="n">Array</span><span class="p">,</span> <span class="s2">"... dim_plus_1"</span><span class="p">]</span>
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Float</span><span class="p">[</span><span class="n">Array</span><span class="p">,</span> <span class="s2">"... dim_plus_1"</span><span class="p">]</span>
 </span></code></pre></div>
 
     <div class="doc doc-contents first">
@@ -2507,22 +2458,6 @@ networks for computer vision." ICLR 2024, arXiv:2303.15919.</p>
                   <code>None</code>
             </td>
           </tr>
-          <tr class="doc-section-item">
-            <td>
-                <code>eps</code>
-            </td>
-            <td>
-                  <code><span title="float">float</span></code>
-            </td>
-            <td>
-              <div class="doc-md-description">
-                <p>Floor of the time rebuild (default: 1e-7).</p>
-              </div>
-            </td>
-            <td>
-                  <code>1e-07</code>
-            </td>
-          </tr>
       </tbody>
     </table>
 
@@ -2562,7 +2497,13 @@ networks for computer vision." ICLR 2024, arXiv:2303.15919.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>hyperbolix/nn/hyperboloid_activations.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"><a href="#hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-102">102</a></span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"><a href="#hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-96"> 96</a></span>
+<span class="normal"><a href="#hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-97"> 97</a></span>
+<span class="normal"><a href="#hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-98"> 98</a></span>
+<span class="normal"><a href="#hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-99"> 99</a></span>
+<span class="normal"><a href="#hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-100">100</a></span>
+<span class="normal"><a href="#hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-101">101</a></span>
+<span class="normal"><a href="#hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-102">102</a></span>
 <span class="normal"><a href="#hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-103">103</a></span>
 <span class="normal"><a href="#hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-104">104</a></span>
 <span class="normal"><a href="#hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-105">105</a></span>
@@ -2589,52 +2530,40 @@ networks for computer vision." ICLR 2024, arXiv:2303.15919.</p>
 <span class="normal"><a href="#hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-126">126</a></span>
 <span class="normal"><a href="#hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-127">127</a></span>
 <span class="normal"><a href="#hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-128">128</a></span>
-<span class="normal"><a href="#hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-129">129</a></span>
-<span class="normal"><a href="#hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-130">130</a></span>
-<span class="normal"><a href="#hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-131">131</a></span>
-<span class="normal"><a href="#hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-132">132</a></span>
-<span class="normal"><a href="#hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-133">133</a></span>
-<span class="normal"><a href="#hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-134">134</a></span>
-<span class="normal"><a href="#hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-135">135</a></span>
-<span class="normal"><a href="#hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-136">136</a></span>
-<span class="normal"><a href="#hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-137">137</a></span>
-<span class="normal"><a href="#hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-138">138</a></span></pre></div></td><td class="code"><div><pre><span></span><code><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-102"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-102" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-102"></a><span class="k">def</span><span class="w"> </span><span class="nf">hyperboloid_tanh</span><span class="p">(</span>
-</span><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-103"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-103" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-103"></a>    <span class="n">x</span><span class="p">:</span> <span class="n">Float</span><span class="p">[</span><span class="n">Array</span><span class="p">,</span> <span class="s2">"... dim_plus_1"</span><span class="p">],</span>
-</span><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-104"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-104" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-104"></a>    <span class="n">c</span><span class="p">:</span> <span class="nb">float</span><span class="p">,</span>
-</span><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-105"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-105" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-105"></a>    <span class="o">*</span><span class="p">,</span>
-</span><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-106"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-106" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-106"></a>    <span class="n">c_out</span><span class="p">:</span> <span class="nb">float</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-</span><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-107"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-107" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-107"></a>    <span class="n">eps</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">1e-7</span><span class="p">,</span>
-</span><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-108"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-108" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-108"></a><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Float</span><span class="p">[</span><span class="n">Array</span><span class="p">,</span> <span class="s2">"... dim_plus_1"</span><span class="p">]:</span>
-</span><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-109"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-109" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-109"></a><span class="w">    </span><span class="sd">"""Apply tanh to the spatial components of hyperboloid points (see ``hyperboloid_relu``).</span>
-</span><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-110"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-110" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-110"></a>
-</span><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-111"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-111" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-111"></a><span class="sd">    The output's spatial components are bounded by ``sqrt(c / c_out)`` in absolute value.</span>
-</span><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-112"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-112" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-112"></a>
-</span><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-113"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-113" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-113"></a><span class="sd">    Parameters</span>
-</span><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-114"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-114" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-114"></a><span class="sd">    ----------</span>
-</span><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-115"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-115" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-115"></a><span class="sd">    x : Array of shape (..., dim+1)</span>
-</span><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-116"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-116" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-116"></a><span class="sd">        Points on the hyperboloid with curvature ``c``, time coordinate first.</span>
-</span><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-117"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-117" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-117"></a><span class="sd">    c : float</span>
-</span><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-118"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-118" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-118"></a><span class="sd">        Curvature of the input (positive).</span>
-</span><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-119"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-119" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-119"></a><span class="sd">    c_out : float or None, optional</span>
-</span><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-120"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-120" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-120"></a><span class="sd">        Curvature of the output (positive); ``None`` (default) keeps ``c``.</span>
-</span><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-121"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-121" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-121"></a><span class="sd">    eps : float, optional</span>
-</span><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-122"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-122" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-122"></a><span class="sd">        Floor of the time rebuild (default: 1e-7).</span>
-</span><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-123"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-123" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-123"></a>
-</span><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-124"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-124" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-124"></a><span class="sd">    Returns</span>
-</span><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-125"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-125" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-125"></a><span class="sd">    -------</span>
-</span><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-126"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-126" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-126"></a><span class="sd">    y : Array of shape (..., dim+1)</span>
-</span><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-127"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-127" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-127"></a><span class="sd">        Points on the hyperboloid with curvature ``c_out``.</span>
-</span><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-128"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-128" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-128"></a>
-</span><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-129"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-129" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-129"></a><span class="sd">    Examples</span>
-</span><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-130"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-130" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-130"></a><span class="sd">    --------</span>
-</span><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-131"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-131" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-131"></a><span class="sd">    &gt;&gt;&gt; import jax.numpy as jnp</span>
-</span><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-132"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-132" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-132"></a><span class="sd">    &gt;&gt;&gt; from hyperbolix.nn import hyperboloid_tanh</span>
-</span><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-133"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-133" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-133"></a><span class="sd">    &gt;&gt;&gt;</span>
-</span><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-134"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-134" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-134"></a><span class="sd">    &gt;&gt;&gt; y_batch = hyperboloid_tanh(jnp.ones((8, 5)), 1.0)</span>
-</span><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-135"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-135" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-135"></a><span class="sd">    &gt;&gt;&gt; bool(jnp.all(jnp.abs(y_batch[..., 1:]) &lt;= 1.0))</span>
-</span><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-136"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-136" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-136"></a><span class="sd">    True</span>
-</span><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-137"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-137" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-137"></a><span class="sd">    """</span>
-</span><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-138"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-138" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-138"></a>    <span class="k">return</span> <span class="n">hyperboloid_hrc</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">jnp</span><span class="o">.</span><span class="n">tanh</span><span class="p">,</span> <span class="n">c</span><span class="p">,</span> <span class="n">c_out</span><span class="o">=</span><span class="n">c_out</span><span class="p">,</span> <span class="n">eps</span><span class="o">=</span><span class="n">eps</span><span class="p">)</span>
+<span class="normal"><a href="#hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-129">129</a></span></pre></div></td><td class="code"><div><pre><span></span><code><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-96"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-96" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-96"></a><span class="k">def</span><span class="w"> </span><span class="nf">hyperboloid_tanh</span><span class="p">(</span>
+</span><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-97"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-97" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-97"></a>    <span class="n">x</span><span class="p">:</span> <span class="n">Float</span><span class="p">[</span><span class="n">Array</span><span class="p">,</span> <span class="s2">"... dim_plus_1"</span><span class="p">],</span>
+</span><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-98"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-98" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-98"></a>    <span class="n">c</span><span class="p">:</span> <span class="nb">float</span><span class="p">,</span>
+</span><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-99"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-99" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-99"></a>    <span class="o">*</span><span class="p">,</span>
+</span><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-100"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-100" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-100"></a>    <span class="n">c_out</span><span class="p">:</span> <span class="nb">float</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+</span><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-101"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-101" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-101"></a><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Float</span><span class="p">[</span><span class="n">Array</span><span class="p">,</span> <span class="s2">"... dim_plus_1"</span><span class="p">]:</span>
+</span><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-102"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-102" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-102"></a><span class="w">    </span><span class="sd">"""Apply tanh to the spatial components of hyperboloid points (see ``hyperboloid_relu``).</span>
+</span><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-103"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-103" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-103"></a>
+</span><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-104"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-104" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-104"></a><span class="sd">    The output's spatial components are bounded by ``sqrt(c / c_out)`` in absolute value.</span>
+</span><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-105"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-105" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-105"></a>
+</span><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-106"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-106" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-106"></a><span class="sd">    Parameters</span>
+</span><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-107"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-107" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-107"></a><span class="sd">    ----------</span>
+</span><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-108"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-108" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-108"></a><span class="sd">    x : Array of shape (..., dim+1)</span>
+</span><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-109"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-109" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-109"></a><span class="sd">        Points on the hyperboloid with curvature ``c``, time coordinate first.</span>
+</span><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-110"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-110" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-110"></a><span class="sd">    c : float</span>
+</span><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-111"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-111" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-111"></a><span class="sd">        Curvature of the input (positive).</span>
+</span><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-112"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-112" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-112"></a><span class="sd">    c_out : float or None, optional</span>
+</span><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-113"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-113" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-113"></a><span class="sd">        Curvature of the output (positive); ``None`` (default) keeps ``c``.</span>
+</span><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-114"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-114" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-114"></a>
+</span><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-115"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-115" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-115"></a><span class="sd">    Returns</span>
+</span><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-116"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-116" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-116"></a><span class="sd">    -------</span>
+</span><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-117"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-117" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-117"></a><span class="sd">    y : Array of shape (..., dim+1)</span>
+</span><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-118"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-118" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-118"></a><span class="sd">        Points on the hyperboloid with curvature ``c_out``.</span>
+</span><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-119"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-119" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-119"></a>
+</span><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-120"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-120" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-120"></a><span class="sd">    Examples</span>
+</span><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-121"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-121" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-121"></a><span class="sd">    --------</span>
+</span><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-122"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-122" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-122"></a><span class="sd">    &gt;&gt;&gt; import jax.numpy as jnp</span>
+</span><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-123"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-123" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-123"></a><span class="sd">    &gt;&gt;&gt; from hyperbolix.nn import hyperboloid_tanh</span>
+</span><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-124"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-124" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-124"></a><span class="sd">    &gt;&gt;&gt;</span>
+</span><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-125"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-125" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-125"></a><span class="sd">    &gt;&gt;&gt; y_batch = hyperboloid_tanh(jnp.ones((8, 5)), 1.0)</span>
+</span><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-126"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-126" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-126"></a><span class="sd">    &gt;&gt;&gt; bool(jnp.all(jnp.abs(y_batch[..., 1:]) &lt;= 1.0))</span>
+</span><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-127"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-127" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-127"></a><span class="sd">    True</span>
+</span><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-128"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-128" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-128"></a><span class="sd">    """</span>
+</span><span id="hyperbolix.nn.hyperboloid_tanh--source--__span-0-129"><a id="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-129" name="hyperbolix.nn.hyperboloid_tanh--source--__codelineno-0-129"></a>    <span class="k">return</span> <span class="n">hyperboloid_hrc</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">jnp</span><span class="o">.</span><span class="n">tanh</span><span class="p">,</span> <span class="n">c</span><span class="p">,</span> <span class="n">c_out</span><span class="o">=</span><span class="n">c_out</span><span class="p">)</span>
 </span></code></pre></div></td></tr></table></div>
             </details>
     </div>
@@ -2654,8 +2583,7 @@ networks for computer vision." ICLR 2024, arXiv:2303.15919.</p>
 </span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>    <span class="n">c</span><span class="p">:</span> <span class="nb">float</span><span class="p">,</span>
 </span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>    <span class="o">*</span><span class="p">,</span>
 </span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>    <span class="n">c_out</span><span class="p">:</span> <span class="nb">float</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>    <span class="n">eps</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">1e-07</span><span class="p">,</span>
-</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Float</span><span class="p">[</span><span class="n">Array</span><span class="p">,</span> <span class="s2">"... dim_plus_1"</span><span class="p">]</span>
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Float</span><span class="p">[</span><span class="n">Array</span><span class="p">,</span> <span class="s2">"... dim_plus_1"</span><span class="p">]</span>
 </span></code></pre></div>
 
     <div class="doc doc-contents first">
@@ -2722,22 +2650,6 @@ networks for computer vision." ICLR 2024, arXiv:2303.15919.</p>
                   <code>None</code>
             </td>
           </tr>
-          <tr class="doc-section-item">
-            <td>
-                <code>eps</code>
-            </td>
-            <td>
-                  <code><span title="float">float</span></code>
-            </td>
-            <td>
-              <div class="doc-md-description">
-                <p>Floor of the time rebuild (default: 1e-7).</p>
-              </div>
-            </td>
-            <td>
-                  <code>1e-07</code>
-            </td>
-          </tr>
       </tbody>
     </table>
 
@@ -2767,7 +2679,16 @@ networks for computer vision." ICLR 2024, arXiv:2303.15919.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>hyperbolix/nn/hyperboloid_activations.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"><a href="#hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-141">141</a></span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"><a href="#hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-132">132</a></span>
+<span class="normal"><a href="#hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-133">133</a></span>
+<span class="normal"><a href="#hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-134">134</a></span>
+<span class="normal"><a href="#hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-135">135</a></span>
+<span class="normal"><a href="#hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-136">136</a></span>
+<span class="normal"><a href="#hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-137">137</a></span>
+<span class="normal"><a href="#hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-138">138</a></span>
+<span class="normal"><a href="#hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-139">139</a></span>
+<span class="normal"><a href="#hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-140">140</a></span>
+<span class="normal"><a href="#hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-141">141</a></span>
 <span class="normal"><a href="#hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-142">142</a></span>
 <span class="normal"><a href="#hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-143">143</a></span>
 <span class="normal"><a href="#hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-144">144</a></span>
@@ -2780,44 +2701,29 @@ networks for computer vision." ICLR 2024, arXiv:2303.15919.</p>
 <span class="normal"><a href="#hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-151">151</a></span>
 <span class="normal"><a href="#hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-152">152</a></span>
 <span class="normal"><a href="#hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-153">153</a></span>
-<span class="normal"><a href="#hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-154">154</a></span>
-<span class="normal"><a href="#hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-155">155</a></span>
-<span class="normal"><a href="#hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-156">156</a></span>
-<span class="normal"><a href="#hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-157">157</a></span>
-<span class="normal"><a href="#hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-158">158</a></span>
-<span class="normal"><a href="#hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-159">159</a></span>
-<span class="normal"><a href="#hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-160">160</a></span>
-<span class="normal"><a href="#hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-161">161</a></span>
-<span class="normal"><a href="#hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-162">162</a></span>
-<span class="normal"><a href="#hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-163">163</a></span>
-<span class="normal"><a href="#hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-164">164</a></span>
-<span class="normal"><a href="#hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-165">165</a></span>
-<span class="normal"><a href="#hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-166">166</a></span></pre></div></td><td class="code"><div><pre><span></span><code><span id="hyperbolix.nn.hyperboloid_swish--source--__span-0-141"><a id="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-141" name="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-141"></a><span class="k">def</span><span class="w"> </span><span class="nf">hyperboloid_swish</span><span class="p">(</span>
-</span><span id="hyperbolix.nn.hyperboloid_swish--source--__span-0-142"><a id="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-142" name="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-142"></a>    <span class="n">x</span><span class="p">:</span> <span class="n">Float</span><span class="p">[</span><span class="n">Array</span><span class="p">,</span> <span class="s2">"... dim_plus_1"</span><span class="p">],</span>
-</span><span id="hyperbolix.nn.hyperboloid_swish--source--__span-0-143"><a id="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-143" name="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-143"></a>    <span class="n">c</span><span class="p">:</span> <span class="nb">float</span><span class="p">,</span>
-</span><span id="hyperbolix.nn.hyperboloid_swish--source--__span-0-144"><a id="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-144" name="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-144"></a>    <span class="o">*</span><span class="p">,</span>
-</span><span id="hyperbolix.nn.hyperboloid_swish--source--__span-0-145"><a id="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-145" name="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-145"></a>    <span class="n">c_out</span><span class="p">:</span> <span class="nb">float</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-</span><span id="hyperbolix.nn.hyperboloid_swish--source--__span-0-146"><a id="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-146" name="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-146"></a>    <span class="n">eps</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">1e-7</span><span class="p">,</span>
-</span><span id="hyperbolix.nn.hyperboloid_swish--source--__span-0-147"><a id="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-147" name="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-147"></a><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Float</span><span class="p">[</span><span class="n">Array</span><span class="p">,</span> <span class="s2">"... dim_plus_1"</span><span class="p">]:</span>
-</span><span id="hyperbolix.nn.hyperboloid_swish--source--__span-0-148"><a id="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-148" name="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-148"></a><span class="w">    </span><span class="sd">"""Apply Swish/SiLU (``z * sigmoid(z)``) to the spatial components of hyperboloid points (see ``hyperboloid_relu``).</span>
-</span><span id="hyperbolix.nn.hyperboloid_swish--source--__span-0-149"><a id="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-149" name="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-149"></a>
-</span><span id="hyperbolix.nn.hyperboloid_swish--source--__span-0-150"><a id="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-150" name="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-150"></a><span class="sd">    Parameters</span>
-</span><span id="hyperbolix.nn.hyperboloid_swish--source--__span-0-151"><a id="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-151" name="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-151"></a><span class="sd">    ----------</span>
-</span><span id="hyperbolix.nn.hyperboloid_swish--source--__span-0-152"><a id="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-152" name="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-152"></a><span class="sd">    x : Array of shape (..., dim+1)</span>
-</span><span id="hyperbolix.nn.hyperboloid_swish--source--__span-0-153"><a id="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-153" name="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-153"></a><span class="sd">        Points on the hyperboloid with curvature ``c``, time coordinate first.</span>
-</span><span id="hyperbolix.nn.hyperboloid_swish--source--__span-0-154"><a id="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-154" name="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-154"></a><span class="sd">    c : float</span>
-</span><span id="hyperbolix.nn.hyperboloid_swish--source--__span-0-155"><a id="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-155" name="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-155"></a><span class="sd">        Curvature of the input (positive).</span>
-</span><span id="hyperbolix.nn.hyperboloid_swish--source--__span-0-156"><a id="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-156" name="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-156"></a><span class="sd">    c_out : float or None, optional</span>
-</span><span id="hyperbolix.nn.hyperboloid_swish--source--__span-0-157"><a id="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-157" name="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-157"></a><span class="sd">        Curvature of the output (positive); ``None`` (default) keeps ``c``.</span>
-</span><span id="hyperbolix.nn.hyperboloid_swish--source--__span-0-158"><a id="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-158" name="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-158"></a><span class="sd">    eps : float, optional</span>
-</span><span id="hyperbolix.nn.hyperboloid_swish--source--__span-0-159"><a id="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-159" name="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-159"></a><span class="sd">        Floor of the time rebuild (default: 1e-7).</span>
-</span><span id="hyperbolix.nn.hyperboloid_swish--source--__span-0-160"><a id="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-160" name="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-160"></a>
-</span><span id="hyperbolix.nn.hyperboloid_swish--source--__span-0-161"><a id="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-161" name="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-161"></a><span class="sd">    Returns</span>
-</span><span id="hyperbolix.nn.hyperboloid_swish--source--__span-0-162"><a id="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-162" name="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-162"></a><span class="sd">    -------</span>
-</span><span id="hyperbolix.nn.hyperboloid_swish--source--__span-0-163"><a id="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-163" name="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-163"></a><span class="sd">    y : Array of shape (..., dim+1)</span>
-</span><span id="hyperbolix.nn.hyperboloid_swish--source--__span-0-164"><a id="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-164" name="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-164"></a><span class="sd">        Points on the hyperboloid with curvature ``c_out``.</span>
-</span><span id="hyperbolix.nn.hyperboloid_swish--source--__span-0-165"><a id="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-165" name="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-165"></a><span class="sd">    """</span>
-</span><span id="hyperbolix.nn.hyperboloid_swish--source--__span-0-166"><a id="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-166" name="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-166"></a>    <span class="k">return</span> <span class="n">hyperboloid_hrc</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">jax</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">swish</span><span class="p">,</span> <span class="n">c</span><span class="p">,</span> <span class="n">c_out</span><span class="o">=</span><span class="n">c_out</span><span class="p">,</span> <span class="n">eps</span><span class="o">=</span><span class="n">eps</span><span class="p">)</span>
+<span class="normal"><a href="#hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-154">154</a></span></pre></div></td><td class="code"><div><pre><span></span><code><span id="hyperbolix.nn.hyperboloid_swish--source--__span-0-132"><a id="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-132" name="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-132"></a><span class="k">def</span><span class="w"> </span><span class="nf">hyperboloid_swish</span><span class="p">(</span>
+</span><span id="hyperbolix.nn.hyperboloid_swish--source--__span-0-133"><a id="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-133" name="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-133"></a>    <span class="n">x</span><span class="p">:</span> <span class="n">Float</span><span class="p">[</span><span class="n">Array</span><span class="p">,</span> <span class="s2">"... dim_plus_1"</span><span class="p">],</span>
+</span><span id="hyperbolix.nn.hyperboloid_swish--source--__span-0-134"><a id="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-134" name="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-134"></a>    <span class="n">c</span><span class="p">:</span> <span class="nb">float</span><span class="p">,</span>
+</span><span id="hyperbolix.nn.hyperboloid_swish--source--__span-0-135"><a id="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-135" name="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-135"></a>    <span class="o">*</span><span class="p">,</span>
+</span><span id="hyperbolix.nn.hyperboloid_swish--source--__span-0-136"><a id="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-136" name="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-136"></a>    <span class="n">c_out</span><span class="p">:</span> <span class="nb">float</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+</span><span id="hyperbolix.nn.hyperboloid_swish--source--__span-0-137"><a id="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-137" name="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-137"></a><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Float</span><span class="p">[</span><span class="n">Array</span><span class="p">,</span> <span class="s2">"... dim_plus_1"</span><span class="p">]:</span>
+</span><span id="hyperbolix.nn.hyperboloid_swish--source--__span-0-138"><a id="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-138" name="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-138"></a><span class="w">    </span><span class="sd">"""Apply Swish/SiLU (``z * sigmoid(z)``) to the spatial components of hyperboloid points (see ``hyperboloid_relu``).</span>
+</span><span id="hyperbolix.nn.hyperboloid_swish--source--__span-0-139"><a id="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-139" name="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-139"></a>
+</span><span id="hyperbolix.nn.hyperboloid_swish--source--__span-0-140"><a id="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-140" name="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-140"></a><span class="sd">    Parameters</span>
+</span><span id="hyperbolix.nn.hyperboloid_swish--source--__span-0-141"><a id="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-141" name="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-141"></a><span class="sd">    ----------</span>
+</span><span id="hyperbolix.nn.hyperboloid_swish--source--__span-0-142"><a id="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-142" name="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-142"></a><span class="sd">    x : Array of shape (..., dim+1)</span>
+</span><span id="hyperbolix.nn.hyperboloid_swish--source--__span-0-143"><a id="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-143" name="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-143"></a><span class="sd">        Points on the hyperboloid with curvature ``c``, time coordinate first.</span>
+</span><span id="hyperbolix.nn.hyperboloid_swish--source--__span-0-144"><a id="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-144" name="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-144"></a><span class="sd">    c : float</span>
+</span><span id="hyperbolix.nn.hyperboloid_swish--source--__span-0-145"><a id="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-145" name="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-145"></a><span class="sd">        Curvature of the input (positive).</span>
+</span><span id="hyperbolix.nn.hyperboloid_swish--source--__span-0-146"><a id="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-146" name="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-146"></a><span class="sd">    c_out : float or None, optional</span>
+</span><span id="hyperbolix.nn.hyperboloid_swish--source--__span-0-147"><a id="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-147" name="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-147"></a><span class="sd">        Curvature of the output (positive); ``None`` (default) keeps ``c``.</span>
+</span><span id="hyperbolix.nn.hyperboloid_swish--source--__span-0-148"><a id="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-148" name="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-148"></a>
+</span><span id="hyperbolix.nn.hyperboloid_swish--source--__span-0-149"><a id="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-149" name="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-149"></a><span class="sd">    Returns</span>
+</span><span id="hyperbolix.nn.hyperboloid_swish--source--__span-0-150"><a id="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-150" name="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-150"></a><span class="sd">    -------</span>
+</span><span id="hyperbolix.nn.hyperboloid_swish--source--__span-0-151"><a id="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-151" name="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-151"></a><span class="sd">    y : Array of shape (..., dim+1)</span>
+</span><span id="hyperbolix.nn.hyperboloid_swish--source--__span-0-152"><a id="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-152" name="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-152"></a><span class="sd">        Points on the hyperboloid with curvature ``c_out``.</span>
+</span><span id="hyperbolix.nn.hyperboloid_swish--source--__span-0-153"><a id="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-153" name="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-153"></a><span class="sd">    """</span>
+</span><span id="hyperbolix.nn.hyperboloid_swish--source--__span-0-154"><a id="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-154" name="hyperbolix.nn.hyperboloid_swish--source--__codelineno-0-154"></a>    <span class="k">return</span> <span class="n">hyperboloid_hrc</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">jax</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">swish</span><span class="p">,</span> <span class="n">c</span><span class="p">,</span> <span class="n">c_out</span><span class="o">=</span><span class="n">c_out</span><span class="p">)</span>
 </span></code></pre></div></td></tr></table></div>
             </details>
     </div>
@@ -2837,8 +2743,7 @@ networks for computer vision." ICLR 2024, arXiv:2303.15919.</p>
 </span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>    <span class="n">c</span><span class="p">:</span> <span class="nb">float</span><span class="p">,</span>
 </span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>    <span class="o">*</span><span class="p">,</span>
 </span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>    <span class="n">c_out</span><span class="p">:</span> <span class="nb">float</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>    <span class="n">eps</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">1e-07</span><span class="p">,</span>
-</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Float</span><span class="p">[</span><span class="n">Array</span><span class="p">,</span> <span class="s2">"... dim_plus_1"</span><span class="p">]</span>
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Float</span><span class="p">[</span><span class="n">Array</span><span class="p">,</span> <span class="s2">"... dim_plus_1"</span><span class="p">]</span>
 </span></code></pre></div>
 
     <div class="doc doc-contents first">
@@ -2905,22 +2810,6 @@ networks for computer vision." ICLR 2024, arXiv:2303.15919.</p>
                   <code>None</code>
             </td>
           </tr>
-          <tr class="doc-section-item">
-            <td>
-                <code>eps</code>
-            </td>
-            <td>
-                  <code><span title="float">float</span></code>
-            </td>
-            <td>
-              <div class="doc-md-description">
-                <p>Floor of the time rebuild (default: 1e-7).</p>
-              </div>
-            </td>
-            <td>
-                  <code>1e-07</code>
-            </td>
-          </tr>
       </tbody>
     </table>
 
@@ -2950,7 +2839,19 @@ networks for computer vision." ICLR 2024, arXiv:2303.15919.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>hyperbolix/nn/hyperboloid_activations.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"><a href="#hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-169">169</a></span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"><a href="#hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-157">157</a></span>
+<span class="normal"><a href="#hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-158">158</a></span>
+<span class="normal"><a href="#hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-159">159</a></span>
+<span class="normal"><a href="#hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-160">160</a></span>
+<span class="normal"><a href="#hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-161">161</a></span>
+<span class="normal"><a href="#hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-162">162</a></span>
+<span class="normal"><a href="#hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-163">163</a></span>
+<span class="normal"><a href="#hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-164">164</a></span>
+<span class="normal"><a href="#hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-165">165</a></span>
+<span class="normal"><a href="#hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-166">166</a></span>
+<span class="normal"><a href="#hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-167">167</a></span>
+<span class="normal"><a href="#hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-168">168</a></span>
+<span class="normal"><a href="#hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-169">169</a></span>
 <span class="normal"><a href="#hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-170">170</a></span>
 <span class="normal"><a href="#hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-171">171</a></span>
 <span class="normal"><a href="#hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-172">172</a></span>
@@ -2960,47 +2861,29 @@ networks for computer vision." ICLR 2024, arXiv:2303.15919.</p>
 <span class="normal"><a href="#hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-176">176</a></span>
 <span class="normal"><a href="#hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-177">177</a></span>
 <span class="normal"><a href="#hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-178">178</a></span>
-<span class="normal"><a href="#hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-179">179</a></span>
-<span class="normal"><a href="#hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-180">180</a></span>
-<span class="normal"><a href="#hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-181">181</a></span>
-<span class="normal"><a href="#hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-182">182</a></span>
-<span class="normal"><a href="#hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-183">183</a></span>
-<span class="normal"><a href="#hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-184">184</a></span>
-<span class="normal"><a href="#hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-185">185</a></span>
-<span class="normal"><a href="#hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-186">186</a></span>
-<span class="normal"><a href="#hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-187">187</a></span>
-<span class="normal"><a href="#hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-188">188</a></span>
-<span class="normal"><a href="#hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-189">189</a></span>
-<span class="normal"><a href="#hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-190">190</a></span>
-<span class="normal"><a href="#hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-191">191</a></span>
-<span class="normal"><a href="#hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-192">192</a></span>
-<span class="normal"><a href="#hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-193">193</a></span>
-<span class="normal"><a href="#hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-194">194</a></span></pre></div></td><td class="code"><div><pre><span></span><code><span id="hyperbolix.nn.hyperboloid_gelu--source--__span-0-169"><a id="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-169" name="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-169"></a><span class="k">def</span><span class="w"> </span><span class="nf">hyperboloid_gelu</span><span class="p">(</span>
-</span><span id="hyperbolix.nn.hyperboloid_gelu--source--__span-0-170"><a id="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-170" name="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-170"></a>    <span class="n">x</span><span class="p">:</span> <span class="n">Float</span><span class="p">[</span><span class="n">Array</span><span class="p">,</span> <span class="s2">"... dim_plus_1"</span><span class="p">],</span>
-</span><span id="hyperbolix.nn.hyperboloid_gelu--source--__span-0-171"><a id="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-171" name="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-171"></a>    <span class="n">c</span><span class="p">:</span> <span class="nb">float</span><span class="p">,</span>
-</span><span id="hyperbolix.nn.hyperboloid_gelu--source--__span-0-172"><a id="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-172" name="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-172"></a>    <span class="o">*</span><span class="p">,</span>
-</span><span id="hyperbolix.nn.hyperboloid_gelu--source--__span-0-173"><a id="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-173" name="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-173"></a>    <span class="n">c_out</span><span class="p">:</span> <span class="nb">float</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-</span><span id="hyperbolix.nn.hyperboloid_gelu--source--__span-0-174"><a id="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-174" name="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-174"></a>    <span class="n">eps</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">1e-7</span><span class="p">,</span>
-</span><span id="hyperbolix.nn.hyperboloid_gelu--source--__span-0-175"><a id="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-175" name="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-175"></a><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Float</span><span class="p">[</span><span class="n">Array</span><span class="p">,</span> <span class="s2">"... dim_plus_1"</span><span class="p">]:</span>
-</span><span id="hyperbolix.nn.hyperboloid_gelu--source--__span-0-176"><a id="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-176" name="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-176"></a><span class="w">    </span><span class="sd">"""Apply GELU to the spatial components of hyperboloid points (see ``hyperboloid_relu``).</span>
-</span><span id="hyperbolix.nn.hyperboloid_gelu--source--__span-0-177"><a id="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-177" name="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-177"></a>
-</span><span id="hyperbolix.nn.hyperboloid_gelu--source--__span-0-178"><a id="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-178" name="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-178"></a><span class="sd">    Parameters</span>
-</span><span id="hyperbolix.nn.hyperboloid_gelu--source--__span-0-179"><a id="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-179" name="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-179"></a><span class="sd">    ----------</span>
-</span><span id="hyperbolix.nn.hyperboloid_gelu--source--__span-0-180"><a id="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-180" name="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-180"></a><span class="sd">    x : Array of shape (..., dim+1)</span>
-</span><span id="hyperbolix.nn.hyperboloid_gelu--source--__span-0-181"><a id="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-181" name="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-181"></a><span class="sd">        Points on the hyperboloid with curvature ``c``, time coordinate first.</span>
-</span><span id="hyperbolix.nn.hyperboloid_gelu--source--__span-0-182"><a id="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-182" name="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-182"></a><span class="sd">    c : float</span>
-</span><span id="hyperbolix.nn.hyperboloid_gelu--source--__span-0-183"><a id="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-183" name="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-183"></a><span class="sd">        Curvature of the input (positive).</span>
-</span><span id="hyperbolix.nn.hyperboloid_gelu--source--__span-0-184"><a id="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-184" name="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-184"></a><span class="sd">    c_out : float or None, optional</span>
-</span><span id="hyperbolix.nn.hyperboloid_gelu--source--__span-0-185"><a id="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-185" name="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-185"></a><span class="sd">        Curvature of the output (positive); ``None`` (default) keeps ``c``.</span>
-</span><span id="hyperbolix.nn.hyperboloid_gelu--source--__span-0-186"><a id="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-186" name="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-186"></a><span class="sd">    eps : float, optional</span>
-</span><span id="hyperbolix.nn.hyperboloid_gelu--source--__span-0-187"><a id="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-187" name="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-187"></a><span class="sd">        Floor of the time rebuild (default: 1e-7).</span>
-</span><span id="hyperbolix.nn.hyperboloid_gelu--source--__span-0-188"><a id="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-188" name="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-188"></a>
-</span><span id="hyperbolix.nn.hyperboloid_gelu--source--__span-0-189"><a id="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-189" name="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-189"></a><span class="sd">    Returns</span>
-</span><span id="hyperbolix.nn.hyperboloid_gelu--source--__span-0-190"><a id="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-190" name="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-190"></a><span class="sd">    -------</span>
-</span><span id="hyperbolix.nn.hyperboloid_gelu--source--__span-0-191"><a id="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-191" name="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-191"></a><span class="sd">    y : Array of shape (..., dim+1)</span>
-</span><span id="hyperbolix.nn.hyperboloid_gelu--source--__span-0-192"><a id="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-192" name="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-192"></a><span class="sd">        Points on the hyperboloid with curvature ``c_out``.</span>
-</span><span id="hyperbolix.nn.hyperboloid_gelu--source--__span-0-193"><a id="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-193" name="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-193"></a><span class="sd">    """</span>
-</span><span id="hyperbolix.nn.hyperboloid_gelu--source--__span-0-194"><a id="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-194" name="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-194"></a>    <span class="k">return</span> <span class="n">hyperboloid_hrc</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">jax</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">gelu</span><span class="p">,</span> <span class="n">c</span><span class="p">,</span> <span class="n">c_out</span><span class="o">=</span><span class="n">c_out</span><span class="p">,</span> <span class="n">eps</span><span class="o">=</span><span class="n">eps</span><span class="p">)</span>
+<span class="normal"><a href="#hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-179">179</a></span></pre></div></td><td class="code"><div><pre><span></span><code><span id="hyperbolix.nn.hyperboloid_gelu--source--__span-0-157"><a id="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-157" name="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-157"></a><span class="k">def</span><span class="w"> </span><span class="nf">hyperboloid_gelu</span><span class="p">(</span>
+</span><span id="hyperbolix.nn.hyperboloid_gelu--source--__span-0-158"><a id="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-158" name="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-158"></a>    <span class="n">x</span><span class="p">:</span> <span class="n">Float</span><span class="p">[</span><span class="n">Array</span><span class="p">,</span> <span class="s2">"... dim_plus_1"</span><span class="p">],</span>
+</span><span id="hyperbolix.nn.hyperboloid_gelu--source--__span-0-159"><a id="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-159" name="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-159"></a>    <span class="n">c</span><span class="p">:</span> <span class="nb">float</span><span class="p">,</span>
+</span><span id="hyperbolix.nn.hyperboloid_gelu--source--__span-0-160"><a id="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-160" name="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-160"></a>    <span class="o">*</span><span class="p">,</span>
+</span><span id="hyperbolix.nn.hyperboloid_gelu--source--__span-0-161"><a id="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-161" name="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-161"></a>    <span class="n">c_out</span><span class="p">:</span> <span class="nb">float</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+</span><span id="hyperbolix.nn.hyperboloid_gelu--source--__span-0-162"><a id="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-162" name="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-162"></a><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Float</span><span class="p">[</span><span class="n">Array</span><span class="p">,</span> <span class="s2">"... dim_plus_1"</span><span class="p">]:</span>
+</span><span id="hyperbolix.nn.hyperboloid_gelu--source--__span-0-163"><a id="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-163" name="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-163"></a><span class="w">    </span><span class="sd">"""Apply GELU to the spatial components of hyperboloid points (see ``hyperboloid_relu``).</span>
+</span><span id="hyperbolix.nn.hyperboloid_gelu--source--__span-0-164"><a id="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-164" name="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-164"></a>
+</span><span id="hyperbolix.nn.hyperboloid_gelu--source--__span-0-165"><a id="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-165" name="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-165"></a><span class="sd">    Parameters</span>
+</span><span id="hyperbolix.nn.hyperboloid_gelu--source--__span-0-166"><a id="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-166" name="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-166"></a><span class="sd">    ----------</span>
+</span><span id="hyperbolix.nn.hyperboloid_gelu--source--__span-0-167"><a id="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-167" name="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-167"></a><span class="sd">    x : Array of shape (..., dim+1)</span>
+</span><span id="hyperbolix.nn.hyperboloid_gelu--source--__span-0-168"><a id="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-168" name="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-168"></a><span class="sd">        Points on the hyperboloid with curvature ``c``, time coordinate first.</span>
+</span><span id="hyperbolix.nn.hyperboloid_gelu--source--__span-0-169"><a id="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-169" name="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-169"></a><span class="sd">    c : float</span>
+</span><span id="hyperbolix.nn.hyperboloid_gelu--source--__span-0-170"><a id="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-170" name="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-170"></a><span class="sd">        Curvature of the input (positive).</span>
+</span><span id="hyperbolix.nn.hyperboloid_gelu--source--__span-0-171"><a id="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-171" name="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-171"></a><span class="sd">    c_out : float or None, optional</span>
+</span><span id="hyperbolix.nn.hyperboloid_gelu--source--__span-0-172"><a id="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-172" name="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-172"></a><span class="sd">        Curvature of the output (positive); ``None`` (default) keeps ``c``.</span>
+</span><span id="hyperbolix.nn.hyperboloid_gelu--source--__span-0-173"><a id="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-173" name="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-173"></a>
+</span><span id="hyperbolix.nn.hyperboloid_gelu--source--__span-0-174"><a id="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-174" name="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-174"></a><span class="sd">    Returns</span>
+</span><span id="hyperbolix.nn.hyperboloid_gelu--source--__span-0-175"><a id="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-175" name="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-175"></a><span class="sd">    -------</span>
+</span><span id="hyperbolix.nn.hyperboloid_gelu--source--__span-0-176"><a id="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-176" name="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-176"></a><span class="sd">    y : Array of shape (..., dim+1)</span>
+</span><span id="hyperbolix.nn.hyperboloid_gelu--source--__span-0-177"><a id="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-177" name="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-177"></a><span class="sd">        Points on the hyperboloid with curvature ``c_out``.</span>
+</span><span id="hyperbolix.nn.hyperboloid_gelu--source--__span-0-178"><a id="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-178" name="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-178"></a><span class="sd">    """</span>
+</span><span id="hyperbolix.nn.hyperboloid_gelu--source--__span-0-179"><a id="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-179" name="hyperbolix.nn.hyperboloid_gelu--source--__codelineno-0-179"></a>    <span class="k">return</span> <span class="n">hyperboloid_hrc</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">jax</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">gelu</span><span class="p">,</span> <span class="n">c</span><span class="p">,</span> <span class="n">c_out</span><span class="o">=</span><span class="n">c_out</span><span class="p">)</span>
 </span></code></pre></div></td></tr></table></div>
             </details>
     </div>

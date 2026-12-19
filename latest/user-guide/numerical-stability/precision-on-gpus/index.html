@@ -1862,6 +1862,12 @@ float64.</p>
 </thead>
 <tbody>
 <tr>
+<td>points of <code>Poincare</code>, <code>Stereographic</code> with <code>c &gt; 0</code> and <code>Klein</code></td>
+<td>They stop at the projection cap <code>√c·‖x‖ = 1 − eps^0.75</code>, 0.97265625 after rounding.</td>
+<td>scaled radius 4.28 (<code>Klein</code> 2.14)</td>
+<td>float32 for points this far out</td>
+</tr>
+<tr>
 <td>attention scores of <code>HyperboloidMLA</code></td>
 <td>A score is off by up to a few times <code>2^-8 · cosh(a_q) · cosh(a_k) / (c · τ)</code>, with <code>a_q</code>, <code>a_k</code> the scaled radii of query and key and <code>τ</code> the temperature.</td>
 <td>largest score error 2.4 at <code>a = 4</code></td>

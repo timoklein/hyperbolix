@@ -1874,7 +1874,7 @@ epsilon of the dtype (<a href="../">Numerical stability</a>).</p>
 </tr>
 <tr>
 <td><code>ProperVelocity</code></td>
-<td>as <code>Hyperboloid</code></td>
+<td>as <code>Hyperboloid</code>, but <code>dist</code> and <code>sqdist</code> stay finite up to <code>a ≈ 88</code></td>
 <td>as <code>Hyperboloid</code></td>
 <td>its operations run on the hyperboloid, and the conversion is exact</td>
 </tr>
@@ -1966,7 +1966,7 @@ passes closer to the origin than the base point, the <code>ptransp</code> row be
 </tr>
 <tr>
 <td><code>expmap_0(v, c)</code> with <code>‖v‖ &gt; 1.84e19</code></td>
-<td>It returns the origin, with no error.</td>
+<td>The time coordinate becomes <code>inf</code>.</td>
 <td>float32</td>
 <td>as above</td>
 </tr>
@@ -1992,7 +1992,9 @@ passes closer to the origin than the base point, the <code>ptransp</code> row be
 </table>
 <p>To build a point that lies exactly on the sheet, compute it from its spatial part with
 <code>spatial_to_hyperboloid</code>. A NaN or <code>inf</code> in a coordinate or in <code>c</code> stays NaN or <code>inf</code> in the
-result, so a diverged model shows.</p>
+result, so a diverged model shows. A point away from the origin on the lower sheet, with
+<code>x₀ &lt; 0</code>, gives NaN in <code>logmap</code>, <code>ptransp</code> and <code>gyro_difference</code>, and a point whose time
+coordinate is 0 maps to NaN in Klein.</p>
 <h2 id="proper-velocity">Proper velocity<a class="headerlink" href="#proper-velocity" title="Permanent link">&para;</a></h2>
 <p>Every operation converts to the hyperboloid, computes there and converts back, and the
 conversion is exact. The hyperboloid table therefore holds for <code>ProperVelocity</code> too, except that
@@ -2049,11 +2051,19 @@ the boundary. <code>addition</code>, <code>expmap</code> and the layers already 
 </tr>
 </tbody>
 </table>
+<p>All three ball models, <code>Poincare</code>, <code>Stereographic</code> with <code>c &gt; 0</code> and <code>Klein</code>, read a point that
+was never projected at its own radius, even past the cap. Raw parameters, points stored while a
+learned <code>c</code> grows and points mapped in from another model are such points. A point on the
+boundary is infinitely far from every other point, and the distance between a point outside the
+ball and one inside is NaN. Two points that are both outside the ball give a finite distance that
+means nothing, and no check catches it, so project the points you build
+(<a href="#projection-and-membership-checks">Projection and membership checks</a>).</p>
 <h2 id="stereographic">Stereographic<a class="headerlink" href="#stereographic" title="Permanent link">&para;</a></h2>
 <p>For <code>c &gt; 0</code> the model is the Poincaré ball and the table above holds. <code>geodesic(t, x, y, c)</code>
 stores a point at distance <code>t · d(x, y)</code> from <code>x</code>, which float32 caps at the ceiling; <code>t = 1/2</code>
 is always inside it. For <code>c &lt; 0</code> the model is a sphere, with one point the coordinates cannot
-represent: the antipode of the origin.</p>
+represent: the antipode of the origin. <code>antipode</code> returns it as <code>inf</code> in every coordinate, which
+<code>dist_0</code> reads at <code>π / √|c|</code>.</p>
 <table>
 <thead>
 <tr>
@@ -2099,18 +2109,23 @@ error does not depend on how close the two points are.</p>
 </tr>
 <tr>
 <td>mapping points in: <code>poincare_to_klein</code>, <code>hyperboloid_to_klein</code>, <code>pv_to_klein</code></td>
-<td>The maps do not project, so a far point is read at a smaller radius than its own.</td>
-<td>beyond <code>a ≈ 6.67</code> (float32), 14.21 (float64)</td>
+<td>The maps do not project. A point past the cap is read at its own radius, with the error of the row above, until its gap <code>1 − c‖x‖²</code> rounds to 0 or below; it then gives <code>inf</code> or NaN.</td>
+<td>past the cap, <code>a = 6.32</code> (float32), 13.86 (float64); <code>inf</code> or NaN for some directions from <code>a ≈ 8.5</code> (float32)</td>
 <td>call <code>Klein.proj</code> on the mapped points</td>
 </tr>
 <tr>
 <td><code>expmap(v, x, c)</code> with <code>‖v‖ &gt; 1.84e19</code></td>
-<td>It returns the base point, with no error.</td>
+<td>It returns NaN.</td>
 <td>float32</td>
 <td>a model that gets here has diverged</td>
 </tr>
 </tbody>
 </table>
+<p>Where the gap rounds away depends on the model the points come from and on the dimension. For
+points mapped from the hyperboloid in float32 at <code>c = 1</code> (CPU, dimensions 3 and 8), the
+median error of <code>dist_0</code> is 0.011 at <code>a = 7</code>, 0.038 at <code>a = 8</code> and 0.24 at <code>a = 8.7</code>, and the
+share of directions that give <code>inf</code> or NaN is 1.0 % and 0.4 % at <code>a = 8.5</code>, 45 % and 48 % at
+<code>a = 9</code> and 88 % and 92 % at <code>a = 9.5</code>.</p>
 <h2 id="half-space">Half-space<a class="headerlink" href="#half-space" title="Permanent link">&para;</a></h2>
 <p><code>dist</code> and <code>logmap</code> are computed from the exact difference of the two points and keep small
 separations. <code>ptransp</code> preserves the length of the transported vector.</p>
@@ -2149,6 +2164,12 @@ separations. <code>ptransp</code> preserves the length of the transported vector
 <td><code>retraction(v, x, c)</code></td>
 </tr>
 <tr>
+<td><code>retraction(v, x, c)</code> or <code>expmap</code> with a long downward step</td>
+<td>The factor that scales the height underflows: the height becomes 0, the boundary at infinity, and <code>dist</code> to the result is NaN.</td>
+<td>a factor below <code>e^(−87.3)</code> (float32, on CPU) or <code>e^(−708.4)</code> (float64)</td>
+<td>this is the float range</td>
+</tr>
+<tr>
 <td>the isometry maps from and to the half-space</td>
 <td>None of them projects its result.</td>
 <td>far points</td>
@@ -2158,7 +2179,8 @@ separations. <code>ptransp</code> preserves the length of the transported vector
 </table>
 <h2 id="projection-and-membership-checks">Projection and membership checks<a class="headerlink" href="#projection-and-membership-checks" title="Permanent link">&para;</a></h2>
 <p>The library applies <code>proj</code> wherever its own operations need it. Call it yourself only on points
-you build: raw parameters, data loaded from disk, ambient vectors made by hand.</p>
+you build: raw parameters, data loaded from disk, ambient vectors made by hand, and points mapped
+in from another model.</p>
 <p><code>is_in_manifold</code> and <code>is_in_tangent_space</code> use the tolerance <code>sqrt(eps)</code> when <code>atol</code> is <code>None</code>
 (3.45e-4 in float32, 1.49e-8 in float64) and a value you pass as given. On the hyperboloid a
 point on the sheet passes the default at every radius. <code>ProperVelocity</code>, <code>HalfSpace</code> and

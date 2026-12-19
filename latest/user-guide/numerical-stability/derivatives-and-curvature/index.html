@@ -2019,7 +2019,8 @@ with one point at scaled radius 4 (2 in <code>Klein</code> and on the sphere).</
 </table>
 <h2 id="hyperplane-scores-midpoints-and-the-half-space">Hyperplane scores, midpoints and the half-space<a class="headerlink" href="#hyperplane-scores-midpoints-and-the-half-space" title="Permanent link">&para;</a></h2>
 <p>The Poincaré++ score has an exact Hessian, and an exact mixed derivative in <code>c</code> and <code>v</code>, at
-<code>v = 0</code>.</p>
+<code>v = 0</code>. The Busemann score of a tangent input, in the four Busemann layers with
+<code>input_space="tangent"</code>, is a series near <code>v = 0</code>, so its Hessian there is right too.</p>
 <table>
 <thead>
 <tr>
@@ -2130,8 +2131,10 @@ There the values stay accurate and the curvature gets a gradient of the right si
 <h2 id="learnable-curvature">Learnable curvature<a class="headerlink" href="#learnable-curvature" title="Permanent link">&para;</a></h2>
 <p>Learn the curvature with <code>LearnableCurvature</code>. Its clamp lets through only gradients that point
 back inside, whereas <code>jnp.clip</code> has a zero gradient past its bound, so a curvature clipped by
-hand stops moving. Its parameterization <code>"identity"</code> is the only one that reaches <code>c = 0</code>, which
-the hyperboloid cannot take. The bounds of each parameterization are in
+hand stops moving. Without <code>c_max</code>, a runaway <code>"log"</code> curvature overflows to <code>inf</code> once its raw
+parameter passes 88.72 (float32), so the loss turns NaN instead of the curvature freezing. The
+parameterization <code>"identity"</code> is the only one that reaches <code>c = 0</code>, which the hyperboloid cannot
+take. The bounds of each parameterization are in
 <a href="../../manifolds/#choosing-a-parameterization">Choosing a parameterization</a>.</p>
 
 

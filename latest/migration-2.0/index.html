@@ -1765,6 +1765,17 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#from-20-to-21-the-time-coordinate-is-rebuilt-without-eps" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        From 2.0 to 2.1: the time coordinate is rebuilt without eps
+      
+    </span>
+  </a>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -1997,6 +2008,17 @@
     <span class="md-ellipsis">
       
         From 2.0 to 2.1: a custom manifold needs sqdist
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#from-20-to-21-the-time-coordinate-is-rebuilt-without-eps" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        From 2.0 to 2.1: the time coordinate is rebuilt without eps
       
     </span>
   </a>
@@ -3079,6 +3101,18 @@ logarithmic map has the right value and derivatives:</p>
 </span><span id="__span-2-5"><a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a>        <span class="n">u</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">logmap</span><span class="p">(</span><span class="n">y</span><span class="p">,</span> <span class="n">x</span><span class="p">,</span> <span class="n">c</span><span class="p">)</span>
 </span><span id="__span-2-6"><a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a>        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">tangent_inner</span><span class="p">(</span><span class="n">u</span><span class="p">,</span> <span class="n">u</span><span class="p">,</span> <span class="n">x</span><span class="p">,</span> <span class="n">c</span><span class="p">)</span>
 </span></code></pre></div>
+<h2 id="from-20-to-21-the-time-coordinate-is-rebuilt-without-eps">From 2.0 to 2.1: the time coordinate is rebuilt without <code>eps</code><a class="headerlink" href="#from-20-to-21-the-time-coordinate-is-rebuilt-without-eps" title="Permanent link">&para;</a></h2>
+<p><code>spatial_to_hyperboloid</code> no longer floors the squared time coordinate <code>‖y_s‖² + 1/c</code> at <code>eps</code>,
+and every function and layer that only passed <code>eps</code> on to it has lost the argument:
+<code>spatial_to_hyperboloid</code>, <code>sinh_lift_to_hyperboloid</code>, <code>hyperboloid_hrc</code>, <code>hyperboloid_htc</code>,
+<code>hyperboloid_residual</code>, <code>hyperboloid_scale</code>, <code>hyperboloid_avg_pool2d</code>, <code>hope</code>, the five
+<code>hyperboloid_*</code> activations, and the constructors of <code>HyperboloidHTCLinear</code>,
+<code>HyperboloidHRCConv2D</code>, <code>HyperboloidHRCDropout</code>, <code>HyperboloidHRCLayerNorm</code>,
+<code>HyperboloidHRCRMSNorm</code>, <code>HyperboloidHRCBatchNorm</code>, <code>HyperboloidFGGBatchNorm</code>,
+<code>HyperboloidSoftmaxAttention</code>, <code>HyperboloidSwiGLU</code>, <code>HyperboloidResidual</code>,
+<code>HyperboloidPositionalEncoding</code> and <code>HyperboloidRoPE</code>. Passing <code>eps</code> to them raises <code>TypeError</code>;
+remove it. <code>HyperboloidLinearAttention</code>, <code>HyperboloidFullAttention</code>, <code>HyperboloidMLA</code> and
+<code>HyperboloidMoE</code> keep <code>eps</code>, which they use in the focus function or the midpoint.</p>
 
 
 
