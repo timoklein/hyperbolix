@@ -36,14 +36,13 @@ from ..utils.math_utils import (
     _origin_far_c,
     _origin_series_mask,
     asinh,
-    floor_at,
     safe_hypot_norm,
     safe_norm,
     safe_sqrt,
 )
 from ..utils.precision import MATMUL_PRECISION
 from ._base import ManifoldBase, _point_dim, default_atol
-from ._gyrovector_core import _boundary_divisor_floor, _proj, _proj_batch
+from ._gyrovector_core import _proj, _proj_batch
 from .hyperboloid import _asinhc
 from .poincare import _expmap_0 as _poincare_expmap_0
 from .poincare import _scalar_mul as _poincare_scalar_mul
@@ -55,17 +54,14 @@ from .protocol import ScalarCurvature
 
 
 def _gap(x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
-    """Boundary gap ``g_x = 1 - c‖x‖² = 1/gamma_x²``, floored below the rounding band of a capped point.
+    """Boundary gap ``g_x = 1 - c‖x‖² = 1/gamma_x²``.
 
-    The chart is Poincaré's ball with Poincaré's cap, so the floor is Poincaré's,
-    ``_boundary_divisor_floor``. Do not floor at the gap's analytic value on the cap: capped points
-    round below it, and a binding floor zeroes the derivative ``-2c·x``, the dominant term of every
-    gradient at a capped point. An unprojected point past the cap (the maps into Klein do not
-    project) still meets the floor, which reads it at scaled radius ≈ 6.67 (float32) / 14.21
-    (float64) at ``c = 1``.
+    The chart is Poincaré's ball with Poincaré's cap, so a projected point keeps ``g_x ≥ eps**0.75`` up to its
+    rounding. The gap is not floored: an unprojected point past the cap (the maps into Klein do not project)
+    is read at its own radius, and a point that rounds onto the boundary gives ``inf``, one outside it NaN.
     """
     x2 = jnp.dot(x, x, precision=MATMUL_PRECISION)
-    return floor_at(1.0 - c * x2, _boundary_divisor_floor(x, c))
+    return 1.0 - c * x2
 
 
 def _pair(
@@ -96,7 +92,7 @@ def _xcothx_minus_x(theta: Float[Array, "..."]) -> Float[Array, "..."]:
     falls under one rounding, the series ``1 - θ + θ²/3 - θ⁴/45`` is used; above it the exponential
     form, which only underflows. Do not use ``2θ/expm1(2θ)``: its derivative is NaN once ``expm1``
     overflows. The exponential form is ``0/0`` at ``θ = 0``, so its argument gets a safe value there
-    (double ``where``). At ``θ = inf`` the value is NaN; ``_expmap`` selects around it.
+    (double ``where``). At ``θ = inf`` the value is NaN, which ``_expmap`` returns for an overflowing step.
     """
     threshold = (945.0 / 2.0 * float(jnp.finfo(theta.dtype).eps)) ** (1.0 / 6.0)
     small = theta < threshold
@@ -189,7 +185,7 @@ def _sqdist(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) 
     series = _origin_series_mask(s2)  # False on NaN: a NaN pair takes the closed form and stays NaN
     zero = jnp.zeros_like(s2)
     ratio = _arsinhc_series(jnp.where(series, s2, zero))  # its argument is below the seam
-    near = (jnp.where(series, q, zero) * ratio) * ratio
+    near = (q * ratio) * ratio
     far_dist = asinh(jnp.sqrt(jnp.where(series, jnp.ones_like(s2), s2))) / jnp.sqrt(_origin_far_c(s2, c))
     return jnp.where(series, near, far_dist * far_dist)
 
@@ -204,6 +200,7 @@ def _dist_0(x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
     g_x = _gap(x, c)
     s_sq = c * jnp.dot(x, x, precision=MATMUL_PRECISION) / g_x
     series = _origin_series_mask(s_sq)
+    # The series gets 0 on far rows: past the cap s² is unbounded, and its polynomial would overflow.
     near = x_norm / jnp.sqrt(g_x) * _arsinhc_series(jnp.where(series, s_sq, jnp.zeros_like(s_sq)))
     sqrt_c = jnp.sqrt(_origin_far_c(s_sq, c))
     return jnp.where(series, near, asinh(sqrt_c * x_norm / jnp.sqrt(g_x)) / sqrt_c)
@@ -225,7 +222,7 @@ def _expmap(v: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) 
 
     Zhang et al.'s reference code omits the ``c`` in the second denominator term, which is Mao et
     al.'s formula for ``c = 1``; this form holds at every ``c``. A tangent vector past coordinate
-    ~1.8e19 overflows float32 and returns the base point ``x`` with a NaN gradient.
+    ~1.8e19 overflows float32 and returns NaN.
     """
     g_x = _gap(x, c)
     xv = jnp.dot(x, v, precision=MATMUL_PRECISION)
@@ -236,7 +233,7 @@ def _expmap(v: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) 
     inward = xv < 0
     den_in = jnp.where(inward, r - m, jnp.ones_like(r))  # g_x·(θ - u), a sum of positives when inward
     b = jnp.where(inward, c * v2 / den_in, (r + m) / g_x)  # θ + u
-    den = jnp.where(theta < jnp.inf, _xcothx_minus_x(theta) + b, theta)
+    den = _xcothx_minus_x(theta) + b
     return _proj(x + v / den, c)
 
 
@@ -268,13 +265,13 @@ def _logmap(y: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) 
 def _logmap_0(y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
     """``log_0(y) = arsinhc(s)·y/√g_y``, ``s = √c‖y‖/√g_y`` (``_logmap`` at ``x = 0``)."""
     # Last-axis reductions with `keepdims` rather than `_gap`'s `jnp.dot`, so a `(B, dim)` input gives
-    # per-row results; the gap takes `_gap`'s floor.
+    # per-row results.
     # The series takes s² = c‖y‖²/g_y, smooth in y and c, so every derivative is right at y = 0 (the
     # root s has a zero derivative there). The closed form, from s² = 1/16 up, keeps the root of the same
     # sum of squares (at most 1/c for a Klein point); its arguments ‖y‖² and `c` are set to 1 where the
     # series is selected, so `sqrt` is never differentiated at 0 and `c = 0` has a finite c-gradient.
     y2 = jnp.sum(y**2, axis=-1, keepdims=True)
-    g_y = floor_at(1.0 - c * y2, _boundary_divisor_floor(y, c))
+    g_y = 1.0 - c * y2
     sqrt_g_y = jnp.sqrt(g_y)
     s_sq = c * y2 / g_y
     series = _origin_series_mask(s_sq)
@@ -380,15 +377,16 @@ def _einstein_midpoint(
     """Weighted Einstein midpoint ``Σ wᵢ·gammaᵢ·xᵢ / Σ wᵢ·gammaᵢ`` of N Klein points (Ungar 2009).
 
     Equal to the normalized weighted Lorentz centroid mapped to Klein. With non-negative weights the
-    denominator cannot cancel; the numerator can, for points on opposite sides.
+    denominator cannot cancel; the numerator can, for points on opposite sides. The result is a convex
+    combination of the points, so it stays inside their cap without a projection.
     """
     if weights_N is None:
         weights_N = jnp.ones(x_ND.shape[0], dtype=x_ND.dtype)
     x2_N = jnp.einsum("nd,nd->n", x_ND, x_ND, precision=MATMUL_PRECISION)  # (N,)
-    g_N = floor_at(1.0 - c * x2_N, _boundary_divisor_floor(x_ND, c))  # (N,), `_gap`'s floor
+    g_N = 1.0 - c * x2_N  # (N,), as `_gap`
     wg_N = weights_N / jnp.sqrt(g_N)  # (N,) wᵢ·gammaᵢ
     num_D = jnp.einsum("n,nd->d", wg_N, x_ND, precision=MATMUL_PRECISION)  # (D,)
-    return _proj(num_D / jnp.sum(wg_N), c)
+    return num_D / jnp.sum(wg_N)
 
 
 # ---------------------------------------------------------------------------

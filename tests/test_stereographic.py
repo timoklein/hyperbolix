@@ -616,6 +616,15 @@ def test_geodesic_unit_contract(manifold, points, c, rng, dtype, tolerance):
     assert jnp.allclose(cos, 1.0, atol=atol, rtol=rtol)
 
 
+def test_geodesic_unit_at_infinite_time_is_not_finite():
+    """An infinite ``t`` on the sphere gives NaN; a clamp on the ``tan`` argument made it the point ``[1.53, -0.23]``."""
+    m = Stereographic(dtype=jnp.float32)
+    x = jnp.array([0.1, 0.2], jnp.float32)
+    u = jnp.array([1.0, -0.5], jnp.float32)
+    out = m.geodesic_unit(jnp.float32(jnp.inf), x, u, -1.0)
+    assert not bool(jnp.any(jnp.isfinite(out))), out
+
+
 def test_geodesic_midpoint_matches_sphere_midpoint(manifold, points, c):
     """Independent spherical oracle for the geodesic: the sphere lift of the constant-speed midpoint
     ``gamma(0.5, x, y)`` is the great-circle midpoint ``R·(X+Y)/‖X+Y‖`` of the endpoint lifts ``X, Y``
@@ -847,8 +856,8 @@ def test_curvature_gradient_correct_near_zero_float32(c_val):
 
 @pytest.mark.parametrize("c_val", [0.0, 1e-9, -1e-6, -1e-7, 0.5, 2.0, -0.5, -2.0])
 def test_antipode_gradient_finite_float32(c_val):
-    # Regression (float32): the antipode is the closed-form chart inversion x/(c‖x‖²); the safe-norm
-    # floor and the benign substituted curvature in the discarded c ≥ 0 branch must keep grad_x and
+    # Regression (float32): the antipode is the closed-form chart inversion x/(c‖x‖²); the safe norm
+    # and curvature substituted in the discarded c ≥ 0 branch must keep grad_x and
     # grad_c finite across all regimes — including tiny NEGATIVE c, where the old geodesic_unit(πR, …)
     # route produced NaN values/gradients (this parametrization originally tested +1e-9 but no tiny
     # negative c, which is exactly the hole the bug lived in).
@@ -1135,3 +1144,61 @@ def test_traced_curvature_crossing_zero_gradients(test_dtype):
     fd = np.array([_central_difference(lambda cc: loss64(x64, y64, jnp.float64(cc[0])), cv)[0] for cv in cs])
     tol = 1e-2 if test_dtype == jnp.float32 else 1e-7
     np.testing.assert_allclose(np.asarray(g_c, dtype=np.float64), fd, rtol=tol, atol=tol)
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+@pytest.mark.parametrize("norm", [1e-10, 1e-20, 1e-30])
+def test_antipode_of_a_tiny_point_is_the_exact_inversion(dtype, norm):
+    """``antipode(x) = x/(c‖x‖²)`` for points far below ``MIN_NORM``; a floored ``‖x‖`` returned ``-1e10`` for ``-1e20``.
+
+    Oracle: the inversion in NumPy float64 from the stored coordinates.
+    """
+    c = -0.7
+    x = jnp.asarray(np.array([0.6, -0.8]) * norm, dtype)
+    x64 = np.asarray(x, np.float64)
+    expected = x64 / (c * np.dot(x64, x64))
+    got = np.asarray(Stereographic(dtype=dtype).antipode(x, c), np.float64)
+    np.testing.assert_allclose(got, expected, rtol=1e-5 if dtype == jnp.float32 else 1e-12)
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_antipode_of_the_origin(dtype):
+    """For ``c < 0`` the antipode of the origin is the point at infinity, not the origin; for ``c ≥ 0`` it is ``-0``.
+
+    ``dist_0`` reads the point at infinity at the sphere's half circumference ``π/√|c|``. At ``c ≥ 0`` the
+    unselected inversion must not leak a NaN into the gradient of ``-x``.
+    """
+    m = Stereographic(dtype=dtype)
+    origin = jnp.zeros(3, dtype)
+    far = m.antipode(origin, -0.5)
+    assert bool(jnp.all(jnp.isinf(far))), far
+    np.testing.assert_allclose(float(m.dist_0(far, -0.5)), math.pi / math.sqrt(0.5), rtol=1e-6)
+    for c in (0.0, 0.5):
+        np.testing.assert_array_equal(np.asarray(m.antipode(origin, c)), np.zeros(3))
+        jac = jax.jacobian(lambda z, c=c: m.antipode(z, c))(origin)
+        np.testing.assert_array_equal(np.asarray(jac), -np.eye(3))
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+@pytest.mark.parametrize("sign", [1.0, -1.0], ids=["ball", "sphere"])
+@pytest.mark.parametrize("scaled", [1.0, 3.0])
+def test_closed_forms_at_a_tiny_curvature_use_its_true_root(dtype, sign, scaled):
+    """At ``|c| = 1e-20`` a point at scaled distance ``√|c|·d`` of 1 or 3 from the origin lies at ``‖x‖ ≈ 1e10``,
+    where the closed forms are selected. They must read the true ``√|c| = 1e-10``: with ``|c|`` floored at 1e-15
+    float32 ``dist_0`` returned scaled distance 0.0453 for 1. ``x`` and ``-x`` lie on one geodesic through the
+    origin, ``2·√|c|·d`` apart on the ball and ``min(2·√|c|·d, 2π - 2·√|c|·d)`` on the sphere. The gradients in ``x``
+    and the ``c``-gradients of ``dist_0`` and ``dist`` are finite; that of ``sqdist`` is about ``d²/|c| ≈ 1e40`` here,
+    past float32's range."""
+    c = sign * 1e-20
+    manifold = Stereographic(dtype=dtype)
+    sqrt_c = np.sqrt(abs(c))
+    half = np.tanh(scaled / 2) if sign > 0 else np.tan(scaled / 2)
+    x_D = jnp.asarray(half / sqrt_c * np.array([0.6, 0.8, 0.0]), dtype)
+    np.testing.assert_allclose(float(manifold.dist_0(x_D, c)) * sqrt_c, scaled, rtol=1e-5)
+    pair = 2 * scaled if sign > 0 else min(2 * scaled, 2 * np.pi - 2 * scaled)
+    np.testing.assert_allclose(float(manifold.dist(x_D, -x_D, c)) * sqrt_c, pair, rtol=1e-5)
+    np.testing.assert_allclose(float(manifold.sqdist(x_D, -x_D, c)) * abs(c), pair**2, rtol=2e-5)
+    c_arr = jnp.asarray(c, dtype)
+    grads = jax.grad(lambda xx, cc: manifold.dist_0(xx, cc) + manifold.dist(xx, -xx, cc), argnums=(0, 1))(x_D, c_arr)
+    grads += (jax.grad(manifold.sqdist)(x_D, -x_D, c_arr),)
+    assert all(bool(jnp.all(jnp.isfinite(g))) for g in grads), grads

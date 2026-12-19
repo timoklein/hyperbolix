@@ -1190,11 +1190,15 @@ class _CurvedPoint(nnx.Module):
 
 
 def _curved_step(manifold, target, pull_c: bool = True):
-    """One optimizer step on dist(point, target)² (+ a pull of c towards 2 that moves c every step)."""
+    """One optimizer step on dist(point, target)² (+ a pull of c towards 2 that moves c every step).
+
+    The fixed target is projected at the current c inside the loss, as the docs ask for stored points under a
+    learnable c: the near-boundary Poincaré target leaves the ball of c ≥ 1.09, where its distance is NaN.
+    """
 
     def loss_fn(model):
         c = model.curv()
-        loss = manifold.dist(model.point[...], target, c) ** 2 + jnp.sum(model.w[...] ** 2)
+        loss = manifold.dist(model.point[...], manifold.proj(target, c), c) ** 2 + jnp.sum(model.w[...] ** 2)
         return loss + (c - 2.0) ** 2 if pull_c else loss
 
     def step(model, optimizer):

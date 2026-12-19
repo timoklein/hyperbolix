@@ -30,7 +30,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from hyperbolix.manifolds import Klein, Poincare
+from hyperbolix.manifolds import Klein, Poincare, Stereographic
 from hyperbolix.manifolds import _gyrovector_core as core
 from hyperbolix.utils.math_utils import MIN_NORM
 
@@ -396,3 +396,55 @@ def test_capped_point_curvature_gradient(dtype, c: float) -> None:
 
             fd_N = np.asarray(jax.vmap(fd)(far_ND))
             np.testing.assert_allclose(grad_N, fd_N, rtol=1e-3, err_msg=f"{type(manifold).__name__}, c={c}: vs central FD")
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+@pytest.mark.parametrize("c", [1e-20, 1e-16])
+def test_proj_cap_at_curvature_below_min_norm(dtype, c: float) -> None:
+    """For ``0 < c < 1e-15`` the cap is still ``(1 - eps**0.75)/√c``, as at every other ``c``.
+
+    A learned curvature reaches this range when ``Stereographic``'s sign crosses 0. A point at scaled radius 0.01
+    (``√c‖x‖ = tanh(0.005)``) is inside the ball and ``proj`` returns it unchanged; a point at ``√c‖x‖ = 2`` lands
+    on the cap. Oracle: the closed form. Fails on 2.1.0, which floored ``c`` at ``MIN_NORM`` inside the root and
+    so put the cap at ``(1 - eps**0.75)/√MIN_NORM = 3.2e7`` for every such ``c``: at ``c = 1e-20`` the point at
+    scaled radius 0.01 (norm 5e7) came back at norm 3.2e7.
+    """
+    m = _margin(dtype)
+    g_D = np.array([0.48, -0.6, 0.64])
+    sqrt_c = math.sqrt(float(np.asarray(c, dtype=_np_dtype(dtype))))
+    inside_D = jnp.asarray(math.tanh(0.005) / sqrt_c * g_D, dtype)
+    outside_D = jnp.asarray(2.0 / sqrt_c * g_D, dtype)
+    for manifold in (Poincare(dtype=dtype), Stereographic(dtype=dtype)):
+        name = type(manifold).__name__
+        np.testing.assert_array_equal(np.asarray(manifold.proj(inside_D, c)), np.asarray(inside_D), err_msg=name)
+        capped = float(jnp.linalg.norm(manifold.proj(outside_D, c).astype(jnp.float64))) * sqrt_c
+        assert capped == pytest.approx(1.0 - m, rel=4 * float(jnp.finfo(dtype).eps)), name
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_conformal_factor_and_denominator_past_the_cap_are_exact(dtype) -> None:
+    """A point past ``proj``'s cap but inside the ball gets its exact ``λ`` and Möbius denominator; one outside the
+    ball gets a negative ``λ``, not a finite positive one.
+
+    ``proj`` never stores such a point; it reaches the core when a learnable ``c`` grows under a stored point. Here
+    ``1 - c‖x‖²`` is a quarter of the smallest gap a projected point has. Oracle: the closed forms in float64 on the
+    same stored point, ``λ = 2/(1 - c‖x‖²)``, ``∂λ/∂x = 4c·x/(1 - c‖x‖²)²``, and ``D(x, -x) = (1 - c‖x‖²)²``. The
+    float32 tolerance is ``eps`` over that gap, about 4 %. Fails on 2.1.0, which floored the gap at half the
+    projected minimum: ``λ`` came out at about half its value with a zero radial derivative, and ``D`` was floored too.
+    """
+    c = 1.0
+    g_D = np.array([0.48, -0.6, 0.64])
+    gap = 0.25 * (2.0 * _margin(dtype) - _margin(dtype) ** 2)
+    x_D = jnp.asarray(math.sqrt(1.0 - gap) * g_D, dtype)
+    x64 = np.asarray(x_D, np.float64)
+    gap64 = 1.0 - c * float(x64 @ x64)
+    rtol = 0.1 if dtype == jnp.float32 else 1e-6
+    lam = float(core._conformal_factor(x_D, c))
+    assert lam == pytest.approx(2.0 / gap64, rel=rtol)
+    grad = np.asarray(jax.grad(core._conformal_factor)(x_D, c), np.float64)
+    np.testing.assert_allclose(grad, 4.0 * c * x64 / gap64**2, rtol=2 * rtol)
+    lam_batch = np.asarray(core._conformal_factor_batch(jnp.stack([x_D, x_D]), c), np.float64)
+    np.testing.assert_allclose(lam_batch, 2.0 / gap64, rtol=rtol)
+    denom = float(core._mobius_denominator(x_D, -x_D, c, sign=1, positive_c=True))
+    assert denom == pytest.approx(gap64**2, rel=2 * rtol)
+    assert float(core._conformal_factor(jnp.asarray(1.2 * g_D, dtype), c)) < 0.0

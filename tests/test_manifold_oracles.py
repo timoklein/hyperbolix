@@ -507,7 +507,7 @@ def test_sinh_lift_saturates_at_v_max(c: float):
     assert float(lifted_once[0, 2]) == pytest.approx(-saturated, rel=1e-12)
 
 
-def _old_sinh_lift(spatial_BO, c: float, v_max: float, eps: float = 1e-7):
+def _old_sinh_lift(spatial_BO, c: float, v_max: float):
     """The pre-pass-through spelling of ``sinh_lift_to_hyperboloid``: clip, always.
 
     Transcribed rather than imported, so the bit-equality assertion below keeps its meaning if the
@@ -525,7 +525,7 @@ def _old_sinh_lift(spatial_BO, c: float, v_max: float, eps: float = 1e-7):
     sqrt_c = jnp.sqrt(c)
     sinh_arg_BO = clamp_to(sqrt_c * spatial_BO, -v_max, v_max)
     res_rem_BO = safe_sinh(sinh_arg_BO) / sqrt_c
-    return spatial_to_hyperboloid(res_rem_BO, c, c_out=c, eps=eps)
+    return spatial_to_hyperboloid(res_rem_BO, c, c_out=c)
 
 
 @pytest.mark.parametrize("seed", [0, 1, 2])
@@ -782,43 +782,36 @@ def test_isometry_gradients_are_finite_at_the_origin(name: str, fn, x_at_origin)
     assert float(jnp.sum(jnp.abs(grad))) > 0.0, f"{name} gradient collapsed to zero at the origin"
 
 
-# c = 1, float64. Just inside the boundary the gap 1 - ‖x‖² is 2.0e-12, above the
-# `_boundary_divisor_floor` (1.82e-12), so the floor does not bind there; exactly on it the gap is 0
-# and only the floor keeps the divisor positive.
-_BOUNDARY_POINTS = [(1.0 - 1e-12, 0.0), (1.0, 0.0)]
-_BOUNDARY_IDS = ["inside", "on"]
+# c = 1, float64. Just inside the boundary the gap 1 - ‖x‖² is 2.0e-12; exactly on it the gap is 0.
+_INSIDE_BOUNDARY = (1.0 - 1e-12, 0.0)
+_ON_BOUNDARY = (1.0, 0.0)
+_BALL_MAPS = [iso.poincare_to_pv, iso.klein_to_pv, iso.klein_to_hyperboloid, iso.klein_to_poincare]
 
 
-@pytest.mark.parametrize("point", _BOUNDARY_POINTS, ids=_BOUNDARY_IDS)
-def test_isometry_gradients_are_finite_at_the_poincare_boundary(point):
-    """``poincare_to_pv`` blows up in value at ‖y‖ -> 1/√c but must keep a finite gradient.
+@pytest.mark.parametrize("fn", _BALL_MAPS, ids=lambda f: f.__name__)
+def test_isometry_gradients_are_finite_next_to_the_ball_boundary(fn):
+    """The maps out of the balls blow up in value at ‖y‖ -> 1/√c but keep a finite gradient just inside.
 
-    On the boundary the ``_boundary_divisor_floor`` on ``1 - c‖y‖²`` is what makes this hold;
-    removing it turns the boundary cotangent into a NaN that propagates through any hybrid model
-    touching the ball edge. The point just inside, where the floor does not bind, checks the
-    unfloored divisor next to the boundary.
+    ``poincare_to_pv`` divides by ``1 - c‖y‖²`` and the Klein maps by ``√(1 - c‖k‖²)``, whose derivative is
+    infinite at the boundary; the unfloored divisor must stay finite next to it.
     """
-    boundary_D = jnp.array(point, dtype=F64)
+    point_D = jnp.array(_INSIDE_BOUNDARY, dtype=F64)
 
-    grad = jax.grad(lambda v: jnp.sum(iso.poincare_to_pv(v, 1.0)))(boundary_D)
+    grad = jax.grad(lambda v: jnp.sum(fn(v, 1.0)))(point_D)
 
     assert bool(jnp.all(jnp.isfinite(grad)))
 
 
-@pytest.mark.parametrize("point", _BOUNDARY_POINTS, ids=_BOUNDARY_IDS)
-@pytest.mark.parametrize("fn", [iso.klein_to_pv, iso.klein_to_hyperboloid, iso.klein_to_poincare], ids=lambda f: f.__name__)
-def test_isometry_gradients_are_finite_at_the_klein_boundary(fn, point):
-    """The Klein maps divide by ``√(1 - c‖k‖²)``, whose derivative is infinite at ‖k‖ -> 1/√c.
+@pytest.mark.parametrize("fn", _BALL_MAPS[:3], ids=lambda f: f.__name__)
+def test_isometry_maps_of_a_point_on_the_ball_boundary_are_not_finite(fn):
+    """A point on the boundary has no PV or hyperboloid image: the gap is 0 and the map returns ``inf``/NaN.
 
-    On the boundary the ``_boundary_divisor_floor`` on the gap keeps the cotangent finite, as it
-    does for ``poincare_to_pv`` above; without it the gradient is NaN there. The point just inside,
-    where the floor does not bind, checks the unfloored gap next to the boundary.
+    A floor on the gap used to map it to a finite point at a fixed radius, which hid the point from the loss.
+    (``klein_to_poincare`` maps it to the Poincaré boundary, a finite point.)
     """
-    boundary_D = jnp.array(point, dtype=F64)
+    point_D = jnp.array(_ON_BOUNDARY, dtype=F64)
 
-    grad = jax.grad(lambda v: jnp.sum(fn(v, 1.0)))(boundary_D)
-
-    assert bool(jnp.all(jnp.isfinite(grad)))
+    assert not bool(jnp.all(jnp.isfinite(fn(point_D, 1.0))))
 
 
 @pytest.mark.parametrize("c", CURVATURES)

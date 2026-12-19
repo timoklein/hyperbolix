@@ -508,3 +508,82 @@ def test_zero_direction_busemann_is_log_cosh_on_every_path(path, c):
         hc = _FD_STEP * c
         fd_c = (literal(z_D, zero_D, c + hc) - literal(z_D, zero_D, c - hc)) / (2 * hc)
         np.testing.assert_allclose(got_c, fd_c, rtol=1e-8, atol=1e-8)
+
+
+# ---------------------------------------------------------------------------
+# Second derivatives of the tangent-input Poincaré score at and around v = 0. The score is
+# log(cosh 2t - sinh 2t·⟨ω, v̂⟩)/√c with t = √c‖v‖, whose offset 2·log(cosh t) ≈ c‖v‖² puts 2√c·I into
+# the Hessian at v = 0. A t built from the floored norm ‖v‖ has no curvature at 0 and drops that
+# term. Oracle: central differences of the literal score in NumPy float64.
+# ---------------------------------------------------------------------------
+
+
+def _value_fd_hessian(f, v_D: np.ndarray, h: float) -> np.ndarray:
+    """Hessian of ``f`` at ``v_D`` from central second differences of its float64 values."""
+    dim = v_D.shape[0]
+    eye = np.eye(dim) * h
+    hess = np.empty((dim, dim))
+    for i in range(dim):
+        for j in range(dim):
+            fpp = f(v_D + eye[i] + eye[j])
+            fpm = f(v_D + eye[i] - eye[j])
+            fmp = f(v_D - eye[i] + eye[j])
+            fmm = f(v_D - eye[i] - eye[j])
+            hess[i, j] = (fpp - fpm - fmp + fmm) / (4.0 * h * h)
+    return hess
+
+
+@pytest.mark.parametrize("c", [0.3, 0.7])
+@pytest.mark.parametrize("omega_kind", ["unit", "zero"])
+@pytest.mark.parametrize("t", [0.0, 1e-3, 0.249, 0.251, 0.6], ids=["origin", "small", "below-seam", "above-seam", "mid"])
+@pytest.mark.parametrize("dtype", [jnp.float64, jnp.float32])
+def test_poincare_busemann_tangent_hessian_matches_finite_differences(dtype, t, omega_kind, c):
+    """The Hessian of ``_busemann_tangent`` in ``v`` at ``v = 0`` and on both sides of the series seam ``t = 1/4``."""
+    manifold = Poincare(dtype=dtype)
+    omega_D = np.array([0.6, 0.8, 0.0]) if omega_kind == "unit" else np.zeros(3)
+    direction_D = np.array([1.0, -2.0, 0.5]) / np.linalg.norm([1.0, -2.0, 0.5])
+    v_D = direction_D * t / np.sqrt(c)
+
+    def literal(z_D):
+        # log(cosh 2t - sinh 2t·⟨ω, v̂⟩)/√c, with sinh(2t)/‖v‖ → 2√c at v = 0
+        n, sqrt_c = np.linalg.norm(z_D), np.sqrt(c)
+        sinh_over_norm = np.sinh(2.0 * sqrt_c * n) / n if n > 0 else 2.0 * sqrt_c
+        return np.log(np.cosh(2.0 * sqrt_c * n) - sinh_over_norm * np.dot(omega_D, z_D)) / sqrt_c
+
+    oracle = _value_fd_hessian(literal, v_D, h=1e-4)
+    hess = jax.hessian(lambda z: manifold._busemann_tangent(z, jnp.asarray(omega_D, dtype), jnp.asarray(c, dtype)))(
+        jnp.asarray(v_D, dtype)
+    )
+    atol = 2e-6 if dtype == jnp.float64 else 2e-4
+    np.testing.assert_allclose(np.asarray(hess, np.float64), oracle, atol=atol * max(1.0, np.max(np.abs(oracle))))
+
+
+@pytest.mark.parametrize("c", [0.3, 0.7])
+@pytest.mark.parametrize("omega_kind", ["unit", "zero"])
+@pytest.mark.parametrize("t", [0.0, 1e-3, 0.249, 0.251, 0.6], ids=["origin", "small", "below-seam", "above-seam", "mid"])
+@pytest.mark.parametrize("dtype", [jnp.float64, jnp.float32])
+def test_hyperboloid_busemann_tangent_hessian_matches_finite_differences(dtype, t, omega_kind, c):
+    """The Hessian of ``Hyperboloid._busemann_tangent`` in ``v_s`` at ``v_s = 0`` and on both sides of the series seam.
+
+    ``√c·B = log(cosh t - sinh t·⟨ω, v̂⟩)`` with ``t = √c‖v_s‖``; the seam sits at ``h = t/2 = 1/4``. Without the
+    series the Hessian at ``v_s = 0`` lacked ``√c/2·I`` (0.418 at ``c = 0.7``).
+    """
+    manifold = Hyperboloid(dtype=dtype)
+    omega_D = np.array([0.6, 0.8, 0.0]) if omega_kind == "unit" else np.zeros(3)
+    direction_D = np.array([1.0, -2.0, 0.5]) / np.linalg.norm([1.0, -2.0, 0.5])
+    v_s_D = direction_D * 2.0 * t / np.sqrt(c)
+
+    def literal(z_D):
+        # log(cosh t - sinh t·⟨ω, v̂⟩)/√c, with sinh(t)/‖v_s‖ → √c at v_s = 0
+        n, sqrt_c = np.linalg.norm(z_D), np.sqrt(c)
+        sinh_over_norm = np.sinh(sqrt_c * n) / n if n > 0 else sqrt_c
+        return np.log(np.cosh(sqrt_c * n) - sinh_over_norm * np.dot(omega_D, z_D)) / sqrt_c
+
+    def score(z_D):
+        v_A = jnp.concatenate([jnp.zeros((1,), dtype), z_D])
+        return manifold._busemann_tangent(v_A, jnp.asarray(omega_D, dtype), jnp.asarray(c, dtype))
+
+    oracle = _value_fd_hessian(literal, v_s_D, h=1e-4)
+    hess = jax.hessian(score)(jnp.asarray(v_s_D, dtype))
+    atol = 2e-6 if dtype == jnp.float64 else 2e-4
+    np.testing.assert_allclose(np.asarray(hess, np.float64), oracle, atol=atol * max(1.0, np.max(np.abs(oracle))))

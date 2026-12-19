@@ -157,7 +157,7 @@ def _rescaled_sinh(u_BO: Float[Array, "... out_dim"]) -> tuple[Array, Array, Arr
     ``s̃/alpha = sinh(u)`` exactly, but ``|s̃| <= 1`` and ``alpha <= 2`` for every finite ``u``: the lift
     and its ``logmap_0`` are homogeneous in ``(s, 1)``, so they can be evaluated on ``(s̃, alpha)``
     without ever forming ``sinh(u)``, which overflows float32 past ``|u| ≈ 89`` and which
-    ``math_utils.sinh`` clips at ±87.8 (bending the output direction toward the diagonal and
+    ``math_utils.sinh`` clips at ±88.72 (bending the output direction toward the diagonal and
     zeroing the gradient there). ``M`` carries no gradient; the identity holds for any ``M``.
 
     Each entry is ``sign(u)·e^{|u|-M}·(1 - e^{-2|u|})``: one ``exp`` and one ``expm1``, both of
@@ -194,8 +194,8 @@ def _poincare_sinh_logmap_0_from_u(u_BO: Float[Array, "... out_dim"], c: float) 
 
     With ``‖s‖ = sinh(rho)`` the lift lands at ``√c‖y‖ = tanh(rho/2)`` along ``ŝ``, and ``logmap_0`` reads that
     radius back as ``rho/(2√c)``. Through the stored ball point, float32's ``proj`` margin would cap the result at
-    ``√c‖out‖ ≈ 6.32`` (c = 1) with a zero radial gradient; through ``sinh(u)``, its ±87.8 clip would cap it at
-    ≈ 43.9 and bend the direction. Used by ``PoincarePPConv2D``; the Jacobian at ``u = 0`` is exactly ``I/(2√c)``.
+    ``√c‖out‖ ≈ 6.32`` (c = 1) with a zero radial gradient; through ``sinh(u)``, its ±88.72 clip would cap it at
+    ≈ 44.4 and bend the direction. Used by ``PoincarePPConv2D``; the Jacobian at ``u = 0`` is exactly ``I/(2√c)``.
 
     On ``(s̃, alpha)`` from ``_rescaled_sinh``, ``‖s‖ = ‖s̃‖/alpha`` and
     ``asinh(‖s‖) = (M - log 2) + log(‖s̃‖ + sqrt(‖s̃‖² + alpha²))``. Two exact branches on the gradient-free ``M``:

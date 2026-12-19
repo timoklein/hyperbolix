@@ -550,7 +550,7 @@ def test_leaky_relu_negative_slope_is_keyword_only():
 
 
 def test_hrc_htc_require_c_and_keyword_options():
-    """``hyperboloid_hrc``/``hyperboloid_htc``: ``c`` required, ``c_out`` and ``eps`` keyword-only."""
+    """``hyperboloid_hrc``/``hyperboloid_htc``: ``c`` required, ``c_out`` keyword-only, no ``eps``."""
     from hyperbolix.nn import hyperboloid_hrc, hyperboloid_htc
 
     x = jnp.array([[1.2, 0.3, -0.4, 0.5]])
@@ -559,6 +559,8 @@ def test_hrc_htc_require_c_and_keyword_options():
             fn(x, jax.nn.relu)
         with pytest.raises(TypeError):
             fn(x, jax.nn.relu, 1.0, 0.5)
+        with pytest.raises(TypeError):
+            fn(x, jax.nn.relu, 1.0, eps=1e-7)
     # c_out defaults to c, bit for bit.
     assert jnp.array_equal(hyperboloid_hrc(x, jnp.tanh, 0.7), hyperboloid_hrc(x, jnp.tanh, 0.7, c_out=0.7))
     assert jnp.array_equal(hyperboloid_htc(x, jnp.tanh, 0.7), hyperboloid_htc(x, jnp.tanh, 0.7, c_out=0.7))

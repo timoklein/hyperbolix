@@ -536,16 +536,13 @@ def test_small_radius_float32_samples_stay_inside_and_follow_the_law(n: int) -> 
 # =============================================================================================
 
 
-@pytest.mark.parametrize("scaled_R", [0.0, 1e-30, 50.0, 100.0])
-def test_rejection_sampler_terminates_outside_its_float32_range(scaled_R: float) -> None:
-    """√c·R = 0, 1e-30, 50 and 100 in float32 (n = 3): ``sample`` terminates with finite points in B(0, R).
+@pytest.mark.parametrize("scaled_R", [0.0, 1e-30])
+def test_rejection_sampler_terminates_below_its_float32_range(scaled_R: float) -> None:
+    """√c·R = 0 and 1e-30 in float32 (n = 3): ``sample`` terminates with finite points in B(0, R).
 
     The rejection loop has no iteration cap and accepts nothing where ``u_max = 2·sinh²(√c·R/2)`` flushes to 0
-    (√c·R < 2.2e-19 on XLA:CPU) or ``u_max·(u_max + 2)`` overflows (√c·R ≥ 45.05; ``u_max`` itself from 89.42).
-    ``timeout 60`` killed all four cases (c = 1) while the loop ran there; with the flat limit and the exponential
-    tail taking over, each process exits within 7.6 s, JAX import and compilation included
-    (``logs/2026-09-29_cancellation-free/samplerhang/``). As in ``test_rejection_sampler_terminates_in_high_dimension``,
-    termination is the assertion. Past √c·R ≈ 13.0 (c = 0.5) the float32 points sit at the chart edge.
+    (√c·R < 2.2e-19 on XLA:CPU); the flat limit takes over there. As in
+    ``test_rejection_sampler_terminates_in_high_dimension``, termination is the assertion.
     """
     c = 0.5
     R = float(scaled_R / np.sqrt(c))
@@ -560,15 +557,12 @@ def test_rejection_sampler_terminates_outside_its_float32_range(scaled_R: float)
         assert np.all(radii_N > 0.0), "a sample collapsed onto the center"
 
 
-@pytest.mark.parametrize("scaled_R", [0.0, 1e-30, 50.0, 100.0])
-def test_rejection_sampler_radii_outside_its_float32_range(scaled_R: float) -> None:
+@pytest.mark.parametrize("scaled_R", [0.0, 1e-30])
+def test_rejection_sampler_radii_below_its_float32_range(scaled_R: float) -> None:
     """The radii behind those points lie in [0, R] and follow p(r) ∝ sinh²(√c·r) (float32, n = 3).
 
-    Outside the loop's range ``_sample_radial`` inverts a closed form from ``V ~ U(0, 1]``: the flat limit
-    ``R·V^{1/n}`` (√c·R = 0, 1e-30) or the exponential tail ``R + log(V)/((n-1)·√c)`` (√c·R = 50, 100), whose
-    largest value is R itself. Read from ``_sample_radial`` directly, since ``dist_0`` of a saturated point cannot
-    recover a radius past √c·R ≈ 13.0 (c = 0.5). The KS statistic is 0.0082 in each case with R > 0; the flat
-    law with exponent n - 1, or the tail with rate n in place of n - 1, would give 0.15.
+    Below the loop's range ``_sample_radial`` inverts the flat limit ``R·V^{1/n}`` from ``V ~ U(0, 1]``. The KS
+    statistic is 0.0082 in each case with R > 0; a flat law with exponent n in place of n - 1 would give 0.15.
     """
     c, n = 0.5, 3
     R = float(np.float32(scaled_R / np.sqrt(c)))  # the float32 radius the sampler works with
@@ -578,6 +572,33 @@ def test_rejection_sampler_radii_outside_its_float32_range(scaled_R: float) -> N
     if R > 0.0:
         statistic = scipy.stats.kstest(radii_N, lambda r: _radial_cdf_reference(r, c, R, n)).statistic
         assert statistic < _KS_MAX_D, f"KS statistic {statistic:.4f} against p(r) ∝ sinh²(√c·r)"
+
+
+@pytest.mark.parametrize(
+    ("n", "dtype", "below", "above"),
+    [
+        (3, jnp.float32, 44.0, 46.0),
+        (7, jnp.float32, 44.0, 46.0),
+        (3, jnp.float64, 350.0, 360.0),
+        (2, jnp.float32, 89.0, 90.0),
+        (2, jnp.float64, 705.0, 712.0),
+    ],
+)
+def test_sampler_is_nan_where_its_arithmetic_overflows(n: int, dtype, below: float, above: float) -> None:
+    """Past √c·R = 45.05 (float32) / 355.6 (float64) for n ≥ 3, and past 89.42 / 710.5 for n = 2, every point
+    is NaN; below it none is.
+
+    For n ≥ 3 ``u_max·(u_max + 2)`` overflows there and the rejection sampler can no longer run. Before, it
+    sampled radii from an exponential tail instead, and ``expmap_0`` capped every point at the chart edge without
+    a signal. For n = 2 ``u_max`` itself overflows. A NaN ``c`` gives NaN points as well.
+    """
+    key = jax.random.PRNGKey(41)
+    ok_ND = uniform_poincare.sample(key, 1.0, dim=n, radius=below, sample_shape=(64,), dtype=dtype)
+    assert not bool(jnp.isnan(ok_ND).any()), f"NaN below the range at n = {n}"
+    bad_ND = uniform_poincare.sample(key, 1.0, dim=n, radius=above, sample_shape=(64,), dtype=dtype)
+    assert bool(jnp.isnan(bad_ND).all()), f"finite points past the range at n = {n}"
+    nan_c_ND = uniform_poincare.sample(key, jnp.nan, dim=n, radius=1.0, sample_shape=(4,), dtype=dtype)
+    assert bool(jnp.isnan(nan_c_ND).all())
 
 
 # =============================================================================================
@@ -591,8 +612,7 @@ def test_n1_radius_is_uniform_on_0_R(R: float, dtype) -> None:
     """For n = 1 the radial law p(r) ∝ sinh⁰(√c·r) = 1 is uniform on [0, R].
 
     n = 1 used to fall into the rejection sampler, whose acceptance exponent (n-2)/2 = -1/2 accepts every
-    proposal: u = cosh(√c·r) - 1 came out uniform instead of r (mean radius 2.23 at R = 3 against 1.5), and
-    in float32 at R = 50 the exponential-tail branch divided by n - 1 = 0 (radii -inf).
+    proposal: u = cosh(√c·r) - 1 came out uniform instead of r (mean radius 2.23 at R = 3 against 1.5).
     """
     c = 1.0
     radii_N = np.asarray(_sample_radial(jax.random.PRNGKey(30), c, 1, R, (_KS_N,), dtype), np.float64)

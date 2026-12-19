@@ -746,6 +746,18 @@ def test_retraction_stays_on_manifold_and_is_exact_vertically(manifold, points, 
         np.testing.assert_allclose(r_BD[:, -1], e_BD[:, -1], rtol=8 * eps, atol=0)
 
 
+@pytest.mark.parametrize(("dtype", "step"), [(jnp.float32, -200.0), (jnp.float64, -800.0)], ids=["f32", "f64"])
+def test_retraction_past_the_height_underflow_is_not_pinned(dtype, step):
+    """A downward step past 87.3 (float32) / 708.4 (float64) heights underflows the new height to 0, the boundary at
+    infinity, where the distance from ``x`` is not finite. 8398d6b floored the height at ``finfo.tiny`` and put every
+    longer step at distance 87.34 (float32) / 708.40 (float64)."""
+    m = HalfSpace(dtype=dtype)
+    x = jnp.asarray([0.3, -0.2, 1.0], dtype=dtype)
+    y = m.retraction(jnp.asarray([0.0, 0.0, step], dtype=dtype), x, 1.0)
+    assert float(y[-1]) == 0.0, y
+    assert not np.isfinite(float(m.dist(x, y, 1.0)))
+
+
 def test_retraction_agrees_with_expmap_to_first_order(c):
     """``d(R_x(tv), exp_x(tv)) = O(t²)``: halving ``t`` divides the gap by ≈ 4 (float64)."""
     h64 = HalfSpace(dtype=jnp.float64)

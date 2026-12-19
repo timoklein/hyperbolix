@@ -49,6 +49,7 @@ from ..utils.math_utils import (
     _scalar_mul_ratio,
     _sinhc,
     _tanhc,
+    _tanhc_series,
     asinh,
     atanh,
     cosh,
@@ -62,7 +63,6 @@ from ..utils.precision import MATMUL_PRECISION
 from ._base import ManifoldBase, _point_dim, default_atol
 from ._gyrovector_core import (
     _addition,
-    _boundary_divisor_floor,
     _conformal_factor,
     _conformal_factor_batch,
     _expmap_polar,
@@ -100,7 +100,8 @@ def _scalar_mul(r: float | Float[Array, ""], x: Float[Array, "dim"], c: ScalarCu
     z_sq = c * x_sq
     z = jnp.sqrt(_origin_far_c(z_sq, c)) * jnp.sqrt(jnp.where(_origin_series_mask(z_sq), jnp.ones_like(x_sq), x_sq))
 
-    # The math_utils `tanh`, whose output clip at 1 - 10·eps keeps a round trip through `atanh` off the pole.
+    # The math_utils `tanh` stays below 1 (its argument is clipped) and `atanh` clamps its own argument, so a round
+    # trip stays off the pole.
     def closed_form(r_, z_):
         return tanh(r_ * atanh(z_)) / z_
 
@@ -124,14 +125,13 @@ def _pair_invariants(
 ) -> tuple[Float[Array, ""], Float[Array, ""]]:
     """``(‖x - y‖², B_x·B_y)``, ``B_x = 1 - c‖x‖²``, shared by ``_dist_mobius_direct`` and ``_sqdist``.
 
-    ``B_x`` and ``B_y`` are floored below the cap's rounding band (``_boundary_divisor_floor``): an unprojected
-    point cannot drive the divisor to 0, and a capped one keeps its gradient (a floor inside the band zeroes the
-    dominant ``2c·x/B_x`` term). They are taken directly, not as ``2/λ``, which would round twice.
+    ``B_x`` and ``B_y`` are taken directly, not as ``2/λ``, which would round twice. They are not floored: a
+    projected point keeps ``B ≥ eps**0.75`` up to its rounding, and a point that was never projected is read at
+    its own radius, with an infinite distance on the boundary and NaN for a pair with one point outside the ball.
     """
     diff_sq = jnp.sum((y - x) ** 2)
-    floor_b = _boundary_divisor_floor(x, c)
-    one_minus_cx = floor_at(1.0 - c * jnp.dot(x, x, precision=MATMUL_PRECISION), floor_b)
-    one_minus_cy = floor_at(1.0 - c * jnp.dot(y, y, precision=MATMUL_PRECISION), floor_b)
+    one_minus_cx = 1.0 - c * jnp.dot(x, x, precision=MATMUL_PRECISION)
+    one_minus_cy = 1.0 - c * jnp.dot(y, y, precision=MATMUL_PRECISION)
     return diff_sq, one_minus_cx * one_minus_cy
 
 
@@ -203,7 +203,7 @@ def _sqdist(x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) 
     series = _origin_series_mask(t)  # False on NaN: a NaN pair takes the closed form and stays NaN
     zero = jnp.zeros_like(t)
     ratio = _arsinhc_series(jnp.where(series, t, zero))  # its argument is below the seam
-    near = 4.0 * ((jnp.where(series, s_sq, zero) * ratio) * ratio)
+    near = 4.0 * ((s_sq * ratio) * ratio)
     sqrt_c = jnp.sqrt(_origin_far_c(t, c))
     num = jnp.sqrt(jnp.where(series, jnp.ones_like(diff_sq), diff_sq))
     far_dist = 2.0 * asinh(sqrt_c * num / jnp.sqrt(gap_prod)) / sqrt_c
@@ -223,7 +223,8 @@ def _dist_0_mobius(x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "
     x_norm = safe_sqrt(x_sq)
     z_sq = c * x_sq
     series = _origin_series_mask(z_sq)
-    near = 2.0 * x_norm * _artanhc_series(jnp.where(series, z_sq, jnp.zeros_like(z_sq)))
+    # No safe argument for the series: z² ≤ 1 inside the ball, where the polynomial and its derivative are finite.
+    near = 2.0 * x_norm * _artanhc_series(z_sq)
     sqrt_c = jnp.sqrt(_origin_far_c(z_sq, c))
     dist_c = atanh(sqrt_c * x_norm)
     return jnp.where(series, near, 2 * dist_c / sqrt_c)
@@ -273,8 +274,8 @@ def _expmap_0(v: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]
     sqrt_c = jnp.sqrt(c_far)
     z = sqrt_c * v_norm[..., None]
     # The boundary cap on the scalar, min(tanh(z), √c·max_norm)/z, gives ‖res‖ <= max_norm, which is
-    # `_proj`'s postcondition, without a second reduction over the output. `tanh`'s own output clip
-    # (1 - 10·eps) lies above √c·max_norm = 1 - eps**0.75 at every c, so the cap is what binds.
+    # `_proj`'s postcondition, without a second reduction over the output. `tanh`'s largest output
+    # lies above √c·max_norm = 1 - eps**0.75 in every dtype, so the cap is what binds.
     res = _tanhc(z_sq, z, cap=sqrt_c * _max_norm(z, c_far)) * v
     return res
 
@@ -303,7 +304,7 @@ def _logmap(y: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) 
     ``y - x``, and ``asinh(u)`` is ``dist``'s argument, so far pairs do not cancel.
     ``arsinhc(u²) = asinh(u)/u`` is a smooth function of ``u²``, so every derivative is finite and
     right at ``y = x``; do not normalize ``(-x) ⊕ y`` by a floored norm instead. ``B_x`` and ``B_y``
-    are floored as in ``_dist_mobius_direct``.
+    are not floored, as in ``_pair_invariants``.
 
     Args:
         y: Poincaré ball point, shape (dim,)
@@ -315,9 +316,8 @@ def _logmap(y: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) 
     diff_sq = jnp.sum(diff_D * diff_D)
     x_sq = jnp.dot(x, x, precision=MATMUL_PRECISION)
     y_sq = jnp.dot(y, y, precision=MATMUL_PRECISION)
-    floor_b = _boundary_divisor_floor(x, c)
-    gap_x = floor_at(1.0 - c * x_sq, floor_b)
-    gap_y = floor_at(1.0 - c * y_sq, floor_b)
+    gap_x = 1.0 - c * x_sq
+    gap_y = 1.0 - c * y_sq
     gap_prod = gap_x * gap_y
     c_diff_sq = c * diff_sq
     denom = gap_prod + c_diff_sq  # D₋, both terms non-negative
@@ -535,7 +535,7 @@ def _mlr_pp_combined_argument(
     (``‖ẑ‖ < 1``) adds the deficit ``1 - ‖ẑ‖²`` to its chord. Rows with ``u <= _MLR_PP_NEAR_ORIGIN``
     take ``w = (λ - 1) - s·Q`` as written, and the unselected chord branch is fed ``u = 1`` and
     ``x̂ = 0``: the two chord terms each have a kink at ``x = 0`` and only their sum is smooth.
-    ``λ`` is the direct form's, whose floor on ``1 - c‖x‖²`` is inactive for every projected point,
+    ``λ`` is the direct form's,
     so inside the projected ball both forms agree in value and in their derivatives in ``x``, ``z``,
     ``r`` and ``c``. Outside the ball the identity fails and the two return different finite
     numbers, neither a distance. A non-finite ``x`` gives a non-finite argument.
@@ -585,7 +585,7 @@ def _scaled_sinh_cosh(
     For ``|x| <= seam`` (``m = 0``) the first two are ``math_utils.sinh``/``cosh`` themselves, bit
     for bit, and the last two are exactly 1 and 0. Above the seam they are
     ``±e^{seam}·(1 ∓ e^{-2|x|})/2``, finite for every finite ``x`` (the plain ``sinh``/``cosh`` clip at
-    ``|x| ≈ 87.8`` in float32 and their gradient dies there). Both branches are finite everywhere, so
+    ``|x| ≈ 88.72`` in float32 and their gradient dies there). Both branches are finite everywhere, so
     one ``where`` suffices. The ``m``-factors are per row or per column; the caller combines them
     into per-element ``e^{-2m}`` by products, without a per-element ``exp``.
     """
@@ -669,7 +669,7 @@ def _compute_mlr_pp_tangent(
 
     The argument ``A = sinh(T)·cosθ·cosh(d) - cosh(T)·sinh(d)`` (``cosθ = ⟨v̂, ẑ⟩``, ``d = 2√c·r``) grows like
     ``e^{T + |d|}/4``, and a tangent input is unbounded: at default init a 512-wide N(0, 1) input to
-    ``PoincarePPLinear`` already reaches ``T ≈ 64``, where the float32 ``sinh``/``cosh`` clip at 87.8
+    ``PoincarePPLinear`` already reaches ``T ≈ 64``, where the float32 ``sinh``/``cosh`` clip at 88.72
     would freeze the radial gradient. Each factor above the seam
     ``_MLR_PP_LOG_SEAM`` is therefore carried as ``e^{-m}·sinh`` or ``e^{-m}·cosh``
     (``_scaled_sinh_cosh``), so ``Ã = e^{-m}·A`` is finite with ``m = m_T + m_d``, and every element
@@ -930,15 +930,17 @@ def _busemann(x: Float[Array, "dim"], v: Float[Array, "dim"], c: ScalarCurvature
     sqrt_c = jnp.sqrt(c)
     # The deficit depends on `v` only, so under the layers' vmaps it is computed once per direction.
     num = jnp.sum((v - sqrt_c * x) ** 2) + _zero_direction_deficit(v)
-    # Floored as `_conformal_factor`'s 1 - c‖x‖² (`_boundary_divisor_floor`). Not `MIN_NORM`, which
-    # never binds and lets a capped float32 point divide by rounding noise; not the analytic minimum,
-    # which zeroes the dominant 2c·x/B term of the gradient at capped points.
-    denom = floor_at(1.0 - c * jnp.dot(x, x, precision=MATMUL_PRECISION), _boundary_divisor_floor(x, c))
+    # Not floored, as in `_pair_invariants`: a point on the boundary gets no finite score.
+    denom = 1.0 - c * jnp.dot(x, x, precision=MATMUL_PRECISION)
     return jnp.log(num / denom) / sqrt_c
 
 
 def _busemann_tangent_core(
-    h: Float[Array, ""], v_norm: Float[Array, ""], v: Float[Array, "dim"], omega: Float[Array, "dim"]
+    h: Float[Array, ""],
+    v_norm: Float[Array, ""],
+    v: Float[Array, "dim"],
+    omega: Float[Array, "dim"],
+    h_per_norm: Float[Array, ""],
 ) -> Float[Array, ""]:
     """``√c·B^ω`` of the point at scaled radius ``2h`` in direction ``v/v_norm``, without forming it.
 
@@ -954,26 +956,44 @@ def _busemann_tangent_core(
     ``log cosh 2h``, continuous across the seam. Why each form sits on its side of ``h = 1``:
     ``_busemann_tangent``.
 
+    With ``h_per_norm = h/‖v‖`` the ``h ≤ 1`` form takes ``tanh(h)/‖v‖`` and ``tanh²(h)`` from the series
+    of ``tanh(h)/h`` in the polynomial ``h² = Σ(h_per_norm·v)²`` below the series seam (``h² < 1/16``), so
+    its second derivative at ``v = 0`` keeps the curvature of ``2·log cosh h``, which ``h`` built from the
+    floored norm drops.
+
     Args:
         h: Half the point's scaled radius, built from ``v_norm``
         v_norm: ``‖v‖`` floored at ``MIN_NORM``
         v: Direction vector (only ``v/v_norm`` enters), shape (dim,)
         omega: Unit ideal direction, or the zero vector, shape (dim,)
+        h_per_norm: ``h/‖v‖`` (``√c`` or ``√c/2``), for the series near ``v = 0``
 
     Returns:
         ``√c·B^ω`` of that point, scalar
     """
     far = h > 1.0
-    tanh_h = tanh(h)
-    w = (jnp.where(far, 1.0, tanh_h) / v_norm) * v  # h > 1: v̂;  h ≤ 1: tanh(h)·v̂
+    # The h ≤ 1 form reads h ≤ 1 on every row (double `where`), so its offset -log1p(-tanh²h) stays finite
+    # on the far rows, whatever `tanh` returns at large arguments.
+    tanh_h = tanh(jnp.where(far, jnp.ones_like(h), h))
+    ratio = jnp.where(far, 1.0, tanh_h) / v_norm  # h > 1: 1/‖v‖;  h ≤ 1: tanh(h)/‖v‖
+    tanh_sq = tanh_h**2
+    # h² as a polynomial in v: `h_per_norm` multiplies before squaring, so a huge v overflows only the
+    # squares, whose cotangent is zero off the series, never their finite derivative.
+    h_sq = jnp.sum((h_per_norm * v) ** 2)
+    series = _origin_series_mask(h_sq)
+    h_sq_series = jnp.where(series, h_sq, jnp.zeros_like(h_sq))
+    tanhc = _tanhc_series(h_sq_series)  # tanh(h)/h
+    ratio = jnp.where(series, h_per_norm * tanhc, ratio)
+    tanh_sq = jnp.where(series, (h_sq_series * tanhc) * tanhc, tanh_sq)
+    w = ratio * v  # h > 1: v̂;  h ≤ 1: tanh(h)·v̂
     n = jnp.sum((omega - w) ** 2) + _zero_direction_deficit(omega)
     # Both forms as offset + log(n + shift) with per-point offset and shift, so the pair's cotangent
     # is 1/(n + shift); `log(a + b·n)` recomputes the per-point `b` for every element of the backward
     # pass. The h > 1 form reads `h` floored at the seam, because it divides by 1 - e^{-4h} = 0 at
-    # v = 0 and the unselected `where` branch must stay finite. The h ≤ 1 offset
-    # 2·log(cosh h) = -log(1 - tanh²h) is finite because `tanh` caps its output at 1 - 10·eps.
+    # v = 0 and the unselected `where` branch must stay finite. The h ≤ 1 offset is
+    # 2·log(cosh h) = -log1p(-tanh²h).
     exp_m4h = jnp.exp(-4.0 * floor_at(h, 1.0))
-    offset = jnp.where(far, 2.0 * h + jnp.log(0.25 * (1.0 - exp_m4h)), -jnp.log1p(-(tanh_h**2)))
+    offset = jnp.where(far, 2.0 * h + jnp.log(0.25 * (1.0 - exp_m4h)), -jnp.log1p(-tanh_sq))
     shift = jnp.where(far, 4.0 * exp_m4h / (1.0 - exp_m4h), 0.0)
     return offset + jnp.log(n + shift)
 
@@ -988,8 +1008,9 @@ def _busemann_tangent(v: Float[Array, "dim"], omega: Float[Array, "dim"], c: Sca
     only a row exactly on ``ω`` past ``t ≈ 22`` in float32 returns ``-inf``. It cannot serve near the
     origin, where its ``t`` and ``v̂`` have cone singularities whose derivatives cancel only in the
     sum. The ``t ≤ 1`` form is smooth there, and ``‖ω - tanh(t)·v̂‖ >= 1 - tanh(1) = 0.24`` bounds its
-    rounding. For ``ω`` aligned with ``v̂`` the float32 input and kernel gradients are off by 0.1 or
-    more from ``t = 5``, as on the ball route.
+    rounding; below ``t = 1/4`` it is a series in ``c‖v‖²``, so the Hessian at ``v = 0`` is right. For
+    ``ω`` aligned with ``v̂`` the float32 input and kernel gradients are off by 0.1 or more from ``t = 5``,
+    as on the ball route.
 
     ``ω`` must be unit or the zero vector. The ``t > 1`` form uses ``‖ω‖ = 1``, so its ``ω``-gradient
     differs from the ball route's by a multiple of ``ω``, which the row normalization of the Busemann
@@ -1001,10 +1022,11 @@ def _busemann_tangent(v: Float[Array, "dim"], omega: Float[Array, "dim"], c: Sca
         c: Curvature (positive)
     """
     sqrt_c = jnp.sqrt(c)
-    # The only reduction over the point. The floor makes tanh(t)/‖v‖ = √c at v = 0.
+    # The only reduction over the point besides the series argument. The floor makes tanh(t)/‖v‖ finite
+    # at v = 0 in the closed form.
     v_norm = floor_at(safe_norm(v), MIN_NORM)
     # h = t: this `expmap_0` reaches scaled radius 2t, and `w` is then √c·expmap_0(v) for t ≤ 1.
-    return _busemann_tangent_core(sqrt_c * v_norm, v_norm, v, omega) / sqrt_c
+    return _busemann_tangent_core(sqrt_c * v_norm, v_norm, v, omega, sqrt_c) / sqrt_c
 
 
 # ---------------------------------------------------------------------------
@@ -1165,7 +1187,7 @@ class Poincare(ManifoldBase):
         return _is_in_tangent_space(self._cast(v), self._cast(x), self._cast_c(c), atol)
 
     def conformal_factor(self, x: Float[Array, "... dim"], c: ScalarCurvature) -> Float[Array, "... 1"]:
-        """Conformal factor ``λ(x) = 2/(1 - c‖x‖²)`` over any leading dimensions, with a floored divisor."""
+        """Conformal factor ``λ(x) = 2/(1 - c‖x‖²)`` over any leading dimensions."""
         return _conformal_factor_batch(self._cast(x), self._cast_c(c))
 
     def embed_spatial_0(self, v_spatial: Float[Array, "... n"]) -> Float[Array, "... n"]:
@@ -1194,7 +1216,7 @@ class Poincare(ManifoldBase):
         near a hyperplane is 0.13 for ``"direct"`` and 6.3e-4 for ``"combined"`` on an A100
         (``c = 1``, width 512); see
         ``docs/user-guide/numerical-stability/limits-by-layer.md#hyperplane-heads-and-layers``.
-        Past ``|d|`` of 87.8 (float32) both forms compute with the clipped ``sinh`` of
+        Past ``|d|`` of 88.72 (float32) both forms compute with the clipped ``sinh`` of
         ``math_utils``. For tangent input see ``PoincarePPMLR``.
 
         Parameters

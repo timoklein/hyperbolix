@@ -402,18 +402,24 @@ class TestLearnableCurvatureGradients:
         assert float(grad_in) == pytest.approx(inward * dc_draw, rel=1e-6 if dtype == jnp.float32 else 1e-12)
         assert float(grad_out) == 0.0
 
-    def test_log_parameterization_no_nan_gradient_on_exp_overflow(self):
-        # Regression: exp(raw) overflowed float32 to +inf for large raw, making the clamp's cotangent times dc/draw
-        # 0*inf = NaN. The exponent cap must keep the forward pinned at c_max and the gradient finite even where
-        # exp() would have overflowed, for a loss that lowers c and one that raises it. Both gradients are 0 here,
-        # from the cap's own zero derivative above it; raw only gets this far when set by hand.
-        c = LearnableCurvature(1.0, parameterization="log")
-        c.raw[...] = jnp.array(100.0, dtype=jnp.float32)  # exp(100) overflows float32
+    def test_log_parameterization_exp_overflow_is_loud(self):
+        """A ``raw`` past float32 ``exp``'s overflow gives ``c = inf`` without ``c_max``, and a non-finite gradient with it.
 
+        ``raw`` only gets this far when set by hand: with bounds, the clamp's zero outward gradient keeps it next to
+        ``log(c_max)``. Fails on 2.1.0, which capped the exponent at ``0.99·log(finfo.max)``: without ``c_max`` it
+        returned ``c = 1.4e38`` with gradient 0, and with bounds a pinned ``c = c_max`` with gradient 0, so the runaway
+        parameter never showed.
+        """
+        unbounded = LearnableCurvature(1.0, parameterization="log", c_max=None)
+        unbounded.raw[...] = jnp.array(100.0, dtype=jnp.float32)  # exp(100) overflows float32
+        assert jnp.isinf(unbounded())
+
+        bounded = LearnableCurvature(1.0, parameterization="log")
+        bounded.raw[...] = jnp.array(100.0, dtype=jnp.float32)
         for sign in (1.0, -1.0):
-            val, grads = nnx.value_and_grad(lambda m, s=sign: s * m())(c)
-            assert jnp.isfinite(val) and float(val) == pytest.approx(10.0 * sign)  # forward pinned at c_max, not NaN/0
-            assert jnp.isfinite(grads.raw[...])
+            val, grads = nnx.value_and_grad(lambda m, s=sign: s * m())(bounded)
+            assert float(val) == pytest.approx(10.0 * sign)  # the forward clamp still returns c_max
+            assert not jnp.isfinite(grads.raw[...])
 
     @pytest.mark.parametrize(("parameterization", "lr"), [("softplus", 5e-2), ("log", 2e-3)])
     def test_clamp_lets_curvature_re_enter_the_interval_over_many_steps(self, parameterization, lr):

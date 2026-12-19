@@ -439,7 +439,7 @@ def _unfloored_gemm_and_floor_rows(points_MC, weights_NM, manifold, c):
     moments = _weighted_moments(points_MC, weights_NM, manifold, c)
     w_NM, _, inv_gamma_M, _, numerator_NC, denom_N, c_arr, scale_N, _ = moments
     raw_N, floor_N = _gemm_spread_sq_terms(w_NM, inv_gamma_M, numerator_NC, denom_N, c_arr, scale_N)
-    plain_NC = _midpoint_from_spread(numerator_NC, denom_N, jnp.sqrt(jnp.abs(raw_N)), manifold, c_arr)
+    plain_NC = _midpoint_from_spread(numerator_NC, denom_N, jnp.sqrt(jnp.abs(raw_N)))
     return plain_NC, raw_N < floor_N
 
 
@@ -1370,9 +1370,10 @@ def test_embedding_bfloat16_buffers_keep_moving():
     layer = PoincareVQEmbedding(num_codes=2, dim=4, rngs=nnx.Rngs(0), param_dtype=jnp.bfloat16, dtype=jnp.float32)
     ref = PoincareVQEmbedding(num_codes=2, dim=4, rngs=nnx.Rngs(0), param_dtype=jnp.bfloat16, dtype=jnp.float32)
     assert layer.codebook[...].dtype == jnp.float32 and layer.cluster_size[...].dtype == jnp.float32
-    layer.codebook[...] = jnp.full((2, 4), 0.5, jnp.float32)
+    # Ball points (norm 0.5 and 0.502 at c = 1); at 0.5 and 0.501 per coordinate they sat on and outside the boundary.
+    layer.codebook[...] = jnp.full((2, 4), 0.25, jnp.float32)
     before = layer.codebook[...]
-    target_NC = jnp.full((3, 4), 0.501, jnp.float32)
+    target_NC = jnp.full((3, 4), 0.251, jnp.float32)
     layer.ema_update(target_NC, jnp.zeros((3,), dtype=jnp.int32), 1.0)
     assert float(jnp.max(jnp.abs(layer.codebook[...][0] - before[0]))) > 0.0
     # Same draw as a bfloat16 init: the stored values are the bfloat16 values.

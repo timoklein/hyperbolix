@@ -101,7 +101,8 @@ with one point at scaled radius 4 (2 in `Klein` and on the sphere).
 ## Hyperplane scores, midpoints and the half-space
 
 The Poincaré++ score has an exact Hessian, and an exact mixed derivative in `c` and `v`, at
-`v = 0`.
+`v = 0`. The Busemann score of a tangent input, in the four Busemann layers with
+`input_space="tangent"`, is a series near `v = 0`, so its Hessian there is right too.
 
 | Operation | What happens | From where | What to do |
 |---|---|---|---|
@@ -148,6 +149,8 @@ There the values stay accurate and the curvature gets a gradient of the right si
 
 Learn the curvature with `LearnableCurvature`. Its clamp lets through only gradients that point
 back inside, whereas `jnp.clip` has a zero gradient past its bound, so a curvature clipped by
-hand stops moving. Its parameterization `"identity"` is the only one that reaches `c = 0`, which
-the hyperboloid cannot take. The bounds of each parameterization are in
+hand stops moving. Without `c_max`, a runaway `"log"` curvature overflows to `inf` once its raw
+parameter passes 88.72 (float32), so the loss turns NaN instead of the curvature freezing. The
+parameterization `"identity"` is the only one that reaches `c = 0`, which the hyperboloid cannot
+take. The bounds of each parameterization are in
 [Choosing a parameterization](../manifolds.md#choosing-a-parameterization).

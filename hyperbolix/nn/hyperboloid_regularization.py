@@ -36,8 +36,6 @@ class HyperboloidHRCDropout(nnx.Module):
         Random number generators for dropout.
     deterministic : bool, optional
         If True, no dropout is applied (default: False). Overridable at call time.
-    eps : float, optional
-        Floor of the time rebuild (default: 1e-7).
     dtype : DTypeLike or None, optional
         Compute and output dtype; ``None`` (the default) is the input's dtype.
 
@@ -65,11 +63,9 @@ class HyperboloidHRCDropout(nnx.Module):
         rate: float,
         rngs: nnx.Rngs,
         deterministic: bool = False,
-        eps: float = 1e-7,
         dtype: DTypeLike | None = None,
     ):
         self.dropout = nnx.Dropout(rate, deterministic=deterministic, rngs=rngs)
-        self.eps = eps
         self.dtype = dtype
 
     def __call__(
@@ -107,7 +103,7 @@ class HyperboloidHRCDropout(nnx.Module):
         def drop_fn(z):
             return self.dropout(z, deterministic=deterministic)
 
-        return hyperboloid_hrc(x, drop_fn, c, c_out=c_out, eps=self.eps)
+        return hyperboloid_hrc(x, drop_fn, c, c_out=c_out)
 
 
 class HyperboloidHRCLayerNorm(nnx.Module):
@@ -121,8 +117,6 @@ class HyperboloidHRCLayerNorm(nnx.Module):
         Random number generators for parameter initialization.
     norm_eps : float, optional
         Epsilon inside the layer norm's ``sqrt(var + norm_eps)`` (default: 1e-5).
-    eps : float, optional
-        Floor of the time rebuild (default: 1e-7).
     dtype : DTypeLike or None, optional
         Compute and output dtype; ``None`` (the default) is the input's dtype.
     param_dtype : DTypeLike
@@ -141,7 +135,6 @@ class HyperboloidHRCLayerNorm(nnx.Module):
         dim: int,
         rngs: nnx.Rngs,
         norm_eps: float = 1e-5,
-        eps: float = 1e-7,
         dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
     ):
@@ -150,7 +143,6 @@ class HyperboloidHRCLayerNorm(nnx.Module):
         self.ln = nnx.LayerNorm(
             dim - 1, epsilon=norm_eps, param_dtype=param_dtype, promote_dtype=_cast_params_to_input_dtype, rngs=rngs
         )
-        self.eps = eps
         self.dtype = dtype
 
     def __call__(
@@ -180,7 +172,7 @@ class HyperboloidHRCLayerNorm(nnx.Module):
             x = x.astype(self.dtype)
         if c_out is None:  # plain Python branch, static under jit: stay on the input's sheet
             c_out = c
-        return hyperboloid_hrc(x, self.ln, c, c_out=c_out, eps=self.eps)
+        return hyperboloid_hrc(x, self.ln, c, c_out=c_out)
 
 
 class HyperboloidHRCRMSNorm(nnx.Module):
@@ -196,8 +188,6 @@ class HyperboloidHRCRMSNorm(nnx.Module):
         Random number generators for parameter initialization.
     norm_eps : float, optional
         Epsilon inside ``sqrt(mean(x^2) + norm_eps)`` (default: 1e-6).
-    eps : float, optional
-        Floor of the time rebuild (default: 1e-7).
     dtype : DTypeLike or None, optional
         Compute and output dtype; ``None`` (the default) is the input's dtype.
     param_dtype : DTypeLike
@@ -216,7 +206,6 @@ class HyperboloidHRCRMSNorm(nnx.Module):
         dim: int,
         rngs: nnx.Rngs,
         norm_eps: float = 1e-6,
-        eps: float = 1e-7,
         dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
     ):
@@ -224,7 +213,6 @@ class HyperboloidHRCRMSNorm(nnx.Module):
         self.rms = nnx.RMSNorm(
             dim - 1, epsilon=norm_eps, param_dtype=param_dtype, promote_dtype=_cast_params_to_input_dtype, rngs=rngs
         )
-        self.eps = eps
         self.dtype = dtype
 
     def __call__(
@@ -261,8 +249,8 @@ class HyperboloidHRCRMSNorm(nnx.Module):
             c_out = c
         if space_only:
             # hyperboloid_hrc's tail on an input that is already spatial: the time coordinate is never read.
-            return spatial_to_hyperboloid(self.rms(x), c, c_out=c_out, eps=self.eps)  # (..., D+1)
-        return hyperboloid_hrc(x, self.rms, c, c_out=c_out, eps=self.eps)
+            return spatial_to_hyperboloid(self.rms(x), c, c_out=c_out)  # (..., D+1)
+        return hyperboloid_hrc(x, self.rms, c, c_out=c_out)
 
 
 class HyperboloidHRCBatchNorm(nnx.Module):
@@ -282,8 +270,6 @@ class HyperboloidHRCBatchNorm(nnx.Module):
         Momentum of the running statistics (default: 0.99).
     norm_eps : float, optional
         Epsilon inside ``sqrt(var + norm_eps)`` (default: 1e-5).
-    eps : float, optional
-        Floor of the time rebuild (default: 1e-7).
     dtype : DTypeLike or None, optional
         Compute and output dtype; ``None`` (the default) is the input's dtype.
     param_dtype : DTypeLike
@@ -317,7 +303,6 @@ class HyperboloidHRCBatchNorm(nnx.Module):
         use_running_average: bool = False,
         momentum: float = 0.99,
         norm_eps: float = 1e-5,
-        eps: float = 1e-7,
         dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
     ):
@@ -340,7 +325,6 @@ class HyperboloidHRCBatchNorm(nnx.Module):
         stats_dtype = jnp.promote_types(param_dtype, jnp.float32)
         self.bn.mean = nnx.BatchStat(jnp.zeros((num_features,), dtype=stats_dtype))
         self.bn.var = nnx.BatchStat(jnp.ones((num_features,), dtype=stats_dtype))
-        self.eps = eps
         self.dtype = dtype
 
     def __call__(
@@ -405,7 +389,7 @@ class HyperboloidHRCBatchNorm(nnx.Module):
                     stat[...] = jax.lax.stop_gradient(updated[...].astype(stat[...].dtype))
             return y
 
-        return hyperboloid_hrc(x, bn_fn, c, c_out=c_out, eps=self.eps)
+        return hyperboloid_hrc(x, bn_fn, c, c_out=c_out)
 
 
 class HyperboloidFGGBatchNorm(nnx.Module):
@@ -425,8 +409,6 @@ class HyperboloidFGGBatchNorm(nnx.Module):
     momentum : float, optional
         Momentum of the running mean, ``m <- momentum * m + (1 - momentum) * batch_mean``
         (default: 0.99).
-    eps : float, optional
-        Floor of the time rebuild (default: 1e-7).
     dtype : DTypeLike or None, optional
         Compute and output dtype; ``None`` (the default) is the input's dtype.
     param_dtype : DTypeLike
@@ -446,14 +428,12 @@ class HyperboloidFGGBatchNorm(nnx.Module):
         dim: int,
         use_running_average: bool = False,
         momentum: float = 0.99,
-        eps: float = 1e-7,
         dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
     ):
         self.dim = dim
         self.use_running_average = use_running_average
         self.momentum = momentum
-        self.eps = eps
         self.dtype = dtype
         num_features = dim - 1  # the spatial coordinates are centered
 
@@ -526,7 +506,7 @@ class HyperboloidFGGBatchNorm(nnx.Module):
 
             return z - mean + bias
 
-        return hyperboloid_hrc(x, mean_only_bn, c, c_out=c_out, eps=self.eps)
+        return hyperboloid_hrc(x, mean_only_bn, c, c_out=c_out)
 
     def set_view(self, use_running_average: bool | None = None):
         """Set the eval/train mode for ``nnx.view``, as ``nnx.BatchNorm.set_view``.

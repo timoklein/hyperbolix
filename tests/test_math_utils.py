@@ -177,6 +177,48 @@ def test_sinh():
     assert jnp.abs(result_extreme[2]) < 1e-10  # sinh(0) = 0
 
 
+def test_sinh_cosh_follow_float64_up_to_the_exp_overflow():
+    """float32 ``sinh``/``cosh`` and their derivatives match float64 up to 88.72, where float32 ``exp`` overflows.
+
+    The argument clip sits at ``log(finfo.max)`` rounded down to a float32 number (88.72283), whose ``exp`` is
+    finite while the next float32 number's is not. Fails on 2.1.0, which clipped at ``0.99·log(finfo.max) = 87.84``:
+    on [87.84, 88.72] the value was 15 % low at 88.0 and 58 % low at 88.7, with derivative 0, although ``exp`` was
+    still finite there. Past the bound both still saturate with derivative 0 (``test_cosh``, ``test_smooth_clamp.py``).
+    """
+    from hyperbolix.utils.math_utils import _exp_overflow_bound
+
+    bound = _exp_overflow_bound(jnp.float32)
+    assert np.isfinite(np.exp(np.float32(bound)))
+    with np.errstate(over="ignore"):
+        assert not np.isfinite(np.exp(np.nextafter(np.float32(bound), np.float32(np.inf))))
+    xs = (87.9, 88.0, 88.3, 88.6, 88.7, bound)
+    for fn in (sinh, cosh):
+        for x in xs:
+            v32, g32 = (float(f(jnp.float32(x))) for f in (fn, jax.grad(fn)))
+            x64 = float(np.float32(x))
+            v64, g64 = (float(f(jnp.float64(x64))) for f in (fn, jax.grad(fn)))
+            assert v32 == pytest.approx(v64, rel=1e-5), f"{fn.__name__}({x})"
+            assert g32 == pytest.approx(g64, rel=1e-5), f"{fn.__name__}'({x})"
+
+
+def test_halfspace_float32_expmap_reaches_the_float_range():
+    """A float32 HalfSpace step of scaled length 87.9 or 88.0 from ``o = e_n`` lands at that distance.
+
+    HalfSpace documents pair distances up to 88.7 (float32). A horizontal step of length θ divides the height by
+    ``cosh θ``, through ``math_utils.cosh``. Fails on 2.1.0, whose clip at 87.84 returned the same point, at distance
+    87.836, for every longer step. A step much past 88 makes the height subnormal, which XLA:CPU flushes to 0, so
+    there the distance is ``inf``, not a finite wrong value.
+    """
+    from hyperbolix.manifolds import HalfSpace
+
+    h32, h64 = HalfSpace(dtype=jnp.float32), HalfSpace(dtype=jnp.float64)
+    o = jnp.asarray([0.0, 0.0, 1.0], jnp.float32)
+    for theta in (87.9, 88.0):
+        y32 = h32.expmap(jnp.asarray([0.6 * theta, 0.8 * theta, 0.0], jnp.float32), o, 1.0)
+        d = float(h64.dist(o.astype(jnp.float64), y32.astype(jnp.float64), 1.0))
+        assert d == pytest.approx(theta, rel=1e-5), f"θ = {theta}: distance {d}"
+
+
 def test_sinh_cosh_f64_ulp_accuracy():
     """Regression test for XLA's CPU sinh/cosh float64 accuracy hole.
 
@@ -784,10 +826,10 @@ def test_tanh_gradient_is_finite_and_matches_sech2():
     and ``inf/inf = NaN`` would poison the selected branch's cotangent. The input clip to
     +-0.5*log(2/eps) is what prevents that, and x = +-100 below is past the overflow point.
 
-    Beyond the guards the gradient is 0 by design (the clips' VJP), so the comparison against
-    ``1 - tanh**2`` runs only where neither guard binds. That region is read off the *computed*
-    output rather than from ``atanh(1 - 10*eps)``: in float32 the grid near 1 is 5.96e-8 coarse,
-    so the output clip already binds at x ~ 7.13, well inside the analytic 7.168.
+    Beyond the input clip the gradient is 0 by design (the clip's VJP), so the comparison against
+    ``1 - tanh**2`` runs on ``|x| < 0.5*log(2/eps)``. There is no output clip: between 7.17 and
+    the input clip at 8.3 (float32) the gradient is the true 1e-6 to 2.4e-7, where 2.1.0's output
+    clip at ``1 - 10*eps`` returned 0.
     """
     for dt, atol in ((jnp.float32, 1e-6), (jnp.float64, 1e-14)):
         xs_N = np.concatenate([np.linspace(-50.0, 50.0, 2001), [0.0, 0.125, -0.125, 0.5, -0.5, 100.0, -100.0]]).astype(
@@ -799,8 +841,7 @@ def test_tanh_gradient_is_finite_and_matches_sech2():
         assert np.all(np.isfinite(grad_N)), f"non-finite jax.grad ({dt.__name__})"
         assert np.all(np.isfinite(jac_N)), f"non-finite jax.jacfwd ({dt.__name__})"
 
-        max_out = 1.0 - 10.0 * float(jnp.finfo(dt).eps)
-        unsaturated = np.asarray(jnp.abs(tanh(x)), dtype=np.float64) < max_out
+        unsaturated = np.abs(xs_N) < 0.5 * np.log(2.0 / float(jnp.finfo(dt).eps))
         expected_N = 1.0 - np.tanh(xs_N) ** 2
         assert np.abs(grad_N[unsaturated] - expected_N[unsaturated]).max() <= atol
         assert np.abs(jac_N[unsaturated] - expected_N[unsaturated]).max() <= atol
@@ -1192,15 +1233,14 @@ def test_tanh_keeps_bfloat16():
 
     The promotion happened with or without ``jax_enable_x64``. The computation now runs in bfloat16, so
     the values are bfloat16-rounded: on 101 points in [-5, 5], 32 differ from the old float32 output, by
-    less than one bfloat16 ulp. The output clip ``±(1 - 10·eps)`` already used the input's bfloat16
-    eps, so the result saturates at ``1 - 10·2^-7 ≈ 0.922`` for ``|x| ≳ 1.6``, before and after. The
-    other wrappers already kept bfloat16; pinned here with it.
+    less than one bfloat16 ulp. The input clip at ``0.5·log(2/eps) = 2.77`` saturates the result at
+    ``1 - 2^-7 = 0.992``, within one bfloat16 eps of 1. The other wrappers already kept bfloat16; pinned
+    here with it.
     """
     x = jnp.asarray([-20.0, -3.0, -0.5, -1e-3, 0.0, 0.1, 0.7, 4.0, 20.0], dtype=jnp.bfloat16)
     out = tanh(x)
     assert out.dtype == jnp.bfloat16
-    max_out = 1.0 - 10.0 * float(jnp.finfo(jnp.bfloat16).eps)
-    want = np.clip(np.tanh(np.asarray(x, dtype=np.float64)), -max_out, max_out)
+    want = np.tanh(np.asarray(x, dtype=np.float64))
     np.testing.assert_allclose(np.asarray(out, dtype=np.float64), want, atol=8e-3, rtol=8e-3)
     assert np.all(np.abs(np.asarray(out, dtype=np.float64)) < 1.0)
     for fn in (sinh, cosh, capped_exp, asinh, atanh):
@@ -1354,6 +1394,9 @@ def test_even_ratio_explicit_root_matches_the_default_and_survives_an_overflowed
     nan = jnp.asarray(jnp.nan, dtype=dtype)
     for fn in (_tanhc, _tanc, _artanhc, _arctanc, _sinhc, _arsinhc, _cosh_sqrt):
         assert np.isnan(float(fn(nan)))
+    # An infinite root on the sphere: tan(inf) has no value, so NaN rather than 0.
+    inf = jnp.asarray(jnp.inf, dtype=dtype)
+    assert np.isnan(float(_tanc(inf, inf)))
 
 
 def test_tanhc_cap_bounds_the_closed_form_only():

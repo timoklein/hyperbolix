@@ -276,6 +276,31 @@ def test_pv_fc_forward_passes_an_inf_score_through_f32(c):
     assert bool(jnp.all(jnp.isfinite(grad_BI[finite_rows])))
 
 
+@pytest.mark.parametrize("c", [0.5, 1.0])
+def test_pv_fc_forward_past_the_sinh_clip_is_right_or_overflows_f32(c):
+    """Finite scores past ``math_utils.sinh``'s argument clip (``√c·v`` above 87.84 in float32): the output is the
+    float64 value while float32 holds it (``√c·v = 88.2`` and ``89``) and ``±inf`` past that (``√c·v = 95``), so a
+    diverging PV stack goes non-finite. The clip had pinned all of them at the finite ``7.0e37/√c``.
+
+    The scores come from inputs on the hyperplane normal: with ``z = (20, 0)`` and offset 0, ``v = 20·asinh(√c·t)/√c``
+    for ``x = (t, 0)``, so the sign of ``t`` sets the sign of the output.
+    """
+    targets = np.array([20.0, 88.2, 89.0, 95.0, -88.2, -95.0])  # √c·v
+    x_np = np.stack([np.sinh(targets / 20.0) / np.sqrt(c), np.zeros_like(targets)], axis=-1)
+
+    def forward(dtype):
+        x_BI = jnp.asarray(x_np, dtype)
+        kernel_OI, bias_O1 = jnp.asarray([[20.0, 0.0]], dtype), jnp.zeros((1, 1), dtype)
+        return np.asarray(_pv_fc_forward(x_BI, kernel_OI, bias_O1, _manifold(dtype), c, "manifold")[:, 0], np.float64)
+
+    y32, y64 = forward(jnp.float32), forward(jnp.float64)
+    np.testing.assert_allclose(y64 * np.sqrt(c), np.sinh(targets), rtol=1e-9)  # the oracle is the closed form
+    in_range = np.abs(y64) < float(jnp.finfo(jnp.float32).max)
+    np.testing.assert_allclose(y32[in_range], y64[in_range], rtol=1e-4)
+    np.testing.assert_array_equal(y32[~in_range], np.sign(targets[~in_range]) * np.inf)
+    assert in_range.tolist() == [True, True, True, False, True, False]
+
+
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 def test_pv_linear_identity_at_zero_bias_and_zero_input(dtype):
     """At x=0 with bias=0, the MLR argument collapses to zero, so y must be zero."""

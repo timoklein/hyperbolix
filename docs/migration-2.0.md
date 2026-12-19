@@ -353,3 +353,17 @@ class MyManifold:
         u = self.logmap(y, x, c)
         return self.tangent_inner(u, u, x, c)
 ```
+
+## From 2.0 to 2.1: the time coordinate is rebuilt without `eps`
+
+`spatial_to_hyperboloid` no longer floors the squared time coordinate `‖y_s‖² + 1/c` at `eps`,
+and every function and layer that only passed `eps` on to it has lost the argument:
+`spatial_to_hyperboloid`, `sinh_lift_to_hyperboloid`, `hyperboloid_hrc`, `hyperboloid_htc`,
+`hyperboloid_residual`, `hyperboloid_scale`, `hyperboloid_avg_pool2d`, `hope`, the five
+`hyperboloid_*` activations, and the constructors of `HyperboloidHTCLinear`,
+`HyperboloidHRCConv2D`, `HyperboloidHRCDropout`, `HyperboloidHRCLayerNorm`,
+`HyperboloidHRCRMSNorm`, `HyperboloidHRCBatchNorm`, `HyperboloidFGGBatchNorm`,
+`HyperboloidSoftmaxAttention`, `HyperboloidSwiGLU`, `HyperboloidResidual`,
+`HyperboloidPositionalEncoding` and `HyperboloidRoPE`. Passing `eps` to them raises `TypeError`;
+remove it. `HyperboloidLinearAttention`, `HyperboloidFullAttention`, `HyperboloidMLA` and
+`HyperboloidMoE` keep `eps`, which they use in the focus function or the midpoint.

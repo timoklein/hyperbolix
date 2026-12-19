@@ -1233,21 +1233,22 @@ def test_lorentz_conv2d_int_kernel_size_convolves_both_axes():
     assert strided(_lift(v, _hyperboloid(dtype), 1.0), 1.0).shape == (CONV_B, 3, 3, 3)
 
 
-def test_hrc_conv2d_eps_is_the_time_floor():
-    """``HyperboloidHRCConv2D`` takes ``eps`` like the other HRC layers; it used a fixed ``1e-8``.
+def test_hrc_conv2d_rebuilds_the_time_coordinate_without_a_floor():
+    """``HyperboloidHRCConv2D`` rebuilds ``sqrt(‖y_s‖² + 1/c)`` with no floor, and takes no ``eps``.
 
-    The floor binds only where ``1/c < eps``: below that the default ``1e-7`` gives the bits of the
-    old ``1e-8``, and with a zero convolution at ``c = 10`` an ``eps`` of 1 sets the time coordinate to 1.
+    A zero convolution maps every pixel to the origin, whose time coordinate is ``sqrt(1/c)`` at every
+    ``c > 0``. At ``c = 1e8`` the former floor at ``1e-7`` returned ``sqrt(1e-7) = 3.2e-4``, off the
+    sheet, instead of ``1e-4``.
     """
     dtype = jnp.float32
-    v = _tangent((CONV_B, 6, 6, 3), dtype, zero_time=True, scale=0.2)
-    for c in (0.1, 1.0, 10.0):
-        x = _lift(v, _hyperboloid(dtype), c)
-        new = HyperboloidHRCConv2D(in_channels=3, out_channels=4, kernel_size=3, rngs=nnx.Rngs(0))
-        old = HyperboloidHRCConv2D(in_channels=3, out_channels=4, kernel_size=3, rngs=nnx.Rngs(0), eps=1e-8)
-        assert bool(jnp.all(new(x, c) == old(x, c)))
-    zero = HyperboloidHRCConv2D(in_channels=3, out_channels=4, kernel_size=3, rngs=nnx.Rngs(0), eps=1.0)
+    with pytest.raises(TypeError):
+        HyperboloidHRCConv2D(in_channels=3, out_channels=4, kernel_size=3, rngs=nnx.Rngs(0), eps=1e-7)
+    zero = HyperboloidHRCConv2D(in_channels=3, out_channels=4, kernel_size=3, rngs=nnx.Rngs(0))
     zero.conv.kernel[...] = jnp.zeros_like(zero.conv.kernel[...])
     zero.conv.bias[...] = jnp.zeros_like(zero.conv.bias[...])
-    y = zero(_lift(v, _hyperboloid(dtype), 10.0), 10.0)
-    assert bool(jnp.all(y[..., 0] == 1.0)) and bool(jnp.all(y[..., 1:] == 0.0))
+    for c in (10.0, 1e8):
+        # Scaled radius 0.2 at every c, so the lifted input stays finite.
+        v = _tangent((CONV_B, 6, 6, 3), dtype, zero_time=True, scale=0.2 / c**0.5)
+        y = zero(_lift(v, _hyperboloid(dtype), c), c)
+        origin_time = jnp.sqrt(jnp.asarray(1.0, dtype) / jnp.asarray(c, dtype))
+        assert bool(jnp.all(y[..., 0] == origin_time)) and bool(jnp.all(y[..., 1:] == 0.0)), c

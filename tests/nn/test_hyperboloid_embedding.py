@@ -100,6 +100,16 @@ def test_init_directions_are_isotropic():
     assert np.abs(second_moment_SS - np.eye(spatial) / spatial).max() < 0.02
 
 
+@pytest.mark.parametrize("dtype", [jnp.bfloat16, jnp.float16, jnp.float32])
+def test_init_direction_draw_is_never_zero_at_dim_2(dtype):
+    """The init divides each normal draw by its norm with no guard. At ``dim=2`` a row is one draw, so an exact 0
+    would be a NaN row, which a half-precision grid could seem to allow. ``jax.random.normal`` maps a uniform on a
+    grid offset from 0 through ``erfinv``, so it never returns 0: the smallest bfloat16 draw is about 5e-3. This
+    pins that property, which the unguarded division relies on."""
+    table_VA = hyperboloid_embedding_init(jax.random.key(0), 1.0, num_embeddings=1 << 16, dim=2, dtype=dtype)
+    assert bool(jnp.all(jnp.isfinite(table_VA)))
+
+
 @pytest.mark.parametrize("c", [0.5, 1.0, 2.0])
 def test_reference_init_radius_agrees_within_its_u0_perturbation(c):
     """HELM's init lands at radius 1 - O(u_0²); the clean init at exactly 1 (float64).

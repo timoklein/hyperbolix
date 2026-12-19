@@ -6,12 +6,13 @@ and the half-space (last coordinate ``x_n > 0``, origin ``e_n/√c``). Every ord
 map ``<source>_to_<target>(x, c)``; all are exact and mutually consistent. They take single
 points; batch with ``jax.vmap``.
 
-No map projects its result. A Klein point has ``√c·‖k‖ = tanh(a)`` at scaled radius
-``a = √c·d(0, ·)`` where a Poincaré point has ``tanh(a/2)``, so the Klein chart holds half the
-Poincaré radius. Past ``a ≈ 6.3`` (float32) or 13.9 (float64) a mapped point lands beyond the
-``Klein.proj`` margin; Klein operations read it at its own radius up to ``a ≈ 6.67`` (14.21 in
-float64, ``c = 1``) and as 6.67 beyond, and from ``a ≈ 10`` in float32 (``c = 1``) ``‖k‖`` rounds to
-``1/√c``.
+No map projects its result, and none floors the boundary gap ``1 - c·‖·‖²`` of a ball point. A Klein
+point has ``√c·‖k‖ = tanh(a)`` at scaled radius ``a = √c·d(0, ·)`` where a Poincaré point has
+``tanh(a/2)``, so the Klein chart holds half the Poincaré radius. Past ``a ≈ 6.3`` (float32) or 13.9
+(float64) a mapped point lands beyond the ``Klein.proj`` margin, and Klein operations read it at its own
+radius, with the relative error ``eps·cosh²(a)`` of its gap. From ``a ≈ 8.5`` in float32 (``c = 1``) the
+computed gap rounds to 0 or below for a growing share of directions, and Klein operations and the maps out
+of Klein return ``inf`` or NaN there.
 Call the target model's ``proj`` after mapping far points in.
 
     >>> import jax
@@ -37,9 +38,8 @@ References:
 import jax.numpy as jnp
 from jaxtyping import Array, Float
 
-from ..utils.math_utils import MIN_NORM, floor_at, safe_hypot_norm
+from ..utils.math_utils import safe_hypot_norm
 from ..utils.precision import MATMUL_PRECISION
-from ._gyrovector_core import _boundary_divisor_floor
 from .protocol import ScalarCurvature
 
 
@@ -73,9 +73,8 @@ def hyperboloid_to_poincare(
     t = x[0]
     x_spatial = x[1:]
 
-    # √c·t ≥ 1 on the sheet, so the denominator is ≥ 2; the floor only guards an off-sheet input.
-    denominator = floor_at(sqrt_c * t + 1.0, MIN_NORM)
-    return x_spatial / denominator
+    # √c·t ≥ 1 on the sheet, so the denominator is ≥ 2; an off-sheet input may divide by 0.
+    return x_spatial / (sqrt_c * t + 1.0)
 
 
 def poincare_to_hyperboloid(
@@ -88,8 +87,8 @@ def poincare_to_hyperboloid(
         x₀  = (1 + c·||y||²) / ((1 - c·||y||²)·√c)
         x_i = 2·y_i / (1 - c·||y||²)
 
-    ``1 - c·||y||²`` is floored at ``_boundary_divisor_floor``, half its smallest value on a
-    ``Poincare.proj``-projected point, so an unprojected point outside the ball stays finite.
+    ``1 - c·||y||²`` is not floored: a point on the boundary maps to ``inf``, one outside the ball to the
+    lower sheet.
 
     Args:
         y: Point in Poincaré ball, shape (dim,). Should satisfy ||y||² < 1/c.
@@ -111,10 +110,7 @@ def poincare_to_hyperboloid(
     y_sqnorm = jnp.dot(y, y, precision=MATMUL_PRECISION)
     sqrt_c = jnp.sqrt(c)
 
-    # Floor at half the analytic minimum over projected points (as `_conformal_factor` does), below
-    # the few-eps rounding band of a capped point. Do not raise it to the minimum itself: it would
-    # bind on many capped points and zero the Jacobian's dominant 4c·y/(1 - c‖y‖²)² terms.
-    one_minus = floor_at(1.0 - c * y_sqnorm, _boundary_divisor_floor(y, c))
+    one_minus = 1.0 - c * y_sqnorm
 
     t = (1.0 + c * y_sqnorm) / (one_minus * sqrt_c)
     x_spatial = 2.0 * y / one_minus
@@ -168,7 +164,7 @@ def poincare_to_pv(
         x = λ(y)·y = 2·y / (1 - c·||y||²)
 
     with ``λ`` the Poincaré conformal factor. The image grows without bound towards the boundary.
-    The denominator is floored as in ``poincare_to_hyperboloid``.
+    The denominator is not floored, as in ``poincare_to_hyperboloid``.
 
     Args:
         y: Point in the Poincaré ball, shape (dim,). Should satisfy ||y||² < 1/c.
@@ -188,9 +184,8 @@ def poincare_to_pv(
     References:
         Chen et al. "Proper Velocity Neural Networks." ICLR 2026, Eq. 4.
     """
-    # The floor of `poincare_to_hyperboloid`; see there.
     c = jnp.asarray(c, dtype=y.dtype)
-    denominator = floor_at(1.0 - c * jnp.dot(y, y, precision=MATMUL_PRECISION), _boundary_divisor_floor(y, c))
+    denominator = 1.0 - c * jnp.dot(y, y, precision=MATMUL_PRECISION)
     return 2.0 * y / denominator
 
 
@@ -266,17 +261,15 @@ def hyperboloid_to_pv(
 
 
 def _klein_gap(k: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, ""]:
-    """Klein gap ``g_k = 1 - c·||k||² = 1/gamma_k²``, floored at ``_boundary_divisor_floor(k, c)``.
+    """Klein gap ``g_k = 1 - c·||k||² = 1/gamma_k²``, not floored (as ``klein._gap``).
 
-    The floor is half the analytic minimum on a ``Klein.proj``-projected point, as in
-    ``poincare_to_hyperboloid`` and ``klein._gap``. Do not raise it to the minimum itself: it would
-    bind on many capped points and zero the dominant term of every Klein map's Jacobian. On a Klein
-    point ``g_k = sech²(a)``, so at c = 1 the ``proj`` margin sits at ``a ≈ 6.3`` (float32) / 13.9
-    (float64) and the floor at ``a ≈ 6.7`` / 14.2. The cancellation in ``1 - c·||k||²`` costs a
-    relative error of ``eps·cosh²(a)``, the Klein chart's own floor.
+    On a Klein point ``g_k = sech²(a)``, so at c = 1 the ``proj`` margin sits at ``a ≈ 6.3`` (float32) /
+    13.9 (float64). The cancellation in ``1 - c·||k||²`` costs a relative error of ``eps·cosh²(a)``, the
+    Klein chart's own floor. A point on the boundary has ``g_k = 0`` and maps to ``inf``; one outside the
+    ball to NaN.
     """
     k_sqnorm = jnp.dot(k, k, precision=MATMUL_PRECISION)
-    return floor_at(1.0 - c * k_sqnorm, _boundary_divisor_floor(k, c))
+    return 1.0 - c * k_sqnorm
 
 
 def klein_to_poincare(
@@ -288,7 +281,7 @@ def klein_to_poincare(
     Formula:
         p = gamma_k/(1 + gamma_k)·k = k / (1 + √(1 - c·||k||²)),   gamma_k = 1/√(1 - c·||k||²)
 
-    The denominator is in [1, 2]; the gap is floored as in ``_klein_gap``.
+    The denominator is in [1, 2] inside the ball.
 
     Args:
         k: Point in the Klein ball, shape (dim,). Should satisfy ||k||² < 1/c.
@@ -306,7 +299,7 @@ def klein_to_poincare(
         True
     """
     c = jnp.asarray(c, dtype=k.dtype)
-    # The gap is floored strictly positive, so the plain square root is safe and its derivative finite.
+    # The gap is positive inside the ball, where the plain square root has a finite derivative.
     return k / (1.0 + jnp.sqrt(_klein_gap(k, c)))
 
 
@@ -356,7 +349,7 @@ def klein_to_hyperboloid(
         x₀  = 1 / (√c·√(1 - c·||k||²)) = √(1/c + ||x_s||²)
 
     The spatial part is ``klein_to_pv``, and ``x₀`` is rebuilt from it by the second formula as in
-    ``pv_to_hyperboloid``, so the result is on the sheet to rounding even where the gap is floored.
+    ``pv_to_hyperboloid``, so the result is on the sheet to rounding.
 
     Args:
         k: Point in the Klein ball, shape (dim,). Should satisfy ||k||² < 1/c.
@@ -406,8 +399,8 @@ def hyperboloid_to_klein(
         True
     """
     sqrt_c = jnp.sqrt(jnp.asarray(c, dtype=x.dtype))
-    # √c·x₀ ≥ 1 on the sheet; the floor only guards an off-sheet input.
-    return x[1:] / floor_at(sqrt_c * x[0], MIN_NORM)
+    # √c·x₀ ≥ 1 on the sheet; an off-sheet input may divide by 0.
+    return x[1:] / (sqrt_c * x[0])
 
 
 def klein_to_pv(
@@ -419,8 +412,8 @@ def klein_to_pv(
     Formula:
         x = gamma_k·k = k / √(1 - c·||k||²)
 
-    The image grows without bound towards the boundary. The gap is floored as in ``_klein_gap``;
-    the floor binds from scaled radius ``a ≈ 6.7`` (float32) / 14.2 (float64) at c = 1.
+    The image grows without bound towards the boundary, and a point on it maps to ``inf``
+    (``_klein_gap``).
 
     Args:
         k: Point in the Klein ball, shape (dim,). Should satisfy ||k||² < 1/c.
@@ -438,7 +431,7 @@ def klein_to_pv(
         True
     """
     c = jnp.asarray(c, dtype=k.dtype)
-    # The gap is floored strictly positive, so the plain square root is safe and its derivative finite.
+    # The gap is positive inside the ball, where the plain square root has a finite derivative.
     return k / jnp.sqrt(_klein_gap(k, c))
 
 
@@ -551,9 +544,10 @@ def poincare_to_halfspace(
     The ball origin maps to the half-space origin ``e_n/√c``; the north pole ``e_n/√c`` is the
     half-space's point at infinity, and every other boundary point lands on ``x_n = 0``.
 
-    ``g`` is floored as in ``poincare_to_hyperboloid``, which keeps ``x_n > 0`` for an unprojected
-    point outside the ball. ``den`` is not floored: it vanishes only at the north pole, which the
-    half-space cannot hold, so the output there is ``inf``/NaN. On a projected point
+    ``g`` is not floored, as in ``poincare_to_hyperboloid``: a point on the boundary lands on ``x_n = 0``
+    and one outside the ball at ``x_n < 0``, both off the model. ``den`` is not floored either: it
+    vanishes only at the north pole, which the half-space cannot hold, so the output there is
+    ``inf``/NaN. On a projected point
     ``den ≥ (1 - ||s||)²``, about ``eps**1.5`` at the margin, so the division is finite wherever the
     ball is.
 
@@ -582,9 +576,8 @@ def poincare_to_halfspace(
     s_n = sqrt_c * p[-1]
     s_s_sqnorm = jnp.dot(s_s, s_s, precision=MATMUL_PRECISION)
 
-    # `_boundary_divisor_floor`: the floor `_conformal_factor` puts on `1 - c‖p‖²`; see
-    # `poincare_to_hyperboloid`. Here the gap is a numerator: the floor keeps `x_n > 0`.
-    gap = floor_at(1.0 - c * jnp.dot(p, p, precision=MATMUL_PRECISION), _boundary_divisor_floor(p, c))
+    # Not floored, as in `poincare_to_hyperboloid`: a point on the boundary maps to x_n = 0, off the model.
+    gap = 1.0 - c * jnp.dot(p, p, precision=MATMUL_PRECISION)
     den = s_s_sqnorm + (s_n - 1.0) ** 2  # zero only at the north pole (x_n = ∞): no floor
     return jnp.concatenate([2.0 * s_s, gap[None]]) / (sqrt_c * den)
 
@@ -765,9 +758,8 @@ def klein_to_halfspace(
     ``Δ`` vanishes at the north pole ``e_n/√c``. For ``k_n > 0`` it is evaluated as
     ``Δ = (g_k + c·||k_s||²)/(1 + √c·k_n)``, so the only cancellation left is that of ``g_k``, the
     Klein chart's own floor ``eps·cosh²(a)``, which limits every spelling; the literal
-    ``1 - √c·k_n`` adds rounding on top. ``g_k`` is floored as in ``_klein_gap``, so every point of
-    the closed ball, the north pole included, maps to a finite point with ``x_n > 0``; points past
-    the floor land at scaled radius ≈ 6.67 (float32) / 14.21 (float64) at c = 1.
+    ``1 - √c·k_n`` adds rounding on top. ``g_k`` is not floored (``_klein_gap``): a point whose gap
+    rounds to 0 lands on ``x_n = 0``, off the model, and the north pole itself gives NaN.
 
     Args:
         k: Point in the Klein ball, shape (dim,). Should satisfy ||k||² < 1/c.
@@ -792,7 +784,7 @@ def klein_to_halfspace(
     k_n_pos = jnp.where(k_n > 0, k_n, 0.0)
     delta_north = (gap + c * jnp.dot(k_s, k_s, precision=MATMUL_PRECISION)) / (1.0 + sqrt_c * k_n_pos)
     delta = jnp.where(k_n > 0, delta_north, 1.0 - sqrt_c * k_n)
-    # The gap is floored strictly positive, so the plain square root is safe and its derivative finite.
+    # The gap is positive inside the ball, where the plain square root has a finite derivative.
     return jnp.concatenate([k_s / delta, (jnp.sqrt(gap) / (sqrt_c * delta))[None]])
 
 

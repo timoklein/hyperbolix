@@ -3,12 +3,10 @@
 Hyperbolic activations return points on the manifold. Each `hyperboloid_*` activation follows
 the HRC pattern of Hypformer: it applies the activation to the spatial coordinates,
 `y_s = f(x[..., 1:])`, rescales `y_s = sqrt(c / c_out)·y_s` when `c_out` is given (by default it
-keeps the curvature), and rebuilds the time coordinate `y_t = sqrt(max(‖y_s‖² + 1/c_out, eps))`,
-with `eps=1e-7`. Each `poincare_*` activation applies `logmap_0`, the activation and `expmap_0`,
-all at curvature `c`.
+keeps the curvature), and rebuilds the time coordinate `y_t = sqrt(‖y_s‖² + 1/c_out)`. Each
+`poincare_*` activation applies `logmap_0`, the activation and `expmap_0`, all at curvature `c`.
 
 !!! note "Differs from the reference"
-    The `hyperboloid_*` activations floor the time radicand at `eps=1e-7`, where Hypformer has no floor; the two agree whenever `1/c_out >= eps`.
     HGCN's `HypAct` takes separate `c_in` and `c_out` and calls `proj`, while the `poincare_*` activations take one call-time `c`, the library's convention, and call no extra `proj`.
 
 ## Hyperboloid (HRC pattern)

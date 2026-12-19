@@ -26,7 +26,6 @@ Dimension key: A ambient (dim+1)  D spatial (dim)  B batch  P hyperplanes (out_d
 """
 
 import functools
-import math
 from typing import NamedTuple
 
 import jax
@@ -258,13 +257,13 @@ def _gyro_difference_spatial(
         frame_s_D = radial_far * frame.x_dir_D + perp_y_D
     else:
         # Close pairs (S <= 0.5): both parts from d = y_s - x_s (see the docstring of `_gyro_difference`).
-        # S² is zero where unselected; √c·x₀ >= 1 on the sheet, so its floor only guards an all-zero "point".
+        # S² is zero where unselected; √c·x₀ >= 1 on the sheet, so the divisor needs no floor.
         close_pair = frame.sinh_half <= 0.5
         s_sq_close = _sq_where(frame.sinh_half_sq, close_pair & ~use_cartesian)
         diff_D = y_A[1:] - x_A[1:]
         diff_radial = jnp.dot(diff_D, frame.x_dir_D, precision=MATMUL_PRECISION)
         perp_close_D = diff_D - diff_radial * frame.x_dir_D
-        radial_close = (diff_radial - (2.0 * s_sq_close) * frame.r_x_dir) / floor_at(frame.sqrt_c * frame.x_time, MIN_NORM)
+        radial_close = (diff_radial - (2.0 * s_sq_close) * frame.r_x_dir) / (frame.sqrt_c * frame.x_time)
 
         # A pair whose two unit directions are bitwise equal (chord² == 0) keeps `perp_y_D`, which is exactly
         # zero there; d - <d, x̂>·x̂ would leave eps·|d| of the cancelled radial part across x̂.
@@ -447,6 +446,8 @@ def _half_angle(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c:
 
     # u = x_s/lo, sq = ‖u‖², a = lo/x₀ with x₀ = √(1/c + ‖x_s‖²) rebuilt from sq. Not `rsqrt`: its derivative forms
     # rsqrt(z)/z, subnormal in float32 near the origin (a ≈ √c·lo, lo down to 2^-42).
+    # Keep the rescale: with lo = 1 the cotangent of x0 = lo/a is O(x₀³), which overflows float32 in the gradient of
+    # `lorentzian_sqdist` from scaled radius 30 (c = 1), and proper velocity loses its distances past radius 45.
     lo_x, u_x_D, sq_x = _scaled_sq(x[1:])
     lo_y, u_y_D, sq_y = _scaled_sq(y[1:])
     inv_c = one / c
@@ -543,7 +544,7 @@ class _PolarFrame(NamedTuple):
     x_dir_D: Float[Array, "dim"]  # x_s / r_x_dir
     y_dir_D: Float[Array, "dim"]
     w_D: Float[Array, "dim"]  # x̂ - ŷ
-    r_x_dir: Float[Array, ""]  # max(r_x, MIN_NORM), or 1 where near_sel and x is near the origin
+    r_x_dir: Float[Array, ""]  # r_x, or 1 where near_sel and x is near the origin
     r_y_dir: Float[Array, ""]
     q_scale: Float[Array, ""]  # k = √c·√r_x·√r_y/2
     chord_sq: Float[Array, ""]  # ‖x̂ - ŷ‖² as a sum of squares
@@ -573,8 +574,8 @@ def _polar_frame(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c
       once ``a + b > 88.72``.
     * ``u_x - u_y = (r_x - r_y)·(1 + (r_x + r_y)/(x₀ + y₀))``, from the radii, not the stored time
       coordinates; bitwise antisymmetric in ``x`` and ``y``.
-    * An overflowed time coordinate gives ``P = ±inf`` (one point) or NaN (both); ``isinf`` is also tested on
-      the time coordinates, because the floor on ``u`` turns ``x₀ = -inf`` finite.
+    * An overflowed time coordinate gives ``P = ±inf`` (one point) or NaN (both). Nothing is floored, so a
+      lower-sheet point (``u < 0``) gives NaN.
     * A pair with a point near the origin (``near_sel``) takes another form in every reader. That point's
       radius is replaced by the divisor 1, so derivatives through the unselected arm stay finite.
 
@@ -600,7 +601,7 @@ def _polar_frame(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c
         zero_sq = sq == 0.0
         safe_sq = jnp.where(zero_sq, one, sq)
         r = jnp.where(zero_sq, zero, lo * jnp.sqrt(jnp.where(sq < tiny_sq, jax.lax.stop_gradient(safe_sq), safe_sq)))
-        near = sqrt_c * jax.lax.stop_gradient(r) <= _NEAR_ORIGIN  # False on NaN
+        near = sqrt_c * r <= _NEAR_ORIGIN  # False on NaN
         return r, near
 
     r_x, x_near = radius(x_s_D)
@@ -608,14 +609,11 @@ def _polar_frame(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c
     pair_near = x_near | y_near
 
     # --- radial gap, on the stored time coordinates -------------------------------------------------------
-    r_x_pos = floor_at(r_x, MIN_NORM)
-    r_y_pos = floor_at(r_y, MIN_NORM)
-    u_x = floor_at(x_time + r_x, MIN_NORM)
-    u_y = floor_at(y_time + r_y, MIN_NORM)
-    time_sum = floor_at(x_time + y_time, MIN_NORM)
-    u_gap = (r_x - r_y) * (1.0 + (r_x + r_y) / time_sum)
-    # x₀ = -inf is tested on the time coordinates: the floor on u turns it into a finite MIN_NORM.
-    overflowed = jnp.isinf(u_x) | jnp.isinf(u_y) | jnp.isinf(x_time) | jnp.isinf(y_time)
+    # No floors: u and x₀ + y₀ are at least 1/√c on the sheet, and a lower-sheet x₀ must give NaN, not a finite gap.
+    u_x = x_time + r_x
+    u_y = y_time + r_y
+    u_gap = (r_x - r_y) * (1.0 + (r_x + r_y) / (x_time + y_time))
+    overflowed = jnp.isinf(u_x) | jnp.isinf(u_y)
     sinh_half_gap = jnp.where(
         overflowed,
         jnp.where(u_x > u_y, jnp.inf, jnp.where(u_x < u_y, -jnp.inf, jnp.nan)),
@@ -626,8 +624,10 @@ def _polar_frame(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c
     near_sel = pair_near & ~overflowed
     # Divisor 1 only for the point near the origin: a far partner keeps its own radius, or its unselected products
     # reach ‖y_s‖³ and overflow float32 past scaled radius 30 (a NaN gradient through the select).
-    r_x_dir = jnp.where(near_sel & x_near, one, r_x_pos)
-    r_y_dir = jnp.where(near_sel & y_near, one, r_y_pos)
+    # Only this select keeps a zero radius out of the divisor: r < MIN_NORM implies the point is near the origin,
+    # and the pair escapes it only when a time coordinate overflowed, whose output is inf or NaN anyway.
+    r_x_dir = jnp.where(near_sel & x_near, one, r_x)
+    r_y_dir = jnp.where(near_sel & y_near, one, r_y)
     q_scale = (0.5 * sqrt_c) * (jnp.sqrt(r_x_dir) * jnp.sqrt(r_y_dir))
     x_dir_D = x_s_D / r_x_dir
     y_dir_D = y_s_D / r_y_dir
@@ -686,14 +686,14 @@ def _dist_stable_smoothened(
     """``_dist_stable`` with a strictly positive floor: ``S`` becomes ``√(S² + ε²)``, ``ε = 10·eps``.
 
     The floor ``2·arcsinh(ε)/√c`` keeps the gradient defined at a coincident pair; in quadrature the
-    perturbation is ``O(ε²/S)``. ``S²`` is rescaled by ``m = max(half_lo, 2^⌊log2 ε⌋)`` so no square under-
-    or overflows. Do not use ``smooth_clamp_min``: its softplus remainder shifts every distance by ~0.028.
+    perturbation is ``O(ε²/S)``. ``ε`` is rescaled by the power of two ``half_lo`` that already scales ``S²``;
+    ``half_lo`` is at least ``_divisor_floor``, so ``(ε/half_lo)²`` cannot overflow, and where it underflows ``S``
+    dominates.
+    Do not use ``smooth_clamp_min``: its softplus remainder shifts every distance by ~0.028.
     """
     half = _half_angle(x, y, c)
-    eps_py = 10.0 * float(jnp.finfo(x.dtype).eps)
-    eps = jnp.asarray(eps_py, dtype=x.dtype)
-    m = jnp.maximum(half.half_lo, jnp.asarray(2.0 ** math.floor(math.log2(eps_py)), dtype=x.dtype))
-    sinh_half_floored = m * jnp.sqrt(half.half_sq * (half.half_lo / m) ** 2 + (eps / m) ** 2)
+    eps = jnp.asarray(10.0 * float(jnp.finfo(x.dtype).eps), dtype=x.dtype)
+    sinh_half_floored = half.half_lo * jnp.sqrt(half.half_sq + (eps / half.half_lo) ** 2)
     return 2.0 * asinh(sinh_half_floored) / half.sqrt_c
 
 
@@ -853,14 +853,13 @@ def _expmap_spatial(v_s_D: Float[Array, "dim"], x_A: Float[Array, "dim_plus_1"],
     x_hat_D = x_s_D / floor_at(r_x, MIN_NORM)
     rho = jnp.dot(v_s_D, x_hat_D, precision=MATMUL_PRECISION)
     perp_D = v_s_D - rho * x_hat_D
-    # tau = sqrt(c) * (intrinsic radial component): <v, e_out>_x = rho/(sqrt(c)*x0). On the sheet
-    # x0 >= 1/sqrt(c), so the floor only guards an all-zero "point" (as in `_tangent_norm`).
-    tau = rho / floor_at(x_time, MIN_NORM)
+    # tau = sqrt(c) * (intrinsic radial component): <v, e_out>_x = rho/(sqrt(c)*x0); x0 >= 1/sqrt(c) on the sheet.
+    tau = rho / x_time
     perp_sq = _sqnorm(perp_D)
 
     # theta**2 = c*||v||_x**2 as a polynomial in v: split form away from the origin, and the Cartesian
     # transport to the origin near it (`_tangent_norm`'s two arms, squared instead of rooted).
-    u_D = _tangent_at_origin_cartesian(v_s_D, x_A, near_origin, c)
+    u_D = _tangent_at_origin_cartesian(v_s_D, x_A, c)
     u_sq = _sqnorm(u_D)
     theta_sq = jnp.where(near_origin, c * u_sq, c * perp_sq + tau * tau)
 
@@ -890,21 +889,26 @@ def _expmap(v: Float[Array, "dim_plus_1"], x: Float[Array, "dim_plus_1"], c: Sca
 def _expmap_0(v: Float[Array, "dim_plus_1"], c: ScalarCurvature) -> Float[Array, "dim_plus_1"]:
     """Exponential map from the origin (Ganea et al. 2018).
 
+    The time slot ``v₀`` is ignored, as in ``_expmap`` and ``_ptransp_0``: a tangent vector at the origin has
+    ``v₀ = 0``, and its norm is that of the spatial part. Past a float32 tangent norm of 1.8e19 the result's time
+    coordinate is ``inf``.
+
     Args:
-        v: Tangent vector at origin in ambient representation, shape (dim+1,)
-            (first component should be 0)
+        v: Tangent vector at origin in ambient representation, shape (dim+1,); the time slot is ignored
         c: Curvature (positive)
     """
-    v_sqnorm = floor_at(_minkowski_inner(v, v), 0.0)
-    # sinh(z)/z as `_sinhc` of the polynomial z² = c·‖v‖²_L, so every derivative in v and c is right at
+    v_sqnorm = jnp.dot(v[1:], v[1:], precision=MATMUL_PRECISION)
+    # sinh(z)/z as `_sinhc` of the polynomial z² = c·‖v_s‖², so every derivative in v and c is right at
     # v = 0; do not floor z instead. The closed form's `sqrt` gets 1 where the series is selected.
     z_sq = c * v_sqnorm
     z = jnp.sqrt(c) * jnp.sqrt(jnp.where(_origin_series_mask(z_sq), jnp.ones_like(v_sqnorm), v_sqnorm))
-    res_rest = _sinhc(z_sq, z) * v[1:]
+    # Past a float32 norm of 1.8e19 the sum of squares overflows and sinh(z)/z would be 0, the origin. finfo.max
+    # instead sends every nonzero component to inf and keeps zero ones at 0 (inf·0 would be NaN).
+    ratio = jnp.where(jnp.isinf(v_sqnorm), jnp.finfo(v_sqnorm.dtype).max, _sinhc(z_sq, z))
+    res_rest = ratio * v[1:]
     # `_proj` rebuilds the time slot from the spatial part.
     res = jnp.concatenate([jnp.zeros((1,), dtype=res_rest.dtype), res_rest])
-    res = _proj(res, c)
-    return res
+    return _proj(res, c)
 
 
 def _retraction(
@@ -926,21 +930,16 @@ def _asinhc(s: Float[Array, "..."]) -> Float[Array, "..."]:
     """``arcsinh(S)/S``, smooth and even, with value 1 and slope 0 at ``S = 0``.
 
     Evaluating the ratio as one function removes the ``1/S`` denominators of the geodesic-frame
-    primitives, so value and derivative are right at ``S = 0`` without a floor. Below
-    ``(336·eps/15)^(1/6)`` (0.118 float32, 4.1e-3 float64) the series ``1 - S²/6 + 3S⁴/40`` is used: there
-    the first dropped term falls under one rounding, and the closed form's derivative, a difference of two
-    ``O(1/S)`` terms, is never differentiated.
+    primitives, so value and derivative are right at ``S = 0`` without a floor. It is ``_arsinhc`` of
+    ``S²`` with the root ``S`` itself (``arcsinh(S)/S`` is even, so a negative ``S`` gives the same value):
+    the Maclaurin series below ``S² = 1/16``, with enough terms for ``eps/4`` in value, first and second
+    derivative, and ``asinh(S)/S`` above it. Do not truncate the series to a fixed short length: three terms
+    below a seam at 0.118 left float32 derivative errors of order 1e-4.
 
     Args:
         s: ``S = sinh(θ/2)``, any shape
     """
-    threshold = (336.0 / 15.0 * float(jnp.finfo(s.dtype).eps)) ** (1.0 / 6.0)
-    small = jnp.abs(s) < threshold
-    # Double `where`: the direct branch is 0/0 at S = 0, so its argument, not only its output, is made safe.
-    s_safe = jnp.where(small, jnp.ones_like(s), s)
-    s_sq = s * s
-    series = 1.0 - s_sq / 6.0 + 0.075 * s_sq * s_sq
-    return jnp.where(small, series, asinh(s_safe) / s_safe)
+    return _arsinhc(s * s, s)
 
 
 def _logmap_direction(frame: _PolarFrame) -> tuple[Float[Array, ""], Float[Array, "dim"]]:
@@ -1004,15 +1003,20 @@ def _logmap_impl(
     # arm is selected (S > 0.5 there), so its closed form is taken.
     series_arg = jnp.where(use_displacement, s_sq_disp, jnp.ones_like(s_sq_disp))
     asinhc_s = _arsinhc(series_arg, jnp.where(use_displacement, half.sinh_half_rescaled, frame.sinh_half_rescaled))
-    scale = asinhc_s / jnp.where(use_displacement, half.cosh_half, frame.cosh_half)
+    cosh_sel = jnp.where(use_displacement, half.cosh_half, frame.cosh_half)
+    scale = asinhc_s / cosh_sel
 
-    disp_s_D = scale * ((y_s_D - x_s_D) - (2.0 * s_sq_disp) * x_s_D)
+    # For a far x and a near-origin y, (2·S²)·x_s reaches e^(2a)/4 and overflows float32 (the gradient from a ≈ 44.75
+    # at c = 1), and so would the cotangent of `scale` in scale·(2·S²). Form scale·2·S² = 2·asinhc(S)·S²/C ≈ 2·arcsinh(S)
+    # first: it is O(a), and no factor or cotangent exceeds e^(1.5·a).
+    radial_disp = ((2.0 * asinhc_s) * s_sq_disp) / cosh_sel
+    disp_s_D = scale * (y_s_D - x_s_D) - radial_disp * x_s_D
     # Divide first: the unscaled dot product can overflow even when the tangent is representable.
     disp_time = jnp.dot(x_s_D / x[0], disp_s_D, precision=MATMUL_PRECISION)
     disp_A = jnp.concatenate([disp_time[None], disp_s_D])
 
     s_cos_phi, perp_y_D = _logmap_direction(frame)
-    # Inward unit radial direction, exactly tangent at x (r_x_dir = r_x_pos, x_dir_D = x̂ wherever this arm is selected).
+    # Inward unit radial direction, exactly tangent at x (r_x_dir = r_x, x_dir_D = x̂ wherever this arm is selected).
     e_rad_A = -frame.sqrt_c * jnp.concatenate([frame.r_x_dir[None], frame.x_time * frame.x_dir_D])
     # perp_y is orthogonal to x̂_s analytically, so this leg is tangent at x.
     perp_A = jnp.concatenate([jnp.zeros(1, dtype=x.dtype), perp_y_D])
@@ -1129,8 +1133,7 @@ def _ptransp_spatial(
     rho = jnp.dot(v_s_D, frame.x_dir_D, precision=MATMUL_PRECISION)
     perp_v_D = v_s_D - rho * frame.x_dir_D
     angular_v = jnp.dot(perp_v_D, perp_y_D, precision=MATMUL_PRECISION)
-    x_time_pos = floor_at(frame.x_time, MIN_NORM)
-    scale = -(s_cos_phi / frame.cosh_half) * rho / x_time_pos + (0.5 * c) * (angular_v / frame.cosh_half) / frame.cosh_half
+    scale = -(s_cos_phi / frame.cosh_half) * rho / frame.x_time + (0.5 * c) * (angular_v / frame.cosh_half) / frame.cosh_half
     frame_s_D = v_s_D + scale * (x_s_D + y_s_D)
 
     return jnp.where(near, cartesian_s_D, frame_s_D)
@@ -1164,10 +1167,9 @@ def _ptransp(
     """
     res_s_D = _ptransp_spatial(v[1:], x, y, c)
     # Divide first: the unscaled dot product can overflow while the tangent is representable.
+    # An overflowed or NaN x₀ gives a NaN spatial part (the frame takes such a pair, see `near_sel`), and the dot
+    # carries it into the time slot.
     res0 = jnp.dot(y[1:] / y[0], res_s_D, precision=MATMUL_PRECISION)
-    # An overflowed x₀ already gives a NaN spatial part (the frame takes such a pair, see `near_sel`); the closed
-    # form would divide every scale by it and return v_s, finite and wrong. Keep the time slot loud regardless.
-    res0 = jnp.where(jnp.isfinite(x[0]), res0, jnp.nan)
     return jnp.concatenate([res0[None], res_s_D])
 
 
@@ -1199,7 +1201,7 @@ def _ptransp_0(v: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c: 
 
 
 def _tangent_at_origin_cartesian(
-    v_s_D: Float[Array, "dim"], x: Float[Array, "dim_plus_1"], near_origin: Array, c: ScalarCurvature
+    v_s_D: Float[Array, "dim"], x: Float[Array, "dim_plus_1"], c: ScalarCurvature
 ) -> Float[Array, "dim"]:
     """Spatial part of ``PT_{x→origin}(v)`` in the Cartesian chart, for a base point near the origin.
 
@@ -1209,19 +1211,17 @@ def _tangent_at_origin_cartesian(
     divides by ``‖x_s‖``, and its gradient in a near-origin base point carries an absolute error of about
     ``eps/(√c·‖x_s‖)`` times its natural scale ``√c·‖u‖·‖v‖``, while the true gradient there is
     ``O(‖x_s‖)``. This form has no such divisor; at large radius it would cancel, so the split stays
-    there. The arm is fed the origin where ``near_origin`` is false.
+    there. Both coefficients, ``x_s/x₀`` and ``v₀/(x₀ + 1/√c)``, are bounded at any radius, so the arm needs no
+    guard where the caller does not select it.
 
     Args:
         v_s_D: Spatial part of a tangent vector at x, shape (dim,)
         x: Hyperboloid point, shape (dim+1,)
-        near_origin: Scalar bool, whether ``x`` is inside the neighborhood
         c: Curvature (positive)
     """
     sqrt_c = jnp.sqrt(c)
-    origin = _create_origin(c, x.shape[0] - 1, dtype=x.dtype)
-    cartesian_x = jnp.where(near_origin, x, origin)
-    v0 = jnp.dot(cartesian_x[1:] / cartesian_x[0], v_s_D, precision=MATMUL_PRECISION)
-    return v_s_D - (v0 / (cartesian_x[0] + 1.0 / sqrt_c)) * cartesian_x[1:]
+    v0 = jnp.dot(x[1:] / x[0], v_s_D, precision=MATMUL_PRECISION)
+    return v_s_D - (v0 / (x[0] + 1.0 / sqrt_c)) * x[1:]
 
 
 def _tangent_inner(
@@ -1248,14 +1248,13 @@ def _tangent_inner(
     x_s_D = x[1:]
     radial_u, perp_u_D = radial_perp_decomposition(u[1:], x_s_D)
     radial_v, perp_v_D = radial_perp_decomposition(v[1:], x_s_D)
-    # √c·x₀ >= 1 on the sheet: the floor only guards a degenerate x₀ = 0.
-    time_scale = floor_at(sqrt_c * x[0], MIN_NORM)
+    time_scale = sqrt_c * x[0]  # >= 1 on the sheet
     polar = jnp.dot(perp_u_D, perp_v_D, precision=MATMUL_PRECISION) + (radial_u / time_scale) * (radial_v / time_scale)
     # Near the origin the Cartesian chart, for the derivative in x (`_tangent_at_origin_cartesian`).
     near_origin = sqrt_c * safe_norm(x_s_D) <= _NEAR_ORIGIN
     cartesian = jnp.dot(
-        _tangent_at_origin_cartesian(u[1:], x, near_origin, c),
-        _tangent_at_origin_cartesian(v[1:], x, near_origin, c),
+        _tangent_at_origin_cartesian(u[1:], x, c),
+        _tangent_at_origin_cartesian(v[1:], x, c),
         precision=MATMUL_PRECISION,
     )
     return jnp.where(near_origin, cartesian, polar)
@@ -1278,11 +1277,10 @@ def _tangent_norm(v: Float[Array, "dim_plus_1"], x: Float[Array, "dim_plus_1"], 
     # The radial/perp split, with its `floor_at(‖x_s‖, MIN_NORM)` guard on x̂, is shared with `_tangent_inner`.
     radial, perp_D = radial_perp_decomposition(v[1:], x[1:])
     perp_norm = safe_norm(perp_D)
-    # √c·x₀ >= 1 on the sheet: the floor only guards a degenerate x₀ = 0.
-    polar = safe_hypot(perp_norm, radial / floor_at(sqrt_c * x[0], MIN_NORM))
+    polar = safe_hypot(perp_norm, radial / (sqrt_c * x[0]))  # √c·x₀ >= 1 on the sheet
     # Near the origin the Cartesian chart, for the derivative in x (`_tangent_at_origin_cartesian`).
     near_origin = sqrt_c * safe_norm(x[1:]) <= _NEAR_ORIGIN
-    cartesian = safe_norm(_tangent_at_origin_cartesian(v[1:], x, near_origin, c))
+    cartesian = safe_norm(_tangent_at_origin_cartesian(v[1:], x, c))
     return jnp.where(near_origin, cartesian, polar)
 
 
@@ -1441,7 +1439,7 @@ def _log_radius_concat(
 
     # Recompute the time coordinate so the scaled point lies on the (dN)-dim hyperboloid.
     time_sq = 1.0 / c + scale_sq * jnp.sum(time_N**2 - 1.0 / c)  # scalar
-    time_new = jnp.sqrt(floor_at(time_sq, MIN_NORM))  # scalar
+    time_new = jnp.sqrt(time_sq)  # scalar; at least 1/c up to the rounding of the sum
 
     result_A = jnp.concatenate([time_new[None], space_scaled_flat])  # (1 + N*d,) = (dN+1,)
     return result_A
@@ -1591,9 +1589,9 @@ def _mlr_combined_hyperboloid_w(
 
     With ``R = ‖x_s‖``, ``x̂ = x_s/R`` and ``q = ⟨x_s, ẑ⟩``, the sheet gives ``x₀ - R = 1/(c·(x₀ + R))``, so a far
     row (``√c·R > _NEAR_ORIGIN``) gets ``w = 1/(c·(x₀ + R)) + (R/2)·(‖x̂ - s·ẑ‖² + deficit)``. Near rows take
-    ``x₀ - s·q`` as written and feed the unselected chord branch ``R = 1/√c`` and ``x̂ = 0``, finite at every
-    order. A non-finite time coordinate gives NaN. Shared by the FHCNN, proper-velocity and FGG heads and,
-    with one point and ``s = +1``, by ``_busemann_arg``.
+    ``x₀ - s·q`` as written and feed the unselected chord branch ``R = 1/√c``, so ``x̂ = √c·x_s`` stays short and
+    the branch finite at every order. A non-finite time coordinate gives NaN. Shared by the FHCNN, proper-velocity
+    and FGG heads and, with one point and ``s = +1``, by ``_busemann_arg``.
 
     Dimension key:
         B: batch    P: hyperplanes (out_dim)    D: spatial dim
@@ -1602,7 +1600,7 @@ def _mlr_combined_hyperboloid_w(
     radius_B1 = safe_norm(x_s_BD)[:, None]  # R
     near_B1 = sqrt_c * radius_B1 <= _NEAR_ORIGIN  # False on NaN
     radius_far_B1 = jnp.where(near_B1, 1.0 / sqrt_c, radius_B1)
-    x_hat_BD = jnp.where(near_B1, jnp.zeros_like(x_s_BD), x_s_BD / radius_far_B1)
+    x_hat_BD = x_s_BD / radius_far_B1  # √c·x_s on near rows, bounded
     gap_B1 = 1.0 / (c * (x0_w_B1 + radius_far_B1))  # x₀ - R on the sheet
     return _mlr_busemann_w_chord(near_B1, x0_w_B1, gap_B1, radius_far_B1, q_BP, sign_1P, x_hat_BD, zh_PD[None], deficit_1P)
 
@@ -1636,7 +1634,7 @@ def _compute_mlr_combined(
     * Near rows (``√c·R ≤ _NEAR_ORIGIN``) take ``x₀ - s·q``, since each polar term has a kink at ``x_s = 0``.
     * A non-finite time coordinate gives NaN, not a finite score.
 
-    Past ``|rho| = 87.8`` (float32; 702.7 float64) both forms use the clipped ``sinh``, outside every trained
+    Past ``|rho| = 88.72`` (float32; 709.78 float64) both forms use the clipped ``sinh``, outside every trained
     range.
     """
     sqrt_c, rho_1P, z_enorm_P1, z_norm_1P = _mlr_row_terms(z, r, c, min_enorm)
@@ -1717,7 +1715,7 @@ def _busemann_tangent(v: Float[Array, "dim_plus_1"], omega: Float[Array, "dim"],
     v_s = v[1:]
     # The floor makes `tanh(t/2)/‖v_s‖ = √c/2` at v = 0.
     v_norm = floor_at(safe_norm(v_s), MIN_NORM)
-    return _busemann_tangent_core(0.5 * (sqrt_c * v_norm), v_norm, v_s, omega) / sqrt_c
+    return _busemann_tangent_core(0.5 * (sqrt_c * v_norm), v_norm, v_s, omega, 0.5 * sqrt_c) / sqrt_c
 
 
 def _lorentz_boost(mu: Float[Array, "dim_plus_1"], c: ScalarCurvature) -> Float[Array, "dim_plus_1 dim_plus_1"]:
@@ -1894,7 +1892,7 @@ class Hyperboloid(ManifoldBase):
         return _expmap(self._cast(v), self._cast(x), self._cast_c(c))
 
     def expmap_0(self, v: Float[Array, "dim_plus_1"], c: ScalarCurvature) -> Float[Array, "dim_plus_1"]:
-        """Exponential map from the origin."""
+        """Exponential map from the origin; the time slot of ``v`` is ignored."""
         return _expmap_0(self._cast(v), self._cast_c(c))
 
     def retraction(
@@ -2015,7 +2013,7 @@ class Hyperboloid(ManifoldBase):
         its derivatives when ``x`` is built from that ``c``. At a fixed stored ``x`` its derivative in ``c``
         differs, and its gradient in ``x`` differs by a multiple of the sheet's normal.
 
-        In float32, past a scaled offset ``|√c·r|`` of 87.8, both forms use the clipped ``sinh`` of
+        In float32, past a scaled offset ``|√c·r|`` of 88.72, both forms use the clipped ``sinh`` of
         ``math_utils`` until its product with ``x₀`` (combined: with ``w``) overflows to ``inf`` or NaN. That is
         outside every trained range, and no check is added.
         """

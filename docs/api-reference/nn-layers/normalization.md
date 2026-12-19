@@ -33,7 +33,7 @@ variance rescaling. Use it between Poincaré convolution layers in the ResNet pa
 These layers normalize manifold points directly with gyrovector operations (`addition`,
 `scalar_mul`), with no round trip through the tangent space for the affine part. Batch
 normalization exists for the Hyperboloid and Proper Velocity models; the per-sample RMSNorm
-covers all three models.
+covers all three models. All of them need `c > 0`.
 
 `HyperboloidGyroBatchNorm` and `PVGyroBatchNorm` implement GyroBN (Chen et al., ICLR 2025 and
 arXiv:2509.07115; Shi et al. 2026). They compute the batch mean as the closed-form Lorentz
@@ -81,7 +81,7 @@ under `stop_gradient`, and pairs with `HyperboloidFGGLinear(use_weight_norm=True
 
 !!! note "Differs from the reference"
     `HyperboloidHRCRMSNorm` defaults to `norm_eps=1e-6` where HELM uses `1e-8`; `norm_eps=1e-8` matches HELM, as `HyperboloidMLA` passes it.
-    It rebuilds the time coordinate with the floor `eps=1e-7` where HELM's floor is `1e-4`; both act only when `1/c` is below the floor.
+    It rebuilds the time coordinate without a floor, where HELM floors the squared time coordinate at `1e-4`; the two agree whenever `1/c >= 1e-4`.
 
 ::: hyperbolix.nn.HyperboloidHRCBatchNorm
     options:

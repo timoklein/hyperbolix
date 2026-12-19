@@ -760,7 +760,7 @@ def _variance_midpoint_before_gemm(points, weights, c, eps=1e-7):
     neg_c_mink_N1 = (time_N * weighted_N)[..., None]
     denom_N1 = jnp.sqrt(floor_at(jnp.abs(neg_c_mink_N1), eps))
     z_NA = h_NA / denom_N1
-    return spatial_to_hyperboloid(z_NA[..., 1:], c, c_out=c, eps=eps)
+    return spatial_to_hyperboloid(z_NA[..., 1:], c, c_out=c)
 
 
 def _mixed_cloud_and_weights(seed, a, c, m=16, n=4, d=32, temperature=1.0):
@@ -864,7 +864,7 @@ def _gemm_midpoint_before_floor(points, weights, c, eps=1e-7):
     neg_c_mink_N1 = c * (h_NA[..., :1] ** 2 - jnp.sum(h_NA[..., 1:] ** 2, axis=-1, keepdims=True))
     denom_N1 = jnp.sqrt(floor_at(jnp.abs(neg_c_mink_N1), eps))
     z_NA = h_NA / denom_N1
-    return spatial_to_hyperboloid(z_NA[..., 1:], c, c_out=c, eps=eps)
+    return spatial_to_hyperboloid(z_NA[..., 1:], c, c_out=c)
 
 
 def _gemm_value_and_bound(points, weights, c):

@@ -745,7 +745,7 @@ def test_hrc_batchnorm_matches_flax_batchnorm_bitwise(dtype, use_fast_variance):
         return jnp.sum(jnp.sin(y) * weights), y
 
     def loss_ref(bn, x):
-        y = hyperboloid_hrc(x, lambda z: bn(z, use_running_average=False), 0.7, c_out=1.3, eps=layer.eps)
+        y = hyperboloid_hrc(x, lambda z: bn(z, use_running_average=False), 0.7, c_out=1.3)
         return jnp.sum(jnp.sin(y) * weights), y
 
     for seed, scale in ((1, 1.0), (2, 3.0)):
@@ -773,7 +773,7 @@ def test_hrc_batchnorm_axis_name_averages_statistics_across_replicas():
 
     def reference(x):
         bn = nnx.clone(layer.bn)  # new Variables inside the trace, so flax may write its statistics
-        return hyperboloid_hrc(x, lambda z: bn(z, use_running_average=False), 0.7, eps=layer.eps)
+        return hyperboloid_hrc(x, lambda z: bn(z, use_running_average=False), 0.7)
 
     assert jnp.array_equal(y, jax.vmap(reference, axis_name="rep")(x_RBD))
     per_replica = HyperboloidHRCBatchNorm(dim=6, rngs=nnx.Rngs(0))

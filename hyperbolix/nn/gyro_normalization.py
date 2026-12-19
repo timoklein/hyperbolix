@@ -48,7 +48,6 @@ from hyperbolix.manifolds.proper_velocity import ProperVelocity
 from hyperbolix.utils.math_utils import (
     _arsinhc_series,
     _artanhc_series,
-    _origin_far_c,
     _origin_series_mask,
     _safe_sq_norm_and_norm,
     _scalar_mul_ratio,
@@ -79,14 +78,15 @@ def _sinh_ray(
     """Scaled radius ``a = √c·d₀ = asinh(√c·‖x_s‖)``, ``z² = c·‖x_s‖²``, ``z`` and ``‖x_s‖²`` of hyperboloid/PV spatial parts.
 
     One reduction pair over ``x_s`` (``_safe_sq_norm_and_norm``, max-scaled, so ``‖x_s‖`` is finite up to the float32
-    coordinate ceiling, and ``‖x_s‖²`` is the polynomial in value and derivatives). ``z`` is formed for
-    ``_scalar_mul_ratio``, whose root is differentiated with a zero cotangent below the series seam, also at ``c = 0``.
+    coordinate ceiling, and ``‖x_s‖²`` is the polynomial in value and derivatives). ``z = √c·‖x_s‖`` is also formed for
+    ``_scalar_mul_ratio``, whose root is differentiated with a zero cotangent below the series seam. The layers need
+    ``c > 0``: at ``c = 0`` the ``c``-derivative of ``√c`` is infinite.
     """
     sq_N, rho_N = _safe_sq_norm_and_norm(x_s_ND)
     sq_N1, rho_N1 = sq_N[:, None], rho_N[:, None]
-    a_N1 = asinh(jnp.sqrt(c) * rho_N1)  # √c·d₀(x)
+    z_N1 = jnp.sqrt(c) * rho_N1
+    a_N1 = asinh(z_N1)  # √c·d₀(x)
     z_sq_N1 = c * sq_N1
-    z_N1 = jnp.sqrt(_origin_far_c(z_sq_N1, c)) * rho_N1
     return a_N1, z_sq_N1, z_N1, sq_N1
 
 
@@ -98,16 +98,15 @@ def _sq_radius(
     ``asinh(z)² = z²·arsinhc(z²)²`` with ``z² = c·‖x_s‖²``, so ``d₀² = ‖x_s‖²·arsinhc(c·‖x_s‖²)²``. Below the series
     seam that is the polynomial ``‖x_s‖²`` times the Maclaurin series: its Hessian at ``x_s = 0`` is ``2I``, where
     ``(a/√c)²`` read through the norm has Hessian 0, and its derivative in ``c`` does not cancel. Do not write it as
-    ``z²·arsinhc(z²)²/c``: autodiff of ``(c·‖x_s‖²)/c`` cancels in ``c``. Above the seam it is ``(a/√c)²``. A double
-    ``where`` hands both arms safe values: the series gets ``z² = 0`` and the closed form divides by ``√1`` where
-    the series is selected. The derivative in ``c`` is still NaN at ``c = 0``, through ``a``'s own ``√c``; the layers
-    need ``c > 0`` anyway, since the lift divides by ``c``.
+    ``z²·arsinhc(z²)²/c``: autodiff of ``(c·‖x_s‖²)/c`` cancels in ``c``. Above the seam it is ``(a/√c)²``. The
+    series gets ``z² = 0`` where it is not selected; the closed form is finite everywhere for ``c > 0``, which the
+    layers need anyway (the lift divides by ``c``).
     """
     series_N1 = _origin_series_mask(z_sq_N1)  # False on NaN: a NaN row takes the closed form and stays NaN
     zero_N1 = jnp.zeros_like(z_sq_N1)
     ratio_N1 = _arsinhc_series(jnp.where(series_N1, z_sq_N1, zero_N1))  # its argument is below the seam
     near_N1 = (jnp.where(series_N1, sq_N1, zero_N1) * ratio_N1) * ratio_N1
-    far_N1 = a_N1 / jnp.sqrt(_origin_far_c(z_sq_N1, c))
+    far_N1 = a_N1 / jnp.sqrt(c)
     return jnp.where(series_N1, near_N1, far_N1 * far_N1)
 
 
@@ -431,7 +430,7 @@ def _tanh_ray_rescale(
     a_N1 = atanh(sqrt_c * safe_sqrt(sq_N1))  # √c·d₀(x)/2
     f_N1 = _rms_factor(gamma, 2 * a_N1 / sqrt_c, eps, x_ND.dtype)
     z_sq_N1 = c * sq_N1
-    z_N1 = jnp.sqrt(_origin_far_c(z_sq_N1, c)) * jnp.sqrt(jnp.where(_origin_series_mask(z_sq_N1), jnp.ones_like(sq_N1), sq_N1))
+    z_N1 = sqrt_c * jnp.sqrt(jnp.where(_origin_series_mask(z_sq_N1), jnp.ones_like(sq_N1), sq_N1))
 
     def closed_form(f_, z_):
         return tanh(f_ * a_N1) / z_
@@ -462,10 +461,6 @@ class _GyroRMSNormBase(nnx.Module):
     # The model of the points, and the number of leading (time) coordinates that are NOT spatial features.
     _manifold_cls: type[Hyperboloid] | type[ProperVelocity] | type[Poincare]
     _time_dims: int = 0
-    # Whether the gyro-bias result is projected again (the Poincaré ball only: its addition clamps from the
-    # input reductions, the trailing ``proj`` re-clamps on the result). The hyperboloid's addition rebuilds the
-    # time slot itself and PV's ``proj`` is the identity.
-    _proj_after_bias: bool = False
 
     def __init__(
         self,
@@ -496,7 +491,7 @@ class _GyroRMSNormBase(nnx.Module):
         Each row is ``(gamma / (dist_0(x) + norm_eps)) ⊗ x``, computed in one pass along the ray of ``x``;
         it equals the composition ``dist_0``, ``scalar_mul``, ``proj`` to rounding, with the same
         derivatives at and near the origin. With ``use_bias`` the result is then gyro-translated by
-        ``expmap_0(bias)`` (and projected again on the Poincaré ball).
+        ``expmap_0(bias)``.
 
         Parameters
         ----------
@@ -520,9 +515,9 @@ class _GyroRMSNormBase(nnx.Module):
 
         if self.use_bias:
             bias_pt_F = manifold.expmap_0(manifold.embed_spatial_0(self.bias[...]), c_arr)
+            # The Poincaré addition clamps to the ball itself, the hyperboloid's rebuilds the time slot, and PV
+            # needs neither, so the sum is not projected again.
             out_NF = jax.vmap(manifold.addition, in_axes=(None, 0, None))(bias_pt_F, out_NF, c_arr)
-            if self._proj_after_bias:
-                out_NF = jax.vmap(manifold.proj, in_axes=(0, None))(out_NF, c_arr)
         return out_NF.reshape(orig_shape)
 
 
@@ -576,7 +571,6 @@ class PoincareGyroRMSNorm(_GyroRMSNormBase):
     """
 
     _manifold_cls = Poincare
-    _proj_after_bias = True
 
     def _rescale(self, x_ND: Float[Array, "N D"], c: Float[Array, ""]) -> Float[Array, "N D"]:
         """``_tanh_ray_rescale``, clamped to the ball on the scalar norm."""

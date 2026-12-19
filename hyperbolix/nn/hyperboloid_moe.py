@@ -42,7 +42,6 @@ from jaxtyping import Array, Float, Int
 
 from hyperbolix.manifolds.protocol import ScalarCurvature
 from hyperbolix.utils.curvature import AUTO, Auto, LearnableCurvature, Parameterization
-from hyperbolix.utils.math_utils import floor_at
 
 from ._helpers import init_dtype
 from .hyperboloid_core import hyperboloid_midpoint, spatial_to_hyperboloid
@@ -188,19 +187,26 @@ class HyperboloidMoEGate(nnx.Module):
         logits_NE = jnp.matmul(space_NO, self.kernel[...].astype(score_dtype))  # (N, E)
         if self.score_func == "softmax":
             scores_NE = jax.nn.softmax(logits_NE, axis=-1)
+            log_scores_NE = logits_NE  # log s_j up to a per-token constant
         else:
             scores_NE = jax.nn.sigmoid(logits_NE)
+            log_scores_NE = jax.nn.log_sigmoid(logits_NE)
         biased_NE = scores_NE + self.bias[...].astype(score_dtype)  # (N, E)
         _, indices_NK = jax.lax.top_k(biased_NE, self.top_k)  # (N, K)
-        selected_NK = jnp.take_along_axis(scores_NE, indices_NK, axis=-1)  # (N, K), unbiased
-        # Renormalise over the selection (HELM paper, both score functions). The floor only acts if
-        # every selected score underflowed to 0 (a softmax far from the biased choice); the weights
-        # are then 0 instead of 0/0.
-        tiny = jnp.asarray(jnp.finfo(score_dtype).tiny, dtype=score_dtype)
-        weights_NK = self.route_scale * selected_NK / floor_at(jnp.sum(selected_NK, axis=-1, keepdims=True), tiny)
+        # Renormalise over the selection (HELM paper, both score functions): s_i / sum_{j in TopK} s_j is a
+        # softmax of the selected log-scores. Do not divide the selected scores by their sum: when the bias
+        # selects experts whose scores have all underflowed to 0 (a token far from them), that is 0/0, while
+        # the log-scores stay finite and give the right weights.
+        selected_log_NK = jnp.take_along_axis(log_scores_NE, indices_NK, axis=-1)  # (N, K), unbiased
+        weights_NK = self.route_scale * jax.nn.softmax(selected_log_NK, axis=-1)
         mask_NE = jnp.sum(jax.nn.one_hot(indices_NK, self.num_experts, dtype=score_dtype), axis=-2)  # (N, E)
-        # DeepSeek-V3's s'_{i,t}: affinities normalised per token (a no-op for softmax up to rounding).
-        affinity_NE = scores_NE / floor_at(jnp.sum(scores_NE, axis=-1, keepdims=True), tiny)
+        # DeepSeek-V3's s'_{i,t}: affinities normalised per token. A softmax sums to 1 up to rounding, so the
+        # division needs no floor; sigmoid scores can all underflow (a token far from every expert), so those are
+        # normalised from the log-scores, as the weights are.
+        if self.score_func == "softmax":
+            affinity_NE = scores_NE / jnp.sum(scores_NE, axis=-1, keepdims=True)
+        else:
+            affinity_NE = jax.nn.softmax(log_scores_NE, axis=-1)
         if self.dtype is not None:  # the output dtype; the statistics feed the balancing in the score dtype
             weights_NK = weights_NK.astype(self.dtype)
         return weights_NK, indices_NK, MoERoutingStats(affinity=affinity_NE, mask=mask_NE)
@@ -251,8 +257,6 @@ class HyperboloidSwiGLU(nnx.Module):
         Uniform init bound shared by the three maps. ``None`` (the default) gives each HELM's
         Xavier-uniform init with gain ``sqrt(2)``, the bound ``sqrt(12 / (in + out))`` for ambient
         input width ``in`` and spatial output width ``out``. Biases start at 0.
-    eps : float, optional
-        Numerical floor of the time rebuilds (default: 1e-7).
     dtype : DTypeLike or None, optional
         Compute and output dtype; ``None`` (the default) is the input's dtype.
     param_dtype : DTypeLike, optional
@@ -274,7 +278,6 @@ class HyperboloidSwiGLU(nnx.Module):
         inter_dim: int,
         rngs: nnx.Rngs,
         init_scale: float | None = None,
-        eps: float = 1e-7,
         dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
     ):
@@ -284,7 +287,6 @@ class HyperboloidSwiGLU(nnx.Module):
             raise ValueError(f"inter_dim (spatial) must be >= 1, got {inter_dim}")
         self.dim = dim
         self.inter_dim = inter_dim
-        self.eps = eps
         self.dtype = dtype
 
         def projection(in_features: int, out_features: int) -> HyperboloidHTCLinear:
@@ -296,7 +298,6 @@ class HyperboloidSwiGLU(nnx.Module):
                 rngs=rngs,
                 use_bias=True,
                 init_scale=bound,
-                eps=eps,
                 param_dtype=param_dtype,
             )
 
@@ -330,10 +331,10 @@ class HyperboloidSwiGLU(nnx.Module):
         x_NA = x if self.dtype is None else x.astype(self.dtype)
         # HyperboloidHTCLinear annotates its curvatures as float; it takes traced scalars (learnable curvature) at runtime.
         c_e, c_m = cast(float, c_expert), cast(float, c)
-        x_expert_NA = spatial_to_hyperboloid(x_NA[..., 1:], c_m, c_out=c_e, eps=self.eps)  # (N, A) on the c_e sheet
+        x_expert_NA = spatial_to_hyperboloid(x_NA[..., 1:], c_m, c_out=c_e)  # (N, A) on the c_e sheet
         gate_NI = self.w1(x_expert_NA, c_e, c_out=c_e, return_space=True)  # (N, I)
         up_NI = self.w3(x_expert_NA, c_e, c_out=c_e, return_space=True)  # (N, I)
-        hidden_NH = spatial_to_hyperboloid(jax.nn.silu(gate_NI) * up_NI, c_e, eps=self.eps)  # (N, H)
+        hidden_NH = spatial_to_hyperboloid(jax.nn.silu(gate_NI) * up_NI, c_e)  # (N, H)
         return self.w2(hidden_NH, c_e, c_out=c_m)  # (N, A), mapped back onto the c sheet
 
 
@@ -345,7 +346,6 @@ def _stacked_experts(
     rngs: nnx.Rngs,
     init_scale: float | None,
     param_dtype: DTypeLike,
-    eps: float,
 ) -> HyperboloidSwiGLU:
     """``num`` independent ``HyperboloidSwiGLU`` experts stacked on a leading parameter axis."""
 
@@ -353,7 +353,7 @@ def _stacked_experts(
     @nnx.vmap(in_axes=(0,), out_axes=0)
     def create(expert_rngs: nnx.Rngs) -> HyperboloidSwiGLU:
         return HyperboloidSwiGLU(
-            dim=dim, inter_dim=inter_dim, rngs=expert_rngs, init_scale=init_scale, param_dtype=param_dtype, eps=eps
+            dim=dim, inter_dim=inter_dim, rngs=expert_rngs, init_scale=init_scale, param_dtype=param_dtype
         )
 
     return create(rngs)
@@ -454,7 +454,8 @@ class HyperboloidMoE(nnx.Module):
         Uniform init bound of every expert projection; ``None`` (the default) is HELM's
         ``sqrt(12 / (in + out))`` per projection (see ``HyperboloidSwiGLU``).
     eps : float, optional
-        Numerical floor of the time rebuilds and the centroid (default: 1e-7).
+        Floor of the normalizer in the centroid of the expert outputs, ``hyperboloid_midpoint``
+        (default: 1e-7).
     dtype : DTypeLike or None, optional
         Compute and output dtype; ``None`` (the default) is the input's dtype.
     param_dtype : DTypeLike, optional
@@ -523,7 +524,7 @@ class HyperboloidMoE(nnx.Module):
             route_scale=route_scale,
             param_dtype=param_dtype,
         )
-        expert_kwargs = {"rngs": rngs, "init_scale": init_scale, "param_dtype": param_dtype, "eps": eps}
+        expert_kwargs = {"rngs": rngs, "init_scale": init_scale, "param_dtype": param_dtype}
         self.experts = _stacked_experts(num_routed, dim, inter_dim, **expert_kwargs)
         self.shared_experts = _stacked_experts(num_shared, dim, inter_dim, **expert_kwargs) if num_shared > 0 else None
         self.init_curvatures = init_curvatures  # static Python floats; the fixed values if not learnable

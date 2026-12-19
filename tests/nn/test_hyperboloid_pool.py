@@ -361,7 +361,9 @@ def test_pool_and_flatten_require_c_and_take_no_manifold():
     with pytest.raises(TypeError):
         hyperboloid_avg_pool2d(x_BHWA)
     with pytest.raises(TypeError):
-        hyperboloid_avg_pool2d(x_BHWA, 1.0, 1e-7)  # eps is keyword-only
+        hyperboloid_avg_pool2d(x_BHWA, 1.0, 1e-7)  # no third argument
+    with pytest.raises(TypeError):
+        hyperboloid_avg_pool2d(x_BHWA, 1.0, eps=1e-7)  # the time rebuild has no floor
 
 
 def test_flatten_rejects_input_without_hw_axes():

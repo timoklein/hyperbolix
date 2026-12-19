@@ -10,7 +10,7 @@ epsilon of the dtype ([Numerical stability](index.md)).
 | Model | float32 | float64 | What sets the limit |
 |---|---|---|---|
 | `Hyperboloid` | no fixed radius: the error grows with `a` ([Hyperboloid](limits-by-manifold.md#hyperboloid)); coordinates overflow at `a ≈ 45` | overflow at `a ≈ 356` | the rounding of the stored point, `eps · sinh(a) / √c` |
-| `ProperVelocity` | as `Hyperboloid` | as `Hyperboloid` | its operations run on the hyperboloid, and the conversion is exact |
+| `ProperVelocity` | as `Hyperboloid`, but `dist` and `sqdist` stay finite up to `a ≈ 88` | as `Hyperboloid` | its operations run on the hyperboloid, and the conversion is exact |
 | `Poincare` | `a = 12.65` | `a = 27.73` | beyond it a point cannot be told from the boundary |
 | `Stereographic`, `c > 0` | as `Poincare` | as `Poincare` | the same coordinates |
 | `Klein` | `a = 6.32` | `a = 13.86` | half the ball's radius, and an error that grows as `e^(2a)` |
@@ -37,14 +37,16 @@ passes closer to the origin than the base point, the `ptransp` row below.
 | `tangent_proj`, `egrad2rgrad` on an arbitrary ambient vector | They lose digits at large radius; the digits were never in the vector, so no formula does better. | large `a` | pass a vector that is tangent already: the output of `logmap` or `ptransp` |
 | `proj`, `dist_0` | The time coordinate, or the distance, becomes `inf`. | `a ≈ 45` (float32), 356 (float64) | a model that gets here has diverged: bound what feeds the layer |
 | `logmap_0` | The result becomes `inf`. | `a ≈ 89` (float32), 710 (float64) | as above |
-| `expmap_0(v, c)` with `‖v‖ > 1.84e19` | It returns the origin, with no error. | float32 | as above |
+| `expmap_0(v, c)` with `‖v‖ > 1.84e19` | The time coordinate becomes `inf`. | float32 | as above |
 | `dist_0` when every coordinate is tiny | It returns 0 with a zero gradient, on CPU. | float32, all coordinates below 1.1e-19 | `logmap_0`, or `ProperVelocity.dist_0` |
 | `dist(x, y)` for two points closer than about `2e-19 / √c`, or up to `√d` times that when the difference is spread over `d` coordinates | On CPU the distance can be lost: from a tiny point to the origin it is 0 with a zero gradient. On a GPU it is inexact. | float32; float64 below about `3e-154 / √c` | float64 |
 | `hyperboloid_midpoint` with negative weights | Not supported. A row whose weighted sum has no midpoint, which only negative weights make, returns NaN. A row of all-zero weights returns the origin. | | use non-negative weights |
 
 To build a point that lies exactly on the sheet, compute it from its spatial part with
 `spatial_to_hyperboloid`. A NaN or `inf` in a coordinate or in `c` stays NaN or `inf` in the
-result, so a diverged model shows.
+result, so a diverged model shows. A point away from the origin on the lower sheet, with
+`x₀ < 0`, gives NaN in `logmap`, `ptransp` and `gyro_difference`, and a point whose time
+coordinate is 0 maps to NaN in Klein.
 
 ## Proper velocity
 
@@ -67,12 +69,21 @@ the boundary. `addition`, `expmap` and the layers already project their result.
 | `proj(x, c)` with `‖x‖ > 1.84e19` | It returns the origin, with a zero gradient and no error. | float32 | a model that gets here has diverged |
 | `dist_0`, and `dist` to the origin, when every coordinate is tiny | They return 0 with a zero gradient, on CPU. | float32, all coordinates below 1.1e-19 | none on the ball; `ProperVelocity.dist_0` is correct at such radii |
 
+All three ball models, `Poincare`, `Stereographic` with `c > 0` and `Klein`, read a point that
+was never projected at its own radius, even past the cap. Raw parameters, points stored while a
+learned `c` grows and points mapped in from another model are such points. A point on the
+boundary is infinitely far from every other point, and the distance between a point outside the
+ball and one inside is NaN. Two points that are both outside the ball give a finite distance that
+means nothing, and no check catches it, so project the points you build
+([Projection and membership checks](#projection-and-membership-checks)).
+
 ## Stereographic
 
 For `c > 0` the model is the Poincaré ball and the table above holds. `geodesic(t, x, y, c)`
 stores a point at distance `t · d(x, y)` from `x`, which float32 caps at the ceiling; `t = 1/2`
 is always inside it. For `c < 0` the model is a sphere, with one point the coordinates cannot
-represent: the antipode of the origin.
+represent: the antipode of the origin. `antipode` returns it as `inf` in every coordinate, which
+`dist_0` reads at `π / √|c|`.
 
 | Operation | What happens | From where | What to do |
 |---|---|---|---|
@@ -87,8 +98,14 @@ error does not depend on how close the two points are.
 | Operation | What happens | From where | What to do |
 |---|---|---|---|
 | any two-point operation | The error is `eps · cosh²(a)`. | float32: 1e-5 at `a = 4`, 1e-3 at `a = 6` | `Klein(dtype=jnp.float64)`, or the hyperboloid |
-| mapping points in: `poincare_to_klein`, `hyperboloid_to_klein`, `pv_to_klein` | The maps do not project, so a far point is read at a smaller radius than its own. | beyond `a ≈ 6.67` (float32), 14.21 (float64) | call `Klein.proj` on the mapped points |
-| `expmap(v, x, c)` with `‖v‖ > 1.84e19` | It returns the base point, with no error. | float32 | a model that gets here has diverged |
+| mapping points in: `poincare_to_klein`, `hyperboloid_to_klein`, `pv_to_klein` | The maps do not project. A point past the cap is read at its own radius, with the error of the row above, until its gap `1 − c‖x‖²` rounds to 0 or below; it then gives `inf` or NaN. | past the cap, `a = 6.32` (float32), 13.86 (float64); `inf` or NaN for some directions from `a ≈ 8.5` (float32) | call `Klein.proj` on the mapped points |
+| `expmap(v, x, c)` with `‖v‖ > 1.84e19` | It returns NaN. | float32 | a model that gets here has diverged |
+
+Where the gap rounds away depends on the model the points come from and on the dimension. For
+points mapped from the hyperboloid in float32 at `c = 1` (CPU, dimensions 3 and 8), the
+median error of `dist_0` is 0.011 at `a = 7`, 0.038 at `a = 8` and 0.24 at `a = 8.7`, and the
+share of directions that give `inf` or NaN is 1.0 % and 0.4 % at `a = 8.5`, 45 % and 48 % at
+`a = 9` and 88 % and 92 % at `a = 9.5`.
 
 ## Half-space
 
@@ -101,12 +118,14 @@ separations. `ptransp` preserves the length of the transported vector.
 | `dist` of a far pair | `inf`; `logmap`, `ptransp` and `gyro_difference` return `inf` or NaN. | `√c · d` above 88.72 (float32), 709.78 (float64) | this is the float range |
 | `expmap` with an exactly vertical upward step | The height becomes `inf` and the other coordinates NaN. | step longer than 87.34 (float32), 708.40 (float64) | this is the float range |
 | a step taken as `x + v` | It leaves the half-space for large downward steps. | large downward steps | `retraction(v, x, c)` |
+| `retraction(v, x, c)` or `expmap` with a long downward step | The factor that scales the height underflows: the height becomes 0, the boundary at infinity, and `dist` to the result is NaN. | a factor below `e^(−87.3)` (float32, on CPU) or `e^(−708.4)` (float64) | this is the float range |
 | the isometry maps from and to the half-space | None of them projects its result. | far points | call `proj` of the target model on the mapped points |
 
 ## Projection and membership checks
 
 The library applies `proj` wherever its own operations need it. Call it yourself only on points
-you build: raw parameters, data loaded from disk, ambient vectors made by hand.
+you build: raw parameters, data loaded from disk, ambient vectors made by hand, and points mapped
+in from another model.
 
 `is_in_manifold` and `is_in_tangent_space` use the tolerance `sqrt(eps)` when `atol` is `None`
 (3.45e-4 in float32, 1.49e-8 in float64) and a value you pass as given. On the hyperboloid a

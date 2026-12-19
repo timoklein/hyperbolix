@@ -65,6 +65,8 @@ STILL_RUNS: dict[str, str] = {
     "optim.mark_manifold_param": "curvature renamed c [optim.metadata]",
     "utils.compute_pairwise_distances": "manifold_module renamed manifold; version_idx=0 gone [utils.delta]",
     "utils.get_delta": "manifold_module renamed manifold; version_idx=0 gone; options keyword-only [utils.delta]",
+    # A default that became dtype-dependent: float64 keeps 1e-8, a coarser dtype stops at 100·eps (2.1).
+    "decomposition.frechet_mean": "tol=None is 1e-8 in float64, 16·eps on √c·δ otherwise",
     # Not a call: type aliases, a sentinel and its class, and an nnx.Variable tag whose
     # constructor is Flax's.
     "manifolds.Curvature": "type alias",

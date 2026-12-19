@@ -15,7 +15,7 @@ from jaxtyping import Array, Float
 
 from hyperbolix.manifolds.proper_velocity import ProperVelocity
 
-from ..utils.math_utils import sinh
+from ..utils.math_utils import _exp_overflow_bound, sinh
 
 
 def _pv_fc_forward(
@@ -30,8 +30,8 @@ def _pv_fc_forward(
     """PV fully connected forward shared by ``PVLinear`` and ``PVConv2D``.
 
     Lifts a tangent input by ``expmap_0``, computes the MLR scores ``v`` (``manifold.compute_mlr``),
-    applies the optional ``activation`` and returns ``sinh(√c·v)/√c``. A non-finite ``v`` passes through
-    unclipped.
+    applies the optional ``activation`` and returns ``sinh(√c·v)/√c``. No clip: a score past ``sinh``'s
+    overflow gives ``±inf``, and a non-finite ``v`` passes through.
     """
     if input_space == "tangent":
         x_BI = jax.vmap(manifold.expmap_0, in_axes=(0, None), out_axes=0)(x_BI, c)
@@ -43,9 +43,12 @@ def _pv_fc_forward(
 
     sqrt_c = jnp.sqrt(jnp.asarray(c, dtype=v_BO.dtype))
     arg_BO = sqrt_c * v_BO
-    # A non-finite score passes through, so a diverged row stays loud instead of saturating at sinh's
-    # clip; the clipped `sinh` keeps the untaken branch finite.
-    return jnp.where(jnp.isfinite(arg_BO), sinh(arg_BO), arg_BO) / sqrt_c
+    # Past `math_utils.sinh`'s argument clip the unclipped `jnp.sinh` takes over: it is right up to its overflow
+    # and then ±inf, and it passes ±inf and NaN through, so a diverging row stays loud instead of saturating at the
+    # clip's finite value. Below the clip the expm1-form `sinh` is the more accurate one.
+    # The clip sits at log(finfo.max) (88.72 in float32), below sinh's own overflow at log(2·finfo.max) (89.42).
+    clip = _exp_overflow_bound(arg_BO.dtype)
+    return jnp.where(jnp.abs(arg_BO) <= clip, sinh(arg_BO), jnp.sinh(arg_BO)) / sqrt_c
 
 
 class PVLinear(nnx.Module):

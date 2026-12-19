@@ -2,7 +2,7 @@
 ``smooth_clamp`` family's own property pins.
 
 ``hyperbolix.utils.math_utils.sinh``/``cosh`` guard against overflow with a hard clip
-(``clamp_to``) at ``0.99 * log(finfo.max)`` — ~87.83 (f32), ~702.7 (f64). The first section pins
+(``clamp_to``) at ``log(finfo.max)`` rounded down — 88.72 (f32), 709.78 (f64). The first section pins
 what that guard does on its own, with no comparator:
 
   * forward stays finite over the whole real line, saturating past the clamp;
@@ -45,8 +45,8 @@ DTYPES = [jnp.float32, jnp.float64]
 
 
 def _clamp(dtype) -> float:
-    """The hyperbolix sinh/cosh overflow bound: 0.99 * log(finfo.max). ~87.83 (f32), ~702.7 (f64)."""
-    return math.log(float(jnp.finfo(dtype).max)) * 0.99
+    """The hyperbolix sinh/cosh overflow bound, ``log(finfo.max)``: 88.72 (f32), 709.78 (f64), up to rounding."""
+    return math.log(float(jnp.finfo(dtype).max))
 
 
 def _grid(dtype, lo, hi, n=4001):
@@ -76,7 +76,7 @@ def test_hard_clip_forward_and_gradient_are_finite_everywhere(dtype, fn):
 def test_saturated_tail_gradient_is_zero_for_hard_clip(dtype, fn):
     """The saturated tail (|x| >= clamp), including under a squaring downstream op.
 
-    Squaring the saturated value overflows to ``inf`` (f32: 7e37**2; f64: 7e304**2), which is what
+    Squaring the saturated value overflows to ``inf`` (f32: 1.7e38**2; f64: 9e307**2), which is what
     the hyperboloid time reconstruction ``sum(w**2)`` would do. The gradient survives anyway: the
     ``where``-based clamp's VJP is a ``select``, so the overflowed ``2*sinh`` cotangent is discarded
     rather than multiplied by a ``0`` factor (which would give ``0 * inf = NaN``).
