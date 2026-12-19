@@ -446,6 +446,8 @@ def _half_angle(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c:
 
     # u = x_s/lo, sq = ‖u‖², a = lo/x₀ with x₀ = √(1/c + ‖x_s‖²) rebuilt from sq. Not `rsqrt`: its derivative forms
     # rsqrt(z)/z, subnormal in float32 near the origin (a ≈ √c·lo, lo down to 2^-42).
+    # Keep the rescale: with lo = 1 the cotangent of x0 = lo/a is O(x₀³), which overflows float32 in the gradient of
+    # `lorentzian_sqdist` from scaled radius 30 (c = 1), and proper velocity loses its distances past radius 45.
     lo_x, u_x_D, sq_x = _scaled_sq(x[1:])
     lo_y, u_y_D, sq_y = _scaled_sq(y[1:])
     inv_c = one / c

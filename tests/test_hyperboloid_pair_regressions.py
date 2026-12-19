@@ -204,3 +204,48 @@ def test_asinhc_float32_derivatives_match_the_closed_form(s: float) -> None:
     f0 = jnp.float32(0.0)
     assert float(f(f0)) == 1.0 and float(jax.grad(f)(f0)) == 0.0
     assert abs(float(jax.grad(jax.grad(f))(f0)) + 1.0 / 3.0) <= 1e-7
+
+
+@pytest.mark.parametrize("radius", [31.0, 40.0])
+@pytest.mark.parametrize("c", [1.0, 0.01])
+def test_lorentzian_sqdist_float32_gradient_of_two_far_points_matches_float64(c: float, radius: float) -> None:
+    """Both points lie below the coordinate ceiling, ``a = 45.05 + ln(c)/2``. Without the power-of-two rescale of the
+    spatial parts in ``_half_angle`` the cotangent of ``x₀`` is ``O(x₀³)`` and overflows float32 from ``a = 30.5`` at
+    ``c = 1`` and 28.5 at ``c = 0.01``. The ``c``-gradient, ``(2 - x₀/y₀ - y₀/x₀)/c²``, is a cancelling difference of
+    terms of size ``value/c``, so it is compared on that scale."""
+    gen = np.random.default_rng(0)
+    u_D = gen.standard_normal(D)
+    u_D /= np.linalg.norm(u_D)
+    w_D = gen.standard_normal(D)
+    w_D -= (w_D @ u_D) * u_D
+    w_D /= np.linalg.norm(w_D)
+    x_D = np.sinh(radius) / np.sqrt(c) * u_D
+    y_D = np.sinh(radius - 0.3) / np.sqrt(c) * (np.cos(1.0) * u_D + np.sin(1.0) * w_D)
+
+    def grads(dtype):
+        x_A, y_A = (jnp.asarray(np.concatenate([[np.sqrt(1 / c + s_D @ s_D)], s_D]), dtype) for s_D in (x_D, y_D))
+        fn = jax.value_and_grad(Hyperboloid(dtype=dtype).lorentzian_sqdist, argnums=(0, 1, 2))
+        value, g = fn(x_A, y_A, jnp.asarray(c, dtype))
+        return float(value), [np.asarray(g_i, dtype=np.float64) for g_i in g]
+
+    (_, (gx32_A, gy32_A, gc32)), (value, (gx64_A, gy64_A, gc64)) = grads(jnp.float32), grads(jnp.float64)
+    np.testing.assert_allclose(gx32_A, gx64_A, atol=1e-5 * np.max(np.abs(gx64_A)))
+    np.testing.assert_allclose(gy32_A, gy64_A, atol=1e-5 * np.max(np.abs(gy64_A)))
+    np.testing.assert_allclose(gc32, gc64, atol=1e-5 * value / c)
+
+
+@pytest.mark.parametrize("radius", [50.0, 85.0])
+def test_proper_velocity_distances_hold_past_the_hyperboloid_ceiling(radius: float) -> None:
+    """PV stores no time coordinate, so its points reach ``a = 89`` in float32, where ``Hyperboloid``'s stop at 45."""
+    x_D = np.zeros(D)
+    y_D = np.zeros(D)
+    x_D[0], y_D[1] = np.sinh(radius), np.sinh(radius - 0.3)
+    for name in ("dist", "sqdist"):
+        f32, f64 = (
+            jax.value_and_grad(getattr(ProperVelocity(dtype=t), name), argnums=(0, 1))(
+                jnp.asarray(x_D, t), jnp.asarray(y_D, t), 1.0
+            )
+            for t in (jnp.float32, jnp.float64)
+        )
+        np.testing.assert_allclose(float(f32[0]), float(f64[0]), rtol=1e-6)
+        assert all(np.all(np.isfinite(np.asarray(g))) for g in f32[1])

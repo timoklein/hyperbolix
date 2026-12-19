@@ -10,7 +10,7 @@ epsilon of the dtype ([Numerical stability](index.md)).
 | Model | float32 | float64 | What sets the limit |
 |---|---|---|---|
 | `Hyperboloid` | no fixed radius: the error grows with `a` ([Hyperboloid](limits-by-manifold.md#hyperboloid)); coordinates overflow at `a ≈ 45` | overflow at `a ≈ 356` | the rounding of the stored point, `eps · sinh(a) / √c` |
-| `ProperVelocity` | as `Hyperboloid` | as `Hyperboloid` | its operations run on the hyperboloid, and the conversion is exact |
+| `ProperVelocity` | as `Hyperboloid`, but `dist` and `sqdist` stay finite up to `a ≈ 88` | as `Hyperboloid` | its operations run on the hyperboloid, and the conversion is exact |
 | `Poincare` | `a = 12.65` | `a = 27.73` | beyond it a point cannot be told from the boundary |
 | `Stereographic`, `c > 0` | as `Poincare` | as `Poincare` | the same coordinates |
 | `Klein` | `a = 6.32` | `a = 13.86` | half the ball's radius, and an error that grows as `e^(2a)` |
