@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [2.1.0] - 2026-12-17
+## [2.1.0] - 2026-12-19
 
 ### Breaking changes
 - `sqdist(x, y, c)` is now part of the `Manifold` protocol. A user-defined manifold without it no longer passes `isinstance(m, Manifold)`, and `frechet_variance` and `ProductManifold.sqdist` raise `AttributeError` for it; building a `ProductManifold` with it as a factor, and the other methods of that product, still work. Add a `sqdist` method ([example](migration-2.0.md#from-20-to-21-a-custom-manifold-needs-sqdist)).
