@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- The source distribution is written in the pax tar format, which PyPI will require for new uploads; 2.1.0 was uploaded with GNU-style headers. Building from source now needs `uv_build` 0.13.0 or newer.
+
 ## [2.1.0] - 2026-12-19
 
 ### Breaking changes

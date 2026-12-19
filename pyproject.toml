@@ -1,7 +1,8 @@
 # GENERAL
 
 [build-system]
-requires = ["uv_build>=0.10.0,<0.13.0"]
+# Floor: uv_build writes the source distribution in pax tar format, which PyPI will require, from 0.13.0 on.
+requires = ["uv_build>=0.13.0,<0.15.0"]
 build-backend = "uv_build"
 
 [project]
