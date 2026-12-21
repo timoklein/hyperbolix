@@ -39,6 +39,8 @@ from ..utils.math_utils import (
     _arsinhc,
     _arsinhc_series,
     _cosh_sqrt,
+    _frame_divisor_floor,
+    _max_and_sq_over_pow2,
     _origin_series_mask,
     _pow2_divisor,
     _safe_sq_norm_and_norm,
@@ -329,14 +331,8 @@ def _scalar_mul(r: float | Float[Array, ""], x: Float[Array, "dim_plus_1"], c: S
 
 
 def _divisor_floor(dtype) -> float:
-    """Smallest rescaling divisor of the frame's reductions: ``2**(minexp // 3)`` (2^-42 float32, 2^-340 float64).
-
-    With it ``lo**2`` stays far above the smallest normal number, so ``(sq*lo)*lo`` with ``sq = sum((v/lo)**2)``
-    is the polynomial ``sum(v**2)`` in value and in its first and second derivatives under both modes. Do not
-    lower it to the smallest normal number (the divisor of ``safe_norm``): float32 Hessians at tiny norms go
-    wrong. A vector whose largest entry is below 2.5e-32 (float32; 1e-258 float64) loses its smallest squares.
-    """
-    return 2.0 ** (-((-jnp.finfo(dtype).minexp) // 3))
+    """Smallest rescaling divisor of the frame's reductions (``_frame_divisor_floor``)."""
+    return _frame_divisor_floor(dtype)
 
 
 def _scaled_sq(v_D: Float[Array, "dim"]) -> tuple[Float[Array, ""], Float[Array, "dim"], Float[Array, ""]]:
@@ -344,13 +340,11 @@ def _scaled_sq(v_D: Float[Array, "dim"]) -> tuple[Float[Array, ""], Float[Array,
 
     ``safe_norm``'s rescaled reduction with the divisor floored at ``_divisor_floor``. The norm is
     ``lo*sqrt(sq)``; the polynomial ``sum(v**2)`` is ``(sq*lo)*lo``, which has the right second derivative at
-    the zero vector, where the square of a norm has a zero one. ``lo`` is a constant for autodiff; the
-    ``stop_gradient`` sits on the vector, before ``abs`` and ``max``, so neither has a backward traced.
+    the zero vector, where the square of a norm has a zero one. ``lo`` is a constant for autodiff, and ``sq`` is
+    reduced beside the max in one read of ``v`` (``_max_and_sq_over_pow2``).
     """
-    scale = jnp.max(jnp.abs(jax.lax.stop_gradient(v_D)), axis=-1)
-    lo = jnp.maximum(_pow2_divisor(scale), jnp.asarray(_divisor_floor(v_D.dtype), dtype=v_D.dtype))
-    u_D = v_D / lo
-    return lo, u_D, jnp.sum(u_D**2, axis=-1)
+    _, lo, sq = _max_and_sq_over_pow2(True, v_D)
+    return lo, v_D / lo, sq
 
 
 def _half_angle_scalars(

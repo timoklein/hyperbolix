@@ -432,7 +432,7 @@ def test_addition_denominator_small_operand_second_derivatives(model, op, c, rad
 
 @pytest.mark.parametrize(
     ("name", "kept"),
-    [("denominator", 2), ("stereographic_addition", 1), ("poincare_ptransp", 1)],
+    [("denominator", 2), ("stereographic_addition", 1), ("stereographic_ptransp", 1), ("poincare_ptransp", 0)],
 )
 def test_denominator_backward_keeps_no_extra_vectors(name, kept, capsys):
     """The literal ``c ≤ 0`` form must not make the backward pass keep extra ``(D,)`` vectors.
@@ -441,7 +441,9 @@ def test_denominator_backward_keeps_no_extra_vectors(name, kept, capsys):
     inputs only (and, called on its own, the signed sum of the ``c > 0`` form). Selecting the factors
     (``where(·, w, x) * where(·, w, y)``) kept both selected vectors as well: the compiled temp memory of
     ``value_and_grad`` of Poincaré ``ptransp`` and Stereographic ``addition`` rose 1.18-1.29x (float32, B = 2048).
-    Poincaré ``ptransp`` builds the ``c ≤ 0`` branch too (``_gyration`` dispatches on a traced ``c``).
+    Stereographic ``ptransp`` builds the ``c ≤ 0`` branch inside ``_gyration`` (it dispatches on a traced ``c``);
+    Poincaré ``ptransp`` passes ``positive_c`` to ``_gyration``, so it builds only the ``c > 0`` form and its
+    denominator keeps no vector at all.
 
     Counted from ``jax.ad_checkpoint.print_saved_residuals``: the vectors the denominator itself keeps, arguments
     and quotients excluded. Which residuals JAX keeps for the rest of an op is its own choice and changes between
@@ -460,6 +462,10 @@ def test_denominator_backward_keeps_no_extra_vectors(name, kept, capsys):
         "denominator": (lambda x, y, c: _mobius_denominator(x, y, c, sign=1), (x_D, y_D, jnp.float32(-1.0))),
         "stereographic_addition": (hj.manifolds.Stereographic(dtype=jnp.float32).addition, (x_D, y_D, jnp.float32(-1.0))),
         "poincare_ptransp": (hj.manifolds.Poincare(dtype=jnp.float32).ptransp, (x_D, y_D, z_D, jnp.float32(1.0))),
+        "stereographic_ptransp": (
+            hj.manifolds.Stereographic(dtype=jnp.float32).ptransp,
+            (x_D, y_D, z_D, jnp.float32(-1.0)),
+        ),
     }
     fn, args = cases[name]
     capsys.readouterr()
@@ -470,7 +476,11 @@ def test_denominator_backward_keeps_no_extra_vectors(name, kept, capsys):
         for line in lines
         if line.startswith("f32[16]") and line.endswith("(_mobius_denominator)") and " output of div " not in line
     ]
-    assert vectors, "no residual attributed to the denominator (it keeps w): the output format changed?\n" + "\n".join(lines)
+    if kept:
+        msg = "no residual attributed to the denominator (it keeps w): the output format changed?\n"
+        assert vectors, msg + "\n".join(lines)
+    else:  # the format check comes from another line of the same op
+        assert any(line.endswith("(_gyration)") for line in lines), "no residual attributed to _gyration\n" + "\n".join(lines)
     assert len(vectors) <= kept, "\n".join(vectors)
 
 

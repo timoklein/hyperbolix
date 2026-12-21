@@ -216,6 +216,128 @@ def smooth_clamp(
     )
 
 
+@functools.cache
+def _one_pass_scales(dtype_name: str, n: int) -> tuple[tuple[int, int, int], tuple[int, int]] | None:
+    """Exponents ``(c_hi, 0, c_lo)`` of ``_max_and_sq_over_pow2``'s three sums, and thresholds ``(t_hi, t_lo)`` on ``log2 m``.
+
+    The sum at scale ``2**-c`` is used for rows whose largest magnitude ``m`` has ``log2 m`` in ``[c - a, c + b]``: there
+    the largest square is at least ``2**-2a``, so the squares that fall below the smallest normal number (rounded
+    gradually on a GPU, flushed to zero on a CPU) together stay below the sum's rounding, and ``n`` squares stay below
+    ``2**(maxexp - 2)``. The three windows overlap and cover every finite magnitude, subnormal ones included. ``None``
+    where three windows cannot do that: float32 rows longer than 64 entries, dtypes narrower than float32.
+    """
+    fi = np.finfo(np.dtype(dtype_name))
+    log2_n = max(1, math.ceil(math.log2(max(n, 1))))
+    min_exp = fi.minexp - fi.nmant  # log2 of the smallest subnormal
+    a = (-fi.minexp - (fi.nmant + 1) - 2 - log2_n) // 2
+    b = (fi.maxexp - 2 - log2_n) // 2
+    c_hi, c_lo = fi.maxexp - b, min_exp + a
+    if a < 8 or b < 8 or c_hi - a > b - 4 or c_lo + b < -a + 4:
+        return None
+    return (c_hi, 0, c_lo), ((c_hi - a + b) // 2, (c_lo + b - a) // 2)
+
+
+def _frame_divisor_floor(dtype) -> float:
+    """Smallest rescaling divisor of the hyperboloid frame: ``2**-((-minexp) // 3)`` (2^-42 float32, 2^-340 float64).
+
+    With it ``lo**2`` stays far above the smallest normal number, so ``(sq*lo)*lo`` with ``sq = sum((v/lo)**2)``
+    is the polynomial ``sum(v**2)`` in value and in its first and second derivatives under both modes. Do not
+    lower it to the smallest normal number (the divisor of ``safe_norm``): float32 Hessians at tiny norms go
+    wrong. ``_max_and_sq_over_pow2`` keeps the squares of a vector whose largest entry lies below the floor; its literal
+    two-pass fallback (float32 rows past 64 entries, float16, bfloat16) loses the smallest of them once that entry is
+    below 2.5e-32 (float32; 6.6e-257 float64).
+    """
+    return 2.0 ** (-((-jnp.finfo(dtype).minexp) // 3))
+
+
+def _combine_pow2_sums(
+    sums: tuple[Array, Array, Array], plan: tuple[tuple[int, int, int], tuple[int, int]], m: Array, divisor: Array
+) -> Array:
+    """``Σ(v/divisor)²`` from the three fixed-scale sums ``Σ(v·2**-c)²``, for ``m = max|v|``.
+
+    Picks the sum whose scale keeps the row's largest square in range and rescales it by the exact power of two
+    ``(2**c/divisor)²``. A non-finite ``m`` takes the unscaled sum, so ``inf`` and NaN pass through as in ``Σ(v/1)²``.
+    The unselected rescales are set to 1, so an unselected sum that overflowed stays out of the result.
+    """
+    (c_hi, c_mid, c_lo), (t_hi, t_lo) = plan
+    sum_hi, sum_mid, sum_lo = sums
+    dtype = sum_mid.dtype
+    pow2 = lambda e: jnp.asarray(2.0**e, dtype=dtype)  # noqa: E731
+    use_hi = (m >= pow2(t_hi)) & (m <= jnp.finfo(dtype).max)
+    use_lo = m < pow2(t_lo)  # False on NaN
+    one = jnp.ones_like(divisor)
+    r_hi = jnp.where(use_hi, pow2(c_hi) / divisor, one)
+    r_mid = jnp.where(use_hi | use_lo, one, pow2(c_mid) / divisor)
+    r_lo = jnp.where(use_lo, pow2(c_lo) / divisor, one)
+    return jnp.where(use_hi, (sum_hi * r_hi) * r_hi, jnp.where(use_lo, (sum_lo * r_lo) * r_lo, (sum_mid * r_mid) * r_mid))
+
+
+def _max_and_sq_over_pow2(frame_floor: bool, v: Array) -> tuple[Array, Array, Array]:
+    """``m = max|v|``, ``d = 2**floor(log2 m)`` (floored at ``_frame_divisor_floor`` if ``frame_floor``) and ``Σ(v/d)²``.
+
+    Over the last axis. ``d`` comes from ``m``, so the literal ``Σ(v/d)²`` waits for the ``max`` reduction, and under
+    XLA's GPU fusion that dependent reduction is a second pass over ``v`` in memory. Here three sums of squares at fixed
+    power-of-two scales (``_one_pass_scales``) are reduced beside the ``max``, which XLA fuses into one read of ``v``,
+    and ``_combine_pow2_sums`` rescales the one that fits the row by an exact power of two. Scaling by a power of two
+    rounds nothing, and each sum is the same reduction as the literal one, so the value is ``Σ(v/d)²`` wherever that is
+    a normal number. Do not merge the sums into one variadic ``lax.reduce``: XLA:CPU sums it in sequence, which loses
+    accuracy over long rows, and its GPU kernel is slower than the sibling reductions. The CPU, and rows the windows do
+    not cover (float32 past 64 entries, float16, bfloat16), take the literal two-pass form. The backend is the one the
+    computation is compiled for: an eager call follows the default device, not the device ``v`` lives on.
+
+    ``m`` and ``d`` are constants for autodiff (``stop_gradient``, whose zero tangents never meet an inf or NaN).
+    """
+    m = jax.lax.stop_gradient(jnp.max(jnp.abs(v), axis=-1))
+    d = _pow2_divisor(m)
+    if frame_floor:
+        d = jnp.maximum(d, jnp.asarray(_frame_divisor_floor(v.dtype), dtype=v.dtype))
+    if _one_pass_plan(v) is None:
+        return m, d, _sq_over_divisor(v, m, d)
+    return m, d, _sq_over_pow2(v, m, d)
+
+
+@jax.custom_jvp
+def _sq_over_pow2(v: Array, m: Array, d: Array) -> Array:
+    """``Σ(v/d)²`` for ``m = max|v|`` and a constant power of two ``d``; one read of ``v`` off the CPU.
+
+    A CPU is bound by arithmetic, not by reads, so the three sums cost more there than the read they save: it keeps
+    the literal form (and its values). Every other backend takes the one-read form.
+
+    Autodiff: the tangent is JAX's own derivative of the literal form with ``m`` and ``d`` held constant, so every
+    derivative order is that of ``Σ(v/d)²``. Differentiating the fixed-scale sums instead would overflow float32: the
+    scale-up sum's tangent ``2·(v·s)·(dv·s)`` passes ``finfo.max`` before the rescale brings it back.
+    """
+    return jax.lax.platform_dependent(v, m, d, cpu=_sq_over_divisor, default=_sq_over_pow2_one_pass)
+
+
+@_sq_over_pow2.defjvp
+def _sq_over_pow2_jvp(primals, tangents):
+    v, m, d = primals
+    dv, _, _ = tangents  # m and d come from stop_gradient: their tangents are zero
+    m_c, d_c = jax.lax.stop_gradient(m), jax.lax.stop_gradient(d)
+    _, dsq = jax.jvp(lambda u: _sq_over_divisor(u, m_c, d_c), (v,), (dv,))
+    return _sq_over_pow2(v, m, d), dsq
+
+
+def _one_pass_plan(v: Array) -> tuple[tuple[int, int, int], tuple[int, int]] | None:
+    if v.dtype not in (jnp.float32, jnp.float64):
+        return None
+    return _one_pass_scales(jnp.dtype(v.dtype).name, int(v.shape[-1]))
+
+
+def _sq_over_divisor(v: Array, m: Array, d: Array) -> Array:
+    """The literal ``Σ(v/d)²``; ``m`` is unused (same signature as ``_sq_over_pow2_one_pass``)."""
+    del m
+    return jnp.sum((v / d[..., None]) ** 2, axis=-1)
+
+
+def _sq_over_pow2_one_pass(v: Array, m: Array, d: Array) -> Array:
+    """``Σ(v/d)²`` from three sums at fixed power-of-two scales that do not wait for ``m = max|v|``."""
+    plan = _one_pass_plan(v)
+    sums = tuple(jnp.sum((v * jnp.asarray(2.0**-c, dtype=v.dtype)) ** 2, axis=-1) for c in plan[0])
+    return _combine_pow2_sums(sums, plan, m, d)
+
+
 def _pow2_divisor(m: Float[Array, "..."]) -> Float[Array, "..."]:
     """``2**floor(log2 m)``, the exact power-of-two divisor of the safe-norm family.
 
@@ -294,10 +416,9 @@ def _safe_sq_norm_and_norm(v: Float[Array, "... n"]) -> tuple[Float[Array, "..."
         ``(‖v‖², ‖v‖)``, each of shape ``v.shape[:-1]``; ``‖v‖²`` is ``finfo.max`` where it would overflow, ``‖v‖``
             keeps ``safe_norm``'s range.
     """
-    scale = jax.lax.stop_gradient(jnp.max(jnp.abs(v), axis=-1))
+    # max|v|, its power-of-two divisor (constants for autodiff) and Σ(v/divisor)² in one read of v (`_max_and_sq_over_pow2`).
+    scale, divisor, sq = _max_and_sq_over_pow2(False, v)
     is_zero = scale == 0.0
-    divisor = _pow2_divisor(scale)
-    sq = jnp.sum((v / divisor[..., None]) ** 2, axis=-1)
     # Double-where, first half: sqrt'(0) = inf would become 0*inf = NaN in the VJP below.
     sq_safe = jnp.where(is_zero, jnp.ones_like(sq), sq)
     # Double-where, second half: exact 0 forward, exactly-zero VJP at v = 0.

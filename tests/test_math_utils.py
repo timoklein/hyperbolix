@@ -1436,3 +1436,87 @@ def test_cosh_sqrt_in_bfloat16_matches_float64_across_the_seam():
         z = np.sqrt(float(x))
         assert float(g1(x)) == pytest.approx(np.sinh(z) / (2 * z), rel=4 * float(jnp.finfo(bf16).eps))
         assert np.isfinite(float(g2(x)))
+
+
+def _rows_across_the_dtype_range(dtype, dim: int, n_rows: int, seed: int) -> np.ndarray:
+    """Rows whose entries share a random binary exponent from the smallest subnormal to the largest finite number.
+
+    Each row's entries spread over 2**-30..1 of its largest one, so some squares fall far below the row's largest
+    square. Rows of 0, inf and NaN (at the first, a middle and the last position) are appended.
+    """
+    fi = np.finfo(dtype)
+    rng = np.random.default_rng(seed)
+    top_e = rng.integers(fi.minexp - fi.nmant, fi.maxexp, size=(n_rows, 1))
+    rel_e = -rng.integers(0, 31, size=(n_rows, dim))
+    sign = rng.choice([-1.0, 1.0], size=(n_rows, dim))
+    mant = rng.uniform(1.0, 2.0, size=(n_rows, dim))
+    with np.errstate(over="ignore", under="ignore"):
+        rows = (sign * np.ldexp(mant, np.clip(top_e + rel_e, fi.minexp - fi.nmant, fi.maxexp - 1)).astype(dtype)).astype(dtype)
+    special = []
+    for value in (0.0, np.inf, np.nan):
+        for position in (0, dim // 2, dim - 1):
+            row = np.ones(dim, dtype=dtype)
+            row[position] = value
+            special.append(row)
+    special.append(np.zeros(dim, dtype=dtype))
+    special.append(np.full(dim, fi.max, dtype=dtype))
+    return np.concatenate([rows, np.stack(special)])
+
+
+@pytest.mark.parametrize(
+    ("dtype", "dim"),
+    [(np.float32, 1), (np.float32, 3), (np.float32, 32), (np.float32, 64), (np.float64, 32), (np.float64, 4096)],
+)
+def test_the_one_pass_sum_of_squares_equals_the_literal_one(dtype, dim: int, on_gpu):
+    """The fixed-scale sums give ``Σ(v/d)²`` bit for bit, ``d`` the power of two at ``max|v|``.
+
+    Only GPUs and other non-CPU backends run the one-pass form, so the test calls it directly: on CPU both forms
+    reduce in the same order, and since every rescale is an exact power of two, any difference is a window that
+    does not cover the row. On a GPU the fused sums may be reduced in another order, so there the bound is the
+    rounding of a sum. inf and NaN must come out as in the literal form.
+    """
+    from hyperbolix.utils.math_utils import _pow2_divisor, _sq_over_divisor, _sq_over_pow2_one_pass
+
+    v = jnp.asarray(_rows_across_the_dtype_range(dtype, dim, 4000, seed=dim))
+    m = jnp.max(jnp.abs(v), axis=-1)
+    d = _pow2_divisor(m)
+    literal = np.asarray(jax.jit(_sq_over_divisor)(v, m, d))
+    one_pass = np.asarray(jax.jit(_sq_over_pow2_one_pass)(v, m, d))
+    if not on_gpu:
+        np.testing.assert_array_equal(one_pass, literal)
+        return
+    np.testing.assert_array_equal(np.isfinite(one_pass), np.isfinite(literal))
+    np.testing.assert_array_equal(np.isnan(one_pass), np.isnan(literal))
+    finite = np.isfinite(literal) & (literal >= np.finfo(dtype).tiny)
+    np.testing.assert_allclose(one_pass[finite], literal[finite], rtol=2 * np.log2(2 * dim) * np.finfo(dtype).eps)
+
+
+@pytest.mark.parametrize(("dtype", "dim"), [(np.float32, 32), (np.float32, 64), (np.float64, 32)])
+def test_the_one_pass_sum_of_squares_is_accurate_below_the_frame_floor(dtype, dim: int):
+    """With the hyperboloid frame's floor, ``d`` lies above ``max|v|`` for tiny rows; the sum stays accurate there.
+
+    The literal ``Σ(v/d)²`` divides before squaring and loses the squares that fall below the smallest normal number;
+    the one-pass form rescales a sum taken at a scale that keeps them. Rows span every largest entry below the floor
+    for which ``Σ(v/d)²`` is still a normal number (below that the result itself underflows in either form).
+    Reference: the sum in numpy's extended precision.
+    """
+    from hyperbolix.utils.math_utils import (
+        _frame_divisor_floor,
+        _pow2_divisor,
+        _sq_over_divisor,
+        _sq_over_pow2_one_pass,
+    )
+
+    fi = np.finfo(dtype)
+    floor_e = int(np.log2(_frame_divisor_floor(dtype)))
+    rng = np.random.default_rng(dim)
+    top_e = rng.integers(floor_e + (fi.minexp + 8) // 2, floor_e, size=(4000, 1))
+    v_np = (rng.normal(size=(4000, dim)) * np.ldexp(1.0, top_e)).astype(dtype)
+    v = jnp.asarray(v_np)
+    m = jnp.max(jnp.abs(v), axis=-1)
+    d = jnp.maximum(_pow2_divisor(m), jnp.asarray(_frame_divisor_floor(dtype), dtype=dtype))
+    want = np.sum((v_np.astype(np.longdouble) / np.asarray(d).astype(np.longdouble)[:, None]) ** 2, axis=-1)
+    rel_one_pass = np.abs(np.asarray(jax.jit(_sq_over_pow2_one_pass)(v, m, d)).astype(np.longdouble) - want) / want
+    rel_literal = np.abs(np.asarray(jax.jit(_sq_over_divisor)(v, m, d)).astype(np.longdouble) - want) / want
+    assert rel_one_pass.max() <= 4 * fi.eps, f"max relative error {rel_one_pass.max():.3g}"
+    assert np.all(rel_one_pass <= np.maximum(rel_literal, 4 * fi.eps))

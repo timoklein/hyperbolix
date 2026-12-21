@@ -355,7 +355,7 @@ def _ptransp(
     """
     lambda_x = _conformal_factor(x, c)
     lambda_y = _conformal_factor(y, c)
-    return _gyration(y, -x, v, c) * (lambda_x / lambda_y)
+    return _gyration(y, -x, v, c, positive_c=True) * (lambda_x / lambda_y)
 
 
 def _ptransp_0(v: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
