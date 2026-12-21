@@ -1170,8 +1170,9 @@ def _ptransp(
     res_s_D = _ptransp_spatial(v[1:], x, y, c)
     # Divide first: the unscaled dot product can overflow while the tangent is representable.
     # An overflowed or NaN x₀ gives a NaN spatial part (the frame takes such a pair, see `near_sel`), and the dot
-    # carries it into the time slot.
-    res0 = jnp.dot(y[1:] / y[0], res_s_D, precision=MATMUL_PRECISION)
+    # carries it into the time slot. Barrier on `res0` keeps XLA:GPU from pulling the dot reduction into the
+    # trailing concatenate fusion (where it lowers to a serial one-thread-per-row loop).
+    res0 = lax.optimization_barrier(jnp.dot(y[1:] / y[0], res_s_D, precision=MATMUL_PRECISION))
     return jnp.concatenate([res0[None], res_s_D])
 
 

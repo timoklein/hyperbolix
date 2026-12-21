@@ -520,13 +520,18 @@ def test_gpu_hlo_memory_traffic_regressions(on_gpu):
     )
     # Scalar x0 avoids re-reducing res_rest inside _proj.
     assert traffic_ratio(lambda v, c: jax.vmap(h.expmap_0, in_axes=(0, None))(v, c), (h33, c_s), B * (2 * 33) * 4) <= 1.70
-    # De-materialized _ptransp_spatial drops 2 full (B, D) intermediates (4.2x vs 6.15x).
-    assert (
-        traffic_ratio(
-            lambda v, x, y, c: jax.vmap(h.ptransp, in_axes=(0, 0, 0, None))(v, x, y, c), (h33, h33, h33, c_s), B * (4 * 33) * 4
-        )
-        <= 4.60
+    # Unified _ptransp_spatial + barrier(res0): lower traffic than v2.1.0 (4.83x vs 6.09x) and no reduction pulled
+    # into a concatenate fusion (which XLA:GPU lowers to a serial lane-0 loop).
+    h_ptransp_compiled = (
+        jax.jit(lambda v, x, y, c: jax.vmap(h.ptransp, in_axes=(0, 0, 0, None))(v, x, y, c))
+        .lower(h33, h33, h33, c_s)
+        .compile()
     )
+    h_ptransp_ca = h_ptransp_compiled.cost_analysis()
+    if isinstance(h_ptransp_ca, list):
+        h_ptransp_ca = h_ptransp_ca[0]
+    assert h_ptransp_ca["bytes accessed"] / (B * (4 * 33) * 4) <= 5.20
+    assert not any("concatenate" in blk and "reduce(" in blk for blk in h_ptransp_compiled.as_text().split("\n\n"))
     # positive_c=True eliminates the c <= 0 reduction pass in Poincare ptransp and gyration.
     assert (
         traffic_ratio(
