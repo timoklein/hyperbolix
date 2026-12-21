@@ -1546,3 +1546,47 @@ def test_atanh_far_and_tanh_far_match_full_functions_above_seam():
         xs_t = jnp.linspace(0.25, 10.0, 512, dtype=dtype)
         xs_t = jnp.concatenate([-xs_t, xs_t])
         np.testing.assert_array_equal(np.asarray(_tanh_far(xs_t)), np.asarray(tanh(xs_t)))
+
+
+def test_scalar_math_utils_remat_keeps_minimal_ad_residuals(capsys):
+    """Scalar/elementwise ``math_utils`` helpers save only their inputs on reverse-mode AD tapes."""
+    from jax.ad_checkpoint import print_saved_residuals
+
+    from hyperbolix.utils.math_utils import _arctanc_series, _arsinhc_series, _artanhc_series, _tanhc_series, safe_sqrt
+
+    x = jnp.ones((16,), dtype=jnp.float32) * 0.5
+    unary = [
+        ("safe_sqrt", safe_sqrt, x),
+        ("cosh", cosh, x),
+        ("sinh", sinh, x),
+        ("acosh", acosh, x + 1.5),
+        ("atanh", atanh, x),
+        ("tanh", tanh, x),
+        ("_tanhc", _tanhc, x),
+        ("_tanhc_series", _tanhc_series, x * 0.05),
+        ("_tanc", _tanc, x),
+        ("_artanhc", _artanhc, x),
+        ("_artanhc_series", _artanhc_series, x * 0.05),
+        ("_arctanc", _arctanc, x),
+        ("_arctanc_series", _arctanc_series, x * 0.05),
+        ("_sinhc", _sinhc, x),
+        ("_cosh_sqrt", _cosh_sqrt, x),
+        ("_arsinhc", _arsinhc, x),
+        ("_arsinhc_series", _arsinhc_series, x * 0.05),
+    ]
+    for name, fn, arg in unary:
+        capsys.readouterr()
+        print_saved_residuals(fn, arg)
+        lines = [line for line in capsys.readouterr().out.splitlines() if line.strip()]
+        assert len(lines) == 1, f"{name} saved {len(lines)} residuals instead of 1:\n" + "\n".join(lines)
+        # Forward, first, and both second-derivative modes stay finite at the origin and past the seam.
+        for pt in (arg, jnp.zeros_like(arg) if name != "acosh" else jnp.ones_like(arg) * 1.5):
+            assert jnp.all(jnp.isfinite(fn(pt))), name
+            assert jnp.all(jnp.isfinite(jax.grad(lambda u, f=fn: jnp.sum(f(u)))(pt))), name
+            assert jnp.all(jnp.isfinite(jax.jacfwd(jax.grad(lambda u, f=fn: jnp.sum(f(u))))(pt))), name
+            assert jnp.all(jnp.isfinite(jax.jacrev(jax.grad(lambda u, f=fn: jnp.sum(f(u))))(pt))), name
+
+    capsys.readouterr()
+    print_saved_residuals(safe_hypot, x, x)
+    lines = [line for line in capsys.readouterr().out.splitlines() if line.strip()]
+    assert len(lines) == 2, f"safe_hypot saved {len(lines)} residuals instead of 2:\n" + "\n".join(lines)

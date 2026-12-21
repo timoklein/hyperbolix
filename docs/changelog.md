@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `hyperboloid_residual` averages only the spatial coordinates before rebuilding the time coordinate via `spatial_to_hyperboloid`, avoiding a discarded ambient time-slot average and reducing concatenate fusions on GPU.
 - `math_utils.asinh` and `math_utils.acosh` delegate directly to JAX's built-in `jnp.arcsinh` and `jnp.arccosh` (overflow-safe JVPs upstream since JAX 0.12.1), removing two custom JVPs.
 - `math_utils._tanhc` and `math_utils._artanhc` call far-branch helpers without the unreachable `|x| < 1/8` Maclaurin series (bitwise identical above the `1/4` seam), and `Poincare.logmap_0` uses a single `sqrt`.
+- Scalar/elementwise `math_utils` helpers (`tanh`, `atanh`, `sinh`, `cosh`, `acosh`, `safe_sqrt`, `safe_hypot`, `_even_ratio` ratios, and Maclaurin series helpers) are wrapped with `jax.checkpoint(..., prevent_cse=False)` so reverse-mode AD saves only their inputs instead of 15–25 internal intermediates per call (eliminating per-intermediate `dynamic_update_slice` residual kernels inside `lax.scan` / `nnx.scan` while leaving non-scan `value_and_grad` unchanged). Values and derivatives agree to floating-point rounding (up to ~1.7e-7 relative on float32 composite layers on CPU and ~3.8e-7 on GPU because XLA fuses the rematerialized backward differently).
 
 ## [2.1.0] - 2026-12-19
 

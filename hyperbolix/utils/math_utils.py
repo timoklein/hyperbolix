@@ -29,6 +29,18 @@ def _jit[**P, R](fun: Callable[P, R], **jit_kwargs) -> Callable[P, R]:
     return jax.jit(fun, **jit_kwargs)
 
 
+def _remat[**P, R](fun: Callable[P, R]) -> Callable[P, R]:
+    """``jax.checkpoint(..., prevent_cse=False)`` keeping the wrapped function's declared type.
+
+    Scalar/elementwise helpers with Horner series, branch masks, or ``expm1``/``log1p`` rewrites
+    otherwise save 15-25 internal intermediates per call on reverse-mode tapes (inside ``lax.scan``,
+    each saved intermediate becomes a separate ``dynamic_update_slice`` kernel). Recomputing the
+    cheap scalar body from its input cuts saved residuals to the inputs while ``prevent_cse=False``
+    lets XLA fuse/CSE freely outside scans.
+    """
+    return jax.checkpoint(fun, prevent_cse=False)  # type: ignore[return-value]
+
+
 # Gradient-safety floor for norms and denominators, used library-wide: `sqrt(sum(x**2) + MIN_NORM**2)`
 # has a finite VJP at x = 0, and `floor_at(denom, MIN_NORM)` keeps a division finite. `MIN_NORM**2 = 1e-30`
 # is still a normal float32 number (smallest normal 1.2e-38), so squaring it does not flush to zero.
@@ -506,6 +518,7 @@ def _safe_sq_norm_and_norm(v: Float[Array, "... n"]) -> tuple[Float[Array, "..."
 
 
 @_jit
+@_remat
 def safe_hypot(p: Float[Array, "..."], q: Float[Array, "..."]) -> Float[Array, "..."]:
     """``sqrt(p² + q²)`` without intermediate overflow or underflow.
 
@@ -572,6 +585,7 @@ def safe_hypot_norm(v: Float[Array, "... n"], q: Float[Array, "..."]) -> Float[A
 
 
 @_jit
+@_remat
 def safe_sqrt(x: Float[Array, "..."]) -> Float[Array, "..."]:
     """``sqrt(x)`` with an exactly zero derivative at ``x = 0`` instead of ``inf``.
 
@@ -719,6 +733,7 @@ def _exp_overflow_bound(dtype) -> float:
 
 
 @_jit
+@_remat
 def cosh(x: Float[Array, "..."]) -> Float[Array, "..."]:
     """Hyperbolic cosine with its argument clipped where ``exp(x)`` overflows.
 
@@ -747,6 +762,7 @@ def cosh(x: Float[Array, "..."]) -> Float[Array, "..."]:
 
 
 @_jit
+@_remat
 def sinh(x: Float[Array, "..."]) -> Float[Array, "..."]:
     """Hyperbolic sine with its argument clipped where ``exp(x)`` overflows.
 
@@ -789,6 +805,7 @@ def asinh(x: Float[Array, "..."]) -> Float[Array, "..."]:
 
 
 @_jit
+@_remat
 def acosh(x: Float[Array, "..."]) -> Float[Array, "..."]:
     """Inverse hyperbolic cosine with its argument floored at ``1 + 10·eps``.
 
@@ -841,6 +858,7 @@ def _atanh_margin(dtype) -> float:
 
 
 @_jit
+@_remat
 def atanh(x: Float[Array, "..."]) -> Float[Array, "..."]:
     """Inverse hyperbolic tangent with its argument clamped to ``±(1 - margin)``.
 
@@ -894,6 +912,7 @@ _TANH_EXPM1_SEAM_FLOAT64 = 0.5
 
 
 @_jit
+@_remat
 def tanh(x: Float[Array, "..."]) -> Float[Array, "..."]:
     """Hyperbolic tangent whose output stays strictly inside ``(-1, 1)``.
 
@@ -1098,6 +1117,7 @@ def _tanh_far(x: Float[Array, "..."]) -> Float[Array, "..."]:
 
 
 @_jit
+@_remat
 def _tanhc(z2: Float[Array, "..."], z: Float[Array, "..."] | None = None, cap: ArrayLike | None = None) -> Float[Array, "..."]:
     """``tanh(z)/z`` as a smooth function of ``z2 = z²``, with every derivative finite and exact at 0.
 
@@ -1120,6 +1140,8 @@ def _tanhc(z2: Float[Array, "..."], z: Float[Array, "..."] | None = None, cap: A
     return _even_ratio("_tanhc", z2, z, lambda z_far: cap_at(_tanh_far(z_far), cap) / z_far)
 
 
+@_jit
+@_remat
 def _tanhc_series(w: Float[Array, "..."]) -> Float[Array, "..."]:
     """The Maclaurin series of ``_tanhc`` in the signed ``w``, without the closed-form branch.
 
@@ -1135,6 +1157,7 @@ def _tanhc_series(w: Float[Array, "..."]) -> Float[Array, "..."]:
 
 
 @_jit
+@_remat
 def _tanc(z2: Float[Array, "..."], z: Float[Array, "..."] | None = None) -> Float[Array, "..."]:
     """``tan(z)/z`` as a smooth function of ``z2 = z²``, with every derivative finite and exact at 0.
 
@@ -1153,6 +1176,7 @@ def _tanc(z2: Float[Array, "..."], z: Float[Array, "..."] | None = None) -> Floa
 
 
 @_jit
+@_remat
 def _artanhc(z2: Float[Array, "..."], z: Float[Array, "..."] | None = None) -> Float[Array, "..."]:
     """``artanh(z)/z`` as a smooth function of ``z2 = z²``, with every derivative finite and exact at 0.
 
@@ -1171,6 +1195,7 @@ def _artanhc(z2: Float[Array, "..."], z: Float[Array, "..."] | None = None) -> F
 
 
 @_jit
+@_remat
 def _arctanc(z2: Float[Array, "..."], z: Float[Array, "..."] | None = None) -> Float[Array, "..."]:
     """``arctan(z)/z`` as a smooth function of ``z2 = z²``; the reflection ``_arctanc(w) = _artanhc(-w)``.
 
@@ -1185,6 +1210,7 @@ def _arctanc(z2: Float[Array, "..."], z: Float[Array, "..."] | None = None) -> F
 
 
 @_jit
+@_remat
 def _sinhc(z2: Float[Array, "..."], z: Float[Array, "..."] | None = None) -> Float[Array, "..."]:
     """``sinh(z)/z`` as a smooth function of ``z2 = z²``, with every derivative finite and exact at 0.
 
@@ -1203,6 +1229,7 @@ def _sinhc(z2: Float[Array, "..."], z: Float[Array, "..."] | None = None) -> Flo
 
 
 @_jit
+@_remat
 def _cosh_sqrt(z2: Float[Array, "..."], z: Float[Array, "..."] | None = None) -> Float[Array, "..."]:
     """``cosh(z)`` as a smooth function of ``z2 = z²``, with every derivative finite and exact at 0.
 
@@ -1221,6 +1248,7 @@ def _cosh_sqrt(z2: Float[Array, "..."], z: Float[Array, "..."] | None = None) ->
 
 
 @_jit
+@_remat
 def _arsinhc(z2: Float[Array, "..."], z: Float[Array, "..."] | None = None) -> Float[Array, "..."]:
     """``arsinh(z)/z`` as a smooth function of ``z2 = z²``, with every derivative finite and exact at 0.
 
@@ -1239,6 +1267,7 @@ def _arsinhc(z2: Float[Array, "..."], z: Float[Array, "..."] | None = None) -> F
 
 
 @_jit
+@_remat
 def _arsinhc_series(z2: Float[Array, "..."]) -> Float[Array, "..."]:
     """The Maclaurin series of ``_arsinhc`` in ``z2``, without the closed-form branch.
 
@@ -1258,6 +1287,7 @@ def _arsinhc_series(z2: Float[Array, "..."]) -> Float[Array, "..."]:
 
 
 @_jit
+@_remat
 def _artanhc_series(z2: Float[Array, "..."]) -> Float[Array, "..."]:
     """The Maclaurin series of ``_artanhc`` in ``z2``, without the closed-form branch.
 
@@ -1270,6 +1300,7 @@ def _artanhc_series(z2: Float[Array, "..."]) -> Float[Array, "..."]:
 
 
 @_jit
+@_remat
 def _arctanc_series(z2: Float[Array, "..."]) -> Float[Array, "..."]:
     """The Maclaurin series of ``_arctanc`` in ``z2``, without the closed-form branch.
 
