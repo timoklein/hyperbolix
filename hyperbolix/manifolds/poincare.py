@@ -337,7 +337,7 @@ def _logmap_0(y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]
     # sum of squares: a ball point cannot overflow it. `keepdims` as in _scalar_mul.
     y_sq = jnp.sum(y**2, axis=-1, keepdims=True)
     z_sq = c * y_sq
-    z = jnp.sqrt(_origin_far_c(z_sq, c)) * jnp.sqrt(jnp.where(_origin_series_mask(z_sq), jnp.ones_like(y_sq), y_sq))
+    z = jnp.sqrt(jnp.where(_origin_series_mask(z_sq), jnp.ones_like(z_sq), z_sq))
     res = _artanhc(z_sq, z) * y
     return res
 
@@ -355,7 +355,7 @@ def _ptransp(
     """
     lambda_x = _conformal_factor(x, c)
     lambda_y = _conformal_factor(y, c)
-    return _gyration(y, -x, v, c) * (lambda_x / lambda_y)
+    return _gyration(y, -x, v, c, positive_c=True) * (lambda_x / lambda_y)
 
 
 def _ptransp_0(v: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
@@ -1070,7 +1070,7 @@ class Poincare(ManifoldBase):
         self, x: Float[Array, "dim"], y: Float[Array, "dim"], z: Float[Array, "dim"], c: ScalarCurvature
     ) -> Float[Array, "dim"]:
         """Compute gyration gyr[x,y]z to restore commutativity."""
-        return _gyration(self._cast(x), self._cast(y), self._cast(z), self._cast_c(c))
+        return _gyration(self._cast(x), self._cast(y), self._cast(z), self._cast_c(c), positive_c=True)
 
     def addition(self, x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
         """Möbius gyrovector addition x ⊕ y."""

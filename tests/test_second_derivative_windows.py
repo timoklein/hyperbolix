@@ -432,7 +432,13 @@ def test_addition_denominator_small_operand_second_derivatives(model, op, c, rad
 
 @pytest.mark.parametrize(
     ("name", "kept"),
-    [("denominator", 2), ("stereographic_addition", 1), ("poincare_ptransp", 1)],
+    [
+        ("denominator", 2),
+        ("stereographic_addition", 1),
+        ("stereographic_ptransp", 1),
+        ("poincare_ptransp", 0),
+        ("poincare_gyration", 0),
+    ],
 )
 def test_denominator_backward_keeps_no_extra_vectors(name, kept, capsys):
     """The literal ``c ≤ 0`` form must not make the backward pass keep extra ``(D,)`` vectors.
@@ -441,7 +447,9 @@ def test_denominator_backward_keeps_no_extra_vectors(name, kept, capsys):
     inputs only (and, called on its own, the signed sum of the ``c > 0`` form). Selecting the factors
     (``where(·, w, x) * where(·, w, y)``) kept both selected vectors as well: the compiled temp memory of
     ``value_and_grad`` of Poincaré ``ptransp`` and Stereographic ``addition`` rose 1.18-1.29x (float32, B = 2048).
-    Poincaré ``ptransp`` builds the ``c ≤ 0`` branch too (``_gyration`` dispatches on a traced ``c``).
+    Stereographic ``ptransp`` builds the ``c ≤ 0`` branch inside ``_gyration`` (it dispatches on a traced ``c``);
+    Poincaré ``ptransp`` and ``gyration`` pass ``positive_c=True`` to ``_gyration``, so their denominator builds
+    only the ``c > 0`` form and keeps no vector at all.
 
     Counted from ``jax.ad_checkpoint.print_saved_residuals``: the vectors the denominator itself keeps, arguments
     and quotients excluded. Which residuals JAX keeps for the rest of an op is its own choice and changes between
@@ -459,7 +467,12 @@ def test_denominator_backward_keeps_no_extra_vectors(name, kept, capsys):
     cases = {
         "denominator": (lambda x, y, c: _mobius_denominator(x, y, c, sign=1), (x_D, y_D, jnp.float32(-1.0))),
         "stereographic_addition": (hj.manifolds.Stereographic(dtype=jnp.float32).addition, (x_D, y_D, jnp.float32(-1.0))),
+        "stereographic_ptransp": (
+            hj.manifolds.Stereographic(dtype=jnp.float32).ptransp,
+            (x_D, y_D, z_D, jnp.float32(-1.0)),
+        ),
         "poincare_ptransp": (hj.manifolds.Poincare(dtype=jnp.float32).ptransp, (x_D, y_D, z_D, jnp.float32(1.0))),
+        "poincare_gyration": (hj.manifolds.Poincare(dtype=jnp.float32).gyration, (x_D, y_D, z_D, jnp.float32(1.0))),
     }
     fn, args = cases[name]
     capsys.readouterr()
@@ -470,8 +483,69 @@ def test_denominator_backward_keeps_no_extra_vectors(name, kept, capsys):
         for line in lines
         if line.startswith("f32[16]") and line.endswith("(_mobius_denominator)") and " output of div " not in line
     ]
-    assert vectors, "no residual attributed to the denominator (it keeps w): the output format changed?\n" + "\n".join(lines)
+    if kept:
+        msg = "no residual attributed to the denominator (it keeps w): the output format changed?\n"
+        assert vectors, msg + "\n".join(lines)
+    else:  # format sanity check from another line of the same op
+        assert any(line.endswith("(_gyration)") for line in lines), "no residual attributed to _gyration\n" + "\n".join(lines)
     assert len(vectors) <= kept, "\n".join(vectors)
+
+
+def test_gpu_hlo_memory_traffic_regressions(on_gpu):
+    """Pin compiled XLA:GPU byte-traffic ratios of the Tier 1 speedups so fusion regressions fail loudly."""
+    if not on_gpu:
+        pytest.skip("GPU-only compiled HLO byte-traffic check")
+
+    B = 4096
+    c_s = jax.ShapeDtypeStruct((), jnp.float32)
+    p = hj.manifolds.Poincare(dtype=jnp.float32)
+    h = hj.manifolds.Hyperboloid(dtype=jnp.float32)
+
+    def traffic_ratio(fn, args, min_bytes):
+        compiled = jax.jit(fn).lower(*args).compile()
+        ca = compiled.cost_analysis()
+        if isinstance(ca, list):
+            ca = ca[0]
+        return ca["bytes accessed"] / min_bytes
+
+    x32 = jax.ShapeDtypeStruct((B, 32), jnp.float32)
+    x128 = jax.ShapeDtypeStruct((B, 128), jnp.float32)
+    h33 = jax.ShapeDtypeStruct((B, 33), jnp.float32)
+    h129 = jax.ShapeDtypeStruct((B, 129), jnp.float32)
+
+    # 2-sum _scaled_sq keeps Pass 1 at 7 <= 8 reductions (2.40x vs 2.97x / 3.35x).
+    assert (
+        traffic_ratio(lambda x, y, c: jax.vmap(h.dist, in_axes=(0, 0, None))(x, y, c), (h33, h33, c_s), B * (2 * 33 + 1) * 4)
+        <= 2.60
+    )
+    # Scalar x0 avoids re-reducing res_rest inside _proj.
+    assert traffic_ratio(lambda v, c: jax.vmap(h.expmap_0, in_axes=(0, None))(v, c), (h33, c_s), B * (2 * 33) * 4) <= 1.70
+    # De-materialized _ptransp_spatial drops 2 full (B, D) intermediates (4.2x vs 6.15x).
+    assert (
+        traffic_ratio(
+            lambda v, x, y, c: jax.vmap(h.ptransp, in_axes=(0, 0, 0, None))(v, x, y, c), (h33, h33, h33, c_s), B * (4 * 33) * 4
+        )
+        <= 4.60
+    )
+    # positive_c=True eliminates the c <= 0 reduction pass in Poincare ptransp and gyration.
+    assert (
+        traffic_ratio(
+            lambda v, x, y, c: jax.vmap(p.ptransp, in_axes=(0, 0, 0, None))(v, x, y, c), (x32, x32, x32, c_s), B * (4 * 32) * 4
+        )
+        <= 2.00
+    )
+    assert (
+        traffic_ratio(
+            lambda x, y, z, c: jax.vmap(p.gyration, in_axes=(0, 0, 0, None))(x, y, z, c),
+            (x32, x32, x32, c_s),
+            B * (4 * 32) * 4,
+        )
+        <= 2.00
+    )
+    # V1 one-pass safe_norm works at both D=32 and D=128 (> 64, pinning the c_lo fix).
+    assert traffic_ratio(lambda v, c: jax.vmap(p.expmap_0, in_axes=(0, None))(v, c), (x32, c_s), B * (2 * 32) * 4) <= 1.75
+    assert traffic_ratio(lambda v, c: jax.vmap(p.expmap_0, in_axes=(0, None))(v, c), (x128, c_s), B * (2 * 128) * 4) <= 1.75
+    assert traffic_ratio(lambda y, c: jax.vmap(h.logmap_0, in_axes=(0, None))(y, c), (h129, c_s), B * (2 * 129) * 4) <= 1.75
 
 
 # --------------------------------------------------------------------------------------------------

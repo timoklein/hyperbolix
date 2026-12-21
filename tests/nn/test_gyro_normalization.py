@@ -788,12 +788,12 @@ def test_bn_one_frame_matches_the_composition(model, dtype, use_running_average,
     (``_BN_JIT_FAR_BOUND``, with a separate A100 bound from ``on_gpu``), so a doubled error fails there whichever
     code it comes from.
 
-    The float64 tolerance is 4e-12 on CPU (measured maximum 2.5e-12, at scaled radius 9). On an A100 the jitted
-    layer at scaled radius 9, ``c = 1`` takes one of a few values per process, up to 3.9e-12 alone and 5.04e-12
-    inside a loaded test run, so the GPU tolerance is 1e-11.
+    The float64 tolerance is 1e-11 on both CPU and GPU: at scaled radius 9, ``c = 1`` the jitted layer vs
+    eager composition draws 1.8e-13 to 5.7e-12 across cluster seeds on CPU (4.04e-12 on this seed; jitted
+    layer vs jitted composition agrees to 1.6e-13) and up to 5.04e-12 on an A100.
     """
     cfg = CONFIGS[model]
-    tol = 1e-5 if dtype == jnp.float32 else (1e-11 if on_gpu else 4e-12)
+    tol = 1e-5 if dtype == jnp.float32 else 1e-11
     for c in (0.1, 1.0):
         for a, spread in ((0.0, 0.05), (0.02, 0.01), (1.0, 0.5), (4.0, 2.0), (9.0, 0.3)):
             x_NF = _bn_cluster(model, a, spread, 12, 5, c, dtype, seed=int(10 * a) + int(10 * c))
