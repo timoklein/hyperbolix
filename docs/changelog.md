@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- The source distribution is written in the pax tar format, which PyPI will require for new uploads; 2.1.0 was uploaded with GNU-style headers. Building from source now needs `uv_build` 0.13.0 or newer.
 - `Poincare.ptransp` and `Poincare.gyration` build only the `c > 0` form of their gyration denominator, as `Poincare.addition` already did, avoiding the `c ≤ 0` branch's second pass over the inputs. A `c ≤ 0` passed to the ball (outside its documented range) now takes the `c > 0` form, as in `addition`.
 - On GPUs and other non-CPU accelerators, `safe_norm` and the hyperboloid polar frame reduce the rescaled sum of squares `Σ(v/d)²` in the same read of `v` as `max|v|`: fixed-scale sibling sums (two sums in the floored hyperboloid frame up to 32 float32 entries and 65,536+ float64 entries; three sums otherwise, covering float32 and float64 rows up to 10^6 entries) are reduced beside the maximum and rescaled by an exact power of two. CPU keeps the literal two-pass form via `jax.lax.platform_dependent`. All derivatives use the literal form's tangent, matching 2.1.0 in value and derivatives (up to GPU reduction order).
 - `Hyperboloid.expmap_0` computes its time coordinate `x₀ = √(1/c + ratio·(ratio·‖v_s‖²))` directly from the already-reduced spatial squared norm instead of calling `_proj`, avoiding a re-reduction that XLA:GPU lowered to a serial lane-0 loop inside `input_concatenate_fusion`.
