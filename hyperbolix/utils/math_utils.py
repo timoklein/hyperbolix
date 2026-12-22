@@ -7,6 +7,7 @@ import functools
 import math
 from collections.abc import Callable, Sequence
 from fractions import Fraction
+from typing import Literal
 
 import jax
 import jax.nn as nn
@@ -26,6 +27,18 @@ def _jit[**P, R](fun: Callable[P, R], **jit_kwargs) -> Callable[P, R]:
     ``jax.jit`` returns and forwards ``jit_kwargs`` unchanged.
     """
     return jax.jit(fun, **jit_kwargs)
+
+
+def _remat[**P, R](fun: Callable[P, R]) -> Callable[P, R]:
+    """``jax.checkpoint(..., prevent_cse=False)`` keeping the wrapped function's declared type.
+
+    Scalar/elementwise helpers with Horner series, branch masks, or ``expm1``/``log1p`` rewrites
+    otherwise save 15-25 internal intermediates per call on reverse-mode tapes (inside ``lax.scan``,
+    each saved intermediate becomes a separate ``dynamic_update_slice`` kernel). Recomputing the
+    cheap scalar body from its input cuts saved residuals to the inputs while ``prevent_cse=False``
+    lets XLA fuse/CSE freely outside scans.
+    """
+    return jax.checkpoint(fun, prevent_cse=False)  # type: ignore[return-value]
 
 
 # Gradient-safety floor for norms and denominators, used library-wide: `sqrt(sum(x**2) + MIN_NORM**2)`
@@ -216,6 +229,201 @@ def smooth_clamp(
     )
 
 
+@functools.cache
+def _two_sum_frame_scales(dtype_name: str, n: int) -> tuple[tuple[int, int], int] | None:
+    """Exponents ``(c_hi, c_lo)`` and threshold ``t_hi`` on ``log2 m`` for the two-sum hyperboloid frame path.
+
+    Because the hyperboloid frame floors its divisor at ``_frame_divisor_floor`` (``2^-42`` float32, ``2^-340``
+    float64), setting ``c_lo`` to that floor exponent covers ``(-inf, c_lo + b]`` with zero underflow mismatch
+    against the literal ``Σ(v/d)²`` (bit-identical below the floor), and a single high scale ``c_hi`` covers
+    ``[c_hi - a, maxexp)`` whenever the two windows overlap (float32 up to 32 entries, float64 up to 65,536+).
+    Using two sums instead of three keeps a hyperboloid pair's Pass-1 reductions at ``3 + 3 + 1 = 7`` (within
+    XLA:GPU's 8-output reduction fusion limit). Returns ``None`` where three sums are needed instead.
+    """
+    fi = np.finfo(np.dtype(dtype_name))
+    log2_n = max(1, math.ceil(math.log2(max(n, 1))))
+    c_lo = -((-fi.minexp) // 3)
+    c_hi = (fi.maxexp + log2_n + 1) // 2
+    max_t_lo = c_lo + (fi.maxexp - log2_n - 1) // 2
+    min_t_hi = c_hi + math.ceil((fi.minexp + fi.nmant + 1 + log2_n) / 2)
+    if min_t_hi > max_t_lo or c_hi >= fi.maxexp or c_lo <= fi.minexp:
+        return None
+    return (c_hi, c_lo), (min_t_hi + max_t_lo) // 2
+
+
+@functools.cache
+def _one_pass_scales(dtype_name: str, n: int) -> tuple[tuple[int, int, int], tuple[int, int]] | None:
+    """Exponents ``(c_hi, 0, c_lo)`` of ``_sq_over_pow2``'s three sums, and thresholds ``(t_hi, t_lo)`` on ``log2 m``.
+
+    The sum at scale ``2**-c`` is used for rows whose largest magnitude ``m`` has ``log2 m`` in ``[c - a, c + b]``:
+    there the largest square is at least ``2**-2a``, so any squares below the smallest normal number stay below the
+    sum's rounding even under flush-to-zero, and ``n`` squares stay below ``2**(maxexp - 2)``. Setting
+    ``c_lo = min_exp + (-minexp - 2) // 2`` keeps even the smallest subnormal's scaled square normal (``>= 2**(minexp+2)``)
+    while leaving wide overlap with the unscaled window for row lengths up to 10^6 in float32 and float64. Returns
+    ``None`` for dtypes narrower than float32 or unsupported lengths.
+    """
+    fi = np.finfo(np.dtype(dtype_name))
+    log2_n = max(1, math.ceil(math.log2(max(n, 1))))
+    min_exp = fi.minexp - fi.nmant  # log2 of the smallest subnormal
+    a = (-fi.minexp - (fi.nmant + 1) - 2 - log2_n) // 2
+    b = (fi.maxexp - 2 - log2_n) // 2
+    c_hi = fi.maxexp - b
+    c_lo = min_exp + (-fi.minexp - 2) // 2
+    if a < 8 or b < 8 or c_hi - a > b - 4 or c_lo + b < -a + 4:
+        return None
+    return (c_hi, 0, c_lo), ((c_hi - a + b) // 2, (c_lo + b - a) // 2)
+
+
+def _frame_divisor_floor(dtype) -> float:
+    """Smallest rescaling divisor of the hyperboloid frame: ``2**-((-minexp) // 3)`` (2^-42 float32, 2^-340 float64).
+
+    With it ``lo**2`` stays far above the smallest normal number, so ``(sq*lo)*lo`` with ``sq = sum((v/lo)**2)``
+    is the polynomial ``sum(v**2)`` in value and in its first and second derivatives under both modes. Do not
+    lower it to the smallest normal number (the divisor of ``safe_norm``): float32 Hessians at tiny norms go
+    wrong. A vector whose largest entry is below 2.5e-32 (float32; 6.6e-257 float64) loses its smallest squares
+    under the literal and two-sum paths (the three-sum fallback keeps them).
+    """
+    return 2.0 ** (-((-jnp.finfo(dtype).minexp) // 3))
+
+
+def _combine_two_pow2_sums(sums: tuple[Array, Array], plan: tuple[tuple[int, int], int], m: Array, divisor: Array) -> Array:
+    """``Σ(v/divisor)²`` from two fixed-scale sums ``Σ(v·2**-c)²`` for the floored hyperboloid frame.
+
+    Non-finite ``m`` takes the ``c_lo`` sum (whose rescale factor ``2**c_lo/1`` is finite and positive), so ``inf``
+    and NaN pass through as in ``Σ(v/1)²``. Unselected rescales are set to 1 so an overflowed unselected sum stays
+    out of the result.
+    """
+    (c_hi, c_lo), t_hi = plan
+    sum_hi, sum_lo = sums
+    dtype = sum_lo.dtype
+    pow2 = lambda e: jnp.asarray(2.0**e, dtype=dtype)  # noqa: E731
+    use_hi = (m >= pow2(t_hi)) & (m <= jnp.finfo(dtype).max)
+    one = jnp.ones_like(divisor)
+    r_hi = jnp.where(use_hi, pow2(c_hi) / divisor, one)
+    r_lo = jnp.where(use_hi, one, pow2(c_lo) / divisor)
+    return jnp.where(use_hi, (sum_hi * r_hi) * r_hi, (sum_lo * r_lo) * r_lo)
+
+
+def _combine_pow2_sums(
+    sums: tuple[Array, Array, Array], plan: tuple[tuple[int, int, int], tuple[int, int]], m: Array, divisor: Array
+) -> Array:
+    """``Σ(v/divisor)²`` from three fixed-scale sums ``Σ(v·2**-c)²``, for ``m = max|v|``.
+
+    Picks the sum whose scale keeps the row's largest square in range and rescales it by the exact power of two
+    ``(2**c/divisor)²``. A non-finite ``m`` takes the unscaled sum, so ``inf`` and NaN pass through as in ``Σ(v/1)²``.
+    The unselected rescales are set to 1, so an unselected sum that overflowed stays out of the result.
+    """
+    (c_hi, c_mid, c_lo), (t_hi, t_lo) = plan
+    sum_hi, sum_mid, sum_lo = sums
+    dtype = sum_mid.dtype
+    pow2 = lambda e: jnp.asarray(2.0**e, dtype=dtype)  # noqa: E731
+    use_hi = (m >= pow2(t_hi)) & (m <= jnp.finfo(dtype).max)
+    use_lo = m < pow2(t_lo)  # False on NaN
+    one = jnp.ones_like(divisor)
+    r_hi = jnp.where(use_hi, pow2(c_hi) / divisor, one)
+    r_mid = jnp.where(use_hi | use_lo, one, pow2(c_mid) / divisor)
+    r_lo = jnp.where(use_lo, pow2(c_lo) / divisor, one)
+    return jnp.where(use_hi, (sum_hi * r_hi) * r_hi, jnp.where(use_lo, (sum_lo * r_lo) * r_lo, (sum_mid * r_mid) * r_mid))
+
+
+_TwoSumPlan = tuple[tuple[int, int], int]
+_ThreeSumPlan = tuple[tuple[int, int, int], tuple[int, int]]
+
+
+def _one_pass_plan(frame_floor: bool, v: Array) -> tuple[Literal[2], _TwoSumPlan] | tuple[Literal[3], _ThreeSumPlan] | None:
+    """Return ``(2, two_sum_plan)`` or ``(3, three_sum_plan)`` for ``v``, or ``None`` if two-pass is required."""
+    if v.dtype not in (jnp.float32, jnp.float64) or not isinstance(v.shape[-1], int):
+        return None
+    dtype_name = jnp.dtype(v.dtype).name
+    n = v.shape[-1]
+    if frame_floor:
+        plan2 = _two_sum_frame_scales(dtype_name, n)
+        if plan2 is not None:
+            return 2, plan2
+    plan3 = _one_pass_scales(dtype_name, n)
+    if plan3 is not None:
+        return 3, plan3
+    return None
+
+
+def _sq_over_divisor(v: Array, m: Array, d: Array) -> Array:
+    """The literal ``Σ(v/d)²``; ``m`` is unused (same signature as the one-pass helper)."""
+    del m
+    return jnp.sum((v / d[..., None]) ** 2, axis=-1)
+
+
+def _sq_over_pow2_one_pass(frame_floor: bool, v: Array, m: Array, d: Array) -> Array:
+    """``Σ(v/d)²`` from fixed-scale sibling sums that do not wait for ``m = max|v|``."""
+    spec = _one_pass_plan(frame_floor, v)
+    assert spec is not None
+    if spec[0] == 2:
+        plan2 = spec[1]
+        sums2 = (
+            jnp.sum((v * jnp.asarray(2.0 ** -plan2[0][0], dtype=v.dtype)) ** 2, axis=-1),
+            jnp.sum((v * jnp.asarray(2.0 ** -plan2[0][1], dtype=v.dtype)) ** 2, axis=-1),
+        )
+        return _combine_two_pow2_sums(sums2, plan2, m, d)
+    plan3 = spec[1]
+    sums3 = (
+        jnp.sum((v * jnp.asarray(2.0 ** -plan3[0][0], dtype=v.dtype)) ** 2, axis=-1),
+        jnp.sum((v * jnp.asarray(2.0 ** -plan3[0][1], dtype=v.dtype)) ** 2, axis=-1),
+        jnp.sum((v * jnp.asarray(2.0 ** -plan3[0][2], dtype=v.dtype)) ** 2, axis=-1),
+    )
+    return _combine_pow2_sums(sums3, plan3, m, d)
+
+
+@functools.partial(jax.custom_jvp, nondiff_argnums=(0,))
+def _sq_over_pow2(frame_floor: bool, v: Array, m: Array, d: Array) -> Array:
+    """``Σ(v/d)²`` for ``m = max|v|`` and a constant power of two ``d``; one read of ``v`` off the CPU.
+
+    A CPU is bound by arithmetic, not by reads, so the extra fixed-scale sums cost more there than the read they
+    save: CPU keeps the literal two-pass form, while GPUs and other accelerators take the one-read form.
+
+    Autodiff: the tangent is JAX's own derivative of the literal form with ``m`` and ``d`` held constant, so every
+    derivative order is that of ``Σ(v/d)²``. Differentiating the fixed-scale sums instead would overflow float32:
+    the scale-up sum's tangent ``2·(v·s)·(dv·s)`` passes ``finfo.max`` before the rescale brings it back.
+    """
+    return jax.lax.platform_dependent(
+        v,
+        m,
+        d,
+        cpu=_sq_over_divisor,
+        default=functools.partial(_sq_over_pow2_one_pass, frame_floor),
+    )
+
+
+@_sq_over_pow2.defjvp
+def _sq_over_pow2_jvp(frame_floor: bool, primals: tuple[Array, Array, Array], tangents: tuple[Array, Array, Array]):
+    v, m, d = primals
+    dv, _, _ = tangents  # m and d come from stop_gradient: their tangents are zero
+    m_c, d_c = jax.lax.stop_gradient(m), jax.lax.stop_gradient(d)
+    _, dsq = jax.jvp(lambda u: _sq_over_divisor(u, m_c, d_c), (v,), (dv,))
+    return _sq_over_pow2(frame_floor, v, m, d), dsq
+
+
+def _max_and_sq_over_pow2(frame_floor: bool, v: Array) -> tuple[Array, Array, Array]:
+    """``m = max|v|``, ``d = 2**floor(log2 m)`` (floored at ``_frame_divisor_floor`` if ``frame_floor``) and ``Σ(v/d)²``.
+
+    Over the last axis. ``d`` comes from ``m``, so the literal ``Σ(v/d)²`` waits for the ``max`` reduction, and under
+    XLA's GPU fusion that dependent reduction is a second pass over ``v`` in memory. Here fixed-scale sibling sums
+    (two sums when ``frame_floor`` and the windows overlap, else three) are reduced beside the ``max``, which XLA
+    fuses into one read of ``v``, and the matching sum is rescaled by an exact power of two. Do not merge the sums
+    into a variadic ``lax.reduce``: XLA:CPU sums it sequentially and its GPU kernel is slower than sibling sums.
+    CPU and narrow dtypes (float16, bfloat16) keep the literal two-pass form. Under eager execution ``platform_dependent``
+    follows the default backend, not the array's device; under ``jit`` it follows the target device.
+
+    ``m`` and ``d`` carry no derivative (``stop_gradient`` sits outside the custom JVP so zero tangents never meet
+    ``inf`` or NaN in higher derivatives).
+    """
+    m = jax.lax.stop_gradient(jnp.max(jnp.abs(v), axis=-1))
+    d = _pow2_divisor(m)
+    if frame_floor:
+        d = jnp.maximum(d, jnp.asarray(_frame_divisor_floor(v.dtype), dtype=v.dtype))
+    if _one_pass_plan(frame_floor, v) is None:
+        return m, d, _sq_over_divisor(v, m, d)
+    return m, d, _sq_over_pow2(frame_floor, v, m, d)
+
+
 def _pow2_divisor(m: Float[Array, "..."]) -> Float[Array, "..."]:
     """``2**floor(log2 m)``, the exact power-of-two divisor of the safe-norm family.
 
@@ -294,10 +502,9 @@ def _safe_sq_norm_and_norm(v: Float[Array, "... n"]) -> tuple[Float[Array, "..."
         ``(‖v‖², ‖v‖)``, each of shape ``v.shape[:-1]``; ``‖v‖²`` is ``finfo.max`` where it would overflow, ``‖v‖``
             keeps ``safe_norm``'s range.
     """
-    scale = jax.lax.stop_gradient(jnp.max(jnp.abs(v), axis=-1))
+    # max|v|, its power-of-two divisor (constants for autodiff) and Σ(v/divisor)² in one read of v on GPU.
+    scale, divisor, sq = _max_and_sq_over_pow2(False, v)
     is_zero = scale == 0.0
-    divisor = _pow2_divisor(scale)
-    sq = jnp.sum((v / divisor[..., None]) ** 2, axis=-1)
     # Double-where, first half: sqrt'(0) = inf would become 0*inf = NaN in the VJP below.
     sq_safe = jnp.where(is_zero, jnp.ones_like(sq), sq)
     # Double-where, second half: exact 0 forward, exactly-zero VJP at v = 0.
@@ -311,6 +518,7 @@ def _safe_sq_norm_and_norm(v: Float[Array, "... n"]) -> tuple[Float[Array, "..."
 
 
 @_jit
+@_remat
 def safe_hypot(p: Float[Array, "..."], q: Float[Array, "..."]) -> Float[Array, "..."]:
     """``sqrt(p² + q²)`` without intermediate overflow or underflow.
 
@@ -377,6 +585,7 @@ def safe_hypot_norm(v: Float[Array, "... n"], q: Float[Array, "..."]) -> Float[A
 
 
 @_jit
+@_remat
 def safe_sqrt(x: Float[Array, "..."]) -> Float[Array, "..."]:
     """``sqrt(x)`` with an exactly zero derivative at ``x = 0`` instead of ``inf``.
 
@@ -524,6 +733,7 @@ def _exp_overflow_bound(dtype) -> float:
 
 
 @_jit
+@_remat
 def cosh(x: Float[Array, "..."]) -> Float[Array, "..."]:
     """Hyperbolic cosine with its argument clipped where ``exp(x)`` overflows.
 
@@ -552,6 +762,7 @@ def cosh(x: Float[Array, "..."]) -> Float[Array, "..."]:
 
 
 @_jit
+@_remat
 def sinh(x: Float[Array, "..."]) -> Float[Array, "..."]:
     """Hyperbolic sine with its argument clipped where ``exp(x)`` overflows.
 
@@ -581,27 +792,26 @@ def _asinh_stable(x):
     return jnp.arcsinh(x)
 
 
-def _hypot_one(x: Float[Array, "..."]) -> Float[Array, "..."]:
-    """``sqrt(1 + x²)`` with ``safe_hypot``'s power-of-two rescale, without its zero branch: the leg 1 is never 0."""
-    one = jnp.ones_like(x)
-    divisor = _pow2_divisor(jax.lax.stop_gradient(jnp.maximum(one, jnp.abs(x))))
-    return divisor * jnp.sqrt((one / divisor) ** 2 + (x / divisor) ** 2)
-
-
 @_asinh_stable.defjvp
 def _asinh_stable_jvp(primals, tangents):
     (x,), (t,) = primals, tangents
-    # 1/hypot(1, x), not jax's rsqrt(x*x + 1): see the `asinh` docstring.
-    return _asinh_stable(x), t / _hypot_one(x)
+    # 1/hypot(1, x) with power-of-two rescaling instead of JAX's built-in `_asinh_jvp`, which only
+    # scales past 2^(maxexp//2 - 2) and underflows `asinh''` to 0 from |x| ~ 4.4e12 (float32) /
+    # ~1.6e102 (float64); dividing `t` directly also keeps scaled products `x = t = 1e38` finite.
+    one = jnp.ones_like(x)
+    divisor = _pow2_divisor(jax.lax.stop_gradient(jnp.maximum(one, jnp.abs(x))))
+    denom = divisor * jnp.sqrt((one / divisor) ** 2 + (x / divisor) ** 2)
+    return _asinh_stable(x), t / denom
 
 
 @_jit
 def asinh(x: Float[Array, "..."]) -> Float[Array, "..."]:
-    """Inverse hyperbolic sine with a derivative that does not overflow.
+    """Inverse hyperbolic sine whose first and second derivatives avoid overflow and premature underflow.
 
-    The value is ``jnp.arcsinh``'s. A custom JVP takes the derivative as ``1/hypot(1, x)``, with
-    ``safe_hypot``'s rescale, instead of JAX's ``rsqrt(x·x + 1)``, whose ``x·x`` overflows and silently zeroes the float32
-    derivative past ``|x| > 1.84e19``.
+    The value is ``jnp.arcsinh``'s. A custom JVP takes the derivative as ``1/hypot(1, x)`` with
+    power-of-two rescaling, keeping ``asinh'`` accurate up to the dtype ceiling and keeping
+    ``asinh''`` nonzero past ``|x| ~ 4.4e12`` (float32) / ``~1.6e102`` (float64), where JAX's
+    built-in ``_asinh_jvp`` underflows ``rsqrt(x² + 1)/(x² + 1)`` to 0.
 
     Parameters
     ----------
@@ -616,20 +826,8 @@ def asinh(x: Float[Array, "..."]) -> Float[Array, "..."]:
     return _asinh_stable(x)
 
 
-@jax.custom_jvp
-def _acosh_stable(x):
-    return jnp.acosh(x)
-
-
-@_acosh_stable.defjvp
-def _acosh_stable_jvp(primals, tangents):
-    (x,), (t,) = primals, tangents
-    # 1/(sqrt(x-1)*sqrt(x+1)), not jax's rsqrt(x*x - 1): see the `acosh` docstring. `acosh` floors x at
-    # 1 + 10·eps, so x - 1 is never 0 here.
-    return _acosh_stable(x), t / (jnp.sqrt(x - 1.0) * jnp.sqrt(x + 1.0))
-
-
 @_jit
+@_remat
 def acosh(x: Float[Array, "..."]) -> Float[Array, "..."]:
     """Inverse hyperbolic cosine with its argument floored at ``1 + 10·eps``.
 
@@ -637,9 +835,7 @@ def acosh(x: Float[Array, "..."]) -> Float[Array, "..."]:
     argument exactly at 1, such as the distance argument at ``x == y``, would put a NaN into the
     VJP that no later ``where`` removes. The margin bounds the derivative at about
     ``1/sqrt(2·margin)`` and costs a forward error of ``sqrt(2·margin)``, about 1.5e-3 in float32
-    and 6.6e-8 in float64. A custom JVP takes the derivative as
-    ``1/(sqrt(x - 1)·sqrt(x + 1))`` instead of JAX's ``rsqrt(x·x - 1)``, which overflows
-    past ``x > 1.84e19`` in float32.
+    and 6.6e-8 in float64. Delegates to ``jnp.arccosh``, whose JVP is overflow-safe in JAX >= 0.12.1.
 
     Parameters
     ----------
@@ -653,7 +849,7 @@ def acosh(x: Float[Array, "..."]) -> Float[Array, "..."]:
     """
     eps = 10.0 * float(jnp.finfo(x.dtype).eps)
     x = floor_at(x, 1.0 + eps)
-    return _acosh_stable(x)
+    return jnp.arccosh(x)
 
 
 def _is_low_precision(dtype) -> bool:
@@ -684,6 +880,7 @@ def _atanh_margin(dtype) -> float:
 
 
 @_jit
+@_remat
 def atanh(x: Float[Array, "..."]) -> Float[Array, "..."]:
     """Inverse hyperbolic tangent with its argument clamped to ``±(1 - margin)``.
 
@@ -737,6 +934,7 @@ _TANH_EXPM1_SEAM_FLOAT64 = 0.5
 
 
 @_jit
+@_remat
 def tanh(x: Float[Array, "..."]) -> Float[Array, "..."]:
     """Hyperbolic tangent whose output stays strictly inside ``(-1, 1)``.
 
@@ -918,7 +1116,30 @@ def _even_ratio(
     return jnp.where(near, series, closed_form(z_far))
 
 
+def _atanh_far(x: Float[Array, "..."]) -> Float[Array, "..."]:
+    """Clamped ``atanh`` without the ``|x| < 1/8`` series branch, for callers guaranteed ``|x| >= 1/4``."""
+    margin = _atanh_margin(x.dtype)
+    x = clamp_to(x, -1.0 + margin, 1.0 - margin)
+    abs_x = jnp.abs(x)
+    half_log1p = 0.5 * jnp.log1p(2.0 * abs_x / (1.0 - abs_x))
+    return jnp.where(x >= 0, half_log1p, -half_log1p)
+
+
+def _tanh_far(x: Float[Array, "..."]) -> Float[Array, "..."]:
+    """Clamped ``tanh`` without the low-precision ``|x| < 1/8`` series branch, for callers guaranteed ``|x| >= 1/4``."""
+    clamp = 0.5 * math.log(2.0 / float(jnp.finfo(x.dtype).eps))
+    x_safe = clamp_to(x, -clamp, clamp)
+    abs_x = jnp.abs(x_safe)
+    t = jnp.expm1(2.0 * abs_x)
+    if _is_low_precision(x.dtype):
+        magnitude = t / (t + 2.0)
+    else:
+        magnitude = jnp.where(abs_x >= _TANH_EXPM1_SEAM_FLOAT64, t / (t + 2.0), jnp.tanh(abs_x))
+    return jnp.where(x_safe >= 0, magnitude, -magnitude)
+
+
 @_jit
+@_remat
 def _tanhc(z2: Float[Array, "..."], z: Float[Array, "..."] | None = None, cap: ArrayLike | None = None) -> Float[Array, "..."]:
     """``tanh(z)/z`` as a smooth function of ``z2 = z²``, with every derivative finite and exact at 0.
 
@@ -935,11 +1156,14 @@ def _tanhc(z2: Float[Array, "..."], z: Float[Array, "..."] | None = None, cap: A
     Returns:
         ``tanh(√z2)/√z2``, 1 at ``z2 = 0``.
     """
+    # Closed form only runs for z_far >= sqrt(1/16) = 1/4 > 1/8, so `_tanh_far` avoids a dead nested Horner series.
     if cap is None:
-        return _even_ratio("_tanhc", z2, z, lambda z_far: tanh(z_far) / z_far)
-    return _even_ratio("_tanhc", z2, z, lambda z_far: cap_at(tanh(z_far), cap) / z_far)
+        return _even_ratio("_tanhc", z2, z, lambda z_far: _tanh_far(z_far) / z_far)
+    return _even_ratio("_tanhc", z2, z, lambda z_far: cap_at(_tanh_far(z_far), cap) / z_far)
 
 
+@_jit
+@_remat
 def _tanhc_series(w: Float[Array, "..."]) -> Float[Array, "..."]:
     """The Maclaurin series of ``_tanhc`` in the signed ``w``, without the closed-form branch.
 
@@ -955,6 +1179,7 @@ def _tanhc_series(w: Float[Array, "..."]) -> Float[Array, "..."]:
 
 
 @_jit
+@_remat
 def _tanc(z2: Float[Array, "..."], z: Float[Array, "..."] | None = None) -> Float[Array, "..."]:
     """``tan(z)/z`` as a smooth function of ``z2 = z²``, with every derivative finite and exact at 0.
 
@@ -973,6 +1198,7 @@ def _tanc(z2: Float[Array, "..."], z: Float[Array, "..."] | None = None) -> Floa
 
 
 @_jit
+@_remat
 def _artanhc(z2: Float[Array, "..."], z: Float[Array, "..."] | None = None) -> Float[Array, "..."]:
     """``artanh(z)/z`` as a smooth function of ``z2 = z²``, with every derivative finite and exact at 0.
 
@@ -986,10 +1212,12 @@ def _artanhc(z2: Float[Array, "..."], z: Float[Array, "..."] | None = None) -> F
     Returns:
         ``artanh(√z2)/√z2``, 1 at ``z2 = 0``.
     """
-    return _even_ratio("_artanhc", z2, z, lambda z_far: atanh(z_far) / z_far)
+    # Closed form only runs for z_far >= sqrt(1/16) = 1/4 > 1/8, so `_atanh_far` avoids a dead nested Horner series.
+    return _even_ratio("_artanhc", z2, z, lambda z_far: _atanh_far(z_far) / z_far)
 
 
 @_jit
+@_remat
 def _arctanc(z2: Float[Array, "..."], z: Float[Array, "..."] | None = None) -> Float[Array, "..."]:
     """``arctan(z)/z`` as a smooth function of ``z2 = z²``; the reflection ``_arctanc(w) = _artanhc(-w)``.
 
@@ -1004,6 +1232,7 @@ def _arctanc(z2: Float[Array, "..."], z: Float[Array, "..."] | None = None) -> F
 
 
 @_jit
+@_remat
 def _sinhc(z2: Float[Array, "..."], z: Float[Array, "..."] | None = None) -> Float[Array, "..."]:
     """``sinh(z)/z`` as a smooth function of ``z2 = z²``, with every derivative finite and exact at 0.
 
@@ -1022,6 +1251,7 @@ def _sinhc(z2: Float[Array, "..."], z: Float[Array, "..."] | None = None) -> Flo
 
 
 @_jit
+@_remat
 def _cosh_sqrt(z2: Float[Array, "..."], z: Float[Array, "..."] | None = None) -> Float[Array, "..."]:
     """``cosh(z)`` as a smooth function of ``z2 = z²``, with every derivative finite and exact at 0.
 
@@ -1040,6 +1270,7 @@ def _cosh_sqrt(z2: Float[Array, "..."], z: Float[Array, "..."] | None = None) ->
 
 
 @_jit
+@_remat
 def _arsinhc(z2: Float[Array, "..."], z: Float[Array, "..."] | None = None) -> Float[Array, "..."]:
     """``arsinh(z)/z`` as a smooth function of ``z2 = z²``, with every derivative finite and exact at 0.
 
@@ -1058,6 +1289,7 @@ def _arsinhc(z2: Float[Array, "..."], z: Float[Array, "..."] | None = None) -> F
 
 
 @_jit
+@_remat
 def _arsinhc_series(z2: Float[Array, "..."]) -> Float[Array, "..."]:
     """The Maclaurin series of ``_arsinhc`` in ``z2``, without the closed-form branch.
 
@@ -1077,6 +1309,7 @@ def _arsinhc_series(z2: Float[Array, "..."]) -> Float[Array, "..."]:
 
 
 @_jit
+@_remat
 def _artanhc_series(z2: Float[Array, "..."]) -> Float[Array, "..."]:
     """The Maclaurin series of ``_artanhc`` in ``z2``, without the closed-form branch.
 
@@ -1089,6 +1322,7 @@ def _artanhc_series(z2: Float[Array, "..."]) -> Float[Array, "..."]:
 
 
 @_jit
+@_remat
 def _arctanc_series(z2: Float[Array, "..."]) -> Float[Array, "..."]:
     """The Maclaurin series of ``_arctanc`` in ``z2``, without the closed-form branch.
 

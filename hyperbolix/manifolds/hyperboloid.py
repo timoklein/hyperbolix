@@ -39,6 +39,8 @@ from ..utils.math_utils import (
     _arsinhc,
     _arsinhc_series,
     _cosh_sqrt,
+    _frame_divisor_floor,
+    _max_and_sq_over_pow2,
     _origin_series_mask,
     _pow2_divisor,
     _safe_sq_norm_and_norm,
@@ -329,14 +331,8 @@ def _scalar_mul(r: float | Float[Array, ""], x: Float[Array, "dim_plus_1"], c: S
 
 
 def _divisor_floor(dtype) -> float:
-    """Smallest rescaling divisor of the frame's reductions: ``2**(minexp // 3)`` (2^-42 float32, 2^-340 float64).
-
-    With it ``lo**2`` stays far above the smallest normal number, so ``(sq*lo)*lo`` with ``sq = sum((v/lo)**2)``
-    is the polynomial ``sum(v**2)`` in value and in its first and second derivatives under both modes. Do not
-    lower it to the smallest normal number (the divisor of ``safe_norm``): float32 Hessians at tiny norms go
-    wrong. A vector whose largest entry is below 2.5e-32 (float32; 1e-258 float64) loses its smallest squares.
-    """
-    return 2.0 ** (-((-jnp.finfo(dtype).minexp) // 3))
+    """Smallest rescaling divisor of the frame's reductions (``_frame_divisor_floor``)."""
+    return _frame_divisor_floor(dtype)
 
 
 def _scaled_sq(v_D: Float[Array, "dim"]) -> tuple[Float[Array, ""], Float[Array, "dim"], Float[Array, ""]]:
@@ -344,13 +340,11 @@ def _scaled_sq(v_D: Float[Array, "dim"]) -> tuple[Float[Array, ""], Float[Array,
 
     ``safe_norm``'s rescaled reduction with the divisor floored at ``_divisor_floor``. The norm is
     ``lo*sqrt(sq)``; the polynomial ``sum(v**2)`` is ``(sq*lo)*lo``, which has the right second derivative at
-    the zero vector, where the square of a norm has a zero one. ``lo`` is a constant for autodiff; the
-    ``stop_gradient`` sits on the vector, before ``abs`` and ``max``, so neither has a backward traced.
+    the zero vector, where the square of a norm has a zero one. ``lo`` is a constant for autodiff, and ``sq`` is
+    reduced beside the max in one read of ``v`` on GPU (``_max_and_sq_over_pow2``).
     """
-    scale = jnp.max(jnp.abs(jax.lax.stop_gradient(v_D)), axis=-1)
-    lo = jnp.maximum(_pow2_divisor(scale), jnp.asarray(_divisor_floor(v_D.dtype), dtype=v_D.dtype))
-    u_D = v_D / lo
-    return lo, u_D, jnp.sum(u_D**2, axis=-1)
+    _, lo, sq = _max_and_sq_over_pow2(True, v_D)
+    return lo, v_D / lo, sq
 
 
 def _half_angle_scalars(
@@ -906,9 +900,12 @@ def _expmap_0(v: Float[Array, "dim_plus_1"], c: ScalarCurvature) -> Float[Array,
     # instead sends every nonzero component to inf and keeps zero ones at 0 (inf·0 would be NaN).
     ratio = jnp.where(jnp.isinf(v_sqnorm), jnp.finfo(v_sqnorm.dtype).max, _sinhc(z_sq, z))
     res_rest = ratio * v[1:]
-    # `_proj` rebuilds the time slot from the spatial part.
-    res = jnp.concatenate([jnp.zeros((1,), dtype=res_rest.dtype), res_rest])
-    return _proj(res, c)
+    # Rebuild x0 from the already-reduced `v_sqnorm`: `ratio >= 1` sandwiches `ratio * v_sqnorm` between `v_sqnorm`
+    # and `||res_rest||^2`, so neither factor overflows before `||res_rest||^2` itself does. Avoids re-reducing
+    # `res_rest` inside `_proj`, which XLA:GPU lowers to a serial lane-0 loop inside `input_concatenate_fusion`.
+    inv_c = jnp.asarray(1.0, dtype=res_rest.dtype) / jnp.asarray(c, dtype=res_rest.dtype)
+    x0 = jnp.sqrt(inv_c + ratio * (ratio * v_sqnorm))
+    return jnp.concatenate([x0[None], res_rest])
 
 
 def _retraction(
@@ -1118,25 +1115,30 @@ def _ptransp_spatial(
     near = frame.near_sel
 
     # Either point near the origin: the literal closed form, fed the origin where it is not selected.
-    origin_A = _create_origin(c, x_A.shape[0] - 1, dtype=dtype)
-    cart_x_A = jnp.where(near, x_A, origin_A)
-    cart_y_A = jnp.where(near, y_A, origin_A)
-    cart_v_s_D = jnp.where(near, v_s_D, jnp.zeros_like(v_s_D))
-    cart_v0 = jnp.dot(cart_x_A[1:] / cart_x_A[0], cart_v_s_D, precision=MATMUL_PRECISION)  # tangency at x
-    cart_xy = jnp.dot(cart_x_A[1:], cart_y_A[1:], precision=MATMUL_PRECISION)
-    cart_vy = -cart_v0 * cart_y_A[0] + jnp.dot(cart_v_s_D, cart_y_A[1:], precision=MATMUL_PRECISION)  # ⟨v, y⟩_L
-    cart_scale = cart_vy / (inv_c + cart_x_A[0] * cart_y_A[0] - cart_xy)
-    cartesian_s_D = cart_v_s_D + cart_scale * (cart_x_A[1:] + cart_y_A[1:])
+    inv_sqrt_c = jnp.asarray(1.0, dtype=dtype) / frame.sqrt_c
+    zero_D = jnp.zeros_like(x_s_D)
+    cart_x0 = jnp.where(near, x_A[0], inv_sqrt_c)
+    cart_y0 = jnp.where(near, y_A[0], inv_sqrt_c)
+    cart_x_s_D = jnp.where(near, x_s_D, zero_D)
+    cart_y_s_D = jnp.where(near, y_s_D, zero_D)
+    cart_v_s_D = jnp.where(near, v_s_D, zero_D)
+    cart_v0 = jnp.dot(cart_x_s_D / cart_x0, cart_v_s_D, precision=MATMUL_PRECISION)  # tangency at x
+    cart_xy = jnp.dot(cart_x_s_D, cart_y_s_D, precision=MATMUL_PRECISION)
+    cart_vy = -cart_v0 * cart_y0 + jnp.dot(cart_v_s_D, cart_y_s_D, precision=MATMUL_PRECISION)  # ⟨v, y⟩_L
+    cart_scale = cart_vy / (inv_c + cart_x0 * cart_y0 - cart_xy)
 
     # Elsewhere: the scale from the polar frame. x_dir_D is x̂ wherever this arm is selected.
     s_cos_phi, perp_y_D = _logmap_direction(frame)
     rho = jnp.dot(v_s_D, frame.x_dir_D, precision=MATMUL_PRECISION)
     perp_v_D = v_s_D - rho * frame.x_dir_D
     angular_v = jnp.dot(perp_v_D, perp_y_D, precision=MATMUL_PRECISION)
-    scale = -(s_cos_phi / frame.cosh_half) * rho / frame.x_time + (0.5 * c) * (angular_v / frame.cosh_half) / frame.cosh_half
-    frame_s_D = v_s_D + scale * (x_s_D + y_s_D)
+    frame_scale = (
+        -(s_cos_phi / frame.cosh_half) * rho / frame.x_time + (0.5 * c) * (angular_v / frame.cosh_half) / frame.cosh_half
+    )
 
-    return jnp.where(near, cartesian_s_D, frame_s_D)
+    # Both arms share the same spatial form v_s + scale·(x_s + y_s).
+    final_scale = jnp.where(near, cart_scale, frame_scale)
+    return v_s_D + final_scale * (x_s_D + y_s_D)
 
 
 def _ptransp(
@@ -1168,8 +1170,9 @@ def _ptransp(
     res_s_D = _ptransp_spatial(v[1:], x, y, c)
     # Divide first: the unscaled dot product can overflow while the tangent is representable.
     # An overflowed or NaN x₀ gives a NaN spatial part (the frame takes such a pair, see `near_sel`), and the dot
-    # carries it into the time slot.
-    res0 = jnp.dot(y[1:] / y[0], res_s_D, precision=MATMUL_PRECISION)
+    # carries it into the time slot. Barrier on `res0` keeps XLA:GPU from pulling the dot reduction into the
+    # trailing concatenate fusion (where it lowers to a serial one-thread-per-row loop).
+    res0 = lax.optimization_barrier(jnp.dot(y[1:] / y[0], res_s_D, precision=MATMUL_PRECISION))
     return jnp.concatenate([res0[None], res_s_D])
 
 

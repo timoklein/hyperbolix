@@ -16,7 +16,7 @@ from flax import nnx
 from jax.typing import DTypeLike
 from jaxtyping import Array, Float
 
-from hyperbolix.manifolds.poincare import Poincare
+from hyperbolix.manifolds.poincare import Poincare, _logmap_and_sqdist
 from hyperbolix.manifolds.protocol import Manifold
 from hyperbolix.utils.math_utils import safe_sqrt
 from hyperbolix.utils.precision import MATMUL_PRECISION
@@ -476,33 +476,28 @@ class PoincareBatchNorm2D(nnx.Module):
         x_manifold_NC = jax.vmap(manifold.expmap_0, in_axes=(0, None))(x_NC, c)  # (N, C)
 
         if use_running_average:
-            batch_mean_tangent_C = self.running_mean[...]  # (C,)
-            batch_var = self.running_var[...]  # scalar
+            input_mean_C = manifold.expmap_0(self.running_mean[...], c)  # (C,)
+            current_var = self.running_var[...]  # scalar
+            v_NC = jax.vmap(manifold.logmap, in_axes=(0, None, None))(x_manifold_NC, input_mean_C, c)  # (N, C)
         else:
-            batch_midpoint_C = poincare_midpoint(x_manifold_NC, c)  # (C,)
-            batch_var = frechet_variance(x_manifold_NC, batch_midpoint_C, manifold, c)  # scalar
-
-            batch_mean_tangent_C = manifold.logmap_0(batch_midpoint_C, c)  # (C,)
+            input_mean_C = poincare_midpoint(x_manifold_NC, c)  # (C,)
+            # Share the logmap pass with the Fréchet variance (`mean_i sqdist(x_i, input_mean_C)`).
+            v_NC, sq_dists_N = jax.vmap(_logmap_and_sqdist, in_axes=(0, None, None))(
+                x_manifold_NC, input_mean_C, manifold._cast_c(c)
+            )
+            current_var = jnp.mean(sq_dists_N)  # scalar
 
             if update_running_stats:
+                batch_mean_tangent_C = manifold.logmap_0(input_mean_C, c)  # (C,)
                 # EMA without gradient, cast back from the compute dtype to the storage dtype.
                 new_running_mean_C = self.momentum * self.running_mean[...] + (1.0 - self.momentum) * batch_mean_tangent_C
                 self.running_mean[...] = jax.lax.stop_gradient(new_running_mean_C).astype(self.running_mean[...].dtype)
-                new_running_var = self.momentum * self.running_var[...] + (1.0 - self.momentum) * batch_var
+                new_running_var = self.momentum * self.running_var[...] + (1.0 - self.momentum) * current_var
                 self.running_var[...] = jax.lax.stop_gradient(new_running_var).astype(self.running_var[...].dtype)
-
-        if use_running_average:
-            input_mean_C = manifold.expmap_0(batch_mean_tangent_C, c)  # (C,)
-            current_var = batch_var
-        else:
-            input_mean_C = batch_midpoint_C  # (C,)
-            current_var = batch_var
 
         learned_mean_C = manifold.expmap_0(self.mean[...], c)  # (C,)
 
-        # logmap at the input mean, transport to the learned mean, rescale, expmap there, back to tangent.
-        v_NC = jax.vmap(manifold.logmap, in_axes=(0, None, None))(x_manifold_NC, input_mean_C, c)  # (N, C)
-
+        # Transport to the learned mean, rescale, expmap there, back to tangent.
         v_NC = jax.vmap(manifold.ptransp, in_axes=(0, None, None, None))(v_NC, input_mean_C, learned_mean_C, c)  # (N, C)
 
         # In the compute dtype. `safe_sqrt`: at var == 0 the plain sqrt's infinite derivative gives a NaN

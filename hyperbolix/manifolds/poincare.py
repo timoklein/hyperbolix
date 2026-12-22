@@ -293,6 +293,30 @@ def _retraction(v: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvatu
     return res
 
 
+def _logmap_parts(
+    y: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature
+) -> tuple[Float[Array, "dim"], Float[Array, ""], Float[Array, ""], Float[Array, ""], Float[Array, ""]]:
+    """Shared arithmetic of ``_logmap`` and ``_logmap_and_sqdist``.
+
+    Returns ``(log_x(y), ‖y - x‖², 1 - c‖x‖², 1 - c‖y‖², arsinhc(u²))`` so callers that need
+    both ``log_x(y)`` and ``d(x, y)²`` evaluate the chord, boundary gaps and ``_arsinhc`` once,
+    while ``_logmap`` alone computes no extra scalar ops.
+    """
+    c = jnp.asarray(c, dtype=x.dtype)  # the points' dtype decides, also for a Python or float64 c
+    diff_D = y - x
+    diff_sq = jnp.sum(diff_D * diff_D)
+    x_sq = jnp.dot(x, x, precision=MATMUL_PRECISION)
+    y_sq = jnp.dot(y, y, precision=MATMUL_PRECISION)
+    gap_x = 1.0 - c * x_sq
+    gap_y = 1.0 - c * y_sq
+    gap_prod = gap_x * gap_y
+    c_diff_sq = c * diff_sq
+    denom = gap_prod + c_diff_sq  # D₋, both terms non-negative
+    arsinhc = _arsinhc(c_diff_sq / gap_prod)
+    scale = arsinhc * jnp.sqrt(gap_x / (gap_y * denom))
+    return scale * (gap_x * diff_D - c_diff_sq * x), diff_sq, gap_x, gap_y, arsinhc
+
+
 def _logmap(y: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
     """Logarithmic map ``log_x(y)``.
 
@@ -311,18 +335,24 @@ def _logmap(y: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature) 
         x: Poincaré ball point, shape (dim,)
         c: Curvature (positive)
     """
-    c = jnp.asarray(c, dtype=x.dtype)  # the points' dtype decides, also for a Python or float64 c
-    diff_D = y - x
-    diff_sq = jnp.sum(diff_D * diff_D)
-    x_sq = jnp.dot(x, x, precision=MATMUL_PRECISION)
-    y_sq = jnp.dot(y, y, precision=MATMUL_PRECISION)
-    gap_x = 1.0 - c * x_sq
-    gap_y = 1.0 - c * y_sq
-    gap_prod = gap_x * gap_y
-    c_diff_sq = c * diff_sq
-    denom = gap_prod + c_diff_sq  # D₋, both terms non-negative
-    scale = _arsinhc(c_diff_sq / gap_prod) * jnp.sqrt(gap_x / (gap_y * denom))
-    return scale * (gap_x * diff_D - c_diff_sq * x)
+    return _logmap_parts(y, x, c)[0]
+
+
+def _logmap_and_sqdist(
+    y: Float[Array, "dim"], x: Float[Array, "dim"], c: ScalarCurvature
+) -> tuple[Float[Array, "dim"], Float[Array, ""]]:
+    """``(log_x(y), d(x, y)²)`` sharing the chord, boundary gaps and ``_arsinhc`` evaluation.
+
+    With ``B = 1 - c‖·‖²`` and ``u² = c‖y - x‖²/(B_x·B_y)``,
+    ``d(x, y)² = 4·‖y - x‖²·(arsinhc(u²)/B_x)·(arsinhc(u²)/B_y)``. Splitting the divisor keeps both
+    factors O(1) near the boundary so ``d²`` neither overflows nor underflows, while remaining
+    smooth in ``(y, x, c)`` with Hessian ``2·λ_x²·I`` at ``y = x`` and flat limit ``4‖y - x‖²`` at
+    ``c = 0``. Used by ``PoincareBatchNorm2D`` so training mode does not repeat the chord and
+    ``arsinhc`` work in a separate ``frechet_variance`` pass.
+    """
+    v_D, diff_sq, gap_x, gap_y, arsinhc = _logmap_parts(y, x, c)
+    sq_dist = 4.0 * diff_sq * ((arsinhc / gap_x) * (arsinhc / gap_y))
+    return v_D, sq_dist
 
 
 def _logmap_0(y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
@@ -355,7 +385,7 @@ def _ptransp(
     """
     lambda_x = _conformal_factor(x, c)
     lambda_y = _conformal_factor(y, c)
-    return _gyration(y, -x, v, c) * (lambda_x / lambda_y)
+    return _gyration(y, -x, v, c, positive_c=True) * (lambda_x / lambda_y)
 
 
 def _ptransp_0(v: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
@@ -1070,7 +1100,7 @@ class Poincare(ManifoldBase):
         self, x: Float[Array, "dim"], y: Float[Array, "dim"], z: Float[Array, "dim"], c: ScalarCurvature
     ) -> Float[Array, "dim"]:
         """Compute gyration gyr[x,y]z to restore commutativity."""
-        return _gyration(self._cast(x), self._cast(y), self._cast(z), self._cast_c(c))
+        return _gyration(self._cast(x), self._cast(y), self._cast(z), self._cast_c(c), positive_c=True)
 
     def addition(self, x: Float[Array, "dim"], y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]:
         """Möbius gyrovector addition x ⊕ y."""

@@ -324,30 +324,16 @@ def test_acosh_gradient_at_boundary():
 
 
 # --------------------------------------------------------------------------------------
-# asinh / acosh: the custom_jvp rules that replace jax's `rsqrt(x*x ± 1)` derivatives.
-#
-# jax's JVP for `asinh_p`/`acosh_p` materializes `x*x` (`jax/_src/lax/lax.py` ~:4746/:4753),
-# which overflows float32 for |x| > 1.84e19 and makes the derivative *exactly zero* while the
-# true value 1/hypot(1, x) is still an ordinary normal float. These tests pin the fix and
-# document the upstream behaviour they work around.
+# asinh / acosh: verify JAX >= 0.12.1's built-in JVPs stay overflow-safe across the
+# float32 and float64 range (guarding against any regression of jax-ml/jax#40634).
 # --------------------------------------------------------------------------------------
 
 # Above this the true float32 tangent 1/hypot(1, x) < 1.18e-38 is subnormal, and XLA flushes
-# subnormal results to zero — a dtype limit, not the squaring bug (see probe in
-# logs/2026-09-11_asinh_acosh_custom_jvp/probe_subnormal_tail.py).
+# subnormal results to zero — a dtype limit, not the squaring bug.
 _F32_TANGENT_NORMAL_MAX = 8.0e37
 
-# The exact float32 magnitude at which jax's `x*x + 1` overflows to inf.
+# The float32 magnitude at which a naive `x*x + 1` overflows to inf.
 _F32_SQUARING_OVERFLOW = 1.84e19
-
-# jax's own `asinh_p`/`acosh_p` JVP rules square their argument (jax-ml/jax#40634), so
-# `jax.grad(jnp.arcsinh)` is exactly 0.0 above `_F32_SQUARING_OVERFLOW` in float32. Verified on every
-# release up to and including 0.11.1 (`logs/2026-09-12_jax_upstream_fixes/probe_jax0.11.1.out`).
-# The fix, jax-ml/jax#40643, is an open PR on 2026-09-12 with no release attached, so the builtin
-# assertions below run only where the bug is a verified fact; on a newer jax they are skipped
-# rather than guessed at, and the wrapper's own assertions run everywhere. Raise the bound when a
-# newer release is verified still broken; delete it (and the builtin assertions) once the fix ships.
-_BUILTIN_ASINH_ACOSH_JVP_KNOWN_BROKEN = jax.__version_info__ <= (0, 11, 1)
 
 
 def _fd_scalar(fn, c):
@@ -414,23 +400,63 @@ def test_asinh_gradient_is_one_over_hypot_across_the_dtype_range(dtype, low_exp,
 
 @pytest.mark.parametrize("x", [3e19, 1e22, 8e37])
 def test_asinh_gradient_survives_the_float32_squaring_overflow(x: float):
-    """Above 1.84e19 ``jax.grad(jnp.arcsinh)`` is exactly 0.0 in float32; the wrapper is not.
-
-    The ``jnp.arcsinh`` assertion documents the upstream bug this wrapper exists for. It is gated
-    on ``_BUILTIN_ASINH_ACOSH_JVP_KNOWN_BROKEN`` (jax <= 0.11.1, the last release verified broken)
-    so a jax that ships the fix (jax-ml/jax#40643) does not fail this test; once it does ship,
-    ``_asinh_stable`` can be deleted and the builtin assertion with it.
-    """
+    """Above 1.84e19 ``jax.grad(asinh)`` stays nonzero and accurate in float32."""
     assert x > _F32_SQUARING_OVERFLOW
     x32 = jnp.asarray(x, dtype=jnp.float32)
-
-    if _BUILTIN_ASINH_ACOSH_JVP_KNOWN_BROKEN:
-        # Upstream: `g * rsqrt(x*x + 1)` with `x*x` overflowed to inf.
-        assert float(jax.grad(jnp.arcsinh)(x32)) == 0.0
-
     got = jax.grad(asinh)(x32)
     assert float(got) != 0.0
     assert np.all(_within_ulps(got, 1.0 / np.hypot(1.0, x), jnp.float32))
+
+
+@pytest.mark.parametrize(
+    ("dtype", "xs"),
+    [
+        (jnp.float32, [1e10, 1e12, 5e12, 1e13, 1e15, 1e18]),
+        (jnp.float64, [1e50, 1e102, 1e103, 1e150]),
+    ],
+    ids=["float32", "float64"],
+)
+def test_asinh_and_acosh_second_derivatives_survive_large_arguments(dtype, xs):
+    """``asinh''`` and ``acosh''`` stay nonzero and match ``-1/x²`` at large arguments in float32 and float64.
+
+    JAX 0.12.1's built-in ``_asinh_jvp`` only rescales past ``2**(maxexp//2 - 2)``, so ``rsqrt``'s JVP
+    computes ``rsqrt(x² + 1)/(x² + 1)`` and flushes ``asinh''`` to 0 from ``|x| ~ 4.4e12`` (float32,
+    hyperboloid radius ~30) and ``|x| ~ 1.6e102`` (float64), biasing ``Hyperboloid.logmap_0`` HVPs by ~1%.
+    """
+    x = jnp.asarray(xs, dtype=dtype)
+    expected = -((1.0 / np.asarray(xs, dtype=np.float64)) ** 2)
+    tol = 1e-5 if dtype == jnp.float32 else 1e-12
+    for fn in (asinh, acosh):
+        got = np.asarray(jax.jit(jax.vmap(jax.grad(jax.grad(fn))))(x), dtype=np.float64)
+        assert np.all(np.isfinite(got)) and np.all(got != 0.0), f"{fn.__name__}'' returned {got}"
+        np.testing.assert_allclose(got, expected, rtol=tol, atol=0.0)
+
+
+def test_hyperboloid_logmap_0_hvp_matches_float64_at_large_radii():
+    """``Hyperboloid.logmap_0`` HVP in float32 stays accurate past radius 30 (pins ``asinh''``)."""
+    from hyperbolix.manifolds import Hyperboloid
+
+    def eval_hvp(m, dt, y_arr, ct_arr, d_arr):
+        c = dt(1.0)
+        f = lambda q, w: jnp.dot(w, m.logmap_0(q, c))  # noqa: E731
+        return jax.jit(jax.vmap(lambda q, w, t: jax.jvp(lambda z: jax.grad(f)(z, w), (q,), (t,))[1]))(
+            jnp.asarray(y_arr, dt), jnp.asarray(ct_arr, dt), jnp.asarray(d_arr, dt)
+        )
+
+    rng = np.random.default_rng(7)
+    h32, h64 = Hyperboloid(dtype=jnp.float32), Hyperboloid(dtype=jnp.float64)
+    for r in (30.0, 35.0, 40.0):
+        u = rng.standard_normal((128, 16))
+        u /= np.linalg.norm(u, axis=1, keepdims=True)
+        s = u * np.sinh(rng.uniform(r, r + 1.0, (128, 1)))
+        y = np.concatenate([np.sqrt(1.0 + np.sum(s**2, axis=1, keepdims=True)), s], axis=1)
+        ct = rng.standard_normal(y.shape).astype(np.float32)
+        d = (rng.standard_normal(y.shape) * 0.1 * np.linalg.norm(y[:, 1:], axis=1, keepdims=True)).astype(np.float32)
+
+        ref = np.asarray(eval_hvp(h64, jnp.float64, y, ct, d))
+        got = np.asarray(eval_hvp(h32, jnp.float32, y, ct, d), dtype=np.float64)
+        rel = np.linalg.norm(got - ref, axis=1) / np.linalg.norm(ref, axis=1)
+        assert float(np.max(rel)) <= 5e-5, f"r={r}: max rel HVP error {np.max(rel):.3e}"
 
 
 def test_asinh_float32_tangent_floor_is_subnormal():
@@ -499,17 +525,9 @@ def test_acosh_value_is_unchanged_by_the_custom_jvp(x: float):
 
 @pytest.mark.parametrize("x", [3e19, 1e22])
 def test_acosh_gradient_survives_the_float32_squaring_overflow(x: float):
-    """Above 1.84e19 ``jax.grad(jnp.arccosh)`` is exactly 0.0 in float32; ``acosh`` is not.
-
-    The builtin assertion is gated exactly as in the ``asinh`` test above.
-    """
+    """Above 1.84e19 ``jax.grad(acosh)`` stays nonzero and accurate in float32."""
     assert x > _F32_SQUARING_OVERFLOW
     x32 = jnp.asarray(x, dtype=jnp.float32)
-
-    if _BUILTIN_ASINH_ACOSH_JVP_KNOWN_BROKEN:
-        # Upstream: `g * rsqrt(x*x - 1)` with `x*x` overflowed to inf.
-        assert float(jax.grad(jnp.arccosh)(x32)) == 0.0
-
     got = jax.grad(acosh)(x32)
     assert float(got) != 0.0
     reference = 1.0 / (np.sqrt(np.float64(x) - 1.0) * np.sqrt(np.float64(x) + 1.0))
@@ -1436,3 +1454,247 @@ def test_cosh_sqrt_in_bfloat16_matches_float64_across_the_seam():
         z = np.sqrt(float(x))
         assert float(g1(x)) == pytest.approx(np.sinh(z) / (2 * z), rel=4 * float(jnp.finfo(bf16).eps))
         assert np.isfinite(float(g2(x)))
+
+
+def _rows_across_the_dtype_range(dtype, dim: int, n_rows: int, seed: int) -> np.ndarray:
+    """Rows whose entries share a random binary exponent from the smallest subnormal to the largest finite number.
+
+    Each row's entries spread over ``2**-30..1`` of its largest one, so some squares fall far below the row's largest
+    square. Rows of ``0``, ``inf`` and ``NaN`` (at the first, a middle and the last position) are appended.
+    """
+    fi = np.finfo(dtype)
+    rng = np.random.default_rng(seed)
+    top_e = rng.integers(fi.minexp - fi.nmant, fi.maxexp, size=(n_rows, 1))
+    rel_e = -rng.integers(0, 31, size=(n_rows, dim))
+    sign = rng.choice([-1.0, 1.0], size=(n_rows, dim))
+    mant = rng.uniform(1.0, 2.0, size=(n_rows, dim))
+    with np.errstate(over="ignore", under="ignore"):
+        rows = (sign * np.ldexp(mant, np.clip(top_e + rel_e, fi.minexp - fi.nmant, fi.maxexp - 1)).astype(dtype)).astype(dtype)
+    special = []
+    for value in (0.0, np.inf, np.nan):
+        for position in (0, dim // 2, dim - 1):
+            row = np.ones(dim, dtype=dtype)
+            row[position] = value
+            special.append(row)
+    special.append(np.zeros(dim, dtype=dtype))
+    special.append(np.full(dim, fi.max, dtype=dtype))
+    return np.concatenate([rows, np.stack(special)])
+
+
+@pytest.mark.parametrize(
+    ("dtype", "dim", "frame_floor"),
+    [
+        (np.float32, 1, False),
+        (np.float32, 3, False),
+        (np.float32, 32, False),
+        (np.float32, 64, False),
+        (np.float32, 128, False),
+        (np.float32, 512, False),
+        (np.float32, 1024, False),
+        (np.float64, 32, False),
+        (np.float64, 4096, False),
+        (np.float32, 32, True),
+        (np.float32, 128, True),
+        (np.float64, 32, True),
+        (np.float64, 1024, True),
+    ],
+)
+def test_one_pass_sum_of_squares_matches_literal_across_range(dtype, dim: int, frame_floor: bool, on_gpu):
+    """The fixed-scale one-pass sums equal literal ``Σ(v/d)²`` across every exponent (including wide float32 rows).
+
+    Tests both the three-sum ``safe_norm`` plan (up to ``dim=1024`` in float32, pinning the ``c_lo`` formula) and
+    the two-sum hyperboloid frame plan (``frame_floor=True``). On CPU, both reduce in the same order so results match
+    bit for bit whenever the literal sum is unaffected by below-floor underflow; on GPU, summation order can differ
+    by rounding.
+    """
+    from hyperbolix.utils.math_utils import (
+        _frame_divisor_floor,
+        _one_pass_plan,
+        _pow2_divisor,
+        _sq_over_divisor,
+        _sq_over_pow2_one_pass,
+    )
+
+    v = jnp.asarray(_rows_across_the_dtype_range(dtype, dim, 2000, seed=dim + (10000 if frame_floor else 0)))
+    spec = _one_pass_plan(frame_floor, v)
+    assert spec is not None
+    if frame_floor and ((dtype == np.float32 and dim <= 32) or dtype == np.float64):
+        assert spec[0] == 2
+    else:
+        assert spec[0] == 3
+
+    m = jnp.max(jnp.abs(v), axis=-1)
+    d = _pow2_divisor(m)
+    if frame_floor:
+        d = jnp.maximum(d, jnp.asarray(_frame_divisor_floor(dtype), dtype=dtype))
+    literal = np.asarray(jax.jit(_sq_over_divisor)(v, m, d))
+    one_pass = np.asarray(jax.jit(lambda x, mm, dd: _sq_over_pow2_one_pass(frame_floor, x, mm, dd))(v, m, d))
+
+    np.testing.assert_array_equal(np.isfinite(one_pass), np.isfinite(literal))
+    np.testing.assert_array_equal(np.isnan(one_pass), np.isnan(literal))
+    if not on_gpu and (not frame_floor or spec[0] == 2):
+        # Two-sum frame path uses c_lo = floor_exp, so it matches literal bit for bit even below the frame floor.
+        np.testing.assert_array_equal(one_pass, literal)
+        return
+    finite = np.isfinite(literal) & (literal >= np.finfo(dtype).tiny)
+    if frame_floor and spec[0] == 3:
+        # Three-sum fallback (e.g. f32 dim=128) keeps small squares below the frame floor that literal flushes.
+        above_floor = np.asarray(m) >= _frame_divisor_floor(dtype)
+        finite = finite & above_floor
+    np.testing.assert_allclose(one_pass[finite], literal[finite], rtol=2 * np.log2(2 * dim) * np.finfo(dtype).eps)
+
+
+@pytest.mark.parametrize("frame_floor", [False, True])
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_one_pass_sum_derivatives_and_hessian_match_literal_including_nonfinite(frame_floor: bool, dtype):
+    """First and second derivatives of ``_max_and_sq_over_pow2`` match literal ``Σ(v/d)²`` even on inf/NaN rows."""
+    from hyperbolix.utils.math_utils import _frame_divisor_floor, _max_and_sq_over_pow2, _pow2_divisor, _sq_over_divisor
+
+    def sq_new(x):
+        return _max_and_sq_over_pow2(frame_floor, x)[2]
+
+    def sq_lit(x):
+        m = jax.lax.stop_gradient(jnp.max(jnp.abs(x), axis=-1))
+        d = _pow2_divisor(m)
+        if frame_floor:
+            d = jnp.maximum(d, jnp.asarray(_frame_divisor_floor(x.dtype), dtype=x.dtype))
+        return _sq_over_divisor(x, m, d)
+
+    fi = np.finfo(np.dtype(dtype))
+    rows = [
+        np.zeros(8, dtype=dtype),
+        np.array([1e-30 if dtype == jnp.float32 else 1e-200] + [0.0] * 7, dtype=dtype),
+        np.linspace(-2.0, 3.0, 8, dtype=dtype),
+        np.full(8, 1e20 if dtype == jnp.float32 else 1e160, dtype=dtype),
+        np.array([np.inf, 1.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0], dtype=dtype),
+        np.array([np.nan, 1.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0], dtype=dtype),
+    ]
+    for arr in rows:
+        v = jnp.asarray(arr)
+        g_new, g_lit = np.asarray(jax.grad(sq_new)(v)), np.asarray(jax.grad(sq_lit)(v))
+        h_new, h_lit = np.asarray(jax.hessian(sq_new)(v)), np.asarray(jax.hessian(sq_lit)(v))
+        np.testing.assert_array_equal(np.isnan(g_new), np.isnan(g_lit))
+        np.testing.assert_array_equal(np.isinf(g_new), np.isinf(g_lit))
+        np.testing.assert_array_equal(np.isnan(h_new), np.isnan(h_lit))
+        np.testing.assert_array_equal(np.isinf(h_new), np.isinf(h_lit))
+        fin_g = np.isfinite(g_lit)
+        fin_h = np.isfinite(h_lit)
+        if np.any(fin_g):
+            np.testing.assert_allclose(g_new[fin_g], g_lit[fin_g], rtol=4 * fi.eps, atol=0)
+        if np.any(fin_h):
+            np.testing.assert_allclose(h_new[fin_h], h_lit[fin_h], rtol=4 * fi.eps, atol=0)
+
+
+def test_atanh_far_and_tanh_far_match_full_functions_above_seam():
+    """Internal ``_atanh_far`` and ``_tanh_far`` match ``atanh``/``tanh`` bitwise for ``|x| >= 0.25``."""
+    from hyperbolix.utils.math_utils import _atanh_far, _tanh_far
+
+    for dtype in (jnp.float32, jnp.float64):
+        xs_a = jnp.linspace(0.25, 1.0 - 10.0 * float(jnp.finfo(dtype).eps), 512, dtype=dtype)
+        xs_a = jnp.concatenate([-xs_a, xs_a])
+        np.testing.assert_array_equal(np.asarray(_atanh_far(xs_a)), np.asarray(atanh(xs_a)))
+
+        xs_t = jnp.linspace(0.25, 10.0, 512, dtype=dtype)
+        xs_t = jnp.concatenate([-xs_t, xs_t])
+        np.testing.assert_array_equal(np.asarray(_tanh_far(xs_t)), np.asarray(tanh(xs_t)))
+
+
+def test_scalar_math_utils_remat_keeps_minimal_ad_residuals(capsys):
+    """Scalar/elementwise ``math_utils`` helpers save only their inputs on reverse-mode AD tapes."""
+    from jax.ad_checkpoint import print_saved_residuals
+
+    from hyperbolix.utils.math_utils import _arctanc_series, _arsinhc_series, _artanhc_series, _tanhc_series, safe_sqrt
+
+    x = jnp.ones((16,), dtype=jnp.float32) * 0.5
+    unary = [
+        ("safe_sqrt", safe_sqrt, x),
+        ("cosh", cosh, x),
+        ("sinh", sinh, x),
+        ("asinh", asinh, x),
+        ("acosh", acosh, x + 1.5),
+        ("atanh", atanh, x),
+        ("tanh", tanh, x),
+        ("_tanhc", _tanhc, x),
+        ("_tanhc_series", _tanhc_series, x * 0.05),
+        ("_tanc", _tanc, x),
+        ("_artanhc", _artanhc, x),
+        ("_artanhc_series", _artanhc_series, x * 0.05),
+        ("_arctanc", _arctanc, x),
+        ("_arctanc_series", _arctanc_series, x * 0.05),
+        ("_sinhc", _sinhc, x),
+        ("_cosh_sqrt", _cosh_sqrt, x),
+        ("_arsinhc", _arsinhc, x),
+        ("_arsinhc_series", _arsinhc_series, x * 0.05),
+    ]
+    for name, fn, arg in unary:
+        capsys.readouterr()
+        print_saved_residuals(fn, arg)
+        lines = [line for line in capsys.readouterr().out.splitlines() if line.strip()]
+        assert len(lines) == 1, f"{name} saved {len(lines)} residuals instead of 1:\n" + "\n".join(lines)
+        # Forward, first, and both second-derivative modes stay finite at the origin and past the seam.
+        for pt in (arg, jnp.zeros_like(arg) if name != "acosh" else jnp.ones_like(arg) * 1.5):
+            assert jnp.all(jnp.isfinite(fn(pt))), name
+            assert jnp.all(jnp.isfinite(jax.grad(lambda u, f=fn: jnp.sum(f(u)))(pt))), name
+            assert jnp.all(jnp.isfinite(jax.jacfwd(jax.grad(lambda u, f=fn: jnp.sum(f(u))))(pt))), name
+            assert jnp.all(jnp.isfinite(jax.jacrev(jax.grad(lambda u, f=fn: jnp.sum(f(u))))(pt))), name
+
+    capsys.readouterr()
+    print_saved_residuals(safe_hypot, x, x)
+    lines = [line for line in capsys.readouterr().out.splitlines() if line.strip()]
+    assert len(lines) == 2, f"safe_hypot saved {len(lines)} residuals instead of 2:\n" + "\n".join(lines)
+
+
+def test_asinh_scaled_jvp_and_vjp_at_dtype_ceiling():
+    """Scaled JVP/VJP ``t / hypot(1, x)`` stays ~1 at ``x = t = 1e38`` (f32) / ``1e308`` (f64)."""
+    for dtype, val in ((jnp.float32, 1e38), (jnp.float64, 1e308)):
+        x = jnp.asarray(val, dtype=dtype)
+        jvp_out = jax.jit(lambda a, t: jax.jvp(asinh, (a,), (t,))[1])(x, x)
+        vjp_out = jax.jit(lambda a, t: jax.vjp(asinh, a)[1](t)[0])(x, x)
+        np.testing.assert_allclose([float(jvp_out), float(vjp_out)], [1.0, 1.0], rtol=1e-6)
+
+
+def test_one_pass_norm_exports_with_symbolic_feature_width():
+    """``jax.export`` with symbolic ``(b, d+1)`` falls back to two-pass and matches static widths."""
+    from jax import export
+
+    from hyperbolix.manifolds import Hyperboloid, Poincare
+
+    poincare = Poincare(dtype=jnp.float32)
+    hyperboloid = Hyperboloid(dtype=jnp.float32)
+    spec = jax.ShapeDtypeStruct(export.symbolic_shape("b, d+1"), jnp.float32)
+    cases = [
+        ("safe_norm", safe_norm),
+        ("poincare.expmap_0", jax.vmap(lambda x: poincare.expmap_0(x, 0.3))),
+        ("hyperboloid.logmap_0", jax.vmap(lambda x: hyperboloid.logmap_0(x, 0.3))),
+        ("hyperboloid.dist", jax.vmap(lambda x: hyperboloid.dist(x, x, 0.3))),
+    ]
+    for name, fn in cases:
+        exported = export.export(jax.jit(fn))(spec)
+        for width in (4, 33, 129):
+            x_BD = jnp.ones((4, width), dtype=jnp.float32)
+            np.testing.assert_allclose(
+                np.asarray(exported.call(x_BD)), np.asarray(jax.jit(fn)(x_BD)), rtol=2e-6, atol=2e-6, err_msg=name
+            )
+
+
+def test_poincare_logmap_0_matches_dist_0_near_projection_cap():
+    """``tangent_norm(logmap_0(x))`` and ``dist_0(x)`` share the same radius expression near the cap."""
+    from hyperbolix.manifolds import Poincare
+
+    poincare = Poincare(dtype=jnp.float32)
+
+    def log_norm(r, c):
+        x = jnp.array([r, 0.0], dtype=jnp.float32)
+        return poincare.tangent_norm(poincare.logmap_0(x, c), jnp.zeros_like(x), c)
+
+    def dist_0(r, c):
+        x = jnp.array([r, 0.0], dtype=jnp.float32)
+        return poincare.dist_0(x, c)
+
+    for r_val, c_val in ((1.8257298469543457, 0.3), (1.1951886415481567, 0.7)):
+        r = jnp.float32(r_val)
+        c = jnp.float32(c_val)
+        v_log, g_log = jax.jit(jax.value_and_grad(log_norm, argnums=(0, 1)))(r, c)
+        v_dist, g_dist = jax.jit(jax.value_and_grad(dist_0, argnums=(0, 1)))(r, c)
+        np.testing.assert_allclose(float(v_log), float(v_dist), rtol=1e-6)
+        np.testing.assert_allclose([float(g_log[0]), float(g_log[1])], [float(g_dist[0]), float(g_dist[1])], rtol=1e-5)

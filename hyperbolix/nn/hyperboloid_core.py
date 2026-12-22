@@ -531,7 +531,9 @@ def hyperboloid_residual(
                 f"hyperboloid_residual: w_y must be a scalar or have shape x.shape[:-1] or x.shape[:-1] + (1,); "
                 f"got w_y.shape={w_shape} for x.shape={tuple(x.shape)}"
             )
-    ave_A = x + w_y * y  # (..., A) where A = d+1
+    # Average only the spatial coordinates: the time coordinate is rebuilt from them below so far points
+    # stay on the sheet (eps*x_0^2 > 1/c past ||s|| ~ 3e3 in float32, ~1e8 in float64).
+    ave_s_D = x[..., 1:] + w_y * y[..., 1:]  # (..., D)
     # Do not restore the literal -ave_0^2 + ||ave_s||^2: it subtracts two O(||s||^2) squares (float32 sign flip
     # past ||s|| ~ 1e4). The identity's accuracy is that of <x-y, x-y>_L, so that term must stay the half-angle
     # form, not the literal -d_0^2 + ||d_s||^2 (no float32 bits left for a radial pair past a ~ 8).
@@ -543,10 +545,8 @@ def hyperboloid_residual(
     # No abs() and no floor: for w >= 0, -c*mink >= (1 + w)^2 >= 1. Where a w < 0 makes ave spacelike,
     # -c*mink < 0 and the sqrt returns NaN, the intended signal.
     denom_1 = jnp.sqrt(-c * mink_1)  # (..., 1)
-    z_A = ave_A / denom_1  # (..., A)
-    # Rebuild the time coordinate: storage puts far inputs off the sheet (eps*x_0^2 > 1/c past ||s|| ~ 3e3 in
-    # float32, ~1e8 in float64), and z_A's time slot with them.
-    return spatial_to_hyperboloid(z_A[..., 1:], c)  # (..., A)
+    z_s_D = ave_s_D / denom_1  # (..., D)
+    return spatial_to_hyperboloid(z_s_D, c)  # (..., A)
 
 
 def hyperboloid_scale(

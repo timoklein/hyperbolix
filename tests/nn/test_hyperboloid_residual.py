@@ -585,11 +585,11 @@ def test_residual_matches_helm_lresnet(dtype, c, config):
 
 def _abs_floor_lorentz_residual(x_NA, y_NA, w_N1, c, eps=1e-7):
     """The earlier ``lorentz_residual`` body, normalizing by ``sqrt(floor_at(c * |mink|, eps))``."""
-    ave_NA = x_NA + w_N1 * y_NA
+    ave_s_ND = x_NA[..., 1:] + w_N1 * y_NA[..., 1:]
     dd_N1 = _lorentz_sqdist_polar(x_NA, y_NA, c)[..., None]
     mink_N1 = -((1.0 + w_N1) ** 2) / c - w_N1 * dd_N1
     denom_N1 = jnp.sqrt(floor_at(c * jnp.abs(mink_N1), eps))
-    return spatial_to_hyperboloid((ave_NA / denom_N1)[..., 1:], c, c_out=c)
+    return spatial_to_hyperboloid(ave_s_ND / denom_N1, c, c_out=c)
 
 
 def _radius_pairs(c, dtype, d=6):

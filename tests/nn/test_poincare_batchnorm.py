@@ -604,3 +604,98 @@ def test_poincare_bn_default_dtype_is_the_inputs(make_tangent_input, dtype):
     assert out_default.dtype == out_explicit.dtype == jnp.dtype(dtype)
     assert jnp.array_equal(out_default, out_explicit)
     assert PoincareBatchNorm2D(dim=4)(x_BHWC, jnp.asarray(0.7, dtype=jnp.float64)).dtype == jnp.dtype(dtype)
+
+
+# ============================================================================
+# Shared _logmap_and_sqdist & BatchNorm Coincident-Point Second Derivatives
+# ============================================================================
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64], ids=["f32", "f64"])
+@pytest.mark.parametrize("c", [0.0, 1e-4, 0.7, 2.0], ids=["c0", "c1e-4", "c0.7", "c2.0"])
+def test_logmap_and_sqdist_matches_logmap_sqdist_and_derivatives(dtype, c):
+    """``_logmap_and_sqdist`` agrees with ``Poincare.logmap`` and ``Poincare.sqdist`` in value,
+    first derivatives (in ``y``, ``x`` and ``c``), and coincident-point Hessian ``2·λ_x²·I``."""
+    from hyperbolix.manifolds.poincare import _logmap_and_sqdist
+
+    manifold = Poincare(dtype=dtype)
+    c_arr = jnp.asarray(c, dtype=dtype)
+    scale = 1.0 / float(np.sqrt(max(c, 1.0)))
+    x_D = jnp.asarray([0.2, -0.3, 0.1, 0.15], dtype=dtype) * scale
+    y_D = jnp.asarray([-0.15, 0.25, -0.05, 0.1], dtype=dtype) * scale
+
+    v_D, sq = _logmap_and_sqdist(y_D, x_D, c_arr)
+    v_ref_D = manifold.logmap(y_D, x_D, c_arr)
+    sq_ref = manifold.sqdist(y_D, x_D, c_arr)
+
+    assert v_D.dtype == sq.dtype == jnp.dtype(dtype)
+    assert jnp.array_equal(v_D, v_ref_D)
+    tol = 2e-6 if dtype == jnp.float32 else 1e-13
+    np.testing.assert_allclose(np.asarray(sq, np.float64), np.asarray(sq_ref, np.float64), rtol=tol, atol=tol)
+
+    # First derivatives in (y, x, c).
+    g_got = jax.grad(lambda y, x, cc: _logmap_and_sqdist(y, x, cc)[1], argnums=(0, 1, 2))(y_D, x_D, c_arr)
+    g_ref = jax.grad(manifold.sqdist, argnums=(0, 1, 2))(y_D, x_D, c_arr)
+    for got, ref in zip(g_got, g_ref, strict=True):
+        assert jnp.all(jnp.isfinite(got))
+        np.testing.assert_allclose(np.asarray(got, np.float64), np.asarray(ref, np.float64), rtol=10 * tol, atol=10 * tol)
+
+    # Exact coincident-point Hessian: 2 * lam_x^2 * I.
+    hess_DD = np.asarray(jax.hessian(lambda y: _logmap_and_sqdist(y, x_D, c_arr)[1])(x_D), np.float64)
+    x64_D = np.asarray(x_D, np.float64)
+    lam = 2.0 / (1.0 - float(np.asarray(c_arr, np.float64)) * float(x64_D @ x64_D))
+    want_DD = 2.0 * (lam**2) * np.eye(4)
+    np.testing.assert_allclose(hess_DD, want_DD, rtol=tol, atol=tol * np.max(np.abs(want_DD)))
+
+
+def test_logmap_and_sqdist_far_boundary_and_bfloat16():
+    """Near the float32 boundary cap (``a = 12``) and in ``bfloat16``, ``_logmap_and_sqdist`` stays
+    finite and matches float64 ``Poincare.sqdist``."""
+    from hyperbolix.manifolds.poincare import _logmap_and_sqdist
+
+    u_D = np.asarray([0.5, -0.5, 0.5, 0.5], dtype=np.float64)
+    v_dir_D = np.asarray([-0.5, 0.5, 0.5, 0.5], dtype=np.float64)
+    r = float(np.tanh(12.0 / 2.0))
+    x32_D = jnp.asarray(r * u_D, dtype=jnp.float32)
+    y32_D = jnp.asarray(r * v_dir_D, dtype=jnp.float32)
+
+    v32_D, sq32 = _logmap_and_sqdist(y32_D, x32_D, jnp.float32(1.0))
+    _, g32 = jax.value_and_grad(lambda y, x: _logmap_and_sqdist(y, x, jnp.float32(1.0))[1], argnums=(0, 1))(y32_D, x32_D)
+    sq64 = Poincare(dtype=jnp.float64).sqdist(y32_D.astype(jnp.float64), x32_D.astype(jnp.float64), jnp.float64(1.0))
+
+    assert jnp.all(jnp.isfinite(v32_D)) and jnp.isfinite(sq32)
+    assert all(jnp.all(jnp.isfinite(g)) for g in g32)
+    np.testing.assert_allclose(float(sq32), float(sq64), rtol=5e-3)
+
+    x_bf_D = jnp.asarray([0.2, -0.3, 0.1, 0.15], dtype=jnp.bfloat16)
+    y_bf_D = jnp.asarray([-0.15, 0.25, -0.05, 0.1], dtype=jnp.bfloat16)
+    v_bf_D, sq_bf = _logmap_and_sqdist(y_bf_D, x_bf_D, jnp.bfloat16(0.7))
+    assert v_bf_D.dtype == jnp.bfloat16 and sq_bf.dtype == jnp.bfloat16
+    assert jnp.all(jnp.isfinite(v_bf_D)) and jnp.isfinite(sq_bf)
+
+
+def test_poincare_bn_coincident_batch_second_derivative_matches_fd():
+    """Training-mode ``PoincareBatchNorm2D`` keeps the exact second derivative when a pixel equals
+    the batch midpoint, verified against central differences of the float64 gradient."""
+    c = 0.7
+    bn = PoincareBatchNorm2D(dim=3, param_dtype=jnp.float64, dtype=jnp.float64)
+    bn.mean[...] = jnp.asarray([0.1, -0.05, 0.08], dtype=jnp.float64)
+    bn.var[...] = jnp.asarray(0.8, dtype=jnp.float64)
+
+    # Symmetric pixels around the origin plus one pixel sitting at the exact midpoint (origin).
+    x0_BHWC = jnp.asarray([[[[0.0, 0.0, 0.0], [0.2, -0.1, 0.05], [-0.2, 0.1, -0.05]]]], dtype=jnp.float64)
+    w_BHWC = jnp.asarray([[[[0.3, -0.2, 0.5], [-0.4, 0.1, 0.2], [0.2, 0.6, -0.3]]]], dtype=jnp.float64)
+
+    def loss(p0_C):
+        x_BHWC = x0_BHWC.at[0, 0, 0].set(p0_C)
+        out_BHWC = bn(x_BHWC, c, use_running_average=False, update_running_stats=False)
+        return jnp.sum(w_BHWC * out_BHWC)
+
+    p0_C = jnp.zeros((3,), dtype=jnp.float64)
+    hess_CC = np.asarray(jax.hessian(loss)(p0_C))
+    assert np.all(np.isfinite(hess_CC)) and np.max(np.abs(hess_CC)) > 1e-2
+
+    grad_fn = jax.jit(jax.grad(loss))
+    h = 1e-5
+    fd_CC = np.stack([(np.asarray(grad_fn(p0_C + h * e)) - np.asarray(grad_fn(p0_C - h * e))) / (2.0 * h) for e in np.eye(3)])
+    np.testing.assert_allclose(hess_CC, fd_CC, rtol=1e-6, atol=1e-6)

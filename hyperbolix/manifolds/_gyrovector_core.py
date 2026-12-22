@@ -131,7 +131,8 @@ def _mobius_denominator(
     caller already reduced them. ``positive_c``: static promise that ``c > 0``; only the ``c > 0`` form
     is built, where a traced ``c`` otherwise runs both under a ``where``. That form is the same
     polynomial at every ``c``, so a non-positive ``c`` under ``positive_c`` is not wrong, only exposed
-    to cancellation at the spherical antipode. ``_gyration`` does not pass ``positive_c``.
+    to cancellation at the spherical antipode. ``_gyration`` passes it through; the ball's ``ptransp`` and
+    ``gyration`` set it.
     """
     c_arr = jnp.asarray(c)
     if x_sqnorm is None:
@@ -390,7 +391,7 @@ def _expmap_polar(
 
 
 def _gyration(
-    x: Float[Array, "dim"], y: Float[Array, "dim"], z: Float[Array, "dim"], c: ScalarCurvature
+    x: Float[Array, "dim"], y: Float[Array, "dim"], z: Float[Array, "dim"], c: ScalarCurvature, positive_c: bool = False
 ) -> Float[Array, "dim"]:
     """Gyration ``gyr[x, y]z`` at any sign of ``c``; parallel transport is built on it.
 
@@ -420,8 +421,11 @@ def _gyration(
     coeff_x = c * (sz * (1 - c * y_sqnorm) + c * s_sqnorm * yz)  # A - B, scalar
     coeff_s = -c * (sz - (1 - c * x_sqnorm) * yz)  # B, scalar
     num_D = 2 * (coeff_x * x + coeff_s * s_D)  # (dim,)
-    # No `positive_c` here: the static path measured slower for `ptransp`'s forward.
-    denom = _mobius_denominator(x, y, c, sign=1, x_sqnorm=x_sqnorm, y_sqnorm=y_sqnorm, signed_sum_sqnorm=s_sqnorm)
+    # `positive_c` (static, set by the ball's `ptransp` and `gyration`) builds only the c > 0 form. Without it,
+    # the c <= 0 form's reduction depends on per-row scalars and adds another pass over x and y under XLA's default fusion.
+    denom = _mobius_denominator(
+        x, y, c, sign=1, x_sqnorm=x_sqnorm, y_sqnorm=y_sqnorm, signed_sum_sqnorm=s_sqnorm, positive_c=positive_c
+    )
 
     return z + num_D / denom
 
