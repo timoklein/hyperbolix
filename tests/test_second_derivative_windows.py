@@ -551,6 +551,16 @@ def test_gpu_hlo_memory_traffic_regressions(on_gpu):
     assert traffic_ratio(lambda v, c: jax.vmap(p.expmap_0, in_axes=(0, None))(v, c), (x32, c_s), B * (2 * 32) * 4) <= 1.75
     assert traffic_ratio(lambda v, c: jax.vmap(p.expmap_0, in_axes=(0, None))(v, c), (x128, c_s), B * (2 * 128) * 4) <= 1.75
     assert traffic_ratio(lambda y, c: jax.vmap(h.logmap_0, in_axes=(0, None))(y, c), (h129, c_s), B * (2 * 129) * 4) <= 1.75
+    # Shared _logmap_and_sqdist avoids a separate frechet_variance pass (11.07x vs 13.10x).
+    from hyperbolix.manifolds.poincare import _logmap_and_sqdist
+
+    m32 = jax.ShapeDtypeStruct((32,), jnp.float32)
+
+    def _shared_logmap_var_loss(x_BD, m_D, c):
+        v_BD, sq_B = jax.vmap(_logmap_and_sqdist, in_axes=(0, None, None))(x_BD, m_D, c)
+        return jnp.sum(v_BD**2) + jnp.mean(sq_B)
+
+    assert traffic_ratio(jax.value_and_grad(_shared_logmap_var_loss, argnums=(0, 1)), (x32, m32, c_s), B * 32 * 4) <= 11.80
 
 
 # --------------------------------------------------------------------------------------------------
