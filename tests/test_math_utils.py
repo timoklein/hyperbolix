@@ -408,6 +408,57 @@ def test_asinh_gradient_survives_the_float32_squaring_overflow(x: float):
     assert np.all(_within_ulps(got, 1.0 / np.hypot(1.0, x), jnp.float32))
 
 
+@pytest.mark.parametrize(
+    ("dtype", "xs"),
+    [
+        (jnp.float32, [1e10, 1e12, 5e12, 1e13, 1e15, 1e18]),
+        (jnp.float64, [1e50, 1e102, 1e103, 1e150]),
+    ],
+    ids=["float32", "float64"],
+)
+def test_asinh_and_acosh_second_derivatives_survive_large_arguments(dtype, xs):
+    """``asinh''`` and ``acosh''`` stay nonzero and match ``-1/x²`` at large arguments in float32 and float64.
+
+    JAX 0.12.1's built-in ``_asinh_jvp`` only rescales past ``2**(maxexp//2 - 2)``, so ``rsqrt``'s JVP
+    computes ``rsqrt(x² + 1)/(x² + 1)`` and flushes ``asinh''`` to 0 from ``|x| ~ 4.4e12`` (float32,
+    hyperboloid radius ~30) and ``|x| ~ 1.6e102`` (float64), biasing ``Hyperboloid.logmap_0`` HVPs by ~1%.
+    """
+    x = jnp.asarray(xs, dtype=dtype)
+    expected = -((1.0 / np.asarray(xs, dtype=np.float64)) ** 2)
+    tol = 1e-5 if dtype == jnp.float32 else 1e-12
+    for fn in (asinh, acosh):
+        got = np.asarray(jax.jit(jax.vmap(jax.grad(jax.grad(fn))))(x), dtype=np.float64)
+        assert np.all(np.isfinite(got)) and np.all(got != 0.0), f"{fn.__name__}'' returned {got}"
+        np.testing.assert_allclose(got, expected, rtol=tol, atol=0.0)
+
+
+def test_hyperboloid_logmap_0_hvp_matches_float64_at_large_radii():
+    """``Hyperboloid.logmap_0`` HVP in float32 stays accurate past radius 30 (pins ``asinh''``)."""
+    from hyperbolix.manifolds import Hyperboloid
+
+    def eval_hvp(m, dt, y_arr, ct_arr, d_arr):
+        c = dt(1.0)
+        f = lambda q, w: jnp.dot(w, m.logmap_0(q, c))  # noqa: E731
+        return jax.jit(jax.vmap(lambda q, w, t: jax.jvp(lambda z: jax.grad(f)(z, w), (q,), (t,))[1]))(
+            jnp.asarray(y_arr, dt), jnp.asarray(ct_arr, dt), jnp.asarray(d_arr, dt)
+        )
+
+    rng = np.random.default_rng(7)
+    h32, h64 = Hyperboloid(dtype=jnp.float32), Hyperboloid(dtype=jnp.float64)
+    for r in (30.0, 35.0, 40.0):
+        u = rng.standard_normal((128, 16))
+        u /= np.linalg.norm(u, axis=1, keepdims=True)
+        s = u * np.sinh(rng.uniform(r, r + 1.0, (128, 1)))
+        y = np.concatenate([np.sqrt(1.0 + np.sum(s**2, axis=1, keepdims=True)), s], axis=1)
+        ct = rng.standard_normal(y.shape).astype(np.float32)
+        d = (rng.standard_normal(y.shape) * 0.1 * np.linalg.norm(y[:, 1:], axis=1, keepdims=True)).astype(np.float32)
+
+        ref = np.asarray(eval_hvp(h64, jnp.float64, y, ct, d))
+        got = np.asarray(eval_hvp(h32, jnp.float32, y, ct, d), dtype=np.float64)
+        rel = np.linalg.norm(got - ref, axis=1) / np.linalg.norm(ref, axis=1)
+        assert float(np.max(rel)) <= 5e-5, f"r={r}: max rel HVP error {np.max(rel):.3e}"
+
+
 def test_asinh_float32_tangent_floor_is_subnormal():
     """At 1e38 the true tangent 1e-38 is subnormal, so a flushed 0.0 is a dtype limit.
 
@@ -1559,6 +1610,7 @@ def test_scalar_math_utils_remat_keeps_minimal_ad_residuals(capsys):
         ("safe_sqrt", safe_sqrt, x),
         ("cosh", cosh, x),
         ("sinh", sinh, x),
+        ("asinh", asinh, x),
         ("acosh", acosh, x + 1.5),
         ("atanh", atanh, x),
         ("tanh", tanh, x),

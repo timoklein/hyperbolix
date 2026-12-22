@@ -787,9 +787,33 @@ def sinh(x: Float[Array, "..."]) -> Float[Array, "..."]:
     return 0.5 * (jnp.expm1(x) - jnp.expm1(-x))
 
 
+@jax.custom_jvp
+def _asinh_stable(x):
+    return jnp.arcsinh(x)
+
+
+@_asinh_stable.defjvp
+def _asinh_stable_jvp(primals, tangents):
+    (x,), (t,) = primals, tangents
+    # Rescale by max(1, |x|) with hardware rsqrt instead of JAX's built-in `_asinh_jvp`, which only
+    # scales past 2^(maxexp//2 - 2): below that threshold `rsqrt`'s JVP computes `rsqrt(w)/w` with
+    # `w = x^2 + 1`, underflowing `asinh''` to 0 from |x| ~ 4.4e12 (float32) / ~1.6e102 (float64).
+    one = jnp.ones_like(x)
+    abs_x = jnp.abs(x)
+    scale = jax.lax.stop_gradient(jnp.where(jnp.isfinite(abs_x), jnp.maximum(one, abs_x), one))
+    xs = x / scale
+    inv_s = one / scale
+    return _asinh_stable(x), t * (jax.lax.rsqrt(xs * xs + inv_s * inv_s) / scale)
+
+
 @_jit
 def asinh(x: Float[Array, "..."]) -> Float[Array, "..."]:
-    """Inverse hyperbolic sine (delegates to ``jnp.arcsinh``, whose JVP is overflow-safe in JAX >= 0.12.1).
+    """Inverse hyperbolic sine whose first and second derivatives avoid overflow and premature underflow.
+
+    The value is ``jnp.arcsinh``'s. A custom JVP rescales ``(x, 1)`` by ``max(1, |x|)`` before
+    ``rsqrt``, keeping ``asinh'`` accurate up to the dtype ceiling and keeping ``asinh''`` nonzero
+    past ``|x| ~ 4.4e12`` (float32) / ``~1.6e102`` (float64), where JAX's built-in ``_asinh_jvp``
+    underflows ``rsqrt(x² + 1)/(x² + 1)`` to 0.
 
     Parameters
     ----------
@@ -801,7 +825,7 @@ def asinh(x: Float[Array, "..."]) -> Float[Array, "..."]:
     Array
         ``asinh(x)``.
     """
-    return jnp.arcsinh(x)
+    return _asinh_stable(x)
 
 
 @_jit
