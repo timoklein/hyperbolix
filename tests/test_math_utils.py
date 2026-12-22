@@ -1642,3 +1642,59 @@ def test_scalar_math_utils_remat_keeps_minimal_ad_residuals(capsys):
     print_saved_residuals(safe_hypot, x, x)
     lines = [line for line in capsys.readouterr().out.splitlines() if line.strip()]
     assert len(lines) == 2, f"safe_hypot saved {len(lines)} residuals instead of 2:\n" + "\n".join(lines)
+
+
+def test_asinh_scaled_jvp_and_vjp_at_dtype_ceiling():
+    """Scaled JVP/VJP ``t / hypot(1, x)`` stays ~1 at ``x = t = 1e38`` (f32) / ``1e308`` (f64)."""
+    for dtype, val in ((jnp.float32, 1e38), (jnp.float64, 1e308)):
+        x = jnp.asarray(val, dtype=dtype)
+        jvp_out = jax.jit(lambda a, t: jax.jvp(asinh, (a,), (t,))[1])(x, x)
+        vjp_out = jax.jit(lambda a, t: jax.vjp(asinh, a)[1](t)[0])(x, x)
+        np.testing.assert_allclose([float(jvp_out), float(vjp_out)], [1.0, 1.0], rtol=1e-6)
+
+
+def test_one_pass_norm_exports_with_symbolic_feature_width():
+    """``jax.export`` with symbolic ``(b, d+1)`` falls back to two-pass and matches static widths."""
+    from jax import export
+
+    from hyperbolix.manifolds import Hyperboloid, Poincare
+
+    poincare = Poincare(dtype=jnp.float32)
+    hyperboloid = Hyperboloid(dtype=jnp.float32)
+    spec = jax.ShapeDtypeStruct(export.symbolic_shape("b, d+1"), jnp.float32)
+    cases = [
+        ("safe_norm", safe_norm),
+        ("poincare.expmap_0", jax.vmap(lambda x: poincare.expmap_0(x, 0.3))),
+        ("hyperboloid.logmap_0", jax.vmap(lambda x: hyperboloid.logmap_0(x, 0.3))),
+        ("hyperboloid.dist", jax.vmap(lambda x: hyperboloid.dist(x, x, 0.3))),
+    ]
+    for name, fn in cases:
+        exported = export.export(jax.jit(fn))(spec)
+        for width in (4, 33, 129):
+            x_BD = jnp.ones((4, width), dtype=jnp.float32)
+            np.testing.assert_allclose(
+                np.asarray(exported.call(x_BD)), np.asarray(jax.jit(fn)(x_BD)), rtol=2e-6, atol=2e-6, err_msg=name
+            )
+
+
+def test_poincare_logmap_0_matches_dist_0_near_projection_cap():
+    """``tangent_norm(logmap_0(x))`` and ``dist_0(x)`` share the same radius expression near the cap."""
+    from hyperbolix.manifolds import Poincare
+
+    poincare = Poincare(dtype=jnp.float32)
+
+    def log_norm(r, c):
+        x = jnp.array([r, 0.0], dtype=jnp.float32)
+        return poincare.tangent_norm(poincare.logmap_0(x, c), jnp.zeros_like(x), c)
+
+    def dist_0(r, c):
+        x = jnp.array([r, 0.0], dtype=jnp.float32)
+        return poincare.dist_0(x, c)
+
+    for r_val, c_val in ((1.8257298469543457, 0.3), (1.1951886415481567, 0.7)):
+        r = jnp.float32(r_val)
+        c = jnp.float32(c_val)
+        v_log, g_log = jax.jit(jax.value_and_grad(log_norm, argnums=(0, 1)))(r, c)
+        v_dist, g_dist = jax.jit(jax.value_and_grad(dist_0, argnums=(0, 1)))(r, c)
+        np.testing.assert_allclose(float(v_log), float(v_dist), rtol=1e-6)
+        np.testing.assert_allclose([float(g_log[0]), float(g_log[1])], [float(g_dist[0]), float(g_dist[1])], rtol=1e-5)

@@ -337,7 +337,7 @@ def _logmap_0(y: Float[Array, "dim"], c: ScalarCurvature) -> Float[Array, "dim"]
     # sum of squares: a ball point cannot overflow it. `keepdims` as in _scalar_mul.
     y_sq = jnp.sum(y**2, axis=-1, keepdims=True)
     z_sq = c * y_sq
-    z = jnp.sqrt(jnp.where(_origin_series_mask(z_sq), jnp.ones_like(z_sq), z_sq))
+    z = jnp.sqrt(_origin_far_c(z_sq, c)) * jnp.sqrt(jnp.where(_origin_series_mask(z_sq), jnp.ones_like(y_sq), y_sq))
     res = _artanhc(z_sq, z) * y
     return res
 

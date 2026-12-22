@@ -332,10 +332,10 @@ _ThreeSumPlan = tuple[tuple[int, int, int], tuple[int, int]]
 
 def _one_pass_plan(frame_floor: bool, v: Array) -> tuple[Literal[2], _TwoSumPlan] | tuple[Literal[3], _ThreeSumPlan] | None:
     """Return ``(2, two_sum_plan)`` or ``(3, three_sum_plan)`` for ``v``, or ``None`` if two-pass is required."""
-    if v.dtype not in (jnp.float32, jnp.float64):
+    if v.dtype not in (jnp.float32, jnp.float64) or not isinstance(v.shape[-1], int):
         return None
     dtype_name = jnp.dtype(v.dtype).name
-    n = int(v.shape[-1])
+    n = v.shape[-1]
     if frame_floor:
         plan2 = _two_sum_frame_scales(dtype_name, n)
         if plan2 is not None:
@@ -795,25 +795,23 @@ def _asinh_stable(x):
 @_asinh_stable.defjvp
 def _asinh_stable_jvp(primals, tangents):
     (x,), (t,) = primals, tangents
-    # Rescale by max(1, |x|) with hardware rsqrt instead of JAX's built-in `_asinh_jvp`, which only
-    # scales past 2^(maxexp//2 - 2): below that threshold `rsqrt`'s JVP computes `rsqrt(w)/w` with
-    # `w = x^2 + 1`, underflowing `asinh''` to 0 from |x| ~ 4.4e12 (float32) / ~1.6e102 (float64).
+    # 1/hypot(1, x) with power-of-two rescaling instead of JAX's built-in `_asinh_jvp`, which only
+    # scales past 2^(maxexp//2 - 2) and underflows `asinh''` to 0 from |x| ~ 4.4e12 (float32) /
+    # ~1.6e102 (float64); dividing `t` directly also keeps scaled products `x = t = 1e38` finite.
     one = jnp.ones_like(x)
-    abs_x = jnp.abs(x)
-    scale = jax.lax.stop_gradient(jnp.where(jnp.isfinite(abs_x), jnp.maximum(one, abs_x), one))
-    xs = x / scale
-    inv_s = one / scale
-    return _asinh_stable(x), t * (jax.lax.rsqrt(xs * xs + inv_s * inv_s) / scale)
+    divisor = _pow2_divisor(jax.lax.stop_gradient(jnp.maximum(one, jnp.abs(x))))
+    denom = divisor * jnp.sqrt((one / divisor) ** 2 + (x / divisor) ** 2)
+    return _asinh_stable(x), t / denom
 
 
 @_jit
 def asinh(x: Float[Array, "..."]) -> Float[Array, "..."]:
     """Inverse hyperbolic sine whose first and second derivatives avoid overflow and premature underflow.
 
-    The value is ``jnp.arcsinh``'s. A custom JVP rescales ``(x, 1)`` by ``max(1, |x|)`` before
-    ``rsqrt``, keeping ``asinh'`` accurate up to the dtype ceiling and keeping ``asinh''`` nonzero
-    past ``|x| ~ 4.4e12`` (float32) / ``~1.6e102`` (float64), where JAX's built-in ``_asinh_jvp``
-    underflows ``rsqrt(x² + 1)/(x² + 1)`` to 0.
+    The value is ``jnp.arcsinh``'s. A custom JVP takes the derivative as ``1/hypot(1, x)`` with
+    power-of-two rescaling, keeping ``asinh'`` accurate up to the dtype ceiling and keeping
+    ``asinh''`` nonzero past ``|x| ~ 4.4e12`` (float32) / ``~1.6e102`` (float64), where JAX's
+    built-in ``_asinh_jvp`` underflows ``rsqrt(x² + 1)/(x² + 1)`` to 0.
 
     Parameters
     ----------
