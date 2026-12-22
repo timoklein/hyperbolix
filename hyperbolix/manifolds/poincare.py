@@ -347,8 +347,10 @@ def _logmap_and_sqdist(
     ``d(x, y)² = 4·‖y - x‖²·(arsinhc(u²)/B_x)·(arsinhc(u²)/B_y)``. Splitting the divisor keeps both
     factors O(1) near the boundary so ``d²`` neither overflows nor underflows, while remaining
     smooth in ``(y, x, c)`` with Hessian ``2·λ_x²·I`` at ``y = x`` and flat limit ``4‖y - x‖²`` at
-    ``c = 0``. Used by ``PoincareBatchNorm2D`` so training mode does not repeat the chord and
-    ``arsinhc`` work in a separate ``frechet_variance`` pass.
+    ``c = 0``. Used by ``PoincareBatchNorm2D`` on projected interior points so training mode does
+    not repeat the chord and ``arsinhc`` work in a separate ``frechet_variance`` pass. Do not
+    replace ``_sqdist`` with this helper: on the boundary ``c‖·‖² = 1`` it returns NaN (as
+    ``_logmap`` does) rather than ``inf``.
     """
     v_D, diff_sq, gap_x, gap_y, arsinhc = _logmap_parts(y, x, c)
     sq_dist = 4.0 * diff_sq * ((arsinhc / gap_x) * (arsinhc / gap_y))

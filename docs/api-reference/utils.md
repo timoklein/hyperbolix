@@ -10,15 +10,16 @@ The hyperbolic functions carry domain and overflow guards:
 
 | Function | Guard |
 |---|---|
-| `acosh`, `atanh` | clamp the argument into the open domain |
+| `atanh`, `tanh` | clamp the argument / output strictly inside `(-1, 1)` |
 | `cosh`, `sinh` | clip the argument where `exp` overflows, at `±log(finfo.max)` rounded down |
-| `asinh`, `acosh` | overflow-free derivatives |
+| `asinh` | overflow- and premature-underflow-free first and second derivatives |
 
-The max-scaled `safe_norm`, `safe_hypot_norm` and `safe_normalize` read the input twice and are
-safe over the full float32 range; use them in your own code. Most per-sample norms in the
-library use them, and a few frequently called operations (`proj`, `Hyperboloid.dist_0`,
-`Poincare.expmap`, `HyperboloidHTCLinear`, `HyperboloidFHCNNLinear`, `HyperboloidFGGLinear`) use
-a single reduction instead. See
+The max-scaled `safe_norm`, `safe_hypot_norm` and `safe_normalize` are safe over the full float32
+range (`safe_norm` reads the input once on GPUs up to `4,194,304` float32 entries and twice on
+CPUs; `safe_hypot_norm` and `safe_normalize` read twice); use them in your own code. Most
+per-sample norms in the library use them, and a few frequently called operations (`proj`,
+`Hyperboloid.dist_0`, `Poincare.expmap`, `HyperboloidHTCLinear`, `HyperboloidFHCNNLinear`,
+`HyperboloidFGGLinear`) use a single unscaled reduction instead. See
 [Norms: one reduction, gradient-safe at zero](../user-guide/numerical-stability/derivatives-and-curvature.md#norms-in-your-own-code).
 
 ::: hyperbolix.utils.math_utils
@@ -29,7 +30,6 @@ a single reduction instead. See
         - cosh
         - sinh
         - tanh
-        - acosh
         - asinh
         - atanh
         - safe_norm
@@ -37,17 +37,6 @@ a single reduction instead. See
         - safe_sqrt
         - safe_hypot
         - safe_hypot_norm
-        - smooth_clamp
-        - smooth_clamp_min
-        - smooth_clamp_max
-        - capped_exp
-
-`smooth_clamp` is a differentiable clamp for your own code, for example to bound a parameter;
-the library itself does not use it. `capped_exp` caps its argument at `0.99·log(finfo.max)`,
-about `87.8` in float32 and `702.7` in float64, and past the cap returns a finite value with zero
-gradient. It too is meant for your own code. The library does not use it: its scale parameters
-and the `"log"` parameterization of `LearnableCurvature` go through plain `exp`, so that a
-runaway parameter shows up as a NaN loss.
 
 ## Matmul Precision
 

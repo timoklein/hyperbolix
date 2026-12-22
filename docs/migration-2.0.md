@@ -367,3 +367,14 @@ and every function and layer that only passed `eps` on to it has lost the argume
 `HyperboloidPositionalEncoding` and `HyperboloidRoPE`. Passing `eps` to them raises `TypeError`;
 remove it. `HyperboloidLinearAttention`, `HyperboloidFullAttention`, `HyperboloidMLA` and
 `HyperboloidMoE` keep `eps`, which they use in the focus function or the midpoint.
+
+## From 2.1 to 2.2: unused math utilities removed
+
+2.2 removes five `hyperbolix.utils` (and `hyperbolix.utils.math_utils`) helpers that no manifold
+or layer in the library uses:
+
+| Removed in 2.2 | Use instead |
+|---|---|
+| `acosh` | `asinh` half-angle forms (`acosh(1 + 2t) = 2·asinh(√t)`), or `jnp.arccosh(jnp.where(x < 1 + 10 * eps, 1 + 10 * eps, x))` |
+| `capped_exp` | `jnp.exp` (so a diverging parameter surfaces as a NaN loss) |
+| `smooth_clamp`, `smooth_clamp_min`, `smooth_clamp_max` | Hard bounds (`jnp.where` / `jnp.clip`), or `LearnableCurvature` for bounded curvature parameters |

@@ -10,7 +10,6 @@ from fractions import Fraction
 from typing import Literal
 
 import jax
-import jax.nn as nn
 import jax.numpy as jnp
 import numpy as np
 from jax.typing import ArrayLike
@@ -113,120 +112,6 @@ def clamp_to(x: Float[Array, "..."], min_value: ArrayLike, max_value: ArrayLike)
         ``x`` clamped into ``[min_value, max_value]``.
     """
     return cap_at(floor_at(x, min_value), max_value)
-
-
-def _softplus_tail(u: Float[Array, "..."], smoothing_factor: float) -> Float[Array, "..."]:
-    """``log(1 + exp(-beta·|u|))/beta``, the bounded remainder of the scaled softplus.
-
-    With ``sp(u) = log(1 + exp(beta·u))/beta`` and ``beta = smoothing_factor``, the split
-    ``sp(u) = max(u, 0) + _softplus_tail(u)`` is exact, and ``0 < tail <= log(2)/beta`` for every
-    ``u``. The smooth clamps add these bounded remainders to an exact hard clip instead of
-    evaluating ``sp``: the literal ``min + sp(x - min) - sp(x - max)`` subtracts two large, nearly
-    equal numbers once ``x >> max``, and its rounding error can exceed the width of a narrow window,
-    so the result can fall outside ``[min, max]``. Do not restore the literal form.
-
-    ``-|u|`` is spelled ``minimum(u, -u)``: JAX splits ``minimum``'s derivative evenly at ``u = 0``,
-    so the clamp's derivative at its bound is the analytic ``sigmoid(0) = 1/2``. With ``-abs(u)``
-    it would be wrong by 1/2.
-
-    The split is exact in value and first derivative only. At exactly ``x == min_value`` (or
-    ``max_value``) an autodiff second derivative misses the near bound's ``beta/4``; one ulp away
-    it is exact.
-    """
-    return nn.softplus(smoothing_factor * jnp.minimum(u, -u)) / smoothing_factor
-
-
-@functools.partial(_jit, static_argnames=["smoothing_factor"])
-def smooth_clamp_min(x: Float[Array, "..."], min_value: float, smoothing_factor: float = 50.0) -> Float[Array, "..."]:
-    """Smooth lower clamp ``min_value + sp(x - min_value)``, with ``sp(u) = log(1 + exp(beta·u))/beta``.
-
-    ``beta`` is ``smoothing_factor``. The output is strictly above ``min_value`` and infinitely
-    differentiable, with derivative ``sigmoid(beta·(x - min_value))`` in ``(0, 1)``, exactly 1/2 at
-    the bound. Above the bound it exceeds ``x`` by about ``exp(-beta·d)/beta`` at distance ``d``; at
-    ``beta = 50`` that is below float32 rounding for ``d >~ 0.3``.
-
-    Parameters
-    ----------
-    x : Array
-        Input of any shape.
-    min_value : float
-        Lower bound.
-    smoothing_factor : float, optional
-        ``beta``; larger values give a sharper transition (default: 50.0).
-
-    Returns
-    -------
-    Array
-        ``x`` smoothly clamped above ``min_value``.
-    """
-    # max(x, min) + tail(x - min) == min + sp(x - min), without evaluating sp directly.
-    return jnp.maximum(x, min_value) + _softplus_tail(x - min_value, smoothing_factor)
-
-
-@functools.partial(_jit, static_argnames=["smoothing_factor"])
-def smooth_clamp_max(x: Float[Array, "..."], max_value: float, smoothing_factor: float = 50.0) -> Float[Array, "..."]:
-    """Smooth upper clamp ``max_value - sp(max_value - x)``; the mirror of ``smooth_clamp_min``.
-
-    The output is strictly below ``max_value`` and infinitely differentiable, with derivative
-    ``sigmoid(beta·(max_value - x))`` in ``(0, 1)``.
-
-    Parameters
-    ----------
-    x : Array
-        Input of any shape.
-    max_value : float
-        Upper bound.
-    smoothing_factor : float, optional
-        ``beta``; larger values give a sharper transition (default: 50.0).
-
-    Returns
-    -------
-    Array
-        ``x`` smoothly clamped below ``max_value``.
-    """
-    # min(x, max) - tail(x - max) == max - sp(max - x); tail is even, so the same helper serves.
-    return jnp.minimum(x, max_value) - _softplus_tail(x - max_value, smoothing_factor)
-
-
-@functools.partial(_jit, static_argnames=["smoothing_factor"])
-def smooth_clamp(
-    x: Float[Array, "..."], min_value: float, max_value: float, smoothing_factor: float = 50.0
-) -> Float[Array, "..."]:
-    """Smooth two-sided clamp ``min_value + sp(x - min_value) - sp(x - max_value)``.
-
-    ``sp(u) = log(1 + exp(beta·u))/beta`` with ``beta = smoothing_factor``. A difference of
-    softplus terms rather than a composition of ``smooth_clamp_min`` and ``smooth_clamp_max``: the
-    output stays strictly inside the window for every width and every ``beta``, while the
-    composition overshoots windows narrower than ``log(2)/beta``. The clamp is infinitely
-    differentiable and monotone, with derivative ``sigmoid(beta·(x - min_value)) -
-    sigmoid(beta·(x - max_value))`` in ``(0, 1)``. Inside the window it differs from ``x`` by about
-    ``(exp(-beta·d_min) - exp(-beta·d_max))/beta``, with ``d_min`` and ``d_max`` the distances to the
-    bounds; at ``beta = 50`` that is below float32 rounding once ``x`` is about 0.3 from both. Far
-    outside the window the output equals the bound exactly.
-
-    Parameters
-    ----------
-    x : Array
-        Input of any shape.
-    min_value : float
-        Lower bound.
-    max_value : float
-        Upper bound.
-    smoothing_factor : float, optional
-        ``beta``; larger values give a sharper transition (default: 50.0).
-
-    Returns
-    -------
-    Array
-        ``x`` smoothly clamped into ``(min_value, max_value)``.
-    """
-    # clip(x) + tail(x - min) - tail(x - max) == min + sp(x - min) - sp(x - max); the clip supplies the
-    # hinge part exactly and in range.
-    return (
-        jnp.clip(x, min_value, max_value)
-        + _softplus_tail(x - min_value, smoothing_factor)
-        - _softplus_tail(x - max_value, smoothing_factor)
-    )
 
 
 @functools.cache
@@ -681,31 +566,6 @@ def radial_perp_decomposition(
     return radial_B, perp_BD
 
 
-@_jit
-def capped_exp(x: Float[Array, "..."]) -> Float[Array, "..."]:
-    """``exp`` with its argument capped at ``0.99·log(finfo.max)``, so the result is always finite.
-
-    The cap is about 87.8 in float32 and 702.7 in float64. Capping the argument rather than the
-    output keeps ``inf`` out of the forward pass and the VJP. Below the cap the value and gradient
-    equal ``jnp.exp``'s bit for bit. Above it the gradient is exactly 0, so a parameter past the cap
-    gets no signal to come back and the divergence is hidden. The library does not use
-    ``capped_exp``: its scale parameters and ``LearnableCurvature``'s ``"log"`` parameterization go
-    through plain ``jnp.exp``, so a runaway parameter overflows to ``inf`` and shows up as a NaN loss.
-
-    Parameters
-    ----------
-    x : Array
-        Input of any shape.
-
-    Returns
-    -------
-    Array
-        ``exp(x)`` with the argument capped.
-    """
-    clamp = jnp.log(jnp.finfo(x.dtype).max) * 0.99
-    return jnp.exp(cap_at(x, clamp))
-
-
 @jax.custom_jvp
 def _cosh_stable(x):
     return 0.5 * (jnp.exp(x) + jnp.exp(-x))
@@ -740,7 +600,7 @@ def cosh(x: Float[Array, "..."]) -> Float[Array, "..."]:
     The clip, at ``±log(finfo.max)`` rounded down (±88.72 in float32, ±709.78 in float64), is the
     identity in value and gradient wherever ``exp(|x|)`` is finite. Past it the value saturates at
     about ``finfo.max/2`` and the gradient is 0; ``cosh`` itself overflows only ``log 2`` further
-    out. A hard clip rather than ``smooth_clamp`` costs nothing. The value is
+    out. A hard clip costs nothing. The value is
     ``(exp(x) + exp(-x))/2``, more accurate than XLA:CPU's ``jnp.cosh``, and a custom JVP takes the
     derivative from the cancellation-free ``(expm1(x) - expm1(-x))/2``.
 
@@ -796,8 +656,8 @@ def _asinh_stable(x):
 def _asinh_stable_jvp(primals, tangents):
     (x,), (t,) = primals, tangents
     # 1/hypot(1, x) with power-of-two rescaling instead of JAX's built-in `_asinh_jvp`, which only
-    # scales past 2^(maxexp//2 - 2) and underflows `asinh''` to 0 from |x| ~ 4.4e12 (float32) /
-    # ~1.6e102 (float64); dividing `t` directly also keeps scaled products `x = t = 1e38` finite.
+    # scales past 2^(maxexp//2 - 2) and underflows `asinh''` to 0 on CPU (FTZ) from |x| ~ 3.49e12
+    # (float32) / ~2.82e102 (float64); dividing `t` directly also keeps scaled products `x = t = 1e38` finite.
     one = jnp.ones_like(x)
     divisor = _pow2_divisor(jax.lax.stop_gradient(jnp.maximum(one, jnp.abs(x))))
     denom = divisor * jnp.sqrt((one / divisor) ** 2 + (x / divisor) ** 2)
@@ -810,8 +670,8 @@ def asinh(x: Float[Array, "..."]) -> Float[Array, "..."]:
 
     The value is ``jnp.arcsinh``'s. A custom JVP takes the derivative as ``1/hypot(1, x)`` with
     power-of-two rescaling, keeping ``asinh'`` accurate up to the dtype ceiling and keeping
-    ``asinh''`` nonzero past ``|x| ~ 4.4e12`` (float32) / ``~1.6e102`` (float64), where JAX's
-    built-in ``_asinh_jvp`` underflows ``rsqrt(x² + 1)/(x² + 1)`` to 0.
+    ``asinh''`` nonzero past ``|x| ~ 3.49e12`` (float32) / ``~2.82e102`` (float64) on CPU, where
+    JAX's built-in ``_asinh_jvp`` underflows ``-0.5·rsqrt(x² + 1)/(x² + 1)`` below ``finfo.tiny``.
 
     Parameters
     ----------
@@ -824,32 +684,6 @@ def asinh(x: Float[Array, "..."]) -> Float[Array, "..."]:
         ``asinh(x)``.
     """
     return _asinh_stable(x)
-
-
-@_jit
-@_remat
-def acosh(x: Float[Array, "..."]) -> Float[Array, "..."]:
-    """Inverse hyperbolic cosine with its argument floored at ``1 + 10·eps``.
-
-    ``eps`` is the dtype's machine epsilon. The floor sits above 1 because ``acosh'(1) = inf``: an
-    argument exactly at 1, such as the distance argument at ``x == y``, would put a NaN into the
-    VJP that no later ``where`` removes. The margin bounds the derivative at about
-    ``1/sqrt(2·margin)`` and costs a forward error of ``sqrt(2·margin)``, about 1.5e-3 in float32
-    and 6.6e-8 in float64. Delegates to ``jnp.arccosh``, whose JVP is overflow-safe in JAX >= 0.12.1.
-
-    Parameters
-    ----------
-    x : Array
-        Input of any shape.
-
-    Returns
-    -------
-    Array
-        ``acosh(x)`` of the floored argument.
-    """
-    eps = 10.0 * float(jnp.finfo(x.dtype).eps)
-    x = floor_at(x, 1.0 + eps)
-    return jnp.arccosh(x)
 
 
 def _is_low_precision(dtype) -> bool:

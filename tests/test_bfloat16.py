@@ -80,22 +80,18 @@ def _vectors(seed, scale=1.0):
 
 
 # name -> (fn of the bfloat16-or-float64 inputs, bfloat16 inputs). Domains stay inside the bfloat16
-# clips (test_bfloat16_domain_clips): tanh below its input clip 2.77, atanh below 0.98828125, acosh
-# from its floor 1 + 10 eps = 1.078125 up.
+# clips (test_bfloat16_domain_clips): tanh below its input clip 2.77, atanh below 0.98828125.
 MATH_UTILS_CASES: dict[str, tuple[Callable, tuple]] = {
     "sinh": (mu.sinh, (_grid(-5.0, 5.0),)),
     "cosh": (mu.cosh, (_grid(-5.0, 5.0),)),
     "tanh": (mu.tanh, (_grid(-1.5, 1.5),)),
     "asinh": (mu.asinh, (_grid(-20.0, 20.0),)),
-    "acosh": (mu.acosh, (_grid(1.0 + 10.0 * EPS_BF16, 20.0),)),
     "atanh": (mu.atanh, (_grid(-0.9, 0.9),)),
-    "capped_exp": (mu.capped_exp, (_grid(-10.0, 5.0),)),
     # Includes the exact zero, where safe_sqrt's derivative guard acts.
     "safe_sqrt": (mu.safe_sqrt, (_grid(0.0, 10.0),)),
     "floor_at": (lambda x: mu.floor_at(x, 0.1), (_grid(-1.0, 1.0),)),
     "cap_at": (lambda x: mu.cap_at(x, 0.5), (_grid(-1.0, 1.0),)),
     "clamp_to": (lambda x: mu.clamp_to(x, -0.5, 0.5), (_grid(-1.0, 1.0),)),
-    "smooth_clamp": (lambda x: mu.smooth_clamp(x, -0.5, 0.5), (_grid(-1.0, 1.0),)),
     "safe_norm": (mu.safe_norm, (_vectors(0),)),
     "safe_normalize": (mu.safe_normalize, (_vectors(1),)),
     "safe_hypot": (mu.safe_hypot, (_grid(-3.0, 3.0), _grid(3.0, -2.0))),
@@ -121,15 +117,12 @@ def test_math_utils_keeps_bfloat16(name):
 
 
 def test_bfloat16_domain_clips():
-    """The bfloat16 domain margins of ``tanh``, ``atanh`` and ``acosh``, measured in bfloat16's eps.
+    """The bfloat16 domain margins of ``tanh`` and ``atanh``, measured in bfloat16's eps.
 
     ``tanh`` clips only its input, at ``0.5 * log(2 / eps) = 2.77``, so it saturates at ``1 - eps = 0.9921875`` and
     never at 1. ``atanh`` clamps its input at ``1 - eps**0.75 / 2`` (0.98828125 after rounding): above the ball
     models' cap at ``1 - eps**0.75`` (0.97265625), where the ``10 * eps`` margin of float32 and float64 would have
     bound (0.921875). Fails on 2.1.0, whose ``tanh`` clipped its output and ``atanh`` its input at 0.921875.
-    ``acosh`` floors its input at ``1 + 10 eps = 1.078125``, so every input in ``[1, 1.078]`` reads as
-    ``acosh(1.078125) = 0.395`` (float32: ``1.5e-3``). No library distance goes through ``acosh`` any more; the
-    floor matters only to a caller of ``math_utils.acosh`` itself.
     """
     x = jnp.asarray([3.0, 8.0, 100.0], dtype=BF16)
     np.testing.assert_array_equal(np.asarray(mu.tanh(x), np.float64), TANH_MAX_BF16)
@@ -143,9 +136,6 @@ def test_bfloat16_domain_clips():
     at_cap = mu.atanh(jnp.asarray([BALL_CAP_BF16, 0.9765625], dtype=BF16))
     np.testing.assert_allclose(np.asarray(at_cap, np.float64), np.arctanh([BALL_CAP_BF16, 0.9765625]), rtol=EPS_BF16)
     assert float(jax.grad(lambda z: mu.atanh(z).astype(jnp.float32))(jnp.asarray(BALL_CAP_BF16, BF16))) > 0.0
-    floored = mu.acosh(jnp.asarray([1.0, 1.0078125, 1.046875], dtype=BF16))
-    assert floored.dtype == BF16
-    np.testing.assert_allclose(np.asarray(floored, np.float64), np.arccosh(1.0 + 10.0 * EPS_BF16), rtol=EPS_BF16)
 
 
 # --------------------------------------------------------------------------- #
