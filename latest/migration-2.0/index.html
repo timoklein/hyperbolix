@@ -1776,6 +1776,17 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#from-21-to-22-unused-math-utilities-removed" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        From 2.1 to 2.2: unused math utilities removed
+      
+    </span>
+  </a>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -2019,6 +2030,17 @@
     <span class="md-ellipsis">
       
         From 2.0 to 2.1: the time coordinate is rebuilt without eps
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#from-21-to-22-unused-math-utilities-removed" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        From 2.1 to 2.2: unused math utilities removed
       
     </span>
   </a>
@@ -3113,6 +3135,31 @@ and every function and layer that only passed <code>eps</code> on to it has lost
 <code>HyperboloidPositionalEncoding</code> and <code>HyperboloidRoPE</code>. Passing <code>eps</code> to them raises <code>TypeError</code>;
 remove it. <code>HyperboloidLinearAttention</code>, <code>HyperboloidFullAttention</code>, <code>HyperboloidMLA</code> and
 <code>HyperboloidMoE</code> keep <code>eps</code>, which they use in the focus function or the midpoint.</p>
+<h2 id="from-21-to-22-unused-math-utilities-removed">From 2.1 to 2.2: unused math utilities removed<a class="headerlink" href="#from-21-to-22-unused-math-utilities-removed" title="Permanent link">&para;</a></h2>
+<p>2.2 removes five <code>hyperbolix.utils</code> (and <code>hyperbolix.utils.math_utils</code>) helpers that no manifold
+or layer in the library uses:</p>
+<table>
+<thead>
+<tr>
+<th>Removed in 2.2</th>
+<th>Use instead</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>acosh</code></td>
+<td><code>asinh</code> half-angle forms (<code>acosh(1 + 2t) = 2·asinh(√t)</code>), or <code>jnp.arccosh(jnp.where(x &lt; 1 + 10 * eps, 1 + 10 * eps, x))</code></td>
+</tr>
+<tr>
+<td><code>capped_exp</code></td>
+<td><code>jnp.exp</code> (so a diverging parameter surfaces as a NaN loss)</td>
+</tr>
+<tr>
+<td><code>smooth_clamp</code>, <code>smooth_clamp_min</code>, <code>smooth_clamp_max</code></td>
+<td>Hard bounds (<code>jnp.where</code> / <code>jnp.clip</code>), or <code>LearnableCurvature</code> for bounded curvature parameters</td>
+</tr>
+</tbody>
+</table>
 
 
 

@@ -1626,6 +1626,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#breaking-changes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Breaking changes
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#changed" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1654,7 +1665,7 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#breaking-changes" class="md-nav__link">
+  <a href="#breaking-changes_1" class="md-nav__link">
     <span class="md-ellipsis">
       
         Breaking changes
@@ -1737,7 +1748,7 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#breaking-changes_1" class="md-nav__link">
+  <a href="#breaking-changes_2" class="md-nav__link">
     <span class="md-ellipsis">
       
         Breaking changes
@@ -3363,6 +3374,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#breaking-changes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Breaking changes
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#changed" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3391,7 +3413,7 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#breaking-changes" class="md-nav__link">
+  <a href="#breaking-changes_1" class="md-nav__link">
     <span class="md-ellipsis">
       
         Breaking changes
@@ -3474,7 +3496,7 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#breaking-changes_1" class="md-nav__link">
+  <a href="#breaking-changes_2" class="md-nav__link">
     <span class="md-ellipsis">
       
         Breaking changes
@@ -5078,6 +5100,10 @@
 <p>The format is based on <a href="https://keepachangelog.com/en/1.1.0/">Keep a Changelog</a>,
 and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semantic Versioning</a>.</p>
 <h2 id="unreleased"><a href="https://github.com/timoklein/hyperbolix/compare/v2.1.0...HEAD">Unreleased</a><a class="headerlink" href="#unreleased" title="Permanent link">&para;</a></h2>
+<h3 id="breaking-changes">Breaking changes<a class="headerlink" href="#breaking-changes" title="Permanent link">&para;</a></h3>
+<ul>
+<li>Removed the unused <code>hyperbolix.utils</code> (and <code>hyperbolix.utils.math_utils</code>) helpers <code>acosh</code>, <code>capped_exp</code>, <code>smooth_clamp</code>, <code>smooth_clamp_min</code> and <code>smooth_clamp_max</code>, which no manifold or layer in the library uses (<a href="../migration-2.0/#from-21-to-22-unused-math-utilities-removed">migration</a>).</li>
+</ul>
 <h3 id="changed">Changed<a class="headerlink" href="#changed" title="Permanent link">&para;</a></h3>
 <ul>
 <li>The source distribution is written in the pax tar format, which PyPI will require for new uploads; 2.1.0 was uploaded with GNU-style headers. Building from source now needs <code>uv_build</code> 0.13.0 or newer.</li>
@@ -5086,13 +5112,13 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <li><code>Hyperboloid.expmap_0</code> computes its time coordinate <code>x₀ = √(1/c + ratio·(ratio·‖v_s‖²))</code> directly from the already-reduced spatial squared norm instead of calling <code>_proj</code>, avoiding a re-reduction that XLA:GPU lowered to a serial lane-0 loop inside <code>input_concatenate_fusion</code>.</li>
 <li><code>Hyperboloid.ptransp</code> unifies the near-origin and polar-frame spatial branches into one <code>v_s + scale·(x_s + y_s)</code> expression with scalar time-slot masking, and places an optimization barrier on the recomputed time coordinate <code>res₀</code> before <code>concatenate</code> so XLA:GPU keeps the tangency dot in a parallel reduction fusion rather than a serial lane-0 concatenate loop.</li>
 <li><code>hyperboloid_residual</code> averages only the spatial coordinates before rebuilding the time coordinate via <code>spatial_to_hyperboloid</code>, avoiding a discarded ambient time-slot average and reducing concatenate fusions on GPU.</li>
-<li><code>math_utils.acosh</code> delegates directly to <code>jnp.arccosh</code> (whose first and second derivatives stay overflow- and underflow-safe in JAX &gt;= 0.12.1), removing its custom JVP. <code>math_utils.asinh</code> retains its <code>1/hypot(1, x)</code> custom JVP so <code>asinh''</code> stays accurate past <code>|x| ~ 4.4e12</code> in float32 and <code>~1.6e102</code> in float64 (where JAX's built-in <code>_asinh_jvp</code> flushes <code>asinh''</code> to 0).</li>
+<li><code>math_utils.asinh</code> retains its <code>1/hypot(1, x)</code> custom JVP so <code>asinh''</code> stays accurate past <code>|x| ~ 3.49e12</code> in float32 and <code>~2.82e102</code> in float64 on CPU (where JAX's built-in <code>_asinh_jvp</code> flushes <code>-0.5·rsqrt(x² + 1)/(x² + 1)</code> below <code>finfo.tiny</code>).</li>
 <li><code>math_utils._tanhc</code> and <code>math_utils._artanhc</code> call far-branch helpers without the unreachable <code>|x| &lt; 1/8</code> Maclaurin series (bitwise identical above the <code>1/4</code> seam).</li>
-<li>Scalar/elementwise <code>math_utils</code> helpers (<code>tanh</code>, <code>atanh</code>, <code>sinh</code>, <code>cosh</code>, <code>acosh</code>, <code>safe_sqrt</code>, <code>safe_hypot</code>, <code>_even_ratio</code> ratios, and Maclaurin series helpers) are wrapped with <code>jax.checkpoint(..., prevent_cse=False)</code> so reverse-mode AD saves only their inputs instead of 15–25 internal intermediates per call (eliminating per-intermediate <code>dynamic_update_slice</code> residual kernels inside <code>lax.scan</code> / <code>nnx.scan</code> while leaving non-scan <code>value_and_grad</code> unchanged). Values and derivatives agree to floating-point rounding (up to ~1.7e-7 relative on float32 composite layers on CPU and ~3.8e-7 on GPU because XLA fuses the rematerialized backward differently).</li>
+<li>Scalar/elementwise <code>math_utils</code> helpers (<code>tanh</code>, <code>atanh</code>, <code>sinh</code>, <code>cosh</code>, <code>safe_sqrt</code>, <code>safe_hypot</code>, <code>_even_ratio</code> ratios, and Maclaurin series helpers) are wrapped with <code>jax.checkpoint(..., prevent_cse=False)</code> so reverse-mode AD saves only their inputs instead of 15–25 internal intermediates per call (eliminating per-intermediate <code>dynamic_update_slice</code> residual kernels inside <code>lax.scan</code> / <code>nnx.scan</code> while leaving non-scan <code>value_and_grad</code> unchanged). Values and derivatives agree to floating-point rounding (up to ~1.7e-7 relative on float32 composite layers on CPU and ~3.8e-7 on GPU because XLA fuses the rematerialized backward differently).</li>
 <li><code>PoincareBatchNorm2D</code> in training mode shares one <code>logmap</code> pass with the Fréchet variance via <code>poincare._logmap_and_sqdist</code>, computing <code>d(x, μ)² = 4·‖x − μ‖²·(arsinhc(u²)/B_μ)·(arsinhc(u²)/B_x)</code> from the chord, boundary gaps and <code>arsinhc</code> already evaluated by <code>logmap</code> instead of running a separate <code>frechet_variance</code> (<code>vmap(sqdist)</code>) pass. Values, first derivatives and the <code>2·g/N</code> coincident-point Hessian agree to floating-point rounding; <code>Poincare.logmap</code> and public <code>frechet_variance</code> are unchanged.</li>
 </ul>
 <h2 id="210-2026-12-19"><a href="https://github.com/timoklein/hyperbolix/compare/v2.0.0...v2.1.0">2.1.0</a> - 2026-12-19<a class="headerlink" href="#210-2026-12-19" title="Permanent link">&para;</a></h2>
-<h3 id="breaking-changes">Breaking changes<a class="headerlink" href="#breaking-changes" title="Permanent link">&para;</a></h3>
+<h3 id="breaking-changes_1">Breaking changes<a class="headerlink" href="#breaking-changes_1" title="Permanent link">&para;</a></h3>
 <ul>
 <li><code>sqdist(x, y, c)</code> is now part of the <code>Manifold</code> protocol. A user-defined manifold without it no longer passes <code>isinstance(m, Manifold)</code>, and <code>frechet_variance</code> and <code>ProductManifold.sqdist</code> raise <code>AttributeError</code> for it; building a <code>ProductManifold</code> with it as a factor, and the other methods of that product, still work. Add a <code>sqdist</code> method (<a href="../migration-2.0/#from-20-to-21-a-custom-manifold-needs-sqdist">example</a>).</li>
 <li><code>spatial_to_hyperboloid</code> no longer floors the squared time coordinate <code>‖y_s‖² + 1/c</code> at <code>eps</code>, and the functions and layers that only passed <code>eps</code> on to it no longer take it: <code>spatial_to_hyperboloid</code>, <code>sinh_lift_to_hyperboloid</code>, <code>hyperboloid_hrc</code>, <code>hyperboloid_htc</code>, <code>hyperboloid_residual</code>, <code>hyperboloid_scale</code>, <code>hyperboloid_avg_pool2d</code>, <code>hope</code>, the five <code>hyperboloid_*</code> activations, and the constructors of <code>HyperboloidHTCLinear</code>, <code>HyperboloidHRCConv2D</code>, the HRC dropout and normalization layers, <code>HyperboloidFGGBatchNorm</code>, <code>HyperboloidSoftmaxAttention</code>, <code>HyperboloidSwiGLU</code>, <code>HyperboloidResidual</code>, <code>HyperboloidPositionalEncoding</code> and <code>HyperboloidRoPE</code> (<a href="../migration-2.0/#from-20-to-21-the-time-coordinate-is-rebuilt-without-eps">migration</a>). With the default <code>eps = 1e-7</code> the floor acted only where <code>‖y_s‖² + 1/c &lt; 1e-7</code>, which needs an output curvature <code>c</code> above 1e7 or below 0: above 1e7 the time coordinate is now exact, and below 0, where there is no sheet, it can be NaN. Elsewhere values and gradients are unchanged bit for bit on CPU. A call that passed a larger <code>eps</code> had the floor act from <code>c &gt; 1/eps</code>, where the time coordinate is now exact too.</li>
@@ -5166,7 +5192,7 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 </ul>
 <h2 id="200-2026-12-15"><a href="https://github.com/timoklein/hyperbolix/compare/v1.7.0...v2.0.0">2.0.0</a> - 2026-12-15<a class="headerlink" href="#200-2026-12-15" title="Permanent link">&para;</a></h2>
 <p>2.0 redesigns the API of the manifolds, the layers and the utilities. <a href="../migration-2.0/">Migration to 2.0</a> lists every rename, default and dimension change, with the argument that reproduces the 1.7 behaviour where one exists.</p>
-<h3 id="breaking-changes_1">Breaking changes<a class="headerlink" href="#breaking-changes_1" title="Permanent link">&para;</a></h3>
+<h3 id="breaking-changes_2">Breaking changes<a class="headerlink" href="#breaking-changes_2" title="Permanent link">&para;</a></h3>
 <ul>
 <li>The layers live in <code>hyperbolix.nn</code> and are named <code>&lt;Manifold&gt;&lt;Family&gt;&lt;Kind&gt;</code>, for example <code>HyperboloidHTCLinear</code> and <code>PoincarePPConv2D</code>.</li>
 <li>The curvature <code>c</code> is a required argument of every manifold method and every layer call, <code>Euclidean</code> included. Manifolds store no curvature, and layers no longer take <code>manifold_module</code>.</li>
