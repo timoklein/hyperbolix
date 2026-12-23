@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-23
+
 ### Breaking changes
 - Removed the unused `hyperbolix.utils` (and `hyperbolix.utils.math_utils`) helpers `acosh`, `capped_exp`, `smooth_clamp`, `smooth_clamp_min` and `smooth_clamp_max`, which no manifold or layer in the library uses ([migration](migration-2.0.md#from-21-to-22-unused-math-utilities-removed)).
 
@@ -769,7 +771,8 @@ First stable release. The public API is considered complete and stable; future c
 ### References
 - Based on research by Ganea et al. (2018), Bécigneul & Ganea (2019), Bdeir et al. (2023)
 
-[Unreleased]: https://github.com/timoklein/hyperbolix/compare/v2.1.0...HEAD
+[Unreleased]: https://github.com/timoklein/hyperbolix/compare/v2.2.0...HEAD
+[2.2.0]: https://github.com/timoklein/hyperbolix/compare/v2.1.0...v2.2.0
 [2.1.0]: https://github.com/timoklein/hyperbolix/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/timoklein/hyperbolix/compare/v1.7.0...v2.0.0
 [1.7.0]: https://github.com/timoklein/hyperbolix/compare/v1.6.0...v1.7.0

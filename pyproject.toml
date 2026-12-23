@@ -7,7 +7,7 @@ build-backend = "uv_build"
 
 [project]
 name = "hyperbolix"
-version = "2.1.0"
+version = "2.2.0"
 description = "Hyperbolic Deep Learning in JAX"
 authors = [
     { name="Timo Klein", email="timo.klein@univie.ac.at" },
