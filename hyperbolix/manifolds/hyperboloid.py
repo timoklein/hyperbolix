@@ -127,7 +127,7 @@ def _time_slot(x_spatial: Float[Array, "... n"], inv_c: Float[Array, "..."]) -> 
     for a backward that materialises the full ``(B, n)`` cotangent (``jax.grad`` of a sum over the output,
     or a backward whose output is the gradient itself), XLA:GPU fused the backward's reduction with that
     cotangent and left the ``pad`` that re-embeds the spatial cotangent as a standalone copy of the batch,
-    which slowed ``proj`` and ``expmap_0`` gradients. When the gradient feeds a scalar loss such as
+    which slowed ``proj`` gradients. When the gradient feeds a scalar loss such as
     ``mean(proj(x)**2)``, the ``pad`` fuses into the loss reduction and the barrier changes nothing. Do not
     remove the barrier.
 
@@ -683,7 +683,7 @@ def _dist_stable_smoothened(
     perturbation is ``O(ε²/S)``. ``ε`` is rescaled by the power of two ``half_lo`` that already scales ``S²``;
     ``half_lo`` is at least ``_divisor_floor``, so ``(ε/half_lo)²`` cannot overflow, and where it underflows ``S``
     dominates.
-    Do not use ``smooth_clamp_min``: its softplus remainder shifts every distance by ~0.028.
+    Do not use a softplus floor: its ``log(2)/beta`` remainder shifts every distance by ~0.028.
     """
     half = _half_angle(x, y, c)
     eps = jnp.asarray(10.0 * float(jnp.finfo(x.dtype).eps), dtype=x.dtype)
@@ -792,7 +792,7 @@ def _dist_0_stable_smoothened(x: Float[Array, "dim_plus_1"], c: ScalarCurvature)
     """``_dist_0_stable`` with a strictly positive floor: the scaled radius becomes ``hypot(u, ε)``, ``ε = 20·eps``.
 
     The floor ``arcsinh(20·eps)/√c`` matches the pairwise ``2·arcsinh(10·eps)/√c`` to first order. Do not
-    use ``smooth_clamp_min``: its softplus remainder adds a ``0.16632/√c`` floor under every point.
+    use a softplus floor: its ``log(2)/beta`` remainder adds a ``0.16632/√c`` floor under every point.
     """
     sqrt_c = jnp.sqrt(c)
     eps = 20.0 * float(jnp.finfo(x.dtype).eps)

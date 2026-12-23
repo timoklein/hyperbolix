@@ -16,124 +16,16 @@ from hyperbolix.utils.math_utils import (
     _sinhc,
     _tanc,
     _tanhc,
-    acosh,
     asinh,
     atanh,
-    capped_exp,
     cosh,
     safe_hypot,
     safe_hypot_norm,
     safe_norm,
     safe_normalize,
     sinh,
-    smooth_clamp,
-    smooth_clamp_max,
-    smooth_clamp_min,
     tanh,
 )
-
-
-def test_smooth_clamp_min():
-    """Test smooth minimum clamping."""
-    x = jnp.array([-2.0, -1.0, 0.0, 1.0, 2.0])
-    min_val = 0.0
-    result = smooth_clamp_min(x, min_val)
-
-    # Values above min_val should be unchanged
-    assert jnp.allclose(result[3:], x[3:], rtol=1e-6)  # [1.0, 2.0] unchanged
-
-    # Values below min_val should be clamped and >= min_val
-    assert jnp.all(result >= min_val)
-
-    # Should be smooth (no discontinuities)
-    assert result[0] < result[1] < result[2]  # monotonic
-
-
-def test_smooth_clamp_max():
-    """Test smooth maximum clamping."""
-    x = jnp.array([-2.0, -1.0, 0.0, 1.5, 2.0])
-    max_val = 1.0
-    result = smooth_clamp_max(x, max_val)
-
-    # Values well below max_val should be unchanged
-    assert jnp.allclose(result[:3], x[:3], rtol=1e-6)  # [-2, -1, 0] unchanged
-
-    # Values above max_val should be clamped and <= max_val
-    assert jnp.all(result <= max_val + 1e-10)  # Small tolerance for numerical precision
-
-    # Should be smooth (no discontinuities)
-    assert result[3] > result[4] or jnp.allclose(result[3], result[4], rtol=1e-5)  # monotonic
-
-
-def test_smooth_clamp():
-    """Test smooth range clamping."""
-    x = jnp.array([-3.0, -2.0, -1.0, 0.0, 1.0, 2.0, 3.0])
-    min_val, max_val = -1.5, 1.5
-    result = smooth_clamp(x, min_val, max_val)
-
-    # All values should be in range
-    assert jnp.all(result >= min_val)
-    assert jnp.all(result <= max_val)
-
-    # Values in range should be approximately unchanged
-    in_range_mask = (x >= min_val) & (x <= max_val)
-    assert jnp.allclose(result[in_range_mask], x[in_range_mask], rtol=1e-5)
-
-
-# ---------------------------------------------------------------------------------------------
-# smooth_clamp gradient oracles (audit M1-07)
-#
-# The three tests above check forward VALUES only: that the output is in range, monotone, and
-# unchanged well inside the interval. The whole point of the softplus clamp over a hard `jnp.clip`
-# is the gradient in the saturated region — a hard clip passes every forward assertion in this file
-# and gives gradient 0 exactly where the smooth version is supposed to keep pushing. The closed
-# forms below come straight from the gate-free implementation (sp(u) = softplus(beta*u)/beta):
-#
-#     smooth_clamp_min(x) = min_value + sp(x - min_value)
-#         d/dx = sigmoid(beta·(x - min_value))          everywhere — no gate, no shift
-#     smooth_clamp_max(x) = max_value - sp(max_value - x)
-#         d/dx = sigmoid(beta·(max_value - x))          everywhere
-#     smooth_clamp(x)     = min_value + sp(x - min_value) - sp(x - max_value)
-#         d/dx = sigmoid(beta·(x - min_value)) - sigmoid(beta·(x - max_value))
-# ---------------------------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize("beta", [10.0, 50.0])
-def test_smooth_clamp_min_gradient_is_the_softplus_sigmoid(beta: float):
-    """d/dx smooth_clamp_min = sigmoid(beta·(x - min_value)) at every x, both sides of the bound.
-
-    The ``beta`` axis is what pins the smoothing factor: dropping the multiplication (``arg = x -
-    min_value``) leaves a valid, monotone, in-range clamp whose gradient no longer depends on ``beta``
-    at all, so both parametrizations would collapse onto the same wrong curve.
-    """
-    min_val = 0.0
-    xs = jnp.array([-1.0, -0.2, -0.01, 0.5, 2.0], dtype=jnp.float32)
-
-    grads = jax.vmap(jax.grad(lambda v: smooth_clamp_min(v, min_val, smoothing_factor=beta)))(xs)
-
-    expected = np.asarray(jax.nn.sigmoid(beta * (xs - min_val)))
-    assert np.allclose(np.asarray(grads), expected, rtol=1e-5, atol=1e-6)
-    # Just past the bound the gradient is attenuated but strictly positive — that is the whole
-    # difference from a hard clip, which would return exactly 0 across the entire clamped region.
-    assert 0.0 < float(grads[1]) < 1.0
-    assert float(grads[0]) < float(grads[1]), "attenuation must deepen with distance past the bound"
-
-
-@pytest.mark.parametrize("beta", [10.0, 50.0])
-def test_smooth_clamp_max_gradient_is_the_softplus_sigmoid(beta: float):
-    """d/dx smooth_clamp_max = sigmoid(beta·(max_value - x)) at every x, both sides of the bound."""
-    max_val = 1.0
-    xs = jnp.array([-1.0, 0.5, 0.99, 1.2, 3.0], dtype=jnp.float32)
-
-    grads = jax.vmap(jax.grad(lambda v: smooth_clamp_max(v, max_val, smoothing_factor=beta)))(xs)
-
-    expected = np.asarray(jax.nn.sigmoid(beta * (max_val - xs)))
-    assert np.allclose(np.asarray(grads), expected, rtol=1e-5, atol=1e-6)
-    assert 0.0 < float(grads[3]) < 1.0
-    # Deep saturation: in float32 ``sigmoid(-100)`` underflows to exactly 0, so far past the bound
-    # the smooth clamp degenerates to a hard clip. Pinned as monotone attenuation rather than
-    # strict positivity, because the latter is false at beta=50 and x=3.
-    assert 0.0 <= float(grads[-1]) <= float(grads[3])
 
 
 def test_cosh():
@@ -183,7 +75,7 @@ def test_sinh_cosh_follow_float64_up_to_the_exp_overflow():
     The argument clip sits at ``log(finfo.max)`` rounded down to a float32 number (88.72283), whose ``exp`` is
     finite while the next float32 number's is not. Fails on 2.1.0, which clipped at ``0.99·log(finfo.max) = 87.84``:
     on [87.84, 88.72] the value was 15 % low at 88.0 and 58 % low at 88.7, with derivative 0, although ``exp`` was
-    still finite there. Past the bound both still saturate with derivative 0 (``test_cosh``, ``test_smooth_clamp.py``).
+    still finite there. Past the bound both still saturate with derivative 0 (``test_cosh``, ``test_sinh_cosh_clip.py``).
     """
     from hyperbolix.utils.math_utils import _exp_overflow_bound
 
@@ -268,64 +160,9 @@ def test_sinh_cosh_gradients():
     assert g == pytest.approx(expected, rel=1e-5)
 
 
-def test_capped_exp():
-    """capped_exp: bitwise exp below the cap, finite (never inf) above it, both dtypes.
-
-    The guard exists for exp of unconstrained trainable log-scale params: a runaway param
-    must saturate at a huge-but-finite value instead of overflowing to inf -> NaN.
-    """
-    for dt in (jnp.float32, jnp.float64):
-        # Value- and gradient-identity to jnp.exp below the cap.
-        x = jnp.asarray([-40.0, -1.0, 0.0, 1.0, 20.0], dtype=dt)
-        assert np.array_equal(np.asarray(capped_exp(x)), np.asarray(jnp.exp(x)))
-        g = float(jax.grad(capped_exp)(jnp.asarray(1.0, dtype=dt)))
-        assert g == float(jnp.exp(jnp.asarray(1.0, dtype=dt)))
-
-        # Above the cap: jnp.exp overflows to inf, capped_exp stays finite with zero gradient.
-        big = jnp.asarray(1e30, dtype=dt)
-        assert not np.isfinite(float(jnp.exp(big)))  # the guard is load-bearing
-        assert np.isfinite(float(capped_exp(big)))
-        assert float(jax.grad(capped_exp)(big)) == 0.0
-
-
-def test_acosh():
-    """Test numerically stable acosh."""
-    # Values away from the domain boundary are exact
-    x_valid = jnp.array([1.5, 2.0, 5.0, 10.0])
-    result_valid = acosh(x_valid)
-    expected_valid = jnp.acosh(x_valid)
-    assert jnp.allclose(result_valid, expected_valid)
-
-    # Test invalid domain values (should be clamped)
-    x_invalid = jnp.array([0.5, 0.9, 1.0, 1.1, 2.0])
-    result_invalid = acosh(x_invalid)
-
-    # Should not contain nan
-    assert jnp.all(jnp.isfinite(result_invalid))
-
-    # Values <= 1 are clamped to 1 + 10*machine_eps, giving a forward value of
-    # sqrt(2 * 10 * eps) instead of exactly 0 — the deliberate margin that
-    # bounds acosh' (acosh'(1) = inf would otherwise NaN every gradient that
-    # lands exactly on the boundary, e.g. dist(x, x)).
-    for dtype in [jnp.float32, jnp.float64]:
-        margin = 10.0 * float(jnp.finfo(dtype).eps)
-        forward_error = float(jnp.sqrt(2.0 * margin))
-        res = acosh(jnp.array([0.5, 1.0], dtype=dtype))
-        assert jnp.allclose(res, 0.0, atol=1.01 * forward_error)
-
-
-def test_acosh_gradient_at_boundary():
-    """Gradient at and below the domain boundary is finite (regression: a hard
-    clip at exactly 1.0 let x = 1.0 reach acosh'(1) = inf)."""
-    for dtype in [jnp.float32, jnp.float64]:
-        for x in [0.5, 1.0, 1.0 + 1e-9]:
-            g = jax.grad(lambda a: acosh(a))(jnp.asarray(x, dtype=dtype))
-            assert jnp.isfinite(g)
-
-
 # --------------------------------------------------------------------------------------
-# asinh / acosh: verify JAX >= 0.12.1's built-in JVPs stay overflow-safe across the
-# float32 and float64 range (guarding against any regression of jax-ml/jax#40634).
+# asinh: custom_jvp rule keeping first and second derivatives accurate across the
+# float32 and float64 range (guarding against overflow and premature underflow).
 # --------------------------------------------------------------------------------------
 
 # Above this the true float32 tangent 1/hypot(1, x) < 1.18e-38 is subnormal, and XLA flushes
@@ -411,25 +248,25 @@ def test_asinh_gradient_survives_the_float32_squaring_overflow(x: float):
 @pytest.mark.parametrize(
     ("dtype", "xs"),
     [
-        (jnp.float32, [1e10, 1e12, 5e12, 1e13, 1e15, 1e18]),
-        (jnp.float64, [1e50, 1e102, 1e103, 1e150]),
+        (jnp.float32, [1e10, 1e12, 4e12, 5e12, 1e13, 1e15, 1e18]),
+        (jnp.float64, [1e50, 1e102, 3e102, 1e103, 1e150]),
     ],
     ids=["float32", "float64"],
 )
-def test_asinh_and_acosh_second_derivatives_survive_large_arguments(dtype, xs):
-    """``asinh''`` and ``acosh''`` stay nonzero and match ``-1/x²`` at large arguments in float32 and float64.
+def test_asinh_second_derivative_survives_large_arguments(dtype, xs):
+    """``asinh''`` stays nonzero and matches ``-1/x²`` at large arguments in float32 and float64.
 
     JAX 0.12.1's built-in ``_asinh_jvp`` only rescales past ``2**(maxexp//2 - 2)``, so ``rsqrt``'s JVP
-    computes ``rsqrt(x² + 1)/(x² + 1)`` and flushes ``asinh''`` to 0 from ``|x| ~ 4.4e12`` (float32,
-    hyperboloid radius ~30) and ``|x| ~ 1.6e102`` (float64), biasing ``Hyperboloid.logmap_0`` HVPs by ~1%.
+    computes ``-0.5·rsqrt(x² + 1)/(x² + 1)`` and flushes ``asinh''`` to 0 on CPU (FTZ) from
+    ``|x| ~ 3.49e12`` (float32, hyperboloid radius ~29.6) and ``|x| ~ 2.82e102`` (float64), biasing
+    ``Hyperboloid.logmap_0`` HVPs by ~1%.
     """
     x = jnp.asarray(xs, dtype=dtype)
     expected = -((1.0 / np.asarray(xs, dtype=np.float64)) ** 2)
     tol = 1e-5 if dtype == jnp.float32 else 1e-12
-    for fn in (asinh, acosh):
-        got = np.asarray(jax.jit(jax.vmap(jax.grad(jax.grad(fn))))(x), dtype=np.float64)
-        assert np.all(np.isfinite(got)) and np.all(got != 0.0), f"{fn.__name__}'' returned {got}"
-        np.testing.assert_allclose(got, expected, rtol=tol, atol=0.0)
+    got = np.asarray(jax.jit(jax.vmap(jax.grad(jax.grad(asinh))))(x), dtype=np.float64)
+    assert np.all(np.isfinite(got)) and np.all(got != 0.0), f"asinh'' returned {got}"
+    np.testing.assert_allclose(got, expected, rtol=tol, atol=0.0)
 
 
 def test_hyperboloid_logmap_0_hvp_matches_float64_at_large_radii():
@@ -511,47 +348,6 @@ def test_asinh_jit_and_eager_agree_on_value_and_gradient(x: float):
         x_a = jnp.asarray(x, dtype=dtype)
         assert float(jax.jit(asinh)(x_a)) == float(asinh(x_a))
         assert float(jax.jit(jax.grad(asinh))(x_a)) == float(jax.grad(asinh)(x_a))
-
-
-@pytest.mark.parametrize("x", [1.0 + 1e-3, 1.5, 1e22])
-def test_acosh_value_is_unchanged_by_the_custom_jvp(x: float):
-    """Forward ``acosh`` is bit-for-bit the pre-edit ``jnp.acosh(floor_at(x, 1 + 10 eps))``."""
-    for dtype in [jnp.float32, jnp.float64]:
-        x_a = jnp.asarray(x, dtype=dtype)
-        eps = 10.0 * float(jnp.finfo(dtype).eps)
-        expected = jnp.acosh(jnp.where(x_a < 1.0 + eps, jnp.asarray(1.0 + eps, dtype), x_a))
-        assert float(acosh(x_a)) == float(expected)
-
-
-@pytest.mark.parametrize("x", [3e19, 1e22])
-def test_acosh_gradient_survives_the_float32_squaring_overflow(x: float):
-    """Above 1.84e19 ``jax.grad(acosh)`` stays nonzero and accurate in float32."""
-    assert x > _F32_SQUARING_OVERFLOW
-    x32 = jnp.asarray(x, dtype=jnp.float32)
-    got = jax.grad(acosh)(x32)
-    assert float(got) != 0.0
-    reference = 1.0 / (np.sqrt(np.float64(x) - 1.0) * np.sqrt(np.float64(x) + 1.0))
-    assert np.all(_within_ulps(got, reference, jnp.float32))
-
-
-@pytest.mark.parametrize("x", [1.5, 3.0])
-def test_acosh_gradient_matches_a_finite_difference_oracle(x: float):
-    """Independent (non-autodiff) check of the factored acosh JVP in float64.
-
-    ``rtol`` is the finite-difference oracle's own accuracy — see the ``asinh`` counterpart.
-    """
-    expected = _fd_scalar(lambda c: np.asarray(acosh(jnp.asarray(c, dtype=jnp.float64))), x)
-    got = jax.grad(acosh)(jnp.asarray(x, dtype=jnp.float64))
-    np.testing.assert_allclose(np.asarray(got), expected, rtol=5e-6, atol=1e-12)
-
-
-@pytest.mark.parametrize("x", [1.0, 1.0 + 1e-3, 1.5, 1e22])
-def test_acosh_jit_and_eager_agree_on_value_and_gradient(x: float):
-    """A custom_jvp must survive being staged out: value and gradient are bitwise identical."""
-    for dtype in [jnp.float32, jnp.float64]:
-        x_a = jnp.asarray(x, dtype=dtype)
-        assert float(jax.jit(acosh)(x_a)) == float(acosh(x_a))
-        assert float(jax.jit(jax.grad(acosh))(x_a)) == float(jax.grad(acosh)(x_a))
 
 
 def test_atanh():
@@ -1111,11 +907,11 @@ def test_dtype_consistency():
         x = jnp.array([0.5, 1.0, 1.5], dtype=dtype)
 
         # Test all functions preserve dtype
-        assert smooth_clamp(x, 0.0, 2.0).dtype == dtype
         assert cosh(x).dtype == dtype
         assert sinh(x).dtype == dtype
-        assert acosh(x).dtype == dtype
+        assert asinh(x).dtype == dtype
         assert atanh(x * 0.5).dtype == dtype  # Scale to valid domain
+        assert tanh(x).dtype == dtype
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1261,7 +1057,7 @@ def test_tanh_keeps_bfloat16():
     want = np.tanh(np.asarray(x, dtype=np.float64))
     np.testing.assert_allclose(np.asarray(out, dtype=np.float64), want, atol=8e-3, rtol=8e-3)
     assert np.all(np.abs(np.asarray(out, dtype=np.float64)) < 1.0)
-    for fn in (sinh, cosh, capped_exp, asinh, atanh):
+    for fn in (sinh, cosh, asinh, atanh):
         assert fn(jnp.asarray([0.5], dtype=jnp.bfloat16)).dtype == jnp.bfloat16, fn.__name__
 
 
@@ -1503,8 +1299,8 @@ def test_one_pass_sum_of_squares_matches_literal_across_range(dtype, dim: int, f
     """The fixed-scale one-pass sums equal literal ``Σ(v/d)²`` across every exponent (including wide float32 rows).
 
     Tests both the three-sum ``safe_norm`` plan (up to ``dim=1024`` in float32, pinning the ``c_lo`` formula) and
-    the two-sum hyperboloid frame plan (``frame_floor=True``). On CPU, both reduce in the same order so results match
-    bit for bit whenever the literal sum is unaffected by below-floor underflow; on GPU, summation order can differ
+    the two-sum hyperboloid frame plan (``frame_floor=True``). On CPU, both reduce in the same order so results agree
+    within 1 ulp whenever the literal sum is unaffected by below-floor underflow; on GPU, summation order can differ
     by rounding.
     """
     from hyperbolix.utils.math_utils import (
@@ -1515,7 +1311,12 @@ def test_one_pass_sum_of_squares_matches_literal_across_range(dtype, dim: int, f
         _sq_over_pow2_one_pass,
     )
 
-    v = jnp.asarray(_rows_across_the_dtype_range(dtype, dim, 2000, seed=dim + (10000 if frame_floor else 0)))
+    raw_rows = _rows_across_the_dtype_range(dtype, dim, 2000, seed=dim + (10000 if frame_floor else 0))
+    if frame_floor and dtype == np.float32 and dim == 32:
+        # Near t_hi = 19, subnormal tail squares (< 16 * 2^-67)^2 flush in sum_hi while staying normal in literal.
+        seam_row = np.array([15.9] * 30 + [110.85, 524288.0], dtype=np.float32)[None, :]
+        raw_rows = np.concatenate([raw_rows, seam_row])
+    v = jnp.asarray(raw_rows)
     spec = _one_pass_plan(frame_floor, v)
     assert spec is not None
     if frame_floor and ((dtype == np.float32 and dim <= 32) or dtype == np.float64):
@@ -1533,8 +1334,11 @@ def test_one_pass_sum_of_squares_matches_literal_across_range(dtype, dim: int, f
     np.testing.assert_array_equal(np.isfinite(one_pass), np.isfinite(literal))
     np.testing.assert_array_equal(np.isnan(one_pass), np.isnan(literal))
     if not on_gpu and (not frame_floor or spec[0] == 2):
-        # Two-sum frame path uses c_lo = floor_exp, so it matches literal bit for bit even below the frame floor.
-        np.testing.assert_array_equal(one_pass, literal)
+        # Two-sum frame path uses c_lo = floor_exp (exact below the floor); near t_hi, subnormal tail squares
+        # flushed in sum_hi total < 0.5 ulp, so CPU results agree within 1 ulp.
+        np.testing.assert_array_equal(one_pass == 0, literal == 0)
+        fin = np.isfinite(literal)
+        np.testing.assert_allclose(one_pass[fin], literal[fin], rtol=np.finfo(dtype).eps, atol=0.0)
         return
     finite = np.isfinite(literal) & (literal >= np.finfo(dtype).tiny)
     if frame_floor and spec[0] == 3:
@@ -1611,7 +1415,6 @@ def test_scalar_math_utils_remat_keeps_minimal_ad_residuals(capsys):
         ("cosh", cosh, x),
         ("sinh", sinh, x),
         ("asinh", asinh, x),
-        ("acosh", acosh, x + 1.5),
         ("atanh", atanh, x),
         ("tanh", tanh, x),
         ("_tanhc", _tanhc, x),
@@ -1632,7 +1435,7 @@ def test_scalar_math_utils_remat_keeps_minimal_ad_residuals(capsys):
         lines = [line for line in capsys.readouterr().out.splitlines() if line.strip()]
         assert len(lines) == 1, f"{name} saved {len(lines)} residuals instead of 1:\n" + "\n".join(lines)
         # Forward, first, and both second-derivative modes stay finite at the origin and past the seam.
-        for pt in (arg, jnp.zeros_like(arg) if name != "acosh" else jnp.ones_like(arg) * 1.5):
+        for pt in (arg, jnp.zeros_like(arg)):
             assert jnp.all(jnp.isfinite(fn(pt))), name
             assert jnp.all(jnp.isfinite(jax.grad(lambda u, f=fn: jnp.sum(f(u)))(pt))), name
             assert jnp.all(jnp.isfinite(jax.jacfwd(jax.grad(lambda u, f=fn: jnp.sum(f(u))))(pt))), name
