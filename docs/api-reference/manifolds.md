@@ -159,7 +159,7 @@ Python `bool`: any other value, a tracer included, raises `TypeError`.
 
 | `smoothed` | What `dist` and `dist_0` return |
 |---|---|
-| `False` (default) | `dist` returns the hyperbolic-haversine distance, which loses no digits to cancellation. `dist_0` returns `arcsinh(√c·‖x_s‖)/√c`, read off the spatial part `x_s` with no domain clamp. |
+| `False` (default) | `dist` evaluates the chord formula, which loses no digits to cancellation. `dist_0` returns `arcsinh(√c·‖x_s‖)/√c`, read off the spatial part `x_s` with no domain clamp. |
 | `True` | The same distance with a strictly positive floor, `arcsinh(20·eps)/√c`, added in quadrature. The gradient then stays smooth at coincident points and at the origin. |
 
 `sqdist(x, y, c)` returns the squared geodesic distance $d(x, y)^2$, and
@@ -169,6 +169,13 @@ $\langle\cdot,\cdot\rangle_L$ the Minkowski inner product, evaluated without can
 $(4/c)\sinh^2(\theta/2)$, where `θ = √c · d(x, y)`. See
 [A distance with a positive floor](../user-guide/numerical-stability/derivatives-and-curvature.md#a-distance-with-a-positive-floor)
 and [Hyperboloid limits](../user-guide/numerical-stability/limits-by-manifold.md#hyperboloid).
+
+For losses that use the excess $\cosh(\theta)-1$, take the second output of
+`S, Z = manifold.chord_terms(x, y, c)` on the hyperboloid and return `2 * Z`.
+Here $S=\sinh(\theta/2)$ and $Z=S^2$. `Z` is formed as a sum of squares before the square
+root, so an excess below `eps` is not rounded away, and `2 * Z` is twice differentiable at a
+coincident pair.
+
 Three further operations serve the convolutional layers:
 
 | Method | What it computes |

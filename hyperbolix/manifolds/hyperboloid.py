@@ -20,7 +20,8 @@ functions take single points; batch with ``jax.vmap`` (the batched exceptions ar
 
 The pairwise operations never form the literal Minkowski inner product ``-x₀y₀ + ⟨x_s, y_s⟩`` of two
 far points: its two terms are ``O(cosh²(a)/c)`` at scaled radius ``a`` and cancel. They read the result
-off the spatial parts instead (hyperbolic haversine, polar frame, boosts with positive divisors).
+off the spatial parts instead (chord formula, hyperbolic haversine in the polar frame, boosts with positive
+divisors).
 
 Dimension key: A ambient (dim+1)  D spatial (dim)  B batch  P hyperplanes (out_dim)  N points
 """
@@ -400,8 +401,9 @@ def _half_angle(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c:
 
         S² = g² + k²·‖w‖²,   g = (x₀ - y₀)/(2·√x₀·√y₀),   k = √c·√x₀·√y₀/2,   w = x_s/x₀ - y_s/y₀
 
-    with ``w`` the scaled Beltrami-Klein chord. Both terms are non-negative and none is a root of a norm,
-    so ``S²`` is analytic at the origin, at a coincident pair and on every ray. Invariants:
+    with ``w`` the scaled Beltrami-Klein chord: the chord formula of the distance. Both terms are non-negative
+    and none is a root of a norm, so ``S²`` is analytic at the origin, at a coincident pair and on every ray.
+    Invariants:
 
     * ``x₀`` is rebuilt from ``x_s``, so the gradient in a stored time coordinate is 0; the stored one is
       read only so that a non-finite one gives a non-finite ``S``.
@@ -422,9 +424,8 @@ def _half_angle(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c:
     scaled radii add up to more than about 87.3. There a chord entry below about 1e-37 has a subnormal square: CPU drops
     it, and a GPU keeps it inexactly, with a gradient that can overflow. Such a pair is far closer than the rounding of
     points stored that far out in a generic direction; only a point with a small coordinate stored exactly can get
-    there. Under ``jit`` the value, and with it ``dist`` and its gradient, is NaN once ``c·lo²`` falls below the
-    smallest normal number (``lo`` the power of two near the largest spatial entry): in float32, ``c`` below 2.2e-13 for
-    a point whose spatial entries are all below 2.3e-13.
+    there. At small curvature the spatial rescaling also accounts for the time coordinate at the origin,
+    so a tiny spatial entry does not overflow the rescaled squared time.
 
     Args:
         x: Hyperboloid point, shape (dim+1,)
@@ -442,8 +443,20 @@ def _half_angle(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c:
     # rsqrt(z)/z, subnormal in float32 near the origin (a ≈ √c·lo, lo down to 2^-42).
     # Keep the rescale: with lo = 1 the cotangent of x0 = lo/a is O(x₀³), which overflows float32 in the gradient of
     # `lorentzian_sqdist` from scaled radius 30 (c = 1), and proper velocity loses its distances past radius 45.
-    lo_x, u_x_D, sq_x = _scaled_sq(x[1:])
-    lo_y, u_y_D, sq_y = _scaled_sq(y[1:])
+    # For small c, 1/(c·lo²) can overflow even with finite time and well-resolved distance.
+    # Require sqrt(c)·lo >= floor as well as lo >= floor. Rounding sqrt(c) down to a power of
+    # two makes the scale conversion exact in the normal range and independent of autodiff.
+    floor = jnp.asarray(_divisor_floor(dtype), dtype=dtype)
+    min_lo = floor / jnp.minimum(one, _pow2_divisor(sg(sqrt_c)))
+
+    def spatial_terms(v_D):
+        _, old_lo, sq = _max_and_sq_over_pow2(True, v_D)
+        lo = jnp.maximum(old_lo, min_lo)
+        ratio = old_lo / lo
+        return lo, v_D / lo, (sq * ratio) * ratio
+
+    lo_x, u_x_D, sq_x = spatial_terms(x[1:])
+    lo_y, u_y_D, sq_y = spatial_terms(y[1:])
     inv_c = one / c
     root_x = jnp.sqrt(sq_x + inv_c / (lo_x * lo_x))  # x₀/lo
     root_y = jnp.sqrt(sq_y + inv_c / (lo_y * lo_y))
@@ -469,7 +482,6 @@ def _half_angle(x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c:
     w_D = jnp.where(same, w_D - sg(w_D), w_D)
 
     # S² = g² + k²·‖w‖², rescaled by the constant power of two `half_lo` near S. The gap's sign is not used.
-    floor = jnp.asarray(_divisor_floor(dtype), dtype=dtype)
     root = jnp.sqrt(x0) * jnp.sqrt(y0)
     loud = jnp.where(x_time < y_time, jnp.inf, jnp.where(x_time > y_time, -jnp.inf, jnp.nan))
     gap = jnp.where(jnp.isfinite(x_time) & jnp.isfinite(y_time), (0.5 * root) * inv_gap, loud)
@@ -1875,6 +1887,20 @@ class Hyperboloid(ManifoldBase):
         the squared Lorentzian distance see ``lorentzian_sqdist``.
         """
         return _dist_squared(self._cast(x), self._cast(y), self._cast_c(c))
+
+    def chord_terms(
+        self, x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c: ScalarCurvature
+    ) -> tuple[Float[Array, ""], Float[Array, ""]]:
+        """The pair ``(S, Z)`` with ``S = sinh(√c·d(x, y)/2)`` and ``Z = S²``, computed without cancellation.
+
+        ``2·Z`` is the excess ``cosh(√c·d(x, y)) - 1 = -c·<x, y>_L - 1``: take it from here for a loss or
+        a score of nearby points, because ``1 + 2·Z`` rounds an excess below ``eps`` away. ``Z`` is the sum
+        of squares that ``S`` is the root of, so it is twice differentiable at a coincident pair, where
+        ``S`` has value 0 and gradient 0 as ``dist`` does. As in ``dist``, the time coordinates are rebuilt
+        from the spatial parts.
+        """
+        half = _half_angle(self._cast(x), self._cast(y), self._cast_c(c))
+        return half.sinh_half, half.sinh_half_sq
 
     def lorentzian_sqdist(
         self, x: Float[Array, "dim_plus_1"], y: Float[Array, "dim_plus_1"], c: ScalarCurvature

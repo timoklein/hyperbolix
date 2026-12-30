@@ -249,3 +249,45 @@ def test_proper_velocity_distances_hold_past_the_hyperboloid_ceiling(radius: flo
         )
         np.testing.assert_allclose(float(f32[0]), float(f64[0]), rtol=1e-6)
         assert all(np.all(np.isfinite(np.asarray(g))) for g in f32[1])
+
+
+@pytest.mark.parametrize("dtype, tiny", [(jnp.float32, 1e-14), (jnp.float32, 1e-20), (jnp.float64, 1e-110)])
+def test_tiny_curvature_pair_keeps_flat_limit(dtype, tiny):
+    """Time is representable but the former rescaled squared time overflowed for the first endpoint."""
+    h = Hyperboloid(dtype=dtype)
+
+    def distance(x, y, c):
+        return h.dist(h.proj(jnp.pad(x, (1, 0)), c), h.proj(jnp.pad(y, (1, 0)), c), c)
+
+    x = jnp.array([[tiny, 0], [0, 0], [-tiny, tiny]], dtype=dtype)
+    y = jnp.ones_like(x)
+    c = jnp.full((len(x),), tiny, dtype=dtype)
+    values, (gx, gy) = jax.jit(jax.vmap(jax.value_and_grad(distance, (0, 1))))(x, y, c)
+    # Corrections to Euclidean values and spatial derivatives are O(tiny) here.
+    tol = 10 * np.finfo(dtype).eps
+    np.testing.assert_allclose(values, np.sqrt(2.0), rtol=tol)
+    np.testing.assert_allclose(gx, -1.0 / np.sqrt(2.0), rtol=tol)
+    np.testing.assert_allclose(gy, 1.0 / np.sqrt(2.0), rtol=tol)
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+@pytest.mark.parametrize("c", [0.25, 4.0])
+def test_chord_terms_keep_sub_ulp_excess_and_coincident_hessian(dtype, c):
+    h = Hyperboloid(dtype=dtype)
+    zero = jnp.zeros(2, dtype=dtype)
+    origin = h.proj(jnp.pad(zero, (1, 0)), c)
+
+    def terms(v):
+        return h.chord_terms(origin, h.proj(jnp.pad(v, (1, 0)), c), c)
+
+    # At the origin, 2Z = sqrt(1 + c ||v||²) - 1. Use the rationalized expression as oracle.
+    eps = np.finfo(dtype).eps
+    v = jnp.array([np.sqrt(eps / (4 * c)), 0.0], dtype=dtype)
+    s, z = jax.jit(terms)(v)
+    q = c * float(v[0]) ** 2
+    expected = q / (1 + np.sqrt(1 + q))
+    np.testing.assert_allclose(2 * z, expected, rtol=8 * eps)
+    np.testing.assert_allclose(s, np.sqrt(expected / 2), rtol=8 * eps)
+    assert 1 + 2 * z == 1
+    hessian = jax.jit(jax.hessian(lambda a: 2 * terms(a)[1]))(zero)
+    np.testing.assert_allclose(hessian, c * np.eye(2), rtol=8 * eps, atol=8 * eps)

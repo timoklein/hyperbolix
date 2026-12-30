@@ -22,12 +22,13 @@ from hyperbolix.manifolds import Manifold
 
 # MIN_NORM is the library-wide norm floor, imported so there is one value. `safe_sqrt` builds the
 # per-sample one-reduction norms; `safe_norm`/`safe_hypot` serve the once-per-forward weight norms.
+from hyperbolix.manifolds._mlr_common import _check_mlr_score_form
 from hyperbolix.manifolds.hyperboloid import Hyperboloid
 from hyperbolix.utils.curvature import _inv_softplus
 from hyperbolix.utils.math_utils import MIN_NORM, floor_at, safe_hypot, safe_norm, safe_sqrt
 from hyperbolix.utils.precision import MATMUL_PRECISION
 
-from ._helpers import init_dtype, normal_rows_of_norm, quotient_in_input_dtype
+from ._helpers import init_dtype, normal_rows_of_norm, orthogonal_hyperplane_rows, quotient_in_input_dtype
 from .hyperboloid_core import build_spacelike_V, hyperboloid_htc, sinh_lift_to_hyperboloid
 
 _INPUT_SPACES = ("tangent", "manifold")
@@ -229,13 +230,14 @@ def _hyperboloid_plfc_forward(
     c: float,
     input_space: str,
     v_max: float,
+    score_form: str = "direct",
 ) -> Float[Array, "batch out_dim"]:
     """Pure-function PLFC forward pass of ``HyperboloidPLFCLinear``: MLR scores, then ``_hyperboloid_plfc_lift``."""
     if input_space == "tangent":
         x_BAi = jax.vmap(manifold.expmap_0, in_axes=(0, None), out_axes=0)(x_BAi, c)
 
     # MLR scores: (B, O) where O = out_dim - 1
-    v_BO = manifold.compute_mlr(x_BAi, kernel_OI, bias_O1, c)
+    v_BO = manifold.compute_mlr(x_BAi, kernel_OI, bias_O1, c, score_form=score_form)
     return _hyperboloid_plfc_lift(v_BO, gyro_bias_O, manifold, c, v_max)
 
 
@@ -523,7 +525,10 @@ class HyperboloidFHCNNLinear(nnx.Module):
         ``E[c‖y_s‖²] = 1 + 2c‖x_s‖²``, so a plain stack still moves about 0.4 further from the origin
         per layer. ``"reference"``: ``U(-0.02, 0.02)``, which maps a deep ``normalize=False`` stack
         toward the origin. None (default) picks ``"fan_out"`` with ``normalize=False`` and
-        ``"reference"`` with ``normalize=True``. The bias starts at zero.
+        ``"reference"`` with ``normalize=True``. ``"spatial_fan_out"`` (``normalize=False`` only):
+        the ``"fan_out"`` draw with the time column set to zero, which stays trainable; at zero bias
+        and without activation it keeps the expected squared spatial norm of manifold inputs, also
+        at unequal widths. The bias starts at zero.
     init_sigmoid_scale : float
         Initial value of the sigmoid scale parameter ``scale`` (used when ``normalize=True``,
         default: 2.3).
@@ -578,8 +583,10 @@ class HyperboloidFHCNNLinear(nnx.Module):
             )
         if init is None:
             init = "reference" if normalize else "fan_out"
-        if init not in ("fan_out", "reference"):
-            raise ValueError(f"init must be 'fan_out', 'reference' or None, got '{init}'")
+        if init not in ("fan_out", "reference", "spatial_fan_out"):
+            raise ValueError(f"init must be 'fan_out', 'reference', 'spatial_fan_out' or None, got '{init}'")
+        if init == "spatial_fan_out" and normalize:
+            raise ValueError("spatial_fan_out init requires normalize=False")
 
         # Static configuration (treated as compile-time constants for JIT)
         self.in_dim = in_dim
@@ -591,7 +598,7 @@ class HyperboloidFHCNNLinear(nnx.Module):
         self.dtype = dtype
 
         # Trainable parameters: kernel (out_dim, in_dim)
-        if init == "fan_out":
+        if init in ("fan_out", "spatial_fan_out"):
             # Python-float bound, draw in init_dtype(param_dtype): the same weights with and without x64.
             bound = (3.0 / (out_dim - 1)) ** 0.5
             weight_init = jax.random.uniform(
@@ -601,6 +608,8 @@ class HyperboloidFHCNNLinear(nnx.Module):
             # "reference": U(-0.02, 0.02) (Bdeir et al. 2024)
             bound = 0.02
             weight_init = jax.random.uniform(rngs.params(), (out_dim, in_dim), dtype=param_dtype, minval=-bound, maxval=bound)
+        if init == "spatial_fan_out":
+            weight_init = weight_init.at[:, 0].set(0)
         self.kernel = nnx.Param(weight_init)
         self.bias = nnx.Param(jnp.zeros((1, out_dim), dtype=param_dtype))
 
@@ -789,13 +798,15 @@ class HyperboloidPLFCLinear(nnx.Module):
     Output ``k`` scores the input against a learned Lorentz hyperplane with the Lorentz MLR score
     (``Hyperboloid.compute_mlr``), and the scores are lifted to the hyperboloid in closed form by
     ``sinh_lift_to_hyperboloid``, ``y_s = sinh(clip(sqrt(c)·v, ±v_max))/sqrt(c)``, so that the
-    output's signed distance to the ``k``-th coordinate hyperplane equals the ``k``-th score
+    output's signed distance to the ``k``-th coordinate hyperplane equals the clipped score
+    ``clip(sqrt(c)·v_k, ±v_max)/sqrt(c)`` before translation
     (Shi et al. 2026, Thm. 1-2). An optional gyro-bias adds ``y ⊕ exp_0([0, b])``. It is the Lorentz
     analogue of the HNN++ layer (Shimizu et al. 2021).
 
     The default ``init="row_norm"`` deliberately deviates from the paper's init: rows of norm 1 keep
     the radius in an unnormalized stack, where the reference's std 0.02 shrinks it at every layer;
-    ``init="reference"`` restores the reference. ``input_space`` and ``v_max`` are static under
+    ``init="reference"`` restores the reference, and ``init="orthogonal"`` keeps the radius of every
+    input in a layer of equal widths. ``input_space``, ``v_max`` and ``score_form`` are static under
     ``jax.jit``.
 
     Parameters
@@ -822,7 +833,16 @@ class HyperboloidPLFCLinear(nnx.Module):
         directions; while the clip is inactive the layer keeps ``E[c‖y_s‖²] = (d_out/d_in)·c‖x_s‖²``,
         so equal widths keep ``E[sinh²(√c·r)]`` of the input radius ``r``. It equals
         ``PoincarePPLinear``'s default (rows of norm 1/2 on the ball) in hyperboloid coordinates. ``"reference"``: normal with
-        std 0.02 (Shi et al. 2026). The bias starts at zero.
+        std 0.02 (Shi et al. 2026). ``"orthogonal"`` (``in_dim == out_dim`` only): orthogonal rows of
+        norm 1; while the bias is zero and the clip is inactive, the layer keeps every pairwise
+        distance of manifold inputs in exact arithmetic. It takes no ``init_scale``. The bias starts
+        at zero.
+    score_form : str
+        How the score's ``asinh`` argument is evaluated: ``"direct"`` (default) or ``"combined"``, as
+        in ``Hyperboloid.compute_mlr``. ``"combined"`` regroups the argument so that a large offset
+        ``|√c·bias|`` does not multiply the float32 error of a far input near its hyperplane. It
+        evaluates one (batch, out_dim - 1, in_dim - 1) array of differences, where the direct form
+        is one matrix product. Static. Any other value raises ``ValueError``.
     init_scale : float or None
         Overrides the scheme's scale: the row norm of ``"row_norm"`` (1.0) or the std of
         ``"reference"`` (0.02); None (default) keeps it. Larger kernels push the scores toward the
@@ -850,13 +870,18 @@ class HyperboloidPLFCLinear(nnx.Module):
         v_max: float = 10.0,
         use_gyro_bias: bool = False,
         init: str = "row_norm",
+        score_form: str = "direct",
         init_scale: float | None = None,
         dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
     ):
         _check_input_space(input_space)
-        if init not in ("row_norm", "reference"):
-            raise ValueError(f"init must be 'row_norm' or 'reference', got '{init}'")
+        _check_mlr_score_form(score_form)
+        self.score_form = score_form
+        if init not in ("row_norm", "reference", "orthogonal"):
+            raise ValueError(f"init must be 'row_norm', 'reference' or 'orthogonal', got {init!r}")
+        if init == "orthogonal" and init_scale is not None:
+            raise ValueError("orthogonal init has a fixed row norm, leave init_scale=None")
 
         # Static configuration (treated as compile-time constants for JIT)
         self.in_dim = in_dim
@@ -869,7 +894,9 @@ class HyperboloidPLFCLinear(nnx.Module):
         # Trainable parameters: kernel rows w_k (O, I) spatial
         in_spatial = in_dim - 1
         out_spatial = out_dim - 1
-        if init == "row_norm":
+        if init == "orthogonal":
+            kernel_init = orthogonal_hyperplane_rows(rngs.params(), (out_spatial, in_spatial), 1.0, param_dtype)
+        elif init == "row_norm":
             norm = 1.0 if init_scale is None else float(init_scale)  # a Python float: never promotes the kernel
             kernel_init = normal_rows_of_norm(rngs.params(), (out_spatial, in_spatial), norm, param_dtype)
         else:
@@ -913,6 +940,7 @@ class HyperboloidPLFCLinear(nnx.Module):
             c,
             self.input_space,
             self.v_max,
+            score_form=self.score_form,
         )
 
 
@@ -947,7 +975,14 @@ class HyperboloidHTCLinear(nnx.Module):
         Whether to include a bias (default: True).
     init_scale : float or None, optional
         Bound of the uniform kernel init ``U(-init_scale, init_scale)``; None (default) is
-        ``sqrt(3/in_dim)``. The bias starts at zero.
+        ``sqrt(3/in_dim)`` under ``init="fan_in"`` and ``sqrt(3/(out_dim - 1))`` under
+        ``init="spatial_fan_out"``. The bias starts at zero.
+    init : str, optional
+        Kernel init (default: ``"fan_in"``). ``"fan_in"``: the uniform draw over all inputs, time
+        column included. ``"spatial_fan_out"``: the same draw with the fan-out bound and the time
+        weights set to zero, which stay trainable; with its own bound, zero bias and
+        ``c_out == c`` it keeps the expected squared spatial norm of the input, also at unequal
+        widths.
     dtype : DTypeLike or None, optional
         Compute and output dtype; ``None`` (the default) is the input's dtype. The input
         is cast to it and the parameters are cast to the compute dtype.
@@ -999,18 +1034,29 @@ class HyperboloidHTCLinear(nnx.Module):
         rngs: nnx.Rngs,
         use_bias: bool = True,
         init_scale: float | None = None,
+        init: str = "fan_in",
         dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
     ):
-        # Unit-gain fan-in bound (class docstring). in_dim counts the near-constant time column, which makes
-        # it slightly conservative.
-        if init_scale is None:
-            # float(): `float.__pow__` returns Any, so without it the narrowing from `float | None` fails.
-            init_scale = float((3.0 / in_dim) ** 0.5)
+        if init not in ("fan_in", "spatial_fan_out"):
+            raise ValueError(f"init must be 'fan_in' or 'spatial_fan_out', got {init!r}")
         out_spatial = out_dim - 1  # the linear map produces the spatial coordinates
-        self.kernel = nnx.Param(
-            jax.random.uniform(rngs.params(), (in_dim, out_spatial), dtype=param_dtype, minval=-init_scale, maxval=init_scale)
+        if init == "spatial_fan_out" and out_spatial < 1:
+            raise ValueError("spatial_fan_out init requires at least one spatial output")
+        if init_scale is None:
+            # Unit-gain bound (class docstring). Under "fan_in", in_dim counts the near-constant time
+            # column, which makes it slightly conservative.
+            fan = out_spatial if init == "spatial_fan_out" else in_dim
+            # float(): `float.__pow__` returns Any, so without it the narrowing from `float | None` fails.
+            init_scale = float((3.0 / fan) ** 0.5)
+        kernel = jax.random.uniform(
+            rngs.params(), (in_dim, out_spatial), dtype=param_dtype, minval=-init_scale, maxval=init_scale
         )
+        if init == "spatial_fan_out":
+            # The kernel is (in_dim, out_spatial), so the time weights are its first row. They are set
+            # to zero once here and not masked, so they still receive a gradient.
+            kernel = kernel.at[0, :].set(0)
+        self.kernel = nnx.Param(kernel)
         if use_bias:
             self.bias = nnx.Param(jnp.zeros((out_spatial,), dtype=param_dtype))
         else:

@@ -80,9 +80,10 @@ settings. A hyperboloid input must lie on the hyperboloid of the `c` passed at c
 point is unconstrained. A
 Poincaré ball input still limits the gain, because the float32 conformal factor keeps an error
 that grows as `e^a`; a tangent input to `PoincarePPMLR`, and the input of `PoincareVQMLR`, avoid
-this. The stacked hyperplane layers (`HyperboloidPLFCLinear`, `HyperboloidILNNConv2D`, the PV, FGG
+this. The default forms of the stacked hyperplane layers (`HyperboloidPLFCLinear`, `HyperboloidILNNConv2D`, the PV, FGG
 and Poincaré++ linear and convolution layers) keep the direct form, because inside a stack the
-combined form costs several times as much. Their error follows the law above, in bfloat16 with
+combined form costs several times as much. The PLFC and Poincaré++ linear layers also accept
+`score_form="combined"` for use with learned offsets. The default error follows the law above, in bfloat16 with
 bfloat16's `eps`; bound the radius of what feeds them and weight-decay their bias.
 
 ### A float64 head on a float32 trunk

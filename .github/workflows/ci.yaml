@@ -128,9 +128,9 @@ jobs:
           - "nn/test_bfloat16_layers.py"
           # NN layer tests (subdirectory): hyperboloid family
           - "nn/test_hyperboloid_conv.py nn/test_hyperboloid_conv_fhnn.py nn/test_hyperboloid_conv_ilnn.py"
-          - "nn/test_hyperboloid_linear_fhnn.py nn/test_hyperboloid_linear_plfc.py"
+          - "nn/test_hyperboloid_linear_fhnn.py nn/test_hyperboloid_linear_plfc.py nn/test_hyperboloid_htc_init.py"
           - "nn/test_hyperboloid_activations.py nn/test_hyperboloid_positional.py nn/test_hyperboloid_pool.py"
-          - "nn/test_hyperboloid_attention.py nn/test_hyperboloid_residual.py"
+          - "nn/test_hyperboloid_attention.py nn/test_attention_mask.py nn/test_hyperboloid_residual.py"
           - "nn/test_hyperboloid_fgg.py"
           - "nn/test_hyperboloid_core_stability.py nn/test_hyperboloid_mixed_dtypes.py"
           - "nn/test_hypformer.py"
@@ -143,7 +143,7 @@ jobs:
           # NN layer tests: misc/general
           - "nn/test_regression_layers.py nn/test_hyperboloid_mlr_score_forms.py nn/test_poincare_mlr_score_forms.py nn/test_poincare_mlr_tangent_score_forms.py nn/test_nn_layers.py nn/test_busemann_layers.py nn/test_gyro_normalization.py nn/test_gyro_rmsnorm_nonfinite_time.py nn/test_hybrid_regularization.py nn/test_dtype_respected_x64.py nn/test_helpers_validation.py"
           - "nn/test_layer_contract.py"
-          - "nn/test_init_identities.py"
+          - "nn/test_init_identities.py nn/test_spatial_init.py"
 
     steps:
       - uses: actions/checkout@v7
