@@ -47,16 +47,78 @@ float64.
 
 | Operation | What happens | From where | What to do |
 |---|---|---|---|
+| stored hyperboloid points `(x_0, x_s)` | Bfloat16's 7-bit mantissa (~0.8 % step) shifts `-x_0^2 + ‖x_s‖^2` off `-1/c` by `O(eps · cosh^2(a) / c)` — about ±1.2 at `‖x_s‖ = 10`, `c = 1`, pushing stored points spacelike. | `‖x_s‖ ≳ 10` (`a ≳ 3`) | keep activations in float32 and set `BF16_BF16_F32` (next section) |
 | points of `Poincare`, `Stereographic` with `c > 0` and `Klein` | They stop at the projection cap `√c·‖x‖ = 1 − eps^0.75`, 0.97265625 after rounding. | scaled radius 4.28 (`Klein` 2.14) | float32 for points this far out |
-| attention scores of `HyperboloidMLA` | A score is off by up to a few times `2^-8 · cosh(a_q) · cosh(a_k) / (c · τ)`, with `a_q`, `a_k` the scaled radii of query and key and `τ` the temperature. | largest score error 2.4 at `a = 4` | `score_dtype=jnp.float32` (below) |
+| attention scores of `HyperboloidMLA` | A score is off by up to a few times `2^-8 · cosh(a_q) · cosh(a_k) / (c · τ)`, with `a_q`, `a_k` the scaled radii of query and key and `τ` the temperature. | largest score error 2.4 at `a = 4` | `score_dtype=jnp.float32` (below), or float32 + `BF16_BF16_F32` |
+| scalar / curvature backward reductions (e.g. `spatial_to_hyperboloid` with `c != c_out`, `HyperboloidResidual`, `HyperboloidMoE` routed curvatures) | JAX promotes forward `jnp.sum(bf16)` to float32, but the backward transpose of a bfloat16 scalar broadcast sums across all `N·D` entries in raw bfloat16; `HyperboloidMoE` also casts routed curvatures to bfloat16. | ~55–58 % gradient error on `dL/dc_out` and `dL/dgamma_raw` at `N = 1,024`, `D = 909`; `1e-4` curvature steps truncate to 0 | keep activations in float32 and set `BF16_BF16_F32` (next section) |
 | logit of `HyperboloidFHCNNMLR` near a hyperplane | The error of [Hyperplane heads and layers](limits-by-layer.md#hyperplane-heads-and-layers), with bfloat16's `eps`. | largest logit error passes 0.1 near `a + |ρ| ≈ 4` and 1 near 6 | `score_form="combined"`: at `a = 4`, `ρ = 2` the largest error falls from 0.86 to 0.032 |
 | Busemann score of `Hyperboloid.busemann` and of the hyperboloid Busemann layers with manifold input | Loses accuracy for an input exactly aligned with a class direction. | A100, width 512: largest error 0.31 at `a = 6`, 2.2 at `a = 8` | none; in float32 nothing is needed |
 | eager gradient of `HyperboloidGyroBatchNorm`, `HyperboloidGyroRMSNorm`, `PVGyroBatchNorm` or `PVGyroRMSNorm`, on a CPU with AVX2 and without AVX-512 | The process aborts while jaxlib 0.12.1 compiles a bfloat16 `pad` (LLVM: `Cannot select: v8bf16 = X86ISD::VBROADCAST`). GPUs and AVX-512 CPUs are not affected. | every size | set `XLA_FLAGS=--xla_cpu_max_isa=AVX` before JAX starts |
 
-`score_dtype=jnp.float32` rebuilds the time coordinates and forms the scores in float32, then
-casts the attention weights back, so the rest of the layer stays bfloat16; the score error drops
-to 4.9e-5. A `score_dtype` narrower than the input raises `ValueError`. Both forms of the attention centroid lose
-accuracy with bfloat16's `eps`, which is 2^16 times float32's.
+Below float32, `spatial_to_hyperboloid`, `Hyperboloid.hcat`, `Hyperboloid.log_radius_concat`, the
+patch time rebuilds of `HyperboloidFHCNNConv2D` / `HyperboloidFHNNConv2D` / `HyperboloidHRCConv2D`
+(`_hcat_conv_operands`), and `HyperboloidILNNConv2D` square, reduce, add `1/c`, and take `sqrt` in
+float32 before rounding once to the input dtype.
+
+In `hyperboloid_midpoint`, `centroid_form="gemm"` on sub-float32 inputs keeps the spatial contraction
+`weights @ s` in the input dtype with float32 accumulation (`preferred_element_type`), rebuilds each
+positive finite time coordinate in float32, and evaluates the normalizer, lower-bound floor, division,
+and output time rebuild in float32 before rounding once (`centroid_form="variance"` stays in the
+input dtype so its `O(N·M·D)` intermediate does not double in memory). In `HyperboloidMLA`,
+`score_dtype=jnp.float32` rebuilds the query and key time coordinates and forms the scores in float32
+before casting the attention weights back; a `score_dtype` narrower than the input raises `ValueError`.
+On a trained HELM-MiCE 120M checkpoint on an A100 (32 Wikipedia rows × 2,048 tokens across all 6
+attention layers, vs float64), pairing `score_dtype=jnp.float32` with the promoted `"gemm"` centroid
+cuts the largest output error from 1.79 nats (1.85 with `score_dtype=jnp.float32` alone) to 0.155
+nats (`mice1` input-gradient error 6.89 % → 1.64 %), matching or beating `centroid_form="variance"`
+(0.171 nats) with no `O(S·T·V)` intermediate.
+
+### Mixed precision on the hyperboloid (`float32` stream + `BF16_BF16_F32`)
+
+For deep or wide hyperboloid models (e.g. HELM / `HyperboloidMLA` stacks), the recommended
+mixed-precision recipe is to **keep activations and parameters in `float32`** and accelerate the
+unpinned weight GEMMs with JAX's `BF16_BF16_F32` dot algorithm:
+
+```python
+import jax
+
+jax.config.update("jax_default_matmul_precision", "BF16_BF16_F32")  # the whole program
+
+with jax.default_matmul_precision("BF16_BF16_F32"):                  # one block
+    loss, grads = jax.value_and_grad(loss_fn)(params)
+```
+
+Do **not** pass `"bfloat16"`: JAX maps `"bfloat16"` to `Precision.DEFAULT` (TF32 on Ampere/Hopper
+GPUs for float32 inputs), not `BF16_BF16_F32`.
+
+**Why this beats casting activations to bfloat16.** Inside weight GEMMs (such as `HyperboloidHTCLinear`),
+`BF16_BF16_F32` still rounds operands (including `x_0`) to bfloat16 with float32 accumulation on
+Tensor Cores. The advantage is that every geometry operation (attention scores, midpoints, residuals,
+norms, `dist`, curvature scaling) receives exact on-sheet float32 points (`~1e-7` constraint error
+instead of `O(1)` sheet violations), and scalar/curvature backward reductions stay in float32
+without bfloat16 `reduce_sum` swamping or curvature-step truncation.
+
+On a clean A100-SXM4-40GB (`jax 0.12.1`), one forward + backward step of a full HELM-1B transformer
+block (`2 × 2,048`) takes **19.85 ms** in `float32` + `BF16_BF16_F32` — only 12 % slower than
+accurate bfloat16 (`score_dtype=jnp.float32` + promoted `"gemm"` midpoint, **17.72 ms**), 10 % faster
+than float32 TF32 (**22.03 ms**), and 34 % faster than float32 `HIGHEST` (**29.99 ms**) — while
+reducing the trained HELM-MiCE 120M error further to **0.134 nats** max (0.099 on positions ≥ 16) and
+**0.91 %** `mice1` input-gradient error (vs 0.155 nats / 1.64 % for accurate bfloat16, and 1.79 nats /
+6.89 % for unpromoted bfloat16 at 8.64 ms).
+
+**Layer coverage and caveats under `BF16_BF16_F32`:**
+
+- **Accelerated (`BF16_BF16_F32` fwd + bwd):** `HyperboloidHTCLinear` (including `HyperboloidMLA`
+  Q/K/V/O projections, `HyperboloidSwiGLU`, and `HyperboloidMoE`), `HyperboloidMoEGate`,
+  `HyperboloidFHCNNLinear`, `HyperboloidFHNNLinear`, `PoincareGaneaLinear`, and `PoincareVQMLR`.
+- **Pinned `HIGHEST` by design:** all geometry contractions listed in the first section
+  (`HyperboloidMLA` scores and midpoint, `HyperboloidFullAttention`, `HyperboloidFGG*`,
+  `HyperboloidPLFCLinear`, `HyperboloidILNNConv2D`, `PoincarePP*`, `PV*`).
+- **Convolutions:** in JAX 0.12.1, `stablehlo.convolution` ops (`HyperboloidHRCConv2D`,
+  `HyperboloidFHCNNConv2D`, `HyperboloidFHNNConv2D`) lower under `BF16_BF16_F32` to `DEFAULT` (TF32)
+  rather than `BF16_BF16_F32`.
+- **Parameters:** keep `param_dtype=jnp.float32` for training; `param_dtype=jnp.bfloat16` is suitable
+  for inference or when the optimizer maintains float32 master weights.
 
 ## Float64 and the x64 mode
 

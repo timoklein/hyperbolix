@@ -1393,10 +1393,19 @@ def _hcat(
     """
     time_N = points[:, 0]  # (N,)
     space_ND = points[:, 1:]  # (N, d)
-    inv_c = jnp.asarray(1.0, dtype=points.dtype) / jnp.asarray(c, dtype=points.dtype)
-    # sqrt(1/c + ‖space‖²) needs no floor: the argument is at least 1/c. Plus 0·Σtᵢ, which only
-    # carries a non-finite input time through.
-    time_new = jnp.sqrt(inv_c + jnp.sum(space_ND**2)) + 0.0 * jnp.sum(time_N)  # scalar
+    acc_dtype = jnp.promote_types(points.dtype, jnp.float32)
+    if acc_dtype == points.dtype:
+        inv_c = jnp.asarray(1.0, dtype=points.dtype) / jnp.asarray(c, dtype=points.dtype)
+        # sqrt(1/c + ‖space‖²) needs no floor: the argument is at least 1/c. Plus 0·Σtᵢ, which only
+        # carries a non-finite input time through.
+        time_new = jnp.sqrt(inv_c + jnp.sum(space_ND**2)) + 0.0 * jnp.sum(time_N)  # scalar
+    else:
+        # Below float32 (bfloat16, float16), square, sum, add 1/c, and take sqrt in float32,
+        # rounding once to the input dtype (matching `_hcat_conv_operands`).
+        inv_c = jnp.asarray(1.0, dtype=acc_dtype) / jnp.asarray(c, dtype=acc_dtype)
+        time_new = (
+            jnp.sqrt(inv_c + jnp.sum(space_ND.astype(acc_dtype) ** 2)) + 0.0 * jnp.sum(time_N.astype(acc_dtype))
+        ).astype(points.dtype)  # scalar
 
     result_A = jnp.concatenate([time_new[None], space_ND.reshape(-1)])  # (1 + N*d,) = (dN+1,)
 
@@ -1441,8 +1450,17 @@ def _log_radius_concat(
     space_scaled_flat = (scale * space_ND).reshape(-1)  # (N*d,)
 
     # Recompute the time coordinate so the scaled point lies on the (dN)-dim hyperboloid.
-    time_sq = 1.0 / c + scale_sq * jnp.sum(time_N**2 - 1.0 / c)  # scalar
-    time_new = jnp.sqrt(time_sq)  # scalar; at least 1/c up to the rounding of the sum
+    acc_dtype = jnp.promote_types(points.dtype, jnp.float32)
+    if acc_dtype == points.dtype:
+        time_sq = 1.0 / c + scale_sq * jnp.sum(time_N**2 - 1.0 / c)  # scalar
+        time_new = jnp.sqrt(time_sq)  # scalar; at least 1/c up to the rounding of the sum
+    else:
+        # Below float32 (bfloat16, float16), run squaring, sum, `+ 1/c`, and `sqrt` in float32
+        # and round once (matching `_ilnn_conv_forward`).
+        inv_c_acc = jnp.asarray(1.0, dtype=acc_dtype) / jnp.asarray(c, dtype=acc_dtype)
+        scale_sq_acc = (scale_wide**2).astype(acc_dtype)
+        time_sq = inv_c_acc + scale_sq_acc * jnp.sum(time_N.astype(acc_dtype) ** 2 - inv_c_acc)
+        time_new = jnp.sqrt(time_sq).astype(points.dtype)  # scalar
 
     result_A = jnp.concatenate([time_new[None], space_scaled_flat])  # (1 + N*d,) = (dN+1,)
     return result_A

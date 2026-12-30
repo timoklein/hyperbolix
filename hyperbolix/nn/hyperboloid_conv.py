@@ -222,24 +222,37 @@ def _hcat_conv_operands(
 
     # Window sums of the per-pixel spatial squared norm and of the input time coordinate, in one
     # reduce_window (plain adds, no matmul unit, so no TF32 rounding of the squares). Below float32
-    # the two-stage sum (per pixel, then per window) runs in float32 and is rounded once, as
-    # `hcat`'s single sum over the patch is.
+    # the squaring, two-stage sum (per pixel, then per window), `+ 1/c`, and `sqrt` run in float32
+    # and round once to the input dtype.
     sum_dtype = jnp.promote_types(xs_BPQD.dtype, jnp.float32)
-    sq_BPQ1 = jnp.sum((xs_BPQD**2).astype(sum_dtype), axis=-1, keepdims=True)  # (B, P, Q, 1)
-    sums_BHW2 = jax.lax.reduce_window(
-        jnp.concatenate([sq_BPQ1, time_BPQ1.astype(sum_dtype)], axis=-1),  # (B, P, Q, 2)
-        # A concrete NumPy zero, not `jnp.zeros`: under jit the latter is a tracer, and JAX then
-        # does not recognize the add-monoid and emits the generic reduce_window, which has no
-        # transpose rule (reverse-mode autodiff fails under jit).
-        np.zeros((), dtype=sum_dtype),
-        jax.lax.add,
-        window_dimensions=(1, kernel_h, kernel_w, 1),
-        window_strides=(1, stride_h, stride_w, 1),
-        padding="VALID",
-    ).astype(xs_BPQD.dtype)  # (B, H_out, W_out, 2)
-    inv_c = jnp.asarray(1.0, dtype=xs_BPQD.dtype) / c_arr
-    # sqrt needs no floor: the argument is at least 1/c (the same spelling as `_hcat`).
-    time_BHW1 = jnp.sqrt(inv_c + sums_BHW2[..., :1]) + 0.0 * sums_BHW2[..., 1:]  # (B, H_out, W_out, 1)
+    if sum_dtype == xs_BPQD.dtype:
+        sq_BPQ1 = jnp.sum((xs_BPQD**2).astype(sum_dtype), axis=-1, keepdims=True)  # (B, P, Q, 1)
+        sums_BHW2 = jax.lax.reduce_window(
+            jnp.concatenate([sq_BPQ1, time_BPQ1.astype(sum_dtype)], axis=-1),  # (B, P, Q, 2)
+            # A concrete NumPy zero, not `jnp.zeros`: under jit the latter is a tracer, and JAX then
+            # does not recognize the add-monoid and emits the generic reduce_window, which has no
+            # transpose rule (reverse-mode autodiff fails under jit).
+            np.zeros((), dtype=sum_dtype),
+            jax.lax.add,
+            window_dimensions=(1, kernel_h, kernel_w, 1),
+            window_strides=(1, stride_h, stride_w, 1),
+            padding="VALID",
+        ).astype(xs_BPQD.dtype)  # (B, H_out, W_out, 2)
+        inv_c = jnp.asarray(1.0, dtype=xs_BPQD.dtype) / c_arr
+        # sqrt needs no floor: the argument is at least 1/c (the same spelling as `_hcat`).
+        time_BHW1 = jnp.sqrt(inv_c + sums_BHW2[..., :1]) + 0.0 * sums_BHW2[..., 1:]  # (B, H_out, W_out, 1)
+    else:
+        sq_BPQ1 = jnp.sum(xs_BPQD.astype(sum_dtype) ** 2, axis=-1, keepdims=True)  # (B, P, Q, 1)
+        sums_BHW2 = jax.lax.reduce_window(
+            jnp.concatenate([sq_BPQ1, time_BPQ1.astype(sum_dtype)], axis=-1),  # (B, P, Q, 2)
+            np.zeros((), dtype=sum_dtype),
+            jax.lax.add,
+            window_dimensions=(1, kernel_h, kernel_w, 1),
+            window_strides=(1, stride_h, stride_w, 1),
+            padding="VALID",
+        )  # (B, H_out, W_out, 2)
+        inv_c = jnp.asarray(1.0, dtype=sum_dtype) / c_arr.astype(sum_dtype)
+        time_BHW1 = (jnp.sqrt(inv_c + sums_BHW2[..., :1]) + 0.0 * sums_BHW2[..., 1:]).astype(xs_BPQD.dtype)
     return xs_BPQD, time_BHW1
 
 
@@ -969,19 +982,35 @@ def _ilnn_conv_forward(
 
     scale, scale_sq = _ilnn_logcat_scale(spatial_dim, kernel_h * kernel_w, dtype)
 
-    # LogCat time coordinate of every patch, from the input time coordinates.
-    time_term_BHW = x_BHWA[..., 0] ** 2 - 1.0 / c_m  # zero at the origin
-    window_sum_BHW = jax.lax.reduce_window(
-        time_term_BHW,
-        np.zeros((), dtype=dtype),  # a concrete 0, so JAX recognizes the window sum (differentiable)
-        jax.lax.add,
-        window_dimensions=(1, kernel_h, kernel_w),
-        window_strides=(1, *stride),
-        padding=((0, 0), *pads_hw),
-    )  # (B, H', W')
-    # At least 1/c up to rounding for points on the sheet, so the root needs no floor (off-sheet input or c < 0 can
-    # give NaN).
-    time_BHW = jnp.sqrt(1.0 / c_m + scale_sq * window_sum_BHW)  # (B, H', W')
+    # LogCat time coordinate of every patch, from the input time coordinates. Below float32, run the
+    # squaring, window sum, `+ 1/c`, and `sqrt` in float32 and round once (matching `_hcat_conv_operands`).
+    sum_dtype = jnp.promote_types(dtype, jnp.float32)
+    if sum_dtype == dtype:
+        time_term_BHW = x_BHWA[..., 0] ** 2 - 1.0 / c_m  # zero at the origin
+        window_sum_BHW = jax.lax.reduce_window(
+            time_term_BHW,
+            np.zeros((), dtype=dtype),  # a concrete 0, so JAX recognizes the window sum (differentiable)
+            jax.lax.add,
+            window_dimensions=(1, kernel_h, kernel_w),
+            window_strides=(1, *stride),
+            padding=((0, 0), *pads_hw),
+        )  # (B, H', W')
+        # At least 1/c up to rounding for points on the sheet, so the root needs no floor (off-sheet input or c < 0 can
+        # give NaN).
+        time_BHW = jnp.sqrt(1.0 / c_m + scale_sq * window_sum_BHW)  # (B, H', W')
+    else:
+        inv_c_sum = jnp.asarray(1.0, dtype=sum_dtype) / c_m.astype(sum_dtype)
+        _, scale_sq_sum = _ilnn_logcat_scale(spatial_dim, kernel_h * kernel_w, sum_dtype)
+        time_term_BHW = x_BHWA[..., 0].astype(sum_dtype) ** 2 - inv_c_sum
+        window_sum_BHW = jax.lax.reduce_window(
+            time_term_BHW,
+            np.zeros((), dtype=sum_dtype),
+            jax.lax.add,
+            window_dimensions=(1, kernel_h, kernel_w),
+            window_strides=(1, *stride),
+            padding=((0, 0), *pads_hw),
+        )  # (B, H', W')
+        time_BHW = jnp.sqrt(inv_c_sum + scale_sq_sum * window_sum_BHW).astype(dtype)  # (B, H', W')
 
     # ⟨LogCat spatial part, z_o⟩ for every patch: a convolution with the kernel in LogCat's block order.
     kernel_HWDO = kernel_OI.reshape(out_spatial, kernel_h, kernel_w, spatial_dim).transpose(1, 2, 3, 0)

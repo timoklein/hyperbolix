@@ -93,9 +93,13 @@ Most defaults from Euclidean training carry over. These need attention:
 | Learning rate | Adam at `1e-3`; start lower for deep Poincaré networks and wide, deep `HyperboloidPLFCLinear` stacks, and lower it if the loss diverges. |
 | Gradient clipping | gradient-norm clipping at `1.0` |
 | Curvature | between 0.1 and 1.0, tuned or learned ([Choosing a starting curvature](manifolds.md#choosing-a-starting-curvature)) |
-| Float precision | float32 for `Hyperboloid` and `ProperVelocity` at modest depths; float64 for high curvature, deep `Poincare` networks or points near the ball's boundary |
+| Float precision | float32 for `Hyperboloid` and `ProperVelocity` at modest depths (pair with `jax_default_matmul_precision="BF16_BF16_F32"` for Tensor Core speedup on deep/wide hyperboloid models instead of casting activations to bfloat16); float64 for high curvature, deep `Poincare` networks or points near the ball's boundary |
 | Layer init | each layer's default ([Initialization scales](nn-layers.md#initialization-scales)) |
 
+For mixed-precision GPU training on the hyperboloid, keep activations and parameters in float32
+and set `jax_default_matmul_precision="BF16_BF16_F32"` so weight GEMMs run on bfloat16 Tensor
+Cores while geometry contractions stay pinned to float32 `HIGHEST`
+([Mixed precision on the hyperboloid](numerical-stability/precision-on-gpus.md#mixed-precision-on-the-hyperboloid-float32-stream-bf16_bf16_f32)).
 For float64, enable `jax_enable_x64` and pass `dtype=jnp.float64` to manifolds and layers; the
 parameters stay float32 under the default `param_dtype`
 ([Float64 and the x64 mode](numerical-stability/precision-on-gpus.md#float64-and-the-x64-mode)).

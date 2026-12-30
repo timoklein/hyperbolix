@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- Below float32 (bfloat16, float16), `spatial_to_hyperboloid`, `Hyperboloid.hcat`, `Hyperboloid.log_radius_concat`, `_hcat_conv_operands` (used by `HyperboloidFHCNNConv2D`, `HyperboloidFHNNConv2D` and `HyperboloidHRCConv2D`), and `HyperboloidILNNConv2D` now square, sum, add `1/c`, and take `sqrt` in float32 before rounding the rebuilt time coordinate once to the input dtype. Float32 and float64 are unchanged bit for bit.
+- Below float32, `hyperboloid_midpoint(..., centroid_form="gemm")` keeps the spatial contraction `weights @ s` in the input dtype with float32 accumulation (`preferred_element_type`), rebuilds each positive finite time coordinate from its spatial part in float32, and evaluates `h_0`, the lower-bound floor, the normalizer, division, and the output time rebuild in float32 before rounding once (guarding `weights` with `jax.lax.optimization_barrier` so XLA:GPU does not elide `f32 -> bf16 -> f32` on the mixed-dtype time contraction). On a trained HELM-MiCE 120M model on an A100 (32 sequences × 2,048 tokens across 6 layers, vs float64), pairing this with `score_dtype=jnp.float32` reduces `HyperboloidMLA`'s largest bfloat16 output error from 1.79 nats (1.85 with `score_dtype=jnp.float32` alone) to 0.155 nats (`mice1` input-gradient error 6.89 % → 1.64 %). Float32, float64, and `centroid_form="variance"` are unchanged bit for bit.
+- Documented the recommended mixed-precision recipe for deep/wide hyperboloid models (`float32` activation and parameter stream + `jax_default_matmul_precision="BF16_BF16_F32"`, keeping geometry contractions pinned at `HIGHEST`) in [Precision on GPUs](user-guide/numerical-stability/precision-on-gpus.md) and [Training workflows](user-guide/training-workflows.md).
+
 ## [2.2.0] - 2026-12-23
 
 ### Breaking changes
