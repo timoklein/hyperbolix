@@ -11,13 +11,14 @@ from flax import nnx
 from jax.typing import DTypeLike
 from jaxtyping import Array, Float
 
+from hyperbolix.manifolds._mlr_common import _check_mlr_score_form
 from hyperbolix.manifolds.hyperboloid import _asinhc
 from hyperbolix.manifolds.poincare import Poincare
 
 from ..optim import ManifoldParam
 from ..utils.curvature import LearnableCurvature
 from ..utils.math_utils import _pow2_divisor, floor_at, safe_sqrt
-from ._helpers import init_dtype, normal_rows_of_norm
+from ._helpers import init_dtype, normal_rows_of_norm, orthogonal_hyperplane_rows
 
 
 class PoincareGaneaLinear(nnx.Module):
@@ -228,6 +229,7 @@ def _poincare_pp_forward(
     manifold: Poincare,
     c: float,
     input_space: str,
+    score_form: str = "direct",
 ) -> Float[Array, "batch out_dim"]:
     """HNN++ forward pass of ``PoincarePPLinear``.
 
@@ -237,9 +239,9 @@ def _poincare_pp_forward(
     direction is exact for every finite score ``v`` and a non-finite score gives a NaN row.
     """
     if input_space == "tangent":
-        v_BO = manifold._compute_mlr_pp_tangent(x_BI, kernel_OI, bias_O1, c)
+        v_BO = manifold._compute_mlr_pp_tangent(x_BI, kernel_OI, bias_O1, c, score_form=score_form)
     else:
-        v_BO = manifold.compute_mlr_pp(x_BI, kernel_OI, bias_O1, c)
+        v_BO = manifold.compute_mlr_pp(x_BI, kernel_OI, bias_O1, c, score_form=score_form)
 
     u_BO = jnp.sqrt(jnp.asarray(c, dtype=v_BO.dtype)) * v_BO  # (B, O)
     res_BO = _poincare_sinh_lift_from_u(u_BO, c)
@@ -273,6 +275,16 @@ class PoincarePPLinear(nnx.Module):
         uniform directions: a ball row of norm 1/2 is a hyperboloid hyperplane row of norm 1, and
         with ``in_dim == out_dim`` it keeps ``E[sinh²(√c·r)]`` of the input radius ``r``.
         ``"fan_in"`` draws normal weights of standard deviation ``1/sqrt(in_dim)``.
+        ``"orthogonal"`` (``in_dim == out_dim`` only) draws orthogonal rows of norm 1/2; while the
+        bias is zero and neither the row-norm floor nor the output projection is active, the layer
+        keeps every pairwise distance of manifold inputs in exact arithmetic. It takes no
+        ``init_scale``.
+    score_form : str
+        How the score's ``asinh`` argument is evaluated: ``"direct"`` (default) or ``"combined"``, as
+        in ``Poincare.compute_mlr_pp``. ``"combined"`` regroups the argument so that a large offset
+        does not multiply the float32 error of a far input near its hyperplane. It evaluates one
+        (batch, out_dim, in_dim) array of differences, where the direct form is one matrix product.
+        Static. Any other value raises ``ValueError``.
     init_scale : float or None
         Overrides the scheme's scale: the row norm of ``"row_norm"``, the standard deviation of
         ``"fan_in"`` (default: None, the scheme's own).
@@ -295,14 +307,19 @@ class PoincarePPLinear(nnx.Module):
         input_space: str,
         rngs: nnx.Rngs,
         init: str = "row_norm",
+        score_form: str = "direct",
         init_scale: float | None = None,
         dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
     ):
         if input_space not in ["tangent", "manifold"]:
             raise ValueError(f"input_space must be either 'tangent' or 'manifold', got '{input_space}'")
-        if init not in ("row_norm", "fan_in"):
-            raise ValueError(f"init must be 'row_norm' or 'fan_in', got {init!r}")
+        _check_mlr_score_form(score_form)
+        self.score_form = score_form
+        if init not in ("row_norm", "fan_in", "orthogonal"):
+            raise ValueError(f"init must be 'row_norm', 'fan_in' or 'orthogonal', got {init!r}")
+        if init == "orthogonal" and init_scale is not None:
+            raise ValueError("orthogonal init has a fixed row norm, leave init_scale=None")
 
         self.in_dim = in_dim
         self.out_dim = out_dim
@@ -310,7 +327,9 @@ class PoincarePPLinear(nnx.Module):
         self.dtype = dtype
 
         # Kernel rows z_k, (O, I).
-        if init == "row_norm":
+        if init == "orthogonal":
+            kernel_OI = orthogonal_hyperplane_rows(rngs.params(), (out_dim, in_dim), 0.5, param_dtype)
+        elif init == "row_norm":
             # Rows of norm 1/2: the hyperplane rows of norm 1 of the hyperboloid layer, in ball coordinates
             norm = 0.5 if init_scale is None else float(init_scale)  # a Python float: never promotes the kernel
             kernel_OI = normal_rows_of_norm(rngs.params(), (out_dim, in_dim), norm, param_dtype)
@@ -351,4 +370,5 @@ class PoincarePPLinear(nnx.Module):
             manifold,
             c,
             self.input_space,
+            score_form=self.score_form,
         )

@@ -115,6 +115,20 @@ def normal_rows_of_norm(key: jax.Array, shape: tuple[int, int], norm: float, par
     return (norm * unit_OI).astype(param_dtype)
 
 
+def orthogonal_hyperplane_rows(key: jax.Array, shape: tuple[int, int], norm: float, param_dtype: DTypeLike) -> jax.Array:
+    """Square kernel of shape ``(O, O)`` with orthogonal rows of Euclidean norm ``norm``.
+
+    The init scheme ``"orthogonal"`` of the hyperplane layers: ``norm`` is 1 for
+    ``HyperboloidPLFCLinear`` and 1/2 for ``PoincarePPLinear``, the same map in ball coordinates.
+    The draw runs in ``init_dtype(param_dtype)``, so a seed gives the same weights with and without
+    ``jax_enable_x64``, and half-precision parameters store the float32 rows rounded once.
+    """
+    if shape[0] != shape[1] or shape[0] < 1:
+        raise ValueError(f"orthogonal init requires equal positive spatial widths, got {shape}")
+    q = jax.nn.initializers.orthogonal()(key, shape, dtype=init_dtype(param_dtype))
+    return (norm * q).astype(param_dtype)
+
+
 def as_pair(x: int | tuple[int, int]) -> tuple[int, int]:
     """Normalize an int-or-pair (e.g. kernel_size, stride) to a ``(h, w)`` tuple of Python ints.
 

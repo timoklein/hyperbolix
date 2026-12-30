@@ -34,7 +34,7 @@ from jaxtyping import Array, Bool, Float, Int
 
 from hyperbolix.utils.precision import MATMUL_PRECISION
 
-from .hyperboloid_core import hyperboloid_midpoint, spatial_to_hyperboloid
+from .hyperboloid_core import _mask_scores, hyperboloid_midpoint, spatial_to_hyperboloid
 from .hyperboloid_linear import HyperboloidHTCLinear
 from .hyperboloid_positional import hope_rotate_space
 from .hyperboloid_regularization import HyperboloidHRCRMSNorm
@@ -322,8 +322,8 @@ class HyperboloidMLA(nnx.Module):
         Notes
         -----
         The masks are combined with a logical AND and applied as HELM does, by filling the
-        masked scores with ``-1e18``: a query row with no valid key gets a uniform (finite)
-        softmax over all keys rather than NaN.
+        masked scores with ``-1e18`` (negative infinity for rows with valid scores below -5e17).
+        A query row with no valid key gets a finite uniform softmax over all keys.
         """
         x_BSA = x if self.dtype is None else x.astype(self.dtype)
         if x_BSA.ndim != 3 or x_BSA.shape[-1] != self.dim:
@@ -390,7 +390,7 @@ class HyperboloidMLA(nnx.Module):
         scores_BHST = self._attention_scores(query_space_BSHK, key_space_BTHK, c)  # (B, H, S, T)
         valid_BST = self._valid_mask(B, S, causal, segment_ids, attention_mask)
         if valid_BST is not None:
-            scores_BHST = jnp.where(valid_BST[:, None], scores_BHST, jnp.asarray(_MASK_FILL, dtype=scores_BHST.dtype))
+            scores_BHST = _mask_scores(scores_BHST, valid_BST[:, None], _MASK_FILL)
         softmax_dtype = jnp.promote_types(work_dtype, jnp.float32)
         weights_BHST = jax.nn.softmax(scores_BHST.astype(softmax_dtype), axis=-1).astype(value_BTHW.dtype)  # (B, H, S, T)
 

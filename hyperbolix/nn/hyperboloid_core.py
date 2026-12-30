@@ -317,6 +317,22 @@ def sinh_lift_to_hyperboloid(
     return spatial_to_hyperboloid(res_rem_BO, c)
 
 
+def _mask_scores(scores: Array, valid: Array, fill: float) -> Array:
+    """Fill the masked entries of ``scores`` so that the softmax over the last axis ignores them.
+
+    A masked entry gets the finite ``fill``, which keeps a row without a valid key uniform and free
+    of NaN. A row whose valid scores reach down to the fill gets ``-inf`` in its masked entries: a
+    valid key far from its query can score below any finite fill, and the masked key would then
+    take the weight. Do not replace the two-level fill by ``-inf`` alone (an empty row would be
+    NaN) or by the finite fill alone.
+    """
+    sentinel = jnp.asarray(fill, scores.dtype)
+    # Compare with half the fill, so that a later cast of the scores to float32 for the softmax
+    # cannot round a valid score onto the fill.
+    extreme = jnp.any(valid & (scores <= sentinel / 2), axis=-1, keepdims=True)
+    return jnp.where(valid, scores, jnp.where(extreme, -jnp.inf, sentinel))
+
+
 def _lorentz_sqdist_polar(x_A: Float[Array, "... A"], p_A: Float[Array, "... A"], c: ScalarCurvature) -> Float[Array, "..."]:
     """``<x - p, x - p>_L = (4/c)·sinh²(θ/2)`` for on-sheet points, without cancellation.
 
@@ -485,7 +501,7 @@ def hyperboloid_residual(
 
         <x + w y, x + w y>_L = -(1 + w)^2 / c - w <x - y, x - y>_L,
 
-    with ``<x - y, x - y>_L`` from the cancellation-free half-angle form. For ``w_y >= 0`` both terms
+    with ``<x - y, x - y>_L`` from the cancellation-free chord formula. For ``w_y >= 0`` both terms
     are non-positive and ``-c<ave, ave>_L >= 1``, so nothing cancels and no floor is needed.
 
     ``w_y`` must be non-negative, and it is not checked. A negative weight that makes ``ave``
@@ -535,7 +551,7 @@ def hyperboloid_residual(
     # stay on the sheet (eps*x_0^2 > 1/c past ||s|| ~ 3e3 in float32, ~1e8 in float64).
     ave_s_D = x[..., 1:] + w_y * y[..., 1:]  # (..., D)
     # Do not restore the literal -ave_0^2 + ||ave_s||^2: it subtracts two O(||s||^2) squares (float32 sign flip
-    # past ||s|| ~ 1e4). The identity's accuracy is that of <x-y, x-y>_L, so that term must stay the half-angle
+    # past ||s|| ~ 1e4). The identity's accuracy is that of <x-y, x-y>_L, so that term must stay the chord
     # form, not the literal -d_0^2 + ||d_s||^2 (no float32 bits left for a radial pair past a ~ 8).
     # `-(1 + w)^2/c` is divided in the wider of c's and x's dtypes and cast as a whole; after it, `c` is in x's dtype.
     sheet_1 = quotient_in_input_dtype(-((1.0 + w_y) ** 2), c, x.dtype)  # () or (..., 1)
