@@ -900,6 +900,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Bfloat16">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#mixed-precision-on-the-hyperboloid-float32-stream-bf16_bf16_f32" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Mixed precision on the hyperboloid (float32 stream + BF16_BF16_F32)
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -1741,6 +1758,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Bfloat16">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#mixed-precision-on-the-hyperboloid-float32-stream-bf16_bf16_f32" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Mixed precision on the hyperboloid (float32 stream + BF16_BF16_F32)
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -1862,6 +1896,12 @@ float64.</p>
 </thead>
 <tbody>
 <tr>
+<td>stored hyperboloid points <code>(x_0, x_s)</code></td>
+<td>Bfloat16's 7-bit mantissa (~0.8 % step) shifts <code>-x_0^2 + ‖x_s‖^2</code> off <code>-1/c</code> by <code>O(eps · cosh^2(a) / c)</code> — about ±1.2 at <code>‖x_s‖ = 10</code>, <code>c = 1</code>, pushing stored points spacelike.</td>
+<td><code>‖x_s‖ ≳ 10</code> (<code>a ≳ 3</code>)</td>
+<td>keep activations in float32 and set <code>BF16_BF16_F32</code> (next section)</td>
+</tr>
+<tr>
 <td>points of <code>Poincare</code>, <code>Stereographic</code> with <code>c &gt; 0</code> and <code>Klein</code></td>
 <td>They stop at the projection cap <code>√c·‖x‖ = 1 − eps^0.75</code>, 0.97265625 after rounding.</td>
 <td>scaled radius 4.28 (<code>Klein</code> 2.14)</td>
@@ -1871,7 +1911,13 @@ float64.</p>
 <td>attention scores of <code>HyperboloidMLA</code></td>
 <td>A score is off by up to a few times <code>2^-8 · cosh(a_q) · cosh(a_k) / (c · τ)</code>, with <code>a_q</code>, <code>a_k</code> the scaled radii of query and key and <code>τ</code> the temperature.</td>
 <td>largest score error 2.4 at <code>a = 4</code></td>
-<td><code>score_dtype=jnp.float32</code> (below)</td>
+<td><code>score_dtype=jnp.float32</code> (below), or float32 + <code>BF16_BF16_F32</code></td>
+</tr>
+<tr>
+<td>scalar / curvature backward reductions (e.g. <code>spatial_to_hyperboloid</code> with <code>c != c_out</code>, <code>HyperboloidResidual</code>, <code>HyperboloidMoE</code> routed curvatures)</td>
+<td>JAX promotes forward <code>jnp.sum(bf16)</code> to float32, but the backward transpose of a bfloat16 scalar broadcast sums across all <code>N·D</code> entries in raw bfloat16; <code>HyperboloidMoE</code> also casts routed curvatures to bfloat16.</td>
+<td>~55–58 % gradient error on <code>dL/dc_out</code> and <code>dL/dgamma_raw</code> at <code>N = 1,024</code>, <code>D = 909</code>; <code>1e-4</code> curvature steps truncate to 0</td>
+<td>keep activations in float32 and set <code>BF16_BF16_F32</code> (next section)</td>
 </tr>
 <tr>
 <td>logit of <code>HyperboloidFHCNNMLR</code> near a hyperplane</td>
@@ -1893,10 +1939,62 @@ float64.</p>
 </tr>
 </tbody>
 </table>
-<p><code>score_dtype=jnp.float32</code> rebuilds the time coordinates and forms the scores in float32, then
-casts the attention weights back, so the rest of the layer stays bfloat16; the score error drops
-to 4.9e-5. A <code>score_dtype</code> narrower than the input raises <code>ValueError</code>. Both forms of the attention centroid lose
-accuracy with bfloat16's <code>eps</code>, which is 2^16 times float32's.</p>
+<p>Below float32, <code>spatial_to_hyperboloid</code>, <code>Hyperboloid.hcat</code>, <code>Hyperboloid.log_radius_concat</code>, the
+patch time rebuilds of <code>HyperboloidFHCNNConv2D</code> / <code>HyperboloidFHNNConv2D</code> / <code>HyperboloidHRCConv2D</code>
+(<code>_hcat_conv_operands</code>), and <code>HyperboloidILNNConv2D</code> square, reduce, add <code>1/c</code>, and take <code>sqrt</code> in
+float32 before rounding once to the input dtype.</p>
+<p>In <code>hyperboloid_midpoint</code>, <code>centroid_form="gemm"</code> on sub-float32 inputs keeps the spatial contraction
+<code>weights @ s</code> in the input dtype with float32 accumulation (<code>preferred_element_type</code>), rebuilds each
+positive finite time coordinate in float32, and evaluates the normalizer, lower-bound floor, division,
+and output time rebuild in float32 before rounding once (<code>centroid_form="variance"</code> stays in the
+input dtype so its <code>O(N·M·D)</code> intermediate does not double in memory). In <code>HyperboloidMLA</code>,
+<code>score_dtype=jnp.float32</code> rebuilds the query and key time coordinates and forms the scores in float32
+before casting the attention weights back; a <code>score_dtype</code> narrower than the input raises <code>ValueError</code>.
+On a trained HELM-MiCE 120M checkpoint on an A100 (32 Wikipedia rows × 2,048 tokens across all 6
+attention layers, vs float64), pairing <code>score_dtype=jnp.float32</code> with the promoted <code>"gemm"</code> centroid
+cuts the largest output error from 1.79 nats (1.85 with <code>score_dtype=jnp.float32</code> alone) to 0.155
+nats (<code>mice1</code> input-gradient error 6.89 % → 1.64 %), matching or beating <code>centroid_form="variance"</code>
+(0.171 nats) with no <code>O(S·T·V)</code> intermediate.</p>
+<h3 id="mixed-precision-on-the-hyperboloid-float32-stream-bf16_bf16_f32">Mixed precision on the hyperboloid (<code>float32</code> stream + <code>BF16_BF16_F32</code>)<a class="headerlink" href="#mixed-precision-on-the-hyperboloid-float32-stream-bf16_bf16_f32" title="Permanent link">&para;</a></h3>
+<p>For deep or wide hyperboloid models (e.g. HELM / <code>HyperboloidMLA</code> stacks), the recommended
+mixed-precision recipe is to <strong>keep activations and parameters in <code>float32</code></strong> and accelerate the
+unpinned weight GEMMs with JAX's <code>BF16_BF16_F32</code> dot algorithm:</p>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="kn">import</span><span class="w"> </span><span class="nn">jax</span>
+</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>
+</span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a><span class="n">jax</span><span class="o">.</span><span class="n">config</span><span class="o">.</span><span class="n">update</span><span class="p">(</span><span class="s2">"jax_default_matmul_precision"</span><span class="p">,</span> <span class="s2">"BF16_BF16_F32"</span><span class="p">)</span>  <span class="c1"># the whole program</span>
+</span><span id="__span-1-4"><a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a>
+</span><span id="__span-1-5"><a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a><span class="k">with</span> <span class="n">jax</span><span class="o">.</span><span class="n">default_matmul_precision</span><span class="p">(</span><span class="s2">"BF16_BF16_F32"</span><span class="p">):</span>                  <span class="c1"># one block</span>
+</span><span id="__span-1-6"><a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a>    <span class="n">loss</span><span class="p">,</span> <span class="n">grads</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">value_and_grad</span><span class="p">(</span><span class="n">loss_fn</span><span class="p">)(</span><span class="n">params</span><span class="p">)</span>
+</span></code></pre></div>
+<p>Do <strong>not</strong> pass <code>"bfloat16"</code>: JAX maps <code>"bfloat16"</code> to <code>Precision.DEFAULT</code> (TF32 on Ampere/Hopper
+GPUs for float32 inputs), not <code>BF16_BF16_F32</code>.</p>
+<p><strong>Why this beats casting activations to bfloat16.</strong> Inside weight GEMMs (such as <code>HyperboloidHTCLinear</code>),
+<code>BF16_BF16_F32</code> still rounds operands (including <code>x_0</code>) to bfloat16 with float32 accumulation on
+Tensor Cores. The advantage is that every geometry operation (attention scores, midpoints, residuals,
+norms, <code>dist</code>, curvature scaling) receives exact on-sheet float32 points (<code>~1e-7</code> constraint error
+instead of <code>O(1)</code> sheet violations), and scalar/curvature backward reductions stay in float32
+without bfloat16 <code>reduce_sum</code> swamping or curvature-step truncation.</p>
+<p>On a clean A100-SXM4-40GB (<code>jax 0.12.1</code>), one forward + backward step of a full HELM-1B transformer
+block (<code>2 × 2,048</code>) takes <strong>19.85 ms</strong> in <code>float32</code> + <code>BF16_BF16_F32</code> — only 12 % slower than
+accurate bfloat16 (<code>score_dtype=jnp.float32</code> + promoted <code>"gemm"</code> midpoint, <strong>17.72 ms</strong>), 10 % faster
+than float32 TF32 (<strong>22.03 ms</strong>), and 34 % faster than float32 <code>HIGHEST</code> (<strong>29.99 ms</strong>) — while
+reducing the trained HELM-MiCE 120M error further to <strong>0.134 nats</strong> max (0.099 on positions ≥ 16) and
+<strong>0.91 %</strong> <code>mice1</code> input-gradient error (vs 0.155 nats / 1.64 % for accurate bfloat16, and 1.79 nats /
+6.89 % for unpromoted bfloat16 at 8.64 ms).</p>
+<p><strong>Layer coverage and caveats under <code>BF16_BF16_F32</code>:</strong></p>
+<ul>
+<li><strong>Accelerated (<code>BF16_BF16_F32</code> fwd + bwd):</strong> <code>HyperboloidHTCLinear</code> (including <code>HyperboloidMLA</code>
+  Q/K/V/O projections, <code>HyperboloidSwiGLU</code>, and <code>HyperboloidMoE</code>), <code>HyperboloidMoEGate</code>,
+  <code>HyperboloidFHCNNLinear</code>, <code>HyperboloidFHNNLinear</code>, <code>PoincareGaneaLinear</code>, and <code>PoincareVQMLR</code>.</li>
+<li><strong>Pinned <code>HIGHEST</code> by design:</strong> all geometry contractions listed in the first section
+  (<code>HyperboloidMLA</code> scores and midpoint, <code>HyperboloidFullAttention</code>, <code>HyperboloidFGG*</code>,
+  <code>HyperboloidPLFCLinear</code>, <code>HyperboloidILNNConv2D</code>, <code>PoincarePP*</code>, <code>PV*</code>).</li>
+<li><strong>Convolutions:</strong> in JAX 0.12.1, <code>stablehlo.convolution</code> ops (<code>HyperboloidHRCConv2D</code>,
+  <code>HyperboloidFHCNNConv2D</code>, <code>HyperboloidFHNNConv2D</code>) lower under <code>BF16_BF16_F32</code> to <code>DEFAULT</code> (TF32)
+  rather than <code>BF16_BF16_F32</code>.</li>
+<li><strong>Parameters:</strong> keep <code>param_dtype=jnp.float32</code> for training; <code>param_dtype=jnp.bfloat16</code> is suitable
+  for inference or when the optimizer maintains float32 master weights.</li>
+</ul>
 <h2 id="float64-and-the-x64-mode">Float64 and the x64 mode<a class="headerlink" href="#float64-and-the-x64-mode" title="Permanent link">&para;</a></h2>
 <p>Float64 needs JAX's x64 mode. Without it, a float64 manifold computes in float32 and only warns.
 With it, a manifold casts its inputs to its own dtype, and a layer computes in its <code>dtype</code>
@@ -1905,17 +2003,17 @@ nothing: a float32 manifold casts its inputs back to float32.</p>
 <p>The precision is lost in the manifold operations, not in the stored weights. A float64 compute
 dtype with float32 parameters therefore gives full precision where the geometry needs it, at
 half the memory of float64 parameters and optimizer state:</p>
-<div class="language-python highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="kn">import</span><span class="w"> </span><span class="nn">jax</span>
-</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>
-</span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a><span class="n">jax</span><span class="o">.</span><span class="n">config</span><span class="o">.</span><span class="n">update</span><span class="p">(</span><span class="s2">"jax_enable_x64"</span><span class="p">,</span> <span class="kc">True</span><span class="p">)</span>  <span class="c1"># before building anything</span>
-</span><span id="__span-1-4"><a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a>
-</span><span id="__span-1-5"><a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a><span class="kn">import</span><span class="w"> </span><span class="nn">jax.numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">jnp</span>
-</span><span id="__span-1-6"><a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a><span class="kn">from</span><span class="w"> </span><span class="nn">flax</span><span class="w"> </span><span class="kn">import</span> <span class="n">nnx</span>
-</span><span id="__span-1-7"><a id="__codelineno-1-7" name="__codelineno-1-7" href="#__codelineno-1-7"></a><span class="kn">from</span><span class="w"> </span><span class="nn">hyperbolix.manifolds</span><span class="w"> </span><span class="kn">import</span> <span class="n">Hyperboloid</span>
-</span><span id="__span-1-8"><a id="__codelineno-1-8" name="__codelineno-1-8" href="#__codelineno-1-8"></a><span class="kn">from</span><span class="w"> </span><span class="nn">hyperbolix.nn</span><span class="w"> </span><span class="kn">import</span> <span class="n">HyperboloidHTCLinear</span>
-</span><span id="__span-1-9"><a id="__codelineno-1-9" name="__codelineno-1-9" href="#__codelineno-1-9"></a>
-</span><span id="__span-1-10"><a id="__codelineno-1-10" name="__codelineno-1-10" href="#__codelineno-1-10"></a><span class="n">manifold</span> <span class="o">=</span> <span class="n">Hyperboloid</span><span class="p">(</span><span class="n">dtype</span><span class="o">=</span><span class="n">jnp</span><span class="o">.</span><span class="n">float64</span><span class="p">)</span>
-</span><span id="__span-1-11"><a id="__codelineno-1-11" name="__codelineno-1-11" href="#__codelineno-1-11"></a><span class="n">layer</span> <span class="o">=</span> <span class="n">HyperboloidHTCLinear</span><span class="p">(</span><span class="n">in_dim</span><span class="o">=</span><span class="mi">65</span><span class="p">,</span> <span class="n">out_dim</span><span class="o">=</span><span class="mi">65</span><span class="p">,</span> <span class="n">rngs</span><span class="o">=</span><span class="n">nnx</span><span class="o">.</span><span class="n">Rngs</span><span class="p">(</span><span class="mi">0</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">jnp</span><span class="o">.</span><span class="n">float64</span><span class="p">)</span>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="kn">import</span><span class="w"> </span><span class="nn">jax</span>
+</span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>
+</span><span id="__span-2-3"><a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a><span class="n">jax</span><span class="o">.</span><span class="n">config</span><span class="o">.</span><span class="n">update</span><span class="p">(</span><span class="s2">"jax_enable_x64"</span><span class="p">,</span> <span class="kc">True</span><span class="p">)</span>  <span class="c1"># before building anything</span>
+</span><span id="__span-2-4"><a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a>
+</span><span id="__span-2-5"><a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a><span class="kn">import</span><span class="w"> </span><span class="nn">jax.numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">jnp</span>
+</span><span id="__span-2-6"><a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a><span class="kn">from</span><span class="w"> </span><span class="nn">flax</span><span class="w"> </span><span class="kn">import</span> <span class="n">nnx</span>
+</span><span id="__span-2-7"><a id="__codelineno-2-7" name="__codelineno-2-7" href="#__codelineno-2-7"></a><span class="kn">from</span><span class="w"> </span><span class="nn">hyperbolix.manifolds</span><span class="w"> </span><span class="kn">import</span> <span class="n">Hyperboloid</span>
+</span><span id="__span-2-8"><a id="__codelineno-2-8" name="__codelineno-2-8" href="#__codelineno-2-8"></a><span class="kn">from</span><span class="w"> </span><span class="nn">hyperbolix.nn</span><span class="w"> </span><span class="kn">import</span> <span class="n">HyperboloidHTCLinear</span>
+</span><span id="__span-2-9"><a id="__codelineno-2-9" name="__codelineno-2-9" href="#__codelineno-2-9"></a>
+</span><span id="__span-2-10"><a id="__codelineno-2-10" name="__codelineno-2-10" href="#__codelineno-2-10"></a><span class="n">manifold</span> <span class="o">=</span> <span class="n">Hyperboloid</span><span class="p">(</span><span class="n">dtype</span><span class="o">=</span><span class="n">jnp</span><span class="o">.</span><span class="n">float64</span><span class="p">)</span>
+</span><span id="__span-2-11"><a id="__codelineno-2-11" name="__codelineno-2-11" href="#__codelineno-2-11"></a><span class="n">layer</span> <span class="o">=</span> <span class="n">HyperboloidHTCLinear</span><span class="p">(</span><span class="n">in_dim</span><span class="o">=</span><span class="mi">65</span><span class="p">,</span> <span class="n">out_dim</span><span class="o">=</span><span class="mi">65</span><span class="p">,</span> <span class="n">rngs</span><span class="o">=</span><span class="n">nnx</span><span class="o">.</span><span class="n">Rngs</span><span class="p">(</span><span class="mi">0</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">jnp</span><span class="o">.</span><span class="n">float64</span><span class="p">)</span>
 </span></code></pre></div>
 <p>The layer's <code>param_dtype</code> (default <code>jnp.float32</code>) sets the parameters and the persistent state
 (batch-norm statistics, codebooks); a float32 parameter is promoted to float64 for the

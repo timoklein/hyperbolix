@@ -1866,7 +1866,7 @@ embeddings of small norm, use <code>expmap_0</code> instead.</p>
 </tr>
 <tr>
 <td>Float precision</td>
-<td>float32 for <code>Hyperboloid</code> and <code>ProperVelocity</code> at modest depths; float64 for high curvature, deep <code>Poincare</code> networks or points near the ball's boundary</td>
+<td>float32 for <code>Hyperboloid</code> and <code>ProperVelocity</code> at modest depths (pair with <code>jax_default_matmul_precision="BF16_BF16_F32"</code> for Tensor Core speedup on deep/wide hyperboloid models instead of casting activations to bfloat16); float64 for high curvature, deep <code>Poincare</code> networks or points near the ball's boundary</td>
 </tr>
 <tr>
 <td>Layer init</td>
@@ -1874,7 +1874,11 @@ embeddings of small norm, use <code>expmap_0</code> instead.</p>
 </tr>
 </tbody>
 </table>
-<p>For float64, enable <code>jax_enable_x64</code> and pass <code>dtype=jnp.float64</code> to manifolds and layers; the
+<p>For mixed-precision GPU training on the hyperboloid, keep activations and parameters in float32
+and set <code>jax_default_matmul_precision="BF16_BF16_F32"</code> so weight GEMMs run on bfloat16 Tensor
+Cores while geometry contractions stay pinned to float32 <code>HIGHEST</code>
+(<a href="../numerical-stability/precision-on-gpus/#mixed-precision-on-the-hyperboloid-float32-stream-bf16_bf16_f32">Mixed precision on the hyperboloid</a>).
+For float64, enable <code>jax_enable_x64</code> and pass <code>dtype=jnp.float64</code> to manifolds and layers; the
 parameters stay float32 under the default <code>param_dtype</code>
 (<a href="../numerical-stability/precision-on-gpus/#float64-and-the-x64-mode">Float64 and the x64 mode</a>).
 Standard He or Xavier init is too large for most hyperbolic layers, and a fixed small bound can
