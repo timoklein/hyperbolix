@@ -264,8 +264,16 @@ def spatial_to_hyperboloid(
     # norm does not. The argument is >= 1/c_out > 0, so plain `jnp.sqrt` has a finite derivative and the
     # argument needs no floor. `sum(s**2)` overflows float32 past coordinate 1.8e19 (radius ~45 at c = 1),
     # giving an infinite time slot: the intended signal of a diverged network.
-    inv_c_out = jnp.asarray(1.0, dtype=scaled_D.dtype) / jnp.asarray(c_out, dtype=scaled_D.dtype)
-    x0 = jnp.sqrt(jnp.sum(scaled_D**2, axis=-1) + inv_c_out)
+    acc_dtype = jnp.promote_types(scaled_D.dtype, jnp.float32)
+    if acc_dtype == scaled_D.dtype:
+        inv_c_out = jnp.asarray(1.0, dtype=scaled_D.dtype) / jnp.asarray(c_out, dtype=scaled_D.dtype)
+        x0 = jnp.sqrt(jnp.sum(scaled_D**2, axis=-1) + inv_c_out)
+    else:
+        # Below float32 (bfloat16, float16), square, sum, add 1/c_out, and take sqrt in float32,
+        # rounding x0 to the input dtype once instead of three times.
+        inv_c_out = jnp.asarray(1.0, dtype=acc_dtype) / jnp.asarray(c_out, dtype=acc_dtype)
+        scaled_acc_D = scaled_D.astype(acc_dtype)
+        x0 = jnp.sqrt(jnp.sum(scaled_acc_D**2, axis=-1) + inv_c_out).astype(scaled_D.dtype)
 
     return jnp.concatenate([x0[..., None], scaled_D], axis=-1)  # (..., D+1)
 
@@ -371,6 +379,14 @@ def hyperboloid_midpoint(
     derivative. The output's time coordinate is rebuilt from its spatial part, so it stays on the
     sheet at large radius and its gradient flows through the spatial coordinates.
 
+    Below float32 (e.g. bfloat16, float16), ``centroid_form="gemm"`` keeps the spatial contraction
+    ``weights @ points[..., 1:]`` in the input dtype with float32 accumulation
+    (``preferred_element_type``), rebuilds each positive finite time coordinate from its spatial part
+    in float32, and evaluates the normalizer, lower-bound floor, division, and output time rebuild in
+    float32 before rounding once to the output dtype. Rebuilding positive finite time coordinates
+    gives ``∂midpoint/∂points[..., 0] = 0`` there (matching ``"variance"`` for on-sheet inputs),
+    while non-finite or non-positive time coordinates are passed through unchanged.
+
     Parameters
     ----------
     points : Array, shape (..., M, A)
@@ -398,6 +414,10 @@ def hyperboloid_midpoint(
     """
     if centroid_form not in ("variance", "gemm"):
         raise ValueError(f"centroid_form must be 'variance' or 'gemm', got {centroid_form!r}")
+    work_dtype = jnp.result_type(points.dtype, weights.dtype)
+    acc_dtype = jnp.promote_types(work_dtype, jnp.float32)
+    if centroid_form == "gemm" and jnp.promote_types(points.dtype, jnp.float32) != points.dtype:
+        return _hyperboloid_midpoint_gemm_promoted(points, weights, c, eps, work_dtype, acc_dtype)
     c = jnp.asarray(c, dtype=points.dtype)  # the input's dtype decides, not a float64 `c`
     # h = sum_m w_{n,m} * points_m  →  (..., N, A)
     # Pinned HIGHEST: the identity below is O(eps)-accurate only on float32-accurate inputs.
@@ -469,6 +489,65 @@ def _floor_gemm_normalizer(
     binds_N1 = (c > 0) & nonneg_N1 & (c * neg_mink_N1 < bound_N1)  # (..., N, 1)
     # bound / c is evaluated (and discarded) where c <= 0; the stop_gradient keeps that branch out of every derivative.
     return neg_mink_N1 + jax.lax.stop_gradient(jnp.where(binds_N1, bound_N1 / c - neg_mink_N1, 0.0))
+
+
+def _hyperboloid_midpoint_gemm_promoted(
+    points: Float[Array, "... M A"],
+    weights: Float[Array, "... N M"],
+    c: ScalarCurvature,
+    eps: float,
+    work_dtype: jnp.dtype,
+    acc_dtype: jnp.dtype,
+) -> Float[Array, "... N A"]:
+    """Sub-float32 ``centroid_form="gemm"`` midpoint with float32 accumulation and rebuilt ``t_m``.
+
+    Stored bfloat16/float16 points violate ``-t_m^2 + ||s_m||^2 = -1/c`` by ``O(eps * cosh^2(a) / c)``,
+    causing ``h_0^2 - ||h_s||^2`` to drop below its exact lower bound even at moderate radii.
+    Keeping the heavy spatial contraction ``weights @ s`` on sub-float32 operands with
+    ``preferred_element_type=acc_dtype`` retains Tensor Core throughput, while rebuilding positive
+    finite ``t_m`` and computing ``h_0``, the lower-bound floor, the normalizer, and the output time
+    rebuild in ``acc_dtype`` removes sheet-quantization cancellation.
+    """
+    c_acc = jnp.asarray(c, dtype=acc_dtype)
+    inv_c_acc = jnp.asarray(1.0, dtype=acc_dtype) / c_acc
+    s_MD = points[..., 1:]  # (..., M, D), sub-float32
+    t_orig_M = points[..., 0].astype(acc_dtype)  # (..., M)
+    t_rebuilt_M = jnp.sqrt(jnp.sum(s_MD.astype(acc_dtype) ** 2, axis=-1) + inv_c_acc)  # (..., M)
+    # Preserve non-finite or non-positive stored time coordinates (inf/NaN/lower-sheet).
+    t_acc_M = jnp.where(jnp.isfinite(t_orig_M) & (t_orig_M > 0), t_rebuilt_M, t_orig_M)  # (..., M)
+
+    # Barrier on `weights`: prevents XLA:GPU from eliding `convert(f32 -> bf16 -> f32)` on the mixed
+    # `bf16 x f32` time contraction `h_0` while keeping bf16-rounded weights in the spatial GEMM `h_s`,
+    # which would break the same-weights invariant of `h_0^2 - ||h_s||^2` under jit.
+    weights_b = jax.lax.optimization_barrier(weights)
+
+    # Heavy spatial GEMM keeps sub-float32 operands on Tensor Cores with float32 accumulation.
+    h_s_ND = jnp.einsum(
+        "...nm,...md->...nd", weights_b, s_MD, precision=precision.MATMUL_PRECISION, preferred_element_type=acc_dtype
+    )  # (..., N, D)
+    h_0_N1 = jnp.einsum(
+        "...nm,...m->...n", weights_b, t_acc_M, precision=precision.MATMUL_PRECISION, preferred_element_type=acc_dtype
+    )[..., None]  # (..., N, 1)
+    neg_mink_N1 = h_0_N1**2 - jnp.sum(h_s_ND**2, axis=-1, keepdims=True)  # (..., N, 1)
+
+    # Exact lower bound uses the rebuilt float32 time coordinate and the same `weights_b`.
+    inv_time_sum_N1 = jnp.einsum(
+        "...nm,...m->...n", weights_b, 1.0 / t_acc_M, precision=precision.MATMUL_PRECISION, preferred_element_type=acc_dtype
+    )[..., None]  # (..., N, 1)
+    bound_N1 = h_0_N1 * inv_time_sum_N1  # (..., N, 1)
+    nonneg_N1 = jnp.min(weights_b, axis=-1, keepdims=True) >= 0  # (..., N, 1)
+    binds_N1 = (c_acc > 0) & nonneg_N1 & (c_acc * neg_mink_N1 < bound_N1)  # (..., N, 1)
+    neg_mink_floored_N1 = neg_mink_N1 + jax.lax.stop_gradient(
+        jnp.where(binds_N1, bound_N1 / c_acc - neg_mink_N1, 0.0)
+    )  # (..., N, 1)
+    neg_c_mink_N1 = c_acc * neg_mink_floored_N1  # (..., N, 1)
+
+    h_is_zero_N1 = (h_0_N1 == 0) & jnp.all(h_s_ND == 0, axis=-1, keepdims=True)  # (..., N, 1)
+    valid_N1 = (neg_c_mink_N1 >= 0) & ((h_0_N1 > 0) | h_is_zero_N1)  # (..., N, 1)
+    denom_N1 = jnp.sqrt(jnp.where(valid_N1, floor_at(neg_c_mink_N1, eps), jnp.nan))  # (..., N, 1)
+    z_0_N1 = h_0_N1 / denom_N1  # (..., N, 1)
+    z_s_ND = h_s_ND / denom_N1 + 0.0 * z_0_N1  # (..., N, D)
+    return spatial_to_hyperboloid(z_s_ND, c_acc).astype(work_dtype)  # (..., N, A)
 
 
 def hyperboloid_residual(
