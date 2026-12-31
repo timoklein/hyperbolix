@@ -1542,8 +1542,8 @@ def test_full_attention_scores_match_float64_transcription(c, causal):
     if causal:
         N = q.shape[1]
         visible_NM = np.tril(np.ones((N, N), dtype=bool))[None, :, None, :]
-        assert np.all(np.asarray(got_BNHM)[~np.broadcast_to(visible_NM, got_BNHM.shape)] == -1e18)
-        expected_BNHM = np.where(visible_NM, expected_BNHM, -1e18)
+        assert np.all(np.asarray(got_BNHM)[~np.broadcast_to(visible_NM, got_BNHM.shape)] == -np.inf)
+        expected_BNHM = np.where(visible_NM, expected_BNHM, -np.inf)
     assert np.allclose(np.asarray(got_BNHM), expected_BNHM, rtol=0, atol=1e-12)
 
 
@@ -1633,7 +1633,7 @@ def test_softmax_attention_bfloat16_softmax_runs_in_float32(causal):
     if causal:
         N = scores_BNHM.shape[1]
         visible_BNHM = np.broadcast_to(np.tril(np.ones((N, N), dtype=bool))[None, :, None, :], scores_BNHM.shape)
-        assert np.all(np.asarray(scores_BNHM)[~visible_BNHM] == np.float32(-1e18))
+        assert np.all(np.asarray(scores_BNHM)[~visible_BNHM] == np.float32(-np.inf))
         assert np.all(np.asarray(weights_BNHM.astype(jnp.float32))[~visible_BNHM] == 0.0)
     assert bool(jnp.array_equal(weights_BNHM, jax.nn.softmax(scores_BNHM, axis=-1).astype(jnp.bfloat16)))
     assert not bool(jnp.array_equal(weights_BNHM, jax.nn.softmax(scores_BNHM.astype(jnp.bfloat16), axis=-1)))

@@ -39,10 +39,6 @@ from .hyperboloid_linear import HyperboloidHTCLinear
 from .hyperboloid_positional import hope_rotate_space
 from .hyperboloid_regularization import HyperboloidHRCRMSNorm
 
-# HELM's masked_fill value. Finite, so a fully masked row softmaxes to a finite uniform row
-# instead of NaN; it is added in the (at least float32) softmax dtype, where it is representable.
-_MASK_FILL = -1e18
-
 
 def _helm_xavier_bound(in_features: int, out_features: int) -> float:
     """HELM ``LorentzLinear`` init bound: Xavier-uniform with gain ``sqrt(2)``.
@@ -321,9 +317,9 @@ class HyperboloidMLA(nnx.Module):
 
         Notes
         -----
-        The masks are combined with a logical AND and applied as HELM does, by filling the
-        masked scores with ``-1e18`` (negative infinity for rows with valid scores below -5e17).
-        A query row with no valid key gets a finite uniform softmax over all keys.
+        The masks are combined with a logical AND: masked entries are filled with ``-inf`` on rows
+        that have at least one valid key, and ``0`` on fully masked rows so that a query with no
+        valid key gets a finite uniform softmax over all keys rather than NaN.
         """
         x_BSA = x if self.dtype is None else x.astype(self.dtype)
         if x_BSA.ndim != 3 or x_BSA.shape[-1] != self.dim:
@@ -390,7 +386,8 @@ class HyperboloidMLA(nnx.Module):
         scores_BHST = self._attention_scores(query_space_BSHK, key_space_BTHK, c)  # (B, H, S, T)
         valid_BST = self._valid_mask(B, S, causal, segment_ids, attention_mask)
         if valid_BST is not None:
-            scores_BHST = _mask_scores(scores_BHST, valid_BST[:, None], _MASK_FILL)
+            # Causal and segment masks always keep the diagonal t = s valid; only attention_mask can empty a row.
+            scores_BHST = _mask_scores(scores_BHST, valid_BST[:, None], allow_empty_rows=attention_mask is not None)
         softmax_dtype = jnp.promote_types(work_dtype, jnp.float32)
         weights_BHST = jax.nn.softmax(scores_BHST.astype(softmax_dtype), axis=-1).astype(value_BTHW.dtype)  # (B, H, S, T)
 

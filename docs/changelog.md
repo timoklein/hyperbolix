@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Square `HyperboloidPLFCLinear` and `PoincarePPLinear` accept `init="orthogonal"` for a spatial isometry at zero offsets before clipping or projection. Both layers also expose the classifier's optional `score_form="combined"`. All previous defaults remain in effect.
 
 ### Fixed
-- Attention masks exclude hidden keys even when all valid logits fall below the normal mask fill of `-1e18`. Fully masked MLA rows still give uniform weights.
+- Attention masks fill hidden keys with `-inf` on rows with at least one valid key (and `0` on fully masked rows), so hidden keys stay excluded even when all valid logits fall below the former `-1e18` fill while fully masked MLA rows still give uniform weights.
 - The hyperboloid pair formula now accounts for the time at the origin when scaling tiny spatial coordinates at small curvature. This prevents an intermediate overflow that gave NaN in the distance and spatial gradients even for points a unit distance apart. Derivatives with respect to the curvature can still lose accuracy.
 
 ## [2.2.0] - 2026-12-23

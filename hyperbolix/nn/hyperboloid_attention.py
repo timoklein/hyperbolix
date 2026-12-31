@@ -34,11 +34,6 @@ from ._helpers import _cast_params_to_input_dtype, init_dtype
 from .hyperboloid_core import _mask_scores, hyperboloid_midpoint, spatial_to_hyperboloid
 from .hyperboloid_linear import HyperboloidHTCLinear
 
-# Masked-score fill, the value HyperboloidMLA uses. Finite, so a fully masked row softmaxes to a
-# finite uniform row instead of NaN; written in the (at least float32) score dtype, where it is representable.
-_MASK_FILL = -1e18
-
-
 # ---------------------------------------------------------------------------
 # Focus transform (Eq 19)
 # ---------------------------------------------------------------------------
@@ -521,7 +516,7 @@ class HyperboloidSoftmaxAttention(_HyperboloidAttentionBase):
         if causal:
             N = scores_BNHM.shape[1]
             mask_NM = jnp.tril(jnp.ones((N, N), dtype=jnp.bool_))  # (N, N)
-            scores_BNHM = _mask_scores(scores_BNHM, mask_NM[None, :, None, :], _MASK_FILL)
+            scores_BNHM = _mask_scores(scores_BNHM, mask_NM[None, :, None, :], allow_empty_rows=False)
         return scores_BNHM
 
     def _attention_weights(
@@ -701,7 +696,7 @@ class HyperboloidFullAttention(_HyperboloidAttentionBase):
         if causal:
             N = scores_BNHM.shape[1]
             mask_NM = jnp.tril(jnp.ones((N, N), dtype=jnp.bool_))  # (N, N)
-            scores_BNHM = _mask_scores(scores_BNHM, mask_NM[None, :, None, :], _MASK_FILL)
+            scores_BNHM = _mask_scores(scores_BNHM, mask_NM[None, :, None, :], allow_empty_rows=False)
         return scores_BNHM
 
     def _attention_weights(

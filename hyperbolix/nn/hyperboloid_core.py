@@ -317,20 +317,23 @@ def sinh_lift_to_hyperboloid(
     return spatial_to_hyperboloid(res_rem_BO, c)
 
 
-def _mask_scores(scores: Array, valid: Array, fill: float) -> Array:
+def _mask_scores(scores: Array, valid: Array, *, allow_empty_rows: bool = True) -> Array:
     """Fill the masked entries of ``scores`` so that the softmax over the last axis ignores them.
 
-    A masked entry gets the finite ``fill``, which keeps a row without a valid key uniform and free
-    of NaN. A row whose valid scores reach down to the fill gets ``-inf`` in its masked entries: a
-    valid key far from its query can score below any finite fill, and the masked key would then
-    take the weight. Do not replace the two-level fill by ``-inf`` alone (an empty row would be
-    NaN) or by the finite fill alone.
+    Rows with at least one valid key get ``-inf`` in their masked entries, so hidden keys take zero
+    weight for any finite valid score (even when every valid score falls below a finite sentinel).
+    When ``allow_empty_rows`` is True (default), rows with no valid key get ``0`` in every entry so
+    that the softmax returns finite uniform weights instead of NaN; emptiness depends only on
+    ``valid``, so ``scores`` is never reduced here. Pass ``allow_empty_rows=False`` (static) when
+    the mask guarantees at least one valid key per row (causal and/or segment masks without
+    ``attention_mask``), avoiding the mask reduction altogether.
     """
-    sentinel = jnp.asarray(fill, scores.dtype)
-    # Compare with half the fill, so that a later cast of the scores to float32 for the softmax
-    # cannot round a valid score onto the fill.
-    extreme = jnp.any(valid & (scores <= sentinel / 2), axis=-1, keepdims=True)
-    return jnp.where(valid, scores, jnp.where(extreme, -jnp.inf, sentinel))
+    neg_inf = jnp.asarray(-jnp.inf, scores.dtype)
+    if not allow_empty_rows:
+        return jnp.where(valid, scores, neg_inf)
+    has_valid = jnp.any(valid, axis=-1, keepdims=True)
+    zero = jnp.zeros((), scores.dtype)
+    return jnp.where(valid, scores, jnp.where(has_valid, neg_inf, zero))
 
 
 def _lorentz_sqdist_polar(x_A: Float[Array, "... A"], p_A: Float[Array, "... A"], c: ScalarCurvature) -> Float[Array, "..."]:
